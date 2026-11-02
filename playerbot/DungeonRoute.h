@@ -422,6 +422,12 @@ namespace dungeonroute
         uint32 liveCensusAt = 0;
         uint32 liveCensusGuid = 0;
         uint32 deadEndLogAt = 0;      // "拉怪位不可达 ⇒ 改朝怪本体走" 的日志节流
+        // [ROUTEMOVE 2026-11-02] "选了 dungeon route move 却不缩短距离" 的现场日志节流：
+        //   routeMoveLogAt = 早退/走位失败原因（10 秒/bot）；routeMoveOkAt = moving-ok（5 秒/bot）；
+        //   routeMoveLastDist = 上一次 moving-ok 的距离，用来打印 dist 的**变化**（不缩短一眼看得出）。
+        uint32 routeMoveLogAt = 0;
+        uint32 routeMoveOkAt = 0;
+        float  routeMoveLastDist = -1.0f;
         // [2026-10-25 站长口径] "跑通一个阶段就把这段路存下来"：
         //   recStage = 正在记录的 stage；recPath = 这段路实际走过的路点；
         //   stage 推进（= 这一段跑通了）就把 recPath 存库（verified=1），以后懒加载也能直接沿它走。

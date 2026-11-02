@@ -1023,6 +1023,49 @@ uint32 stuckFightCleared = 0;
                     botAI->ResetStrategies();
             }
 
+            // [ROUTEMOVE 2026-11-02] 副本队伍策略裁剪：随机 bot 的默认非战斗策略里带着一整套野外闲逛
+            //   （AiFactory::AddDefaultNonCombatStrategies 会挂 rpg 族 / grind / travel / explore / map），
+            //   它们的默认动作（NonCombatStrategy 里的 check values / check mount state）与闲逛触发器
+            //   会和 dungeon route move 抢 Engine::DoNextAction 的执行槽（每 tick 只执行第一个成功的动作）。
+            //   只关"野外闲逛类"，战斗/治疗/拉怪/走位/吃喝一律不动；必须在 ResetStrategies() **之后**关，
+            //   因为 ResetStrategies 会把它们按默认值重新挂回来。
+            {
+                static char const* kTrim[] =
+                {
+                    "rpg", "rpg quest", "rpg vendor", "rpg explore", "rpg maintenance",
+                    "rpg guild", "rpg bank", "rpg bg", "rpg player", "rpg craft", "rpg jump",
+                    "grind", "travel", "travel once", "explore", "map", "map full",
+                };
+                uint32 trimmed = 0;
+                std::string trimCmd;
+                for (uint32 guid : run.guids)
+                {
+                    Player* p = FindPlayerInWorld(guid);
+                    PlayerbotAI* botAI = p ? p->GetPlayerbotAI() : nullptr;
+                    if (!botAI)
+                        continue;
+                    trimCmd.clear();
+                    for (char const* s : kTrim)
+                    {
+                        if (!botAI->HasStrategy(s, BotState::BOT_STATE_NON_COMBAT))
+                            continue;
+                        if (!trimCmd.empty())
+                            trimCmd += ",";
+                        trimCmd += "-";
+                        trimCmd += s;
+                    }
+                    if (trimCmd.empty())
+                        continue;
+                    botAI->ChangeStrategy(trimCmd, BotState::BOT_STATE_NON_COMBAT);
+                    // 关完立即刷新引擎：ChangeStrategy → Engine::removeStrategy 会重建该引擎的策略集，
+                    //   被删策略的触发器/默认动作随之下线。
+                    //   ⚠️ 顺序只能是 Reset(上面) → 裁剪(这里)：PlayerbotAI::ResetStrategies 会重新
+                    //   AddDefaultNonCombatStrategies，放在裁剪之后会把刚关掉的策略又挂回来。
+                    ++trimmed;
+                }
+                sLog.outError("[SIM] run=%u g=%u 副本策略裁剪 members=%u", run.runId, run.index, trimmed);
+            }
+
             return true;
         }
 
