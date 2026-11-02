@@ -428,6 +428,14 @@ namespace dungeonroute
         uint32 routeMoveLogAt = 0;
         uint32 routeMoveOkAt = 0;
         float  routeMoveLastDist = -1.0f;
+        // [ROUTEMOVE 2026-11-02] 副本内长距离移动分段：MoveTo() 对 > AiPlayerbot.SightDistance(60) 的目标
+        //   会走 sTravelNodeMap 旅行节点图（副本内没有节点）⇒ 空路径 ⇒ 返回 0。
+        //   所以本动作只把"沿自己 PathFinder(mmap) 路径 15~45 码"的路径点交给 MoveTo；
+        //   moveStepXX = 本段目标；moveStepNearXX = 退一格重试点（~10 码，最短到 10 码）。
+        bool   moveStepValid = false;
+        float  moveStepX = 0.0f, moveStepY = 0.0f, moveStepZ = 0.0f;
+        bool   moveStepNearValid = false;
+        float  moveStepNearX = 0.0f, moveStepNearY = 0.0f, moveStepNearZ = 0.0f;
         // [2026-10-25 站长口径] "跑通一个阶段就把这段路存下来"：
         //   recStage = 正在记录的 stage；recPath = 这段路实际走过的路点；
         //   stage 推进（= 这一段跑通了）就把 recPath 存库（verified=1），以后懒加载也能直接沿它走。
@@ -5293,6 +5301,92 @@ namespace dungeonroute
             return true;
         }
         return false;
+    }
+
+    // [DUNGEONMOVE 2026-11-02 站长口径] **副本内所有移动统一走 PathFinder，禁止直线移动**。
+    //   为什么不能直接把坐标丢给引擎：
+    //     · MovementAction::MoveTo 对 > AiPlayerbot.SightDistance(60) 的目标会退到
+    //       sTravelNodeMap 旅行节点图（副本内没有旅行节点）⇒ 空路径 ⇒ 返回 0（555 实测坦克
+    //       在 130 码外拉怪位与 100 码之间来回，整轮 0 推进）；
+    //     · 直接 MovePoint 到直线坐标会穿地形/穿门，卡在墙里。
+    //   本函数：PathFinder(mmap) 算路径 → 取"沿路径 ≤ maxStep 码"的那个路径点 → MovePoint 过去；
+    //   下一次调用继续沿路径走下一段。空路径/不可达 ⇒ 返回 false 并打 [DUNGEONMOVE]，
+    //   **跳波/换目标由调用方决定，本函数绝不做直线兜底、也没有任何时间兜底**。
+    inline bool PathMoveTo(Player* bot, float x, float y, float z, float maxStep, char const* why)
+    {
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
+            return false;
+        Map* map = bot->GetMap();
+        if (!map)
+            return false;
+
+        PathFinder pf(bot);
+        bool const ok = pf.calculate(x, y, z);
+        uint32 pathLen = 0;
+        uint32 stepIdx = 0;
+        float endDist = -1.0f;
+        float tx = x, ty = y, tz = z;
+        if (ok)
+        {
+            auto const& pts = pf.getPath();
+            pathLen = uint32(pts.size());
+            if (!pts.empty())
+            {
+                float const bdx = pts.back().x - x, bdy = pts.back().y - y, bdz = pts.back().z - z;
+                endDist = std::sqrt(bdx * bdx + bdy * bdy + bdz * bdz);
+
+                // 沿路径累加，取不超过 maxStep 的最远点；路径第一点常常就是自己（dd≈0）⇒ 跳过。
+                float acc = 0.0f;
+                float cx = bot->GetPositionX(), cy = bot->GetPositionY(), cz = bot->GetPositionZ();
+                bool have = false;
+                for (size_t i = 0; i < pts.size(); ++i)
+                {
+                    float const ddx = pts[i].x - cx, ddy = pts[i].y - cy, ddz = pts[i].z - cz;
+                    float const dd = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                    if (dd < 0.5f)
+                        continue;                                  // 起点/重复点
+                    if (have && acc + dd > maxStep)
+                        break;
+                    acc += dd; cx = pts[i].x; cy = pts[i].y; cz = pts[i].z;
+                    tx = pts[i].x; ty = pts[i].y; tz = pts[i].z;
+                    stepIdx = uint32(i);
+                    have = true;
+                }
+                if (!have)                                       // 整条路径都在 0.5 码内 ⇒ 已在目标
+                {
+                    tx = pts.back().x; ty = pts.back().y; tz = pts.back().z;
+                }
+            }
+        }
+
+        bool const ret = ok && pathLen > 0;
+        if (ret)
+            bot->GetMotionMaster()->MovePoint(0, tx, ty, tz);
+
+        // [DUNGEONMOVE] 失败必打；成功 10 秒/bot 一条（不含时间兜底，只是日志节流）。
+        {
+            static std::mutex s_lock;
+            static std::unordered_map<uint32, uint32> s_lastMs;
+            uint32 const raw = WorldTimer::getMSTime();
+            uint32 const nowMs = raw ? raw : 1;
+            bool due = false;
+            {
+                std::lock_guard<std::mutex> guard(s_lock);
+                uint32 const key = bot->GetGUIDLow();
+                auto it = s_lastMs.find(key);
+                if (it == s_lastMs.end() || WorldTimer::getMSTimeDiff(it->second, nowMs) >= 10000)
+                {
+                    due = true;
+                    s_lastMs[key] = nowMs;
+                }
+            }
+            if (due || !ret)
+                sLog.outError("[DUNGEONMOVE] %s why=%s map=%u pathlen=%u step=%u target_dist=%.1f step_dist=%.1f ret=%d endDist=%.1f pos=(%.1f,%.1f,%.1f)",
+                    bot->GetName(), why ? why : "-", map->GetId(), pathLen, stepIdx,
+                    bot->GetDistance(x, y, z), bot->GetDistance(tx, ty, tz), ret ? 1 : 0, endDist,
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        }
+        return ret;
     }
 
     // [DRIVEFAIL 2026-11-02] 可观测性补丁：ShouldDrive() 每处 return false 都打一条带"门名"的日志。

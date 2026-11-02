@@ -202,41 +202,12 @@ bool DungeonRouteMoveAction::Execute(Event& event)
             uint32(dungeonroute::CurrentOrd(bot, *route)), extra.c_str());
     };
 
-    // [ROUTEMOVE] 所有走位都从这里过：把 MoveTo 的返回值收上来，失败打 move-failed(ret=0)，
-    //   成功每 5 秒打一次 dist 变化（prev -> now）。返回值原样返回给调用点，判断逻辑不变。
+    // [DUNGEONMOVE 2026-11-02 站长口径] 本动作的所有走位统一走 `dungeonroute::PathMoveTo`
+    //   （PathFinder 算路径 → 截 ≤45 码路径点 → MovePoint 到该点），不再直接 MoveTo/直线。
+    //   失败由 PathMoveTo 打 [DUNGEONMOVE]（含 pathlen/endDist），这里只透传返回值。
     auto doMove = [&](float x, float y, float z, char const* why) -> bool
     {
-        bool const ret = MoveTo(map->GetId(), x, y, z);
-        dungeonroute::BotState& st = dungeonroute::StateOf(bot);
-        uint32 const raw = WorldTimer::getMSTime();
-        uint32 const nowMs = raw ? raw : 1;
-        float const dist = bot->GetDistance(x, y, z);
-        if (!ret)
-        {
-            if (!st.routeMoveLogAt || WorldTimer::getMSTimeDiff(st.routeMoveLogAt, nowMs) >= 10000)
-            {
-                st.routeMoveLogAt = nowMs;
-                sLog.outError("[ROUTEMOVE] %s reason=move-failed why=%s ret=0 map=%u inst=%u to=(%.1f,%.1f,%.1f) dist=%.1f pos=(%.1f,%.1f,%.1f) inCombat=%d",
-                    bot->GetName(), why, map->GetId(), map->GetInstanceId(),
-                    x, y, z, dist, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                    bot->IsInCombat() ? 1 : 0);
-            }
-            return ret;
-        }
-        if (!st.routeMoveOkAt || WorldTimer::getMSTimeDiff(st.routeMoveOkAt, nowMs) >= 5000)
-        {
-            float const prev = st.routeMoveLastDist;
-            st.routeMoveOkAt = nowMs;
-            st.routeMoveLastDist = dist;
-            sLog.outError("[ROUTEMOVE] %s reason=moving-ok why=%s dist=%.1f->%.1f delta=%.1f pos=(%.1f,%.1f) curOrd=%u",
-                bot->GetName(), why, prev >= 0.0f ? prev : dist, dist,
-                prev >= 0.0f ? (prev - dist) : 0.0f,
-                bot->GetPositionX(), bot->GetPositionY(),
-                uint32(dungeonroute::CurrentOrd(bot, *route)));
-        }
-        else
-            st.routeMoveLastDist = dist;
-        return ret;
+        return dungeonroute::PathMoveTo(bot, x, y, z, 45.0f, why);
     };
 
     // [2026-10-23 站长口径] 本图"要躲的怪"（无敌+击飞类）灌进引擎自带的 avoid creature list，
@@ -419,18 +390,13 @@ bool DungeonRouteMoveAction::Execute(Event& event)
         }
     }
 
-    // [2026-10-19 站长口径] 完全取消自动“跳跃推进”，统一 mmap 寻路：
-    //   目标太远/不同层时不跳，交给 mmap；真走不过去由卡住保护/波次放弃处理。
-    // [2026-10-23 站长口径] 不完整路径的收束：
-    //   以前"走到不完整路径末端"就到头了，没有后续判定 ⇒ 队伍会朝一个永远到不了的目标无限走
-    //   （实测 552 三组追 140–170 码外目标 20 分钟）。
-    //   现在：每 1.5 秒算一次路径；
-    //     · 路径不完整（末端离目标 > 容差）且**还没到末端** ⇒ 先走到末端；
-    //     · 已在末端（<=8 码）再算一次仍不完整 ⇒ 判定"走到头也不可达"，把该波/boss 跳过。
+    // [DUNGEONMOVE 2026-11-02 站长口径] 副本内移动一律 PathFinder（见 dungeonroute::PathMoveTo）。
+    //   这里保留"1.5 秒重算一次路径"只为**不可达判定**（path-none / path-incomplete / path-deadend），
+    //   真正的走位交给 PathMoveTo 自己分段；段间不再需要本动作保存 moveStep 状态。
     {
         dungeonroute::BotState& st = dungeonroute::StateOf(bot);
         uint32 const nowMs = WorldTimer::getMSTime();
-    bool const needCheck = (st.pathTargetGuid != target.guid) || !st.pathCheckAt ||
+        bool const needCheck = (st.pathTargetGuid != target.guid) || !st.pathCheckAt ||
             WorldTimer::getMSTimeDiff(st.pathCheckAt, nowMs ? nowMs : 1) >= 1500;
         if (needCheck)
         {
@@ -464,75 +430,77 @@ bool DungeonRouteMoveAction::Execute(Event& event)
                         " tg=" + std::to_string(target.guid) + " tol=" + std::to_string(uint32(tol)));
 
                 float const toEnd = bot->GetDistance(ex, ey, ez);
-                if (toEnd > 8.0f)
-                    return doMove(ex, ey, ez, "path-to-end");      // 先走到不完整路径的末端
-
-                // 已在末端：再确认一次（从末端能不能走到目标）
-                PathFinder pf2(bot);
-                bool const ok2 = pf2.calculate(target.px, target.py, target.pz);
-                float end2 = 1e9f;
-                if (ok2)
+                if (toEnd <= 8.0f)
                 {
-                    auto& p2 = pf2.getPath();
-                    if (!p2.empty())
+                    // 已在末端：再确认一次（从末端能不能走到目标）
+                    PathFinder pf2(bot);
+                    bool const ok2 = pf2.calculate(target.px, target.py, target.pz);
+                    float end2 = 1e9f;
+                    if (ok2)
                     {
-                        Vector3 const& e2 = p2.back();
-                        float const dx = e2.x - target.px, dy = e2.y - target.py, dz = e2.z - target.pz;
-                        end2 = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    }
-                }
-                if (ok2 && end2 <= tol)
-                    return doMove(target.px, target.py, target.pz, "path-revalidate");
-
-                failLog("path-deadend", " endDist=" + std::to_string(uint32(endDist)) +
-                    " end2=" + std::to_string(uint32(end2 > 1e8f ? 0.0f : end2)) +
-                    " tg=" + std::to_string(target.guid));
-
-                // [2026-10-24 站长口径] 已删除 DIRECTMOVE 兜底：直线 MovePoint 只是掩盖问题，不解决"
-                //   "mmap 不可达"这个根因。不可达的怪应该在数据层**一开始就跳过**（ai_playerbot_unreachable）。
-
-                if (target.boss)
-                {
-                    dungeonroute::MarkBossSkipped(bot, target.guid);
-                    sLog.outError("[DUNGEONROUTE] %s boss=%u 走到路径末端仍不可达（endDist=%.0f）⇒ 跳过",
-                        bot->GetName(), target.guid, endDist);
-                }
-                else if (target.ord)
-                {
-                    dungeonroute::MarkSkipped(bot, target.ord, "path dead end");
-                    sLog.outError("[DUNGEONROUTE] %s 波 ord=%u 走到路径末端仍不可达（endDist=%.0f）⇒ 跳过",
-                        bot->GetName(), uint32(target.ord), endDist);
-                }
-                else
-                {
-                    // [2026-10-25 修] target.guid == 0 ⇒ 这是"固化路线的路点"（不是怪本身）。
-                    //   走到路径末端还到不了 ⇒ 把这个路点拉黑跳过，下次换下一个点，
-                    //   否则坦克会每 tick 盯同一个到不了的点、原地钉死（实测 dist 一直不变）。
-                    if (target.guid == 0)
-                    {
-                        dungeonroute::SkipPathNodeAt(map->GetId(), target.px, target.py, target.pz);
-                        return false;
-                    }
-                    if (Creature* cc = map->GetCreature(target.guid))
-                    {
-                        if (!st.deadEndLogAt ||
-                            WorldTimer::getMSTimeDiff(st.deadEndLogAt, WorldTimer::getMSTime()) >= 5000)
+                        auto& p2 = pf2.getPath();
+                        if (!p2.empty())
                         {
-                            st.deadEndLogAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-                            sLog.outError("[DUNGEONROUTE] %s 拉怪位不可达（endDist=%.0f）⇒ 改为朝怪本体走 %s(entry=%u guid=%u)",
-                                bot->GetName(), endDist, cc->GetName(), cc->GetEntry(), target.guid);
+                            Vector3 const& e2 = p2.back();
+                            float const dx = e2.x - target.px, dy = e2.y - target.py, dz = e2.z - target.pz;
+                            end2 = std::sqrt(dx * dx + dy * dy + dz * dz);
                         }
-                        return doMove(cc->GetPositionX(), cc->GetPositionY(), cc->GetPositionZ(), "pull-unreachable-mob");
                     }
-                    sLog.outError("[DUNGEONROUTE] %s 拉怪位不可达且怪已不在网格 guid=%u ⇒ 换目标",
-                        bot->GetName(), target.guid);
+                    if (ok2 && end2 <= tol)
+                        return doMove(target.px, target.py, target.pz, "path-revalidate");
+
+                    failLog("path-deadend", " endDist=" + std::to_string(uint32(endDist)) +
+                        " end2=" + std::to_string(uint32(end2 > 1e8f ? 0.0f : end2)) +
+                        " tg=" + std::to_string(target.guid));
+
+                    // [2026-10-24 站长口径] 已删除 DIRECTMOVE 兜底：直线 MovePoint 只是掩盖问题，不解决"
+                    //   "mmap 不可达"这个根因。不可达的怪应该在数据层**一开始就跳过**（ai_playerbot_unreachable）。
+
+                    if (target.boss)
+                    {
+                        dungeonroute::MarkBossSkipped(bot, target.guid);
+                        sLog.outError("[DUNGEONROUTE] %s boss=%u 走到路径末端仍不可达（endDist=%.0f）⇒ 跳过",
+                            bot->GetName(), target.guid, endDist);
+                    }
+                    else if (target.ord)
+                    {
+                        dungeonroute::MarkSkipped(bot, target.ord, "path dead end");
+                        sLog.outError("[DUNGEONROUTE] %s 波 ord=%u 走到路径末端仍不可达（endDist=%.0f）⇒ 跳过",
+                            bot->GetName(), uint32(target.ord), endDist);
+                    }
+                    else
+                    {
+                        // [2026-10-25 修] target.guid == 0 ⇒ 这是"固化路线的路点"（不是怪本身）。
+                        //   走到路径末端还到不了 ⇒ 把这个路点拉黑跳过，下次换下一个点，
+                        //   否则坦克会每 tick 盯同一个到不了的点、原地钉死（实测 dist 一直不变）。
+                        if (target.guid == 0)
+                        {
+                            dungeonroute::SkipPathNodeAt(map->GetId(), target.px, target.py, target.pz);
+                            return false;
+                        }
+                        if (Creature* cc = map->GetCreature(target.guid))
+                        {
+                            if (!st.deadEndLogAt ||
+                                WorldTimer::getMSTimeDiff(st.deadEndLogAt, WorldTimer::getMSTime()) >= 5000)
+                            {
+                                st.deadEndLogAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                                sLog.outError("[DUNGEONROUTE] %s 拉怪位不可达（endDist=%.0f）⇒ 改为朝怪本体走 %s(entry=%u guid=%u)",
+                                    bot->GetName(), endDist, cc->GetName(), cc->GetEntry(), target.guid);
+                            }
+                            return doMove(cc->GetPositionX(), cc->GetPositionY(), cc->GetPositionZ(), "pull-unreachable-mob");
+                        }
+                        sLog.outError("[DUNGEONROUTE] %s 拉怪位不可达且怪已不在网格 guid=%u ⇒ 换目标",
+                            bot->GetName(), target.guid);
+                    }
+                    return false;
                 }
-                return false;
+                // 还没到不完整路径的末端 ⇒ 交给下面的 PathMoveTo 朝目标一段段走
             }
         }
     }
 
-    return doMove(target.px, target.py, target.pz, "target");
+    // [DUNGEONMOVE] 统一走位：PathFinder 分段（≤45 码），空路径由 PathMoveTo 打日志并返回 false。
+    return doMove(target.px, target.py, target.pz, "dungeon route move");
 }
 
 bool DungeonRoutePullAction::isPossible()
@@ -608,9 +576,9 @@ bool DungeonRoutePullAction::Execute(Event& event)
             }
             else if (dOverride > 3.0f)
             {
-                // 还没站上去：先走到安全点/挪位点
-                bot->GetMotionMaster()->MovePoint(0, ost.standOverrideX, ost.standOverrideY,
-                    ost.standOverrideZ);
+                // 还没站上去：先走到安全点/挪位点（[DUNGEONMOVE] 副本内一律 PathFinder 分段走位）
+                dungeonroute::PathMoveTo(bot, ost.standOverrideX, ost.standOverrideY,
+                    ost.standOverrideZ, 45.0f, "stand-override");
                 if (Unit* v = bot->GetVictim())
                     bot->SetFacingToObject(v);
                 return true;
@@ -701,7 +669,7 @@ bool DungeonRoutePullAction::Execute(Event& event)
                 pst.standOverrideZ = bot->GetPositionZ();
                 pst.standOverrideUntil = WorldTimer::getMSTime() + 120000;   // 2 分钟内不回原拉怪位
                 pst.safePullPoint = true;            // [2026-10-25 修] 安全点=本次拉怪的站位点
-                bot->GetMotionMaster()->MovePoint(0, bestX, bestY, bot->GetPositionZ());
+                dungeonroute::PathMoveTo(bot, bestX, bestY, bot->GetPositionZ(), 45.0f, "safe-pull-point");
                 if (Unit* v = bot->GetVictim())
                     bot->SetFacingToObject(v);
                 dtelemetry::Event("PULLSAFE", dungeonroute::TeleKeyBot(bot),
@@ -938,7 +906,7 @@ bool DungeonRoutePullAction::Execute(Event& event)
             }
             if (found && bot->GetDistance(bestX, bestY, bot->GetPositionZ()) > 4.0f)
             {
-                bot->GetMotionMaster()->MovePoint(0, bestX, bestY, bot->GetPositionZ());
+                dungeonroute::PathMoveTo(bot, bestX, bestY, bot->GetPositionZ(), 45.0f, "tank-reposition");
                 sLog.outError("[PULLBACK] %s 弓箭手 %s 距离 %.1f < %.0f ⇒ 绕到后退落点最少怪的一侧 (%.0f,%.0f) 再打（该方向落点附近怪=%u）",
                     bot->GetName(), creature->GetName(), dNow, pb.dist, bestX, bestY, bestAdds);
                 return true;
@@ -1075,7 +1043,7 @@ bool DungeonRoutePullAction::Execute(Event& event)
     {
         bot->Attack(creature, true);
         if (distNow > 5.0f)
-            bot->GetMotionMaster()->MovePoint(0, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+            dungeonroute::PathMoveTo(bot, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), 45.0f, "tank-engage");
         sLog.outError("[ENGAGE] %s 强制开怪 target=%s(entry=%u guid=%u) dist=%.1f ord=%u",
             bot->GetName(), creature->GetName(), creature->GetEntry(), target.guid, distNow, uint32(target.ord));
         dungeonroute::PullBegin(bot, *route, target);
@@ -1086,7 +1054,7 @@ bool DungeonRoutePullAction::Execute(Event& event)
     {
         st.approachGuid = target.guid;
         st.approachAt = failNowMs ? failNowMs : 1;
-        bot->GetMotionMaster()->MovePoint(0, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+        dungeonroute::PathMoveTo(bot, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), 45.0f, "tank-approach");
         return true;
     }
 
@@ -1401,8 +1369,8 @@ bool DungeonTankTauntAction::Execute(Event& event)
     // ② 不在近战范围就走过去（Attack 已经挂着，进范围立刻打）
     if (!bot->CanReachWithMeleeAttack(best))
     {
-        bot->GetMotionMaster()->MovePoint(0, best->GetPositionX(), best->GetPositionY(),
-            best->GetPositionZ());
+        dungeonroute::PathMoveTo(bot, best->GetPositionX(), best->GetPositionY(),
+            best->GetPositionZ(), 45.0f, "assist-melee");
         moved = true;
     }
     if (bot->GetVictim() != best)
@@ -1492,8 +1460,8 @@ bool DungeonTankRepositionAction::Execute(Event& event)
         float const dPull = bot->GetDistance(rst.standOverrideX, rst.standOverrideY, rst.standOverrideZ);
         if (dPull > 4.0f)
         {
-            bot->GetMotionMaster()->MovePoint(0, rst.standOverrideX, rst.standOverrideY,
-                rst.standOverrideZ);
+            dungeonroute::PathMoveTo(bot, rst.standOverrideX, rst.standOverrideY,
+                rst.standOverrideZ, 45.0f, "tank-reposition");
             if (!rst.reposFailAt || WorldTimer::getMSTimeDiff(rst.reposFailAt, nowMs ? nowMs : 1) >= 5000)
             {
                 rst.reposFailAt = nowMs ? nowMs : 1;
@@ -1592,7 +1560,7 @@ bool DungeonTankRepositionAction::Execute(Event& event)
     rst.standOverrideZ = bot->GetPositionZ();
     rst.standOverrideUntil = nowMs + 120000;
 
-    bot->GetMotionMaster()->MovePoint(0, bestX, bestY, bot->GetPositionZ());
+    dungeonroute::PathMoveTo(bot, bestX, bestY, bot->GetPositionZ(), 45.0f, "tank-reposition");
     if (Unit* tgt = bot->GetVictim())
         bot->SetFacingToObject(tgt);
 
@@ -1947,7 +1915,7 @@ namespace
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), &stats);
         if (spot.ok)
         {
-            bot->GetMotionMaster()->MovePoint(0, spot.x, spot.y, spot.z);
+            dungeonroute::PathMoveTo(bot, spot.x, spot.y, spot.z, 45.0f, "tank-aoe-spot");
             sLog.outError("[CASTERPOS] %s 目标 %s(entry=%u) 路径不完整（d=%.1f type=%u）=> 卡视野退到 (%.0f,%.0f)",
                 bot->GetName(), v->GetName(), v->GetEntry(), d, uint32(pt), spot.x, spot.y);
             return true;
@@ -1963,7 +1931,7 @@ namespace
         float nz = 0.0f;
         if (NavMeshZ(bot->GetMap(), tx, ty, bot->GetPositionZ(), nz))
         {
-            bot->GetMotionMaster()->MovePoint(0, tx, ty, nz);
+            dungeonroute::PathMoveTo(bot, tx, ty, nz, 45.0f, "tank-aoe-spot");
             sLog.outError("[CASTERPOS] %s 目标 %s(entry=%u) 走不通且无卡视野点（d=%.1f）=> 往后拉 10 码到 (%.0f,%.0f)",
                 bot->GetName(), v->GetName(), v->GetEntry(), d, tx, ty);
             return true;
@@ -2064,8 +2032,8 @@ bool DungeonTankEngageAction::Execute(Event& event)
             {
                 float const dm = bot->GetDistance(best);
                 if (!bot->CanReachWithMeleeAttack(best))
-                    bot->GetMotionMaster()->MovePoint(0, best->GetPositionX(), best->GetPositionY(),
-                        best->GetPositionZ());
+                    dungeonroute::PathMoveTo(bot, best->GetPositionX(), best->GetPositionY(),
+                        best->GetPositionZ(), 45.0f, "tank-engage");
                 if (bot->GetVictim() != best)
                     bot->Attack(best, true);
                 uint32 const tauntId2 = (bot->getClass() == CLASS_WARRIOR) ? 355
@@ -2130,7 +2098,7 @@ bool DungeonTankEngageAction::Execute(Event& event)
                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), &stats);
             if (spot.ok)
             {
-                bot->GetMotionMaster()->MovePoint(0, spot.x, spot.y, spot.z);
+                dungeonroute::PathMoveTo(bot, spot.x, spot.y, spot.z, 45.0f, "tank-aoe-spot");
                 sLog.outError("[ENGAGE2] %s 卡视野：%s(entry=%u) 距 %.0f 码不跟过来 => 退到 (%.0f,%.0f) 断视线",
                     bot->GetName(), best->GetName(), best->GetEntry(), d, spot.x, spot.y);
                 return true;
@@ -2175,7 +2143,7 @@ bool DungeonTankEngageAction::Execute(Event& event)
     }
     bot->Attack(best, true);
     if (bot->GetDistance(best) > 5.0f)
-        bot->GetMotionMaster()->MovePoint(0, best->GetPositionX(), best->GetPositionY(), best->GetPositionZ());
+        dungeonroute::PathMoveTo(bot, best->GetPositionX(), best->GetPositionY(), best->GetPositionZ(), 45.0f, "tank-engage");
     sLog.outError("[ENGAGE2] %s 救场：%s(entry=%u) 在打队友，坦克接手（距 %.1f，威胁差 %u）",
         bot->GetName(), best->GetName(), best->GetEntry(), bot->GetDistance(best), worstDeficit);
     return true;
