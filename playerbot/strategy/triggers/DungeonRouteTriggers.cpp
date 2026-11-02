@@ -129,10 +129,17 @@ bool DungeonRoutePullTrigger::IsActive()
         float const dStand = bot->GetDistance(ex, ey, ez);
         float const dPoint = bot->GetDistance(target.px, target.py, target.pz);
         bool const atStand = safePt && dStand <= dungeonroute::AT_PULL_POINT_DIST;
-        return atStand || dPoint <= dungeonroute::AT_PULL_POINT_DIST;
+        if (atStand || dPoint <= dungeonroute::AT_PULL_POINT_DIST)
+            return true;                       // ① 已到拉点：原行为
+        // [2026-11-02 站长口径] ② 路标/入场目标（`FindTargetNearest` 现场没活怪时回退的 boss 刷点/入场点）
+        //   也要放行到动作体：动作体第一件事就是 `IsLandmarkTarget` ⇒ return false + `[PULLSKIP]`。
+        //   否则路标常在几百码外，触发器恒 false ⇒ `DungeonRoutePullAction::Execute` 永远不执行，
+        //   连带 PULLWHY/PULLCOST/PULLPHASE/[PATROL] 全 0（553 实测）。
+        //   放行范围只有"坦克 + 驱动者"（上面 ShouldDrive 已过滤），不会让所有 bot 每 tick 进动作体。
+        if (dungeonroute::IsLandmarkTarget(bot, *route, map, target))
+            return true;
+        return false;                          // ③ 其余情况保持原行为
     }
-
-    return bot->GetDistance(target.px, target.py, target.pz) <= dungeonroute::AT_PULL_POINT_DIST;
 }
 
 

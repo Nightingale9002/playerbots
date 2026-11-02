@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // ---------------------------------------------------------------------------
 // [副本推进 2026-10-18 站长口径] 运行期"按波推进"（**只对 verified=1 的图生效**）
@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <mutex>       // [2026-10-25] 固化路线生成的跨线程互斥
 #include <unordered_map>   // [DRIVEFAIL 2026-11-02] ShouldDrive 失败原因的节流表（guidLow -> 上次打印时刻）
+#include <cstdlib>         // [2026-11-02] 解析 patrol_window.linked_ord_list 用 strtoul
 
 namespace dungeonroute
 {
@@ -340,6 +341,40 @@ namespace dungeonroute
             float dist = 40.0f;   // 把战斗位置拉到离它这么远
         };
         std::vector<PullBack> pullBacks;
+        // [2026-11-02 站长口径] 巡逻相位表（只读，表 `ai_playerbot_pull_timing`，离线算好）：
+        //   每波"等到最佳相位时**仍然不可避免**的 add 数 / 最佳相位时刻 / 该波的巡逻周期"。
+        //   为什么要它：巡逻周期是几十秒级（平均 46.8s、最大 442s），运行时只有 {2,4,6,8} 秒前瞻，
+        //   跨不过一个完整周期 ⇒ 永远"再等 2 秒更便宜"却等不到便宜的时刻 = "相位做了没效果"的根因。
+        struct PullTiming
+        {
+            uint32 bestCost = 0;        // best_cost：最佳相位下仍会带的 add 数（0 = 完全不 add）
+            uint32 bestPhaseMs = 0;     // best_phase_ms：从现在起等多久到最佳相位
+            uint32 cycleMs = 0;         // cycle_ms：该波巡逻周期（仅日志/诊断用）
+        };
+        std::map<uint32, PullTiming> pullTiming;   // ord -> 相位（没有该波就不在表里）
+
+        // [2026-11-02 站长口径] 巡逻"顺手拉"窗口（只读，表 `ai_playerbot_patrol_window`，离线算好）：
+        //   巡逻组会路过某个静止波拉怪点时，多久后会进入威胁圈（phase_ms）、巡逻周期（cycle_ms）、
+        //   这条路径会碰到的**全部**静止波 ord（linked_ord_list）。
+        //   safe_static / near_waves_static 是**静态上界**（按刷点算，不考虑清没清）⇒ 运行时必须用
+        //   "仍有活怪的波"重算（见 EvalPatrolWindow / CountAliveWaves），已清的不算。
+        struct PatrolWindow
+        {
+            uint32 groupKey = 0;           // 数据侧 group_key（= `ai_playerbot_dungeon_route.group_id`，多数就是 spawn group Id）
+            uint16 ord = 0;                // 就近的静止波
+            uint32 phaseMs = 0;            // 从现在起多久后巡逻组进威胁圈
+            uint32 cycleMs = 0;            // 该巡逻组的巡逻周期
+            float minDist = 0.0f;          // 离线算的最近距离（仅参考）
+            uint8 safeStatic = 0;          // 静态口径"不连锁"（运行时不用它，用 effective_safe）
+            uint16 nearWavesStatic = 0;    // 静态口径附近活波数（运行时不用）
+            uint16 linkedWavesTotal = 0;
+            std::vector<uint16> linkedOrds;   // 解析后的 linked_ord_list
+        };
+        std::map<uint32, std::vector<PatrolWindow>> patrolWindows;   // ord -> 巡逻窗口列表
+        // [2026-11-02] DB guid -> 数据侧 group_id：
+        //   巡逻窗口按 group_key 找成员时必须**按数据口径**匹配（缓存副本里的怪大多走 dynguid，
+        //   CreatureGroup 只对真 spawn group 有效，singleton 的 group_id = map*100000+seq 对不上）。
+        std::map<uint32, uint32> guidGroup;
         uint16 maxOrd = 0;
     };
 
@@ -396,6 +431,9 @@ namespace dungeonroute
         // [2026-10-25 站长口径] 开怪准入：等"代价最小的那一刻"再拉。
         //   存的是**等到什么时候**（不是节流）：到点前不再重算，避免每 tick 把等待时刻往后推。
         uint32 pullWaitUntil = 0;
+
+        // [2026-11-02 站长口径] 远程起手/卡视野后拉 的日志节流（10 秒/bot）
+        uint32 pullStanceLogAt = 0;
         // [GHOST-FIGHT 2026-10-27] 幽灵战斗（顶着战斗标记但没有任何交战）的确认起点；0 = 不在该状态
         uint32 ghostCombatSince = 0;
         // [2026-10-28 站长口径] "全员一起行动"：非战斗时有人阵亡/掉队就停住**一直等**（不设超时）；
@@ -643,6 +681,7 @@ namespace dungeonroute
                 Member m; m.guid = guid; m.entry = entry;
                 w.members.push_back(m);
                 route.guidOrd[guid] = ord;
+                route.guidGroup[guid] = gid;   // [2026-11-02] 巡逻窗口按 group_key 找成员用
                 if (ord > route.maxOrd)
                     route.maxOrd = ord;
             } while (rows->NextRow());
@@ -670,6 +709,65 @@ namespace dungeonroute
             } while (cwrules->NextRow());
         }
 
+
+        // [2026-11-02 站长口径] 巡逻相位表（**只读**，不改表）：每波的 best_cost / best_phase_ms / cycle_ms。
+        //   离线按刷怪组 + 巡逻周期算好；运行时只用来决定"这波要不要等最佳相位"（见 PullAdmissionDelayMs）。
+        //   表里没有的波（例：555 走位骷髅波、547 俘虏）⇒ 不进 map，调用方退回原来的 8 秒前瞻。
+        std::unique_ptr<QueryResult> ptRows = WorldDatabase.PQuery(
+            "SELECT ord, best_cost, best_phase_ms, cycle_ms FROM `ai_playerbot_pull_timing` WHERE map = '%u'", mapId);
+        if (ptRows)
+        {
+            do
+            {
+                Field* f = ptRows->Fetch();
+                MapRoute::PullTiming t;
+                t.bestCost = f[1].GetUInt32();
+                t.bestPhaseMs = f[2].GetUInt32();
+                t.cycleMs = f[3].GetUInt32();
+                route.pullTiming[f[0].GetUInt32()] = t;
+            } while (ptRows->NextRow());
+        }
+
+        // [2026-11-02 站长口径] 巡逻"顺手拉"窗口（**只读**，不改表）：按 ord 索引，供拉怪点决策。
+        //   解析 linked_ord_list（"1,4,7"）。表里没有的波 ⇒ 不参与（照常拉静止波）。
+        std::unique_ptr<QueryResult> pwRows = WorldDatabase.PQuery(
+            "SELECT `group_key`, `ord`, `phase_ms`, `cycle_ms`, `min_dist`, `safe_static`, "
+            "`near_waves_static`, `linked_waves_total`, `linked_ord_list` "
+            "FROM `ai_playerbot_patrol_window` WHERE `map` = '%u'", mapId);
+        if (pwRows)
+        {
+            do
+            {
+                Field* f = pwRows->Fetch();
+                MapRoute::PatrolWindow w;
+                w.groupKey = f[0].GetUInt32();
+                w.ord = uint16(f[1].GetUInt32());
+                w.phaseMs = f[2].GetUInt32();
+                w.cycleMs = f[3].GetUInt32();
+                w.minDist = f[4].GetFloat();
+                w.safeStatic = uint8(f[5].GetUInt32());
+                w.nearWavesStatic = uint16(f[6].GetUInt32());
+                w.linkedWavesTotal = uint16(f[7].GetUInt32());
+                std::string list = f[8].GetCppString();
+                size_t p = 0;
+                while (p < list.size())
+                {
+                    size_t q = list.find(',', p);
+                    std::string one = list.substr(p, q == std::string::npos ? std::string::npos : q - p);
+                    if (!one.empty())
+                    {
+                        uint16 const o = uint16(std::strtoul(one.c_str(), nullptr, 10));
+                        if (o)
+                            w.linkedOrds.push_back(o);
+                    }
+                    if (q == std::string::npos)
+                        break;
+                    p = q + 1;
+                }
+                if (w.ord)
+                    route.patrolWindows[w.ord].push_back(w);
+            } while (pwRows->NextRow());
+        }
 
         // [2026-10-23] 无敌+击飞类怪：加载"要躲"的 entry 列表（[2026-10-28] 带自定义危险半径）
         std::unique_ptr<QueryResult> avoidRows = WorldDatabase.PQuery(
@@ -1136,6 +1234,45 @@ namespace dungeonroute
         return false;
     }
 
+    // [2026-11-02 站长口径] 巡逻窗口的 effective_near：给定 ord 列表里**仍有活怪的波**数。
+    //   判据与取目标/推进完全一致（WaveHasAlive → MemberCreature → map->GetCreature(DB guid)），
+    //   已清掉的波不算 ⇒ 表里的 safe_static（静态上界）只能当参考、不能直接用。
+    inline uint32 CountAliveWaves(Map* map, MapRoute const& route, std::vector<uint16> const& ords)
+    {
+        uint32 n = 0;
+        for (uint16 o : ords)
+        {
+            auto it = route.waves.find(o);
+            if (it != route.waves.end() && WaveHasAlive(map, it->second))
+                ++n;
+        }
+        return n;
+    }
+
+    // [2026-11-02 站长口径] "路标目标"≠"拉怪目标"：`FindTargetNearest` 在**现场没有活怪**时会回退成
+    //   用 boss 刷点/入场点当路标（`out.guid = 0; out.boss = true; out.hasPullPoint = true`）。
+    //   这种目标只是"走过去"的走位目标，**不能**进拉怪准入（相位/巡逻窗口/PullCost 都要求真有怪要拉）。
+    //   判据：guid == 0（纯路标）⇒ 是；boss 目标 ⇒ 该 boss 与它所属波当下都没有活怪才算路标。
+    //   实测（553）：路标 dist=359.8 被当成拉怪点 ⇒ 整轮 `PULLWHY/PULLCOST/PULLPHASE/[PATROL]` 全 0 条。
+    inline bool IsLandmarkTarget(Player* bot, MapRoute const& route, Map* map, Target const& t)
+    {
+        (void)bot;
+        if (t.guid == 0)
+            return true;                       // 入场点 / 连接点 / 纯路标
+        if (!t.boss)
+            return false;                      // 普通波目标：真的要去拉
+        if (Creature* c = map ? map->GetCreature(t.guid) : nullptr)
+            if (c->IsAlive() && c->IsInWorld())
+                return false;                  // boss 已加载且活着 ⇒ 真的去拉
+        if (t.ord)
+        {
+            auto wit = route.waves.find(t.ord);
+            if (wit != route.waves.end() && WaveHasAlive(map, wit->second))
+                return false;                  // 该波还有活怪 ⇒ 目标有效
+        }
+        return true;                           // boss 没加载 / 没活怪 ⇒ 只是"走过去"
+    }
+
     // [2026-10-24 站长口径] "不能攻击的目标不该算一波怪" —— 假人（Arcane Warder Target）、
     //   友好 NPC、小动物、飞行/无敌脚本单位都不该阻塞波次推进。
     //   WaveHasAlive 版本没有 bot 指针，这里用"没有可攻击目标"的通用判据（CanAttack 需要 bot）。
@@ -1318,7 +1455,8 @@ namespace dungeonroute
             CreatureInfo const* ci = c->GetCreatureInfo();
             if (ci && ci->Rank >= CREATURE_ELITE_NORMAL)
                 w = SAFETY_W_ELITE;
-            if (IsRouteBoss(bot->GetMapId(), c->GetGUIDLow()))
+            // [2026-11-02] 查表用 DB guid（IsRouteBoss 查的是 ai_playerbot_boss_spawn 的刷点 guid）
+            if (IsRouteBoss(bot->GetMapId(), c->GetDbGuid()))
                 w = SAFETY_W_BOSS;
             float const add = w * (R - d) / R;
             // [2026-10-25 站长口径] **只有确实在巡逻的怪**才允许放宽（它会走开）；
@@ -1517,16 +1655,47 @@ namespace dungeonroute
 
     // [2026-10-25 站长口径] "一波"不该由我聚类、也不是人工编号 —— 刷怪系统本来就分了组：
     //   同一个 CreatureGroup（日志里的 "... Group 001"）就是一波。
-    //   没有组的落单怪按 entry 归，避免同一批同种怪被拆成一堆独立目标。
     //   为什么不再用 guid 表：副本刷点每次进本都随机（SpawnGroup::Update 里 shuffle / chance /
     //   m_chosenEntries），"这个 guid 是哪只怪"本身就不稳定。
+    // [2026-11-02 站长口径] 无组怪**不再按 entry 合并**，改成"每只怪自己一波"：
+    //   依据 = 数据侧 singleton 口径（`ai_playerbot_dungeon_route` 重算时，有 `CreatureGroup`
+    //   ⇒ group_id = spawn group Id；无组 ⇒ 每只单独一号 group_id = map*100000 + seq，ord 连续）。
+    //   按 entry 合并会把散点凑成一个假"遭遇组"，实例：546 `Underbog Frenzy` 53 只、547
+    //   `Wastewalker Captive` 46 只，同 entry 却分属不同刷点/不同节奏 ⇒ 代价判定把它们全当"同波"。
+    //
+    // [2026-11-02 站长提醒] **副本里怪的运行时 guid ≠ DB guid**：
+    //   `Creature::LoadFromDB` 里只要命中 dynguid（在 spawn group 内 / DYNGUID 标记 / 补刷 newGuid==0）
+    //   就会 `newGuid = map->GenerateLocalLowGuid()` ⇒ `GetGUIDLow()` 每个实例都不同，
+    //   而 `GetDbGuid()` 始终等于 `creature.guid`，跨实例/跨补刷稳定。
+    //   ⇒ 凡是和数据表对齐（`ai_playerbot_dungeon_route` / `pull_timing` / `patrol` …）一律用 **GetDbGuid()**；
+    //     凡是查运行时对象（`map->GetCreature(objectGuid)`、BotState 里的临时集合）才用 GetGUIDLow()。
+    // [2026-11-02 站长口径·二] **刷怪组不再当"遭遇身份"**：实测 553 刷怪组组内最大间距中位数 9.8 码、
+    //   只有 8/38 组整体在 5 码内，拉怪日志也常见 `mobs=1`（同组其它成员根本没参与）；
+    //   把"同 CreatureGroup"排除出 add 统计就是**漏算** ⇒ 坦克以为拉得便宜，实际连带 2~3 只。
+    //   现在用**数据侧真实遭遇身份**：`ai_playerbot_dungeon_route.group_id`（新口径下"一波"的 id，
+    //   按核心联动闭包 5 码 / CallForHelp、1 跳 + 团划分重算；巡逻波各自独立 group_id ⇒
+    //   默认会被算成别的波的 add，这正是要的：除非运行时主动去拉它）。
+    //   数据还没落库时 guidGroup 里仍是旧 group_id ⇒ 自动沿用，等新数据落库即生效，不用改代码。
+    inline uint32 PullGroupKey(MapRoute const* route, Creature* c)
+    {
+        if (!c)
+            return 0;
+        uint32 const dbGuid = c->GetDbGuid() ? c->GetDbGuid() : c->GetGUIDLow();
+        if (route)
+        {
+            auto it = route->guidGroup.find(dbGuid);
+            if (it != route->guidGroup.end() && it->second)
+                return it->second;             // 数据侧 group_id = 真实遭遇身份
+        }
+        // 查不到映射（动态刷怪/召唤）⇒ 每只一个唯一键，等价 singleton、绝不误并组。
+        return 0x80000000u | (dbGuid & 0x7FFFFFFFu);
+    }
+
     inline uint32 PullGroupKey(Creature* c)
     {
         if (!c)
             return 0;
-        if (CreatureGroup* g = c->GetCreatureGroup())
-            return g->GetGroupId();
-        return 0x80000000u | (c->GetEntry() & 0x7FFFFFFFu);
+        return PullGroupKey(GetMapRoute(c->GetMapId()), c);
     }
 
     // [2026-10-25 崩溃修] 同样只收 guid：遍历结束后一律用 Map 回查，不跨遍历持有 Creature*。
@@ -2423,6 +2592,143 @@ namespace dungeonroute
         }
     };
 
+    // [2026-11-02 站长口径] 巡逻"顺手拉"的每 tick 评估结果（表 `ai_playerbot_patrol_window`）
+    struct PatrolTick
+    {
+        bool hasWindow = false;     // 这个 ord 有没有巡逻窗口
+        bool fresh = false;         // 本次是否真的重算过（false = 10 秒节流内复用上次结果）
+        bool due = false;           // phase_ms <= 20000：巡逻组 20 秒内会进威胁圈
+        bool effSafe = false;       // effective_safe = (effective_near == 0)；第一版宁严不宽
+        bool inRing = false;        // 巡逻成员已经进入"本波目标怪"的威胁圈
+        bool chainRisk = false;     // 会和"仍有活怪的静止波"连锁
+        uint32 ord = 0;
+        uint32 groupKey = 0;
+        uint32 phaseMs = 0;
+        uint32 cycleMs = 0;
+        uint32 effNear = 0;         // effective_near（按仍有活怪的波重算）
+        float chainDist = 9999.0f;  // 巡逻成员 ↔ 仍有活怪的静止波成员 的最近距离
+        float chainNeed = 0.0f;     // 判据阈值 = ThreatRingRadius + 5
+        ObjectGuid nearestPatrol;
+    };
+
+    // 附近该巡逻组的活成员：用 **DB guid → 数据侧 group_id** 匹配（和窗口表 group_key 同源）。
+    //   不用 CreatureGroup：缓存副本里多数怪走 dynguid / singleton 的 group_id = map*100000+seq，
+    //   CreatureGroup 对不上（上一轮已确认：546/547 这类图 singleton 占绝大多数）。
+    inline void CollectPatrolMemberGuids(Player* bot, MapRoute const& route, uint32 groupKey,
+                                         float radius, std::vector<ObjectGuid>& out)
+    {
+        out.clear();
+        if (!bot || !bot->GetMap() || !groupKey)
+            return;
+        PullAddVisitor v(bot);
+        Cell::VisitAllObjects(bot->GetPositionX(), bot->GetPositionY(), bot->GetMap(), v, radius);
+        for (ObjectGuid const& g : v.found)
+        {
+            Creature* c = bot->GetMap()->GetCreature(g);
+            if (!c)
+                continue;
+            auto git = route.guidGroup.find(c->GetDbGuid());
+            if (git != route.guidGroup.end() && git->second == groupKey)
+                out.push_back(g);
+        }
+    }
+
+    // [2026-11-02] 评估某个拉怪点（target.ord）的巡逻窗口；10 秒节流（同一 bot+ord），
+    //   节流期内**复用上次结果**（fresh=false），调用方只在 fresh 时打日志。
+    inline bool EvalPatrolWindow(Player* bot, Map* map, MapRoute const& route, uint16 ord,
+                                 Creature* waveCreature, PatrolTick& out)
+    {
+        out = PatrolTick();
+        out.ord = uint32(ord);
+        if (!bot || !map || !ord)
+            return false;
+        auto wit = route.patrolWindows.find(uint32(ord));
+        if (wit == route.patrolWindows.end() || wit->second.empty())
+            return false;
+        out.hasWindow = true;
+
+        struct Slot { uint32 atMs = 0; PatrolTick tick; };
+        static std::mutex m;
+        static std::map<uint64, Slot> slots;
+        uint64 const key = (uint64(TeleKeyBot(bot)) << 32) | uint64(ord);
+        uint32 const now = WorldTimer::getMSTime();
+        {
+            std::scoped_lock lock(m);
+            Slot& s = slots[key];
+            if (s.atMs && WorldTimer::getMSTimeDiff(s.atMs, now ? now : 1) < 10000)
+            {
+                out = s.tick;          // 复用上次判定（决策保持不变，只不打日志）
+                out.fresh = false;
+                return out.hasWindow;
+            }
+            s.atMs = now ? now : 1;
+        }
+
+        // 一个 ord 可能有多条窗口（不同 phase）：取 phase 最近的一条
+        MapRoute::PatrolWindow const* best = nullptr;
+        for (auto const& w : wit->second)
+            if (!best || w.phaseMs < best->phaseMs)
+                best = &w;
+        out.groupKey = best->groupKey;
+        out.phaseMs = best->phaseMs;
+        out.cycleMs = best->cycleMs;
+        out.due = (best->phaseMs <= 20000);          // 第一版：20 秒内才算"due"
+        out.effNear = CountAliveWaves(map, route, best->linkedOrds);
+        out.effSafe = (out.effNear == 0);            // 第一版宁严不宽
+
+        std::vector<ObjectGuid> members;
+        CollectPatrolMemberGuids(bot, route, out.groupKey, LIVE_GROUP_SCAN_DIST, members);
+
+        // 最近的巡逻成员 + 是否已进"本波目标怪"的威胁圈
+        Creature* nearest = nullptr;
+        float nearestD = 9999.0f;
+        for (ObjectGuid const& g : members)
+        {
+            Creature* c = map->GetCreature(g);
+            if (!c)
+                continue;
+            float const d = waveCreature ? waveCreature->GetDistance(c) : bot->GetDistance(c);
+            if (d < nearestD)
+            {
+                nearestD = d;
+                nearest = c;
+                out.nearestPatrol = g;
+            }
+        }
+        if (nearest && waveCreature)
+            out.inRing = (nearestD <= ThreatRingRadius(bot, nearest));
+
+        // 连锁风险：巡逻成员 ↔ **全部**仍有活怪的静止波成员 的最近距离
+        for (auto const& kv : route.waves)
+        {
+            Wave const& w2 = kv.second;
+            if (!WaveHasAlive(map, w2))
+                continue;
+            for (auto const& m2 : w2.members)
+            {
+                Creature* sc = MemberCreature(map, m2);
+                if (!sc)
+                    continue;
+                for (ObjectGuid const& g : members)
+                {
+                    Creature* pc = map->GetCreature(g);
+                    if (pc)
+                        out.chainDist = std::min(out.chainDist, sc->GetDistance(pc));
+                }
+            }
+        }
+        if (nearest)
+            out.chainNeed = ThreatRingRadius(bot, nearest) + 5.0f;
+        out.chainRisk = (out.chainDist <= out.chainNeed);
+        out.fresh = true;
+
+        {
+            std::scoped_lock lock(m);
+            slots[key].tick = out;
+        }
+        return true;
+    }
+
     // [2026-10-25 站长口径] 拉动代价：dtSec 之后在**目标所在位置**开打，会有多少**不属于目标组**的怪
     //   被一起带进战斗。判据 = "开打位置落进它的威胁圈"，而不是"坦克此刻站位" ——
     //   站位通常离目标 25 码以上，开打后整队压上去，旁边那只就会被引到。
@@ -2433,7 +2739,10 @@ namespace dungeonroute
         r.atMs = uint32(dtSec * 1000.0f);
         if (!bot || !bot->GetMap() || !target)
             return r;
-        uint32 const groupKey = PullGroupKey(target);
+        // [2026-11-02] 本组 = **数据侧 group_id**（见 PullGroupKey 的重载），同组的一律不算 ADD。
+        //   路线指针取一次传给每次比较，避免每只怪都去查 RouteCache（锁）。
+        MapRoute const* pullRoute = GetMapRoute(bot->GetMapId());
+        uint32 const groupKey = PullGroupKey(pullRoute, target);
 
         // 目标自己也会动（巡逻怪）：它 dt 秒后的位置才是"那时候在哪儿开打"。
         float tx, ty;
@@ -2450,7 +2759,7 @@ namespace dungeonroute
             Creature* c = bot->GetMap()->GetCreature(g);   // 回查，避免跨遍历持有失效指针
             if (!c || !c->IsAlive() || c == target)
                 continue;
-            if (PullGroupKey(c) == groupKey)      // 同一波，本来就该一起打
+            if (PullGroupKey(pullRoute, c) == groupKey)      // 同一波（数据侧 group_id），本来就该一起打
                 continue;
 
             float cx, cy;
@@ -2468,7 +2777,7 @@ namespace dungeonroute
             //   只在 dtSec == 0 这一次评估里记，否则一次决策会被算 5 遍。
             if (dtSec <= 0.0f && dFight <= reach + LIVE_GROUP_SCAN_DIST)
             {
-                LinkStats& ls = GroupLinkStats()[(uint64(groupKey) << 32) | uint64(PullGroupKey(c))];
+                LinkStats& ls = GroupLinkStats()[(uint64(groupKey) << 32) | uint64(PullGroupKey(pullRoute, c))];
                 if (ls.seen < 1000000)
                     ++ls.seen;
                 if (isAdd && ls.inside < 1000000)
@@ -2488,12 +2797,45 @@ namespace dungeonroute
         return r;
     }
 
+    // [2026-11-02] `[PULLPHASE]` 诊断：按 (bot, ord) 10 秒节流 —— 每个波至少能看到一条，
+    //   同时不会被同一波的每帧决策刷屏。只用于验证"相位真的生效"，不参与任何决策。
+    //   同时打出 dbGuid(= 数据表 guid) 与 guidLow(= 运行时 guid)：副本里 dynguid 的怪两者不相等，
+    //   留证据说明"查表用 dbGuid"是对的。
+    inline void LogPullPhase(Player* bot, uint32 ord, uint32 nowAdds,
+                             MapRoute::PullTiming const& t, uint32 waitMs, Creature* target)
+    {
+        struct Slot { uint32 lastMs = 0; };
+        static std::mutex m;
+        static std::map<uint64, Slot> slots;
+        uint32 const key32 = TeleKeyBot(bot);
+        uint64 const key = (uint64(key32) << 32) | uint64(ord);
+        uint32 const now = WorldTimer::getMSTime();
+        {
+            std::scoped_lock lock(m);
+            Slot& s = slots[key];
+            if (s.lastMs)
+            {
+                // 0 当 1：刚起服 getMSTime 可能返回 0，防止节流失效
+                uint32 const t0 = s.lastMs ? s.lastMs : 1;
+                if (WorldTimer::getMSTimeDiff(t0, now ? now : 1) < 10000)
+                    return;
+            }
+            s.lastMs = now ? now : 1;
+        }
+        sLog.outError("[PULLPHASE] %s ord=%u now_adds=%u best_cost=%u phase_ms=%u cycle_ms=%u wait=%u "
+            "dbGuid=%u guidLow=%u inst=%u",
+            bot ? bot->GetName() : "?", ord, nowAdds, t.bestCost, t.bestPhaseMs, t.cycleMs, waitMs,
+            target ? target->GetDbGuid() : 0, target ? target->GetGUIDLow() : 0,
+            bot && bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0);
+    }
+
     // [2026-10-25 站长口径] 开怪准入 = 等"代价最小的那一刻"：
     //   ① 现在就没有额外怪 ⇒ 立刻拉；
     //   ② 现在会带进来、但往后几秒有更便宜的时刻 ⇒ 等那一刻再拉；
     //   ③ 等也没用（最小代价就是这样）⇒ 现在就拉 —— 站长口径：不可避免的那只就接受
     //      （例：540 门口必须先开的军团士兵，它离入口最近那一刻仍会带一只静态怪）。
     //   返回 0 = 现在就拉；>0 = 等这么多毫秒。
+    // [2026-11-02 站长口径] 有相位表时**以相位表为准**（它跨得动几十秒的巡逻周期，秒级前瞻跨不动）。
     inline uint32 PullAdmissionDelayMs(Player* bot, Creature* target, PullCostSample* outNow = nullptr)
     {
         if (!bot || !target)
@@ -2503,6 +2845,33 @@ namespace dungeonroute
         PullCostSample const now = PullCostAt(bot, target, 0.0f, margin);
         if (outNow)
             *outNow = now;
+
+        // [2026-11-02] 相位判据（数据来自 `ai_playerbot_pull_timing`，见 MapRoute::PullTiming）：
+        //   best_cost = 等到最佳相位时**仍然不可避免**的 add 数（0 = 等到了就完全不 add）。
+        //     · best_cost <  now.adds ⇒ 等得到便宜相位 ⇒ 返回 best_phase_ms 去等；
+        //     · best_cost >= now.adds ⇒ 现在就已经不比最佳相位差 ⇒ 立刻拉，等也没用。
+        //   没有相位行 ⇒ 退回下面的 8 秒前瞻（不报错：555 走位骷髅波、547 俘虏本来就没这行）。
+        if (MapRoute const* route = GetMapRoute(bot->GetMapId()))
+        {
+            // [2026-11-02] guidOrd 是**数据表 guid**（DB guid）键 ⇒ 必须用 GetDbGuid()，
+            //   副本里 dynguid 的怪 GetGUIDLow() 是每实例新生成的，查不到（会静默退回 8 秒前瞻）。
+            uint32 const dbGuid = target->GetDbGuid() ? target->GetDbGuid() : target->GetGUIDLow();
+            auto oit = route->guidOrd.find(dbGuid);
+            if (oit != route->guidOrd.end())
+            {
+                auto pit = route->pullTiming.find(uint32(oit->second));
+                if (pit != route->pullTiming.end())
+                {
+                    MapRoute::PullTiming const& t = pit->second;
+                    uint32 const waitMs = (t.bestPhaseMs > 0 && t.bestCost < now.adds) ? t.bestPhaseMs : 0;
+                    LogPullPhase(bot, uint32(oit->second), now.adds, t, waitMs, target);
+                    // 等待的总时长上限留在调用方（DungeonRouteActions 的 pullCostWaitSince，10 秒），
+                    //   这里**不新增时间兜底**：相位是"该等多久"，兜底是"最多等多久"，两件事不混。
+                    return waitMs;
+                }
+            }
+        }
+
         if (now.adds == 0)
             return 0;
 
@@ -2615,7 +2984,8 @@ namespace dungeonroute
                 Creature* c = static_cast<Creature*>(att);
                 if (c->IsPet() || c->IsTotem())
                     continue;
-                if (route.guidOrd.count(c->GetGUIDLow()))
+                // [2026-11-02] guidOrd 是数据表 guid ⇒ 用 GetDbGuid()（dynguid 怪的 guidLow 每实例不同）
+                if (route.guidOrd.count(c->GetDbGuid()))
                     continue;                       // 登记过的怪由波次逻辑管，不在这里兜
                 if (member->GetDistance(c) > maxDist)
                     continue;
@@ -3396,12 +3766,14 @@ namespace dungeonroute
             auto it = route.guidOrd.find(guid);
             return it == route.guidOrd.end() ? uint16(0) : it->second;
         };
-        uint16 const targetOrd = ordOf(target->GetGUIDLow());
+        // [2026-11-02] 查表用 DB guid（数据表口径）；运行时对象查找另走 GetGUIDLow()
+        uint32 const targetDbGuid = target->GetDbGuid();
+        uint16 const targetOrd = ordOf(targetDbGuid);
         uint32 blocker = 0;
 
         auto risky = [&](uint32 guid) -> bool
         {
-            if (guid == target->GetGUIDLow())
+            if (guid == targetDbGuid)
                 return false;
             Creature* c = map->GetCreature(guid);
             if (!c || !c->IsAlive() || !c->IsInWorld())
@@ -4684,7 +5056,8 @@ namespace dungeonroute
                             if (!st.patrolWaitGuid && route.patrolGuids.count(blocker))
                             {
                                 st.patrolWaitGuid = blocker;
-                                st.patrolWaitTargetGuid = c->GetGUIDLow();
+                                // [2026-11-02] 存 DB guid：下面要用它查 route.guidOrd（数据表 guid 口径）
+                                st.patrolWaitTargetGuid = c->GetDbGuid();
                                 st.patrolWaitAt = 0;
                                 st.patrolWaitSince = 0;
                                 st.patrolWaitLogAt = 0;
@@ -5173,11 +5546,14 @@ namespace dungeonroute
 
         // ③ 只打"还没清的波"的成员：已清/已放弃的波不再回头打；
         //    [模式A] 不再要求等于当前 ord（就近推进时可能同时接触两波）。
-        auto it = route->guidOrd.find(unit->GetGUIDLow());
+        // [2026-11-02] guidOrd / patrolGuids 都是**数据表 guid** ⇒ 用 GetDbGuid()；
+        //   副本里 dynguid 的怪 GetGUIDLow() 每实例不同，用它会查不到 ⇒ 被当成"非路线怪"放行/拦住。
+        uint32 const unitDbGuid = unit->GetDbGuid();
+        auto it = route->guidOrd.find(unitDbGuid);
         if (it == route->guidOrd.end())
         {
             // [2026-10-19 站长口径] 动态巡逻不属于固定波次：遇到就可以打，不按波次表卡死。
-            if (route->patrolGuids.count(unit->GetGUIDLow()))
+            if (route->patrolGuids.count(unitDbGuid))
                 return true;
 
             // [2026-10-21 站长口径] 已经在和队伍战斗 = 反击从进战斗开始算，不等它先打到我们身上。

@@ -463,7 +463,26 @@ float TankPullGuardMultiplier::GetValue(Action* action)
         return 1.0f;
     if (!PlayerbotAI::IsTank(bot))
         return 1.0f;
-    if (!bot->IsInCombat() || bot->getAttackers().empty())
+
+    // [2026-11-02 站长口径] **开新战斗的权威只有一个：`dungeon route pull`**。
+    //   实测：坦克在副本里脱战时会先被引擎的 `attack anything` / `pull my target` 拉进战斗，
+    //   于是 `ShouldDrive()` 立刻判 `combat` 而不放行，路线拉怪动作**一次都没执行**
+    //   （证据：整轮 `PULLWHY=0`、`PULLPHASE=0`，而 `[PULL]` 开拉记录照样有）。
+    //   ⇒ 副本推进中、坦克脱战时，把这两个"引擎先手"压到 0.1，让路给带准入闸的路线拉怪；
+    //     战斗中仍然只做原来的惩罚（下面那一段），救场由 `dungeon tank engage` 负责。
+    if (!bot->IsInCombat())
+    {
+        std::string const nm = action->getName();
+        if (nm == "attack anything" || nm == "pull my target")
+        {
+            Map* map = bot->GetMap();
+            dungeonroute::MapRoute const* route = map ? dungeonroute::GetMapRoute(map->GetId()) : nullptr;
+            if (map && (map->IsDungeon() || map->IsRaid()) && route && route->loaded && route->verified)
+                return 0.1f;
+        }
+        return 1.0f;
+    }
+    if (bot->getAttackers().empty())
         return 1.0f;
 
     std::string const name = action->getName();

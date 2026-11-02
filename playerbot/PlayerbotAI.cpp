@@ -2062,7 +2062,19 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
         //   早退（dpsfsm::Tick 的 no-victim），引擎本来就不受闸 —— 那里放行是给猎人的宠物、
         //   术士的宠物/恶魔牺牲、圣骑的圣印留的余地，全拦会把宠物 DPS 一起打掉。
         bool const prevCastLock = m_fsmCastLock;
-        m_fsmCastLock = fsmOwnsBot && (bot->IsInCombat() || bot->GetVictim());
+        // [2026-11-02 站长口径] **拉怪阶段豁免施法锁**：`PullStrategy::RequestPull(target)` 会让
+        //   `bot->GetVictim()` 立刻有值 ⇒ 闸门马上合上 ⇒ 起手法术（faerie fire / shoot / frostbolt …）
+        //   被拦掉，等于永远拉不了怪。
+        //   只在"拉怪阶段"豁免：pendingToStart（刚请求、还没放出来）或 pullStartTime 已开且仍在脱战。
+        //   进了战斗、也没有 pending ⇒ prePull=false，闸门照旧合上（战斗施法仍归状态机）。
+        //   PullStrategy::Get(this) 为空（没有 pull 策略的 bot）⇒ 按原逻辑。
+        bool prePull = false;
+        if (ai::PullStrategy* pullStrat = ai::PullStrategy::Get(this))
+        {
+            prePull = pullStrat->IsPullPendingToStart() ||
+                (pullStrat->HasPullStarted() && !bot->IsInCombat());
+        }
+        m_fsmCastLock = fsmOwnsBot && (bot->IsInCombat() || bot->GetVictim()) && !prePull;
         if (m_fsmCastLock && !prevCastLock)
             NoteEngineCastGateArmed(bot);
         DoNextAction(minimal);

@@ -1,4 +1,4 @@
-
+﻿
 #include "playerbot/playerbot.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/CoverSpot.h"   // 离线预筛的卡视野点库
@@ -155,6 +155,32 @@ bool DungeonRouteMoveAction::isPossible()
     return dungeonroute::ShouldDrive(ai);
 }
 
+// [2026-11-02 站长口径] 巡逻"顺手拉"窗口的唯一日志点（Move/Pull 两处共用，避免两份格式）。
+//   action 语义：defer=条件不成立（不 due / 不 safe，照常拉静止波）；
+//   wait=巡逻组还没进威胁圈（**不阻塞**，能打别的先打）；pull=已在圈内，本 tick 就拉它；
+//   skip chain-risk=会连带引爆仍有活怪的静止波 ⇒ 放弃这个窗口。
+static void LogPatrolTick(Player* bot, uint16 ord, dungeonroute::PatrolTick const& pt)
+{
+    char const* act = "defer";
+    if (pt.due && pt.effSafe)
+    {
+        if (pt.chainRisk)
+            act = "skip chain-risk";
+        else if (pt.inRing)
+            act = "pull";
+        else
+            act = "wait";
+    }
+    sLog.outError("[PATROL] %s ord=%u group=%u phase=%u due=%d eff_near=%u safe=%d action=%s "
+        "chain_dist=%.1f chain_need=%.1f in_ring=%d cycle=%u",
+        bot ? bot->GetName() : "?", uint32(ord), pt.groupKey, pt.phaseMs,
+        pt.due ? 1 : 0, pt.effNear, pt.effSafe ? 1 : 0, act,
+        pt.chainDist, pt.chainNeed, pt.inRing ? 1 : 0, pt.cycleMs);
+}
+
+// [2026-11-02] 远程起手 → 立刻退到卡视野点（定义在文件后部，PickTankSpot 之后）
+static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
+    dungeonroute::MapRoute const* route, dungeonroute::Target const& target);
 bool DungeonRouteMoveAction::Execute(Event& event)
 {
     // [ROUTEMOVE 2026-11-02] 走位可观测性：每个早退/走位失败都留一条带原因的日志（10 秒/bot 节流），
@@ -307,8 +333,25 @@ bool DungeonRouteMoveAction::Execute(Event& event)
         //   推回原拉怪位，到原拉怪位 PullAction 又送它回安全点 ⇒ 两个动作互顶、永远不开怪。
         float ex = target.px, ey = target.py, ez = target.pz;
         dungeonroute::SafePullPoint(bot, target, ex, ey, ez);
-        if (bot->GetDistance(ex, ey, ez) <= dungeonroute::AT_PULL_POINT_DIST ||
-            bot->GetDistance(target.px, target.py, target.pz) <= dungeonroute::AT_PULL_POINT_DIST)
+        bool const atPull = bot->GetDistance(ex, ey, ez) <= dungeonroute::AT_PULL_POINT_DIST ||
+            bot->GetDistance(target.px, target.py, target.pz) <= dungeonroute::AT_PULL_POINT_DIST;
+        // [2026-11-02 站长口径] 站在拉怪点上时评估巡逻窗口（只读、只打日志：
+        //   真正的"换成巡逻成员当目标"在 DungeonRoutePullAction 里做）。
+        //   放在这里是因为 PullAction 只在"被触发"的那些 tick 跑，日志会漏掉一半决策时刻。
+        //   boss 阶段 target.ord=0（没有波）⇒ 用 CurrentOrd 取"当前还没清的最前波"当锚点，
+        //   否则 boss 优先模式下永远没有巡逻窗口（553 实测整轮 ord=0、PATROL 一条不发）。
+        // [2026-11-02 站长口径] **路标目标不评估巡逻窗口**：这里只是走位，不是拉怪点
+        //   （判据同 PullAction 的 IsLandmarkTarget，见 DungeonRoute.h）。
+        uint16 const evalOrd = (target.boss || !target.ord)
+            ? dungeonroute::CurrentOrd(bot, *route) : target.ord;
+        if (atPull && evalOrd && !dungeonroute::IsLandmarkTarget(bot, *route, map, target))
+        {
+            dungeonroute::PatrolTick pt;
+            Creature* waveC = map->GetCreature(target.guid);
+            if (dungeonroute::EvalPatrolWindow(bot, map, *route, evalOrd, waveC, pt) && pt.fresh)
+                LogPatrolTick(bot, evalOrd, pt);
+        }
+        if (atPull)
             return false;    // 已到位 ⇒ 交给 DungeonRoutePullAction
     }
 
@@ -374,6 +417,13 @@ bool DungeonRouteMoveAction::Execute(Event& event)
         }
     }
 
+    // [2026-11-02 站长口径] **远程起手 → 立刻退到卡视野点**（详细说明见下方 DungeonPullStance()）。
+    //   只在脱战做；进战后完全让路。返回 true = 本 tick 的移动/起手已处理。
+    if (!bot->IsInCombat() && !dungeonroute::IsLandmarkTarget(bot, *route, map, target))
+    {
+        if (DungeonPullStance(ai, bot, map, route, target))
+            return true;
+    }
     // [2026-10-19] ① 跳点 / 升降台连接点（数据表 ai_playerbot_route_link）
     if (dungeonroute::TryRouteLink(bot, target.px, target.py, target.pz))
         return true;
@@ -616,6 +666,33 @@ bool DungeonRoutePullAction::Execute(Event& event)
         return false;
     }
 
+    // [2026-11-02 站长口径] **路标不是拉怪目标**：FindTargetNearest 在现场没有活怪时会拿 boss 刷点/
+    //   入场点当路标（guid=0 / boss 但没活怪，例：553 `[MOVETGT] ord=0 guid=5530002 boss=1 dist=359.8`）。
+    //   这种目标交给 Move 走位 ⇒ 直接 return false，不进 PullCost / 相位 / 巡逻窗口 / 拉怪。
+    //   否则整轮都在"走到 360 码外的路标"，准入类日志（PULLWHY/PULLCOST/PULLPHASE/[PATROL]）一条都不会有。
+    if (dungeonroute::IsLandmarkTarget(bot, *route, map, target))
+    {
+        struct Slot { uint32 atMs = 0; };
+        static std::mutex m;
+        static std::map<uint32, Slot> slots;
+        uint32 const nowL = WorldTimer::getMSTime();
+        bool log = false;
+        {
+            std::scoped_lock lock(m);
+            Slot& s = slots[dungeonroute::TeleKeyBot(bot)];
+            if (!s.atMs || WorldTimer::getMSTimeDiff(s.atMs ? s.atMs : 1, nowL ? nowL : 1) >= 10000)
+            {
+                s.atMs = nowL ? nowL : 1;
+                log = true;
+            }
+        }
+        if (log)
+            sLog.outError("[PULLSKIP] %s why=landmark ord=%u boss=%d dist=%.0f",
+                bot->GetName(), uint32(target.ord), target.boss ? 1 : 0,
+                bot->GetDistance(target.px, target.py, target.pz));
+        return false;    // 只是走过去 ⇒ 交给 DungeonRouteMoveAction
+    }
+
     // [2026-10-24 站长口径] 拉怪位不能踩进"未进战斗怪"的仇恨圈（30 码内 + LOS 通过）
     //   有合法点 ⇒ 挪到**最近**的合法点；一个都没有 ⇒ 先拉（打起来再 pullback）
     // [2026-10-25 修] 本次拉怪已经在用 PULLSAFE 的安全点 ⇒ 不要再拿**原拉怪位**判"安不安全"，
@@ -754,6 +831,27 @@ bool DungeonRoutePullAction::Execute(Event& event)
     {
         dbgReason("not_ready_to_engage", bot->GetDistance(creature), uint32(target.ord));
         return true;
+    }
+
+    // [2026-11-02 站长口径] 巡逻"顺手拉"（表 `ai_playerbot_patrol_window`，只读）：
+    //   某个巡逻组 20 秒内会走进这一波的威胁圈、且"仍有活怪的波"里没有它连带引爆的 ⇒
+    //   把该巡逻组当本 tick 的拉怪目标（已经进圈才真拉，没进圈只记 wait，**绝不在这里空等**：
+    //   照常拉静止波，能打别的先打）。**不做**"最后回头清"。
+    //   评估/日志按 (bot, ord) 10 秒节流；节流期内复用上次判定（不改行为）。
+    {
+        // [2026-11-02] boss 阶段 target.ord=0 ⇒ 用 CurrentOrd 当锚点（与 MoveAction 同一口径）
+        uint16 const evalOrd = (target.boss || !target.ord) ? dungeonroute::CurrentOrd(bot, *route) : target.ord;
+        dungeonroute::PatrolTick pt;
+        if (evalOrd &&
+            dungeonroute::EvalPatrolWindow(bot, map, *route, evalOrd, creature, pt) && pt.fresh)
+            LogPatrolTick(bot, evalOrd, pt);
+        // 缓存的判定同样生效（节流期内行为不变）：够条件就把巡逻成员换成拉怪目标。
+        if (pt.hasWindow && pt.due && pt.effSafe && !pt.chainRisk && pt.inRing)
+        {
+            if (Creature* pc = map->GetCreature(pt.nearestPatrol))
+                if (pc->IsAlive() && pc->IsInWorld() && dungeonroute::SessionCanFight(bot, pc))
+                    creature = pc;
+        }
     }
 
     // [2026-10-25 站长口径] 开怪准入：等"代价最小的那一刻"再拉。
@@ -1876,6 +1974,106 @@ namespace
     }
 }
 
+// [2026-11-02 站长口径] **远程起手 → 退回卡视野点**（解决"走过去一次拉好几波"）。
+//   ⚠️ 顺序不能反：站到卡视野点就**没有视线**、根本起不了手。正确顺序 =
+//     ① 先确认能起手：dist <= PullStrategy::GetRange() 且 IsInLOS(自己→目标)；
+//        不能 ⇒ 只沿 目标→自己 连线挪到"射程内且看得见"的点（PathMoveTo 一步），下一 tick 再起手；
+//     ② 起手：PullStrategy::Get(ai)->RequestPull(target)（职业自带远程技能：faerie fire/shoot/…）；
+//     ③ 起手的同时把 **standOverride 设为 PickTankSpot(..., SPOT_LOS)** 并 `pullBackPending = 1`：
+//        进战后由现有 `DungeonTankRepositionAction` 的 pullBack 分支自动把坦克退到该点
+//        —— 本函数**不另写移动**，也不碰战斗门禁；
+//        spot 为空 ⇒ 只记 `retreat-back`（沿用现有后拉=拉怪位/安全点逻辑，不新造）；
+//     ④ 怪贴到近战后交回现有战斗逻辑。
+//   返回 true = 本 tick 的起手/挪位已处理。
+static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
+    dungeonroute::MapRoute const* route, dungeonroute::Target const& target)
+{
+    if (!ai || !bot || !map || !route)
+        return false;
+    Creature* pullTarget = map->GetCreature(target.guid);
+    if (!pullTarget || !pullTarget->IsAlive() || !pullTarget->IsInWorld())
+        return false;
+
+    PlayerbotAI* pai = bot->GetPlayerbotAI();
+    ai::PullStrategy* ps = pai ? ai::PullStrategy::Get(pai) : nullptr;
+    float const range = (ps && ps->GetRange() > 5.0f) ? ps->GetRange() : 25.0f;
+    float const dist = bot->GetDistance(pullTarget);
+    bool const los = bot->IsWithinLOS(pullTarget->GetPositionX(), pullTarget->GetPositionY(),
+        pullTarget->GetPositionZ());
+
+    dungeonroute::BotState& st = dungeonroute::StateOf(bot);
+    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+
+    char const* phase = "cannot-pull";
+    bool acted = false;
+    bool spotOk = false;
+    bool gateExempt = false;
+    uint32 pullBackCount = 0;
+
+    if (!ps)
+    {
+        // 没有 pull 策略（该职业没注册/没这套策略）⇒ 退回"走过去打"（现有行为）
+        phase = "cannot-pull";
+    }
+    else if (dist > range || !los)
+    {
+        // ① 先挪到"看得见 + 在射程内"的位置（沿 目标→自己 连线取 range-2 处）
+        float const tx = pullTarget->GetPositionX();
+        float const ty = pullTarget->GetPositionY();
+        float dx = bot->GetPositionX() - tx;
+        float dy = bot->GetPositionY() - ty;
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.5f) { dx = 0.0f; dy = 1.0f; len = 1.0f; }
+        float const px = tx + dx / len * (range - 2.0f);
+        float const py = ty + dy / len * (range - 2.0f);
+        dungeonroute::PathMoveTo(bot, px, py, bot->GetPositionZ(), 45.0f, "pull-to-los");
+        phase = "can-pull";          // 有技能、正在挪到可起手的位置
+        acted = true;
+    }
+    else if (!ps->CanDoPullAction(pullTarget))
+    {
+        // 有策略，但这次做不了（没远程武器 / 技能不可用）⇒ 退回"走过去打"
+        phase = "cannot-pull";
+    }
+    else
+    {
+        // ② 起手（有视线 + 在射程内）
+        ps->RequestPull(pullTarget);
+        phase = "pulling";
+        gateExempt = true;           // 施法锁豁免生效中（见 PlayerbotAI.cpp 的 prePull）
+
+        // ③ 同时挂上"退到卡视野点"（进战后由 DungeonTankRepositionAction 的 pullBack 分支执行）
+        TankSpotStats stats;
+        TankSpot spot = PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
+        if (spot.ok)
+        {
+            spotOk = true;
+            st.standOverrideX = spot.x;
+            st.standOverrideY = spot.y;
+            st.standOverrideZ = spot.z;
+            st.standOverrideUntil = nowMs + 20000;
+            st.pullBackPending = 1;
+            st.safePullPoint = false;    // 这是"退回卡视野点"，不是 PULLSAFE 安全点
+            ++pullBackCount;
+            phase = "retreat-cover";
+        }
+        else
+        {
+            phase = "no-spot";           // 没有卡视野点：沿用现有后拉逻辑（不新造）
+        }
+        acted = true;
+    }
+
+    // 日志：10 秒节流（按 bot）
+    if (!st.pullStanceLogAt || WorldTimer::getMSTimeDiff(st.pullStanceLogAt, nowMs) >= 10000)
+    {
+        st.pullStanceLogAt = nowMs;
+        sLog.outError("[PULLSTANCE] %s target=%s phase=%s dist=%.1f range=%.1f spot_ok=%d gate_exempt=%d",
+            bot->GetName(), pullTarget->GetName(), phase, dist, range, spotOk ? 1 : 0, gateExempt ? 1 : 0);
+    }
+    return acted;
+}
+
 // [2026-10-27 站长口径] 施法怪/够不着的目标（坦克视角）：
 //   ① 目标在近战外、但**完整路径**走得到（NORMAL/SHORTCUT）⇒ 安全，直接冲上去近战；
 //   ② 路径不完整（隔坑 / 高台 / 断桥）⇒ 先找卡视野点把它逼过来；
@@ -1962,11 +2160,16 @@ bool DungeonTankEngageAction::Execute(Event& event)
     {
         // [2026-11-02] 超距 / avoid_mob 的怪不许追（MovePoint 过去=丢当前波仇恨）
         Creature* focus = dungeonroute::FindTankFocusTarget(bot);
-        if (focus && bot->GetDistance(focus) <= engageRadius && !IsAvoidMob(bot, focus) &&
+        // [2026-11-02 站长口径] **救场只处理"已经在战斗里的怪"**：`FindTankFocusTarget` 可能返回
+        //   一只还没进战的怪，原来直接 Attack 就等于绕过路线准入闸凭空开新战斗（相位/代价判定失效，
+        //   实测 PULLPHASE 恒 0）。这里要求它已在战斗（或已有 victim）才接手。
+        if (focus && (focus->IsInCombat() || focus->GetVictim()) &&
+            bot->GetDistance(focus) <= engageRadius && !IsAvoidMob(bot, focus) &&
             (!bot->GetVictim() || bot->GetVictim()->GetObjectGuid() != focus->GetObjectGuid()))
             bot->Attack(focus, true);
         Creature* pressure = dungeonroute::FindHealerThreatPressure(bot);
-        if (pressure && bot->GetDistance(pressure) <= engageRadius && !IsAvoidMob(bot, pressure) &&
+        if (pressure && (pressure->IsInCombat() || pressure->GetVictim()) &&
+            bot->GetDistance(pressure) <= engageRadius && !IsAvoidMob(bot, pressure) &&
             (!bot->GetVictim() || bot->GetVictim()->GetObjectGuid() != pressure->GetObjectGuid()))
         {
             bot->Attack(pressure, true);
