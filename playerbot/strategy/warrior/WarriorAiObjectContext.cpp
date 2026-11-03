@@ -20,7 +20,8 @@ namespace ai
                 creators["aoe"] = [](PlayerbotAI* ai) { return new AoePlaceholderStrategy(ai); };
                 creators["buff"] = [](PlayerbotAI* ai) { return new BuffPlaceholderStrategy(ai); };
                 creators["boost"] = [](PlayerbotAI* ai) { return new BoostPlaceholderStrategy(ai); };
-                creators["pull"] = [](PlayerbotAI* ai) { return new PullStrategy(ai, "shoot"); };
+                // [2026-11-03 站长口径] 战士起手按序：Heroic Throw 优先，放不出来由 PullStrategy/PullActions 回退 Shoot
+                creators["pull"] = [](PlayerbotAI* ai) { return new PullStrategy(ai, "throw"); };
                 creators["cc"] = [](PlayerbotAI* ai) { return new CcPlaceholderStrategy(ai); };
             }
         };

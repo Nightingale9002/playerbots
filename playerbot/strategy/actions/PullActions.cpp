@@ -187,7 +187,12 @@ bool PullAction::Execute(Event& event)
 
                 // Execute the pull action
                 SET_AI_VALUE(ObjectGuid, "current target", GetTarget()->GetObjectGuid());
-                if (ai->DoSpecificAction(actionName, event, true))
+                bool pulled = ai->DoSpecificAction(actionName, event, true);
+            // [2026-11-03 站长口径·更正] 起手按序：throw 放不出来 ⇒ 回退 shoot（要有远程武器）
+            if (!pulled && strategy->GetPullActionName() != "shoot" &&
+                ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
+                pulled = ai->DoSpecificAction("shoot", event, true);
+            if (pulled)
                 {
                     strategy->RequestPull(target); //extend pull timer to walk back.
                     return true;

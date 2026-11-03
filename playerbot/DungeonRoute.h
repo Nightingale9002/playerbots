@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // ---------------------------------------------------------------------------
 // [副本推进 2026-10-18 站长口径] 运行期"按波推进"（**只对 verified=1 的图生效**）
@@ -505,12 +505,18 @@ namespace dungeonroute
         uint32 pullDbgAt = 0;      // [2026-10-23] PULLWHY 诊断节流
         uint32 bossRequireLogAt = 0;   // [2026-10-23] boss 前置未满足的日志节流
         uint16 stageOrd = 0;           // [2026-10-23] 进度链当前阶段（0=未初始化，>=9000=已完成）
-        uint32 stageWaitSince = 0;     // [2026-10-26] kind='wait' 阶段的起始时间
-        uint32 stageLogAt = 0;         // [2026-10-23] 进度链日志节流
+        uint32 stageLogAt = 0;         // [2026-10-23] 进度链日志节流（5s）
+        uint32 stageWaitSince = 0;     // [2026-10-26] kind='wait' / talk_npc 阶段的起始时间（talk_npc 用它做 60s 交互超时）
+        // [2026-11-03] pull-to-los 落点缓存（3 秒）：pullLosTarget = 目标 DB guid；避免每 tick 重算 NavMeshZ/PathFinder
+        uint32 pullLosTarget = 0;
+        uint32 pullLosAt = 0;
+        bool   pullLosValid = false;
+        float  pullLosX = 0.0f, pullLosY = 0.0f, pullLosZ = 0.0f;
         std::set<uint16> stageSeen;    // [2026-10-23] 该阶段的目标"见过活的"（防止网格没加载就误判已清）
         uint32 waveClearCount = 0;     // [2026-10-23] waves_clear：已清空次数
         uint32 waveClearSince = 0;     // [2026-10-23] waves_clear：当前"空场"从何时开始（3 秒确认）
         uint32 beaconAt = 0;           // [2026-10-23] event_guard：上次放时空道标的时间（60s 节流）
+        uint32 guardLogAt = 0;         // [2026-11-03] event_guard：[GUARD] 日志节流（10s）
         uint32 moveTgtLogAt = 0;       // [2026-10-24] MOVETGT 诊断节流
         uint32 waveLogAt = 0;          // [2026-10-24] WAVE 诊断节流
         uint32 pullBackPending = 0;        // [2026-10-24 站长口径] 拉完/挪位后的新站位：生效期间不再回原拉怪位
@@ -4342,6 +4348,29 @@ namespace dungeonroute
                     //   只有"这个阶段确实见过活的、现在一只都没有"才算清完；否则先去该阶段区域。
                     if (!st.stageSeen.count(cur->ord))
                     {
+                        // [2026-11-03 站长口径] 半径内没有 ⇒ 先在**全图**找这只 entry（不限半径）；
+                        //   找到就直接去它那儿，不要停在远处反复刷 "target-not-loaded"。
+                        if (Creature* farC = findMember(cur->targetEntry, cur->ax, cur->ay, 0.0f))
+                        {
+                            if (!st.stageLogAt || WorldTimer::getMSTimeDiff(st.stageLogAt, now ? now : 1) >= 5000)
+                            {
+                                st.stageLogAt = now ? now : 1;
+                                sLog.outError("[STAGE] %s map=%u 阶段 %u 半径内无目标 ⇒ 全图找到 entry=%u 在 (%.0f,%.0f)，直接去",
+                                    bot->GetName(), map->GetId(), uint32(cur->ord), cur->targetEntry,
+                                    farC->GetPositionX(), farC->GetPositionY());
+                            }
+                            out = Target();
+                            out.guid = farC->GetDbGuid() ? farC->GetDbGuid() : farC->GetGUIDLow();
+                            out.entry = farC->GetEntry();
+                            out.ord = 0;
+                            out.boss = false;
+                            out.px = farC->GetPositionX();
+                            out.py = farC->GetPositionY();
+                            out.pz = farC->GetPositionZ();
+                            out.hasPullPoint = true;
+                            return true;
+                        }
+
                         float tx = 0, ty = 0, tz = 0;
                         bool has = false;
                         if (cur->radius > 0.0f)
@@ -4551,6 +4580,19 @@ namespace dungeonroute
             if (cur->kind == "talk_npc")
             {
                 // [2026-10-23 站长指令] 和 NPC 对话（进度链的一个 stage）：走到 5 码内 → gossip hello → 记完成
+                // [2026-11-03 站长口径] 补两条硬约束：
+                //   ① 总超时 **60 秒**还拿不到 ⇒ 记"交互失败"并跳过该 stage（这不是拉怪等待，不能无限等）；
+                //   ② NPC 不存在/未加载 ⇒ 同样**显式**记日志并跳过（269 的 Sa'at 就是唯一能成功的路径）。
+                if (!st.stageWaitSince)
+                    st.stageWaitSince = now ? now : 1;
+                if (WorldTimer::getMSTimeDiff(st.stageWaitSince, now ? now : 1) >= 60000)
+                {
+                    sLog.outError("[STAGE] %s map=%u talk_npc entry=%u 交互失败（60s 未完成）⇒ 跳过该 stage",
+                        bot->GetName(), map->GetId(), cur->targetEntry);
+                    advance("交互超时 60s");
+                    continue;
+                }
+
                 Creature* npc = nullptr;
                 float bestD = 1e18f;
                 auto it = route.npcGuids.find(cur->targetEntry);
@@ -4711,14 +4753,22 @@ namespace dungeonroute
 
             if (cur->kind == "event_guard")
             {
-                // [2026-10-23 站长指令] 黑色沼泽：以麦迪文/时空门为中心只打半径内的怪；
-                //   优先拦"正在追麦迪文"的怪；有怪打麦迪文就放时空道标（物品 24289 → 法术 31479）。
+                // [2026-11-03 站长口径·修正] 黑色沼泽（269）：
+                //   ① 刷出来的小怪**不是**在打麦迪文，而是**朝麦迪文走、没有目标**
+                //      ⇒ 旧判据 `GetVictim()->GetEntry() == 15608` 永远不成立；
+                //   ② 坦克要**同时**做两件事：拦住朝麦迪文走的小怪 + 打掉刷出来的三类精英。
+                //   优先级：精英 > 距麦迪文 <35 的拦截目标（按离麦迪文升序）> 半径内其它怪 > 原地守。
+                //   精英 entry 写死（stage 表没有 targetEntry）：17879 Chrono Lord Deja / 17880 Temporus / 17881 Aeonus。
+                static uint32 const ELITE_ENTRIES[] = { 17879, 17880, 17881 };
                 float const r = cur->radius > 0.0f ? cur->radius : 60.0f;
                 Creature* nearest = nullptr;
                 float nd = 1e18f;
-                Creature* chasing = nullptr;
-                float cd = 1e18f;
-                bool medivhUnderAttack = false;
+                Creature* elite = nullptr;
+                float ed = 1e18f;
+                Creature* intercept = nullptr;
+                float id = 1e18f;
+                bool medivhThreat = false;     // 有怪距麦迪文 < 20 码 ⇒ 放时空道标
+
                 auto scan = [&](uint32 g)
                 {
                     Creature* c = map->GetCreature(g);
@@ -4728,37 +4778,67 @@ namespace dungeonroute
                         return;
                     float const dx = c->GetPositionX() - cur->ax;
                     float const dy = c->GetPositionY() - cur->ay;
-                    if (std::sqrt(dx * dx + dy * dy) > r)
+                    float const distMedivh = std::sqrt(dx * dx + dy * dy);
+                    if (distMedivh > r)
                         return;
-                    bool const isChasing = (c->GetVictim() && c->GetVictim()->GetEntry() == 15608);
-                    if (isChasing)
+
+                    bool isElite = false;
+                    for (uint32 e : ELITE_ENTRIES)
+                        if (c->GetEntry() == e) { isElite = true; break; }
+
+                    if (isElite)
                     {
-                        medivhUnderAttack = true;
-                        float const d0 = bot->GetDistance(c);
-                        if (d0 < cd) { cd = d0; chasing = c; }
+                        float const d = bot->GetDistance(c);
+                        if (d < ed) { ed = d; elite = c; }
                     }
+                    else
+                    {
+                        // "正在靠近麦迪文"：没有目标，或目标不是敌方单位（玩家/宠物），且距麦迪文 < 35 码
+                        Unit* v = c->GetVictim();
+                        bool const heading = !v || v->GetTypeId() == TYPEID_PLAYER ||
+                            (v->GetTypeId() == TYPEID_UNIT && static_cast<Creature*>(v)->IsPet());
+                        if (heading && distMedivh < 35.0f && distMedivh < id)
+                        {
+                            id = distMedivh;
+                            intercept = c;
+                        }
+                    }
+
                     float const d = bot->GetDistance(c);
                     if (d < nd) { nd = d; nearest = c; }
+                    if (distMedivh < 20.0f)
+                        medivhThreat = true;
                 };
                 for (auto const& kv : route.guidOrd)
                     scan(kv.first);
                 for (uint32 pg : route.patrolGuids)
                     scan(pg);
 
-                if (medivhUnderAttack && !st.beaconAt)
+                // 时空道标（物品 24289 → 法术 31479）：怪距麦迪文 < 20 码也放，60 秒节流
+                if (medivhThreat && !st.beaconAt)
                 {
                     st.beaconAt = now ? now : 1;
-                    sLog.outError("[GUARD] %s 有怪在打麦迪文 ⇒ 放时空道标(24289/31479)", bot->GetName());
+                    sLog.outError("[GUARD] %s 有怪距麦迪文 <20 码 ⇒ 放时空道标(24289/31479)", bot->GetName());
                     bot->CastSpell(cur->ax, cur->ay, bot->GetPositionZ(), 31479, uint32(0));
                 }
                 if (st.beaconAt && WorldTimer::getMSTimeDiff(st.beaconAt, now ? now : 1) >= 60000)
-                    st.beaconAt = 0;   // 一分钟后再评估
+                    st.beaconAt = 0;
 
-                Creature* pick = chasing ? chasing : nearest;
+                Creature* pick = elite ? elite : (intercept ? intercept : nearest);
                 if (pick)
                 {
+                    char const* pkind = elite ? "elite" : (intercept ? "intercept" : "other");
+                    if (!st.guardLogAt || WorldTimer::getMSTimeDiff(st.guardLogAt, now ? now : 1) >= 10000)
+                    {
+                        st.guardLogAt = now ? now : 1;
+                        float const gdx = pick->GetPositionX() - cur->ax;
+                        float const gdy = pick->GetPositionY() - cur->ay;
+                        sLog.outError("[GUARD] %s pick=%u kind=%s dist_to_medivh=%.1f",
+                            bot->GetName(), pick->GetEntry(), pkind, std::sqrt(gdx * gdx + gdy * gdy));
+                    }
                     out = Target();
-                    out.guid = pick->GetGUIDLow();
+                    // 消费侧统一 map->GetCreature(uint32) = **DB guid** 查表
+                    out.guid = pick->GetDbGuid() ? pick->GetDbGuid() : pick->GetGUIDLow();
                     out.entry = pick->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4768,7 +4848,6 @@ namespace dungeonroute
                     out.hasPullPoint = true;
                     return true;
                 }
-                // 没有怪：原地守着（不推进，事件会继续刷）
                 out = Target();
                 out.guid = 0;
                 out.entry = 0;
@@ -5788,6 +5867,118 @@ namespace dungeonroute
         char const* name = (bot && bot->GetName()) ? bot->GetName() : "?";
         sLog.outError("[DRIVEFAIL] %s reason=%s", name, reason);
     }
+
+    // [2026-11-03 站长口径] 当前 stage 是不是某个 kind（talk_npc / interact_go 这类"非战斗阶段"
+    //   必须跳过拉怪/远程起手链，否则坦克会去"拉"一个 NPC，永远拉不到、stage 也推不动 —— 269 实测）。
+    inline bool StageKindIs(Player* bot, char const* kind)
+    {
+        if (!bot || !bot->GetMap() || !kind)
+            return false;
+        MapRoute const* route = GetMapRoute(bot->GetMapId());
+        if (!route || route->stages.empty())
+            return false;
+        BotState& st = StateOf(bot);
+        if (!st.stageOrd)
+            return false;
+        for (auto const& s : route->stages)
+            if (s.ord == st.stageOrd)
+                return s.kind == kind;
+        return false;
+    }
+
+    // [2026-11-03 站长口径] event_guard（269 黑色沼泽）的"主动拦截"查询：**只读、无副作用**。
+    //   优先级：① 精英（17879/17880/17881）② 距麦迪文 <35 的拦截目标（按离麦迪文升序）。
+    //   拦截判据（站长纠正的事实）：刷出来的小怪**朝麦迪文走、没有目标** ⇒ 不能看 "victim==麦迪文"，
+    //   而是"没有目标，或目标不是敌方单位（玩家/宠物）"且距麦迪文 < 35 码。
+    //   kind 返回 "elite" / "intercept"；没有可拦目标返回 false。
+    inline bool GuardInterceptTarget(Player* bot, Creature*& out, char const*& kind)
+    {
+        out = nullptr;
+        kind = nullptr;
+        if (!bot || !bot->GetMap())
+            return false;
+        Map* map = bot->GetMap();
+        MapRoute const* route = GetMapRoute(map->GetId());
+        if (!route || route->stages.empty())
+            return false;
+        BotState& st = StateOf(bot);
+        if (!st.stageOrd)
+            return false;
+
+        MapRoute::Stage const* cur = nullptr;
+        for (auto const& s : route->stages)
+            if (s.ord == st.stageOrd) { cur = &s; break; }
+        if (!cur || cur->kind != "event_guard")
+            return false;
+
+        static uint32 const ELITE_ENTRIES[] = { 17879, 17880, 17881 };
+        float const r = cur->radius > 0.0f ? cur->radius : 60.0f;
+        Creature* elite = nullptr;
+        float ed = 1e18f;
+        Creature* intercept = nullptr;
+        float id = 1e18f;
+
+        auto scan = [&](uint32 g)
+        {
+            Creature* c = map->GetCreature(g);
+            if (!c || !c->IsAlive() || !c->IsInWorld())
+                return;
+            if (!SessionCanFight(bot, c))
+                return;
+            float const dx = c->GetPositionX() - cur->ax;
+            float const dy = c->GetPositionY() - cur->ay;
+            float const dm = std::sqrt(dx * dx + dy * dy);
+            if (dm > r)
+                return;
+
+            for (uint32 e : ELITE_ENTRIES)
+            {
+                if (c->GetEntry() == e)
+                {
+                    float const d = bot->GetDistance(c);
+                    if (d < ed) { ed = d; elite = c; }
+                    return;
+                }
+            }
+
+            Unit* v = c->GetVictim();
+            bool const heading = !v || v->GetTypeId() == TYPEID_PLAYER ||
+                (v->GetTypeId() == TYPEID_UNIT && static_cast<Creature*>(v)->IsPet());
+            if (heading && dm < 35.0f && dm < id)
+            {
+                id = dm;
+                intercept = c;
+            }
+        };
+        for (auto const& kv : route->guidOrd)
+            scan(kv.first);
+        for (uint32 pg : route->patrolGuids)
+            scan(pg);
+
+        if (elite) { out = elite; kind = "elite"; return true; }
+        if (intercept) { out = intercept; kind = "intercept"; return true; }
+        return false;
+    }
+
+    // [2026-11-03] 拦截目标到麦迪文（stage anchor）的距离，仅用于 [GUARD]/[GUARD-DPS] 日志。
+    inline float GuardInterceptDistToMedivh(Player* bot, Creature* mob)
+    {
+        if (!bot || !mob || !bot->GetMap())
+            return -1.0f;
+        MapRoute const* route = GetMapRoute(bot->GetMapId());
+        if (!route || route->stages.empty())
+            return -1.0f;
+        BotState& st = StateOf(bot);
+        for (auto const& s : route->stages)
+            if (s.ord == st.stageOrd && s.kind == "event_guard")
+            {
+                float const dx = mob->GetPositionX() - s.ax;
+                float const dy = mob->GetPositionY() - s.ay;
+                return std::sqrt(dx * dx + dy * dy);
+            }
+        return -1.0f;
+    }
+
 
     inline bool ShouldDrive(PlayerbotAI* ai)
     {

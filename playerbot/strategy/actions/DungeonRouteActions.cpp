@@ -419,8 +419,11 @@ bool DungeonRouteMoveAction::Execute(Event& event)
 
     // [2026-11-02 站长口径] **远程起手 → 立刻退到卡视野点**（详细说明见下方 DungeonPullStance()）。
     //   只在脱战做；进战后完全让路。返回 true = 本 tick 的移动/起手已处理。
-    if (!bot->IsInCombat() && !dungeonroute::IsLandmarkTarget(bot, *route, map, target))
+    if (!bot->IsInCombat() && !dungeonroute::IsLandmarkTarget(bot, *route, map, target) &&
+        !dungeonroute::StageKindIs(bot, "talk_npc") && !dungeonroute::StageKindIs(bot, "interact_go"))
     {
+        // [2026-11-03 站长口径] talk_npc / interact_go 阶段**不进远程起手链**：
+        //   那一步是"走过去对话/点开关"，不是拉怪；269 实测坦克去"拉" Sa'at 这个 NPC，永远拉不到。
         if (DungeonPullStance(ai, bot, map, route, target))
             return true;
     }
@@ -691,6 +694,13 @@ bool DungeonRoutePullAction::Execute(Event& event)
                 bot->GetName(), uint32(target.ord), target.boss ? 1 : 0,
                 bot->GetDistance(target.px, target.py, target.pz));
         return false;    // 只是走过去 ⇒ 交给 DungeonRouteMoveAction
+    }
+
+    // [2026-11-03 站长口径] talk_npc / interact_go 阶段不是战斗阶段：不进准入/相位/起手链。
+    if (dungeonroute::StageKindIs(bot, "talk_npc") || dungeonroute::StageKindIs(bot, "interact_go"))
+    {
+        dbgReason("stage_noncombat");
+        return false;
     }
 
     // [2026-10-24 站长口径] 拉怪位不能踩进"未进战斗怪"的仇恨圈（30 码内 + LOS 通过）
@@ -1974,17 +1984,20 @@ namespace
     }
 }
 
-// [2026-11-02 站长口径] **远程起手 → 退回卡视野点**（解决"走过去一次拉好几波"）。
-//   ⚠️ 顺序不能反：站到卡视野点就**没有视线**、根本起不了手。正确顺序 =
-//     ① 先确认能起手：dist <= PullStrategy::GetRange() 且 IsInLOS(自己→目标)；
-//        不能 ⇒ 只沿 目标→自己 连线挪到"射程内且看得见"的点（PathMoveTo 一步），下一 tick 再起手；
-//     ② 起手：PullStrategy::Get(ai)->RequestPull(target)（职业自带远程技能：faerie fire/shoot/…）；
-//     ③ 起手的同时把 **standOverride 设为 PickTankSpot(..., SPOT_LOS)** 并 `pullBackPending = 1`：
-//        进战后由现有 `DungeonTankRepositionAction` 的 pullBack 分支自动把坦克退到该点
-//        —— 本函数**不另写移动**，也不碰战斗门禁；
-//        spot 为空 ⇒ 只记 `retreat-back`（沿用现有后拉=拉怪位/安全点逻辑，不新造）；
-//     ④ 怪贴到近战后交回现有战斗逻辑。
-//   返回 true = 本 tick 的起手/挪位已处理。
+// [2026-11-03 站长口径·修正] **远程起手 → 退回卡视野点**，且"落点只从合法点里挑"。
+//   ⚠️ 顺序不能反：站到卡视野点就没有视线、根本起不了手。正确顺序 =
+//     ① 先确认能起手：dist <= PullStrategy::GetRange() 且 LOS 通 ⇒ 直接 RequestPull；
+//     ② 不能起手 ⇒ 在**合法候选点**里挑一个（不是"先算点再回退"，不合法点绝不交给 PathMoveTo）；
+//        合法 = NavMeshZ 落网格 && PathFinder 路径完整 && 到目标 LOS 通 && 距目标 <= range；
+//        候选按层展开，**取第一个有合法点的层**，层内取离自己最近的：
+//          层① 沿"自己→目标"方向、距目标 [range-5, range]（3 点）
+//          层② 以目标为圆心、半径 range、12 方向
+//          层③ 以自己为圆心、半径 10/20/30、8 方向
+//        三层都没有合法点 ⇒ `phase=no-valid-point`，**停用远程起手**，交给正常"走过去打"流程；
+//     ③ 起手后把 standOverride 设为 PickTankSpot(..., SPOT_LOS) 并 pullBackPending=1（进战后由既有
+//        DungeonTankRepositionAction 的 pullBack 分支退过去，本函数不另写移动）；
+//     ④ 合法点缓存 3 秒（目标 DB guid 变化即失效），别每 tick 重算 39 个候选。
+//   实测教训（558）：旧写法把 pathlen=2 / step_dist=135.6 的不合法点交给 PathMoveTo，1872 次全失败 ⇒ 坦克钉死。
 static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
     dungeonroute::MapRoute const* route, dungeonroute::Target const& target)
 {
@@ -1998,52 +2011,73 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
     ai::PullStrategy* ps = pai ? ai::PullStrategy::Get(pai) : nullptr;
     float const range = (ps && ps->GetRange() > 5.0f) ? ps->GetRange() : 25.0f;
     float const dist = bot->GetDistance(pullTarget);
-    bool const los = bot->IsWithinLOS(pullTarget->GetPositionX(), pullTarget->GetPositionY(),
-        pullTarget->GetPositionZ());
+    float const tx = pullTarget->GetPositionX();
+    float const ty = pullTarget->GetPositionY();
+    float const tz = pullTarget->GetPositionZ();
+    bool const los = bot->IsWithinLOS(tx, ty, tz);
 
     dungeonroute::BotState& st = dungeonroute::StateOf(bot);
     uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+    uint32 const tgtDbGuid = pullTarget->GetDbGuid() ? pullTarget->GetDbGuid() : pullTarget->GetGUIDLow();
 
     char const* phase = "cannot-pull";
     bool acted = false;
     bool spotOk = false;
     bool gateExempt = false;
-    uint32 pullBackCount = 0;
+    uint32 candN = 0, validN = 0;
+    TankSpotStats stats;
 
+    // [2026-11-03 站长口径·修] 只有"根本没有 pull 策略"才提前退出；
+    //   **不能**用 CanDoPullAction 提前退出：它带射程判定，远距离必然是 false，那样会连"接近到射程"都不做
+    //   （558 实测：dist=161 时 canPullAction=0，但正确行为是继续走到合法起手点）。
+    //   valid==0 的缓存（3 秒）在下面 no-valid-point 分支里生效，不会每 tick 重算 39 个候选点。
     if (!ps)
     {
-        // 没有 pull 策略（该职业没注册/没这套策略）⇒ 退回"走过去打"（现有行为）
-        phase = "cannot-pull";
+        if (!st.pullStanceLogAt || WorldTimer::getMSTimeDiff(st.pullStanceLogAt, nowMs) >= 10000)
+        {
+            st.pullStanceLogAt = nowMs;
+            sLog.outError("[PULLSTANCE] %s target=%s phase=cannot-pull dist=%.1f range=%.1f spot_ok=0 "
+                "gate_exempt=0 canPullAction=0 hasStrategy=0 cand=0 valid=0",
+                bot->GetName(), pullTarget->GetName(), dist, range);
+        }
+        return false;
     }
-    else if (dist > range || !los)
+
+    // ---- 候选点合法性过滤（不合法直接丢，绝不交给 PathMoveTo）----
+    auto pointValid = [&](float px, float py, float& outZ) -> bool
     {
-        // ① 先挪到"看得见 + 在射程内"的位置（沿 目标→自己 连线取 range-2 处）
-        float const tx = pullTarget->GetPositionX();
-        float const ty = pullTarget->GetPositionY();
-        float dx = bot->GetPositionX() - tx;
-        float dy = bot->GetPositionY() - ty;
-        float len = std::sqrt(dx * dx + dy * dy);
-        if (len < 0.5f) { dx = 0.0f; dy = 1.0f; len = 1.0f; }
-        float const px = tx + dx / len * (range - 2.0f);
-        float const py = ty + dy / len * (range - 2.0f);
-        dungeonroute::PathMoveTo(bot, px, py, bot->GetPositionZ(), 45.0f, "pull-to-los");
-        phase = "can-pull";          // 有技能、正在挪到可起手的位置
-        acted = true;
-    }
-    else if (!ps->CanDoPullAction(pullTarget))
+        ++candN;
+        // 1) 落网格
+        float nz = 0.0f;
+        if (!NavMeshZ(map, px, py, bot->GetPositionZ(), nz))
+            return false;
+        // 2) PathFinder 路径完整（终点误差 <=3 码）
+        PathFinder pf(bot);
+        if (!pf.calculate(px, py, nz) || pf.getPath().empty())
+            return false;
+        Vector3 const& e = pf.getPath().back();
+        float const dx = e.x - px, dy = e.y - py, dz = e.z - nz;
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) > 3.0f)
+            return false;
+        // 3) 到目标 LOS 通
+        if (!map->IsInLineOfSight(px, py, nz + 1.5f, tx, ty, tz + 1.0f, false))
+            return false;
+        // 4) 距目标 <= range（能起手）
+        float const ddx = px - tx, ddy = py - ty;
+        if (std::sqrt(ddx * ddx + ddy * ddy) > range)
+            return false;
+        ++validN;
+        outZ = nz;
+        return true;
+    };
+
+    if (dist <= range && los)
     {
-        // 有策略，但这次做不了（没远程武器 / 技能不可用）⇒ 退回"走过去打"
-        phase = "cannot-pull";
-    }
-    else
-    {
-        // ② 起手（有视线 + 在射程内）
+        // ① 就地起手
         ps->RequestPull(pullTarget);
         phase = "pulling";
-        gateExempt = true;           // 施法锁豁免生效中（见 PlayerbotAI.cpp 的 prePull）
+        gateExempt = true;
 
-        // ③ 同时挂上"退到卡视野点"（进战后由 DungeonTankRepositionAction 的 pullBack 分支执行）
-        TankSpotStats stats;
         TankSpot spot = PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
         if (spot.ok)
         {
@@ -2053,23 +2087,101 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
             st.standOverrideZ = spot.z;
             st.standOverrideUntil = nowMs + 20000;
             st.pullBackPending = 1;
-            st.safePullPoint = false;    // 这是"退回卡视野点"，不是 PULLSAFE 安全点
-            ++pullBackCount;
+            st.safePullPoint = false;
             phase = "retreat-cover";
         }
         else
-        {
-            phase = "no-spot";           // 没有卡视野点：沿用现有后拉逻辑（不新造）
-        }
+            phase = "no-spot";
         acted = true;
+    }
+    else
+    {
+        // ② 找一个合法起手点（缓存 3 秒 / 同一目标）
+        bool have = false;
+        float bx = 0, by = 0, bz = 0;
+        if (st.pullLosTarget == tgtDbGuid && st.pullLosAt &&
+            WorldTimer::getMSTimeDiff(st.pullLosAt, nowMs) < 3000)
+        {
+            have = st.pullLosValid;
+            bx = st.pullLosX; by = st.pullLosY; bz = st.pullLosZ;
+        }
+        else
+        {
+            st.pullLosTarget = tgtDbGuid;
+            st.pullLosAt = nowMs;
+
+            float const bdx = bot->GetPositionX() - tx;
+            float const bdy = bot->GetPositionY() - ty;
+            float blen = std::sqrt(bdx * bdx + bdy * bdy);
+            if (blen < 0.5f) { blen = 0.5f; }
+            float const ux = bdx / blen, uy = bdy / blen;
+
+            auto pickNearest = [&](std::vector<std::pair<float, float>> const& cands)
+            {
+                float bestD = 1e18f;
+                for (auto const& c : cands)
+                {
+                    float nz = 0.0f;
+                    if (!pointValid(c.first, c.second, nz))
+                        continue;
+                    float const dd = bot->GetDistance(c.first, c.second, nz);
+                    if (dd < bestD) { bestD = dd; bx = c.first; by = c.second; bz = nz; have = true; }
+                }
+                return have;
+            };
+
+            // 层①：沿 自己→目标 方向、距目标 [range-5, range]
+            std::vector<std::pair<float, float>> layer1;
+            for (float t : { range - 5.0f, range - 2.5f, range })
+            {
+                if (t < 3.0f) continue;
+                layer1.emplace_back(tx + ux * t, ty + uy * t);
+            }
+            if (!pickNearest(layer1))
+            {
+                // 层②：以目标为圆心、半径 range、12 方向
+                std::vector<std::pair<float, float>> layer2;
+                for (int i = 0; i < 12; ++i)
+                {
+                    float const ang = float(i) * (2.0f * M_PI_F / 12.0f);
+                    layer2.emplace_back(tx + std::cos(ang) * range, ty + std::sin(ang) * range);
+                }
+                if (!pickNearest(layer2))
+                {
+                    // 层③：以自己为圆心、半径 10/20/30、8 方向
+                    std::vector<std::pair<float, float>> layer3;
+                    for (float r : { 10.0f, 20.0f, 30.0f })
+                        for (int i = 0; i < 8; ++i)
+                        {
+                            float const ang = float(i) * (2.0f * M_PI_F / 8.0f);
+                            layer3.emplace_back(bot->GetPositionX() + std::cos(ang) * r,
+                                                bot->GetPositionY() + std::sin(ang) * r);
+                        }
+                    pickNearest(layer3);
+                }
+            }
+            st.pullLosValid = have;
+            st.pullLosX = bx; st.pullLosY = by; st.pullLosZ = bz;
+        }
+
+        if (have)
+        {
+            dungeonroute::PathMoveTo(bot, bx, by, bz, 45.0f, "pull-to-los");
+            phase = "can-pull";                    // 有策略、正在挪到合法的可起手点
+            acted = true;
+        }
+        else
+            phase = "no-valid-point";              // 三层都无合法点 ⇒ 停用远程起手，走正常流程
     }
 
     // 日志：10 秒节流（按 bot）
     if (!st.pullStanceLogAt || WorldTimer::getMSTimeDiff(st.pullStanceLogAt, nowMs) >= 10000)
     {
         st.pullStanceLogAt = nowMs;
-        sLog.outError("[PULLSTANCE] %s target=%s phase=%s dist=%.1f range=%.1f spot_ok=%d gate_exempt=%d",
-            bot->GetName(), pullTarget->GetName(), phase, dist, range, spotOk ? 1 : 0, gateExempt ? 1 : 0);
+        sLog.outError("[PULLSTANCE] %s target=%s phase=%s dist=%.1f range=%.1f spot_ok=%d gate_exempt=%d "
+            "canPullAction=%d hasStrategy=%d cand=%u valid=%u",
+            bot->GetName(), pullTarget->GetName(), phase, dist, range, spotOk ? 1 : 0, gateExempt ? 1 : 0,
+            (ps && ps->CanDoPullAction(pullTarget)) ? 1 : 0, ps ? 1 : 0, candN, validN);
     }
     return acted;
 }

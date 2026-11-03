@@ -187,8 +187,13 @@ bool PullStrategy::CanDoPullAction(Unit* target)
 {
     // Check if the bot can perform the pull action
 
-    // check if has ranged weapon
-    if (ai->GetBot()->getClass() != CLASS_DRUID && ai->GetBot()->getClass() != CLASS_PALADIN && !ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
+    // [2026-11-03 站长口径·更正] 起手 = **武器攻击**（throw 投掷 / shoot 弓枪弩），不是技能；
+    //   关键是远程槽（slot=17）里有东西。投掷武器与弓/枪**同占 EQUIPMENT_SLOT_RANGED**
+    //   ⇒ 直接看槽位非空即可（BIS 已给所有 (cls,spec) 补了 slot=17：弓/枪/弩/投掷/魔杖/图腾/神像/圣契）。
+    bool const hasRangedWeapon =
+        ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
+    if (ai->GetBot()->getClass() != CLASS_DRUID && ai->GetBot()->getClass() != CLASS_PALADIN &&
+        !hasRangedWeapon)
         return false;
 
     bool canPull = false;
@@ -201,6 +206,9 @@ bool PullStrategy::CanDoPullAction(Unit* target)
         SetTarget(target);
 
         canPull = ai->CanDoSpecificAction("pull action", true, false);
+        // [2026-11-03 站长口径·更正] 起手按序：throw（投掷）不行 ⇒ 回退 shoot（弓/枪/弩），都是武器攻击
+        if (!canPull && hasRangedWeapon && GetPullActionName() != "shoot")
+            canPull = ai->CanDoSpecificAction("shoot", true, false);
 
         // Restore the previous pull target
         SetTarget(previousTarget);
