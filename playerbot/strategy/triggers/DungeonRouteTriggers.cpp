@@ -122,6 +122,13 @@ bool DungeonRoutePullTrigger::IsActive()
     if (!hasTarget)
         return false;
 
+    // [2026-11-05 r12 修] hold 目标（`SetStageHoldTarget` 置 holdOnly）只是"原地等 / 走位锚点"，
+    //   **永远不是拉怪目标**：它 hasPullPoint=true 且距离恒 0，一旦放行就会让本触发器每 tick 恒真、
+    //   动作体每次 return false（坦克永远 act=check values）。必须在判空之后、距离分支之前拒绝。
+    //   注意：`DungeonRouteMoveTrigger` 不拒绝 hold —— approach-hold 靠它把坦克送到 GO/arena 点。
+    if (target.holdOnly)
+        return false;
+
     {
         // [2026-10-25 修] 站在安全拉怪点（PULLSAFE 挪位点）也要能触发开怪 —— 见 SafePullPoint 注释。
         float ex = target.px, ey = target.py, ez = target.pz;
@@ -437,7 +444,9 @@ bool DungeonCcCastTrigger::IsActive()
     if (!hasCc)
         return false;
 
-    // 本队战斗中的敌对活怪，排除 priority5
+    // 本队战斗中的敌对活怪，排除 priority5；按 GUID 去重并与施法动作使用相同候选过滤。
+    std::set<ObjectGuid> seen;
+    uint32 const now = WorldTimer::getMSTime();
     uint32 candidates = 0;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
@@ -453,8 +462,19 @@ bool DungeonCcCastTrigger::IsActive()
                 continue;
             if (PossibleAttackTargetsValue::ThreatTier(c, bot) >= 5)   // priority 5：优先击杀，不控
                 continue;
-            if (bot->GetDistance(c) > 30.0f)
+            if (!seen.insert(c->GetObjectGuid()).second)
                 continue;
+            float const dist = bot->GetDistance(c);
+            if (dist > 28.0f || dist < 2.0f)
+                continue;
+            if (!bot->IsWithinLOSInMap(c))
+                continue;
+            {
+                std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
+                auto it = dungeonroute::CcAssign().find(c->GetObjectGuid().GetRawValue());
+                if (it != dungeonroute::CcAssign().end() && it->second > now)
+                    continue;
+            }
             ++candidates;
         }
     }

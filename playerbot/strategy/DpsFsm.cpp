@@ -184,7 +184,8 @@ namespace
         //   生命周期 = 一个 tick：Tick 开头清零，返回后留到引擎读到为止（引擎的让位判断在 Tick 返回之后）。
         bool holdThisTick = false;
         // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断的节流（WorldTimer 毫秒，10 秒一条）
-        uint32 lastThreatLog = 0;
+        uint32 lastThreatLog = 0;           // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断节流
+        uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
         // [2026-10-31 站长口径] [DPSFSM-MELEE] 诊断的节流（战士/盗贼共用一个字段：一只 bot 只会是其中一种）
         uint32 lastMeleeLog = 0;
         bool policyLogged = false;
@@ -496,6 +497,10 @@ namespace
         uint32 lastHealLog = 0;
         uint32 lastHpsLog = 0;
         uint32 healTargetGuid = 0;
+        // [2026-11-05][DISC] 戒律牧专属生存层（TickHealDiscLead）的诊断节流：
+        //   `discLogAt` = 上一条 `[DPSFSM-DISC]` 的毫秒时刻（3 秒一条，绝不刷每 tick）；
+        //   只写日志，不参与任何决策。
+        uint32 discLogAt = 0;
         // [2026-11-01 站长口径] **奶德 HoT 模型** 专用记忆（其它治疗恒 0，不参与决策）：
         //   hotLastLog —— [DPSFSM-HOT] 的 10 秒节流；
         //   hotRolls   —— 本场"补花次数"（lifebloom 真正放出去的次数，验收"三花不断档"）；
@@ -10777,8 +10782,9 @@ namespace ai
     // --------------------------------------------------------------------------
     //   状态：Idle → Prep(自身 buff) → Dispel(分配的驱散，最高优先) → Emergency → Tank
     //         → Raid(团队) → Recover(蓝 < recover_mana 只放最省的)
-    //   四治疗（神圣牧/戒律牧/神圣骑/恢复萨/恢复德）**只差一张配置表**：`HealCfgFor()`。
-    //   现在只填了神圣牧一行，其余返回 nullptr ⇒ TickHealFsm 直接 Decline（不改变 legacy 行为）。
+    //   治疗职业（神圣牧/戒律牧/神圣骑/恢复萨/恢复德）**只差一张配置表**：`HealCfgFor()`。
+    //   [2026-11-05 站长口径] 五张表都已填齐：戒律牧是**独立**的 `kHealPriestDisc`
+    //   （不是映射成神牧那张），战斗中由本状态机接管、真实产生治疗。
     //
     //   三条站长口径在这里落地：
     //   ① **预读**：用目标最近 `heal_rate_window_ms`(3000) 的**受伤速率**外推
@@ -10808,6 +10814,10 @@ namespace ai
         char const* cureDisease = nullptr; // 驱散疾病（可空）
         char const* emergencyA = nullptr; // 大 CD（守护之魂 / 痛苦压制，可空）
         char const* emergencyB = nullptr;
+        // [2026-11-05][DISC] **愈合祷言的专用槽**：它是"持续中等承伤"的预铺牌（下次受伤才治疗），
+        //   语义与 `emergencyB`（<emergency_hp 才出手的救急槽）不同 ⇒ 不塞进救急槽抢即时治疗。
+        //   只有 `kHealPriestDisc` 填它，消费者在 `TickHealDiscLead`（K5）。
+        char const* pom = nullptr;
         char const* selfBuffA = nullptr;  // 自身 buff（心灵之火）
         char const* selfBuffB = nullptr;  // 团队 buff（真言术：韧）
         // ---- [2026-11-01 站长口径] 另外三个治疗带来的差异项 ----
@@ -10833,6 +10843,11 @@ namespace ai
         char const* form = nullptr;            // 形态维护（奶德 tree of life）
         uint8 formId = 0;                      // 形态编号（FORM_TREE）
         bool hotModel = false;                 // true ⇒ **HoT 模型**：判据换"剩余时间 + 受伤速率"，不用预读
+        // [2026-11-05][DISC] **戒律牧专属生存层开关**（TickHealDiscLead）。
+        //   只有 kHealPriestDisc 置 true；其余四张表保持 false ⇒ 共享骨架的判据/顺序一个字节不变。
+        //   用途：自救（把自己纳入病人）、预计致死优先于 buff/驱散、PS/盾的**高承伤预判**、
+        //   愈合祷言的**中等承伤**专用消费、联结治疗前置、祷言不要求自己受伤、强效优先于 renew。
+        bool disc = false;
         bool totems = false;                   // 维护图腾（复用萨满 DPS 侧的 ShTotemNeed 子系统）
         bool hwStack = false;                  // 治疗之道叠层（奶萨：低等级治疗波快速叠满 3 层）
     };
@@ -10854,6 +10869,47 @@ namespace ai
         .emergencyB = "pain suppression",    // 戒律系顺带学会也能用（神圣牧一般不点，解析 0 即跳过）
         .selfBuffA = "inner fire",
         .selfBuffB = "power word: fortitude",
+    };
+
+    // [2026-11-05 站长口径] **戒律牧（Discipline Priest）：独立完整治疗表**
+    //   站长口径原文：戒律牧**不再**"没有配置表 ⇒ TickHealFsm 第一行 Return Decline"，
+    //   由本状态机**真正接管**；且**不映射到 kHealPriestHoly**（神牧那张是按
+    //   守护之魂/治疗之环/联结治疗组织的，戒律牧没有这些牌）。
+    //   技能全部取**本服 TBC 真实名字**，依据是 `DisciplinePriestStrategy`（`#ifdef MANGOSBOT_ONE`）
+    //   已注册的 trigger/action（不是从常识臆造）：
+    //     protect party member → pain suppression；critical → power word: shield + flash heal；
+    //     low → power word: shield + greater heal；medium → greater heal；
+    //     almost full → renew；binding heal；Aoe → prayer of mending + prayer of healing。
+    //   ⚠ 与神牧的差异全在**表**里，`TickHealFsm`/`HealOneTarget`/`HealTryDispel`/`HealPrep`
+    //     的判据一行都没动（其它四张表行为不变）。
+    //   ⚠ 不填的字段（骨架不支持，别当已支持）：
+    //     · `filler`：本服戒律牧没有"省蓝小治疗"这张牌（`flash heal` 是最差 HPM，
+    //       低等级 `heal` 在戒律牧策略里没有注册）⇒ 小缺口仍走 `greater heal` 的 rank 降级
+    //       （`HealOneTarget` 的默认路径，反而最省蓝）。
+    //     · `power infusion`：现有字段里没有"给队友的爆发增益"槽位；`emergencyB` 是
+    //       <`emergency_hp` 才出手的**救急治疗**槽，把 3 分钟 CD 的 PI 塞进去等于在最贵的
+    //       时刻交一张不治疗的牌 ⇒ 记录为限制，不硬塞。
+    //     · `tankHot`：`HealEarthShieldLeft()` 只认大地之盾的固定 id（974/32593/32594），
+    //       牧师恒读到 0 ⇒ 会每 5 秒重挂一次，故保持 nullptr。
+    static HealCfg const kHealPriestDisc =
+    {
+        .tag = "discipline priest",
+        .renew = "renew",                    // almost full / 主坦常驻 HoT
+        .bigHeal = "greater heal",           // 主治疗（rank 由缺口选：小缺口低级、尖刺高级）
+        .flashHeal = "flash heal",           // 救急直接治疗
+        .shield = "power word: shield",      // 戒律牧招牌（本服坦克套盾不断怒气）
+        .groupHeal = "prayer of healing",    // 小队集中掉血
+        .linkHeal = "binding heal",          // 自己与队友同时告急
+        .dispelMagic = "dispel magic",
+        .cureDisease = "cure disease",
+        .emergencyA = "pain suppression",    // 戒律系招牌大 CD（对应神牧的 guardian spirit）
+        // [2026-11-05][DISC] 愈合祷言从 `emergencyB` 挪到专用槽 `pom`：塞在救急槽里会在
+        //   <emergency_hp 的那一刻先放一张"下次受伤才治疗"的牌，抢走盾/快速治疗的即时救命手。
+        //   现在它在 TickHealDiscLead 的 K5：持续中等承伤、有弹跳机会时才铺。
+        .pom = "prayer of mending",
+        .selfBuffA = "inner fire",
+        .selfBuffB = "power word: fortitude",
+        .disc = true,                        // [2026-11-05][DISC] 打开戒律牧专属生存层
     };
 
     // [2026-11-01 站长口径] **神圣骑（Holy Paladin）：光之优雅为轴的预读单刷**
@@ -10936,11 +10992,15 @@ namespace ai
 
     // 专精 → 配置表。**判职业**：`Spec::Holy` 同时是"圣骑士·神圣"和"牧师·神圣"，
     //   `Spec::Restoration` 同时是"萨满·恢复"和"德鲁伊·恢复" —— 只看 spec 会把两张不同的
-    //   技能表塞错人（解析全 0 ⇒ 整场空转）。**戒律牧照旧不给表 ⇒ Decline**（站长口径）。
+    //   技能表塞错人（解析全 0 ⇒ 整场空转）。
+    //   [2026-11-05 站长口径] **戒律牧有自己的表**（`kHealPriestDisc`），由 FSM 接管；
+    //   原先"戒律牧照旧不给表 ⇒ Decline"的口径**作废**（那会把戒律牧整场交回 legacy）。
     static HealCfg const* HealCfgFor(uint32 cls, Spec spec)
     {
         if (cls == CLASS_PRIEST && spec == Spec::Holy)
             return &kHealPriestHoly;
+        if (cls == CLASS_PRIEST && spec == Spec::Discipline)
+            return &kHealPriestDisc;
         if (cls == CLASS_PALADIN && spec == Spec::Holy)
             return &kHealPaladinHoly;
         if (cls == CLASS_SHAMAN && spec == Spec::Restoration)
@@ -11217,7 +11277,8 @@ namespace ai
 
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
     //   去重 + 只要活着的、在同一个地图上、够得着的。
-    static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out)
+    static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out,
+                                   bool includeSelf = false)
     {
         Player* bot = s.bot;
         float const range = float(TP(m, "heal_range", 35.0));
@@ -11252,6 +11313,21 @@ namespace ai
                 if (member && member != bot && member->IsInWorld())
                     units.push_back(member);
             }
+        }
+
+        // [2026-11-05][DISC] **牧师自己也是病人**：共享骨架有两处明确排除自己
+        //   （场景名单 `p != bot`、队伍名单 `member != bot`），于是戒律牧自己被精英贴脸
+        //   打到 20% 也不会进 triage —— 联结治疗/治疗祷言/自救全部失效。
+        //   这里只对 `includeSelf`（= `cfg->disc`）补一次，按**指针去重**，其余过滤
+        //   （活着 / 同 Map / heal_range / LOS）一律沿用下面的既有判据；
+        //   其它四张治疗表 `includeSelf` 恒 false ⇒ 行为一个字节不变。
+        if (includeSelf && bot->IsAlive() && bot->IsInWorld())
+        {
+            bool seen = false;
+            for (Unit* u : units)
+                if (u == bot) { seen = true; break; }
+            if (!seen)
+                units.push_back(bot);
         }
 
         // 速率窗口要在**每个 tick** 都喂（哪怕这一 tick 不出手），否则"最近 3 秒掉血速率"
@@ -11414,6 +11490,18 @@ namespace ai
         double const hpNow = double(h.hp);
         double const rate = double(h.rate);       // HP 点/秒（0 = 读不到速率）
 
+        // [2026-11-05][DISC] **低蓝恢复不能被"1 级治疗"无限喂饱**：共享骨架在 lowMana 时
+        //   每个 tick 都能放出一发 1 级强效（永远够蓝）⇒ `⑤ HealPrep/UseManaPotion` 永远轮不到，
+        //   蓝就停在 10~19% 不动。戒律牧在没有"预计致死"的病人时把这一手让给回蓝
+        //   （法力药水，见 TickHealFsm ⑤；喝水/魔杖归引擎）；濒死线以下照旧出手。
+        if (cfg->disc && lowMana)
+        {
+            double const ttd = (rate > 0.5) ? hpNow / rate : 1.0e9;
+            if (h.hpPct >= float(TP(m, "disc_mana_guard_hp", 50.0))
+                && ttd >= TP(m, "disc_mana_guard_ttd", 8.0))
+                return false;
+        }
+
         // 先按"大治疗"的实际读条做预读（读条时长受急速/天赋影响，用 CastMsWithMod 同一口径）。
         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
         double const lead = double(castMs) / 1000.0;
@@ -11532,6 +11620,304 @@ namespace ai
         m->healTargetGuid = h.u->GetGUIDLow();
         m->state = st;
         return true;
+    }
+
+    // ==========================================================================
+    // [2026-11-05 站长口径][DISC] **戒律牧专属生存层（K 层）**
+    // --------------------------------------------------------------------------
+    //   背景（只读审查的证据，见 flash_disc_heal_optimal_report.md）：
+    //   共享 HealCore 的顺序是"驱散 → <emergency_hp(35) 救急 → 主坦 renew→强效 → 团队"，
+    //   对戒律牧（没有守护之魂/治疗之环，只有痛苦压制/盾/联结治疗/祷言/愈合祷言）漏在：
+    //     ① `HealCollectTargets` 明确排除自己 ⇒ 牧师自己濒死时没人管，联结治疗/祷言也缺人；
+    //     ② 只有 <35% 才交痛苦压制/盾 ⇒ 高承伤窗口（40~70% 正在被打穿）来不及；
+    //     ③ 愈合祷言被塞在 `emergencyB` ⇒ 在濒死那一刻先放"下次受伤才治疗"，抢即时治疗；
+    //     ④ 祷言要求 `s.selfHp < groupHp + 5` ⇒ 牧师满血时永远不群疗；且排在主坦之后；
+    //     ⑤ 主坦 renew 排在强效之前 ⇒ 正在掉血的坦克先续 HoT 再补血；
+    //     ⑥ 低蓝时 1 级强效永远放得出去 ⇒ 回蓝（药水/喝水）永远轮不到。
+    //   本层**只对 `cfg->disc == true` 生效**（其余四张治疗表一次都不进），
+    //   顺序：K1 预计致死（压制→盾→快速）→ K2 高承伤预判（压制/盾）→ K3 联结治疗
+    //         → K4 治疗祷言 → K5 愈合祷言 → （回主流程）非濒死时才驱散 → 主坦强效优先于 renew。
+    //   ⚠️ 所有阈值都是 `TP()` 键（默认值写在调用处），可热加载 A/B，不声称是"万能最优数值"；
+    //     能表达的都走现有字段/消费者，只有"愈合祷言槽"是新增的最小扩展（`HealCfg::pom`）。
+    // ==========================================================================
+    static void DiscNote(Player* bot, BotMem* m, char const* act, HealTgt const* h, double ttd,
+                         char const* why)
+    {
+        if (!bot || !m)
+            return;
+        uint32 const now = HealSafeNow();
+        if (m->discLogAt && WorldTimer::getMSTimeDiff(m->discLogAt, now) < 3000)
+            return;
+        m->discLogAt = now;
+        sLog.outError("[DPSFSM-DISC] %s act=%s tgt=%s hp=%.0f%% rate=%.0f ttd=%.1f why=%s",
+            bot->GetName(), act, (h && h->u) ? h->u->GetName() : "-",
+            h ? double(h->hpPct) : 0.0, h ? double(h->rate) : 0.0, ttd, why);
+    }
+
+    static int DiscHurtCount(std::vector<HealTgt> const& list, double hpBelow)
+    {
+        int n = 0;
+        for (HealTgt const& h : list)
+            if (h.u && double(h.hpPct) < hpBelow)
+                ++n;
+        return n;
+    }
+
+    // 虚弱灵魂（6788）：有它 ⇒ 盾必被核心按 TARGET_AURASTATE 拒。先读出来只是少一次
+    //   `CanCastSpell` 往返；读取口径失败也不影响正确性 —— 盾被拒会立刻落到快速治疗。
+    static bool DiscShieldBlocked(Unit* u)
+    {
+        if (!u)
+            return true;
+        return u->GetSpellAuraHolder(6788) != nullptr;
+    }
+
+    // 粗口径 TTD（秒）：hp / 最近窗口受伤速率。读不到速率（0）⇒ 视为不会马上死。
+    //   ⚠️ 速率窗口是 heal_rate_window_ms(3000)，只反映"刚刚"的伤害，不是完整的伤害模型。
+    static double DiscTtdSec(HealTgt const& h)
+    {
+        if (h.rate <= 0.5f)
+            return 1.0e9;
+        return double(h.hp) / double(h.rate);
+    }
+
+    // 最危险的目标：在 `hpPct < protectHp` 里按 **TTD 最短**（不是血量百分比最低）挑。
+    static HealTgt const* DiscMostLethal(std::vector<HealTgt> const& list, double protectHp)
+    {
+        HealTgt const* best = nullptr;
+        double bestTtd = 0.0;
+        for (HealTgt const& h : list)
+        {
+            if (!h.u || double(h.hpPct) >= protectHp)
+                continue;
+            double const ttd = DiscTtdSec(h);
+            if (!best || ttd < bestTtd || (ttd == bestTtd && h.hpPct < best->hpPct))
+            {
+                best = &h;
+                bestTtd = ttd;
+            }
+        }
+        return best;
+    }
+
+    // 预读判据与 `HealOneTarget` 同一口径：按**大治疗的实际读条**外推落地血量。
+    static double DiscPredictedPct(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+                                   HealTgt const& h)
+    {
+        if (!cfg || !cfg->bigHeal)
+            return double(h.hpPct);
+        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
+        double const lead = double(castMs) / 1000.0;
+        double const maxHp = double(h.maxHp ? h.maxHp : 1);
+        return 100.0 * (double(h.hp) - double(h.rate) * lead) / maxHp;
+    }
+
+    static ai::dpsfsm::TickResult TickHealDiscLead(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+                                                   HealCfg const* cfg, std::vector<HealTgt> const& list,
+                                                   uint32 now)
+    {
+        using ai::dpsfsm::TickResult;
+        if (!cfg || !cfg->disc || !s.bot)
+            return TickResult::Decline;
+        (void)now;
+
+        double const emergencyHp = TP(m, "emergency_hp", 35.0);
+        double const tankPct = TP(m, "heal_tank_target", 85.0);
+        double const lethalTtd = TP(m, "disc_lethal_ttd", 3.0);
+        double const psTtd = TP(m, "disc_ps_ttd", 6.0);
+        double const psHp = TP(m, "disc_ps_hp", 55.0);
+        double const shieldHp = TP(m, "disc_shield_hp", 70.0);
+        double const groupHp = TP(m, "group_heal_hp", 85.0);
+        double const bindingSelfHp = TP(m, "disc_binding_self_hp", 70.0);
+        double const bindingAllyHp = TP(m, "disc_binding_ally_hp", 70.0);
+        double const pomHp = TP(m, "disc_pom_hp", 85.0);
+        bool const lowMana = s.power < TP(m, "recover_mana", 20.0);
+
+        HealTgt const* const lethal = DiscMostLethal(list, tankPct);
+        double const lethalTtdNow = lethal ? DiscTtdSec(*lethal) : 1.0e9;
+
+        // ---- K1 预计致死：压制 → 盾 → 快速治疗（不是"只等 <35%"）----
+        //   判据 = 已低于救急线，或按当前受伤速率 TTD < `disc_lethal_ttd`(3s)。
+        //   ⚠️ 这里**不做角色排除**（旧骨架的 `role != 1` 会把"只奶坦克"的戒律牧的
+        //      痛苦压制整场关掉；压制恰恰是坦克高压期最该交的牌）。
+        if (lethal && (double(lethal->hpPct) < emergencyHp || lethalTtdNow < lethalTtd))
+        {
+            HealTgt const& t = *lethal;
+            char const* const why = double(t.hpPct) < emergencyHp ? "hp<emergency" : "ttd<lethal";
+            // 1) 痛苦压制：高承伤 / 濒死都交，不只 <35%
+            if (cfg->emergencyA
+                && (double(t.hpPct) < emergencyHp || lethalTtdNow < psTtd)
+                && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
+            {
+                if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
+                {
+                    m->state = State::Emergency;
+                    DiscNote(s.bot, m, "k1-ps", &t, lethalTtdNow, why);
+                    return TickResult::Acted;
+                }
+            }
+            // 2) 盾：没有虚弱灵魂就先挂（**低蓝不否决救命盾**）；
+            //    失败（虚弱灵魂/射程/视线）立刻落到下面的快速治疗，绝不 Hold
+            if (cfg->shield && !DiscShieldBlocked(t.u)
+                && TargetAuraRemain(ai, s.bot, m, cfg->shield, t.u) <= 0)
+            {
+                if (HealCastNamed(ai, m, s, cfg->shield, t, State::Emergency))
+                {
+                    DiscNote(s.bot, m, "k1-shield", &t, lethalTtdNow, "absorb-before-flash");
+                    return TickResult::Acted;
+                }
+            }
+            // 3) 快速治疗（1.5s，比强效先落地）
+            if (cfg->flashHeal && HealCastNamed(ai, m, s, cfg->flashHeal, t, State::Emergency))
+            {
+                DiscNote(s.bot, m, "k1-flash", &t, lethalTtdNow, why);
+                return TickResult::Acted;
+            }
+        }
+
+        // ---- K2 高承伤预判：坦克/队员"预计要被打穿"之前先交压制/盾 ----
+        //   判据 = 受伤速率 > 0 且 **预读落地血量**（hp - rate × 大治疗读条）< `disc_shield_hp`(70)。
+        //   坦克优先；压制只在"坦克 + 预计 < `disc_ps_hp`(55) + TTD < ps_ttd(6s)"时交（2 分钟 CD）。
+        HealTgt const* risky = nullptr;
+        double riskyPredicted = 1.0e9;
+        for (HealTgt const& h : list)
+        {
+            if (!h.u || h.rate <= 0.5f || double(h.hpPct) >= tankPct)
+                continue;
+            double const predicted = DiscPredictedPct(ai, m, s, cfg, h);
+            if (predicted >= shieldHp)
+                continue;
+            bool const better = !risky
+                || (h.tank && !risky->tank)
+                || (bool(h.tank) == bool(risky->tank) && predicted < riskyPredicted);
+            if (better)
+            {
+                risky = &h;
+                riskyPredicted = predicted;
+            }
+        }
+        if (risky)
+        {
+            HealTgt const& t = *risky;
+            double const ttd = DiscTtdSec(t);
+            if (t.tank && riskyPredicted < psHp && ttd < psTtd && cfg->emergencyA
+                && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
+            {
+                if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
+                {
+                    m->state = State::Tank;
+                    DiscNote(s.bot, m, "k2-ps", &t, ttd, "tank-predicted<ps_hp");
+                    return TickResult::Acted;
+                }
+            }
+            // 选择性盾：低蓝时不铺"非致死"的盾（省蓝），但 K1 的救命盾不受此限
+            if (cfg->shield && (!lowMana || riskyPredicted < emergencyHp)
+                && !DiscShieldBlocked(t.u)
+                && TargetAuraRemain(ai, s.bot, m, cfg->shield, t.u) <= 0)
+            {
+                if (HealCastNamed(ai, m, s, cfg->shield, t, t.tank ? State::Tank : State::Raid))
+                {
+                    DiscNote(s.bot, m, "k2-shield", &t, ttd, "predicted<shield_hp");
+                    return TickResult::Acted;
+                }
+            }
+        }
+
+        // ---- K3 联结治疗：**治疗者 + 队友同时受伤**（自己已在 list 里，靠 includeSelf）----
+        //   放在主坦维护/群疗之前：一个 GCD 治两个，比"先给坦克续 renew"值；
+        //   但仍在 K1 之下（真正濒死的那一下不该被这张 1.5s 双目标牌拖走）。
+        if (cfg->linkHeal)
+        {
+            HealTgt const* self = nullptr;
+            HealTgt const* ally = nullptr;
+            for (HealTgt const& h : list)
+            {
+                if (!h.u)
+                    continue;
+                if (h.u == s.bot)
+                {
+                    self = &h;
+                    continue;
+                }
+                if (!ally || h.hpPct < ally->hpPct)
+                    ally = &h;
+            }
+            if (self && ally
+                && double(self->hpPct) < bindingSelfHp
+                && double(ally->hpPct) < bindingAllyHp
+                && DiscTtdSec(*self) >= lethalTtd && DiscTtdSec(*ally) >= lethalTtd)
+            {
+                if (HealCastNamed(ai, m, s, cfg->linkHeal, *ally, State::Raid))
+                {
+                    DiscNote(s.bot, m, "k3-binding", ally, DiscTtdSec(*ally), "self+ally hurt");
+                    return TickResult::Acted;
+                }
+            }
+        }
+
+        // ---- K4 治疗祷言：按**实际受伤人数**（含自己，但**不要求**牧师自己受伤）----
+        //   共享块要 `s.selfHp < groupHp + 5` 且排在主坦之后 ⇒ 牧师满血 / 主坦一直在掉血时
+        //   永远放不出。这里提前到主坦维护之前，但"主坦正在被打穿"时让位（不饿死坦克）。
+        if (cfg->groupHeal && !lowMana)
+        {
+            int const need = int(TP(m, "group_heal_count", 3.0));
+            int const hurt = DiscHurtCount(list, groupHp);
+            bool tankDying = false;
+            for (HealTgt const& h : list)
+            {
+                if (!h.u || !h.tank || h.rate <= 0.5f)
+                    continue;
+                if (DiscPredictedPct(ai, m, s, cfg, h) < tankPct)
+                {
+                    tankDying = true;
+                    break;
+                }
+            }
+            if (hurt >= need && !tankDying)
+            {
+                HealTgt const* lowestHurt = nullptr;
+                for (HealTgt const& h : list)
+                {
+                    if (!h.u || double(h.hpPct) >= groupHp)
+                        continue;
+                    if (!lowestHurt || h.hpPct < lowestHurt->hpPct)
+                        lowestHurt = &h;
+                }
+                if (lowestHurt
+                    && HealCastNamed(ai, m, s, cfg->groupHeal, *lowestHurt, State::Raid))
+                {
+                    DiscNote(s.bot, m, "k4-poh", lowestHurt, DiscTtdSec(*lowestHurt), "hurt>=need");
+                    return TickResult::Acted;
+                }
+            }
+        }
+
+        // ---- K5 愈合祷言：**持续中等承伤**（不是濒死救急）----
+        //   判据 = 正在掉血（rate>0.5）、血量在 (emergency_hp, `disc_pom_hp`(85))、目标身上没有
+        //   愈合祷言、队伍里至少 2 个受伤目标（有弹跳机会）。它排在所有即时救急之后 ⇒
+        //   绝不会在濒死那一刻抢盾/快速治疗。坦优先。
+        if (cfg->pom && !lowMana && DiscHurtCount(list, pomHp) >= 2)
+        {
+            HealTgt const* pomTgt = nullptr;
+            for (HealTgt const& h : list)
+            {
+                if (!h.u || h.rate <= 0.5f)
+                    continue;
+                if (double(h.hpPct) < emergencyHp || double(h.hpPct) >= pomHp)
+                    continue;
+                if (TargetAuraRemain(ai, s.bot, m, cfg->pom, h.u) > 0)
+                    continue;
+                if (!pomTgt || (h.tank && !pomTgt->tank))
+                    pomTgt = &h;
+            }
+            if (pomTgt && HealCastNamed(ai, m, s, cfg->pom, *pomTgt, State::Raid))
+            {
+                DiscNote(s.bot, m, "k5-pom", pomTgt, DiscTtdSec(*pomTgt), "sustained-damage");
+                return TickResult::Acted;
+            }
+        }
+
+        return TickResult::Decline;
     }
 
     // Prep：没人需要治疗时补自身/团队 buff（低优先，绝不抢治疗的 GCD）。
@@ -11902,8 +12288,8 @@ namespace ai
     ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s);
 
     // ==========================================================================
-    // HealCore 主入口（mode=5：神圣牧 / 神圣骑 / 恢复萨 / 恢复德）
-    //   四治疗共用这套骨架；差异全在 HealCfgFor() 那张表 + 奶德的 hotModel 分支。
+    // HealCore 主入口（mode=5：神圣牧 / 戒律牧 / 神圣骑 / 恢复萨 / 恢复德）
+    //   五治疗共用这套骨架；差异全在 HealCfgFor() 那张表 + 奶德的 hotModel 分支。
     // ==========================================================================
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -11912,27 +12298,48 @@ namespace ai
         if (!cfg)
             return TickResult::Decline;
 
+        // [2026-11-05][DISC] 戒律牧的生存层（TickHealDiscLead）必须排在"战斗维护 buff"之前：
+        //   心灵之火/韧这类**非必要 buff** 不该先占掉一个 GCD 再谈救急；而共享骨架的
+        //   `TickUpkeep` 正是治疗前的第一手。这里先把病人拍下来（含自己），跑 Disc 生存层；
+        //   只有它 Decline（没人需要救）才继续走 TickUpkeep + 共享流程。
+        //   ⚠️ 其它四张表的 `disc` 恒 false ⇒ 下面这段一次都不执行，顺序与原来逐字节一致。
+        bool const disc = cfg->disc;
+        int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
+        uint32 const now = HealSafeNow();
+        std::vector<HealTgt> list;
+        if (disc)
+        {
+            HealCollectTargets(ai, m, s, list, true);
+            HealFlushPending(ai, m, s, now);
+            HealLogHps(m, s, now);
+            if (role != 3 && !s.casting)
+            {
+                ai::dpsfsm::TickResult const dr = TickHealDiscLead(ai, m, s, cfg, list, now);
+                if (dr != TickResult::Decline)
+                    return dr;
+            }
+        }
+
         // [2026-11-02 站长口径] **战斗中维护走唯一入口**：心灵之火/韧/水盾/光环/野性印记这些
         //   与 DPS/坦克同一张表（形态掉了、盾没了就补）。补上了占这一手；没补上才继续下面的
         //   治疗逻辑 —— 只加这一条，治疗状态机本身的判据一行都不动。
         if (TickUpkeep(ai, m, s) == TickResult::Acted)
             return TickResult::Acted;
 
-        uint32 const now = HealSafeNow();
-
         // 病人现场（同时喂速率窗口 —— 哪怕这一 tick 不出手也必须喂）
-        std::vector<HealTgt> list;
-        HealCollectTargets(ai, m, s, list);
+        if (!disc)
+        {
+            HealCollectTargets(ai, m, s, list);
 
-        // 落地结算 + 10 秒汇总（都只写统计，不影响决策）
-        HealFlushPending(ai, m, s, now);
-        HealLogHps(m, s, now);
-        if (cfg->hotModel)
-            HealLogHot(ai, m, s, cfg, list, now);
+            // 落地结算 + 10 秒汇总（都只写统计，不影响决策）
+            HealFlushPending(ai, m, s, now);
+            HealLogHps(m, s, now);
+            if (cfg->hotModel)
+                HealLogHot(ai, m, s, cfg, list, now);
+        }
 
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
         double const emergencyHp = TP(m, "emergency_hp", 35.0);
         double const tankPct = TP(m, "heal_tank_target", 85.0);
         double const raidPct = TP(m, "heal_target", 80.0);
@@ -11964,8 +12371,12 @@ namespace ai
         if (s.casting)
             return HoldWait(m, "healing");
 
-        // ---- ① 驱散（最高优先）----
-        if (role != 2 && HealTryDispel(ai, m, s, cfg, list))
+        // ---- ① 驱散（最高优先；但 **不压过预计致死**）----
+        //   [2026-11-05][DISC] 戒律牧的救急层已经在本函数开头跑过：只要还有人低于
+        //   `emergency_hp`，就说明那一手没放出去（蓝不够/被拒）⇒ 这一 tick 继续留给治疗，
+        //   不拿 GCD 去驱散**非致命**效果。其它四张表 `discCritical` 恒 false，判据不变。
+        bool const discCritical = disc && role != 3 && DiscHurtCount(list, emergencyHp) > 0;
+        if (role != 2 && (!disc || !discCritical) && HealTryDispel(ai, m, s, cfg, list))
             return TickResult::Acted;
         if (role == 3)
             return TickResult::Decline;    // 只做驱散的分配：加血不归我
@@ -12064,6 +12475,15 @@ namespace ai
                         }
                     }
                 }
+                // [2026-11-05][DISC] **强效优先于 renew**：坦克正在掉血、且按大治疗读条外推
+                //   落地会低于 `heal_tank_target` ⇒ 先补血再谈续 HoT。共享骨架把 renew 排在
+                //   强效前面（对 HoT 模型合理），戒律牧没有 HoT 收益，压力期先续 HoT 会把
+                //   最该补的那一手延后一个 GCD。`HealOneTarget` 自己判 needNow，不紧急时返回
+                //   false，下面 renew 的判据完全不变。
+                if (disc && h.rate > 0.5f
+                    && DiscPredictedPct(ai, m, s, cfg, h) < tankPct
+                    && HealOneTarget(ai, m, s, cfg, h, tankPct, goalPct, lowMana, State::Tank))
+                    return TickResult::Acted;
                 // renew 常驻：剩余 < `renew_refresh_ms` 才续（别每 tick 重挂）
                 if (cfg->renew && !lowMana && h.hpPct < 95.0f)
                 {
@@ -13814,14 +14234,17 @@ namespace ai
             //     ① `no-victim`（治疗者没有敌人也要工作）；
             //     ② `stunned/rooted`（治疗者被定身也该继续奶，核心会自己处理读条）；
             //     ③ `坦/奶让位`（这一条本来就把所有治疗职业挡在 DPS 状态机外）。
-            //   **四治疗各一张配置表**（HealCfgFor），这里只判"职业 + 专精"这一对：
-            //     · 牧师 · 神圣；· 圣骑士 · 神圣；· 萨满 · 恢复；· 德鲁伊 · 恢复。
+            //   **五张治疗配置表**（HealCfgFor），这里只判"职业 + 专精"这一对：
+            //     · 牧师 · 神圣；· 牧师 · 戒律（[2026-11-05] 独立表）；· 圣骑士 · 神圣；
+            //     · 萨满 · 恢复；· 德鲁伊 · 恢复。
             //   ⚠ 必须看职业：`Spec::Holy` 同时是圣骑士/牧师，`Spec::Restoration` 同时是萨满/德鲁伊。
-            //   **戒律牧照旧 Decline**（没有配置表 ⇒ TickHealFsm 第一行就返回 Decline）。
+            //   [2026-11-05 站长口径] **戒律牧走自己的 `kHealPriestDisc`**，不再返回 Decline；
+            //     门控与 `HealCfgFor` 必须成对出现 —— 只改一边 = 要么永远进不来，要么进来后撞空表。
             //   mode != 5 ⇒ 原样落回 legacy（legacy 引擎的加血逻辑一个字节不动）。
             // ==================================================================
             bool const healSpec =
                 (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Holy)
+                || (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline)
                 || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Holy)
                 || (bot->getClass() == CLASS_SHAMAN && m->spec == Spec::Restoration)
                 || (bot->getClass() == CLASS_DRUID && m->spec == Spec::Restoration);
@@ -13835,8 +14258,12 @@ namespace ai
                     if (!m->modeLogged)
                     {
                         m->modeLogged = true;
-                        sLog.outError("[DPSFSM-MODE] %s spec=%s mode=%d(%s) heal=1",
-                            bot->GetName(), SpecName(m->spec), int(healMode), DecisionModeName(healMode));
+                        // [2026-11-05] 只读诊断：一次性打出**命中的配置表**（cfg=），
+                        //   每只 bot 一生一条，不刷 tick。命中即证明"spec → 表"没塞错。
+                        HealCfg const* healCfgHit = HealCfgFor(bot->getClass(), m->spec);
+                        sLog.outError("[DPSFSM-MODE] %s spec=%s mode=%d(%s) heal=1 cfg=%s",
+                            bot->GetName(), SpecName(m->spec), int(healMode), DecisionModeName(healMode),
+                            healCfgHit ? healCfgHit->tag : "-");
                     }
                     if (!bot->IsStandState())
                         bot->SetStandState(UNIT_STAND_STATE_STAND);
@@ -14113,8 +14540,9 @@ namespace ai
             //   继续走 legacy `TickShaman`（在那里保持原有行为）。mode=0/1/2/3/4 的萨满也不变。
             bool const shamanFsm = (m->spec == Spec::Elemental || m->spec == Spec::Enhancement);
             // [2026-11-01 站长口径] 暗牧接进 mode=5（第九张职业图）：`TickShadowFsm`。
-            //   **只接 Shadow**：戒律/神圣继续走 legacy `TickPriest`（在那里 Decline，
-            //   它们不是 DPS 循环问题）⇒ 行为与 mode=0/1/2/3/4 完全一致。
+            //   **只接 Shadow**：戒律/神圣是治疗，mode=5 时已经在**上面的治疗派发**里被
+            //   `healSpec` 拦下并走 `TickHealFsm`（戒律牧自 2026-11-05 起有自己的
+            //   `kHealPriestDisc`），根本到不了这里；只有 mode≠5 时才落回 legacy `TickPriest`。
             //   这张图不是优先级表，是 GCD 时间轮（详见 TickShadowFsm 上面的注释）。
             bool const priestFsm = (m->spec == Spec::Shadow);
             // [2026-11-01 站长口径] 德鲁伊接进 mode=5（第十张职业图）：野性 + 平衡。
@@ -14377,6 +14805,22 @@ namespace ai
         {
             // mode=0~4：与 dd09509d 之前完全一致（副本里 SkipEngine 恒假 ⇒ 引擎全权）
             owns = handled && scenario;
+        }
+
+        // [2026-11-03] 诊断 mode=5 在副本战斗中是否无条件压过通用策略引擎。
+        if (mode == DecisionMode::Fsm && inCombat)
+        {
+            uint32 const ownNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->lastOwnDiag || WorldTimer::getMSTimeDiff(m->lastOwnDiag, ownNow) >= 10000)
+            {
+                m->lastOwnDiag = ownNow;
+                sLog.outError("[DPSFSM-OWN] %s map=%u dungeon=%d handled=%d fsmCast=%d scenario=%d owns=%d "
+                              "gateCombat=%d victim=%s",
+                    bot->GetName(), bot->GetMapId(), bot->GetMap() && bot->GetMap()->IsDungeon() ? 1 : 0,
+                    handled ? 1 : 0, fsmCast ? 1 : 0, scenario ? 1 : 0, owns ? 1 : 0,
+                    TP(m, "fsm_own_cast_combat", 1.0) >= 1.0 ? 1 : 0,
+                    bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
+            }
         }
 
         // [FSM-CAST] 只给 mode=5 出账：mode=0~4 与 legacy 连日志都不许多一条

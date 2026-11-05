@@ -66,6 +66,18 @@ namespace simscenario
             PHASE_RESET = 5,      // 灭团后重置（复活 + 回主城 + 下线 → 下一 attempt）
         };
 
+        // [2026-11-05 站长口径·恢复 FSM] 阵亡恢复状态：先给存活治疗一个复活窗口，
+        //   超时才做入口恢复。状态存在 GroupRun 里（world thread 独占），不与 bot map 线程共享。
+        enum RecoveryPhase : uint8
+        {
+            RECOVERY_NONE = 0,      // 没有待恢复的死亡
+            RECOVERY_WAIT_REZ = 1,  // 等存活治疗 / 尸体自己的复活（不抢治疗所有权）
+            RECOVERY_ENTRANCE = 2,  // 受控入口复活（只动死者，活人原地等）
+        };
+
+        // 死亡后给"能复活别人的存活治疗"的时间窗；超时才用入口恢复兜底。
+        const uint32 REZ_WAIT_MS = 15000;
+
         // 灭团判定：全队同时死亡持续这么久才认定（避免"死一个/假死"误判）
         const uint32 WIPE_CONFIRM_MS = 3000;
         // 卡死判定：这么久没有任何"波次推进"就认为卡住（单波磨 8 分钟已经不正常）
@@ -147,10 +159,13 @@ namespace simscenario
             uint32 oobFixAt = 0;           // [2026-10-25] 击飞/掉出网格兜底节流
             uint32 pickUpAt = 0;           // [2026-10-21] 强制"接漏怪"节流
             uint32 noVictimSince = 0;    // 坦克"在战斗但没目标"的起始时间（0=有目标/不在战斗）
-            uint32 soloReviveAt = 0;     // [2026-10-21] 单人阵亡就地复活的节流（0 = 没有待复活的）
+            // [2026-11-05 站长口径·恢复 FSM] 阵亡恢复状态（world thread 独占；不放进 BotState）
+            uint8 recoveryPhase = RECOVERY_NONE;
+            uint32 recoverySince = 0;    // 进入当前恢复状态的时刻
+            uint32 recoveryDeadSeen = 0; // 进入恢复时看到的死亡数（诊断用）
             uint32 deaths = 0;           // 本 attempt 死亡次数累计（复活后不清零）
-            uint32 lastRescueDeaths = 0; // [2026-10-24] 上次"死亡循环救援"时的死亡数
-            uint32 lastRescueAt = 0;     // [2026-10-24] 上次救援时间
+            uint32 lastRescueDeaths = 0; // [2026-10-24] 上次"死亡循环救援"时的死亡数（保留字段，救援已并入恢复 FSM）
+            uint32 lastRescueAt = 0;     // [2026-10-24] 上次救援时间（保留字段）
             uint32 manaPotionAt = 0;      // [2026-10-24] 蓝药水节流
             uint32 assistFreeAt = 0;      // [2026-10-24] 漏怪补位节流
             uint32 assistFreeLogAt = 0;
@@ -169,7 +184,6 @@ namespace simscenario
             std::map<uint16, StagePos> stageStart;
 uint32 stuckFightLogAt = 0;           // [2026-10-24] STUCKFIGHT 日志节流
 uint32 stuckFightCleared = 0;
-            uint32 lostCheckAt = 0;      // [2026-10-24] 离队检查节流
             std::map<uint32, uint64> botDmgSeen;  // [2026-10-24] 每 bot 进入战斗时的伤害基线
             std::map<uint32, uint64> botHealSeen;
             std::map<uint32, bool> botWasInCombat;
@@ -970,6 +984,21 @@ uint32 stuckFightCleared = 0;
         }
 
         // ---- 组队 / 职能 -----------------------------------------------------
+        // Preparation requires installed roles, using the same live predicates as route driving.
+        bool ValidateAssignedRoles(GroupRun& run, std::string& error)
+        {
+            Player* tank = FindPlayerInWorld(run.tankGuid);
+            Player* heal = FindPlayerInWorld(run.healGuid);
+            bool const tankOk = tank && tank->GetPlayerbotAI() && tank->GetGroup() == run.group &&
+                run.group && PlayerbotAI::IsTank(tank);
+            bool const healOk = heal && heal->GetPlayerbotAI() && heal->GetGroup() == run.group &&
+                run.group && PlayerbotAI::IsHeal(heal);
+            if (tankOk && healOk)
+                return true;
+            error = std::string("组队后实际职责不匹配：") + (tankOk ? "" : "tank ") + (healOk ? "" : "heal");
+            return false; // PHASE_FORM owns CloseRun(), including group and bot cleanup.
+        }
+
         bool CreateBotParty(GroupRun& run, std::string& error)
         {
             Player* leader = FindPlayerInWorld(run.guids[0]);
@@ -1066,7 +1095,7 @@ uint32 stuckFightCleared = 0;
                 sLog.outError("[SIM] run=%u g=%u 副本策略裁剪 members=%u", run.runId, run.index, trimmed);
             }
 
-            return true;
+            return ValidateAssignedRoles(run, error);
         }
 
         // [2026-10-18 站长口径] "只用正确的坦克和治疗"：**不强行改策略**。
@@ -1087,14 +1116,16 @@ uint32 stuckFightCleared = 0;
                     continue;
                 }
 
-                // [2026-10-21] 固定职责：优先用 DB（ai_playerbot_bot_profile）；缺失才退回运行时判定。
+                // Cached labels cannot override the live installed role; never retalent/force strategies.
                 uint8 const dbRole = CachedRole(guid);
-                bool isTank = (dbRole == 1);
-                bool isHeal = (dbRole == 2);
-                if (dbRole == 0)
+                bool const hasAI = p->GetPlayerbotAI() != nullptr;
+                bool const isTank = hasAI && PlayerbotAI::IsTank(p);
+                bool const isHeal = hasAI && PlayerbotAI::IsHeal(p);
+                if (!hasAI || (dbRole == 1 && !isTank) || (dbRole == 2 && !isHeal))
                 {
-                    isTank = PlayerbotAI::IsTank(p);
-                    isHeal = PlayerbotAI::IsHeal(p);
+                    poolDesc += " " + std::string(p->GetName()) + "(cached=" + std::to_string(dbRole) +
+                        ",live=" + (isTank ? "tank" : (isHeal ? "heal" : "dps")) + ",reject)";
+                    continue;
                 }
                 poolDesc += " " + std::string(p->GetName()) + "(" + ClassName(p->getClass())
                           + (isTank ? ",tank" : (isHeal ? ",heal" : ",dps")) + ")";
@@ -1137,8 +1168,11 @@ uint32 stuckFightCleared = 0;
                         continue;
 
                     uint8 const r = CachedRole(guid);
-                    bool const isT = (r == 1) || (r == 0 && PlayerbotAI::IsTank(p));
-                    bool const isH = (r == 2) || (r == 0 && PlayerbotAI::IsHeal(p));
+                    // Stale required-role profiles are rejected, not recycled as DPS fillers.
+                    if (!p->GetPlayerbotAI() || r == 1 || r == 2)
+                        continue;
+                    bool const isT = PlayerbotAI::IsTank(p);
+                    bool const isH = PlayerbotAI::IsHeal(p);
                     if (isT || isH)
                         continue;
                     if (pass == 0 && r != 3)
@@ -1538,67 +1572,136 @@ uint32 stuckFightCleared = 0;
             run.attemptStartedAt = 0;
         }
 
-        // 复活全队（可选：拉回副本入口），返回实际复活人数
-        uint32 ReviveParty(GroupRun& run, bool teleportBack)
+        // [2026-11-05 站长口径·恢复 FSM] 恢复只能作用于**已阵亡**成员：
+        //   活人一律不复活、不回血、不被传送（dead-only / survivors wait）。
+        //   返回复活人数；`why` 只进日志，便于区分入口门 / 240s 重开 / 灭团 continue。
+        uint32 ReviveDeadAtEntrance(GroupRun& run, char const* why)
         {
             uint32 revived = 0;
             for (uint32 guid : run.guids)
             {
                 Player* p = FindPlayerInWorld(guid);
-                if (!p)
+                if (!p || p->IsAlive())
                     continue;
 
-                if (!p->IsAlive())
-                {
-                    p->ResurrectPlayer(1.0f);
-                    p->SpawnCorpseBones();
-                    ++revived;
-                }
-
+                p->ResurrectPlayer(1.0f);
+                p->SpawnCorpseBones();
                 p->SetHealthPercent(100.0f);
                 if (p->GetMaxPower(POWER_MANA))
                     p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
                 p->CombatStopWithPets(true);
-
+                // 与旧 ReviveParty 相同的 world-thread 调用方式；没有新增跨线程共享状态。
                 if (PlayerbotAI* botAI = p->GetPlayerbotAI())
-                {
                     botAI->ResetStrategies();
-                    if (teleportBack && p->GetMapId() == run.mapId && !p->IsBeingTeleported())
-                        p->TeleportTo(run.mapId, run.ex, run.ey, run.ez, run.eo);
-                }
+                if (!p->IsBeingTeleported())
+                    p->TeleportTo(run.mapId, run.ex, run.ey, run.ez, run.eo);
+                ++revived;
+                sLog.outError("[RECOVERY] run=%u g=%u %s 阵亡 → 入口受控复活后自行走回（%s）",
+                    run.runId, run.index, p->GetName(), why);
             }
             return revived;
         }
 
-        // [2026-10-28 站长口径] **复活点 = 当前 stage 的起点**（即上一个 stage 结束的位置）。
-        //   stage 在 `run.stageStart[]` 里按"进入时坦克位置"记录；不要用"最后一波拉怪位"，
-        //   也不要再加"25 码内有怪就换地方"这种兜底——要的就是固定回 stage 起点。
-        bool PreviousStageRevivePoint(GroupRun& run, float& x, float& y, float& z)
+        // 队伍里还有没有"能复活别人"的存活治疗（牧师/圣骑/德鲁伊/萨满，且当前是真治疗职责）。
+        //   有 ⇒ 先等它施法（不抢治疗所有权）；没有 ⇒ 直接入口恢复。
+        bool PartyHasResurrector(GroupRun& run)
         {
-            if (!run.lastStageOrd)
-                return false;
-            auto it = run.stageStart.find(run.lastStageOrd);
-            if (it == run.stageStart.end())
-                return false;
-            x = it->second.x;
-            y = it->second.y;
-            z = it->second.z;
-            return true;
-        }
-
-        uint32 TeleportParty(GroupRun& run, float x, float y, float z)
-        {
-            uint32 n = 0;
             for (uint32 guid : run.guids)
             {
                 Player* p = FindPlayerInWorld(guid);
-                if (p && p->GetMapId() == run.mapId && !p->IsBeingTeleported())
-                {
-                    p->TeleportTo(run.mapId, x, y, z, 0.0f);
-                    ++n;
-                }
+                if (!p || !p->IsAlive() || !p->GetPlayerbotAI())
+                    continue;
+                if (PlayerbotAI::IsHeal(p) && IsHealClass(uint8(p->getClass())))
+                    return true;
             }
-            return n;
+            return false;
+        }
+
+        // active attempt 的就绪判据：在队长实例内 + 非传送中 + 活着。
+        bool IsReadyForAttempt(Player* p, GroupRun const& run, uint32 leadInst)
+        {
+            return p && !p->IsBeingTeleported() && p->GetMapId() == run.mapId &&
+                leadInst && p->GetInstanceId() == leadInst && p->IsAlive();
+        }
+
+        // TELEPORT 入口门：死不进本。尸体在入口受控复活后再传，活人完全不动。
+        void PrepareMemberForEntry(GroupRun& run, Player* p)
+        {
+            if (!p || p->IsAlive())
+                return;
+
+            p->ResurrectPlayer(1.0f);
+            p->SpawnCorpseBones();
+            p->SetHealthPercent(100.0f);
+            if (p->GetMaxPower(POWER_MANA))
+                p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
+            p->CombatStopWithPets(true);
+            if (PlayerbotAI* botAI = p->GetPlayerbotAI())
+                botAI->ResetStrategies();
+            sLog.outError("[RECOVERY] run=%u g=%u entry %s 进本前是尸体 ⇒ 入口受控复活",
+                run.runId, run.index, p->GetName());
+        }
+
+        // [2026-11-05 站长口径] 阵亡恢复 FSM（只在"有人死、且队伍没全灭"时调用）：
+        //   ① 有存活治疗 ⇒ 先给 REZ_WAIT_MS 让它/尸体自己的 normal recovery 完成，绝不抢所有权；
+        //   ② 超时或没人能复活 ⇒ 只把死人送回入口复活，活人原地等；已完成 stage 进度不动。
+        //   返回 true 表示本 tick 执行了入口恢复。
+        bool TickRecovery(GroupRun& run, uint32 now, uint32 dead)
+        {
+            uint32 const nowMs = now ? now : 1;
+
+            if (dead == 0)
+            {
+                if (run.recoveryPhase)
+                {
+                    uint32 const waited = run.recoverySince
+                        ? WorldTimer::getMSTimeDiff(run.recoverySince, nowMs) : 0;
+                    sLog.outError("[RECOVERY] run=%u g=%u wait-rez done in %us（活人复活完成）",
+                        run.runId, run.index, waited / 1000);
+                }
+                run.recoveryPhase = RECOVERY_NONE;
+                run.recoverySince = 0;
+                run.recoveryDeadSeen = 0;
+                return false;
+            }
+
+            if (run.recoveryPhase == RECOVERY_NONE)
+            {
+                run.recoveryPhase = RECOVERY_WAIT_REZ;
+                run.recoverySince = nowMs;
+                run.recoveryDeadSeen = dead;
+                bool const canRez = PartyHasResurrector(run);
+                sLog.outError("[RECOVERY] run=%u g=%u enter wait-rez dead=%u resurrector=%d",
+                    run.runId, run.index, dead, canRez ? 1 : 0);
+                if (!canRez)
+                    run.recoveryPhase = RECOVERY_ENTRANCE;
+            }
+
+            if (run.recoveryPhase == RECOVERY_WAIT_REZ)
+            {
+                if (WorldTimer::getMSTimeDiff(run.recoverySince, nowMs) < REZ_WAIT_MS)
+                    return false;                 // 治疗/尸体自己的复活窗口
+
+                sLog.outError("[RECOVERY] run=%u g=%u wait-rez timeout %us -> entrance (dead=%u)",
+                    run.runId, run.index, REZ_WAIT_MS / 1000, dead);
+                run.recoveryPhase = RECOVERY_ENTRANCE;
+            }
+
+            // RECOVERY_ENTRANCE：只动死者，活人保持原位（survivors wait）。
+            uint32 survivors = 0;
+            for (uint32 guid : run.guids)
+            {
+                Player* p = FindPlayerInWorld(guid);
+                if (p && p->IsAlive())
+                    ++survivors;
+            }
+            uint32 const revived = ReviveDeadAtEntrance(run, "dead-only entrance recovery");
+            sLog.outError("[RECOVERY] run=%u g=%u entrance-resurrect n=%u kept=%u (dead-only, survivors stayed)",
+                run.runId, run.index, revived, survivors);
+            run.recoveryPhase = RECOVERY_NONE;
+            run.recoverySince = 0;
+            run.recoveryDeadSeen = 0;
+            return true;
         }
 
         // [2026-10-19] 放弃一波后**强制脱战**：否则全队卡在"打不到/打不动"的怪身上，
@@ -1715,6 +1818,7 @@ uint32 stuckFightCleared = 0;
                     run.attemptBest = 0;
                     run.roleRetries = 0;
                     run.seenWaves.clear();
+                    run.lastHpOf.clear();
                     run.lastAliveMobs = 0;
                     run.deaths = 0;
                     run.combatSince = 0;
@@ -1725,6 +1829,11 @@ uint32 stuckFightCleared = 0;
                     run.lastCleared = 0;
                     run.wipeSince = 0;
                     run.lastProgressAt = now;
+                    // [2026-11-05] 新 attempt 的恢复状态必须归零：避免上一轮残留的 WAIT_REZ
+                    //   让这一轮第一次死亡跳过治疗复活窗口。
+                    run.recoveryPhase = RECOVERY_NONE;
+                    run.recoverySince = 0;
+                    run.recoveryDeadSeen = 0;
 
                     run.phase = PHASE_TELEPORT;
                     run.phaseSince = now;
@@ -1741,6 +1850,11 @@ uint32 stuckFightCleared = 0;
                         CloseRun(run, false, "队长在传送阶段掉线");
                         return false;
                     }
+
+                    // [2026-11-05 站长口径] 死不进本：队长若是尸体，先在入口受控复活，
+                    //   再由他创建 instance / 绑定队伍（尸体不能作为 active attempt 的起点）。
+                    if (!leader->IsBeingTeleported())
+                        PrepareMemberForEntry(run, leader);
 
                     // ① 先队长进本：由他创建 instance 并把队伍绑定进去
                     //   [2026-10-20 站长口径] 不能只看 GetMapId：角色可能是死在本里后被复活在
@@ -1788,6 +1902,10 @@ uint32 stuckFightCleared = 0;
                             Player* p = FindPlayerInWorld(run.guids[run.memberIdx]);
                             if (!p)
                                 continue;
+
+                            // [2026-11-05 站长口径] 死不进本：成员是尸体先入口复活再传。
+                            if (!p->IsBeingTeleported())
+                                PrepareMemberForEntry(run, p);
 
                             if (run.memberTryAt)
                             {
@@ -1857,16 +1975,25 @@ uint32 stuckFightCleared = 0;
                         }
                     }
 
-                    uint32 inside = 0;
+                    // [2026-11-05 站长口径·就绪门] active attempt 只认"在队长实例内 + 非传送中 + **活着**"。
+                    //   旧代码只数"在副本图里" ⇒ 进本时就已经是尸体的 bot 也被算成就绪，
+                    //   attempt 从第一天起就带着 2 具尸体开跑（map543 g2 实测）。
+                    uint32 inside = 0, ready = 0, deadAny = 0;
                     for (uint32 guid : run.guids)
                     {
                         Player* p = FindPlayerInWorld(guid);
-                        if (p && !p->IsBeingTeleported() && p->GetMapId() == run.mapId
+                        if (!p)
+                            continue;
+                        if (!p->IsBeingTeleported() && p->GetMapId() == run.mapId
                             && leadInst && p->GetInstanceId() == leadInst)
                             ++inside;
+                        if (IsReadyForAttempt(p, run, leadInst))
+                            ++ready;
+                        else if (!p->IsAlive())
+                            ++deadAny;
                     }
 
-                    if (inside == run.guids.size())
+                    if (ready == run.guids.size())
                     {
                         Player* leader = FindPlayerInWorld(run.guids[0]);
                         run.instanceId = leader ? leader->GetInstanceId() : 0;
@@ -1881,6 +2008,8 @@ uint32 stuckFightCleared = 0;
                         run.lastCleared = 0;
                         run.wipeSince = 0;
                         run.diagLeft = 8;
+                        sLog.outError("[SIM] run=%u g=%u entry-gate ready=%u/%u alive",
+                            run.runId, run.index, ready, (uint32)run.guids.size());
                         sLog.outError("[SIM] run=%u g=%u IN DUNGEON map=%u inst=%u members=%u attempt=%u/%u t=%.1fs",
                             run.runId, run.index, run.mapId, run.instanceId, inside,
                             run.attempt, run.maxAttempts, (now - run.startedAt) / 1000.0f);
@@ -1889,9 +2018,15 @@ uint32 stuckFightCleared = 0;
                         return true;
                     }
 
+                    // [2026-11-05] 副本里/门口有尸体 ⇒ 先做**受控入口恢复**（只动死者），
+                    //   恢复完成前绝不进入 PHASE_RUN；活人原地等，不重置任何已完成 stage。
+                    if (deadAny)
+                        ReviveDeadAtEntrance(run, "movein entry gate");
+
                     if (now - run.phaseSince > 60000)
                     {
-                        run.error = "只有 " + std::to_string(inside) + "/" + std::to_string(run.guids.size()) + " 落在副本图";
+                        run.error = "只有 " + std::to_string(ready) + "/" + std::to_string(run.guids.size())
+                            + " 人活着就绪（inside=" + std::to_string(inside) + "）";
                         CloseRun(run, false, run.error);
                         return false;
                     }
@@ -1933,13 +2068,14 @@ uint32 stuckFightCleared = 0;
                                 if (tank && tank->GetPlayerbotAI())
                                 {
                                     uint32 const idleSec = uint32(WorldTimer::getMSTimeDiff(run.idleSince, nowMs) / 1000);
-                                    // [2026-10-25 站长口径] **超过 240 秒完全没进战斗 ⇒ 这一组已经僵死**：
-                                    //   只发 "attack anything" 是救不回来的（实测 60 组全部卡在 1070+ 秒）。
-                                    //   这里做一次**真正的重置**：把路线状态清掉、全队复活并送回副本入口，
-                                    //   让它们从头再走一遍（attempts=0 下相当于"软重开"）。
+                                    // [2026-11-05 站长口径·纠正] 超过 240 秒完全没进战斗 ⇒ 只做两件事：
+                                    //   ① 把**已阵亡**成员入口受控复活（活人不动）；② 清掉**临时**拉怪/集合状态
+                                    //   让坦克重新尝试。已完成的 stage / 已跳过波 / 清波统计一律保留 ——
+                                    //   旧代码在这里 bs.stageOrd=0 / 清 recPath / 整队传送，等于把进度全部推翻
+                                    //   （map543 g2 实测因此反复 240s 重开，t≈2700 仍停在 ord1）。
                                     if (idleSec >= 240)
                                     {
-                                        // [2026-10-25 只读诊断] 兜底重置时把现场记下来：
+                                        // [2026-10-25 只读诊断] 兜底重开时把现场记下来：
                                         //   位置/地图/实例/离入口多远 —— 用来抓"被丢到副本有效区域外"的那一组。
                                         if (Player* t = FindPlayerInWorld(run.guids[0]))
                                         {
@@ -1955,10 +2091,8 @@ uint32 stuckFightCleared = 0;
                                             Player* p = FindPlayerInWorld(guid);
                                             if (!p)
                                                 continue;
+                                            // 只清"这一波卡住"的临时状态；stageOrd/recStage/recPath/skip/cleared 保留。
                                             dungeonroute::BotState& bs = dungeonroute::StateOf(p);
-                                            bs.stageOrd = 0;
-                                            bs.recStage = 0xFFFF;
-                                            bs.recPath.clear();
                                             bs.pullWaitUntil = 0;
                                             bs.gatherSince = 0;
                                             bs.standOverrideUntil = 0;
@@ -1966,12 +2100,15 @@ uint32 stuckFightCleared = 0;
                                             bs.safePullPoint = false;
                                             bs.liveCensusAt = 0;
                                             bs.deadEndLogAt = 0;
-                                            if (!p->IsAlive())
-                                                p->ResurrectPlayer(1.0f, false);
+                                            bs.ghostCombatSince = 0;
+                                            bs.regroupSince = 0;
+                                            bs.regroupSummonAt = 0;
                                         }
-                                        ReviveParty(run, false);
-                                        sLog.outError("[SIM] run=%u g=%u 连续 %us 未进战斗 ⇒ **重置推进状态**（清路线 + 复活 + 回入口）",
-                                            run.runId, run.index, idleSec);
+                                        uint32 const revived = ReviveDeadAtEntrance(run, "240s no-combat re-engage");
+                                        run.recoveryPhase = RECOVERY_NONE;
+                                        run.recoverySince = 0;
+                                        sLog.outError("[SIM] run=%u g=%u 连续 %us 未进战斗 ⇒ 恢复死者 %u 人并重新开怪（stage 进度保留）",
+                                            run.runId, run.index, idleSec, revived);
                                         run.idleSince = nowMs;
                                         run.forceEngageAt = nowMs;
                                     }
@@ -1980,6 +2117,30 @@ uint32 stuckFightCleared = 0;
                                     sLog.outError("[SIM] run=%u g=%u 连续 %us 未进战斗 ⇒ 强制 attack anything",
                                         run.runId, run.index, idleSec);
                                 }
+                            }
+                        }
+                    }
+
+                    // 卡死判定使用最近的实际掉血时间；30 秒诊断采样可能漏掉期间受伤后又被治疗的目标。
+                    {
+                        uint32 const nowL = now ? now : 1;
+                        std::set<ObjectGuid> sampled;
+                        for (uint32 g : run.guids)
+                        {
+                            Player* p = FindPlayerInWorld(g);
+                            if (!p || !p->IsInCombat())
+                                continue;
+                            for (Unit* a : p->getAttackers())
+                            {
+                                if (!a || a->GetTypeId() != TYPEID_UNIT || !sampled.insert(a->GetObjectGuid()).second)
+                                    continue;
+                                uint32 const key = a->GetGUIDLow();
+                                uint32 const hp = a->GetHealth();
+                                auto it = run.lastHpOf.find(key);
+                                if (it != run.lastHpOf.end() && hp < it->second.first)
+                                    run.lastProgressAt = nowL;
+                                if (it == run.lastHpOf.end() || it->second.first != hp)
+                                    run.lastHpOf[key] = std::make_pair(hp, nowL);
                             }
                         }
                     }
@@ -2016,15 +2177,17 @@ uint32 stuckFightCleared = 0;
                             }
                             std::set<ObjectGuid> seen;
                             std::string detail;
-                            // [2026-10-26 诊断] 这只怪"血量没变"的秒数（0 = 刚变过/第一次见）
+                            // [2026-10-26 诊断] 怪物血量未变化的秒数；实际掉血也算仿真推进，避免长战斗误判卡死。
                             auto hpuSec = [&](Unit* u) -> uint32
                             {
                                 if (!u)
                                     return 0;
                                 uint32 const nowL = now ? now : 1;
                                 uint32 const key = u->GetGUIDLow();
-                                uint32 const hp = uint32(u->GetHealthPercent());
+                                uint32 const hp = u->GetHealth();
                                 auto it = run.lastHpOf.find(key);
+                                if (it != run.lastHpOf.end() && hp < it->second.first)
+                                    run.lastProgressAt = nowL;
                                 if (it == run.lastHpOf.end() || it->second.first != hp)
                                 {
                                     run.lastHpOf[key] = std::make_pair(hp, nowL);
@@ -2042,15 +2205,16 @@ uint32 stuckFightCleared = 0;
                                 {
                                     if (!a || a->GetTypeId() != TYPEID_UNIT || !seen.insert(a->GetObjectGuid()).second)
                                         continue;
+                                    uint32 const hpUnchangedSec = hpuSec(a);
                                     if (++idx > 5)
-                                        break;
+                                        continue;
                                     char buf[220];
                                     snprintf(buf, sizeof(buf),
                                         " %u(evt=%d,tmr=%u,hp=%u%%,hpu=%us,d=%.0f,vic=%s,reach=%d,victimTank=%d)",
                                         a->GetEntry(),
                                         a->GetCombatManager().IsInEvadeMode() ? 1 : 0,
                                         a->GetCombatManager().GetEvadeTimer(),
-                                        uint32(a->GetHealthPercent()), hpuSec(a),
+                                        uint32(a->GetHealthPercent()), hpUnchangedSec,
                                         tank ? tank->GetDistance(a) : -1.0f,
                                         a->GetVictim() ? a->GetVictim()->GetName() : "-",
                                         (tank && a->CanReachWithMeleeAttack(tank)) ? 1 : 0,
@@ -2574,6 +2738,13 @@ uint32 stuckFightCleared = 0;
                             }
                         }
                     }
+                    else if (dead != run.lastDead)
+                    {
+                        // [2026-11-05 修复] 复活/入口恢复后死亡人数会回落；上一 tick 的基线必须跟着回落，
+                        //   否则下一次阵亡（dead 从 0 涨到 1）会被旧的峰值挡住 ⇒ deaths 少算、DEATHCTX 丢失，
+                        //   恢复 FSM 也就无法验证"每次死亡都被受控恢复处理"。
+                        run.lastDead = dead;
+                    }
 
                     // [2026-10-24 站长口径] DPS/HPS 要按**战斗时间**算（不是墙钟）：先累计每个 bot 在战斗中的毫秒数
                     {
@@ -2793,129 +2964,20 @@ uint32 stuckFightCleared = 0;
                         }
                     }
 
-                    // [2026-10-24] 离队过远救援：某个成员离"队伍中心"超过 500 码 ⇒ 拉回队伍中心。
-                    if (!run.lostCheckAt || now - run.lostCheckAt >= 5000)
+                    // 不用队员坐标均值传送队伍：异常坐标会把正常坦克一起移出可走区域。
+                    // 队员集合继续由正常跟随、寻路和已有的集合逻辑处理。
+
+                    // [2026-11-05 站长口径·恢复 FSM] 阵亡恢复统一入口：先给存活治疗 REZ_WAIT_MS 的
+                    //   复活窗口，超时/没人能复活才把**死者**送回副本入口（活人原地等，不重置 stage）。
+                    //   旧的"60s 内死 10 次 ⇒ 整组传回 stage 起点"与"8s 就地复活"都已合并到这里：
+                    //   前者会把幸存者一起传送、后者抢在治疗施法之前，均违反站长口径。
+                    //   灭团（alive==0）不走这里，由下面的 WIPE 判定负责。
+                    if (dead > 0 && alive > 0)
+                        TickRecovery(run, now, dead);
+                    else if (alive == 0)
                     {
-                        run.lostCheckAt = now;
-                        std::vector<Player*> inside;
-                        float sx = 0, sy = 0, sz = 0;
-                        uint32 n = 0;
-                        for (uint32 guid : run.guids)
-                        {
-                            Player* p = FindPlayerInWorld(guid);
-                            if (!p || !p->IsInWorld() || p->GetMapId() != run.mapId)
-                                continue;
-                            inside.push_back(p);
-                            sx += p->GetPositionX(); sy += p->GetPositionY(); sz += p->GetPositionZ();
-                            ++n;
-                        }
-                        if (n >= 2)
-                        {
-                            float const mx = sx / n, my = sy / n, mz = sz / n;
-                            for (Player* p : inside)
-                            {
-                                if (!p || p->IsBeingTeleported())
-                                    continue;
-                                if (p->GetDistance(mx, my, mz) <= 500.0f)
-                                    continue;
-                                sLog.outError("[SIM] run=%u g=%u 成员 %s 离队过远（%.0f 码）⇒ 拉回队伍中心",
-                                    run.runId, run.index, p->GetName(), p->GetDistance(mx, my, mz));
-                                p->CombatStopWithPets(true);
-                                p->TeleportTo(run.mapId, mx, my, mz, p->GetOrientation());
-                            }
-                        }
-                    }
-
-                    // [2026-10-24] 死亡循环救援：一组在 60 秒内又死了 >=10 次 ⇒ 整组传回副本入口，
-                    //   否则会出现"就地复活→立刻再死"的死循环（R21 543：deaths 848 / 151 次灭团）。
-                    {
-                        uint32 const nowMs2 = now ? now : 1;
-                        if (run.lastRescueDeaths == 0 || nowMs2 - run.lastRescueAt > 60000)
-                        {
-                            if (run.lastRescueDeaths == 0)
-                                run.lastRescueAt = nowMs2;
-                            if (run.deaths - run.lastRescueDeaths >= 10 && nowMs2 - run.lastRescueAt <= 60000)
-                            {
-                                uint32 const delta = run.deaths - run.lastRescueDeaths;
-                                run.lastRescueDeaths = run.deaths;
-                                run.lastRescueAt = nowMs2;
-                                bool rescued = false;
-                                // [2026-10-28 站长口径] 死亡循环救援优先撤到"上一波已清"的位置，
-                                //   回入口太远、原地复活会继续 add；没有已清波才回入口。
-                                float rx = run.ex, ry = run.ey, rz = run.ez;
-                                bool const safe = PreviousStageRevivePoint(run, rx, ry, rz);
-                                for (uint32 guid : run.guids)
-                                {
-                                    Player* p = FindPlayerInWorld(guid);
-                                    if (!p || p->IsBeingTeleported())
-                                        continue;
-                                    p->CombatStopWithPets(true);
-                                    if (!p->IsAlive())
-                                    {
-                                        p->ResurrectPlayer(1.0f);
-                                        p->SpawnCorpseBones();
-                                        p->SetHealthPercent(100.0f);
-                                    }
-                                    p->TeleportTo(run.mapId, rx, ry, rz, run.eo);
-                                    rescued = true;
-                                }
-                                if (rescued)
-                                    sLog.outError("[SIM] run=%u g=%u 60 秒内死亡 %u 次 ⇒ 整组撤回%s (%.0f,%.0f)（解除复活死循环）",
-                                        run.runId, run.index, delta, safe ? "上一个stage起点" : "副本入口", rx, ry);
-                            }
-                        }
-                    }
-
-                    // [2026-10-24 站长指令] 不再"就地复活"：阵亡/灭团一律**回副本入口（安全位置）复活**。
-                    //   就地复活会出现"复活在怪堆里→立刻再死"的死循环（552/543 实测）。
-                    if (dead > 0)
-                    {
-                        if (!run.soloReviveAt)
-                            run.soloReviveAt = now;
-                        else if (now - run.soloReviveAt >= 8000)
-                        {
-                            uint32 revived = 0;
-                            std::string classList;   // [2026-10-24] 死亡职业统计（职业战斗策略排查）
-                            for (uint32 guid : run.guids)
-                            {
-                                Player* p = FindPlayerInWorld(guid);
-                                if (!p || p->IsAlive())
-                                    continue;
-
-                                p->ResurrectPlayer(1.0f);
-                                p->SpawnCorpseBones();
-                                p->SetHealthPercent(100.0f);
-                                if (p->GetMaxPower(POWER_MANA))
-                                    p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
-                                p->CombatStopWithPets(true);
-
-                                if (PlayerbotAI* pAI = p->GetPlayerbotAI())
-                                    pAI->ResetStrategies();
-
-                                // [2026-10-26 修] 复活点：整队活着就回**队伍身边**（存活队友脚下 2 码内），
-                                //   否则回副本入口。入口复活后 bot 要独自穿过整条路线走回来，
-                                //   实测同一只 bot 45 分钟死 30 次 —— 死亡里一大半是"单人跑尸被沿途怪杀"。
-                                // [2026-10-28 站长口径] 单人阵亡也回**当前 stage 起点**（上个 stage 结束的位置）；
-                                //   还没有记录到任何 stage（刚进本）就回**副本门口**，不退回队友身边。
-                                float rx = run.ex, ry = run.ey, rz = run.ez, ro = run.eo;
-                                bool const atStage = PreviousStageRevivePoint(run, rx, ry, rz);
-                                (void)atStage;
-                                p->TeleportTo(run.mapId, rx, ry, rz, ro);
-                                if (!classList.empty()) classList += ",";
-                                classList += std::to_string(uint32(p->getClass()));
-                                ++revived;
-                            }
-
-                            if (revived)
-                                sLog.outError("[SIM] run=%u g=%u %s %u 人 → 复活（%s）deaths=%u classes=%s",
-                                    run.runId, run.index, revived >= run.partySize ? "灭团" : "阵亡",
-                                    revived, "stage起点/门口", run.deaths, classList.c_str());
-                            run.soloReviveAt = 0;
-                        }
-                    }
-                    else
-                    {
-                        run.soloReviveAt = 0;
+                        run.recoveryPhase = RECOVERY_NONE;
+                        run.recoverySince = 0;
                     }
 
                     // 只有"清掉一波"才算进展：单纯在战斗里磨不算（否则永远判不出卡死）。
@@ -3134,15 +3196,48 @@ uint32 stuckFightCleared = 0;
                         run.lastVictimAt = 0;
                     }
 
-                    // ① 通关：只认**所有 boss 确认死亡**，不要求所有波清完
+                    // 必经 Boss 目标完成才通关；可选英雄召唤不阻塞普通路线，
+                    // 动态事件 Boss 只能由实例脚本 DONE 确认，不伪造尸体或击杀日志。
                     bool clearedAll = false;
                     if (route && st && tank && !route->bosses.empty())
                     {
+                        uint32 bossesRequired = 0;
                         uint32 bossesCleared = 0;
                         for (auto const& b : route->bosses)
-                            if (st->bossCleared.count(b.guid))
+                        {
+                            if (!dungeonroute::IsMandatoryBoss(tank->GetMap(), b))
+                                continue;
+                            ++bossesRequired;
+                            if (dungeonroute::BossObjectiveSatisfied(tank->GetMap(), b, *st))
                                 ++bossesCleared;
-                        clearedAll = (bossesCleared == (uint32)route->bosses.size());
+                        }
+                        clearedAll = bossesRequired && bossesCleared == bossesRequired;
+                        if (clearedAll && !route->stages.empty())
+                        {
+                            // Registry omissions must not turn an unresolved fixed route into success.
+                            clearedAll = st->stageOrd == 9000;
+                            for (auto const& stage : route->stages)
+                            {
+                                if (stage.kind != "boss" ||
+                                    dungeonroute::InstanceBossObjectiveDone(tank->GetMap(), stage.targetEntry))
+                                    continue;
+                                bool objectiveDone = false;
+                                for (auto const& boss : route->bosses)
+                                {
+                                    if (boss.entry == stage.targetEntry &&
+                                        dungeonroute::BossObjectiveSatisfied(tank->GetMap(), boss, *st))
+                                    {
+                                        objectiveDone = true;
+                                        break;
+                                    }
+                                }
+                                if (!objectiveDone)
+                                {
+                                    clearedAll = false;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     if (clearedAll)
                     {
@@ -3160,15 +3255,14 @@ uint32 stuckFightCleared = 0;
                         {
                             if (run.policy == 1)
                             {
-                                // continue：死即复活。优先撤回"上一波已清"的拉怪位（不在怪堆里复活），
-                                //   没有已清波才回副本入口；原地复活会被 add 立刻再打死（546 g=1 死循环）。
-                                uint32 const revived = ReviveParty(run, false);
-                                float rx = run.ex, ry = run.ey, rz = run.ez;
-                                bool const safe = PreviousStageRevivePoint(run, rx, ry, rz);
-                                uint32 const tp = TeleportParty(run, rx, ry, rz);
-                                sLog.outError("[SIM] run=%u g=%u attempt=%u WIPE→continue 复活 %u 人（deaths=%u，撤回%s (%.0f,%.0f) %u 人）",
-                                    run.runId, run.index, run.attempt, revived, run.deaths,
-                                    safe ? "上一个stage起点" : "副本入口", rx, ry, tp);
+                                // [2026-11-05 站长口径] 灭团（alive==0）⇒ 全队都是死者，只做入口受控复活。
+                                //   不再用"上一个 stage 起点"，也不再"复活后整队传送"：
+                                //   复活后由各自路线/跟随走回，已完成 stage 进度保持不动。
+                                uint32 const revived = ReviveDeadAtEntrance(run, "wipe continue");
+                                sLog.outError("[SIM] run=%u g=%u attempt=%u WIPE→continue 入口受控复活 %u 人（deaths=%u，全部自行走回）",
+                                    run.runId, run.index, run.attempt, revived, run.deaths);
+                                run.recoveryPhase = RECOVERY_NONE;
+                                run.recoverySince = 0;
                                 run.wipeSince = 0;
                                 run.lastDead = 0;
                                 run.lastProgressAt = now;
@@ -3268,10 +3362,10 @@ uint32 stuckFightCleared = 0;
                             driverInfo = buf;
                         }
 
-                        sLog.outError("[SIM] run=%u g=%u status t=%.0fs attempt=%u/%u seed=%u alive=%u/%u deaths=%u combat=%u cleared=%u/%u skipped=%u seen=%u mobs=%u tank=%s inst=%u driver=(%s)",
+                        sLog.outError("[SIM] run=%u g=%u status t=%.0fs attempt=%u/%u seed=%u alive=%u/%u deaths=%u rec=%u combat=%u cleared=%u/%u skipped=%u seen=%u mobs=%u tank=%s inst=%u driver=(%s)",
                             run.runId, run.index, (now - run.startedAt) / 1000.0f,
                             run.attempt, run.maxAttempts, run.baseSeed,
-                            alive, online, run.deaths, inCombat,
+                            alive, online, run.deaths, uint32(run.recoveryPhase), inCombat,
                             (uint32)cleared, (uint32)run.routeWaves, (uint32)skipped,
                             (uint32)run.seenWaves.size(), (uint32)aliveMobs,
                             tank ? tank->GetName() : "-",

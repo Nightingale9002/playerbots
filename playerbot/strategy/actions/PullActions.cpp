@@ -119,12 +119,14 @@ bool PullStartAction::Execute(Event& event)
     if (strategy)
     {
         Unit* target = strategy->GetTarget();
-        // [2026-10-26 站长确认] **距离门**：离目标 >40 码就不是"在开拉"。
-        //   原来这里只要有目标就 return true ⇒ AI 以为正在开拉、走位动作不再执行，
-        //   而 PullAction 又因距离放不出技能 ⇒ 原地假开拉死锁
-        //   （实测幽暗沼泽：离目标 232 码卡了 7 分半，act=pull start）。
-        if (target && bot->GetDistance(target) > 40.0f)
+        // Throw pulls share the equipped-spell range used by reach and execution.
+        // Preserve the existing start envelope for other pulls and their pre-actions.
+        const float startRange = strategy->GetPullActionName() == "throw" ? strategy->GetRange() : 40.0f;
+        if (target && bot->GetDistance(target) > startRange)
+        {
+            strategy->TracePull(PullStrategy::TRACE_START_ACTION, target, 0, 2);
             return false;
+        }
         if (target)
         {
             if (strategy->GetPreActionName().empty())
@@ -148,6 +150,7 @@ bool PullStartAction::Execute(Event& event)
                 }
             }
 
+            strategy->TracePull(PullStrategy::TRACE_START_ACTION, target, result, 0);
             strategy->OnPullStarted();
         }
     }
@@ -169,6 +172,7 @@ bool PullAction::Execute(Event& event)
     if (strategy)
     {
         Unit* target = strategy->GetTarget();
+        strategy->TracePull(PullStrategy::TRACE_EXECUTE, target);
         if (target)
         {
             // Check if we are on pull range
@@ -178,6 +182,7 @@ bool PullAction::Execute(Event& event)
                 if (sServerFacade.isMoving(bot))
                 {
                     // Force stop
+                    strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 1);
                     ai->StopMoving();
                     strategy->RequestPull(target, false);
                     return false;
@@ -188,10 +193,14 @@ bool PullAction::Execute(Event& event)
                 // Execute the pull action
                 SET_AI_VALUE(ObjectGuid, "current target", GetTarget()->GetObjectGuid());
                 bool pulled = ai->DoSpecificAction(actionName, event, true);
+                strategy->TracePull(PullStrategy::TRACE_ACTION, target, pulled);
             // [2026-11-03 站长口径·更正] 起手按序：throw 放不出来 ⇒ 回退 shoot（要有远程武器）
             if (!pulled && strategy->GetPullActionName() != "shoot" &&
                 ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
+            {
                 pulled = ai->DoSpecificAction("shoot", event, true);
+                strategy->TracePull(PullStrategy::TRACE_FALLBACK, target, pulled);
+            }
             if (pulled)
                 {
                     strategy->RequestPull(target); //extend pull timer to walk back.
@@ -202,13 +211,30 @@ bool PullAction::Execute(Event& event)
             }
             else
             {
+                strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 2);
                 // Retry the reach pull action
                 strategy->RequestPull(target, false);
             }
         }
+        else
+            strategy->TracePull(PullStrategy::TRACE_EXIT, nullptr, 0, 3);
     }
 
     return false;
+}
+
+namespace
+{
+    // Check the real shoot action against the pull target, without changing current target.
+    class PullTargetShootAction : public CastShootAction
+    {
+    public:
+        PullTargetShootAction(PlayerbotAI* ai, Unit* target) : CastShootAction(ai), pullTarget(target) {}
+    protected:
+        Unit* GetTarget() override { return pullTarget; }
+    private:
+        Unit* pullTarget;
+    };
 }
 
 bool PullAction::isPossible()
@@ -222,11 +248,27 @@ bool PullAction::isPossible()
         Unit* target = strategy->GetTarget();
         if (!spellName.empty() && target)
         {
-            if (!ai->CanCastSpell(spellName, target, true, nullptr, true))
+            SpellCastResult checkResult = SPELL_CAST_OK;
+            bool const possible = ai->CanCastSpell(spellName, target, true, nullptr, true,
+                false, false, &checkResult); // Same single call and defaults; expose its result.
+            strategy->TracePull(PullStrategy::TRACE_POSSIBLE, target, possible, int(checkResult));
+            if (!possible)
             {
+                // Execute already tries shoot after a failed non-shoot primary action.
+                // Its admission must admit that same fallback only when genuinely possible.
+                if (strategy->GetPullActionName() != "shoot" &&
+                    bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
+                {
+                    PullTargetShootAction shoot(ai, target);
+                    bool const fallbackPossible = shoot.isPossible();
+                    strategy->TracePull(PullStrategy::TRACE_FALLBACK_POSSIBLE, target, fallbackPossible);
+                    return fallbackPossible;
+                }
                 return false;
             }
         }
+        else
+            strategy->TracePull(PullStrategy::TRACE_POSSIBLE, target, 1, -1);
     }
 
     return true;

@@ -482,7 +482,14 @@ float TankPullGuardMultiplier::GetValue(Action* action)
         }
         return 1.0f;
     }
-    if (bot->getAttackers().empty())
+    // [2026-11-05 r12 修] 降权的口径是"**队伍**还在挨打"，不是"坦克本人挨打"：
+    //   旧写法 `bot->getAttackers().empty()` 直接 return 1.0f ⇒ 坦克脱手、怪都在打治疗/DPS 时
+    //   整段降权被跳过，`pull my target` / `attack anything` / `pull action` / `pull start` 仍是满权重，
+    //   于是"现有战斗还没结束"时坦克就能起下一波（r12/r13 map543：PULLCHAIN request 远多于 started）。
+    //   复用 route 层现成的 `GroupUnderAttack()`（bot + 组内成员 + 各自宠物，任一有 attacker 即为真）：
+    //   不新增字段、不改 IsTank 判断、不改上面"脱战时引擎先手压到 0.1"的分支。
+    //   唯一行为差异：坦克无 attacker 但队友/宠物有 ⇒ 从 1.0 降到 pull.action.incombat_penalty（默认 0.05）。
+    if (!dungeonroute::GroupUnderAttack(bot))
         return 1.0f;
 
     std::string const name = action->getName();
@@ -538,10 +545,10 @@ float PullEncounterBoostMultiplier::GetValue(Action* action)
         return 1.0f;
 
     dungeonroute::Target t;
-    if (!dungeonroute::FindTargetNearest(bot, *route, t, true) || !t.hasPullPoint || !t.guid)
+    if (!dungeonroute::FindTargetNearest(bot, *route, t, false) || !t.hasPullPoint || !dungeonroute::HasIdentity(t))
         return 1.0f;
 
-    Creature* c = bot->GetMap()->GetCreature(t.guid);
+    Creature* c = dungeonroute::ResolveTarget(bot->GetMap(), t);
     if (!c || !c->IsAlive())
         return 1.0f;
     if (bot->GetDistance(c) > dw::Get("pull.encounter.range"))

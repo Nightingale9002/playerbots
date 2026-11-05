@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "PullStrategy.h"
+#include "playerbot/ServerFacade.h"
 
 using namespace ai;
 
@@ -59,6 +60,25 @@ std::string PullStrategy::GetPullActionName() const
 std::string PullStrategy::GetSpellName() const
 {
     std::string spellName = GetPullActionName();
+    // Match range and reach prerequisites to the equipped ranged weapon.
+    // GetPullActionName() remains unchanged: execution still tries throw, then shoot.
+    if (spellName == "throw")
+    {
+        const Item* weapon = ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+        if (weapon && weapon->GetProto())
+        {
+            switch (weapon->GetProto()->SubClass)
+            {
+                case ITEM_SUBCLASS_WEAPON_GUN:
+                case ITEM_SUBCLASS_WEAPON_BOW:
+                case ITEM_SUBCLASS_WEAPON_CROSSBOW:
+                    spellName = "shoot";
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
     if (spellName == "shoot")
     {
         const Item* equippedWeapon = ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
@@ -220,7 +240,9 @@ bool PullStrategy::CanDoPullAction(Unit* target)
 
 void PullStrategy::OnPullStarted()
 {
+    bool const before = pendingToStart;
     pendingToStart = false;
+    TracePull(TRACE_STARTED, GetTarget(), 1, -1, -1, before, pullStartTime);
 }
 
 void PullStrategy::OnPullEnded()
@@ -231,12 +253,51 @@ void PullStrategy::OnPullEnded()
 
 void PullStrategy::RequestPull(Unit* target, bool resetTime)
 {
+    bool const before = pendingToStart;
+    time_t const started = pullStartTime;
     SetTarget(target);
     pendingToStart = true;
     if(resetTime)
     {
         pullStartTime = time(0);
     }
+    TracePull(TRACE_REQUEST, target, 1, -1, resetTime, before, started);
+}
+
+void PullStrategy::TracePull(PullTracePhase phase, Unit* target, int result, int detail,
+    int resetTime, bool pendingBefore, time_t startBefore)
+{
+    Player* bot = ai->GetBot();
+    if (!bot || !bot->GetMap() || !bot->GetMap()->IsDungeon()) return;
+    if (phase != TRACE_REQUEST && phase != TRACE_STARTED)
+    {
+        pendingBefore = pendingToStart;
+        startBefore = pullStartTime;
+    }
+    uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+    uint64 const guid = target ? target->GetObjectGuid().GetRawValue() : 0;
+    int const state = (result + 2) * 10000 + (detail + 2) * 16 +
+        (resetTime + 1) * 4 + int(pendingBefore) * 2 + int(pendingToStart);
+    PullTraceSlot& slot = pullTrace[phase];
+    uint32 const age = WorldTimer::getMSTimeDiff(slot.at, now);
+    if (slot.at && (age < 1000 ||
+        (slot.target == guid && slot.state == state && age < 5000))) return;
+    slot.at = now; slot.target = guid; slot.state = state;
+    static char const* const names[] = { "request", "started", "start-action", "possible",
+        "execute", "action-result", "fallback-result", "exit", "fallback-possible" };
+    static_assert(sizeof(names) / sizeof(names[0]) == TRACE_COUNT, "pull trace phase labels must match slots");
+    uint32 const dbguid = target && target->GetTypeId() == TYPEID_UNIT ?
+        static_cast<Creature*>(target)->GetDbGuid() : 0;
+    sLog.outError("[PULLCHAIN] %s bot=%llu map=%u inst=%u ms=%u phase=%s target=%llu entry=%u dbguid=%u "
+        "action=%s spell=%s pre=%s result=%d detail=%d reset=%d pending=%u->%u start=%lld->%lld "
+        "moving=%u dist=%.2f range=%.2f mana=%u/%u engine=%u castlock=%u",
+        bot->GetName(), (unsigned long long)bot->GetObjectGuid().GetRawValue(), bot->GetMapId(),
+        bot->GetInstanceId(), now, names[phase], (unsigned long long)guid, target ? target->GetEntry() : 0,
+        dbguid, GetPullActionName().c_str(), GetSpellName().c_str(), GetPreActionName().c_str(),
+        result, detail, resetTime, uint32(pendingBefore), uint32(pendingToStart),
+        (long long)startBefore, (long long)pullStartTime, uint32(sServerFacade.isMoving(bot)),
+        target ? bot->GetDistance(target) : -1.0f, -1.0f, bot->GetPower(POWER_MANA),
+        bot->GetMaxPower(POWER_MANA), uint32(ai->GetState()), uint32(ai->IsEngineCastLocked()));
 }
 
 float PullMultiplier::GetValue(Action* action)

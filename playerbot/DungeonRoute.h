@@ -9,15 +9,9 @@
 //   ai_playerbot_boss_spawn    : 本图 boss 落点（静态 boss 用 creature 刷点 guid 判存活）
 //   ai_playerbot_patrol(_wave) : 类型B 巡逻（运行期"遇上就清"，这里只读来做日志）
 //
-// 行为（MVP，L3 用）：
-//   ① 只让"驱动坦克"动：坦克 bot、非战斗状态、图 verified=1、且队伍里没有真人坦克；
-//      多个 bot 坦克时只让 guid 最小的那个驱动（避免俩坦克同时冲）。
-//   ② 当前波 = **还活着的最小 ord**（跳过已放弃的波）；先走到该波的拉怪位，再复用
-//      现有 pull 链路（"pull my target"，它负责 posMap/OnCombatStarted）起手。
-//   ③ 波全清完 ⇒ boss 阶段：拉 boss_spawn 里还活着的静态 boss（没有锚点，走到 22 码外拉）。
-//   ④ 打谁：PossibleAttackTargetsValue 里过滤 —— 只打"当前波" + "已经在打我们的"
-//      （后者保证被巡逻/ADD 打了必然还手 ⇒ 就是"遇上就清"）。
-//   ⑤ 卡住保护：同一波连续 WAVE_GIVE_UP_MS 没有推进 ⇒ 记日志并跳过该波。
+// 行为：只让驱动坦克推进；Boss 与真实门禁/事件按固定 stage 路线处理。
+// 普通怪按现场可攻击目标处理，ord 是遭遇标签，不决定清怪顺序。
+// 路线表、静态刷点与导航连接为目标发现和走位提供辅助信息；未加载不等于死亡。
 //
 // 安全：verified 列不存在 / 没有 verified=1 的图 ⇒ 整个模块不生效，回落原 playerbots 逻辑。
 // ---------------------------------------------------------------------------
@@ -40,6 +34,7 @@
 // [2026-10-25 站长口径] "一波"由刷怪系统自己分组（SpawnGroup / CreatureGroup），
 //   不靠人工 guid 表、也不靠坐标聚类 ⇒ 这里要拿 Creature::GetCreatureGroup()->GetGroupId()。
 #include "Maps/SpawnGroup.h"
+#include "Maps/InstanceData.h"
 #include <algorithm>
 #include <mutex>       // [2026-10-25] 固化路线生成的跨线程互斥
 #include <unordered_map>   // [DRIVEFAIL 2026-11-02] ShouldDrive 失败原因的节流表（guidLow -> 上次打印时刻）
@@ -105,7 +100,14 @@ namespace dungeonroute
                 e.data = &pair.second;
                 e.info = info;
                 if (!info)
+                {
+                    // Dynamic spawn-group slots use creature.id=0; the live Creature
+                    // resolves its entry when spawned. Keep the DB guid as an unknown
+                    // roster member so route loading preserves this real combat slot.
                     ++r->noTemplate;
+                    ++r->total;
+                    return false;
+                }
                 else if (info->CreatureType == CREATURE_TYPE_CRITTER)
                     ++r->critters;
                 else if (info->UnitFlags & (UNIT_FLAG_UNTARGETABLE | UNIT_FLAG_UNINTERACTIBLE |
@@ -210,8 +212,7 @@ namespace dungeonroute
     struct Wave { uint16 ord = 0; uint32 gid = 0; std::vector<Member> members; Anchor pull;
                   float cx = 0, cy = 0, cz = 0; bool hasCenter = false;   // 波中心（刷点均值）
                   bool allNonHostile = false; };   // 全图清单判定：整波没有敌对怪（纯 NPC/小动物）
-    // [2026-10-22 站长口径] "boss 优先"模式：ord 用来排 boss 顺序（取自路线表里该 boss 刷点的最小 ord；
-    //   路线里没有这个 boss 时为 0 ⇒ 排在最后，按离入口距离决定）。
+    // ord 取自路线表，仅作 boss 刷点标记；运行时 Boss 选择不按此字段排序。
     struct BossSpawn { uint32 guid = 0; uint32 entry = 0; float x = 0, y = 0, z = 0; uint16 ord = 0; };
 
     // [2026-10-19] 路线"连接点"：跳点(kind=0) / 升降台·传送点(kind=1)
@@ -380,7 +381,8 @@ namespace dungeonroute
 
     struct Target
     {
-        uint32 guid = 0;
+        uint32 guid = 0;           // DB spawn metadata only; never a runtime low GUID
+        ObjectGuid objectGuid;     // Exact live identity when selected from a Creature
         uint32 entry = 0;
         uint16 ord = 0;              // 目标所属波次（0 = boss 阶段）
         bool boss = false;
@@ -391,7 +393,100 @@ namespace dungeonroute
         float lx = 0, ly = 0, lz = 0;
         bool hasPullPoint = false;
         float px = 0, py = 0, pz = 0;
+        // [2026-11-05 r12 修] hold 目标 = "只是原地等 / 只当走位锚点"，**永远不是拉怪目标**。
+        //   由 SetStageHoldTarget() 置位（全部 11 个调用点自动带上，不需要逐点改）。
+        //   与 hasPullPoint 并存、不改它既有语义：hasPullPoint 仍为 true，
+        //   这样 stage 链推进与 AutoSkipIfNoTarget 的判据完全不变，只是多一个"不许拿来起手"的标记。
+        bool holdOnly = false;
     };
+
+    inline void SetLiveTargetIdentity(Target& target, Creature const* creature)
+    {
+        target.guid = creature->GetDbGuid();
+        target.objectGuid = creature->GetObjectGuid();
+        target.entry = creature->GetEntry();
+    }
+
+    inline bool HasIdentity(Target const& target)
+    {
+        return target.objectGuid || target.guid;
+    }
+
+    inline Creature* ResolveTarget(Map* map, Target const& target)
+    {
+        if (!map)
+            return nullptr;
+        // An exact live selection may disappear; never reinterpret it as another DB spawn.
+        return target.objectGuid ? map->GetCreature(target.objectGuid) :
+            (target.guid ? map->GetCreature(target.guid) : nullptr);
+    }
+
+    inline uint64 CreatureKey(Creature const* creature)
+    {
+        return creature->GetDbGuid() ? uint64(creature->GetDbGuid()) :
+            creature->GetObjectGuid().GetRawValue();
+    }
+
+    inline uint64 TargetKey(Target const& target)
+    {
+        return target.guid ? uint64(target.guid) : target.objectGuid.GetRawValue();
+    }
+
+    // Script contracts: sc_instance.h states; arcatraz.h TYPE_HARBINGERSKYRISS=4.
+    enum RouteEncounterState { ROUTE_NOT_STARTED = 0, ROUTE_IN_PROGRESS = 1,
+        ROUTE_FAIL = 2, ROUTE_DONE = 3, ROUTE_SPECIAL = 4 };
+    const uint32 ARCATRAZ_SKYRISS_EVENT = 4;
+
+    inline bool IsMandatoryBoss(Map* map, BossSpawn const& boss)
+    {
+        // Yor requires the optional heroic quest event; it cannot block a regular run.
+        return !(map && map->GetId() == 557 && map->IsRegularDifficulty() && boss.entry == 22930);
+    }
+
+    // Fixed-route kill prerequisites confirmed by authoritative instance state only.
+    inline bool FixedEntryPrerequisiteDone(Map* map, uint32 entry)
+    {
+        if (!map)
+            return false;
+        if (map->GetId() == 540 && (entry == 17461 || entry == 20923))
+        {
+            // shattered_halls.h: TYPE_GAUNTLET=4; SPECIAL is only boss aggro.
+            InstanceData* data = map->GetInstanceData();
+            return data && data->GetData(4) == ROUTE_DONE;
+        }
+        if (map->GetId() == 543 && entry == 17517)
+        {
+            // hellfire_ramparts.h: TYPE_NAZAN=2; SPECIAL is stored after both sentries.
+            InstanceData* data = map->GetInstanceData();
+            if (!data)
+                return false;
+            uint32 const state = data->GetData(2);
+            return state == ROUTE_SPECIAL || state == ROUTE_IN_PROGRESS || state == ROUTE_DONE;
+        }
+        return false;
+    }
+
+    inline bool InstanceBossObjectiveDone(Map* map, uint32 entry)
+    {
+        InstanceData* data = map ? map->GetInstanceData() : nullptr;
+        // Skyriss is summoned (possibly DB0): the instance DONE state is authoritative.
+        return data && map->GetId() == 552 && entry == 20912 &&
+            data->GetData(ARCATRAZ_SKYRISS_EVENT) == ROUTE_DONE;
+    }
+
+    inline int SteamVaultPanelEncounter(uint32 mapId, uint32 entry)
+    {
+        // steam_vault.h: THESPIA=0 / STEAMRIGGER=1, each panel sets SPECIAL.
+        if (mapId != 545) return -1;
+        if (entry == 184125) return 0;
+        if (entry == 184126) return 1;
+        return -1;
+    }
+
+    inline bool SteamVaultPanelConfirmed(InstanceData* data, int encounter)
+    {
+        return data && encounter >= 0 && data->GetData(uint32(encounter)) == ROUTE_SPECIAL;
+    }
 
     // ---- 每个 bot 的小状态（当前波缓存 + 放弃列表）--------------------------------
     struct BotState
@@ -458,7 +553,7 @@ namespace dungeonroute
         // [2026-10-25 性能] 现场普查的缓存：普查是**只读**的，500ms 内结果等价。
         //   目标还活着、没被拉黑、没在战斗 ⇒ 直接复用，不重扫网格（这不是行为节流，是读缓存）。
         uint32 liveCensusAt = 0;
-        uint32 liveCensusGuid = 0;
+        ObjectGuid liveCensusGuid;
         uint32 deadEndLogAt = 0;      // "拉怪位不可达 ⇒ 改朝怪本体走" 的日志节流
         // [ROUTEMOVE 2026-11-02] "选了 dungeon route move 却不缩短距离" 的现场日志节流：
         //   routeMoveLogAt = 早退/走位失败原因（10 秒/bot）；routeMoveOkAt = moving-ok（5 秒/bot）；
@@ -496,12 +591,12 @@ namespace dungeonroute
         // [2026-10-23 站长口径] 拉怪失败兜底：
         //   unattackable = 不可攻击/永远无敌的目标（召唤物、无敌机关）⇒ 拉黑，继续推进（"应该逃跑"）；
         //   approachGuid/At = "要贴近才能打"的目标 ⇒ 主动走近再试（2 秒节流）。
-        std::set<uint32> unattackable;
-        uint32 approachGuid = 0;
+        std::set<uint64> unattackable;
+        uint64 approachGuid = 0;
         uint32 approachAt = 0;
         // [2026-10-23] 不完整路径收束：路径检查节流（1.5s）+ 上次检查的目标
         uint32 pathCheckAt = 0;
-        uint32 pathTargetGuid = 0;
+        uint64 pathTargetGuid = 0;
         uint32 pullDbgAt = 0;      // [2026-10-23] PULLWHY 诊断节流
         uint32 bossRequireLogAt = 0;   // [2026-10-23] boss 前置未满足的日志节流
         uint16 stageOrd = 0;           // [2026-10-23] 进度链当前阶段（0=未初始化，>=9000=已完成）
@@ -555,10 +650,10 @@ namespace dungeonroute
         uint32 lastMovedAt = 0;                 // 上次确认"真的移动了"的时间
         // [2026-10-23] 目标级拉黑：同一只怪连续拉怪失败 N 次（打不了/不可交互/感知不到）⇒ 跳过，
         //   避免整队死磕一只怪（实测 558 的 Raging Soul 被重试 175 次，整张图 0 进度）。
-        std::map<uint32, uint8> pullFailCount;
+        std::map<uint64, uint8> pullFailCount;
         // [2026-10-24 站长指令] 会消失的怪（Protean Horror 这类）：**按具体 guid 临时跳过**，
         //   不能按 entry 一刀切（同一个 entry 也有正常可打的）
-        std::map<uint32, uint32> guidSkipUntil;
+        std::map<uint64, uint32> guidSkipUntil;
         // [2026-10-18] "有目标但走不过去"守卫：同一波移动 8 秒**位置没动过** ⇒ 放弃该波。
         //   用位置而不是"到目标距离"：绕路时距离可能先变大，但那不是卡住。
         uint16 moveOrd = 0;           // 正在朝哪一波移动（0 = 无）
@@ -572,6 +667,11 @@ namespace dungeonroute
         uint32 unknownHoldSince = 0;  // [2026-10-21] "未登记怪在战斗"的保持起点（0 = 没保持）
         uint32 lastSeenAt = 0;
     };
+
+    inline bool BossObjectiveSatisfied(Map* map, BossSpawn const& boss, BotState const& st)
+    {
+        return st.bossCleared.count(boss.guid) || InstanceBossObjectiveDone(map, boss.entry);
+    }
 
     inline std::mutex& StateMutex() { static std::mutex m; return m; }
     inline std::map<Player*, BotState>& States() { static std::map<Player*, BotState> s; return s; }
@@ -1067,14 +1167,13 @@ namespace dungeonroute
             } while (centers->NextRow());
         }
 
-        // [2026-10-22] BOSS 优先模式要"按顺序"：ord 取该 boss 刷点在路线表里的最小 ord
-        //   （路线里没登记 ⇒ 0，排最后）；同时按 ord 排序，省得运行期再排。
+        // ord 只作为 boss 的路线标记；加载顺序不表达战斗先后。
         std::unique_ptr<QueryResult> bosses = WorldDatabase.PQuery(
             "SELECT b.entry, b.x, b.y, b.z, c.guid, "
             "(SELECT MIN(r.ord) FROM `ai_playerbot_dungeon_route` r WHERE r.map = b.map AND r.guid = c.guid) "
             "FROM `ai_playerbot_boss_spawn` b "
             "JOIN `creature` c ON c.id = b.entry AND c.map = b.map WHERE b.map = '%u' "
-            "ORDER BY (ord IS NULL), ord, b.entry", mapId);
+            "ORDER BY b.entry, c.guid", mapId);
         if (bosses)
         {
             do
@@ -1263,11 +1362,11 @@ namespace dungeonroute
     inline bool IsLandmarkTarget(Player* bot, MapRoute const& route, Map* map, Target const& t)
     {
         (void)bot;
-        if (t.guid == 0)
+        if (!HasIdentity(t))
             return true;                       // 入场点 / 连接点 / 纯路标
         if (!t.boss)
             return false;                      // 普通波目标：真的要去拉
-        if (Creature* c = map ? map->GetCreature(t.guid) : nullptr)
+        if (Creature* c = ResolveTarget(map, t))
             if (c->IsAlive() && c->IsInWorld())
                 return false;                  // boss 已加载且活着 ⇒ 真的去拉
         if (t.ord)
@@ -1914,7 +2013,8 @@ namespace dungeonroute
     //   波次表、ord、锚点**只作为记录/标签**，不再决定行为 —— 因为副本刷点每次进本都随机，
     //   表里那个 guid 这一趟可能根本没刷出来（[WAVE] alive=0 就是这么来的）。
     //   分组用刷怪系统自己的 CreatureGroup（PullGroupKey），不做坐标聚类。
-    inline bool FindLiveGroupTarget(Player* bot, Map* map, MapRoute const& route, BotState& st, Target& out)
+    inline bool FindLiveGroupTarget(Player* bot, Map* map, MapRoute const& route, BotState& st, Target& out,
+                                    bool allowCombat = false)
     {
         if (!bot || !map)
             return false;
@@ -1975,9 +2075,9 @@ namespace dungeonroute
             WorldTimer::getMSTimeDiff(st.liveCensusAt, nowMs ? nowMs : 1) < 500)
         {
             Creature* cached = map->GetCreature(st.liveCensusGuid);
-            if (cached && cached->IsAlive() && cached->IsInWorld() && !cached->IsInCombat() &&
+            if (cached && cached->IsAlive() && cached->IsInWorld() && (allowCombat || !cached->IsInCombat()) &&
                 !route.avoidEntries.count(cached->GetEntry()) &&
-                !st.unattackable.count(cached->GetGUIDLow()) && blocksCorridor(cached))
+                !st.unattackable.count(CreatureKey(cached)) && blocksCorridor(cached))
             {
                 best = cached;
                 bestD = bot->GetDistance(cached);
@@ -1991,11 +2091,11 @@ namespace dungeonroute
             for (ObjectGuid const& g : visitor.found)
             {
                 Creature* c = map->GetCreature(g);
-                if (!c || !c->IsAlive() || !c->IsInWorld())
+                if (!c || !c->IsAlive() || !c->IsInWorld() || (!allowCombat && c->IsInCombat()))
                     continue;
                 if (route.avoidEntries.count(c->GetEntry()))   // 躲地板/无敌击飞类：不主动拉
                     continue;
-                if (st.unattackable.count(c->GetGUIDLow()))    // 已经被判定打不了
+                if (st.unattackable.count(CreatureKey(c)))    // 已经被判定打不了
                     continue;
                 if (!blocksCorridor(c))                        // 侧房里的怪：不打，直接过
                     continue;
@@ -2007,13 +2107,13 @@ namespace dungeonroute
                 }
             }
             st.liveCensusAt = nowMs ? nowMs : 1;
-            st.liveCensusGuid = best ? best->GetGUIDLow() : 0;
+            st.liveCensusGuid = best ? best->GetObjectGuid() : ObjectGuid();
         }
         if (!best)
             return false;
 
         out = Target();
-        out.guid = best->GetGUIDLow();
+        SetLiveTargetIdentity(out, best);
         out.entry = best->GetEntry();
         out.ord = 0;          // 只用于记录（拉怪日志）；不再代表"第几波"
         out.boss = false;
@@ -2456,9 +2556,9 @@ namespace dungeonroute
                 objZ = obj.pz;
                 // [2026-10-25 站长口径] 目标若是一只**已加载的怪**，就寻路到它本体（它一定站在导航面上），
                 //   不要用"从它直退 22 码"的接近点 —— 那个点可能落在墙里/柱子里，寻路必失败。
-                if (obj.guid)
+                if (HasIdentity(obj))
                 {
-                    if (Creature* oc = bot->GetMap()->GetCreature(obj.guid))
+                    if (Creature* oc = ResolveTarget(bot->GetMap(), obj))
                     {
                         objX = oc->GetPositionX();
                         objY = oc->GetPositionY();
@@ -3235,6 +3335,13 @@ namespace dungeonroute
         if (!map)
             return false;
 
+        // The fixed Steamvault stages own panel interaction and verify SPECIAL. Do not
+        // let the legacy switch shortcut mark a missing/unusable panel as already used.
+        if (map->GetId() == 545)
+            for (auto const& stage : route.stages)
+                if (stage.kind == "interact_go" && SteamVaultPanelEncounter(545, stage.targetEntry) >= 0)
+                    return false;
+
         BotState& st = StateOf(bot);
         for (auto const& sw : route.switches)
         {
@@ -3429,7 +3536,7 @@ namespace dungeonroute
 
         // [2026-10-23 站长口径] "开怪姿势"要先能量化：起手这一刻，目标周围 10/15/20 码内有多少敌对活怪。
         //   只加观测、不改行为 —— 用来回答"到底是拉 1 只还是拉了一整窝"。
-        if (Creature* t = bot->GetMap() ? bot->GetMap()->GetCreature(target.guid) : nullptr)
+        if (Creature* t = ResolveTarget(bot->GetMap(), target))
         {
             uint32 c10 = 0, c15 = 0, c20 = 0;
             auto countAt = [&](float radius, uint32& out)
@@ -3711,7 +3818,7 @@ namespace dungeonroute
         BossSpawn bestB;
         for (auto& b : route.bosses)
         {
-            if (st.bossCleared.count(b.guid) || st.bossSkipped.count(b.guid))
+            if (!IsMandatoryBoss(map, b) || BossObjectiveSatisfied(map, b, st) || st.bossSkipped.count(b.guid))
                 continue;
 
             Creature* c = map->GetCreature(b.guid);
@@ -3838,12 +3945,12 @@ namespace dungeonroute
         if (!map)
             return false;
 
-        // 取一个"还没打到"的 boss 作为方向参考
+        // 取一个未完成的必经 boss 作为方向参考。
         BossSpawn const* toward = nullptr;
         float bestBossDist = 1e18f;
         for (auto const& b : route.bosses)
         {
-            if (st.bossCleared.count(b.guid))
+            if (!IsMandatoryBoss(map, b) || BossObjectiveSatisfied(map, b, st))
                 continue;
             float const d = bot->GetDistance(b.x, b.y, b.z);
             if (d < bestBossDist)
@@ -3899,9 +4006,8 @@ namespace dungeonroute
         return true;
     }
 
-    // [2026-10-22 站长口径] BOSS 优先：按 ord 顺序找第一个"还活着/还没到"的 boss 当目标。
-    //   可达性判定：45 秒内距离没有缩短 ≥3 码 ⇒ 认为不可达（门没开/在另一层/没有路），
-    //   挂起 120 秒退回"波次/特殊寻路"，到点自动重新检查；波次有推进时也会立刻重查（MarkCleared 里清表）。
+    // Boss 导航候选按现场距离选择；ord 仅保留为目标标记。
+    // 前置条件、连接点与死亡记账仍由对应机制处理。
     inline bool FindBossTarget(Player* bot, MapRoute const& route, BotState& st, Target& out)
     {
         if (route.bosses.empty())
@@ -3913,19 +4019,34 @@ namespace dungeonroute
 
         uint32 const now = WorldTimer::getMSTime();
 
-        // 顺序：ord 升序；路线里没登记的 boss（ord=0）排最后
+        // 实时位置优先，未加载时用刷点；排除已清/挂起目标后再按距离比较。
         std::vector<BossSpawn const*> ordered;
         ordered.reserve(route.bosses.size());
         for (auto const& b : route.bosses)
-            ordered.push_back(&b);
-        std::sort(ordered.begin(), ordered.end(), [](BossSpawn const* a, BossSpawn const* b)
         {
-            bool const aHas = a->ord != 0;
-            bool const bHas = b->ord != 0;
-            if (aHas != bHas)
-                return aHas;                     // 有 ord 的优先
-            if (aHas && a->ord != b->ord)
-                return a->ord < b->ord;
+            if (!b.guid || !IsMandatoryBoss(map, b) || BossObjectiveSatisfied(map, b, st))
+                continue;
+            auto const defer = st.bossDeferUntil.find(b.guid);
+            if (defer != st.bossDeferUntil.end() && defer->second > now)
+                continue;
+            Creature* c = map->GetCreature(b.guid);
+            if (c && !c->IsAlive())
+                continue;
+            ordered.push_back(&b);
+        }
+        auto distanceToBoss = [&](BossSpawn const* b) -> float
+        {
+            Creature* c = map->GetCreature(b->guid);
+            return bot->GetDistance(c ? c->GetPositionX() : b->x,
+                                    c ? c->GetPositionY() : b->y,
+                                    c ? c->GetPositionZ() : b->z);
+        };
+        std::sort(ordered.begin(), ordered.end(), [&](BossSpawn const* a, BossSpawn const* b)
+        {
+            float const da = distanceToBoss(a);
+            float const db = distanceToBoss(b);
+            if (da != db)
+                return da < db;
             return a->guid < b->guid;
         });
 
@@ -4001,7 +4122,7 @@ namespace dungeonroute
                             bot->GetName(), bp->entry, blockedByEntry, blockedRadius, nearestReqDist);
                     }
                     out = Target();
-                    out.guid = nearestReq->GetGUIDLow();
+                    SetLiveTargetIdentity(out, nearestReq);
                     out.entry = nearestReq->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4144,31 +4265,10 @@ namespace dungeonroute
             out = Target();
             out.guid = guid;
             out.entry = bp->entry;
+            if (c) SetLiveTargetIdentity(out, c);
             out.ord = bp->ord;
             out.boss = true;
             out.hasPullPoint = true;
-
-            if (bp->ord)
-            {
-                auto wit = route.waves.find(bp->ord);
-                if (wit != route.waves.end() && wit->second.pull.has)
-                {
-                    // [寻路修C 2026-10-22] 只有锚点真的在 boss 附近（≤40 码）才拿它当拉怪位；
-                    //   否则就是 boss↔波次锚点映射错位（实测 547 Mennu 的锚点偏 367 码，队伍会朝地图另一头走）。
-                    //   这种情况按 boss 自身实际落点（tx,ty,tz：已加载用实时坐标，否则用刷点）过去。
-                    float const ax = wit->second.pull.x;
-                    float const ay = wit->second.pull.y;
-                    float const az = wit->second.pull.z;
-                    float const adx = ax - tx, ady = ay - ty, adz = az - tz;
-                    if (adx * adx + ady * ady + adz * adz <= 40.0f * 40.0f)
-                    {
-                        out.px = ax;
-                        out.py = ay;
-                        out.pz = az;
-                        return true;
-                    }
-                }
-            }
 
             if (loaded && dist <= 30.0f)
             {
@@ -4184,10 +4284,70 @@ namespace dungeonroute
         return false;
     }
 
+    struct StageCreatureVisitor
+    {
+        Player* bot;
+        uint32 entry;
+        float ax, ay, radius;
+        bool fightable;
+        Creature* best = nullptr;
+        float distance = 1e18f;
+        StageCreatureVisitor(Player* b, uint32 e, float x, float y, float r, bool f)
+            : bot(b), entry(e), ax(x), ay(y), radius(r), fightable(f) {}
+        bool operator()(Creature* creature)
+        {
+            if (!creature || !creature->IsAlive() || !creature->IsInWorld()) return true;
+            if (entry && creature->GetEntry() != entry) return true;
+            if (fightable && !SessionCanFight(bot, creature)) return true;
+            // An immune Mellichar is never a wave target once the event starts.
+            if (!entry && creature->GetEntry() == 20904) return true;
+            float const dx = creature->GetPositionX() - ax, dy = creature->GetPositionY() - ay;
+            if (radius > 0.0f && dx * dx + dy * dy > radius * radius) return true;
+            float const d = bot->GetDistance(creature);
+            if (d < distance) { distance = d; best = creature; }
+            return true;
+        }
+        template<class T> void Visit(GridRefManager<T>&) {}
+        void Visit(CreatureMapType& creatures)
+        {
+            for (auto it = creatures.begin(); it != creatures.end(); ++it)
+                (*this)(it->getSource());
+        }
+    };
+
+    inline Creature* FindStageCreature(Player* bot, uint32 entry, float ax, float ay,
+        float radius, bool fightable)
+    {
+        StageCreatureVisitor visitor(bot, entry, ax, ay, radius, fightable);
+        float const dx = bot->GetPositionX() - ax, dy = bot->GetPositionY() - ay;
+        Cell::VisitAllObjects(bot, visitor, std::sqrt(dx * dx + dy * dy) + radius);
+        return visitor.best;
+    }
+
+    inline void SetStageLiveTarget(Player* bot, Creature* creature, Target& out, bool boss = false)
+    {
+        out = Target();
+        SetLiveTargetIdentity(out, creature);
+        out.boss = boss;
+        MakeApproachPoint(bot, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), out);
+        out.hasPullPoint = true;
+    }
+
+    // [2026-11-05 r12 修] hold 目标必须显式标记：调用方（触发器/动作体）据此判断"这不是拉怪目标"。
+    //   以前 hold 与普通拉怪点只能靠 hasPullPoint 区分，而 hold 点恰好 hasPullPoint=true、距离恒 0
+    //   ⇒ `dungeon route pull` 每 tick 为真、动作体每次 return false，坦克永远 act=check values。
+    inline void SetStageHoldTarget(float x, float y, float z, Target& out)
+    {
+        out = Target();
+        out.px = x; out.py = y; out.pz = z;
+        out.hasPullPoint = true;
+        out.holdOnly = true;
+    }
+
     // ---- [模式A 2026-10-18] 最近目标 + 30 码视线内即停 ---------------------------------
     // 取代"必须踩 route 表精确锚点"的老逻辑：只要 30 码内有可攻击且视线内的怪就停下开拉；
     // 否则朝最近目标/刷点走过去。这样即使 route 表的 ord/锚点不准，队伍也能一路推进。
-    // [2026-10-23 站长指令] 进度链：按 stage 顺序推进，条件满足才进下一阶段。
+    // 固定 Boss / 真机制路线按 stage 顺序推进；普通走廊怪不作为额外阶段配额。
     //   返回 true ⇒ 本 tick 的目标由 stage 决定（不再走"见怪就拉"的波次逻辑，避免清无关小怪）。
     inline bool StageTarget(Player* bot, Map* map, MapRoute const& route, BotState& st, Target& out)
     {
@@ -4235,13 +4395,29 @@ namespace dungeonroute
 
         for (int guard = 0; guard < 8; ++guard)
         {
+            if (st.stageOrd == 9000)
+                return false;
             if (st.stageOrd == 0)
                 st.stageOrd = route.stages.front().ord;
 
             MapRoute::Stage const* cur = nullptr;
             for (auto const& s : route.stages)
                 if (s.ord == st.stageOrd) { cur = &s; break; }
-            if (!cur) { st.stageOrd = 9000; return false; }
+            if (!cur)
+            {
+                // [2026-11-05 r12 修] 无效 stageOrd 只许**原地 hold**，任何情况下都不许因超时/兜底被跳过：
+                //   ① HEAD 写法 `st.stageOrd = 9000` 是隐性收束阶段链——无效 ord 会被当成"已完成"，等价静默跳过；
+                //   ② 上一版 flash 又改成"原地等 5 秒后推进到下一个存在的 ord（没有就 9000）"，
+                //      这同样是**靠超时伪造阶段推进**：路线顺序只能由 route 数据决定，超时不能替它做决定，
+                //      而且 5s 窗口结束后队伍会真的走进下一个 stage，属于跨阶段跳步。
+                //   ⇒ 现在：保留原 ordinal 不动、hold 在坦克脚下（holdOnly=1，`DungeonRoutePullTrigger`
+                //      因此不再起手；`DungeonRouteMoveTrigger` 因 dPoint==0 天然不动），
+                //      诊断交给 `logStage()` 自带的 `stageLogAt` 5 秒节流（不再有每 tick 刷屏，也不再需要额外计时字段）。
+                //   动到无效 ord 只能由 route 数据/loader 修好，代码不做掩盖。
+                logStage("invalid stage ordinal; waiting", st.stageOrd, st.stageOrd);
+                SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+                return true;
+            }
 
             auto advance = [&](const char* why)
             {
@@ -4276,10 +4452,10 @@ namespace dungeonroute
                 }
                 if (!lk)
                 {
-                    sLog.outError("[STAGE] %s map=%u stage %u kind=link 但 (%.1f,%.1f) 15 码内没有 route_link ⇒ 跳过该阶段",
-                        bot->GetName(), map->GetId(), uint32(cur->ord), cur->ax, cur->ay);
-                    advance("link 未匹配到数据");
-                    continue;
+                    // A missing traversal dependency must not silently complete the fixed route.
+                    logStage("route link missing; waiting", st.stageOrd, st.stageOrd);
+                    SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+                    return true;
                 }
                 // [2026-10-27 站长口径] 走向跳点时用 **link src 的 z**，不用 bot 当前 z：
                 //   之前 out.pz = bot->GetPositionZ()，bot 一旦在平台下层（水里），就会以水面高度
@@ -4333,6 +4509,11 @@ namespace dungeonroute
 
             if (cur->kind == "kill_entry" || cur->kind == "room_clear")
             {
+                if (cur->kind == "kill_entry" && FixedEntryPrerequisiteDone(map, cur->targetEntry))
+                {
+                    advance("实例确认前置事件已完成");
+                    continue;
+                }
                 Creature* c = findMember(cur->targetEntry, cur->ax, cur->ay, cur->radius);
                 // [2026-10-23] keep_out：太靠近 anchor 的怪先不打（269 清野兽时不能触发麦迪文事件）
                 if (c && cur->keepOut > 0.0f)
@@ -4360,7 +4541,7 @@ namespace dungeonroute
                                     farC->GetPositionX(), farC->GetPositionY());
                             }
                             out = Target();
-                            out.guid = farC->GetDbGuid() ? farC->GetDbGuid() : farC->GetGUIDLow();
+                            SetLiveTargetIdentity(out, farC);
                             out.entry = farC->GetEntry();
                             out.ord = 0;
                             out.boss = false;
@@ -4408,7 +4589,9 @@ namespace dungeonroute
                             out.hasPullPoint = true;
                             return true;
                         }
-                        return false;
+                        logStage("prerequisite location unknown; waiting", st.stageOrd, st.stageOrd);
+                        SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+                        return true;
                     }
                     advance("条件满足（已清空）");
                     continue;
@@ -4416,7 +4599,7 @@ namespace dungeonroute
 
                 st.stageSeen.insert(cur->ord);
                 out = Target();
-                out.guid = c->GetGUIDLow();
+                SetLiveTargetIdentity(out, c);
                 out.entry = c->GetEntry();
                 out.ord = 0;
                 out.boss = false;
@@ -4429,10 +4612,32 @@ namespace dungeonroute
 
             if (cur->kind == "boss")
             {
+                if (InstanceBossObjectiveDone(map, cur->targetEntry))
+                {
+                    advance("实例事件确认完成");
+                    continue;
+                }
+                // Do not wait for a fictitious static DB spawn of the summoned final boss.
+                if (map->GetId() == 552 && cur->targetEntry == 20912)
+                {
+                    if (Creature* skyriss = FindStageCreature(bot, 20912, 445.763f, -191.639f, 100.0f, true))
+                    {
+                        SetStageLiveTarget(bot, skyriss, out, true);
+                        return true;
+                    }
+                    SetStageHoldTarget(445.763f, -191.639f, 44.64f, out);
+                    return true;
+                }
                 BossSpawn const* bp = nullptr;
                 for (auto const& b : route.bosses)
                     if (b.entry == cur->targetEntry) { bp = &b; break; }
-                if (!bp) { advance("阶段无此 boss，跳过"); continue; }
+                if (!bp)
+                {
+                    // Missing route data is not evidence that a mandatory boss is complete.
+                    logStage("boss registry missing; waiting", st.stageOrd, st.stageOrd);
+                    SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+                    return true;
+                }
 
                 Creature* bc = map->GetCreature(bp->guid);
                 if (bc && !bc->IsAlive()) { advance("boss 已死"); continue; }
@@ -4440,6 +4645,7 @@ namespace dungeonroute
                 out = Target();
                 out.guid = bp->guid;
                 out.entry = bp->entry;
+                if (bc) SetLiveTargetIdentity(out, bc);
                 out.ord = 0;
                 out.boss = true;
                 out.px = bc ? bc->GetPositionX() : bp->x;
@@ -4481,7 +4687,7 @@ namespace dungeonroute
                 {
                     st.waveClearSince = 0;
                     out = Target();
-                    out.guid = nearest->GetGUIDLow();
+                    SetLiveTargetIdentity(out, nearest);
                     out.entry = nearest->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4535,6 +4741,13 @@ namespace dungeonroute
             if (cur->kind == "interact_go")
             {
                 // [2026-10-23 站长指令] 开关/阀门：走到 GO 旁边再 Use（545 蒸汽地窟的两个 Access Panel）
+                int const panelEncounter = SteamVaultPanelEncounter(map->GetId(), cur->targetEntry);
+                InstanceData* instance = map->GetInstanceData();
+                if (SteamVaultPanelConfirmed(instance, panelEncounter))
+                {
+                    advance("实例确认面板 SPECIAL");
+                    continue;
+                }
                 GameObject* useGo = nullptr;
                 float bestD = 1e18f;
                 auto it = route.goGuids.find(cur->targetEntry);
@@ -4543,13 +4756,27 @@ namespace dungeonroute
                     for (uint32 gguid : it->second)
                     {
                         GameObject* g = map->GetGameObject(ObjectGuid(HIGHGUID_GAMEOBJECT, cur->targetEntry, gguid));
-                        if (!g)
+                        if (!g || (panelEncounter >= 0 && (!g->IsInWorld() || !g->IsSpawned())))
                             continue;
                         float const d = bot->GetDistance(g);
                         if (d < bestD) { bestD = d; useGo = g; }
                     }
                 }
-                if (!useGo) { advance("GO 不存在/已用，跳过"); continue; }
+                if (!useGo)
+                {
+                    if (panelEncounter >= 0)
+                    {
+                        // Unloaded is not used. Approach the actual configured GO spawn.
+                        float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+                        if (it != route.goGuids.end())
+                            for (uint32 guid : it->second)
+                                if (GameObjectData const* data = sObjectMgr.GetGOData(guid))
+                                { x = data->posX; y = data->posY; z = data->posZ; break; }
+                        SetStageHoldTarget(x, y, z, out);
+                        return true;
+                    }
+                    advance("GO 不存在/已用，跳过"); continue;
+                }
 
                 if (bestD > 5.0f)
                 {
@@ -4571,8 +4798,27 @@ namespace dungeonroute
                     sLog.outError("[STAGE] %s map=%u 使用开关 entry=%u dist=%.1f",
                         bot->GetName(), map->GetId(), cur->targetEntry, bestD);
                 }
+                if (panelEncounter >= 0)
+                {
+                    // Only the associated boss's DONE unlocks this panel. A Use attempt,
+                    // missing instance, or unavailable GO cannot satisfy the fixed route.
+                    if (!instance || instance->GetData(uint32(panelEncounter)) != ROUTE_DONE ||
+                        useGo->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NO_INTERACT))
+                    {
+                        SetStageHoldTarget(useGo->GetPositionX(), useGo->GetPositionY(), useGo->GetPositionZ(), out);
+                        return true;
+                    }
+                    useGo->Use(bot);
+                    if (!SteamVaultPanelConfirmed(instance, panelEncounter))
+                    {
+                        SetStageHoldTarget(useGo->GetPositionX(), useGo->GetPositionY(), useGo->GetPositionZ(), out);
+                        return true;
+                    }
+                    advance("实例确认面板 SPECIAL");
+                    continue;
+                }
                 useGo->Use(bot);
-                // [2026-10-24 修] 开关是一次性的：用掉就推进阶段（以前不推进 ⇒ 542/545 卡在"使用开关"反复刷）
+                // Other existing instance interactions retain their original behavior.
                 advance("已使用开关");
                 continue;
             }
@@ -4616,7 +4862,7 @@ namespace dungeonroute
                 if (bestD > 5.0f)
                 {
                     out = Target();
-                    out.guid = npc->GetGUIDLow();
+                    SetLiveTargetIdentity(out, npc);
                     out.entry = npc->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4683,7 +4929,7 @@ namespace dungeonroute
                 if (cur->countLimit && crowd >= cur->countLimit && nearestHostile)
                 {
                     out = Target();
-                    out.guid = nearestHostile->GetGUIDLow();
+                    SetLiveTargetIdentity(out, nearestHostile);
                     out.entry = nearestHostile->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4721,6 +4967,7 @@ namespace dungeonroute
                 out = Target();
                 out.guid = bp->guid;
                 out.entry = bp->entry;
+                if (bc) SetLiveTargetIdentity(out, bc);
                 out.ord = 0;
                 out.boss = true;
                 out.px = bc ? bc->GetPositionX() : bp->x;
@@ -4753,6 +5000,44 @@ namespace dungeonroute
 
             if (cur->kind == "event_guard")
             {
+                if (map->GetId() == 552 && cur->targetEntry == 20904)
+                {
+                    InstanceData* instance = map->GetInstanceData();
+                    uint32 const eventState = instance ? instance->GetData(ARCATRAZ_SKYRISS_EVENT) : uint32(ROUTE_NOT_STARTED);
+                    if (instance && eventState == ROUTE_DONE)
+                    {
+                        advance("Skyriss 事件确认完成");
+                        continue;
+                    }
+                    // The arena is on the upper floor; never use the bot's current z
+                    // for this destination when approaching from the lower corridor.
+                    float const arenaZ = 42.56f;
+                    float const radius = cur->radius > 0.0f ? cur->radius : 100.0f;
+                    if (instance && eventState == ROUTE_IN_PROGRESS)
+                    {
+                        if (Creature* wave = FindStageCreature(bot, 0, cur->ax, cur->ay, radius, true))
+                        {
+                            SetStageLiveTarget(bot, wave, out, wave->GetEntry() == 20912);
+                            return true;
+                        }
+                        // Dialogue gaps are not completion and never retarget immune Mellichar.
+                        SetStageHoldTarget(cur->ax, cur->ay, arenaZ, out);
+                        return true;
+                    }
+                    if (instance && (eventState == ROUTE_NOT_STARTED || eventState == ROUTE_FAIL))
+                    {
+                        if (Creature* mellichar = FindStageCreature(bot, 20904, cur->ax, cur->ay, radius, true))
+                        {
+                            // Real aggro starts the event via npc_warden_mellicharAI::Aggro().
+                            SetStageLiveTarget(bot, mellichar, out);
+                            return true;
+                        }
+                    }
+                    // Missing NPC/instance waits for the script reset; FAIL can retry only
+                    // after the real live, attackable Mellichar respawns. Never infer DONE.
+                    SetStageHoldTarget(cur->ax, cur->ay, arenaZ, out);
+                    return true;
+                }
                 // [2026-11-03 站长口径·修正] 黑色沼泽（269）：
                 //   ① 刷出来的小怪**不是**在打麦迪文，而是**朝麦迪文走、没有目标**
                 //      ⇒ 旧判据 `GetVictim()->GetEntry() == 15608` 永远不成立；
@@ -4837,8 +5122,8 @@ namespace dungeonroute
                             bot->GetName(), pick->GetEntry(), pkind, std::sqrt(gdx * gdx + gdy * gdy));
                     }
                     out = Target();
-                    // 消费侧统一 map->GetCreature(uint32) = **DB guid** 查表
-                    out.guid = pick->GetDbGuid() ? pick->GetDbGuid() : pick->GetGUIDLow();
+                    // Preserve the exact live identity, including DB0 event summons.
+                    SetLiveTargetIdentity(out, pick);
                     out.entry = pick->GetEntry();
                     out.ord = 0;
                     out.boss = false;
@@ -4860,9 +5145,16 @@ namespace dungeonroute
                 return true;
             }
 
-            advance("未知阶段类型，跳过");
+            logStage("unsupported stage kind; waiting", st.stageOrd, st.stageOrd);
+            SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+            return true;
         }
-        return false;
+        if (st.stageOrd == 9000)
+            return false;
+        // Yield the bounded work budget without releasing an unfinished fixed route.
+        logStage("stage work budget yielded; waiting", st.stageOrd, st.stageOrd);
+        SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+        return true;
     }
 
     // [2026-10-23 站长指令] "先拉这一只、别引太多"：
@@ -4925,7 +5217,7 @@ namespace dungeonroute
             }
 
             out = Target();
-            out.guid = best->GetGUIDLow();
+            SetLiveTargetIdentity(out, best);
             out.entry = best->GetEntry();
             out.ord = 0;
             out.boss = false;
@@ -4950,9 +5242,52 @@ namespace dungeonroute
         RefreshWaveKnowledge(bot, map, route, st);
         RefreshBossKnowledge(map, route, st);
 
-        // [2026-10-23 站长指令] 有进度链的图：先按 stage 推进（只打该打的），阶段全部完成才回落到通用逻辑
-        if (!route.stages.empty() && StageTarget(bot, map, route, st, out))
-            return true;
+        if (!route.stages.empty() && !onlyCurrentWave)
+        {
+            Target stage;
+            if (StageTarget(bot, map, route, st, stage))
+            {
+                if (stage.boss)
+                {
+                    Creature* nearest = nullptr;
+                    float nearestDist = 1e18f;
+                    for (auto const& wave : route.waves)
+                    {
+                        for (auto const& member : wave.second.members)
+                        {
+                            Creature* c = MemberCreature(map, member);
+                            if (!c || !SessionCanFight(bot, c) || c->GetEntry() == stage.entry ||
+                                std::any_of(route.bosses.begin(), route.bosses.end(),
+                                    [&](BossSpawn const& boss) { return boss.entry == c->GetEntry(); }))
+                                continue;
+                            float const d = bot->GetDistance(c);
+                            if (d > LIVE_CENSUS_DIST)
+                                continue;
+                            if (d < nearestDist)
+                            {
+                                nearestDist = d;
+                                nearest = c;
+                            }
+                        }
+                    }
+                    if (nearest)
+                    {
+                        out = Target();
+                        SetLiveTargetIdentity(out, nearest);
+                        out.entry = nearest->GetEntry();
+                        out.ord = 0;
+                        out.dynamic = true;
+                        out.px = nearest->GetPositionX();
+                        out.py = nearest->GetPositionY();
+                        out.pz = nearest->GetPositionZ();
+                        out.hasPullPoint = true;
+                        return true;
+                    }
+                }
+                out = stage;
+                return true;
+            }
+        }
 
         // [2026-10-22 站长口径] BOSS 优先模式的两条规矩：
         //   ① 路上遇到**30 码内、可拉**的敌对怪/敌对该波 ⇒ 先打它（不绕过、不硬冲 boss）；
@@ -5041,11 +5376,9 @@ namespace dungeonroute
         float nearestAnyDist = 1e18f;
         uint16 nearestAnyOrd = 0;
 
-        // [2026-10-18 站长口径] "多波同时可见时不要来回横跳，只保证清完一波"：
-        //   选中一波后锁定 LOCK_MS，期间只打这一波（除非它被清/被放弃）。
-        //   boss 优先模式不锁波次（目标就是"路过的都先打掉"，锁死会导致只盯一波）。
+        // 正常清怪不按 ord 锁波；只有显式请求 onlyCurrentWave 的诊断/特殊调用才保留锁。
         uint32 const nowMs = WorldTimer::getMSTime();
-        bool const lockUsable = !bossMode && st.lockOrd
+        bool const lockUsable = onlyCurrentWave && !bossMode && st.lockOrd
             && !st.skip.count(st.lockOrd) && !st.cleared.count(st.lockOrd)
             && nowMs < st.lockUntil;
 
@@ -5288,6 +5621,7 @@ namespace dungeonroute
             out = Target();
             out.guid = patrolM.guid;
             out.entry = patrolM.entry;
+            if (pc) SetLiveTargetIdentity(out, pc);
             out.ord = 0;
             out.boss = false;
             out.dynamic = true;
@@ -5351,6 +5685,7 @@ namespace dungeonroute
             out = Target();
             out.guid = nearestM.guid;
             out.entry = nearestM.entry;
+            if (c) SetLiveTargetIdentity(out, c);
             out.ord = nearestAliveOrd;
             out.boss = false;
 
@@ -5415,6 +5750,7 @@ namespace dungeonroute
                 out = Target();
                 out.guid = nearestAnyM.guid;
                 out.entry = nearestAnyM.entry;
+                SetLiveTargetIdentity(out, c);
                 out.ord = nearestAnyOrd;
                 out.boss = false;
                 MakeApproachPoint(bot, c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), out);
@@ -5498,9 +5834,10 @@ namespace dungeonroute
         float best = 1e18f;
         BossSpawn bestB;
         bool bestBAlive = false;
+        Creature* selectedBoss = nullptr;
         for (auto& b : route.bosses)
         {
-            if (st.bossCleared.count(b.guid) || st.bossSkipped.count(b.guid))
+            if (!IsMandatoryBoss(map, b) || BossObjectiveSatisfied(map, b, st) || st.bossSkipped.count(b.guid))
                 continue;
 
             Creature* c = map->GetCreature(b.guid);
@@ -5524,6 +5861,7 @@ namespace dungeonroute
                 best = d;
                 bestB = b;
                 bestBAlive = (c != nullptr);
+                selectedBoss = c;
                 if (c)
                 {
                     bestB.x = c->GetPositionX();
@@ -5540,7 +5878,8 @@ namespace dungeonroute
             out.boss = true;
             out.ord = 0;
 
-            if (bestBAlive && best <= STOP_DIST && IsVisible(bot, map->GetCreature(bestB.guid)))
+            if (selectedBoss) SetLiveTargetIdentity(out, selectedBoss);
+            if (selectedBoss && best <= STOP_DIST && IsVisible(bot, selectedBoss))
             {
                 out.px = bot->GetPositionX();
                 out.py = bot->GetPositionY();

@@ -32,6 +32,11 @@ namespace ai
         bool HasPullStarted() const { return pullStartTime > 0; }
         void OnPullStarted();
         void OnPullEnded();
+        // Diagnostic slots are per strategy/bot; no target pointers or unbounded maps.
+        enum PullTracePhase { TRACE_REQUEST, TRACE_STARTED, TRACE_START_ACTION, TRACE_POSSIBLE,
+            TRACE_EXECUTE, TRACE_ACTION, TRACE_FALLBACK, TRACE_EXIT, TRACE_FALLBACK_POSSIBLE, TRACE_COUNT };
+        void TracePull(PullTracePhase phase, Unit* target, int result = -1, int detail = -1,
+            int resetTime = -1, bool pendingBefore = false, time_t startBefore = 0);
         ReactStates GetPetReactState() const { return petReactState; }
         void SetPetReactState(ReactStates reactState) { petReactState = reactState; }
 
@@ -49,6 +54,8 @@ namespace ai
         bool pendingToStart;
         time_t pullStartTime;
         ReactStates petReactState;
+        struct PullTraceSlot { uint32 at = 0; uint64 target = 0; int state = 0; };
+        PullTraceSlot pullTrace[TRACE_COUNT];
     };
 
     class PullMultiplier : public Multiplier
