@@ -49,14 +49,12 @@ PlayerbotSecurityLevel PlayerbotSecurity::LevelFor(Player* from, DenyReason* rea
             return PlayerbotSecurityLevel::PLAYERBOT_SECURITY_DENY_ALL;
         }
 
-        if ((int)bot->GetLevel() - (int)from->GetLevel() > sPlayerbotAIConfig.levelCheck)
-        {
-            if (!bot->GetGuildId() || bot->GetGuildId() != from->GetGuildId())
-            {
-                if (reason) *reason = DenyReason::PLAYERBOT_DENY_LOW_LEVEL;
-                return PlayerbotSecurityLevel::PLAYERBOT_SECURITY_TALK;
-            }
-        }
+        // [站长口径 2026-11-06] **取消"等级差"限制**：原来 bot 比玩家高出 AiPlayerbot.LevelCheck（默认 30）
+        //   并且不同公会时，只给 PLAYERBOT_SECURITY_TALK —— 客户端表现为
+        //   `You are too low level: 33/70`，低级角色的 `.bot` / 密语指令全部失效。
+        //   站长要求"使用 bot 命令没有等级限制"，所以这里不再按等级差降权；
+        //   其余门（敌对阵营 / 装备分 / 战场队列 / 是否同队同账号）保持不变。
+        //   （保留配置项 AiPlayerbot.LevelCheck 以免旧配置报未知键，但已不参与判定。）
 
         if (sPlayerbotAIConfig.gearscorecheck)
         {
