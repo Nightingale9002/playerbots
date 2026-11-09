@@ -124,7 +124,8 @@ std::string WhoAction::QuerySpec(std::string text)
     int spec = AiFactory::GetPlayerSpecTab(bot);
     out << "|h|cffffffff" << chat->formatClass(bot, spec);
     out << " (|h|cff00ff00" << (uint32)bot->GetLevel() << "|h|cffffffff lvl), ";
-    out << "|h|cff00ff00" << ai->GetEquipGearScore(bot, false, false) << "|h|cffffffff GS (";
+    out << "|h|cff00ff00" << ai->GetGearScoreLite(bot) << "|h|cffffffff GS, "
+        << ai->GetEquippedAverageItemLevel(bot) << " iLevel (";
 
     ItemCountByQuality visitor;
     ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_EQUIP);

@@ -8,6 +8,9 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/EquipAction.h"   // [2026-10-29] 假人场景 A/B：单只 bot 开关 DPS 状态机
 #include "playerbot/CoverSpot.h"   // 卡视野点库（离线预筛 + 运行期取点）
+#include "playerbot/FixedGearLoadouts.h"
+#include "playerbot/BotSpecialization.h"
+#include "playerbot/BotRecruitment.h"   // [2026-11-06] 候选排除正在异步招募的 bot
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/DungeonRun.h"
 #include "Combat/CombatLogRecorder.h"
@@ -297,7 +300,6 @@ uint32 stuckFightCleared = 0;
             std::string premade;        // 目标 premade 天赋名（配置里那一套）
             bool respec = true;         // 开跑前按目标专精重天赋 + 换最好装备
             bool respecced = false;
-            bool useFsm = true;         // false = 这一轮关掉 DPS 状态机（A/B 对照基线）
             // 基线（用来算增量）
             uint64 dmg0 = 0, pet0 = 0, melee0 = 0, casts0 = 0;
             std::map<uint32, uint64> spells0;   // 施法分布也要取增量，否则 top 里是历史累计
@@ -818,7 +820,9 @@ uint32 stuckFightCleared = 0;
             std::string sql =
                 "SELECT c.guid, c.class, c.level, c.race FROM characters c "
                 "WHERE c.level >= '%u' "
-                "AND EXISTS (SELECT 1 FROM ai_playerbot_random_bots r WHERE r.bot = c.guid AND r.owner = 0) ";
+                "AND EXISTS (SELECT 1 FROM ai_playerbot_random_bots r WHERE r.bot = c.guid AND r.owner = 0) "
+                // [2026-11-06] 专精恢复失败被隔离的 bot 不进仿真池（隔离没有过期时间）。
+                "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots q WHERE q.bot = c.guid AND q.owner = 0 AND q.event = 'specQuarantine' AND q.`value` <> 0) ";
 
             if (sPlayerbotAIConfig.randomBotAutologin)
                 sql += "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot = c.guid AND a.event = 'add') ";
@@ -846,6 +850,13 @@ uint32 stuckFightCleared = 0;
                 if (std::find(excluded.begin(), excluded.end(), c.guid) != excluded.end())
                     continue;
                 if (FindPlayerAny(c.guid))       // 已经在线（别的用途），不抢
+                    continue;
+                // [2026-11-06] 正被中文招募异步占用的 guid 不能再进仿真候选（尚未 Add 也拦）。
+                if (playerbot::IsBotRecruitmentReserved(c.guid))
+                    continue;
+                // [2026-11-06] 隔离标记可能刚写入 world-thread 缓存、异步 DB 行尚未落盘：
+                //   这里只查本进程事件缓存（零 SQL、O(1)），不按候选数量发查询。
+                if (sRandomPlayerbotMgr.IsSpecQuarantinedCached(c.guid))
                     continue;
                 // [2026-10-18] 账号缺失的角色不能选（否则登录阶段报"拿不到账号"整组失败）
                 if (!sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(c.guid)))
@@ -1095,12 +1106,45 @@ uint32 stuckFightCleared = 0;
                 sLog.outError("[SIM] run=%u g=%u 副本策略裁剪 members=%u", run.runId, run.index, trimmed);
             }
 
-            return ValidateAssignedRoles(run, error);
+            if (!ValidateAssignedRoles(run, error))
+                return false;
+
+            // Ordinary dungeon simulation only, after final role selection and before TELEPORT.
+            // PHASE_FORM calls CloseRun on failure, disbanding even a partially formed party.
+            if (run.partySize == 5)
+            {
+                if (run.guids.size() != 5 || group->GetMembersCount() != 5)
+                {
+                    error = "食水准备失败：实际队伍不足五人";
+                    return false;
+                }
+                for (uint32 guid : run.guids)
+                {
+                    Player* p = FindPlayerInWorld(guid);
+                    if (!p || p->GetGroup() != group || !p->GetPlayerbotAI() || p->IsInCombat())
+                    {
+                        error = "食水准备失败：成员不在队或战斗中 guid=" + std::to_string(guid);
+                        return false;
+                    }
+                }
+                for (uint32 guid : run.guids)
+                {
+                    Player* p = FindPlayerInWorld(guid);
+                    if (!PlayerbotFactory(p, p->GetLevel()).InitSimulationConsumables())
+                    {
+                        error = "食水准备失败：无可用物品或库存存储失败 guid=" + std::to_string(guid);
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         // [2026-10-18 站长口径] "只用正确的坦克和治疗"：**不强行改策略**。
         //   登录一批候选后按真实专精（PlayerbotAI::IsTank / IsHeal，由天赋+默认策略得出）挑选；
         //   选不到就明确报错（列出每个候选的真实职能），绝不拿 DPS 顶替。
+        uint64 LoginOwner(GroupRun const& run);
+
         bool SelectRealRoles(GroupRun& run, size_t partySize, std::string& error)
         {
             Player* tank = nullptr;
@@ -1196,6 +1240,7 @@ uint32 stuckFightCleared = 0;
             {
                 if (std::find(party.begin(), party.end(), guid) != party.end())
                     continue;
+                sRandomPlayerbotMgr.CancelPlayerBotLogin(guid, LoginOwner(run));
                 if (FindPlayerAny(guid))
                 {
                     sRandomPlayerbotMgr.LogoutPlayerBot(guid);
@@ -1470,6 +1515,11 @@ uint32 stuckFightCleared = 0;
             }
         }
 
+        uint64 LoginOwner(GroupRun const& run)
+        {
+            return (uint64(run.runId) << 32) | (uint64(run.index) + 1);
+        }
+
         void CloseRun(GroupRun& run, bool ok, std::string const& error)
         {
             // ① 解散队伍（Disband 只清空成员，还需要 RemoveGroup + delete）
@@ -1486,6 +1536,7 @@ uint32 stuckFightCleared = 0;
             uint32 offline = 0;
             for (uint32 guid : run.guids)
             {
+                sRandomPlayerbotMgr.CancelPlayerBotLogin(guid, LoginOwner(run));
                 Player* p = FindPlayerAny(guid);
                 if (!p)
                     continue;
@@ -1741,18 +1792,31 @@ uint32 stuckFightCleared = 0;
                         if (now < nextTry)
                             continue;
 
+                        // [2026-11-06] 最终选中的这几个 guid 再复查一次隔离（只读缓存，零 SQL）：
+                        //   候选 SQL 排的是 DB 行，本 tick 刚写入的标记只有 eventCache 知道。
+                        if (sRandomPlayerbotMgr.IsSpecQuarantinedCached(run.guids[i]))
+                        {
+                            sLog.outError("[SIM] run=%u g=%u 候选已隔离，剔除 guid=%u",
+                                run.runId, run.index, run.guids[i]);
+                            sRandomPlayerbotMgr.CancelPlayerBotLogin(run.guids[i], LoginOwner(run));
+                            run.guids.erase(run.guids.begin() + i);
+                            run.nextLoginTryAt.erase(run.nextLoginTryAt.begin() + i);
+                            return true;
+                        }
+
                         uint32 accountId = sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(run.guids[i]));
                         if (!accountId)
                         {
                             // [2026-10-18] 单个角色账号缺失不终止整组：从候选里剔除并继续等（组不齐会走角色重选）
                             sLog.outError("[SIM] run=%u g=%u 账号缺失，剔除候选 guid=%u",
                                 run.runId, run.index, run.guids[i]);
+                            sRandomPlayerbotMgr.CancelPlayerBotLogin(run.guids[i], LoginOwner(run));
                             run.guids.erase(run.guids.begin() + i);
                             run.nextLoginTryAt.erase(run.nextLoginTryAt.begin() + i);
                             return true;
                         }
 
-                        sRandomPlayerbotMgr.AddPlayerBot(run.guids[i], accountId);
+                        sRandomPlayerbotMgr.AddPlayerBot(run.guids[i], accountId, LoginOwner(run));
                         nextTry = now + 3000;                  // [2026-10-22] 15s→3s：登录重试太慢是准备阶段的主要耗时
                     }
 
@@ -3114,6 +3178,11 @@ uint32 stuckFightCleared = 0;
                                 for (Creature* vc : loose)
                                 {
                                     uint32 const vguid = vc->GetGUIDLow();
+                                    // [2026-11-07 站长口径] avoid_mob 的怪（Arcatraz 脚本刷的
+                                    //   Protean Horror/Nightmare 这类）：清完刷点组后应等它们消失，
+                                    //   **不进战斗、不接手**；这里拦住"坦克无目标⇒去帮队友打"的兜底。
+                                    if (route->avoidEntries.count(vc->GetEntry()))
+                                        continue;
                                     bool const isPatrol = route->patrolGuids.count(vguid) > 0;
                                     bool isBoss = false;
                                     for (auto const& b : route->bosses)
@@ -3139,6 +3208,10 @@ uint32 stuckFightCleared = 0;
                                     for (Unit* a : tank->getAttackers())
                                     {
                                         if (!a || !a->IsAlive() || a->GetTypeId() != TYPEID_UNIT)
+                                            continue;
+                                        // [2026-11-07 站长口径] avoid_mob：脚本刷的临时怪打我们也**不还手**，
+                                        //   等它自己消失（清完 Warder 组后不再刷新）。
+                                        if (route->avoidEntries.count(a->GetEntry()))
                                             continue;
                                         if (!assist || tank->GetDistance(a) < tank->GetDistance(assist))
                                             assist = a;
@@ -3348,9 +3421,10 @@ uint32 stuckFightCleared = 0;
                             bool const tgtOk = route && dungeonroute::FindTargetNearest(driver, *route, dt2);
                             uint32 const curOrd = route ? dungeonroute::CurrentOrd(driver, *route) : 0;
 
-                            char buf[420];
+                            char buf[520];
                             snprintf(buf, sizeof(buf),
-                                "%s@(%.0f,%.0f) act=%s tgt=%s:%d%% dist=%.0f drive=%d ok=%d ord=%u defer=%u pw=%u skip=%u clr=%u",
+                                "%s@(%.0f,%.0f) act=%s tgt=%s:%d%% dist=%.0f drive=%d ok=%d ord=%u defer=%u pw=%u skip=%u clr=%u "
+                                "cmb=%d vic=%d host=%u",
                                 driver->GetName(), driver->GetPositionX(), driver->GetPositionY(),
                                 driverAI ? driverAI->GetLastExecutedActionName(driverAI->GetState()).c_str() : "-",
                                 victim ? victim->GetName() : "-",
@@ -3358,7 +3432,13 @@ uint32 stuckFightCleared = 0;
                                     ? (int)(100.0f * float(victim->GetHealth()) / float(victim->GetMaxHealth())) : 0,
                                 dist, driveOk ? 1 : 0, tgtOk ? 1 : 0, (uint32)curOrd,
                                 (uint32)dsi.bossDeferUntil.size(), (uint32)(dsi.patrolWaitGuid ? 1 : 0),
-                                (uint32)dsi.skip.size(), (uint32)dsi.cleared.size());
+                                (uint32)dsi.skip.size(), (uint32)dsi.cleared.size(),
+                                // [2026-11-09 站长口径] "为什么不动"：act=- 时用这三项区分
+                                //   ① cmb=1 vic=0 host=0 ⇒ 幽灵战斗残留
+                                //   ② host>0 ⇒ 有怪在仇恨我们（可达/移动问题）
+                                //   ③ cmb=0 ⇒ 路线层拒绝推进
+                                driver->IsInCombat() ? 1 : 0, victim ? 1 : 0,
+                                uint32(driver->getHostileRefManager().getSize()));
                             driverInfo = buf;
                         }
 
@@ -3433,6 +3513,7 @@ uint32 stuckFightCleared = 0;
                     // ③ 下线旧 attempt 的 bot，重新选阵容（attempt 变 ⇒ 种子变）
                     for (uint32 guid : run.guids)
                     {
+                        sRandomPlayerbotMgr.CancelPlayerBotLogin(guid, LoginOwner(run));
                         if (FindPlayerAny(guid))
                             sRandomPlayerbotMgr.LogoutPlayerBot(guid);
                     }
@@ -3690,135 +3771,13 @@ uint32 stuckFightCleared = 0;
                         : bot->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_HIT_MELEE);
                     uint32 const hitTarget = caster ? 202 : 142;
 
-                    // [2026-10-29 站长口径] **静态 BIS 表**：优先按 `ai_playerbot_bis_gear`
-                    //   （从 item_template 静态筛出来的每专精 BIS：命中优先、其次物品等级）给 bot 穿同一套。
-                    //   表不存在或该专精没数据时，回退到 EquipGearBest() 的重摇逻辑。
-                    uint32 bisApplied = 0;
-                    // [2026-10-29 实测] 17 个 bot 在同一 tick 里"清空+穿 16 件"会出现穿不全
-                    //   （实测 sp 2600 → 1216）。站长口径：**每 tick 穿一件**，做成流水；
-                    //   这里只清空槽位并建好待穿清单，实际穿戴放到 TickDummies 的脉冲里逐件做。
-                    bool const useBis = true;
-                    // [2026-10-30 实测] **必须在穿装之前**把武器技能练满：`Player::CanUseItem` 会检查
-                    //   该武器子类对应的技能，没练过 ⇒ 装备直接失败、主手空着（实测 combat 贼主手是
-                    //   1H 剑 Andonisus，bot 没练剑 ⇒ `mh=-1`，40 秒只有 10~16 dps）。
-                    //   原来只在"流水全部穿完"之后才练技能，顺序反了。
-                    {
-                        static uint16 const preWeaponSkills[] = {
-                            SKILL_AXES, SKILL_2H_AXES, SKILL_BOWS, SKILL_CROSSBOWS, SKILL_DAGGERS,
-                            SKILL_FIST_WEAPONS, SKILL_GUNS, SKILL_MACES, SKILL_2H_MACES, SKILL_POLEARMS,
-                            SKILL_STAVES, SKILL_SWORDS, SKILL_2H_SWORDS, SKILL_THROWN, SKILL_WANDS };
-                        for (uint16 sk : preWeaponSkills)
-                            bot->SetSkill(sk, bot->GetLevel() * 5, bot->GetLevel() * 5);
-                    }
-                    if (useBis)
-                    {
-                        // [2026-10-30 实测] 只清装备槽不够：反复换装会把旧装备堆在背包里，
-                        //   一旦背包塞满 `StoreNewItemInInventorySlot` 就失败 ⇒ 该槽位空着
-                        //   （实测 combat rogue 主手 mh=-1、wep=-1/13、dps 只有 16）。
-                        //   换装前把背包（含各背包格）也清空，保证 15~16 件都能穿上。
-                        for (int i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-                            if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-                                bot->DestroyItem(INVENTORY_SLOT_BAG_0, i, true);
-                        for (int b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
-                        {
-                            if (Bag* bag = (Bag*)bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b))
-                                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-                                    if (bag->GetItemByPos(j))
-                                        bot->DestroyItem(b, j, true);
-                        }
-                        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-                            if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                                bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
-
-                        // [2026-11-01 站长口径] **分阶段 BIS（dev/234）**：表里同一 (cls,spec) 有 4 个 phase 的行，
-                        //   必须按当前档过滤，否则每槽位返回 4 行 ⇒ bot 会按 4 倍件数排队穿装。
-                        //   `bis_phase`（臂参数，默认 3=138~151）选档；老表没有 phase 列时自动回落无条件查询。
-                        auto loadBis = [&d](bool withPhase)
-                        {
-                            auto q = withPhase
-                                ? WorldDatabase.PQuery(
-                                      "SELECT slot, item_id FROM ai_playerbot_bis_gear WHERE cls=%u AND spec='%s' AND phase=%u ORDER BY slot",
-                                      (uint32)d.cls, d.spec.c_str(), (uint32)d.bisPhase)
-                                : WorldDatabase.PQuery(
-                                      "SELECT slot, item_id FROM ai_playerbot_bis_gear WHERE cls=%u AND spec='%s' ORDER BY slot",
-                                      (uint32)d.cls, d.spec.c_str());
-                            if (!q)
-                                return false;
-                            do
-                            {
-                                Field* f = q->Fetch();
-                                d.bisPending.push_back(std::make_pair(f[0].GetUInt8(), f[1].GetUInt32()));
-                            } while (q->NextRow());
-                            return true;
-                        };
-                        if (!loadBis(true))
-                            loadBis(false);
-                        // [2026-11-01 站长口径] **没有静态 BIS 行的专精必须退回 EquipGearBest**。
-                        //   上面刚把装备槽清空，若该 cls/spec 在 `ai_playerbot_bis_gear` 里没有行
-                        //   （治疗专精目前都没有：表里只有 17 个 DPS 专精），`bisPending` 为空 ⇒
-                        //   这件 bot 会**裸装**跑完整轮：实测神圣牧 GS=112、sp=561，
-                        //   治疗量只有满配的零头，HPS/溢出率全部不可比。
-                        if (d.bisPending.empty())
-                        {
-                            PlayerbotFactory fac0(bot, 70);
-                            fac0.EquipGearBest();
-                            bot->UpdateAllStats();
-                            sLog.outError("[DUMMY] id=%u spec=%s 静态 BIS 表没有该专精 ⇒ 退回 EquipGearBest"
-                                "（sp=%d GS=%u）", d.id, d.spec.c_str(),
-                                int(bot->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE)),
-                                bot->GetPlayerbotAI() ? bot->GetPlayerbotAI()->GetEquipGearScore(bot, false, false) : 0);
-                        }
-                        // [2026-10-30 实测] 17 个 bot 一起排队"每 tick 穿一件"时，40 秒窗口内经常还没排到
-                        //   主手（slot 15）就开打了 ⇒ 空手 dps 10~20。主手必须**立刻**穿上，其余再流水。
-                        for (auto k = d.bisPending.begin(); k != d.bisPending.end(); ++k)
-                        {
-                            if (k->first != EQUIPMENT_SLOT_MAINHAND)
-                                continue;
-                            if (ItemPrototype const* pMain = sObjectMgr.GetItemPrototype(k->second))
-                            {
-                                if (Item* itMain = bot->StoreNewItemInInventorySlot(k->second, 1))
-                                    ai::EquipAction::EquipItem(bot->GetPlayerbotAI(), bot, itMain, true);
-                            }
-                            d.bisPending.erase(k);
-                            break;
-                        }
-                        if (d.meleeSpec && !bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
-                        {
-                            // 兜底：直接给一把通用单手剑（所有近战都练过剑技能）
-                            if (Item* fb = bot->StoreNewItemInInventorySlot(22736, 1))
-                                ai::EquipAction::EquipItem(bot->GetPlayerbotAI(), bot, fb, true);
-                            sLog.outError("[DUMMY] id=%u spec=%s 主手穿不上 ⇒ 兜底 22736（wep 自检）",
-                                d.id, d.spec.c_str());
-                        }
-                        d.gearReady = d.bisPending.empty();
-                        sLog.outError("[DUMMY] id=%u spec=%s BIS 流水：待穿 %u 件",
-                            d.id, d.spec.c_str(), (uint32)d.bisPending.size());
-                    }
-
-                    if (bisApplied)
-                    {
-                        // [2026-10-29 实测] 换完武器必须**练满武器技能**：随机 bot 的武器技能是跟着
-                        //   原来那套装备练的，一旦换成没练过的类型（匕首/拳套/长柄…）技能就是 0，
-                        //   结果 ic=1 但白字几乎全 miss（melee=0），dps 掉到几十。
-                        static uint16 const weaponSkills[] = {
-                            SKILL_AXES, SKILL_2H_AXES, SKILL_BOWS, SKILL_CROSSBOWS, SKILL_DAGGERS,
-                            SKILL_FIST_WEAPONS, SKILL_GUNS, SKILL_MACES, SKILL_2H_MACES, SKILL_POLEARMS,
-                            SKILL_STAVES, SKILL_SWORDS, SKILL_2H_SWORDS, SKILL_THROWN, SKILL_WANDS };
-                        for (uint16 sk : weaponSkills)
-                            bot->SetSkill(sk, bot->GetLevel() * 5, bot->GetLevel() * 5);   // SetSkill(id, value, max)：别把 value 写成 1（=技能 1 级，全 miss）
-
-                        // [2026-10-29 实测] 换装后**必须重算武器伤害**：否则 m_weaponDamage 还是 0，
-                        //   技能与白字都打 0（实测 dmg=0、melee=0，而 wtimer/inreach/delay 全正常）。
-                        bot->UpdateDamagePhysical(BASE_ATTACK);
-                        bot->UpdateDamagePhysical(OFF_ATTACK);
-                        bot->UpdateAllStats();
-
-                        int const sp = int(bot->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE));
-                        int const ap = int(bot->GetTotalAttackPowerValue(BASE_ATTACK));
-                        sLog.outError("[DUMMY] id=%u spec=%s 按静态 BIS 表换装 %u 件：sp=%d ap=%d GS=%u",
-                            d.id, d.spec.c_str(), bisApplied, sp, ap,
-                            bot->GetPlayerbotAI() ? bot->GetPlayerbotAI()->GetEquipGearScore(bot, false, false) : 0);
-                    }
+                    // Same production transaction and map phase; no destructive SIM-only gear policy.
+                    d.bisPending.clear();
+                    std::string gearError;
+                    playerbot::UpdateFixedBotGear(bot,gearError);
+                    d.gearReady = gearError.empty();
+                    if (!d.gearReady)
+                        sLog.outError("[DUMMY] id=%u fixed gear deferred: %s",d.id,gearError.c_str());
 
                     PlayerbotFactory factory(bot, 70);
                     // [2026-10-30 实证] 随机 bot 的法术表缺训练师技能：guid 92(武器战) 有 12294/1680 却**没有 5308(斩杀)**，
@@ -3933,41 +3892,12 @@ uint32 stuckFightCleared = 0;
                             bot->learnSpell(sp, false);
                         }
                     }
-                    double bestScore = s_bestGearScore.count(gearKey) ? s_bestGearScore[gearKey] : 0.0;
-                    double score = 0.0;
-                    uint32 bestHit = 0;
-                    uint32 hit = 0;
-                    bool hitOk = false;
-                    double bestEffCache = 0.0;
-                    for (int attempt = 0; attempt < (bisApplied ? 0 : 12); ++attempt)
-                    {
-                        { PlayerbotFactory fac(bot, 70); fac.EquipGearBest(); }
-                        score = double(bot->GetPlayerbotAI()
-                            ? bot->GetPlayerbotAI()->GetEquipGearScore(bot, false, false) : 0);
-                        hit = caster
-                            ? bot->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_HIT_SPELL)
-                            : bot->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_HIT_MELEE);
-                        hitOk = (hit >= hitTarget);
-
-                        // 选择口径（站长口径）：**先满足命中，再比 GS**
-                        //   用 eff = GS + 2000*min(命中, 上限)：命中每一档（远大于 GS 量级的 100 左右）
-                        //   都优先于 GS，命中打满之后才按 GS 排序。
-                        double const eff = score + 2000.0 * double(hit < hitTarget ? hit : hitTarget);
-                        double const bestEff = bestScore + 2000.0 * double(bestHit < hitTarget ? bestHit : hitTarget);
-                        if (eff > bestEff)
-                        {
-                            bestScore = score;
-                            bestHit = hit;
-                            bestEffCache = eff;
-                            hitOk = true;
-                            break;                  // 命中与 GS 都更好：收工
-                        }
-                        if (eff >= bestEff)
-                            break;
-                    }
-                    s_bestGearScore[gearKey] = bestScore;
-                    sLog.outError("[DUMMY] id=%u spec=%s 装备 GS=%.0f 命中=%u/%u%s（该专精最好 GS=%.0f）",
-                        d.id, d.spec.c_str(), score, hit, hitTarget, hitOk ? "" : " 未达标", bestScore);
+                    uint32 const fixedScore = bot->GetPlayerbotAI()->GetGearScoreLite(bot);
+                    uint32 const fixedLevel = bot->GetPlayerbotAI()->GetEquippedAverageItemLevel(bot);
+                    uint32 const fixedHit = bot->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 +
+                        (caster ? CR_HIT_SPELL : CR_HIT_MELEE));
+                    sLog.outError("[DUMMY] id=%u spec=%s fixed GS=%u ilvl=%u hit=%u/%u ready=%u",
+                        d.id,d.spec.c_str(),fixedScore,fixedLevel,fixedHit,hitTarget,uint32(d.gearReady));
                     // [2026-10-29 站长口径] 猎人要有**合适的弹药**：没有弹药/弹药类型不对时
                     //   自动射击与稳固射击全部失败 ⇒ 整场站着不动（实测 40 秒只有 1 次施法）。
                     if (d.cls == CLASS_HUNTER)
@@ -4005,7 +3935,7 @@ uint32 stuckFightCleared = 0;
                     sLog.outError("[DUMMY] id=%u spec=%s 换装完成：sp=%d ap=%d（GS %.0f）",
                         d.id, d.spec.c_str(),
                         int(bot->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE)),
-                        int(bot->GetTotalAttackPowerValue(BASE_ATTACK)), score);
+                        int(bot->GetTotalAttackPowerValue(BASE_ATTACK)), double(fixedScore));
                 }
             }
             // 近战要贴脸、远程要离 18 码（猎人有 8 码死角），否则状态机整场卡在 Approach
@@ -4094,29 +4024,17 @@ uint32 stuckFightCleared = 0;
             if (bot->IsMounted())
                 bot->Unmount();
 
-            for (auto const& kv : d.overrides)
-            {
-                // [2026-11-01] 装备档位是场景参数，不进 FSM 的 TP 表（但它和 tp 用同一份 arm 语法）
-                if (kv.first == "bis_phase")
-                {
-                    d.bisPhase = uint8(kv.second < 0.0 ? 0.0 : (kv.second > 3.0 ? 3.0 : kv.second));
-                    continue;
-                }
-                dpsfsm::SetParamOverride(d.guid, kv.first.c_str(), kv.second);
-            }
-            dpsfsm::SetBotEnabled(d.guid, d.useFsm);
-            dpsfsm::SetBotForceDps(d.guid, true);   // 假人场景：坦/奶也按 DPS 打，测的是输出能力
+            // Simulation supplies targets, equipment and measured inputs only; combat ownership matches live bots.
             if (!d.armLabel.empty())
                 sLog.outError("[DUMMY] id=%u spec=%s arm=%s pile=%s pileAt=(%.1f,%.1f) bot=%s targets=%u",
                     d.id, d.spec.c_str(), d.armLabel.c_str(),
                     d.pileTag.empty() ? "-" : d.pileTag.c_str(), d.pileX, d.pileY, bot->GetName(), d.targets);
-            sLog.outError("[DUMMY] id=%u spec=%s bot=%s 已就位（策略 +%s -%s -%s，fsm=%d）",
-                d.id, d.spec.c_str(), bot->GetName(), d.enable.c_str(), d.disable1.c_str(), d.disable2.c_str(),
-                d.useFsm ? 1 : 0);
+            sLog.outError("[DUMMY] id=%u spec=%s bot=%s 已就位（策略 +%s -%s -%s，combat=fsm）",
+                d.id, d.spec.c_str(), bot->GetName(), d.enable.c_str(), d.disable1.c_str(), d.disable2.c_str());
         }
 
         bool StartDummy(std::list<std::string>& messages, std::string const& key, uint32 targets, uint32 seconds,
-                        uint32 pinnedGuid = 0, bool useFsm = true, bool respec = true, bool lowHpDummy = false)
+                        uint32 pinnedGuid = 0, bool respec = true, bool lowHpDummy = false)
         {
             SpecKey const* spec = FindSpecKey(key);
             if (!spec)
@@ -4130,15 +4048,14 @@ uint32 stuckFightCleared = 0;
             if (IsHealSpecKey(key))
             {
                 messages.push_back("dummy: '" + key + "' 是治疗专精，请用 armsfile 的治疗通道："
-                    "文件里写 holy:heal_test=1,heal_dps=500（默认 mode=5；对照 legacy 用 mode=3）");
+                    "文件里写 holy:heal_test=1,heal_dps=500（使用正式FSM路径）");
                 return false;
             }
             // [2026-11-01 站长口径] 坦克同理：DPS 木桩不还手 ⇒ 单木桩场景测不了坦克
             if (IsTankSpecKey(key))
             {
                 messages.push_back("dummy: '" + key + "' 是坦克专精，请用 armsfile 的坦克通道："
-                    "文件里写 prot:tank_test=1,tank_test_adds=2[,tank_test_dps=1][,mode=5|3]"
-                    "（bear / protpal 同理；默认 mode=5，对照 legacy 用 mode=3）");
+                    "文件里写 prot:tank_test=1,tank_test_adds=2[,tank_test_dps=1]（bear / protpal 同理）");
                 return false;
             }
 
@@ -4203,7 +4120,6 @@ uint32 stuckFightCleared = 0;
                 d0.y = DUMMY_SPOT_Y;
                 d0.z = DUMMY_SPOT_Z;
                 d0.waitingLogin = true;
-                d0.useFsm = useFsm;
 
                 uint32 const accountId = sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(d0.guid));
                 if (!accountId)
@@ -4235,7 +4151,6 @@ uint32 stuckFightCleared = 0;
             d.startMs = Now();
             d.guid = bot->GetGUIDLow();
             d.pinnedGuid = pinnedGuid;
-            d.useFsm = useFsm;
             d.mapId = 1;
             // 每个场景错开 40 码（3x2 网格），这样才能同时跑很多组互不干扰
             // GM 岛不大：3 列 × 2 行（列距 14、行距 14），假人再往东 standDist ⇒ 全部留在岛上
@@ -4414,6 +4329,11 @@ uint32 stuckFightCleared = 0;
                                 }
                                 else if (!kk.empty())
                                 {
+                                    if (kk == "mode")
+                                    {
+                                        messages.push_back("arms: mode 已废弃，所有场景固定使用生产 FSM");
+                                        return; // Reject the batch before allocation; never repeat this token.
+                                    }
                                     double const val = atof(vv.c_str());
                                     arm.kv.push_back(std::make_pair(kk, val));
                                     if (arm.key.empty())
@@ -5045,8 +4965,7 @@ uint32 stuckFightCleared = 0;
                 int const pack10 = bot->IsInWorld() ? dpsfsm::PackCount(bot, 10.0f) : 0;
                 int const pack30 = bot->IsInWorld() ? dpsfsm::PackCount(bot, 30.0f) : 0;
                 extra += "pack=" + std::to_string(pack10) + "/" + std::to_string(pack30);
-                extra += " fsm=";
-                extra += d.useFsm ? "1" : "0";
+                extra += " combat=fsm";
                 extra += " incombat=";
                 extra += bot->IsInCombat() ? "1" : "0";
                 extra += " victim=";
@@ -5065,11 +4984,10 @@ uint32 stuckFightCleared = 0;
                     Player* tk = d.healTankGuid ? FindPlayerAny(d.healTankGuid) : nullptr;
                     if (tk)
                         extra += " tankHp=" + std::to_string(uint32(tk->GetHealthPercent())) + "%";
-                    extra += " mode=" + std::to_string(d.overrides.count("mode") ? int(d.overrides["mode"]) : -1);
                 }
                 // [2026-11-01 站长口径] 坦克实测的收尾数字（验收指标见 DESIGN §14.2）：
-                //   主坦收尾血量 / 死亡次数 / 嘲讽次数（按法术 id，mode=5 与 mode=3 同一把尺子）/
-                //   FSM 自己的嘲讽·加怪·保命次数（只有 mode=5 会有值）。
+                //   主坦收尾血量 / 死亡次数 / 嘲讽次数（按法术 id）；
+                //   FSM 自己的嘲讽·加怪·保命次数。
                 if (d.tankTest)
                 {
                     dpsfsm::TankStats ts;
@@ -5082,7 +5000,6 @@ uint32 stuckFightCleared = 0;
                     extra += " surv=" + std::to_string(ts.survivals);
                     extra += " deaths=" + std::to_string(d.tankDeaths);
                     extra += " adds=" + std::to_string((uint32)d.dummies.size());
-                    extra += " mode=" + std::to_string(d.overrides.count("mode") ? int(d.overrides["mode"]) : -1);
                 }
             }
             double const sec = d.durationMs / 1000.0;
@@ -5097,7 +5014,6 @@ uint32 stuckFightCleared = 0;
             dpsfsm::ClearScenarioHealTargets(d.guid, d.id);
             dpsfsm::ClearScenarioTank(d.guid);
             dpsfsm::ClearScenarioPrep(d.guid);       // [2026-11-01 站长口径] 准备窗口不能跨轮残留
-            dpsfsm::ClearParamOverrides(d.guid);
             // 收尾：撤假人 + 停手
             if (bot && bot->IsInWorld())
             {
@@ -5135,8 +5051,7 @@ uint32 stuckFightCleared = 0;
             //   （日志最后一行就是 `GetMap(): m_currMap`），而传送（尤其同图 near-teleport）
             //   在"发出 TeleportTo 之后、玩家的 HandleTeleportAck 之前"这一段 `GetMap()` 是空的。
             //   复现路径：`ApplyDummySetup` 刚把 bot 传送到场地 → 同一/下一 tick 就进治疗通道就位 →
-            //   `bot->SummonCreature()`（内部调 GetMap）⇒ 崩服。实测 mode=3 的神圣骑臂连着崩两次，
-            //   而同一代码路径的神圣牧臂只是没撞上这个时间窗。
+            //   `bot->SummonCreature()`（内部调 GetMap）⇒ 崩服；同一代码路径的其它场景只是没撞上这个时间窗。
             //   这里统一在入口等传送落地：不在世界 / 正在传送 ⇒ 这一 tick 直接返回，下一 tick 再来。
             if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
                 return false;
@@ -5184,7 +5099,7 @@ uint32 stuckFightCleared = 0;
                     //   原来只要 `!tank->IsInWorld()` 就判 tank=nullptr ⇒ 掉进"重挑主坦"分支，
                     //   `d.healInCombatDone=false` ⇒ 下面**重新就位**：主坦被传送回原点 +
                     //   `SetHealthPercent(100)` + 新召唤一只木桩 + **重取基线 heal0**。
-                    //   实测（神圣骑 mode=5）就是这样把 45 秒里的有效治疗反复清零：
+                    //   实测中曾出现治疗读条被场景重置反复清零：
                     //   主坦血量被莫名拉回 100%、`heal=0`、`casts` 只有 1~3 次。
                     //   传送是场景自己触发的（"被拖走就拉回来"），不是主坦没了 ⇒ 等它回来即可。
                     if (d.healTankGuid)
@@ -5250,10 +5165,7 @@ uint32 stuckFightCleared = 0;
 
                 std::vector<ObjectGuid> targets;
                 targets.push_back(tank->GetObjectGuid());
-                // [2026-11-01 站长口径] **组队是两种口径能对照的前提**：
-                //   legacy（mode=3）那套引擎只会治**队友**（`party member to heal`），
-                //   不成队的话它一个人都不治 ⇒ 对照变成"状态机 vs 什么都不做"（实测 mode=3 整轮 heal=0）。
-                //   所以这里真配对：治疗者当队长、主坦入队。队伍只用于"谁来治谁"，不改任何战斗逻辑。
+                //   这里真配对：治疗者当队长、主坦入队。队伍只用于确定治疗目标，不改战斗逻辑。
                 if (!bot->GetGroup() && !tank->GetGroup())
                 {
                     Group* grp = new Group();
@@ -5271,14 +5183,10 @@ uint32 stuckFightCleared = 0;
                     if (!ok)
                         delete grp;
                     sLog.outError("[HEAL-TEST] id=%u %s：%s(队长) + %s", d.id,
-                        ok ? "已组队（legacy 对照需要）" : "组队失败（legacy 对照可能 0 治疗）",
+                        ok ? "已组队" : "组队失败",
                         bot->GetName(), tank->GetName());
                 }
-                // 只有 mode=5（状态机）才登记"场景病人"——登记会让引擎让位（SkipEngine），
-                // legacy 对照必须把引擎放出来，否则它一次治疗都放不出（实测 heal=0 / casts=0）。
-                bool const fsmMode = (d.overrides.count("mode") && d.overrides["mode"] >= 4.5);
-                if (fsmMode)
-                    dpsfsm::SetScenarioHealTargets(d.guid, targets, tank->GetGUIDLow(), d.id);
+                dpsfsm::SetScenarioHealTargets(d.guid, targets, tank->GetGUIDLow(), d.id);
 
                 // [2026-11-01 站长口径] 掉血速率：**优先用 heal_dps（HP 点/秒）**；
                 //   没给就按 `heal_pct`（默认 5%/秒 的主坦血量）自动算 —— 这样同一套参数
@@ -5297,11 +5205,9 @@ uint32 stuckFightCleared = 0;
                 d.melee0 = bot->botMeleeHits;
                 d.casts0 = bot->botCasts;
                 d.spells0 = bot->botSpellCounts;
-                sLog.outError("[HEAL-TEST] id=%u 开跑：healer=%s(tab=%u premade=[%s]) tank=%s guid=%u maxHp=%u "
-                    "dps=%.0f点/秒 floor=%u%% 时长=%us mode=%.0f",
+                sLog.outError("[HEAL-TEST] id=%u 开跑：healer=%s(tab=%u premade=[%s]) tank=%s guid=%u maxHp=%u dps=%.0f点/秒 floor=%u%% 时长=%us",
                     d.id, bot->GetName(), uint32(d.tab), d.premade.c_str(), tank->GetName(),
-                    tank->GetGUIDLow(), tankMaxHp, d.healDps, d.healFloorPct, d.durationMs / 1000,
-                    d.overrides.count("mode") ? d.overrides["mode"] : 0.0);
+                    tank->GetGUIDLow(), tankMaxHp, d.healDps, d.healFloorPct, d.durationMs / 1000);
                 return false;
             }
 
@@ -5398,12 +5304,11 @@ uint32 stuckFightCleared = 0;
         //        它只咬**最后一只**假人 ⇒ 那只怪的 victim 会离开主坦 ⇒ 恰好把
         //        `Pickup`（加怪接管）/`Taunt`（丢仇恨）两条路径都逼出来；
         //     ③ 每 10 秒一条 `[TANK-TEST-DIAG]`：每只怪的 victim、每只怪的仇恨余量、
-        //        嘲讽次数（按法术 id 计，mode=5 与 mode=3 可比）、主坦血量/死亡次数。
+        //        嘲讽次数（按法术 id 计）、主坦血量/死亡次数。
         //   ⚠ 这里只造"敌人 + 仇恨竞争"，**不碰拉怪路线/走位/波次**（DESIGN §14.3）。
         // ==========================================================================
         // 嘲讽类法术的固定 TBC id（355 Taunt / 6795 Growl / 5209 Challenging Roar）。
-        //   按 id 数而不是按 FSM 自己的计数器：legacy（mode=3）是**引擎**放的嘲讽，
-        //   FSM 计数器恒 0 ⇒ 只有按法术 id 数，两种 mode 的"嘲讽次数"才是同一把尺子。
+        //   按 id 数统计实际嘲讽施法，避免依赖内部计数器。
         //   [2026-11-01 站长口径·防护骑] 加上 31789 Righteous Defense（防骑唯一的真嘲讽）。
         //   62124 Hand of Reckoning 在 TBC 库里**不存在**（查过 spell_template：无此行），
         //   这里先挂着 —— 将来库里补了、或换 WotLK 库，计数自动生效；现在恒 0 不影响任何判定。
@@ -5592,11 +5497,9 @@ uint32 stuckFightCleared = 0;
                 d.casts0 = tank->botCasts;
                 d.spells0 = tank->botSpellCounts;
                 d.startMs = now;
-                sLog.outError("[TANK-TEST] id=%u 开跑：tank=%s(tab=%u premade=[%s]) maxHp=%u 加怪=%u "
-                    "每只伤害=%.0f/次 竞争=%d 时长=%us mode=%.0f",
+                sLog.outError("[TANK-TEST] id=%u 开跑：tank=%s(tab=%u premade=[%s]) maxHp=%u 加怪=%u 每只伤害=%.0f/次 竞争=%d 时长=%us",
                     d.id, tank->GetName(), uint32(d.tab), d.premade.c_str(), tank->GetMaxHealth(),
-                    (uint32)d.dummies.size(), d.tankAddDmg, d.tankDpsRival ? 1 : 0,
-                    d.durationMs / 1000, d.overrides.count("mode") ? d.overrides["mode"] : 0.0);
+                    (uint32)d.dummies.size(), d.tankAddDmg, d.tankDpsRival ? 1 : 0, d.durationMs / 1000);
                 return false;
             }
 
@@ -5696,14 +5599,13 @@ uint32 stuckFightCleared = 0;
                 // [2026-11-01 站长口径·防护骑] 嘲讽**来源**字段：`taunt=rd|reckoning`。
                 //   rd 再细分 direct（按站长口径直接对敌人放）/ help（退到对 victim 放的真实语义），
                 //   因为 TBC 核心的 `Righteous Defence` 只认友方目标（取证见 DpsFsm.cpp 的大段注释）。
-                //   `taunts=` 仍是**按法术 id** 数的总次数（mode=5 与 mode=3 唯一可比的尺子）。
-                sLog.outError("[TANK-TEST-DIAG] id=%u tank=%s hp=%u/%u(%.0f%%) mode=%d adds=%d onme=%d "
+                //   `taunts=` 仍是**按法术 id** 数的总次数。
+                sLog.outError("[TANK-TEST-DIAG] id=%u tank=%s hp=%u/%u(%.0f%%) adds=%d onme=%d "
                     "taunts=%llu fsmTaunts=%u pickups=%u surv=%u deaths=%u lead=%.2f "
                     "tauntsrc=rd:%u(direct:%u,help:%u),reck:%u victims=[%s ]",
                     d.id, tank->GetName(), tank->GetHealth(), tank->GetMaxHealth(),
-                    double(tank->GetHealthPercent()),
-                    d.overrides.count("mode") ? int(d.overrides["mode"]) : -1,
-                    nAdds, onMe, (unsigned long long)TankTauntCasts(tank, d), ts.taunts,
+                    double(tank->GetHealthPercent()), nAdds, onMe,
+                    (unsigned long long)TankTauntCasts(tank, d), ts.taunts,
                     ts.pickups, ts.survivals, d.tankDeaths, double(worstLead),
                     ts.tauntRd, ts.tauntRdDirect, ts.tauntRdHelp, ts.tauntReck, victims.c_str());
             }
@@ -5767,8 +5669,7 @@ uint32 stuckFightCleared = 0;
                     if (finished)
                     {
                         dpsfsm::ClearScenarioHealTargets(d.guid, d.id);
-                        dpsfsm::ClearParamOverrides(d.guid);
-                        it = s_dummies.erase(it);
+                                    it = s_dummies.erase(it);
                         continue;
                     }
                     ++it;
@@ -5784,8 +5685,7 @@ uint32 stuckFightCleared = 0;
                     {
                         dpsfsm::ClearScenarioTank(d.guid);
                         dpsfsm::ClearScenarioTargets(d.guid, d.id);
-                        dpsfsm::ClearParamOverrides(d.guid);
-                        if (Player* rival = d.tankRivalGuid ? FindPlayerAny(d.tankRivalGuid) : nullptr)
+                                    if (Player* rival = d.tankRivalGuid ? FindPlayerAny(d.tankRivalGuid) : nullptr)
                             if (rival->IsInWorld())
                                 rival->CombatStopWithPets(true);
                         it = s_dummies.erase(it);
@@ -5814,6 +5714,9 @@ uint32 stuckFightCleared = 0;
                 // BIS 流水：每 tick 只穿一件（站长口径），穿完刷新武器技能/伤害再开始计时
                 if (!d.gearReady && bot->IsInWorld())
                 {
+                    std::string error;
+                    playerbot::UpdateFixedBotGear(bot,error);
+                    if (!error.empty()) { ++it; continue; }
                     if (!d.bisPending.empty())
                     {
                         auto const item = d.bisPending.front();
@@ -6695,20 +6598,20 @@ uint32 stuckFightCleared = 0;
 
         if (args[0] == "dummy")
         {
-            // .bot sim dummy <spec> [targets=1|5] [seconds=120]
+            // .bot sim dummy <spec> [targets=1] [seconds=120] [pinnedGuid=0] [respec=1] [lowHpDummy=0]
             if (args.size() < 2)
             {
-                messages.push_back("用法：.bot sim dummy <spec> [targets=1] [seconds=120]；"
+                messages.push_back("用法：.bot sim dummy <spec> [targets=1] [seconds=120] [pinnedGuid=0] [respec=1] [lowHpDummy=0]；"
                     "spec = fire/frost/arcane/arms/fury/combat/assassination/bm/marks/affliction/destro/enhance/elemental/feral/balance/ret/shadow");
                 return messages;
             }
             uint32 targets = args.size() > 2 ? uint32(atoi(args[2].c_str())) : 1;
             uint32 seconds = args.size() > 3 ? uint32(atoi(args[3].c_str())) : 120;
             uint32 pinBot = args.size() > 4 ? uint32(atoi(args[4].c_str())) : 0;
-            bool useFsm = !(args.size() > 5 && atoi(args[5].c_str()) == 0);
-            bool respec = !(args.size() > 6 && atoi(args[6].c_str()) == 0);   // 第 7 个参数传 0 = 不重天赋
-            bool const lowHp = (args.size() > 7 && atoi(args[7].c_str()) != 0);
-            StartDummy(messages, args[1], targets, seconds, pinBot, useFsm, respec, lowHp);
+            // 第 6 个参数仅保留 respec=0 的兼容位置；不存在 FSM/legacy 行为对照。
+            bool const respec = !(args.size() > 5 && atoi(args[5].c_str()) == 0);
+            bool const lowHp = args.size() > 6 && atoi(args[6].c_str()) != 0;
+            StartDummy(messages, args[1], targets, seconds, pinBot, respec, lowHp);
             return messages;
         }
 
@@ -6739,8 +6642,8 @@ uint32 stuckFightCleared = 0;
                     "（文件每行一个 spec:key=value,... 或 spec:@；带标签写 spec:label:k=v,...（同名专精可多臂），"
                     "或写成 spec:k=v,...,label=xxx；批级选项单独一行：arms_max=N / same_spec_max=M（默认 4）；"
                     "# 开头为注释；"
-                    "治疗实测写 holy:heal_test=1,heal_dps=500[,mode=5|3]；"
-                    "坦克实测写 prot:tank_test=1,tank_test_adds=2[,tank_test_dps=1][,mode=5|3]，熊德写 bear:…）");
+                    "治疗实测写 holy:heal_test=1,heal_dps=500；"
+                    "坦克实测写 prot:tank_test=1,tank_test_adds=2[,tank_test_dps=1]，熊德写 bear:…）");
                 return messages;
             }
             uint32 targets = uint32(atoi(args[1].c_str()));
@@ -6858,7 +6761,9 @@ uint32 stuckFightCleared = 0;
             return messages;
         }
         if (groups < 1) groups = 1;
-        if (groups > 8) groups = 8;   // [2026-10-24] 上限 5 → 8（站长要求 7 组）
+        // [2026-11-09 站长口径] 上限 8 → 16：5 组的样本方差过大（同配置不同轮中位 22~70），
+        //   统计需要更多组；机器人池按每组 8 候选计，16 组=128 候选，实测 15 组可正常上线。
+        if (groups > 16) groups = 16;
         if (partySize < 1) partySize = 1;
         if (partySize > 5) partySize = 5;
 
@@ -7010,6 +6915,28 @@ uint32 stuckFightCleared = 0;
         if (s_runs.empty())
             return;
         CloseAll("进程退出", nullptr);
+    }
+
+    // [2026-11-06] 招募与仿真互斥（见 SimScenario.h）：只回答"当前"占用，不封历史名单。
+    bool IsBotReserved(unsigned int guid)
+    {
+        if (!guid)
+            return false;
+
+        for (auto const& run : s_runs)
+            for (uint32 g : run.guids)
+                if (g == guid)
+                    return true;
+
+        for (auto const& d : s_dummies)
+        {
+            if (d.reported)
+                continue;
+            if (d.guid == guid || d.pinnedGuid == guid || d.healTankGuid == guid || d.tankRivalGuid == guid)
+                return true;
+        }
+
+        return false;
     }
 
     bool Running()

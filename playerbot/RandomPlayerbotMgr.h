@@ -128,6 +128,9 @@ public:
         uint32 GetValue(uint32 bot, std::string type);
         int32 GetValueValidTime(uint32 bot, std::string event);
         std::string GetData(uint32 bot, std::string type);
+        // [2026-11-06] world-thread 只读隔离快路径：只看本进程已加载的事件缓存，不产生 SQL。
+        //   用途是覆盖"隔离刚写入、异步 DB 行还没落"的窗口；缓存未加载时返回 false（此时 DB 才是权威）。
+        bool IsSpecQuarantinedCached(uint32 bot);
         void SetValue(uint32 bot, std::string type, uint32 value, std::string data = "", int32 validIn = -1);
         void SetValue(Player* bot, std::string type, uint32 value, std::string data = "", int32 validIn = -1);
         bool BumpDeferredJoinTries(uint32 botGuid);

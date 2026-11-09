@@ -9,6 +9,7 @@
 #include "PlayerbotTextMgr.h"
 #include "BotState.h"
 #include "PlayerTalentSpec.h"
+#include <atomic>
 #include <stack>
 #include <deque>
 #include <functional>
@@ -435,15 +436,19 @@ public:
     static std::vector<uint32> LastSpellCasts(ObjectGuid guid);
     static void RecordSpellCast(ObjectGuid guid, uint32 spellId);
 
-    void QueueSimAction(std::string const& action)
-    {
-        std::lock_guard<std::mutex> guard(m_simActionMutex);
-        m_simPendingAction = action;
-    }
+    void QueueSimAction(std::string const& action);
+    static bool PullAdmissionTraceEnabled();
+    // Map-thread execution context only; zero outside the actual SIM action.
+    uint64 GetPullAdmissionTraceId() const { return m_simExecutingTraceId; }
+    uint64 TracePullAdmission(char const* event, Unit* target = nullptr, int result = -1, uint64 call = 0);
     void HandleCommands();
 private:
     std::mutex m_simActionMutex;
     std::string m_simPendingAction;
+    uint64 m_simQueuedTraceId = 0; // protected by m_simActionMutex
+    uint64 m_simNextTraceId = 0;   // protected by m_simActionMutex
+    uint64 m_simExecutingTraceId = 0; // map thread only
+    std::atomic<uint64> m_admissionEventSeq{0};
 
     void UpdateAIInternal(uint32 elapsed, bool minimal = false) override;
 public:    
@@ -552,6 +557,9 @@ public:
     void InterruptSpell(bool withMeleeAndAuto = true, bool keepUsefulHeals = false);
     // 当前正在读的治疗是否仍然有用（目标未满血且这一发不会完全溢出）
     bool IsCurrentHealUseful();
+    // [2026-11-08] 当前这一发是不是 FSM 的开场预读（满血目标、pull/接战信号触发）。
+    //   旧引擎的满血打断触发器必须放行它，取消时机由 FSM 的落地前判定统一处理。
+    bool IsOpeningPrecast();
     bool RemoveAura(const std::string& name);
     void RemoveShapeshift();
     void WaitForSpellCast(Spell *spell);
@@ -623,7 +631,10 @@ public:
 
     bool IsInVehicle(bool canControl = false, bool canCast = false, bool canAttack = false, bool canTurn = false, bool fixed = false, std::string vehicleName = "");
 
+    // Legacy progression metric (average usable item level); never display it as addon GS.
     uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
+    uint32 GetGearScoreLite(Player* player);
+    uint32 GetEquippedAverageItemLevel(Player* player);
     uint32 GetEquipStatsValue(Player* player);
     bool HasSkill(SkillType skill);
     bool IsAllowedCommand(std::string text);
@@ -795,6 +806,17 @@ public:
     //   （施法类动作 + PlayerbotAI::CastSpell 出口）都会被拒；走位/追击/平砍不受影响。
     bool IsEngineCastLocked() const { return m_fsmCastLock; }
 
+    // [2026-11-07 站长口径] Boss 规则机制法术的**最小可靠执行窗口**（只给 dpsfsm::TickInner 调用）：
+    //   ① 让 custom::boss_* 在最需要它的那一 tick 已经挂好（bossstrategy::Update 自带 5 秒限流）；
+    //   ② 把决策交给 **COMBAT** 引擎的 Engine::TryBossMechanicAction()。
+    //   返回 true = 本 tick 已经由 `custom::boss_*` 规则成功放出一发**施法动作**，
+    //   调用方必须置 castThisTick 让引擎整段让位（否则同一 tick 会双施法）。
+    //   不碰 m_fsmCastLock：本函数在 UpdateAIInternal 合闸之前执行，走引擎自己的执行接口。
+    bool RunBossMechanicDecision();
+    // Ordinary movement yields to an in-progress FSM cast. Reaction movement
+    // may still preempt it to escape danger.
+    bool CanMoveDuringFsmCast();
+
 #ifdef BUILD_ELUNA
     MaNGOS::unique_weak_ptr<PlayerbotAI> GetWeakPtr() const { return m_weakRef; }
     void SetWeakPtr(MaNGOS::unique_weak_ptr<PlayerbotAI> weakRef) { m_weakRef = std::move(weakRef); }
@@ -846,6 +868,7 @@ protected:
     bool m_fsmCastLock = false;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
+    time_t nextFixedGearCheck = 0;
 
     BotCheatMask cheatMask = BotCheatMask::none;
     WorldPosition jumpDestination;

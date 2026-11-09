@@ -44,7 +44,11 @@ NextAction** toNextActionArray(std::string actions)
     {
        if (a == '{') ++stack;
        if (a == '}') --stack;
-       if (a == ',' && stack == 0) tokens.push_back("");
+       if (a == ',' && stack == 0)
+       {
+           tokens.push_back("");
+           continue;
+       }
        tokens.back() += a;
     }
 

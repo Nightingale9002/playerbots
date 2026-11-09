@@ -6,6 +6,7 @@
 #include "Entities/ObjectGuid.h"
 #include "Database/DatabaseEnv.h"
 #include "Globals/SharedDefines.h"
+#include "PendingBotLogins.h"
 
 
 class WorldPacket;
@@ -23,7 +24,9 @@ public:
     PlayerbotHolder();
     virtual ~PlayerbotHolder();
 
-    void AddPlayerBot(uint32 guid, uint32 masterAccountId);
+    void AddPlayerBot(uint32 guid, uint32 masterAccountId, uint64 loginOwner = 0);
+    bool HasPendingBotLogin(uint32 guid) const { return m_pendingBotLogins->Contains(guid); }
+    void CancelPlayerBotLogin(uint32 guid, uint64 loginOwner);
 	void HandlePlayerBotLoginCallback(QueryResult * dummy, SqlQueryHolder * holder);
 
     void LogoutPlayerBot(uint32 guid, bool allowInstant = true, bool forDelete = false);
@@ -71,6 +74,9 @@ protected:
     virtual void OnBotDeleted(uint32 botGuid, uint32 accountId);
     virtual uint32 GetOrCreateAccount(Player* master, std::string& error);
     void Cleanup();   
+    // Quarantined bot recovery: snapshot the holder's own bots, then remove them from their
+    // group/clear master and log them out outside any playerBots traversal (world thread only).
+    void ReclaimQuarantinedBots();
 private:
     typedef std::list<std::string> (PlayerbotHolder::*HolderCommandHandler)(Player* master, const std::string param, AccountTypes security);
     typedef std::string (PlayerbotHolder::*BotCommandHandler)(Player* bot, Player* master, const std::string param);
@@ -151,6 +157,7 @@ private:
     PlayerBotMap playerBots;
     std::map<std::string, HolderCommandHandler> m_holderHandlers;
     std::map<std::string, BotCommandHandler> m_botCommandHandlers;
+    std::shared_ptr<playerbot::PendingBotLogins> m_pendingBotLogins = std::make_shared<playerbot::PendingBotLogins>();
     ObjectGuid m_spoofGuid;
 };
 

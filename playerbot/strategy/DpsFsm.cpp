@@ -1,11 +1,16 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/DungeonRoute.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
 #include "playerbot/strategy/values/PossibleTargetsValue.h"
+#include "playerbot/strategy/values/ThreatValues.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -117,6 +122,12 @@ namespace
 
     struct BotMem;
 
+    // [2026-11-08] legacy `TickWarlock()` 在文件前半段（全局匿名 namespace），
+    //   真正的 `WarlockSeedThreatSafe()` 定义在 `ai::dpsfsm` 后半段。用一个同匿名
+    //   namespace 的转发声明/包装（定义在本文件末尾）把两边接起来，避免把整段
+    //   预算函数搬到前面。
+    bool WarlockSeedThreatSafeEarly(PlayerbotAI* ai, BotMem* m, Snapshot& s);
+
     Spec DetectSpecByTalentsImpl(PlayerbotAI* ai, BotMem* m);
 
     // ==================================================================================
@@ -131,9 +142,9 @@ namespace
     // ==================================================================================
     struct HealWatch
     {
-        uint32 prevHp = 0;      // 上一次采样到的血量（HP 点）
+        uint64 prevDamageTaken = 0; // Monotonic player damage counter at the last sample
         uint32 prevAt = 0;      // 上一次采样的毫秒时刻
-        uint32 dmgAcc = 0;      // 本窗口累计掉血（HP 点）
+        uint64 dmgAcc = 0;      // 本窗口累计实际承伤（HP 点）
         uint32 winStart = 0;    // 本窗口起点（毫秒）
         float  rate = 0.0f;     // 上一次结算出的受伤速率（HP 点/秒）
     };
@@ -149,6 +160,10 @@ namespace
         uint32 castEndAt = 0;   // 预计落地时刻（startAt + 实际读条）
         uint32 preHp = 0;       // **落地前**最后一次采样到的血量（估算有效量的基准）
         float  hp0Pct = 0.0f;   // 施法开始时的血量百分比
+        // [2026-11-08] 开场预读：只有这一种治疗允许在目标满血时起手，并且只有它
+        //   会在"落地前仍然没人受伤"时被主动取消（普通/急救治疗一律不取消）。
+        bool   opening = false;
+        uint64 preDamageTaken = 0;  // 施法开始时的单调承伤计数（Player::damageTakenTotal）
     };
 
     // [2026-11-01 站长口径] **A. per-spell 伤害账本**（见 DmgSync / DmgLogTick 的说明）：
@@ -179,6 +194,7 @@ namespace
         std::map<uint32, time_t> failUntil;   // 技能 id → 这个时间点之前别再试（施法被拒的退避）
         std::map<uint32, time_t> lastOk;       // 技能 id → 上次成功时间
         uint32 hbLast = 0;                     // 这只 bot 上次打心跳的时间
+        bool insideFsm = false; // Scoped origin: native self-cast API is also used by this FSM.
         bool castThisTick = false;
         // [2026-10-31 站长口径] 本 tick 状态机**有意空着**（TickResult::Hold）：引擎这一手也不许动。
         //   生命周期 = 一个 tick：Tick 开头清零，返回后留到引擎读到为止（引擎的让位判断在 Tick 返回之后）。
@@ -233,6 +249,12 @@ namespace
         uint32 skipTicks = 0;       // 因为状态机放了技能而让位给状态机的 tick 数      // "需要背后但没站好"只记一次      // [2026-10-30] "策略里点名但没学会"的日志只打一次             // 本 tick 状态机是否真的放出了技能
         time_t lastEngageLog = 0;              // "咬不上去"日志节流
         time_t lastForeignVictimLog = 0;       // [2026-11-01·A] "打到了别人"（场景外目标）日志节流
+        // [2026-11-07 站长口径] prio5 抢占记账（`TryPriorityFivePreempt()`）：
+        //   已经抢过的目标**不再抢** ⇒ 同一个目标不会因为引擎把 victim 换回去而每 tick 来回抖。
+        //   脱战（`!bot->IsInCombat()`）时清空 ⇒ 下一场战斗重新开始记；一场副本里最多几十个 guid。
+        std::set<ObjectGuid> prio5Preempted;
+        uint32 prio5Preempts = 0;              // 累计抢占次数（只做诊断，不参与决策）
+        uint32 prio5FailLogAt = 0;             // "抢不动"日志的 10 秒节流（WorldTimer 毫秒）
         time_t lastBehindTry = 0;              // 上一次尝试绕背的时间（别每 tick 都动）
         time_t lastCloseTry = 0;               // 上一次"真够不着就贴上去"的时间
         time_t lastConsLog = 0;                // "自身中心 AoE 放不出"日志节流
@@ -300,6 +322,11 @@ namespace
         int wlDots = 0;
         int wlMulti = 1;
         uint32 demoPetAt = 0;
+        // [2026-11-08] 恶魔牺牲：增益在身上时不补宠（见 `SummonPetIfNeeded()`），只打一次诊断。
+        uint32 demoSacSummonLogAt = 0;
+        // [2026-11-08] 种子爆炸仇恨预算的诊断节流（30 秒 / 60 秒各一条，不按 tick 刷）。
+        uint32 wlSeedThreatLogAt = 0;
+        uint32 wlSeedRadiusLogAt = 0;
         // [2026-11-01 实测修正] 诅咒位的重放保护：放出去但读不到目标 debuff 时累计次数，
         //   连续 2 次仍读不到就退避 30 秒（实测一轮 18 次诅咒空转、dps 205、dots 恒 0）。
         int wlCurseTries = 0;
@@ -427,6 +454,26 @@ namespace
         //   prepSkipLogAt —— item → 上次打 `skip reason=` 日志的时刻（同一 bot 同一 item 10 秒最多一条，
         //                   但每个 item 的第一次失败一定可见 ⇒ 不静默）。
         uint32 prepCasts = 0;
+        // Short-lived route intent, not an attack target. Only the owning FSM casts.
+        ObjectGuid prepDriver;
+        ObjectGuid prepTarget;
+        uint32 prepMap = 0;
+        uint32 prepInstance = 0;
+        uint16 prepStage = 0;
+        uint32 prepRequestedAt = 0;
+        uint32 prepReadyAt = 0;
+        uint32 prepWaitLogAt = 0;
+        bool prepWasReady = false;
+        bool prepResourcesReady = false;
+        bool prepRecovering = false;
+        // [2026-11-05 修复·德鲁伊准备形态死锁] **稳定原形态意图**（两字节，只在准备/恢复路径用）：
+        //   prepRole     —— 1=猫 2=熊（0=还没有证据）。只由正面证据写入（见 `DrResolveRole()`）；
+        //                   **FORM_NONE / 脱形态 / 死亡 / 窗口过期都不是证据**，不能把熊降级成猫。
+        //                   这是“熊角色”的唯一稳定来源：脱形态喝水/补 MotW 后仍按它回巨熊，
+        //                   `TankKindOf()` 也读它（否则坦克图会跟着形态一起消失）。
+        //   prepOrigForm —— 为补 buff / 喝水**主动脱掉**、还要补回来的那个形态（ShapeshiftForm；0=没有）。
+        uint8 prepRole = 0;
+        uint8 prepOrigForm = 0;
         std::map<std::string, uint32> prepFailAt;
         std::map<std::string, uint32> prepSkipLogAt;
         // [2026-11-02 站长口径·不许兜底] 准备项的**累计失败次数**：只用于 `[DPSFSM-PREP-FAIL]`
@@ -513,6 +560,25 @@ namespace
         // [2026-11-01 站长口径] 坦克常驻 HoT/护盾（大地之盾）上一次**真的挂上去**的时刻：
         //   只用来做"最多每 tank_hot_recast_ms 挂一次"的节流，防止读取口径出岔子时把 GCD 全烧在重挂上。
         uint32 healTankHotAt = 0;
+        // [2026-11-08] **开场预读（opening）**：坦克 pull pending/started 或实际接战
+        //   时，在坦克还满血的时候先起一发直疗。判据只读 pull 信号/接战信号，
+        //   不等 HP 缺口、也不等 3 秒受伤速率窗口。
+        //   enemy/patient 用 guid 跨 tick 保存；phase 变化（pending→started→engaged）
+        //   允许每个阶段各预读一次，避免 pending 太早被取消后再也接不上。
+        ObjectGuid healOpeningPatient;
+        ObjectGuid healOpeningEnemy;
+        uint32 healOpeningAt = 0;        // 本次 opening 第一次被看见的时刻
+        uint32 healOpeningLastSeen = 0;  // 最近一次仍有效的时刻（失效 3 秒后清状态）
+        uint8  healOpeningPhase = 0;     // 1=pending 2=started 3=engaged
+        uint8  healOpeningUsedPhase = 0; // 已经为哪个阶段起过预读
+        uint32 healOpeningCancelAt = 0;  // 最近一次取消预读的时刻（诊断节流）
+        bool   healOpeningLogged = false;
+        // [2026-11-08] 仇恨门宠物暂停：记录身份和原动作限制；1.5秒无刷新后撤销本次限制。
+        //   `MeleeAttackStop` 本身不清 victim；这里只暂停宠物，不永久改成被动。
+        uint32 offenseSuspendAt = 0;
+        bool   offensePetStateSaved = false;
+        uint8  offensePetStatePrev = 0; // bits: original actions-disabled / combat-script status
+        ObjectGuid offensePetGuid;
         // [2026-11-01 站长口径] **坦克（第 1 层：仇恨/生存/嘲讽/加怪）** 专用记忆。
         //   Survival 的输入是**受伤速率**，不是当前血量 ⇒ 自己按血量差做速率估计：
         //     tankHpAt / tankHp —— 上一次采样的毫秒时刻与血量；
@@ -603,10 +669,7 @@ namespace
     std::mutex s_disabledMutex;
     // [2026-11-02] 最近一次"有 bot 在战斗"的时刻（ms），给战斗内更密更新用
     std::atomic<uint32> s_lastCombatMs{0};
-    std::set<uint32> s_disabled;      // A/B 对照：这些 guid 这一轮不走状态机
-    std::set<uint32> s_forceDps;      // 假人测试：强制按 DPS 打（忽略坦/奶角色门）
     std::map<uint32, std::set<ObjectGuid>> s_scenarioTargets;   // guid → 这一轮"自己的"假人
-    std::map<uint32, std::map<std::string, double>> s_overrides; // guid → 本轮参数覆盖（调优并发用）
     std::map<uint32, uint32> s_scenarioRun;                      // guid → 登记它的 runId
     // [2026-11-01 站长口径] guid → 已经做过"轮间重置"的 runId。单独一张表而不是复用 s_scenarioRun：
     //   s_scenarioRun 在 ClearScenarioTargets / 空目标集时会被抹掉，抹掉后再登记同一个 runId 会
@@ -632,6 +695,50 @@ namespace
     std::mutex s_memMutex;
     std::unordered_map<uint32, std::unique_ptr<BotMem>> s_mem;
 
+    // [2026-11-08 站长口径] **队伍级集火**：集火是团队行为，不是每个 bot 各自抢。
+    //   坦克选中目标（按 ai_playerbot_priority_target 排序）后发布到这里，其余 DPS 跟随，
+    //   避免"各抢各的"把火力摊到不同怪上（实测 557：召唤者 18313 一直没人打）。
+    //   key = (mapId << 32) | instanceId，避免不同副本实例互相串。
+    std::mutex s_focusMutex;
+    std::map<uint64, std::pair<ObjectGuid, uint32>> s_focusTarget;
+
+    inline uint64 FocusKey(Map* map)
+    {
+        if (!map)
+            return 0;
+        return (uint64(map->GetId()) << 32) | uint64(map->GetInstanceId());
+    }
+
+    inline void PublishGroupFocus(Map* map, Unit* target, uint32 nowMs)
+    {
+        if (!map)
+            return;
+        std::lock_guard<std::mutex> lock(s_focusMutex);
+        s_focusTarget[FocusKey(map)] = std::make_pair(
+            target ? target->GetObjectGuid() : ObjectGuid(), nowMs ? nowMs : 1);
+    }
+
+    inline Unit* GetGroupFocus(Map* map, uint32 nowMs, uint32 maxAgeMs)
+    {
+        if (!map)
+            return nullptr;
+        ObjectGuid guid;
+        uint32 at = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_focusMutex);
+            auto it = s_focusTarget.find(FocusKey(map));
+            if (it == s_focusTarget.end())
+                return nullptr;
+            guid = it->second.first;
+            at = it->second.second;
+        }
+        if (!guid || !at)
+            return nullptr;
+        if (WorldTimer::getMSTimeDiff(at, nowMs ? nowMs : 1) > maxAgeMs)
+            return nullptr;
+        return map->GetUnit(guid);
+    }
+
     BotMem* Mem(uint32 guid)
     {
         std::lock_guard<std::mutex> lock(s_memMutex);
@@ -644,123 +751,11 @@ namespace
         return slot.get();
     }
 
-    // ---- [2026-10-29 站长口径] 离线调优：参数热加载，脚本改文件即可，不用重编译/重启 ----
-    //   文件格式�? 注释）：<scope>:<key>=<value>；scope = 专精名（fire/fury/...）或 * 表示全部
-    struct TuneStore
-    {
-        time_t mtime = 0;
-        time_t checkedAt = 0;
-        std::map<std::string, double> vals;
-    };
-    std::mutex s_tuneMutex;
-    TuneStore s_tune;
-
-    std::string Trim(std::string s)
-    {
-        size_t b = s.find_first_not_of(" \t\r\n");
-        if (b == std::string::npos) return "";
-        size_t e = s.find_last_not_of(" \t\r\n");
-        return s.substr(b, e - b + 1);
-    }
-
-    void ReloadTune()
-    {
-        time_t const now = time(nullptr);
-        if (now - s_tune.checkedAt < 5)
-            return;
-        s_tune.checkedAt = now;
-
-        std::string const path = sPlayerbotAIConfig.dpsFsmTuneFile.empty()
-            ? std::string("dpsfsm_tune.conf") : sPlayerbotAIConfig.dpsFsmTuneFile;
-
-        struct stat st;
-        if (stat(path.c_str(), &st) != 0 || st.st_mtime == s_tune.mtime)
-            return;
-        s_tune.mtime = st.st_mtime;
-
-        std::ifstream in(path.c_str());
-        if (!in)
-            return;
-
-        std::map<std::string, double> vals;
-        std::string line;
-        while (std::getline(in, line))
-        {
-            size_t const hash = line.find('#');
-            if (hash != std::string::npos) line = line.substr(0, hash);
-            size_t const eq = line.find('=');
-            size_t const colon = line.find(':');
-            if (eq == std::string::npos || colon == std::string::npos || colon > eq)
-                continue;
-            std::string const scope = Trim(line.substr(0, colon));
-            std::string const key = Trim(line.substr(colon + 1, eq - colon - 1));
-            if (scope.empty() || key.empty())
-                continue;
-            vals[scope + ":" + key] = atof(line.substr(eq + 1).c_str());
-        }
-
-        std::lock_guard<std::mutex> lock(s_tuneMutex);
-        s_tune.vals.swap(vals);
-        sLog.outError("[DPSFSM] 调优参数已加载 %u 项（%s）", (uint32)s_tune.vals.size(), path.c_str());
-    }
-
-    double TuneForBot(BotMem* m, char const* key, double def);
-
-    // [2026-10-31 根因] conf 里的参数前缀用的是**短名**（destro/bm/marks/enhance/ret），
-    //   而 `SpecName()` 返回的是**长名**（destruction/beast mastery/marksmanship/enhancement/retribution）
-    //   ⇒ 这 5 个专精的 conf 参数（包括 `policy=1`）**从来没有被读到过**，一直跑旧的硬编码轮转。
-    //   实测证据：毁灭术 HB 里 `pol=0`、casts 里全是 TickWarlock 的献祭/腐蚀/燃烧/痛苦诅咒。
-    //   这里做一次别名映射，两个名字都能命中（新配置写短名、老配置写长名都不会踩空）。
-    static char const* TuneAlias(char const* spec)
-    {
-        if (!spec)
-            return spec;
-        if (!strcmp(spec, "destruction"))   return "destro";
-        if (!strcmp(spec, "beast mastery")) return "bm";
-        if (!strcmp(spec, "marksmanship"))  return "marks";
-        if (!strcmp(spec, "enhancement"))   return "enhance";
-        if (!strcmp(spec, "retribution"))   return "ret";
-        return spec;
-    }
-
-    double Tune(char const* spec, char const* key, double def)
-    {
-        std::lock_guard<std::mutex> lock(s_tuneMutex);
-        auto it = s_tune.vals.find(std::string(spec) + ":" + key);
-        if (it != s_tune.vals.end())
-            return it->second;
-        char const* alias = TuneAlias(spec);
-        if (alias && strcmp(alias, spec) != 0)
-        {
-            it = s_tune.vals.find(std::string(alias) + ":" + key);
-            if (it != s_tune.vals.end())
-                return it->second;
-        }
-        it = s_tune.vals.find(std::string("*:") + key);
-        if (it != s_tune.vals.end())
-            return it->second;
-        return def;
-    }
-
-    double TuneForBot(BotMem* m, char const* key, double def)
-    {
-        // 先看"这只 bot 自己的覆盖"（同一轮里不同 bot 可以跑不同参数值）
-        {
-            std::lock_guard<std::mutex> lock(s_disabledMutex);
-            auto it = s_overrides.find(m->guid);
-            if (it != s_overrides.end())
-            {
-                auto kv = it->second.find(key);
-                if (kv != it->second.end())
-                    return kv->second;
-            }
-        }
-        return Tune(ai::dpsfsm::SpecName(m->spec), key, def);
-    }
-
     double TP(BotMem* m, char const* key, double def)
     {
-        return TuneForBot(m, key, def);
+        (void)m;
+        (void)key;
+        return def;
     }
 
     // ==========================================================================
@@ -780,72 +775,27 @@ namespace
     // 详见 dev/DESIGN_dps_fsm.md §1。
     // ==========================================================================
     // 名字避开 ai::Engine（经典策略引擎），别让两个 Engine 在同一命名空间打架。
-    enum class DecisionMode { Legacy = 0, Table = 1, TableScored = 2, TableScoredBook = 3, Value = 4, Fsm = 5 };
+    enum class DecisionMode { Fsm = 5 };
 
-    char const* DecisionModeName(DecisionMode m)
+    char const* DecisionModeName(DecisionMode)
     {
-        switch (m)
-        {
-            case DecisionMode::Table:           return "table";
-            case DecisionMode::TableScored:     return "table_scored";
-            case DecisionMode::TableScoredBook: return "table_scored_book";
-            case DecisionMode::Value:           return "value";
-            case DecisionMode::Fsm:             return "fsm";
-            default:                            return "legacy";
-        }
+        return "fsm";
     }
 
-    bool ModeIsTable(DecisionMode m)
+    bool ModeIsScored(DecisionMode)
     {
-        return m == DecisionMode::Table || m == DecisionMode::TableScored || m == DecisionMode::TableScoredBook;
+        return false;
     }
 
-    bool ModeIsScored(DecisionMode m)
+    bool ModeIsBook(DecisionMode)
     {
-        return m == DecisionMode::TableScored || m == DecisionMode::TableScoredBook;
+        return false;
     }
 
-    bool ModeIsBook(DecisionMode m)
-    {
-        return m == DecisionMode::TableScoredBook;
-    }
-
-    // 解析顺序：新键 `mode` 优先；没有它才从旧四键推导（并警告一次，告诉你该写哪个 mode）。
-    DecisionMode ResolveMode(BotMem* m, bool& derivedFromLegacy)
+    DecisionMode ResolveMode(BotMem*, bool& derivedFromLegacy)
     {
         derivedFromLegacy = false;
-
-        double const raw = TP(m, "mode", -1.0);     // -1 = 没配
-        if (raw >= 0.0)
-        {
-            int const v = int(raw + 0.5);
-            if (v >= 0 && v <= 5)
-                return DecisionMode(v);
-            sLog.outError("[DPSFSM-MODE] mode=%d 越界（合法 0..5），按 legacy 处理", v);
-            return DecisionMode::Legacy;
-        }
-
-        // ---- 旧口径兼容（derive 一次，行为与旧代码逐一等价）----
-        bool const value   = TP(m, "value",   0.0) >= 1.0;
-        bool const policy  = TP(m, "policy",  0.0) >= 1.0;
-        bool const pselect = TP(m, "pselect", 0.0) >= 1.0;
-        bool const pauto   = TP(m, "pauto",   0.0) >= 1.0;
-
-        if (!value && !policy && !pselect && !pauto)
-            return DecisionMode::Legacy;        // 什么都没配 = 原默认，不必警告
-
-        derivedFromLegacy = true;
-        if (value)
-            return DecisionMode::Value;         // 旧代码里 value 先跑、失败后还能落 policy；见警告
-
-        // 旧代码的 nested 读法：pauto 只在 pselect=1 时才被读
-        if (policy)
-        {
-            if (!pselect)
-                return DecisionMode::Table;     // pselect=0 ⇒ pauto 配了也不生效
-            return pauto ? DecisionMode::TableScoredBook : DecisionMode::TableScored;
-        }
-        return DecisionMode::Legacy;            // 只有 pselect/pauto、没有 policy ⇒ 原来完全无效
+        return DecisionMode::Fsm;
     }
 
     int   AoEPack(BotMem* m)  { return int(TP(m, "aoe_pack", 3.0)); }
@@ -1405,6 +1355,61 @@ namespace
     int CountEngagedHostilesNear(PlayerbotAI* ai, Player* bot, float range)
     {
         return CountHostilesNear(ai, bot, range, nullptr, true);
+    }
+
+    // ==========================================================================
+    // [2026-11-08 站长口径·仇恨门收手] 停掉"已经有了的输出"，**保留目标**。
+    // --------------------------------------------------------------------------
+    // 为什么不能用 `Unit::AttackStop`（本轮引入的错）：
+    //   · `AttackStop(targetSwitch=false, includingCast=true)` 里 `includingCast` 是
+    //     **无差别** `InterruptNonMeleeSpells(false)` ⇒ 治疗/增益/召唤读条一起被砍
+    //     （站长口径明令：仇恨门不许打断治疗友方动作）；
+    //   · 同一个函数把 `m_attacking` 清空（`GetVictim()` 就是它）⇒ 下一 tick 仇恨门
+    //     `WaitingForTankThreat(ai, bot, bot->GetVictim())` 拿到 nullptr，**再也查不到这只怪**；
+    //     而引擎的 AttackAction 会按它自己的 `current target` 值重新 `Attack()` ⇒
+    //     "打一下 → 停 → 再打一下"的抖动，且 FSM 每次都要重新建快照/重新找目标。
+    //
+    // 正确做法（两个核心原语，都很便宜）：
+    //   · `Unit::MeleeAttackStop(victim)`：只清 `UNIT_STAT_MELEE_ATTACKING`。
+    //     `Player::Update` 的挥砍入口就是 `if (hasUnitState(UNIT_STAT_MELEE_ATTACKING))`，
+    //     宠物走 `UnitAI::DoMeleeAttackIfReady()` 的同一判据 ⇒ 挥砍停住、`m_attacking` 保留，
+    //     威胁表/目标/战斗状态全都不动。
+    //   · 普通/引导/自动射击：敌对单位目标，或无单位/自身目标的负面法术才打断。
+    //     友方治疗、正面增益与治疗引导保持；保留victim供放行后恢复。
+    // ==========================================================================
+    static bool SuspendUnitOffense(Unit* u)
+    {
+        if (!u || !u->IsAlive())
+            return false;
+
+        bool did = false;
+
+        // ① 挥砍：停 swing，但不清 victim（见上面的取舍）
+        if (u->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+        {
+            u->MeleeAttackStop(u->GetVictim());
+            did = true;
+        }
+
+        // Include automatic ranged fire as well as normal casts and channels.
+        static CurrentSpellTypes const kTypes[] = {
+            CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL
+        };
+        for (CurrentSpellTypes type : kTypes)
+        {
+            Spell* cur = u->GetCurrentSpell(type);
+            if (!cur || !cur->m_spellInfo)
+                continue;
+            Unit* castTarget = cur->m_targets.getUnitTarget();
+            bool const hostileTarget = castTarget && sServerFacade.IsHostileTo(u, castTarget);
+            bool const harmfulArea = (!castTarget || castTarget == u) && !IsPositiveSpell(cur->m_spellInfo);
+            if (!hostileTarget && !harmfulArea)
+                continue;                       // Preserve friendly heals, buffs and channels.
+            u->InterruptNonMeleeSpells(false, cur->m_spellInfo->Id);
+            did = true;
+        }
+
+        return did;
     }
 
     // ==========================================================================
@@ -2681,6 +2686,23 @@ namespace
     //     cast-failed  —— 学会了但施法被拒（带上引擎给的结果码，便于分射程/资源/姿态）
     //     no-pet       —— 施法成功但宠物没出来（core 侧把它实现成 guardian/临时召唤时要留意）
     //   每只 bot 每次重登只打一次（BotMem::petLogDone；bot 对象换了就重置）。
+    // [2026-11-08] 恶魔牺牲的**实际光环**检测（早期版本，给 SummonPetIfNeeded 用）。
+    //   18788 是施法，不是光环；核心 Warlock.cpp 按宠物 entry 挂 18789/18790/18791/18792/35701。
+    //   完整版 WarlockSacrificeActive() 在后面，两者共用 DpsFsmPolicy.h 里的同一份 id 表。
+    static bool WarlockSacrificeAuraActive(Player* bot)
+    {
+        if (!bot)
+            return false;
+        size_t count = 0;
+        uint32 const* ids = ai::dpsfsm::policy::WarlockSacrificeBuffIds(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (ids[i] && bot->HasAura(ids[i]))
+                return true;
+        }
+        return false;
+    }
+
     bool SummonPetIfNeeded(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* spellName)
     {
         if (m->petLogBot != s.bot)
@@ -2691,6 +2713,24 @@ namespace
 
         if (PetPresent(s))
             return false;                    // 宠物已经在场，不用召
+
+        // [2026-11-08 站长口径] **恶魔牺牲的 buff 还在时绝不补宠**。
+        //   本服/TBC 语义：重新召唤任何一只恶魔都会**驱散 18788 的 Demonic Sacrifice 增益**
+        //   （增益本来就是把那只宠物吃了换来的）⇒ Prep 一看到"宠物不在"就 Call/Summon，
+        //   等于每 8 秒白扔一次爆发 buff（0/21/40 毁灭的核心增益之一）。
+        //   这里放在**唯一召唤入口**：warlock 的 Prep / TickWarlockFsmCore / 猎人的 call-revive
+        //   都走它，一处拦住就够（buff 不在时行为一个字节不变）。
+        if (s.bot->getClass() == CLASS_WARLOCK
+            && WarlockSacrificeAuraActive(s.bot))
+        {
+            if (!m->demoSacSummonLogAt)
+            {
+                m->demoSacSummonLogAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                sLog.outError("[DPSFSM-PET] %s 恶魔牺牲增益在身上 ⇒ 不补宠（补宠会驱散该增益）",
+                    s.bot->GetName());
+            }
+            return false;
+        }
 
         uint32 const id = SpellId(ai, s.bot, m, spellName, false);
         bool const learned = (id != 0);
@@ -4016,6 +4056,7 @@ namespace
                 //   现在：每个目标只种一颗；群体主输出改用地狱火雨(Rain of Fire，地面通道技)，
                 //   火雨也不满足条件（站位/蓝不够）时才回到暗影箭。
                 if (AuraStacks(ai, s.bot, m, "seed of corruption", s.target) == 0
+                    && WarlockSeedThreatSafeEarly(ai, m, s)
                     && CastFirst(ai, m, s, { "seed of corruption" })) break;
                 if (TryCastAt(ai, m, s, "rain of fire", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
                 if (CastFirst(ai, m, s, { "shadow bolt" })) break;
@@ -4130,7 +4171,9 @@ namespace
             case State::Aoe:
                 if (CastFirst(ai, m, s, { "chain lightning" })) break;
                 if (CastFirst(ai, m, s, { "magma totem" })) break;
-                TryCastSelf(ai, m, s, "lightning shield");
+                if (char const* shield = ai::PreferredShamanShield(ai, m->spec == Spec::Elemental))
+                    if (AuraStacks(ai, s.bot, m, shield, s.bot) == 0)
+                        TryCastSelf(ai, m, s, shield);
                 break;
             case State::Burst:
                 if (UseTrinket(ai, m, s)) break;
@@ -4467,18 +4510,6 @@ namespace ai
 {
     namespace dpsfsm
     {
-        void SetParamOverride(uint32 guid, char const* key, double value)
-        {
-            std::lock_guard<std::mutex> lock(s_disabledMutex);
-            s_overrides[guid][key] = value;
-        }
-
-        void ClearParamOverrides(uint32 guid)
-        {
-            std::lock_guard<std::mutex> lock(s_disabledMutex);
-            s_overrides.erase(guid);
-        }
-
         // [2026-10-31 站长口径] 让位判据 = "放了技能 **或** 有意 Hold"。
         //   消费方（PlayerbotAI 的引擎让位）只问"这一 tick 的施法输出归不归状态机"，
         //   Hold 的语义正是"归状态机、但这一手我什么都不放"，所以两者在这里合并。
@@ -4850,6 +4881,17 @@ namespace ai
             m->hotTgt = 0;
             m->hotNsUsed = 0;
             m->healTankHotAt = 0;
+            // [2026-11-08] 开场预读/宠物收手状态跨轮清零（否则上一轮的 pull 会让新一轮
+            //   在还没接战时就先读一发）。
+            m->healOpeningPatient = ObjectGuid();
+            m->healOpeningEnemy = ObjectGuid();
+            m->healOpeningAt = 0;
+            m->healOpeningLastSeen = 0;
+            m->healOpeningPhase = 0;
+            m->healOpeningUsedPhase = 0;
+            m->healOpeningCancelAt = 0;
+            m->healOpeningLogged = false;
+            // Pet hold ownership survives scenario reset until Refresh restores it.
             std::string name;
             if (!sObjectMgr.GetPlayerNameByGUID(ObjectGuid(HIGHGUID_PLAYER, guid), name) || name.empty())
                 name = "guid=" + std::to_string(guid);
@@ -4979,6 +5021,15 @@ namespace ai
                 m->hotTgt = 0;
                 m->hotNsUsed = 0;
                 m->healTankHotAt = 0;
+                m->healOpeningPatient = ObjectGuid();
+                m->healOpeningEnemy = ObjectGuid();
+                m->healOpeningAt = 0;
+                m->healOpeningLastSeen = 0;
+                m->healOpeningPhase = 0;
+                m->healOpeningUsedPhase = 0;
+                m->healOpeningCancelAt = 0;
+                m->healOpeningLogged = false;
+                // Outstanding pet hold ownership is restored by the common refresh.
             }
         }
 
@@ -5085,24 +5136,6 @@ namespace ai
             out.tauntReck = it->second->tankTauntReck;
         }
 
-        void SetBotForceDps(uint32 guid, bool on)
-        {
-            std::lock_guard<std::mutex> lock(s_disabledMutex);
-            if (on)
-                s_forceDps.insert(guid);
-            else
-                s_forceDps.erase(guid);
-        }
-
-        void SetBotEnabled(uint32 guid, bool on)
-        {
-            std::lock_guard<std::mutex> lock(s_disabledMutex);
-            if (on)
-                s_disabled.erase(guid);
-            else
-                s_disabled.insert(guid);
-        }
-
         // [2026-10-29 实测] 只按策略名判专精会错：随机 bot 身上同时挂着好几套策略
         //   （druid 判成 restoration、fury 战士其实没学嗜血），于是状态机拿错技能表。
         //   改成**先按天赋技能判**（学会了才有的技能名），判不出来再用策略名兜底。
@@ -5201,6 +5234,9 @@ namespace ai
     {
         if (!bot)
             return false;
+        PlayerbotAI* const ai = bot->GetPlayerbotAI();
+        if (!ai || PlayerbotAI::IsHeal(bot) || ai->IsTank(bot) || !ai->IsMelee(bot))
+            return false;
         switch (bot->getClass())
         {
             case CLASS_WARRIOR:
@@ -5214,7 +5250,116 @@ namespace ai
         }
     }
 
+    // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + 敌对读条，保留目标。
+    //   实现在本文件前半段（匿名 namespace）的 `SuspendUnitOffense()`；这里只负责"本体 + 宠物"。
+    bool SuspendOffense(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+            return false;
+
+        // Passive reaction alone does not stop an existing victim or spell list.
+        // Pause actions and AI combat execution; keep the owner's chosen reaction.
+        Pet* pet = bot->GetPet();
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m)
+        {
+            uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            m->offenseSuspendAt = now;
+            if (pet && pet->AI())
+            {
+                if (!m->offensePetStateSaved || m->offensePetGuid != pet->GetObjectGuid())
+                {
+                    m->offensePetGuid = pet->GetObjectGuid();
+                    m->offensePetStatePrev = uint8((pet->HasActionsDisabled() ? 1 : 0)
+                        | (pet->AI()->GetCombatScriptStatus() ? 2 : 0));
+                    m->offensePetStateSaved = true;
+                }
+                if (!pet->HasActionsDisabled())
+                    pet->SetModeFlags(PetModeFlags(uint32(pet->GetModeFlags()) | uint32(PET_MODE_DISABLE_ACTIONS)));
+                pet->AI()->SetCombatScriptStatus(true);
+            }
+        }
+
+        bool did = SuspendUnitOffense(bot);
+        if (pet)
+            did = SuspendUnitOffense(pet) || did;
+        return did;
+    }
+
+    // [2026-11-08] 仇恨门收手的恢复点：每 tick 在 TickInner 最前面调用。
+    // 1.5 秒无刷新后，按宠物GUID撤销本次动作限制；PlayerbotAI也会在legacy模式调用。
+    // 宠物反应状态保持不变，外部原有的动作限制也保持不变。
+    void RefreshOffenseSuspension(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return;
+        // Refresh also runs with the FSM disabled; do not allocate a BotMem for
+        // legacy bots which have never needed to suspend their attacks.
+        BotMem* m = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(s_memMutex);
+            auto const it = s_mem.find(bot->GetGUIDLow());
+            if (it == s_mem.end())
+                return;
+            m = it->second.get();
+        }
+        if (!m || !m->offenseSuspendAt)
+            return;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (WorldTimer::getMSTimeDiff(m->offenseSuspendAt, now) < 1500)
+            return;
+        if (m->offensePetStateSaved)
+        {
+            Pet* pet = bot->GetPet();
+            if (!pet)                         // A temporarily unavailable pet may return.
+                return;
+            if (pet->GetObjectGuid() == m->offensePetGuid)
+            {
+                if (!(m->offensePetStatePrev & 1))
+                    pet->SetModeFlags(PetModeFlags(uint32(pet->GetModeFlags()) & ~uint32(PET_MODE_DISABLE_ACTIONS)));
+                if (pet->AI() && !(m->offensePetStatePrev & 2))
+                    pet->AI()->SetCombatScriptStatus(false);
+            }
+            m->offensePetStateSaved = false;
+            m->offensePetStatePrev = 0;
+            m->offensePetGuid = ObjectGuid();
+        }
+        m->offenseSuspendAt = 0;
+    }
+
+    bool IsOpeningHealCast(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (!m || !m->healPending.active || !m->healPending.opening)
+            return false;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        Unit* patient = cur ? cur->m_targets.getUnitTarget() : nullptr;
+        return cur && cur->m_spellInfo && cur->m_spellInfo->Id == m->healPending.spellId
+            && patient && patient->GetObjectGuid() == m->healPending.tgt;
+    }
+
     // [2026-10-30 诊断] 引擎这一 tick 真的跑了 ⇒ 计数（对比 policy=0/1 时引擎被让位的比例）
+    void InvalidateSpecialization(uint32 guid)
+    {
+        // The caller owns this idle bot's update context. Keep the allocation stable
+        // for readers; unlike ResetScenarioState this also forgets ids/flags/pet data.
+        std::lock_guard<std::mutex> lock(s_memMutex);
+        auto it = s_mem.find(guid);
+        if (it != s_mem.end() && it->second)
+        {
+            // Talent/strategy invalidation must not orphan live pet restrictions.
+            BotMem replacement;
+            replacement.guid = guid;
+            replacement.offenseSuspendAt = it->second->offenseSuspendAt;
+            replacement.offensePetStateSaved = it->second->offensePetStateSaved;
+            replacement.offensePetStatePrev = it->second->offensePetStatePrev;
+            replacement.offensePetGuid = it->second->offensePetGuid;
+            *it->second = std::move(replacement);
+        }
+    }
+
     void NoteEngineRun(uint32 guid)
     {
         std::lock_guard<std::mutex> lock(s_memMutex);
@@ -5287,6 +5432,10 @@ namespace ai
         {
             level = ThreatLevel::Open;          // 离坦克还远：放开打
         }
+
+        // [2026-11-08 站长口径·撤] **不豁免仇恨门**：原来这里让 priority>=5 的目标无视
+        //   "快 OT 就停手"的判定，等于用优先级表绕过仇恨控制——这是错的。
+        //   优先级只用于**选谁**（队伍集火目标），不能改变"能不能打"的仇恨判定。
 
         // [2026-10-31 站长口径] 诊断：每 10 秒一条（WorldTimer 节流，别每 tick 刷屏）。
         //   字段固定为 my / tank / tankAlive / level，方便脚本直接切。
@@ -6960,11 +7109,240 @@ namespace ai
     //   对术士过保守（0.80 就收手 = 白让出 15% 的仇恨空间）⇒ 术士真正要收手的位置单独由
     //   threat_target_ratio（默认 0.95）决定。
     //   假人 / 单人 / 状态机独占（SkipEngine）⇒ 没有坦克就没有"上限"可贴，恒放开。
+    // [2026-11-08 修·中间那版"全场扫描"不可用]
+    //   病根：上一版把判据从"当前目标"扩成"30 码内**所有**敌对"，还一度写成
+    //     `CountEngagedHostilesNear(ai, bot, 30.0f, &engaged)` —— 那个函数只有 3 个参数
+    //     （没有 out 列表），返回值被丢掉、`engaged` 永远是空表 ⇒ 恒 true（仇恨上限整段失效）；
+    //     改成 `CountHostilesNear(..., &engaged)` 之后又变成"扫到没进战的怪也算"：
+    //     旁边站着没动的怪坦克当然没有仇恨 ⇒ 术士整场不敢爆发（比原来更糟）。
+    //   现在的口径（保留原语义，只加"我自己已经压了仇恨的怪"）：
+    //     · 当前目标：沿用原判据 `myThreat <= tankThreat * ratio`（坦克没仇恨 ⇒ 不设限）；
+    //     · 其它**已进战**的怪：只有当**我已经有仇恨**时才审（不是我的怪不归我管），
+    //       坦克在那只怪上没有仇恨、或我贴到 ratio 以上 ⇒ 收手。
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
         if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive || s.tankThreat <= 0.0f)
             return true;
-        return s.myThreat <= s.tankThreat * float(TP(m, "threat_target_ratio", 0.95));
+        PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
+        if (!ai)
+            return true;
+        float const ratio = float(TP(m, "threat_target_ratio", 0.95));
+
+        // ① 当前目标（原判据，一个字节不改）
+        if (s.myThreat > s.tankThreat * ratio)
+            return false;
+
+        // ② 其它已进战、且我已经压了仇恨的怪
+        std::vector<Unit*> engaged;
+        CountHostilesNear(ai, s.bot, 30.0f, &engaged, true);
+        for (Unit* u : engaged)
+        {
+            if (!u || !u->IsAlive() || u == s.target)
+                continue;
+            float const myThreat = u->getThreatManager().getThreat(s.bot);
+            if (myThreat <= 0.0f)
+                continue;                       // 这只不是我在压：不归我收手
+            float const tankThreat = ThreatValue::GetTankThreat(ai, u);
+            if (tankThreat <= 0.0f || myThreat > tankThreat * ratio)
+                return false;
+        }
+        return true;
+    }
+
+    // ==========================================================================
+    // [2026-11-08 站长口径] **腐蚀之种的爆炸仇恨预算**（不是 DoT 那份，也不是魔法倍数）。
+    // --------------------------------------------------------------------------
+    // 病根：上一版只扫"bot 周围 15 码"、拿既有仇恨乘 1.5 —— 两个都不是真实数据：
+    //   ① 爆炸中心是**种子目标**，不是 bot；② 半径/伤害/系数/威胁倍率都在 DB/DBC 里。
+    //
+    // 真实口径（全部从 spell_template / spellradius.dbc / 核心同一个函数取）：
+    //   · **学会的是 27243**（Seed of Corruption，挂 DoT/aura）；**爆炸是 27285**
+    //     （核心 `Warlock.cpp → SeedOfCorruption` 里固定 cast 的 `SPELL_SEED_DAMAGE`）。
+    //     27243 的 Effect0 是 APPLY_AURA，绝不能拿它去找 SCHOOL_DAMAGE。
+    //   · 27285 的伤害 effect 在 `spell_template` 里是 `Effect1=2`（DB 列 1 = C++
+    //     `Effect[0]`，SCHOOL_DAMAGE）；但**不要写死 0**：旧 bug 正是拿 27243 的
+    //     Effect0 去找 SCHOOL_DAMAGE（27243 的 Effect0 是 APPLY_AURA），永远 false。
+    //     这里扫描 0..2 找 SCHOOL_DAMAGE，基础伤害 `CalculateSimpleValue(effect)`，
+    //     半径 = `EffectRadiusIndex[effect]` → `spellradius.dbc` 的 Radius，
+    //     伤害加成走**核心同一个函数** `Unit::SpellDamageBonusDone()`（含法术强度系数
+    //     `effectBonusCoefficient`、易伤等，与真实落地同一条路径），
+    //     威胁倍率走 `SpellMgr::GetSpellThreatMultiplier()`（与 `Unit::HandleDamageDealt`
+    //     里 `AddThreat(damage * GetSpellThreatMultiplier(...))` 完全一致），
+    //     再乘 `Unit::ApplyTotalThreatModifier()`（救赎/狡诈等威胁光环）与
+    //     `Unit::GetCritMultiplier()`（法术暴击 1.5x，毁灭的 Ruin 会更高；预算取暴击上界）。
+    //   · 爆炸对半径内**每个**敌人各算一份（27285 不在核心"均摊伤害"的名单里，见
+    //     `Spell::EffectSchoolDMG`），所以每个被炸到的目标都会新增一份威胁。
+    //   · **链爆**：已经挂着种子的敌人也会炸，它的爆炸中心在它自己身上、半径相同 ⇒
+    //     某个敌人可能同时吃到"新种子 + 若干颗旧种子"的多份伤害。这里按几何关系
+    //     逐目标累加"可能命中它的爆炸次数"，不猜时间、不猜谁先炸（上界）。
+    //
+    // 判据（方向不能反）：`myThreat + Σ(爆炸伤害 × 倍率) <= tankThreat × ratio`。
+    //   ratio 是**坦克威胁的安全系数**（0.95 = 预算最多用到坦克的 95%），不是乘在
+    //   自己威胁上的放大系数。任何一个被炸到的目标坦克还没有仇恨 ⇒ 不放（丢一颗种子
+    //   就是把整片怪从坦克身上拽走）。半径/法术读不到 ⇒ 不放，并留诊断（不虚构数值）。
+    // ==========================================================================
+    bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!ai || !m || !s.bot || !s.target || !s.target->IsAlive())
+            return false;
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive)
+            return true;
+
+        // 学会的那条是 27243（DoT/aura）；这里只拿它证明"学会了"，不拿它当爆炸数据。
+        uint32 const learnedSeedId = SpellId(ai, s.bot, m, "seed of corruption", false);
+        if (!learnedSeedId)
+            return false;
+        SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
+        if (!explosion)
+        {
+            uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->wlSeedRadiusLogAt || WorldTimer::getMSTimeDiff(m->wlSeedRadiusLogAt, nowSafe) >= 60000)
+            {
+                m->wlSeedRadiusLogAt = nowSafe;
+                sLog.outError("[DPSFSM-WARLOCK] %s seed=%u 找不到爆炸法术 %u ⇒ 不预测、不放种子",
+                    s.bot->GetName(), learnedSeedId, ai::dpsfsm::policy::kSeedExplosionSpell);
+            }
+            return false;
+        }
+
+        // 爆炸的伤害 effect 不一定是 index 0：扫描 3 个 effect，找不到就按不安全处理。
+        uint32 const effects[3] = {
+            explosion->Effect[EFFECT_INDEX_0],
+            explosion->Effect[EFFECT_INDEX_1],
+            explosion->Effect[EFFECT_INDEX_2],
+        };
+        int const effectIdx = ai::dpsfsm::policy::FindEffectIndex(effects, SPELL_EFFECT_SCHOOL_DAMAGE);
+        if (effectIdx < 0)
+        {
+            uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->wlSeedRadiusLogAt || WorldTimer::getMSTimeDiff(m->wlSeedRadiusLogAt, nowSafe) >= 60000)
+            {
+                m->wlSeedRadiusLogAt = nowSafe;
+                sLog.outError("[DPSFSM-WARLOCK] %s boom=%u 没有 SCHOOL_DAMAGE effect（e0=%u e1=%u e2=%u）⇒ 不放种子",
+                    s.bot->GetName(), ai::dpsfsm::policy::kSeedExplosionSpell,
+                    effects[0], effects[1], effects[2]);
+            }
+            return false;
+        }
+        SpellEffectIndex const effect = SpellEffectIndex(effectIdx);
+
+        SpellRadiusEntry const* radiusEntry = sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]);
+        float const blastRadius = GetSpellRadius(radiusEntry);
+        if (blastRadius <= 0.0f)
+        {
+            uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->wlSeedRadiusLogAt || WorldTimer::getMSTimeDiff(m->wlSeedRadiusLogAt, nowSafe) >= 60000)
+            {
+                m->wlSeedRadiusLogAt = nowSafe;
+                sLog.outError("[DPSFSM-WARLOCK] %s boom=%u effect=%d radiusIndex=%u 读不到爆炸半径 ⇒ 不预测、不放种子",
+                    s.bot->GetName(), ai::dpsfsm::policy::kSeedExplosionSpell, effectIdx,
+                    explosion->EffectRadiusIndex[effect]);
+            }
+            return false;
+        }
+
+        float const threatMul = sSpellMgr.GetSpellThreatMultiplier(explosion);
+        // 核心 `Unit::HandleDamageDealt()` 的威胁 = damage × spellThreatMultiplier，再经
+        //   `ThreatCalcHelper::CalcThreat()` 应用 `ApplyTotalThreatModifier()`；预算用同一份口径。
+        float const threatModifier = s.bot->ApplyTotalThreatModifier(1.0f, GetSpellSchoolMask(explosion));
+        float const threatMod = threatModifier > 0.0f ? threatModifier : 1.0f;
+        // 暴击上界：法术默认 1.5x，毁灭的 Ruin 等天赋会提高；预算按"每一发都暴击"取上界。
+        float critMultiplier = s.bot->GetCritMultiplier(GetSpellSchoolMask(explosion), 0, explosion, false);
+        if (!(critMultiplier >= 1.0f))
+            critMultiplier = 1.0f;
+        float const ratio = float(TP(m, "threat_target_ratio", 0.95));
+        // 伤害取**最大掷骰**（保守上界）：核心落地值是 `简单值 + urand(0, EffectDieSides-1)`。
+        int32 baseDamage = explosion->CalculateSimpleValue(effect);
+        if (explosion->EffectDieSides[effect] > 0)
+            baseDamage += explosion->EffectDieSides[effect] - 1;
+        if (baseDamage <= 0)
+            return false;
+
+        Unit* const primary = s.target;
+
+        // 候选：以 bot 为中心扫一次（半径 = 到种子的距离 + 爆炸半径），再按"到种子目标的距离"过滤。
+        //   `CountHostilesNear` 与 pack/AoE 判据同一份过滤（敌对 + 存活 + 假人场景目标），
+        //   不用另一套扫描口径。
+        float const scanRange = s.bot->GetDistance(primary) + blastRadius + 5.0f;
+        std::vector<Unit*> nearby;
+        CountHostilesNear(ai, s.bot, scanRange, &nearby);
+
+        // ① 会被**新种子**炸到的目标（爆炸中心 = primary，不是 bot）
+        std::vector<Unit*> blast;
+        for (Unit* u : nearby)
+        {
+            if (!u || !u->IsAlive() || u == s.bot)
+                continue;
+            float const dx = u->GetPositionX() - primary->GetPositionX();
+            float const dy = u->GetPositionY() - primary->GetPositionY();
+            float const dz = u->GetPositionZ() - primary->GetPositionZ();
+            if (!ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius))
+                continue;
+            blast.push_back(u);
+        }
+        if (blast.empty())
+            return true;                        // 半径内没有别的目标：炸不到人，没有爆炸仇恨
+
+        // ② 已经挂着种子、可能链爆的敌人（它的爆炸中心在它自己身上）
+        std::vector<Unit*> seeded;
+        for (Unit* u : nearby)
+        {
+            if (!u || !u->IsAlive() || u == primary)
+                continue;
+            if (TargetAuraRemain(ai, s.bot, m, "seed of corruption", u) <= 0)
+                continue;
+            seeded.push_back(u);
+        }
+
+        for (Unit* victim : blast)
+        {
+            // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
+            uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
+            damage = s.bot->SpellDamageBonusDone(victim, GetSpellSchoolMask(explosion), explosion,
+                effect, damage, SPELL_DIRECT_DAMAGE);
+            if (!damage)
+                damage = uint32(baseDamage);
+
+            int explosions = 1;                 // 新种子自己这一发
+            for (Unit* src : seeded)
+            {
+                if (src == victim)
+                {
+                    // 自己身上那颗也会炸到自己（中心的敌人同样吃伤害）
+                    ++explosions;
+                    continue;
+                }
+                float const sx = src->GetPositionX() - victim->GetPositionX();
+                float const sy = src->GetPositionY() - victim->GetPositionY();
+                float const sz = src->GetPositionZ() - victim->GetPositionZ();
+                if (ai::dpsfsm::policy::WithinRadius(sx, sy, sz, blastRadius))
+                    ++explosions;
+            }
+
+            float const myThreat = victim->getThreatManager().getThreat(s.bot);
+            float const tankThreat = ThreatValue::GetTankThreat(ai, victim);
+            bool const safe = ai::dpsfsm::policy::SeedThreatBudgetOk(
+                myThreat, tankThreat, float(damage), threatMul, threatMod,
+                critMultiplier, explosions, ratio);
+            if (!safe)
+            {
+                uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                if (!m->wlSeedThreatLogAt || WorldTimer::getMSTimeDiff(m->wlSeedThreatLogAt, nowSafe) >= 30000)
+                {
+                    m->wlSeedThreatLogAt = nowSafe;
+                    float const predicted = myThreat
+                        + float(damage) * threatMul * threatMod * critMultiplier * float(explosions);
+                    sLog.outError("[DPSFSM-WARLOCK] %s 种子爆炸仇恨不足：tgt=%s boom=%u eff=%d r=%.1f dmg=%u x%d "
+                                  "my=%.0f tank=%.0f need=%.0f budget=%.0f mul=%.2f mod=%.2f crit=%.2f",
+                        s.bot->GetName(), victim->GetName(), ai::dpsfsm::policy::kSeedExplosionSpell,
+                        effectIdx, blastRadius, damage, explosions, myThreat, tankThreat,
+                        predicted, tankThreat * ratio, threatMul, threatMod, critMultiplier);
+                }
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // [2026-11-01 站长口径] "目标预期存活"的简化估计（DoT 判据的输入）：
@@ -7009,6 +7387,19 @@ namespace ai
     //   两处与口述顺序一致但**有意**保留的细节：
     //     · Prep（护甲/宠物）放在最前：这是"开打前"的准备，缺了它整场都少一块输出；
     //     · Approach 放在 Burst 之前：出射程时先走位，否则爆发牌全打在 OUT_OF_RANGE 上，白丢 GCD。
+    // [2026-11-08 站长口径] **恶魔牺牲在身 = 故意的无宠状态**，不是"缺宠物"：
+    //   补一只新恶魔会驱散 18788 的增益（增益本身就是把宠物吃了换来的）。判据只读光环，
+    //   与 `SummonPetIfNeeded()` 里的拦截同一份口径 —— 两边都改才不会"状态机想补、召唤被拦"。
+    namespace {
+    bool WarlockSacrificeActive(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        (void)ai;
+        (void)m;
+        // 与 SummonPetIfNeeded 共用同一份"实际光环"实现，避免两处口径漂移。
+        return WarlockSacrificeAuraActive(s.bot);
+    }
+    } // namespace (WarlockSacrificeActive)
+
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -7017,7 +7408,7 @@ namespace ai
         // ⓪ 开打前准备：恶魔护甲（fel armor，没学会就不算"缺"）或宠物不在场
         bool const needArmor = SpellId(ai, s.bot, m, "fel armor", false)
             && AuraRemain(ai, m, s, "fel armor") == 0;
-        bool const needPet = !PetPresent(s);
+        bool const needPet = !PetPresent(s) && !WarlockSacrificeActive(ai, m, s);
         if (needArmor || needPet)
             return State::Prep;
 
@@ -7146,19 +7537,31 @@ namespace ai
     //   ③ 宠物在场，而且**不是刚召唤的**（demo_pet_min_ms 默认 8 秒）—— 刚召出来就牺牲等于把
     //      召唤那个 GCD 白扔；④ 开关 demo_sacrifice（默认 1）便于 A/B。
     //   ⚠️ 这个法术的目标是**自己的恶魔**（对着自己放会 BAD_TARGETS）⇒ 必须走 TryCastPet()。
+    namespace {
     bool WarlockCanSacrifice(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 safeNow)
     {
         if (TP(m, "demo_sacrifice", 1.0) < 1.0)
             return false;
         if (!SpellId(ai, s.bot, m, "demonic sacrifice", false))
             return false;
-        if (AuraStacks(ai, s.bot, m, "demonic sacrifice", s.bot) > 0)
+        if (WarlockSacrificeActive(ai, m, s))
             return false;
-        if (!PetPresent(s) || !m->demoPetAt)
+        if (!PetPresent(s))
+        {
+            m->demoPetAt = 0;
             return false;
+        }
+        // 第一次看见宠物 ⇒ 从这里开始计时（准备阶段也要能走到牺牲，不能只靠
+        //   TickWarlockFsmCore 里那次记账）。刚召出来的 8 秒内不牺牲。
+        if (!m->demoPetAt)
+        {
+            m->demoPetAt = safeNow ? safeNow : 1;
+            return false;
+        }
         return WorldTimer::getMSTimeDiff(m->demoPetAt, safeNow)
             >= uint32(TP(m, "demo_pet_min_ms", 8000.0));
     }
+    } // namespace (WarlockCanSacrifice)
 
     // [2026-11-01 站长口径] 痛苦 / 恶魔的状态转移（骨架与 EvalWarlock 同构，只差两处）：
     //   ① 痛苦的**群架不单开 Aoe 档**：多目标 = "多铺腐蚀"，落在 Maintain 里按血量前 5 铺，
@@ -7171,9 +7574,10 @@ namespace ai
             return State::Idle;
 
         // ⓪ 开打前准备：恶魔护甲（没学会就不算"缺"）或宠物不在场
+        //    [2026-11-08] 恶魔牺牲在身时"没宠物"是**故意的**（补宠会驱散增益）⇒ 不算缺。
         bool const needArmor = SpellId(ai, s.bot, m, "fel armor", false)
             && AuraRemain(ai, m, s, "fel armor") == 0;
-        bool const needPet = !PetPresent(s);
+        bool const needPet = !PetPresent(s) && !WarlockSacrificeActive(ai, m, s);
         if (needArmor || needPet)
             return State::Prep;
 
@@ -7394,6 +7798,19 @@ namespace ai
             m->shatterUsed = false;
         }
 
+        // [2026-11-08] **恶魔牺牲是开怪/群架前的牌，不能只挂在 Burst 分支里**：
+        //   群怪时 Eval 先给 Aoe，Burst 永远轮不到 ⇒ 0/21/40 整场不交牺牲。
+        //   放在状态选择之前：任何学会该天赋的术士，宠物在场且过了 demo_pet_min_ms
+        //   就交一次；牺牲后增益在身（WarlockSacrificeActive）⇒ 补宠入口全部自动让路。
+        if (WarlockCanSacrifice(ai, m, s, safeNow)
+            && TryCastPet(ai, m, s, "demonic sacrifice"))
+        {
+            m->state = State::Burst;
+            sLog.outError("[DPSFSM-WARLOCK] %s 恶魔牺牲（开怪/群架前）spec=%s",
+                s.bot->GetName(), WarlockSpecTag(m->spec));
+            return TickResult::Acted;
+        }
+
         ThreatLevel const threat = EvalThreat(m, s);
         State const st = dotSpec ? EvalWarlockDots(ai, m, s, threat) : EvalWarlock(ai, m, s, threat);
 
@@ -7467,6 +7884,7 @@ namespace ai
                     break;
                 }
                 if (SpellId(ai, s.bot, m, "seed of corruption", false)
+                    && WarlockSeedThreatSafe(ai, m, s)
                     && AuraStacks(ai, s.bot, m, "seed of corruption", s.target) == 0
                     && TryCast(ai, m, s, "seed of corruption", nullptr))
                     result = TickResult::Acted;
@@ -7513,7 +7931,8 @@ namespace ai
                 // 饰品 → 恶魔牺牲（恶魔，宠物不是刚召唤的）→ 暗影灼烧（毁灭）→ 暗影箭
                 if (TP(m, "burst_trinket", 1.0) >= 1.0 && UseTrinket(ai, m, s))
                     result = TickResult::Acted;
-                else if (dotSpec && m->spec == Spec::Demonology && WarlockCanSacrifice(ai, m, s, safeNow)
+                // Sacrifice is available to any spec that learned the talent; standard 0/21/40 destruction includes it.
+                else if (WarlockCanSacrifice(ai, m, s, safeNow)
                     && TryCastPet(ai, m, s, "demonic sacrifice"))
                     result = TickResult::Acted;
                 else if (!dotSpec && threatOk && SpellId(ai, s.bot, m, "shadowburn", false)
@@ -8680,6 +9099,7 @@ namespace ai
     {
         bool elemental = false;
         bool enhance = false;
+        bool preparing = false; // No autonomous offensive summons before admission.
         bool inAoe = false;      // 群架：火焰槽换成 magma（增强）/ magma（元素）
         bool twist = false;      // 图腾舞开（只影响空气槽，由 ShTickTwist 单独处理）
         // [2026-11-01 站长口径] **恢复萨**也走这套图腾子系统（HealCore 调 ShTickTotems）：
@@ -8693,6 +9113,9 @@ namespace ai
     //   名字一律用 DB 规范名；`SpellId(..., false)` 返回 0（没学）就静默跳过，不报错。
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
+        // Searing/magma/nova can acquire enemies autonomously; defer those to combat.
+        if (c.preparing && slot == TOTEM_SLOT_FIRE)
+            return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : nullptr;
         if (c.elemental)
         {
             switch (slot)
@@ -9051,17 +9474,32 @@ namespace ai
     //   三系口径仍然是 `ShDesiredTotem()` 那一张表：
     //     元素 = 石肤 / 愤怒(没有则灼热) / 法力之泉 / 空气之怒；增强 = 大地之力 / 灼热(群=熔岩) /
     //     法力之泉 / 风怒；恢复（治疗侧）走 HealTickTotems，同一份子系统。
-    bool ShTickTotemsPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    bool ShTickTotemsPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool* pending = nullptr)
     {
-        if (m->spec != Spec::Elemental && m->spec != Spec::Enhancement)
+        if (m->spec != Spec::Elemental && m->spec != Spec::Enhancement && m->spec != Spec::Restoration)
             return false;
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const safeNow = nowMs ? nowMs : 1;
         ShTotemCtx c;
         c.elemental = (m->spec == Spec::Elemental);
         c.enhance   = (m->spec == Spec::Enhancement);
+        c.resto     = (m->spec == Spec::Restoration);
+        c.restoMelee = c.resto && ShMeleeInParty(ai, s.bot) >= int(TP(m, "totem_melee_min", 2.0));
+        c.restoHealStream = c.resto && TP(m, "totem_water_healing", 0.0) >= 1.0;
+        c.preparing = true;
         c.inAoe     = false;
-        c.twist     = ShTwistEnabled(ai, m, s, c.enhance);
+        // Twisting is a combat rotation, not a preparation completion condition.
+        c.twist     = false;
+        if (pending)
+        {
+            for (int slot = 0; slot < MAX_TOTEM_SLOT; ++slot)
+            {
+                char const* name = ShDesiredTotem(ai, m, s, c, slot);
+                uint32 const id = name ? SpellId(ai, s.bot, m, name, false) : 0;
+                if (id && ShTotemNeed(ai, m, s, slot, id, safeNow))
+                    *pending = true;
+            }
+        }
         if (!ShTickTotems(ai, m, s, c, safeNow))
             return false;
         // [2026-11-01 站长口径] 验收要能**数清**"开打前插了几个"：每成功一次打一条
@@ -11089,30 +11527,40 @@ namespace ai
         return ms ? ms : 1;
     }
 
-    // 受伤速率：窗口内只累计**血量下降**的增量（自己的治疗不算"受伤"）。
-    //   窗口走满 `windowMs` 结算一次，得到"HP 点/秒"；窗口没满就沿用上一次结算值。
+    // 受伤速率：窗口内累计真实承伤事件，不用净血量差，因此采样间掉血后被治疗也不会被抹掉。
+    //   窗口走满 `windowMs` 结算一次，得到 HP 点/秒；窗口没满沿用上次结算值。
     static float HealSampleRate(BotMem* m, Unit* u, uint32 now, uint32 windowMs)
     {
-        if (!u)
+        if (!u || u->GetTypeId() != TYPEID_PLAYER)
             return 0.0f;
         uint32 const guid = u->GetGUIDLow();
         HealWatch& w = m->healWatch[guid];
-        uint32 const hp = u->GetHealth();
+        uint64 const damageTaken = static_cast<Player*>(u)->damageTakenTotal;
         if (!w.prevAt)
         {
             w.prevAt = now;
             w.winStart = now;
-            w.prevHp = hp;
+            w.prevDamageTaken = damageTaken;
             return 0.0f;
         }
-        if (hp < w.prevHp)
-            w.dmgAcc += (w.prevHp - hp);
-        w.prevHp = hp;
+        if (damageTaken >= w.prevDamageTaken)
+            w.dmgAcc += damageTaken - w.prevDamageTaken;
+        else
+        {
+            // Counter reset after relog/reinitialization: restart this window without a false negative delta.
+            w.dmgAcc = 0;
+            w.rate = 0.0f;
+            w.winStart = now;
+        }
+        w.prevDamageTaken = damageTaken;
         w.prevAt = now;
         uint32 const span = WorldTimer::getMSTimeDiff(w.winStart, now);
         if (windowMs && span >= windowMs)
         {
-            w.rate = float(w.dmgAcc) * 1000.0f / float(span);
+            // [2026-11-08] 用**单调承伤计数**的增量算速率；治疗不回退计数器，
+            //   所以"样本之间被打掉、又被奶回满"不会把速率抹成 0。纯策略在
+            //   DpsFsmPolicy.h → RateFromDamageDelta()，离线测试直接跑同一份实现。
+            w.rate = ai::dpsfsm::policy::RateFromDamageDelta(w.dmgAcc, span);
             w.dmgAcc = 0;
             w.winStart = now;
         }
@@ -11225,6 +11673,18 @@ namespace ai
             return false;
 
         Unit* tgt = target ? target : s.bot;
+        // Direct party-heal casts bypass CastSpellBody's movement handling.
+        // Clear a stale Follow/Chase generator before starting a hard cast;
+        // otherwise it can resume movement and cancel the heal immediately.
+        SpellEntry const* healEntry = sServerFacade.LookupSpellInfo(id);
+        if (healEntry && GetSpellCastTime(healEntry, s.bot) > 0)
+        {
+            MovementGeneratorType const movement = s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (movement == FOLLOW_MOTION_TYPE || movement == CHASE_MOTION_TYPE)
+                ai->StopMoving();
+            else if (s.bot->IsMoving())
+                return false; // Point/jump movement may be emergency avoidance: never cancel it to heal.
+        }
         if (tgt != s.bot)
             s.bot->SetFacingToObject(tgt);   // 核心的 CastSpellBody 会因"背对"先转向再放弃这一手
 
@@ -11275,10 +11735,319 @@ namespace ai
         return true;
     }
 
+    // ==========================================================================
+    // [2026-11-08 站长口径] **开场预读（opening pre-heal）**
+    // --------------------------------------------------------------------------
+    // 现象：治疗在坦克开怪时没有准备，等 T 掉血才开始读条；第一波伤害已经落地，
+    //   之后一直追不上。根因是 `HealOneTarget()` 的 `needNow` 只认 HP 缺口/受伤速率，
+    //   满血坦克永远不预读。
+    //
+    // 触发信号（不读 HP 缺口、不等 3 秒 rate 窗口）：
+    //   · 坦克的 `PullStrategy::IsPullPendingToStart()` / `HasPullStarted()` + `GetTarget()`；
+    //   · 或者坦克实际已接战（有 victim / 在战斗）。
+    // 只对**直疗**表起手（奶德 hotModel 不走这里，三花由 TickHealHot 预铺）。
+    // 取消只针对这一种 opening 预读：落地前 `Spell::GetCastedTime()`（核心返回剩余
+    //   `m_timer`）进入窗口，且目标从施法开始到现在**一次伤害都没吃过**（单调
+    //   `Player::damageTakenTotal` 增量，治疗不会回退它）⇒ 取消省蓝。
+    //   急救/普通治疗永不经过这里，取消逻辑不会伤到它们。
+    // ==========================================================================
+
+    // 找到"正在拉怪/接战"的坦克。优先场景分配的主坦，其次队伍里第一个坦克；
+    // 真实玩家坦克没有 PlayerbotAI 时退化为"第一个已接战的队友"。
+    static Player* HealOpeningTank(PlayerbotAI* ai, Player* bot)
+    {
+        if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap())
+            return nullptr;
+
+        uint32 assigned = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_disabledMutex);
+            auto it = s_healTank.find(bot->GetGUIDLow());
+            if (it != s_healTank.end())
+                assigned = it->second;
+        }
+
+        Group* group = bot->GetGroup();
+        if (!group)
+            return nullptr;
+
+        Player* firstTank = nullptr;
+        Player* firstEngaged = nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(bot))
+                continue;
+            if (assigned && member->GetGUIDLow() == assigned)
+                return member;
+            if (!firstTank && ai->IsTank(member))
+                firstTank = member;
+            if (!firstEngaged && (member->IsInCombat() || member->GetVictim()))
+                firstEngaged = member;
+        }
+        return firstTank ? firstTank : firstEngaged;
+    }
+
+    // 解析当前 opening：patient / enemy / phase（1=pending 2=started 3=engaged）。
+    // 返回 true = 这一 tick 允许（或继续）预读。
+    static bool HealOpeningResolve(PlayerbotAI* ai, Player* bot, BotMem* m, uint32 now,
+        Player*& patient, Unit*& enemy, uint8& phase)
+    {
+        patient = nullptr;
+        enemy = nullptr;
+        phase = 0;
+        if (!ai || !bot || !m || !bot->IsInWorld() || !bot->GetMap())
+            return false;
+
+        Player* tank = HealOpeningTank(ai, bot);
+        Unit* victim = tank ? tank->GetVictim() : nullptr;
+        if (victim && (!victim->IsAlive() || !victim->IsInWorld() || !victim->IsInMap(tank)))
+            victim = nullptr;
+
+        Unit* pullTarget = nullptr;
+        bool pending = false;
+        bool started = false;
+        if (tank)
+        {
+            if (PlayerbotAI* tai = tank->GetPlayerbotAI())
+            {
+                if (ai::PullStrategy* pull = ai::PullStrategy::Get(tai))
+                {
+                    Unit* t = pull->GetTarget();
+                    if (t && t->IsAlive() && t->IsInWorld() && t->IsInMap(tank))
+                    {
+                        pullTarget = t;
+                        pending = pull->IsPullPendingToStart();
+                        started = pull->HasPullStarted() && !pending;
+                    }
+                }
+            }
+        }
+
+        // 实际接战优先于 pull target（坦克可能已经换手/被加怪）。
+        if (tank && (tank->IsInCombat() || victim))
+        {
+            patient = tank;
+            enemy = victim ? victim : pullTarget;
+            phase = 3;
+        }
+        else if (pullTarget)
+        {
+            patient = tank;
+            enemy = pullTarget;
+            phase = started ? 2 : (pending ? 1 : 3);
+        }
+
+        if (!patient || !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot))
+        {
+            // 立即取消"主坦"标记，避免 stale guid 让普通队友被当成坦克；
+            //   enemy/phase 留 3 秒用于跨 tick 的短暂抖动（目标切换）再清。
+            m->healOpeningPatient = ObjectGuid();
+            if (m->healOpeningLastSeen && WorldTimer::getMSTimeDiff(m->healOpeningLastSeen, now) >= 3000)
+            {
+                m->healOpeningPatient = ObjectGuid();
+                m->healOpeningEnemy = ObjectGuid();
+                m->healOpeningAt = 0;
+                m->healOpeningLastSeen = 0;
+                m->healOpeningPhase = 0;
+                m->healOpeningUsedPhase = 0;
+                m->healOpeningLogged = false;
+            }
+            return false;
+        }
+
+        float const maxHp = float(patient->GetMaxHealth() ? patient->GetMaxHealth() : 1);
+        float const hpPct = 100.0f * float(patient->GetHealth()) / maxHp;
+
+        // 目标/阶段变化：换目标 ⇒ 整段 opening 重来；阶段推进（pending→started→engaged）
+        //   允许每个阶段各预读一次；阶段回退（新一轮 pull）⇒ 重置已用阶段。
+        if (m->healOpeningEnemy != enemy->GetObjectGuid())
+        {
+            m->healOpeningEnemy = enemy->GetObjectGuid();
+            m->healOpeningUsedPhase = 0;
+            m->healOpeningAt = now;
+            m->healOpeningPhase = 0;
+            m->healOpeningLogged = false;
+        }
+        if (m->healOpeningPhase != phase)
+        {
+            if (phase < m->healOpeningPhase)
+                m->healOpeningUsedPhase = 0;
+            m->healOpeningPhase = phase;
+            m->healOpeningAt = now;
+        }
+        if (!m->healOpeningAt)
+            m->healOpeningAt = now;
+        m->healOpeningPatient = patient->GetObjectGuid();
+        m->healOpeningLastSeen = now;
+
+        // 窗口：pending 走太久（坦克还在路上）就不起手；每个阶段从阶段开始重新计时。
+        uint32 const windowMs = uint32(TP(m, "opening_window_ms", 8000.0));
+        if (windowMs && WorldTimer::getMSTimeDiff(m->healOpeningAt, now) > windowMs)
+            return false;
+
+        float const healRange = float(TP(m, "heal_range", 35.0));
+        bool const inRange = bot->IsWithinDistInMap(patient, healRange)
+            && bot->IsWithinLOSInMap(patient, true);
+        bool const tankFull = hpPct >= float(TP(m, "opening_full_hp", 95.0));
+
+        ai::dpsfsm::policy::OpeningInput in;
+        in.hasPullTarget = true;
+        in.pullPending = (phase == 1);
+        in.pullStarted = (phase == 2);
+        in.tankEngaged = (phase == 3);
+        in.tankFull = tankFull;
+        in.usedThisPhase = (m->healOpeningUsedPhase >= phase);
+        in.casting = false;                 // caller checks the real cast/GCD state
+        in.gcd = false;
+        in.inHealRange = inRange;
+        in.patientMoving = patient->IsMoving();
+        return ai::dpsfsm::policy::OpeningPrecastAllowed(in);
+    }
+
+    static bool HealOpeningActive(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot)
+            return false;
+        // 已经放出去的那一发还挂在 pending 上 ⇒ 即使目标已经被打/被奶，也要继续
+        // 服务到落地（取消/结算），不能因为 usedPhase 已记而提前失活。
+        if (m->healPending.active && m->healPending.opening)
+            return true;
+        Player* patient = nullptr;
+        Unit* enemy = nullptr;
+        uint8 phase = 0;
+        return HealOpeningResolve(ai, bot, m, HealSafeNow(), patient, enemy, phase);
+    }
+
+    static bool HealOpeningIncoming(Unit* patient, Unit* pullEnemy, uint32 remainingMs)
+    {
+        if (!patient)
+            return false;
+        auto imminent = [&](Unit* enemy)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld()
+                || enemy->GetMap() != patient->GetMap())
+                return false;
+            if (enemy->GetVictim() == patient && enemy->CanReachWithMeleeAttack(patient)
+                && enemy->getAttackTimer(BASE_ATTACK) <= remainingMs + 150)
+                return true;
+            Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            return cast && cast->m_spellInfo && !IsPositiveSpell(cast->m_spellInfo)
+                && cast->m_targets.getUnitTarget() == patient
+                && cast->getState() == SPELL_STATE_CASTING
+                && cast->GetCastedTime() <= remainingMs + 150;
+        };
+        if (imminent(pullEnemy))
+            return true;
+        for (Unit* enemy : patient->getAttackers())
+            if (imminent(enemy))
+                return true;
+        return false;
+    }
+
+    // 仅 opening 预读：落地前按剩余读条 + 单调承伤计数决定取消。返回 true = 已取消。
+    static bool HealOpeningCancel(PlayerbotAI* ai, BotMem* m, Player* bot, uint32 now)
+    {
+        HealPending& p = m->healPending;
+        if (!p.active || !p.opening)
+            return false;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cur || !cur->m_spellInfo || cur->m_spellInfo->Id != p.spellId)
+            return false;
+        if (cur->getState() != SPELL_STATE_CASTING)
+            return false;
+
+        Unit* tgt = bot->GetMap() ? bot->GetMap()->GetUnit(p.tgt) : nullptr;
+        if (!tgt || !tgt->IsAlive() || cur->m_targets.getUnitTarget() != tgt)
+            return false;
+
+        uint64 damageSinceStart = 0;
+        if (tgt->GetTypeId() == TYPEID_PLAYER)
+        {
+            uint64 const total = static_cast<Player*>(tgt)->damageTakenTotal;
+            damageSinceStart = total >= p.preDamageTaken ? total - p.preDamageTaken : total;
+        }
+
+        uint32 const maxHp = tgt->GetMaxHealth() ? tgt->GetMaxHealth() : 1;
+        ai::dpsfsm::policy::OpeningCancelInput in;
+        in.opening = true;
+        in.emergency = false;               // 只有 opening 预读进到这里
+        in.remainingMs = cur->GetCastedTime();   // 核心 Spell::GetCastedTime() = 剩余 m_timer
+        in.cancelWindowMs = uint32(TP(m, "opening_cancel_ms", 400.0));
+        in.targetHpPct = 100.0f * float(tgt->GetHealth()) / float(maxHp);
+        in.cancelHpPct = float(TP(m, "opening_cancel_hp", 98.0));
+        in.damageSinceStart = damageSinceStart;
+        Unit* pullEnemy = bot->GetMap() ? bot->GetMap()->GetUnit(m->healOpeningEnemy) : nullptr;
+        in.imminentDamage = HealOpeningIncoming(tgt, pullEnemy, in.remainingMs);
+        if (!ai::dpsfsm::policy::ShouldCancelOpeningCast(in))
+            return false;
+
+        bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+        p.active = false;
+        p.opening = false;
+        m->healOpeningUsedPhase = 0; // Cancellation consumed no heal; keep preparing this pull.
+        m->healOpeningCancelAt = now;
+        sLog.outError("[DPSFSM-HEAL-OPEN] %s cancel tgt=%s spell=%u remaining=%ums hp=%.0f%% dmg=0 (节蓝)",
+            bot->GetName(), tgt->GetName(), p.spellId, in.remainingMs, in.targetHpPct);
+        return true;
+    }
+
+    // 直疗的满血开场预读：按最高 rank 的 bigHeal 起手，记 opening pending。
+    static bool HealOpeningPrecast(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg, uint32 now)
+    {
+        if (!ai || !m || !s.bot || !cfg || cfg->hotModel || !cfg->bigHeal)
+            return false;
+        if (s.casting || s.bot->HasGCD(nullptr) || m->healPending.active)
+            return false;
+
+        Player* patient = nullptr;
+        Unit* enemy = nullptr;
+        uint8 phase = 0;
+        if (!HealOpeningResolve(ai, s.bot, m, now, patient, enemy, phase))
+            return false;
+        if (!patient || !enemy)
+            return false;
+
+        uint32 const id = SpellId(ai, s.bot, m, cfg->bigHeal, false);
+        if (!id)
+            return false;
+        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
+        int32 const theory = HealTheory(s.bot, patient, id);
+        if (!HealCastId(ai, m, s, id, cfg->bigHeal, patient))
+            return false;
+
+        HealPending& p = m->healPending;
+        p.active = true;
+        p.opening = true;
+        p.tgt = patient->GetObjectGuid();
+        p.spellId = id;
+        snprintf(p.name, sizeof(p.name), "%s", cfg->bigHeal);
+        p.theory = theory;
+        p.startAt = now;
+        p.castEndAt = now + uint32(castMs > 0 ? castMs : 0);
+        p.preHp = patient->GetHealth();
+        p.hp0Pct = 100.0f * float(patient->GetHealth()) / float(patient->GetMaxHealth() ? patient->GetMaxHealth() : 1);
+        p.preDamageTaken = patient->GetTypeId() == TYPEID_PLAYER
+            ? static_cast<Player*>(patient)->damageTakenTotal : 0;
+
+        m->healOpeningUsedPhase = phase;
+        m->healTargetGuid = patient->GetGUIDLow();
+        m->state = State::Tank;
+        if (!m->healOpeningLogged)
+        {
+            m->healOpeningLogged = true;
+            sLog.outError("[DPSFSM-HEAL-OPEN] %s start tgt=%s enemy=%s spell=%s cast=%dms phase=%u hp=%.0f%%",
+                s.bot->GetName(), patient->GetName(), enemy->GetName(), cfg->bigHeal,
+                castMs, uint32(phase), p.hp0Pct);
+        }
+        return true;
+    }
+
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
     //   去重 + 只要活着的、在同一个地图上、够得着的。
     static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out,
-                                   bool includeSelf = false)
+                                   bool includeSelf = true)
     {
         Player* bot = s.bot;
         float const range = float(TP(m, "heal_range", 35.0));
@@ -11315,12 +12084,14 @@ namespace ai
             }
         }
 
-        // [2026-11-05][DISC] **牧师自己也是病人**：共享骨架有两处明确排除自己
-        //   （场景名单 `p != bot`、队伍名单 `member != bot`），于是戒律牧自己被精英贴脸
+        // [2026-11-05][DISC] **治疗者自己也是病人**：共享骨架有两处明确排除自己
+        //   （场景名单 `p != bot`、队伍名单 `member != bot`），于是治疗者自己被精英贴脸
         //   打到 20% 也不会进 triage —— 联结治疗/治疗祷言/自救全部失效。
-        //   这里只对 `includeSelf`（= `cfg->disc`）补一次，按**指针去重**，其余过滤
-        //   （活着 / 同 Map / heal_range / LOS）一律沿用下面的既有判据；
-        //   其它四张治疗表 `includeSelf` 恒 false ⇒ 行为一个字节不变。
+        // [2026-11-08 站长口径] 这条**对所有治疗生效**（不再只给戒律牧）：治疗包含自己。
+        //   调用点一律传 `includeSelf=true`；按**指针去重**，其余过滤（活着 / 同 Map /
+        //   heal_range / LOS）一律沿用下面的既有判据。
+        //   ⚠️ 自己的掉血速率同样来自核心累计承伤（`damageTakenTotal`）⇒ 治疗自己不会把
+        //      "刚才被打掉多少"抹掉（旧口径用净血量差，自己奶一口就把速率打成 0）。
         if (includeSelf && bot->IsAlive() && bot->IsInWorld())
         {
             bool seen = false;
@@ -11347,7 +12118,10 @@ namespace ai
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
                 h.tank = (tankGuid && u->GetGUIDLow() == tankGuid)
-                    || (!tankGuid && mp && PlayerbotAI::IsTank(mp));
+                    || (!tankGuid && mp && PlayerbotAI::IsTank(mp))
+                    // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
+                    //   进表：奶德的三花预铺只对 h.tank 生效。
+                    || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient);
             }
             bool const reachable = bot->IsWithinDistInMap(u, range) && bot->IsWithinLOSInMap(u, true);
             if (!reachable)
@@ -11411,6 +12185,7 @@ namespace ai
         }
         (void)ai;
         p.active = false;
+        p.opening = false;
     }
 
     // 汇总：[DPSFSM-HPS] 每 10 秒一条（hps = 估算有效量/窗口秒数，overheal = 估算溢出占比，
@@ -11974,6 +12749,10 @@ namespace ai
     {
         if (!m || !s.bot)
             return false;
+        // OOC totems belong to the common imminent-combat window; otherwise this
+        // healer-only path would bypass the preparation window and spend GCDs early.
+        if (!s.bot->IsInCombat() && !s.bot->GetVictim())
+            return false;
         // 近战人数 ≥ `totem_melee_min`(2) 就按"近战小队"配图腾，否则按"法系小队"。
         ShTotemCtx c;
         c.resto = true;
@@ -12284,7 +13063,8 @@ namespace ai
     //   `TickPrepCore(..., inCombat)` = 唯一实现；`TickPrep()` = 脱战层；`TickUpkeep()` = 战斗层。
     //   DPS / 治疗 / 坦克三条路径都调它，不再各自维护第二套 Prep（见本文件末尾）。
     // ==========================================================================
-    ai::dpsfsm::TickResult TickPrepCore(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool inCombat);
+    ai::dpsfsm::TickResult TickPrepCore(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool inCombat,
+        bool combatWindow = false, bool* pending = nullptr);
     ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s);
 
     // ==========================================================================
@@ -12297,6 +13077,16 @@ namespace ai
         HealCfg const* cfg = HealCfgFor(s.bot->getClass(), m->spec);
         if (!cfg)
             return TickResult::Decline;
+        uint32 const now = HealSafeNow();
+
+        // [2026-11-08] 开场预读的取消必须发生在任何 `s.casting` 早退之前：
+        //   旧全局 casting/GCD 门在 heal 派发前就 return，取消逻辑永远跑不到。
+        if (HealOpeningCancel(ai, m, s.bot, now))
+            return TickResult::Acted;
+
+        // 先解析 opening（即使这一 tick 不施法也要把 patient 记下来）：
+        //   奶德的三花预铺依赖 `HealCollectTargets()` 把该坦克标成 h.tank。
+        bool const opening = HealOpeningActive(ai, m, s.bot);
 
         // [2026-11-05][DISC] 戒律牧的生存层（TickHealDiscLead）必须排在"战斗维护 buff"之前：
         //   心灵之火/韧这类**非必要 buff** 不该先占掉一个 GCD 再谈救急；而共享骨架的
@@ -12305,7 +13095,6 @@ namespace ai
         //   ⚠️ 其它四张表的 `disc` 恒 false ⇒ 下面这段一次都不执行，顺序与原来逐字节一致。
         bool const disc = cfg->disc;
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
-        uint32 const now = HealSafeNow();
         std::vector<HealTgt> list;
         if (disc)
         {
@@ -12320,18 +13109,10 @@ namespace ai
             }
         }
 
-        // [2026-11-02 站长口径] **战斗中维护走唯一入口**：心灵之火/韧/水盾/光环/野性印记这些
-        //   与 DPS/坦克同一张表（形态掉了、盾没了就补）。补上了占这一手；没补上才继续下面的
-        //   治疗逻辑 —— 只加这一条，治疗状态机本身的判据一行都不动。
-        if (TickUpkeep(ai, m, s) == TickResult::Acted)
-            return TickResult::Acted;
-
-        // 病人现场（同时喂速率窗口 —— 哪怕这一 tick 不出手也必须喂）
+        // Collect all live patients before any maintenance action can consume this tick.
         if (!disc)
         {
-            HealCollectTargets(ai, m, s, list);
-
-            // 落地结算 + 10 秒汇总（都只写统计，不影响决策）
+            HealCollectTargets(ai, m, s, list, true);
             HealFlushPending(ai, m, s, now);
             HealLogHps(m, s, now);
             if (cfg->hotModel)
@@ -12347,6 +13128,8 @@ namespace ai
 
         if (list.empty())
         {
+            if (TickUpkeep(ai, m, s) == TickResult::Acted)
+                return TickResult::Acted;
             // 没有病人：先补图腾/形态/自身 HoT，再补 buff；蓝紧就喝药，然后交回引擎（喝水/魔杖归它）
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
@@ -12367,32 +13150,28 @@ namespace ai
             return TickResult::Decline;
         }
 
-        // 读条中：这一手还没落地，别插技能（Hold 的合法理由）
+        // Read-barred this tick: no off-GCD healer work should interrupt an active cast.
         if (s.casting)
             return HoldWait(m, "healing");
 
-        // ---- ① 驱散（最高优先；但 **不压过预计致死**）----
-        //   [2026-11-05][DISC] 戒律牧的救急层已经在本函数开头跑过：只要还有人低于
-        //   `emergency_hp`，就说明那一手没放出去（蓝不够/被拒）⇒ 这一 tick 继续留给治疗，
-        //   不拿 GCD 去驱散**非致命**效果。其它四张表 `discCritical` 恒 false，判据不变。
-        bool const discCritical = disc && role != 3 && DiscHurtCount(list, emergencyHp) > 0;
-        if (role != 2 && (!disc || !discCritical) && HealTryDispel(ai, m, s, cfg, list))
-            return TickResult::Acted;
-        if (role == 3)
-            return TickResult::Decline;    // 只做驱散的分配：加血不归我
-
-        // ---- ①.6 **奶德：换一个模型**（HoT 预铺，判据是"剩余时间 + 受伤速率"，不用预读）----
-        if (cfg->hotModel)
-            return TickHealHot(ai, m, s, cfg, list, now);
-
-        // ---- ② 救急（< emergency_hp：开大 CD，不省蓝）----
         HealTgt const* lowest = nullptr;
+        float lowestProjectedPct = 101.0f;
         for (HealTgt const& h : list)
-            if (!lowest || h.hpPct < lowest->hpPct)
-                lowest = &h;
-        if (lowest && lowest->hpPct < emergencyHp)
         {
-            // 大 CD 先交（守护之魂 → 痛苦压制；没学会的解析成 0 ⇒ 自动跳过）
+            uint32 const maxHp = h.u->GetMaxHealth();
+            // A maintenance GCD must not consume the last time left to save a patient.
+            float const projected = h.hpPct - (maxHp ? h.rate * 150.0f / float(maxHp) : 0.0f);
+            if (!lowest || projected < lowestProjectedPct)
+            {
+                lowest = &h;
+                lowestProjectedPct = projected;
+            }
+        }
+        bool const emergencyPending = lowest && lowestProjectedPct < emergencyHp;
+
+        // Direct-heal specs get an immediate emergency action before dispel or upkeep.
+        if (role != 3 && !cfg->hotModel && emergencyPending)
+        {
             if (role != 1)
             {
                 if (cfg->emergencyA && CastChecked(ai, m, s, cfg->emergencyA, lowest->u))
@@ -12406,20 +13185,54 @@ namespace ai
                     return TickResult::Acted;
                 }
             }
-            // 盾（本服坦克套盾不会断怒气，可正常用）；盾上已经有了就直接快速治疗
             if (cfg->shield && !lowMana
-                && TargetAuraRemain(ai, s.bot, m, cfg->shield, lowest->u) <= 0)
-            {
-                if (HealCastNamed(ai, m, s, cfg->shield, *lowest, State::Emergency))
-                    return TickResult::Acted;
-            }
+                && TargetAuraRemain(ai, s.bot, m, cfg->shield, lowest->u) <= 0
+                && HealCastNamed(ai, m, s, cfg->shield, *lowest, State::Emergency))
+                return TickResult::Acted;
             if (HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency))
+                return TickResult::Acted;
+            if (HealOneTarget(ai, m, s, cfg, *lowest, goalPct, goalPct, lowMana, State::Emergency))
                 return TickResult::Acted;
         }
 
+        // [2026-11-08] 直疗开场预读：坦克还满血、pull 已 pending/started 或已接战。
+        //   放在救急之后（救急永远优先）、dispel/upkeep 之前（预读要占住开怪这一手）。
+        //   奶德 hotModel 不走这里：TickHealHot 的三花第一层会预铺。
+        if (role != 3 && !emergencyPending && opening && !cfg->hotModel
+            && HealOpeningPrecast(ai, m, s, cfg, now))
+            return TickResult::Acted;
+
+        if (role == 3)
+        {
+            if (HealTryDispel(ai, m, s, cfg, list))
+                return TickResult::Acted;
+            return TickResult::Decline;
+        }
+
+        // HoT model handles its own emergency tools before optional dispel/upkeep.
+        if (cfg->hotModel)
+        {
+            TickResult const hotResult = TickHealHot(ai, m, s, cfg, list, now);
+            if (hotResult != TickResult::Decline)
+                return hotResult;
+            if (emergencyPending)
+                return HoldWait(m, "heal emergency");
+            if (role != 2 && HealTryDispel(ai, m, s, cfg, list))
+                return TickResult::Acted;
+            if (TickUpkeep(ai, m, s) == TickResult::Acted)
+                return TickResult::Acted;
+            return TickResult::Decline;
+        }
+
+        if (role != 2 && !emergencyPending && HealTryDispel(ai, m, s, cfg, list))
+            return TickResult::Acted;
+
+        if (!emergencyPending && TickUpkeep(ai, m, s) == TickResult::Acted)
+            return TickResult::Acted;
+
         // ---- ②.5 图腾（恢复萨）：空槽/快到期就补一个，占一个 GCD ----
         //   排在这里（救急之后、主坦维护之前）：救急永远先；图腾是"顺手补"，一次 tick 最多一个。
-        if (cfg->totems && HealTickTotems(ai, m, s))
+        if (!emergencyPending && cfg->totems && HealTickTotems(ai, m, s))
             return TickResult::Acted;
 
         // ---- ③ 主坦维护（只盯"分配的主坦"）----
@@ -12433,7 +13246,7 @@ namespace ai
                 //   判据 = **固定 id 直接读**（HealEarthShieldLeft），不靠法术链；
                 //   另外加一道"最多每 `tank_hot_recast_ms`(5000) 挂一次"的闸：万一读取口径再出岔子，
                 //   也不至于把整轮的 GCD 全花在重挂盾上（实测有一轮 45 秒挂了 23 次大地之盾）。
-                if (cfg->tankHot && !lowMana
+                if (!emergencyPending && cfg->tankHot && !lowMana
                     && HealEarthShieldLeft(h.u) <= 0
                     && (!m->healTankHotAt
                         || WorldTimer::getMSTimeDiff(m->healTankHotAt, now) >= uint32(TP(m, "tank_hot_recast_ms", 5000.0))))
@@ -12447,7 +13260,7 @@ namespace ai
                 // [2026-11-01 站长口径] **治疗之道（奶萨）**：开怪前/高压期用**低等级治疗波**
                 //   快速叠满 3 层（`hw_stack_enabled` 默认 1）。只在坦克真的在掉血时叠
                 //   （满血坦克上叠层是纯过疗），叠满后下面的治疗波会吃到这个增益。
-                if (cfg->hwStack && TP(m, "hw_stack_enabled", 1.0) >= 1.0
+                if (!emergencyPending && cfg->hwStack && TP(m, "hw_stack_enabled", 1.0) >= 1.0
                     && !lowMana && (h.hpPct < 95.0f || h.rate > 0.5f))
                 {
                     int const wantSt = int(TP(m, "hw_stack_max", 3.0));
@@ -12498,6 +13311,15 @@ namespace ai
                 if (HealOneTarget(ai, m, s, cfg, h, tankPct, goalPct, lowMana, State::Tank))
                     return TickResult::Acted;
             }
+        }
+
+        // A tank assignment excludes other raid patients, not the healer itself.
+        if (role == 1)
+        {
+            for (HealTgt const& h : list)
+                if (h.u == s.bot && !h.tank
+                    && HealOneTarget(ai, m, s, cfg, h, raidPct, goalPct, lowMana, State::Raid))
+                    return TickResult::Acted;
         }
 
         // ---- ④ 团队 ----
@@ -12646,6 +13468,147 @@ namespace ai
         return form == FORM_BEAR || form == FORM_DIREBEAR;
     }
 
+    // ==========================================================================
+    // [2026-11-05 修复·德鲁伊准备形态死锁] **稳定原形态意图**（BotMem.prepRole / prepOrigForm）
+    // --------------------------------------------------------------------------
+    // 病根：准备层原来“先形态、后 MotW”，而本服 MotW 带 `SPELL_ATTR_NOT_SHAPESHIFT(0x10000)`
+    //   且 `CastChecked()`/核心施法**不会自动脱形态** ⇒ 已经在猫/熊/枭兽里时 MotW 每 tick
+    //   都撞 `SPELL_FAILED_NOT_SHAPESHIFT(64)`：形态一直对、MotW 一直缺、pending 一直真
+    //   ⇒ 队伍回执永远不 ready（准备窗口死锁）。
+    // 同时形态判据只看“当前形态” ⇒ 熊为了补 MotW/喝水脱形态后是 FORM_NONE，下一轮准备会按
+    //   “不是熊 ⇒ 猫”变猫（`TankKindOf()` 也一起丢），把**唯一的熊角色来源**（当前形态）清掉。
+    //
+    // 取舍（三个边界，别改回去）：
+    //   · 窗口失效：`ClearCombatPrep()` 只清回执/资源门，**不清 prepRole/prepOrigForm**
+    //     —— 角色不是窗口状态，窗口没了熊也还是熊；
+    //   · 死亡：同样保留；复活后由 `DrWantedForm()` 按同一个 prepRole 回巨熊/猫；
+    //   · 突然进战：战斗中形态优先（“为 MotW 脱形态”只在 `!inCombat` 做）；若此刻正因为
+    //     补 buff 没形态，`TankKindOf()` 仍按 prepRole 认它是熊 ⇒ 走坦克图，由
+    //     `TickUpkeep() → TickPrepCore(inCombat=true)` 第一手把形态补回来，绝不掉成猫。
+    // ==========================================================================
+
+    // 该野性德鲁伊“原本该是什么角色”：1=猫 2=熊 0=还没有证据。
+    //   只写**正面证据**；FORM_NONE / 没形态永远不是证据（脱形态、死亡、窗口过期都只是“暂时不在”）。
+    //   熊证据优先：坦克角色不能被“此刻恰好是猫形态”顶掉。
+    uint8 DrResolveRole(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !m)
+            return 0;
+        bool const bearEvidence = (m->spec == Spec::Feral)
+            && (TankIsBearForm(bot)
+                || DrHasAuraByName(bot, "dire bear form")
+                || DrHasAuraByName(bot, "bear form")
+                || IsScenarioTank(bot->GetGUIDLow())
+                || PlayerbotAI::IsTank(bot));
+        if (bearEvidence)
+            m->prepRole = 2;
+        else if (bot->GetShapeshiftForm() == FORM_CAT || DrHasAuraByName(bot, "cat form"))
+            m->prepRole = 1;
+        return m->prepRole;                 // 没证据 ⇒ 沿用上次角色（0 由调用方按历史默认=猫）
+    }
+
+    // 形态 ↔ 技能名（形态切换与“回形态成本”共用一份字符串，避免两处漂移）。
+    char const* DrFormSpellName(ShapeshiftForm form)
+    {
+        switch (form)
+        {
+            case FORM_CAT:      return "cat form";
+            case FORM_BEAR:     return "bear form";
+            case FORM_DIREBEAR: return "dire bear form";
+            case FORM_MOONKIN:  return "moonkin form";
+            case FORM_TREE:     return "tree of life";   // ⚠ 本服 DB 名是 "Tree of Life"（不是 "... Form"）
+            default:            return nullptr;
+        }
+    }
+
+    // 回这个形态要花多少蓝：与 `DrPowerCost()` **完全同一份口径**
+    //   （`spell_template.ManaCost` + `ManaCostPercentage × 基础法力`；形态按基础法力百分比计费）。
+    //   0 = 解析不到（不预判，交给核心判 NO_POWER）。
+    int DrFormCost(PlayerbotAI* ai, BotMem* m, ShapeshiftForm form)
+    {
+        char const* name = DrFormSpellName(form);
+        return name ? DrPowerCost(ai, m, name, 0) : 0;
+    }
+
+    // “起手前留足回原形态的钱”：不预留就脱形态 = 下一手变不回去（蓝不足时反复变形还白烧 35%）。
+    bool DrCanAffordForm(PlayerbotAI* ai, BotMem* m, ShapeshiftForm form)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || form == FORM_NONE)
+            return true;
+        int const cost = DrFormCost(ai, m, form);
+        if (cost <= 0)
+            return true;                    // 读不到成本：不假装能算，交给核心判
+        return int(bot->GetPower(POWER_MANA)) >= cost;
+    }
+
+    // 该德鲁伊这一 tick **应该**处于的形态（稳定角色口径，与“当前形态”无关）：
+    //   · 平衡 = 枭兽；野性 = 按 prepRole（没证据时沿用历史默认猫）；恢复 = 只保住已有/正在恢复的树形态；
+    //   · 技能没学会 ⇒ FORM_NONE（不假装能变，也不把“没学”当失败）。
+    ShapeshiftForm DrWantedForm(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !m)
+            return FORM_NONE;
+        if (m->spec == Spec::Balance)
+            return SpellId(ai, bot, m, "moonkin form", false) ? FORM_MOONKIN : FORM_NONE;
+        if (m->spec == Spec::Restoration)
+        {
+            // 树形态只在“已经在这个形态里 / 我们为补 buff 主动脱了它”时补回，不主动新增
+            //   （治疗图的 HealPrep 仍按 HealCfg.form 维护，口径不重复）。
+            if (!SpellId(ai, bot, m, "tree of life", false))
+                return FORM_NONE;
+            return (bot->GetShapeshiftForm() == FORM_TREE || m->prepOrigForm == uint8(FORM_TREE))
+                ? FORM_TREE : FORM_NONE;
+        }
+        if (m->spec == Spec::Feral)
+        {
+            uint8 role = DrResolveRole(ai, m);
+            if (role == 0)
+                role = 1;                   // 一点证据都没有时沿用历史默认（野性=猫）；熊只认正面证据
+            if (role == 2)
+                return SpellId(ai, bot, m, "dire bear form", false) ? FORM_DIREBEAR
+                    : (SpellId(ai, bot, m, "bear form", false) ? FORM_BEAR : FORM_NONE);
+            return SpellId(ai, bot, m, "cat form", false) ? FORM_CAT : FORM_NONE;
+        }
+        return FORM_NONE;
+    }
+
+    // 引擎为**走位**挂的形态（旅行/水栖/飞行）：准备层不抢 ——
+    //   否则会变成“引擎上旅行形态 → 我们每 tick 脱形态”的来回。
+    bool DrIsTravelForm(ShapeshiftForm form)
+    {
+        return form == FORM_TRAVEL || form == FORM_AQUA
+            || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC;
+    }
+
+    // 当前形态是不是“角色形态”（猫/熊/枭兽/树）。走位形态永远不算；
+    //   没有目标形态（want=FORM_NONE）时，非走位形态都可以摘（喝水/补 buff 用）。
+    bool DrInRoleForm(ShapeshiftForm want, ShapeshiftForm cur)
+    {
+        if (DrIsTravelForm(cur))
+            return false;
+        if (want == FORM_NONE)
+            return true;
+        if (want == FORM_DIREBEAR)
+            return cur == FORM_DIREBEAR || cur == FORM_BEAR;   // 熊的两种形态都算角色形态
+        return want == cur;
+    }
+
+    // 包里有没有能喝的（与 `DrinkAction::Execute` 同一份判据：`inventory items` 的 "drink" 组）。
+    //   只为“喝水要先脱形态”这一步服务；`BOT_CHEATS=item` 时饮水走作弊法术，不需要包里有水。
+    bool DrHasDrink(PlayerbotAI* ai)
+    {
+        if (!ai || !ai->GetAiObjectContext())
+            return false;
+        auto* items = ai->GetAiObjectContext()->GetValue<std::list<Item*>>("inventory items", "drink");
+        if (!items)
+            return false;
+        std::list<Item*> const list = items->Get();
+        return !list.empty();
+    }
+
     // 这一 tick 该不该按坦克图跑（`Spec` 里 Protection 同时是战士/圣骑士 ⇒ 必须看职业）。
     TankKind TankKindOf(PlayerbotAI* ai, BotMem* m)
     {
@@ -12654,11 +13617,12 @@ namespace ai
             return TankKind::None;
         if (bot->getClass() == CLASS_WARRIOR && m->spec == Spec::Protection)
             return TankKind::WarriorProt;
-        // 野性只有一个 Spec 值（猫/熊共用 Feral）⇒ 按"当前是不是熊形态"区分（站长口径）：
-        //   不为熊新造 Spec，也不另写一套 FSM。场景/副本里开打前可能还在人形（要先变熊）
-        //   ⇒ `IsScenarioTank()` 让这一轮直接按坦克图跑，由 Prep 负责变熊。
+        // 野性只有一个 Spec 值（猫/熊共用 Feral）⇒ 按**稳定角色**区分（站长口径）：
+        //   不为熊新造 Spec，也不另写一套 FSM。`DrResolveRole()` 把“当前熊形态 / 场景坦克 /
+        //   真实坦克职责 / 已记录的熊角色”合成一个判据 —— 熊脱形态喝水/补 buff 后仍然是熊
+        //   （否则 TankKindOf 跟着形态一起丢，准备层会把坦克变猫）。
         if (bot->getClass() == CLASS_DRUID && m->spec == Spec::Feral
-            && (TankIsBearForm(bot) || IsScenarioTank(bot->GetGUIDLow())))
+            && DrResolveRole(ai, m) == 2)
             return TankKind::Bear;
         // [2026-11-01 站长口径] **防护骑**：`Spec::Protection` 同时是战士/圣骑士 ⇒ 必须看职业。
         //   惩戒骑是 `Spec::Retribution`（走 TickRetFsm），两个分支互斥、谁也不进谁的图。
@@ -12768,14 +13732,14 @@ namespace ai
     }
 
     // 圣印（审判的弹药）：任意一种圣印挂着就算"有"（审判给的是当前圣印的那一发）
-    bool PalAnySealUp(PlayerbotAI* ai, Player* bot, BotMem* m)
+    bool PalAnySealUp(PlayerbotAI* ai, Player* bot, BotMem* m, int minRemaining = 0)
     {
         static char const* kSeals[] = {
             "seal of righteousness", "seal of wisdom", "seal of command", "seal of blood",
             "seal of vengeance", "seal of the crusader", "seal of justice", "seal of light"
         };
         for (char const* n : kSeals)
-            if (PalBuffUp(ai, bot, m, n))
+            if (minRemaining > 0 ? TargetAuraRemain(ai, bot, m, n, bot) > minRemaining : PalBuffUp(ai, bot, m, n))
                 return true;
         return false;
     }
@@ -12916,6 +13880,14 @@ namespace ai
     {
         if (!m || !s.bot)
             return false;
+#ifndef MANGOSBOT_TWO
+        // TBC Divine Protection (498/5573) is immunity, not Wrath's damage
+        // reduction. Do not drop dungeon-tank aggro at the projected 35% floor.
+        if (std::string(name) == "divine protection" && s.bot->IsInWorld() &&
+            s.bot->GetMap()->IsDungeon() && s.bot->GetGroup() && s.bot->IsInCombat() &&
+            PlayerbotAI::IsTank(s.bot) && s.bot->GetHealthPercent() > 5.0f)
+            return false;
+#endif
         uint32 const id = SpellId(ai, s.bot, m, name, false);
         auto noteFail = [&](char const* why, int result)
         {
@@ -12998,9 +13970,9 @@ namespace ai
         // ② 神圣之盾：**移出 Maintain** —— [2026-11-02 站长口径] 神圣之盾统一由准备/维护入口
         //   （`TickPrepCore` → paladin/Protection 的 `holy shield` 行）负责，判据只有一份，
         //   避免两处各判一次、以后漂移（两条判据同时命中时靠 GCD 挡住，但那是巧合不是设计）。
-        // ③ 复仇者之盾：弹射由法术自身处理；蓝紧时停
-        if (!acted && !lowMana && CastFirst(ai, m, s, { "avenger's shield" }))
-            acted = true;
+        // ③ 复仇者之盾：**移出 Maintain** —— [2026-11-08 站长口径] 它是**拉怪起手**，
+        //   不能被输出循环消耗 CD（实测：一场里 202 次命中/23.8% 伤害，拉下一波时永远 NOT_READY，
+        //   坦克只能站在聚怪点等 CD，整组停死）。拉怪由 PullStrategy 负责出手，这里不再施放。
         // ④ 圣印没挂就先挂（审判必须有圣印，否则核心直接拒）
         if (!acted && !PalAnySealUp(ai, s.bot, m) && TryCastSelf(ai, m, s, "seal of righteousness"))
             acted = true;
@@ -13013,6 +13985,64 @@ namespace ai
         if (!acted && PalKeepBuff(ai, m, s, "seal of righteousness"))
             acted = true;
         return acted;
+    }
+
+    // ==========================================================================
+    // [2026-11-08 站长口径·坦克焦点] 换焦点 = snapshot + 实际 victim 一起动，缺一不可。
+    // --------------------------------------------------------------------------
+    // 病根（本轮引入）：Pickup/Taunt 只写了 `s.target = pick/lost`：
+    //   · `s.dist` / `s.targetHp` 还是**上一只怪**的读数 ⇒ Maintain 里所有按距离/血量算的判据
+    //     （射程、斩杀/DoT、`s.dist > ...`）都在按错的数值算；
+    //   · `bot->GetVictim()` 没跟着换 ⇒ 白字挥砍还打在旧目标上，"嘲讽失败 → 继续打仇恨"
+    //     有一半落在错的怪身上（正在打队友的那只反而没人接）。
+    // 做法：三项（target / targetHp / dist）当场重算；300ms 的计数与仇恨缓存是"对当前目标"的
+    //   口径（`scanCacheTarget` 指纹）⇒ 换目标必须让它立刻失效；
+    //   再用核心 `Unit::Attack()` 把 victim 切过去（与引擎/真人点攻击同一条路径）。
+    //   换 victim 失败时按核心的不对称处置：`_removeAttacker()` 清掉"我还挂在它攻击者集合里"
+    //   的残留，再 Attack 一次 —— 与 prio5 抢占里那段 AttackStop 重试同一个根因。
+    //   ⚠ 不用 `AttackStop(false, true)`：那会无差别打断读条（坦克自己不读治疗，但没必要开这个口子）。
+    // ==========================================================================
+    static bool TankFocusTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* tgt)
+    {
+        Player* bot = s.bot;
+        if (!bot || !tgt || !tgt->IsAlive() || !tgt->IsInWorld())
+            return false;
+        if (!bot->IsInWorld() || !bot->GetMap() || bot->GetMap() != tgt->GetMap())
+            return false;
+
+        s.target = tgt;
+        s.targetHp = tgt->GetHealthPercent();
+        s.dist = bot->GetDistance(tgt);
+        // [2026-11-08 站长口径] 坦克选中的目标 = **全队集火点**（集火是团队行为，
+        //   不是每个 bot 各自抢）。其余 DPS 只跟随这个点，且仍受仇恨门约束。
+        PublishGroupFocus(bot->GetMap(), tgt, WorldTimer::getMSTime());
+        m->scanCacheValid = false;
+        m->scanCacheTarget = ObjectGuid();
+
+        // The movement/attack engine reads its own target value. Repair it even
+        // when the actual victim has already switched to the rescue target.
+        Unit* const previous = bot->GetVictim();
+        if (previous && previous != tgt)
+            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target", previous->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", tgt->GetObjectGuid());
+        bot->SetSelectionGuid(tgt->GetObjectGuid());
+
+        if (bot->GetVictim() == tgt)
+            return true;
+        if (bot->IsMounted())
+            return false;
+
+        bool const melee = IsMeleeSpec(m->spec);
+        if (bot->Attack(tgt, melee))
+            return true;
+
+        if (Unit* old = bot->GetVictim())
+        {
+            bot->MeleeAttackStop(old);      // 停挥砍（保留 old 的 m_attacking 语义由 AttackStop 收尾）
+            bot->AttackStop();
+        }
+        tgt->_removeAttacker(bot);
+        return bot->Attack(tgt, melee);
     }
 
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -13038,7 +14068,7 @@ namespace ai
         // 敌人列表与 pack 统计/场景目标同一份过滤：假人场景只有"声明过的假人"，
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
-        CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds);
+        CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
 
         // [2026-11-02 修·副本加怪接管] `tank_pickup_adds`（默认 1）：
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。
@@ -13050,6 +14080,10 @@ namespace ai
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
         Unit* rescue = nullptr;     // 正在打队友、却不在我身上的怪（优先接管）
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
+        // [2026-11-08 站长口径] 坦克接管目标**按优先级表排序**，不能只看距离：
+        //   实测 557：召唤者 18313(priority=3) 站在坦克 2 码外 962 秒没被选中，
+        //   坦克一直去接管 0 优先级的召唤物 ⇒ 召唤者无限供货。
+        int lostTier = -1, freshTier = -1, rescueTier = -1;
         for (Unit* u : adds)
         {
             if (!u || !u->IsAlive())
@@ -13062,22 +14096,36 @@ namespace ai
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
             float const mine = u->getThreatManager().getThreat(bot);
             float const d = bot->GetDistance(u);
+            int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             // [2026-11-02 修] victim 是队友（友方玩家）且不是我 ⇒ 这只怪正在打队友。
-            if (tankPickupAdds >= 1.0)
+            // [2026-11-08] **候选一律算**（与 `tank_pickup_adds` 开关解耦）：开关只决定
+            //   "要不要为 rescue 进 Pickup"；嘲讽失败后的回落也要知道谁是救援目标。
             {
                 Unit* const v = u->GetVictim();
                 Player* const pv = (v && v->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(v) : nullptr;
-                if (pv && pv != bot && bot->IsFriend(pv) && d < rescueDist)
+                if (pv && pv != bot && bot->IsFriend(pv)
+                    && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
                 {
+                    rescueTier = tier;
                     rescueDist = d;
                     rescue = u;
                 }
             }
             if (mine > 0.0f)
             {
-                if (d < lostDist) { lostDist = d; lost = u; }
+                if (tier > lostTier || (tier == lostTier && d < lostDist))
+                {
+                    lostTier = tier;
+                    lostDist = d;
+                    lost = u;
+                }
             }
-            else if (d < freshDist) { freshDist = d; fresh = u; }
+            else if (tier > freshTier || (tier == freshTier && d < freshDist))
+            {
+                freshTier = tier;
+                freshDist = d;
+                fresh = u;
+            }
         }
 
         // ---- ① Prep：姿态 / 形态 / 长 buff（没有敌人也要补，开打前先站对）----
@@ -13187,6 +14235,9 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
+                // [2026-11-08] 焦点必须 snapshot 与实际 victim 同时切（见 `TankFocusTarget()`）：
+                //   原来只写 `s.target`，距离/血量还是上一只怪的读数、白字还打在旧目标上。
+                TankFocusTarget(ai, m, s, pick);
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
                 if (pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
@@ -13219,8 +14270,9 @@ namespace ai
                 }
                 else if (kind == TankKind::PaladinProt)
                 {
-                    if (CastFirst(ai, m, s, { "avenger's shield" }, pick)) { ++m->tankPickups; acted = true; }
-                    else if (CastFirst(ai, m, s, { "judgement" }, pick)) { ++m->tankPickups; acted = true; }
+                    // [2026-11-08 站长口径] 复仇者之盾只做拉怪起手，不在这里抢 CD：
+                    //   拾取阶段直接用审判，够不到就交给上层走位接触。
+                    if (CastFirst(ai, m, s, { "judgement" }, pick)) { ++m->tankPickups; acted = true; }
                 }
                 else if (CastFirst(ai, m, s, { "faerie fire (feral)" }, pick)) { ++m->tankPickups; acted = true; }
                 // ③ 拉不到（没远程/够不着）：按常规仇恨打，交给上层走位去接触
@@ -13235,6 +14287,8 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
+                // [2026-11-08] 焦点切到"正在打别人的那只"，snapshot 三项 + 实际 victim 一起同步。
+                TankFocusTarget(ai, m, s, lost);
                 // **只对"确实在打别人"的目标嘲讽**（站点口径：对已经在自己身上的目标无效）
                 if (kind == TankKind::PaladinProt)
                 {
@@ -13260,7 +14314,12 @@ namespace ai
                     acted = true;
                     break;
                 }
-                // 嘲讽在 CD / 没学会：继续把仇恨打上去（嘲讽不是唯一手段）
+                // [2026-11-08] 嘲讽放不出（CD / 没学会 / 免疫 / 超距）时**不能空转**：
+                //   如果还有"正在打队友"的怪（rescue，参数关掉 Pickup 时它仍然会被算出来），
+                //   把焦点切给**那只**（这才叫切救援目标），否则继续把仇恨打回 lost 身上
+                //   （lost 的威胁本来就在我这儿，打回来比换目标快）。
+                //   无论哪一支，都走一次 `TankFocusTarget()` ⇒ 距离/血量/victim 与目标一致。
+                TankFocusTarget(ai, m, s, (rescue && rescue != lost) ? rescue : lost);
                 st = State::Maintain;
                 break;
 
@@ -13392,13 +14451,8 @@ namespace ai
     //       `m_fsmCastLock = fsmOwnsBot && (bot->IsInCombat() || bot->GetVictim())`
     //   返回 true 只合上**施法**闸门（动作层 EngineCastGuardListener + 出口层 CastSpell），
     //   引擎这一 tick 照跑 DoNextAction ⇒ 走位/追击/平砍/上马/拾取/交易全不受影响（不用 Hold）。
-    //   mode=0~4 **一个字节不改**：返回 `handled && SkipEngine()`，与 dd09509d 之前完全一致
-    //   （副本里 SkipEngine 恒假 ⇒ 引擎照常施法；假人场景里照旧由状态机独占）。
-    //   参数（tune 文件，逐 bot 可覆盖）：
-    //     fsm_own_cast_combat = 1（默认）0 ⇒ 战斗中也按旧行为（引擎可施法）
-    //     fsm_own_cast_ooc    = 0（默认）1 ⇒ 脱战也占闸（⚠ 目前 PlayerbotAI 的闸门只在
-    //         `inCombat||victim` 时合上，所以 1 在这里**不会**真的挡住脱战施法；要生效需在
-    //         PlayerbotAI::UpdateAIInternal 的闸门条件里补一个 dpsfsm 的脱战问询，属另一个文件）
+    //   FSM is the single combat decision path; in combat it owns spell decisions while the engine retains movement and utility actions.
+    //   No tune-file or per-bot ownership override exists.
     //   统计：`[FSM-CAST] bot=.. fsm=.. engine=.. blocked=.. inCombat=..`（每 bot 30 秒一条）
     //     fsm     = 状态机本段成功施法次数（BotMem::castCount 差值）
     //     engine  = 本段总成功施法（Player::botSpellCounts 求和差值）− fsm（引擎侧实放，近似）
@@ -13492,7 +14546,8 @@ namespace ai
     //      继续常规循环（Decline 在这里 = 本 tick 不占 GCD，不是把施法权让给引擎）。
     //   ⑥ 开关：`prep_enable`（默认 1；0 = 关掉本入口）。返回 Acted 只在**真的放出了技能**时。
     // ==========================================================================
-    ai::dpsfsm::TickResult TickPrepCore(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool inCombat)
+    ai::dpsfsm::TickResult TickPrepCore(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool inCombat,
+        bool combatWindow, bool* pending)
     {
         using ai::dpsfsm::TickResult;
 
@@ -13545,15 +14600,72 @@ namespace ai
             return SpellId(ai, bot, m, item, false) != 0;
         };
         // 自身准备项：放失败 → 5 秒退避后**继续尝试**（不放弃），并每 10 秒一条根因日志
+        auto admitted = [&](char const* item) -> bool
+        {
+            // Keep finite buffs of at most two minutes for imminent combat.
+            // Persistent stances/auras work in both windows. Long finite buffs are
+            // expedition tasks and must not consume combat-maintenance GCDs.
+            if (strcmp(item, "stealth") == 0)
+                return combatWindow;
+            // Five-second active blocking belongs to actual incoming attacks, not
+            // a party readiness acknowledgement that could outlive the effect.
+            if (strcmp(item, "shield block") == 0 && !inCombat)
+                return false;
+            uint32 const id = SpellId(ai, bot, m, item, false);
+            SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            int32 const duration = info ? GetSpellDuration(info) : 0;
+            if (inCombat)
+                // Charged shields can be consumed well before their nominal long duration.
+                return duration <= 120000 || (info && info->procCharges > 0);
+            return combatWindow || duration <= 0 || duration > 120000;
+        };
+        auto markPending = [&]() { if (pending) *pending = true; };
         auto prepSelf = [&](char const* item) -> bool
         {
+            if (!admitted(item))
+                return false;
+            if (strcmp(item, "shield block") == 0 || strcmp(item, "holy shield") == 0)
+            {
+                Item* shield = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+                if (!shield || shield->GetProto()->InventoryType != INVTYPE_SHIELD)
+                {
+                    prepLog(item, "noitem");
+                    return false; // Optional shield ability is not a cooldown/mana wait.
+                }
+            }
+            if (!inCombat && bot->GetPowerType() == POWER_RAGE)
+            {
+                uint32 const id = SpellId(ai, bot, m, item, false);
+                SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+                if (info && info->powerType == POWER_RAGE)
+                {
+                    Spell check(bot, info, false);
+                    if (check.CheckPower(true) == SPELL_FAILED_NO_POWER)
+                    {
+                        // Rage does not regenerate while standing outside combat.
+                        // Use the real resource generator when safe; otherwise this
+                        // item is deferred until engagement, never a passive wait.
+                        if (combatWindow && bot->GetHealthPercent() >= 50.0f && learned("bloodrage")
+                            && TryCastSelf(ai, m, s, "bloodrage"))
+                        {
+                            PrepNoteOk(m, "bloodrage");
+                            prepLog("bloodrage", nullptr);
+                            return true;
+                        }
+                        prepLog(item, "resource-on-engage");
+                        return false;
+                    }
+                }
+            }
             if (blocked(item))
             {
+                markPending();
                 prepLog(item, "cooldown");
                 return false;
             }
             if (!TryCastSelf(ai, m, s, item))
             {
+                markPending();
                 // [2026-11-02 站长口径] **瞬时未就绪（GCD 差一点）不能退避**：
                 //   原来先写 prepFailAt 再判瞬时 ⇒ 明明是"下 tick 就能放"，却被 5 秒退避挡住，
                 //   表现成"形态一直放不出来"。顺序改成：先判瞬时 ⇒ 记 cooldown、不写退避、下 tick 立刻重试。
@@ -13582,10 +14694,23 @@ namespace ai
             }
             return prepSelf(item);
         };
-        // 缺才补：自己身上已经有这个光环 ⇒ 跳过（reason=aura）
+        auto prepAuraUp = [&](char const* item, Unit* unit) -> bool
+        {
+            if (!combatWindow || inCombat)
+                return AuraStacks(ai, bot, m, item, unit) > 0;
+            uint32 const id = SpellId(ai, bot, m, item, false);
+            SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            int32 const duration = info ? GetSpellDuration(info) : 0;
+            // A window acknowledgement must cover the next opening, not an aura
+            // that expires on the next tick. Never request an unachievable margin.
+            int32 const margin = duration > 120000 ? 30000 :
+                (duration > 0 ? std::min<int32>(5000, duration / 4) : 0);
+            return TargetAuraRemain(ai, bot, m, item, unit) > margin;
+        };
+        // 缺才补；临战回执还要求光环剩余时间足以覆盖起手。
         auto prepBuff = [&](char const* item) -> bool
         {
-            if (AuraStacks(ai, bot, m, item, bot) > 0)
+            if (prepAuraUp(item, bot))
             {
                 prepLog(item, "aura");
                 return false;
@@ -13599,18 +14724,21 @@ namespace ai
         //   reason=range/aura，不占 GCD；连续 3 次放失败同样走"放弃"（与形态同一套）。
         auto prepGroupBuff = [&](char const* item) -> bool
         {
-            if (blocked(item))
-            {
-                prepLog(item, "cooldown");
+            if (!admitted(item))
                 return false;
-            }
             if (!learned(item))
             {
                 prepLog(item, "notlearned");
                 return false;
             }
-            if (AuraStacks(ai, bot, m, item, bot) == 0)
+            if (!prepAuraUp(item, bot))
             {
+                if (blocked(item))
+                {
+                    markPending();
+                    prepLog(item, "cooldown");
+                    return false;
+                }
                 if (TryCastSelf(ai, m, s, item))
                 {
                     m->prepFailAt.erase(item);
@@ -13618,12 +14746,13 @@ namespace ai
                     prepLog(item, nullptr);
                     return true;
                 }
-                m->prepFailAt[item] = now;
+                markPending();
                 if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
                 {
                     prepLog(item, "cooldown");
                     return false;
                 }
+                m->prepFailAt[item] = now;
                 uint32 const fails = ++m->prepFails[item];
                 PrepLogCastFail(ai, m, s, item, fails, State::Prep);
                 prepLog(item, "castfailed");
@@ -13638,13 +14767,23 @@ namespace ai
                     if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
                         || member->GetMap() != bot->GetMap())
                         continue;
-                    if (AuraStacks(ai, bot, m, item, member) > 0)
+                    if (prepAuraUp(item, member))
                         continue;
-                    // 够不着（> 30 码）⇒ 这个目标不占 GCD（不能每 tick 去撞 OUT_OF_RANGE）
+                    // 够不着（> 30 码）⇒ 这个目标不占 GCD（不能每 tick 去撞 OUT_OF_RANGE）。
+                    //   [2026-11-05 修复] **远处成员不记 pending**：够不着的目标在本窗口根本补不上，
+                    //   记 pending 会让战斗准备回执永远不 ready（`TickInner` 的 ready 要求 !pending），
+                    //   队伍就卡在 fsm-pending 上——这与德鲁伊“脱形态→补不到→回形态”是同一个死锁。
+                    //   走近后下一轮 prep 会照常补；这里只留 reason=range 的痕迹。
                     if (bot->GetDistance(member) > 30.0f)
                     {
                         allTooFar = true;
                         continue;
+                    }
+                    if (blocked(item))
+                    {
+                        markPending();
+                        prepLog(item, "cooldown");
+                        return false;
                     }
                     if (TryCast(ai, m, s, item, member))
                     {
@@ -13653,12 +14792,13 @@ namespace ai
                         prepLog(item, nullptr);
                         return true;
                     }
-                    m->prepFailAt[item] = now;
+                    markPending();
                     if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
                     {
                         prepLog(item, "cooldown");
                         return false;
                     }
+                    m->prepFailAt[item] = now;
                     uint32 const fails = ++m->prepFails[item];
                     PrepLogCastFail(ai, m, s, item, fails, State::Prep);
                     prepLog(item, "castfailed");
@@ -13667,6 +14807,33 @@ namespace ai
             }
             // 自己已有、队伍里没有可施法目标 ⇒ 这一项没事可做（不占 GCD）
             prepLog(item, allTooFar ? "range" : "aura");
+            return false;
+        };
+
+        // [2026-11-05 修复·德鲁伊准备形态死锁] **MoTW 缺口**：自己或“够得着”的队友缺野性印记。
+        //   过滤与 `prepGroupBuff()` **同一组**（活着 / 同图 / 非自己 / 30 码内），外加 LOS：
+        //   够不着或看不见的目标**不算缺口** —— 远处成员绝不能把德鲁伊推进
+        //   “脱形态 → 补不到 → 回形态 → 再脱”的无限来回；他们靠近后下一轮 prep 自然会补。
+        //   判据本身复用 `prepAuraUp()`（与 `prepGroupBuff()` 共用同一份光环/剩余时间口径）。
+        auto drMotWNeeded = [&]() -> bool
+        {
+            if (!prepAuraUp("mark of the wild", bot))
+                return true;
+            Group* group = bot->GetGroup();
+            if (!group)
+                return false;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                    || member->GetMap() != bot->GetMap())
+                    continue;
+                if (prepAuraUp("mark of the wild", member))
+                    continue;
+                if (bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member))
+                    continue;                 // 够不着/看不见：本窗口补不上，不算“待补”
+                return true;
+            }
             return false;
         };
 
@@ -13703,49 +14870,93 @@ namespace ai
                 break;
             }
 
-            // ---------------- 德鲁伊：形态（鸟=枭兽 / 猫=猫 / 熊=巨熊）→ 野性印记 ----------------
+            // ---------------- 德鲁伊：MotW 先于形态 → 形态（鸟=枭兽 / 猫=猫 / 熊=巨熊）→ 队伍印记 ----
+            //   [2026-11-05 修复·准备形态死锁] 本服 MotW 的 SpellTemplate.Attributes 含
+            //   `SPELL_ATTR_NOT_SHAPESHIFT(0x10000)`，而 `CastChecked()`/核心施法**不自动脱形态**
+            //   ⇒ 旧顺序“先形态、后 MotW”一旦已经处于形态里就永远补不上（每 tick pending、
+            //   每 5 秒一条 castfailed，队伍回执永远不 ready）。
+            //   新顺序（只在脱战层）：有形态先**记住原形态并摘掉**，下一 tick 补 MotW，
+            //   补上后再按**稳定角色**（prepRole，不是 FORM_NONE）回原形态；一次一个 native 动作。
+            //   战斗中形态优先（不做“为 buff 脱形态”），见 `DrResolveRole()` 上面的取舍说明。
             case CLASS_DRUID:
             {
-                if (m->spec == Spec::Balance)
+                ShapeshiftForm const want = DrWantedForm(ai, m);
+                ShapeshiftForm const cur = bot->GetShapeshiftForm();
+                bool const motwLearned = learned("mark of the wild");
+                bool const motwGap = motwLearned && !inCombat && drMotWNeeded();
+
+                if (motwGap && (cur == FORM_NONE || DrInRoleForm(want, cur)))
                 {
-                    if (bot->GetShapeshiftForm() == FORM_MOONKIN || DrHasAuraByName(bot, "moonkin form"))
-                        prepLog("moonkin form", "aura");
-                    else if (learned("moonkin form") && prepSelf("moonkin form"))
-                        return TickResult::Acted;
-                    else if (!learned("moonkin form"))
-                        prepLog("moonkin form", "notlearned");
-                }
-                else if (m->spec == Spec::Feral)
-                {
-                    // 坦克场景 / 已经是熊 ⇒ 熊形态，否则猫形态（与 TickTankFsm 的派发判据同一份）
-                    bool const bear = IsScenarioTank(bot->GetGUIDLow())
-                        || bot->GetShapeshiftForm() == FORM_BEAR
-                        || bot->GetShapeshiftForm() == FORM_DIREBEAR
-                        || DrHasAuraByName(bot, "dire bear form")
-                        || DrHasAuraByName(bot, "bear form");
-                    if (bear)
+                    if (cur != FORM_NONE)
                     {
-                        if (bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR)
-                            prepLog("dire bear form", "aura");
-                        else if (learned("dire bear form") && prepSelf("dire bear form"))
-                            return TickResult::Acted;
-                        else if (learned("bear form") && prepSelf("bear form"))
-                            return TickResult::Acted;
-                        else if (!learned("dire bear form") && !learned("bear form"))
-                            prepLog("dire bear form", "notlearned");
+                        ShapeshiftForm const restore = (want != FORM_NONE) ? want : cur;
+                        // 回原形态要花的蓝（形态按基础法力百分比收费，见 `DrPowerCost()`）必须先留够；
+                        //   不够就留在形态里、把 MotW 记 pending，交给上面的恢复层（饮水）——
+                        //   绝不在蓝不够时反复脱/穿形态，把 35% 基础法力白烧掉。
+                        if (!DrCanAffordForm(ai, m, restore))
+                        {
+                            markPending();
+                            prepLog("mark of the wild", "mana");
+                            break;
+                        }
+                        m->prepOrigForm = uint8(restore);
+                        bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                        // native 动作不是施法 ⇒ **不写 castThisTick / m->castCount**：
+                        //   `DidCastThisTick()` 仍为 false，走位/喝水照旧归引擎；返回 Acted
+                        //   只表示“这一手由状态机决定”。
+                        prepLog("mark of the wild", "form-off");
+                        return TickResult::Acted;
+                    }
+                    // 已经在人形：补 MotW（自己 → 够得着的队友，一次一个目标）。
+                    if (prepGroupBuff("mark of the wild"))
+                        return TickResult::Acted;
+                    // 补不上/够不着 ⇒ `pending` 已由 prepGroupBuff 记下（不错报 ready）；
+                    //   保持人形等下一 tick 重试 —— 回形态只会让 MotW 再次 NOT_SHAPESHIFT。
+                    break;
+                }
+
+                // ---- 形态维护（按稳定角色；判据不看“现在是不是没形态”）----
+                if (want != FORM_NONE && cur != want)
+                {
+                    // 回形态要花的蓝不够 ⇒ 记 pending，让恢复层先把蓝拉起来（同一份 DrPowerCost 口径）。
+                    if (!inCombat && !DrCanAffordForm(ai, m, want))
+                    {
+                        markPending();
+                        prepLog(DrFormSpellName(want), "mana");
+                    }
+                    else if (prepSelfIfLearned(DrFormSpellName(want)))
+                    {
+                        // 树形态是“保住/补回”的临时意图；猫/熊/枭兽由 prepRole / 专精长期决定。
+                        m->prepOrigForm = (want == FORM_TREE) ? uint8(FORM_NONE) : uint8(want);
+                        return TickResult::Acted;
                     }
                     else
                     {
-                        if (bot->GetShapeshiftForm() == FORM_CAT || DrHasAuraByName(bot, "cat form"))
-                            prepLog("cat form", "aura");
-                        else if (learned("cat form") && prepSelf("cat form"))
-                            return TickResult::Acted;
-                        else if (!learned("cat form"))
-                            prepLog("cat form", "notlearned");
+                        // 形态没补上（GCD/冷却/蓝不够…）⇒ 这一项仍是**待补**：回执不能算 ready。
+                        //   不记退避、不放弃，下一 tick 继续试（与其它准备项同一口径）。
+                        markPending();
                     }
                 }
-                if (prepGroupBuff("mark of the wild"))
-                    return TickResult::Acted;
+                else if (want != FORM_NONE)
+                {
+                    prepLog(DrFormSpellName(want), "aura");
+                }
+                else
+                {
+                    char const* const expected = (m->spec == Spec::Balance) ? "moonkin form"
+                        : (m->spec == Spec::Restoration) ? "tree of life"
+                        : (m->prepRole == 2) ? "dire bear form" : "cat form";
+                    if (!learned(expected))
+                        prepLog(expected, "notlearned");
+                }
+
+                // 走到这里：要么本来就没有 MotW 缺口（reason=aura）；要么缺口还在、但当前是
+                //   引擎挂的旅行/水栖/飞行形态（reason=form）—— 先让形态路径/引擎处理，
+                //   等它变回角色形态的下一 tick 再补 MotW（不在走位形态上反复脱/穿）。
+                //   远处或 LOS 挡住的队友不构成缺口（本窗口补不上）。
+                //   战斗中 `admitted()` 本来就不收长 buff ⇒ 连日志都不打（免得每 10 秒一条噪声）。
+                if (motwLearned && !inCombat)
+                    prepLog("mark of the wild", motwGap ? "form" : "aura");
                 break;
             }
 
@@ -13771,7 +14982,7 @@ namespace ai
             // ---------------- 萨满：四槽图腾（复用现成那套）→ 护盾 → 武器附魔（增强）----------------
             case CLASS_SHAMAN:
             {
-                if (m->spec == Spec::Elemental || m->spec == Spec::Enhancement)
+                if (m->spec == Spec::Elemental || m->spec == Spec::Enhancement || m->spec == Spec::Restoration)
                 {
                     // ⚠ 图腾**不重写**：脱战直接复用 `ShTickTotemsPrep()`（三系口径/记账/日志都在里面）；
                     //   战斗中图腾由萨满自己的战斗图（`ShTotemNeed` 的四条判据）维护 —— 这里不插，
@@ -13780,7 +14991,7 @@ namespace ai
                     {
                         prepLog("totems", "fsm");
                     }
-                    else if (ShTickTotemsPrep(ai, m, s))
+                    else if (combatWindow && ShTickTotemsPrep(ai, m, s, pending))
                     {
                         prepLog("totems", nullptr);
                         return TickResult::Acted;
@@ -13790,18 +15001,9 @@ namespace ai
                         prepLog("totems", "aura");
                     }
                 }
-                if (m->spec == Spec::Elemental)
+                if (char const* shield = ai::PreferredShamanShield(ai, m->spec == Spec::Elemental))
                 {
-                    if (ShLightningShieldStacks(ai, m, s) > 0)
-                        prepLog("lightning shield", "aura");
-                    else if (learned("lightning shield") && prepSelf("lightning shield"))
-                        return TickResult::Acted;
-                    else if (!learned("lightning shield"))
-                        prepLog("lightning shield", "notlearned");
-                }
-                else if (m->spec == Spec::Enhancement || m->spec == Spec::Restoration)
-                {
-                    if (prepBuff("water shield"))
+                    if (prepBuff(shield))
                         return TickResult::Acted;
                 }
                 if (m->spec == Spec::Enhancement)
@@ -13824,7 +15026,7 @@ namespace ai
             // ---------------- 圣骑：圣印（按专精）→ 光环（已有不换）→ 祝福 ----------------
             case CLASS_PALADIN:
             {
-                if (!PalAnySealUp(ai, bot, m))
+                if (!PalAnySealUp(ai, bot, m, combatWindow ? 5000 : 0))
                 {
                     char const* seal = "seal of righteousness";
                     if (m->spec == Spec::Retribution)
@@ -13906,7 +15108,9 @@ namespace ai
                     else if (!learned(stanceName))
                         prepLog(stanceName, "notlearned");
                 }
-                if (prepGroupBuff("battle shout"))
+                // A self-centred party aura is cast once on its caster, not once per
+                // member out of its effect radius (which can never satisfy that member).
+                if (prepBuff("battle shout"))
                     return TickResult::Acted;
                 break;
             }
@@ -14020,7 +15224,8 @@ namespace ai
                         && prepBuff("demon skin"))
                         return TickResult::Acted;
                 }
-                if (!PetPresent(s))
+                // [2026-11-08] 恶魔牺牲在身 ⇒ 跳过"补宠"整段（补宠会驱散增益，见 SummonPetIfNeeded）。
+                if (!PetPresent(s) && !WarlockSacrificeActive(ai, m, s))
                 {
                     char const* const petName = (m->spec == Spec::Demonology)
                         ? "summon felguard" : "summon imp";
@@ -14039,6 +15244,16 @@ namespace ai
                 else
                 {
                     prepLog("pet", "aura");
+                }
+                // [2026-11-08] **准备阶段就交牺牲**：0/21/40 的恶魔牺牲是开怪前
+                //   把宠物换成 30 分钟增益；等进战斗再由 TickWarlockFsmCore 交会
+                //   撞上群怪 Aoe/开场攒仇恨。这里按同一份 `WarlockCanSacrifice()`
+                //   判据（学会 + 宠物在场 + 不是刚召唤的 8 秒），成功即占一个 GCD。
+                if (WarlockCanSacrifice(ai, m, s, now)
+                    && TryCastPet(ai, m, s, "demonic sacrifice"))
+                {
+                    prepLog("demonic sacrifice", nullptr);
+                    return TickResult::Acted;
                 }
                 // 灵魂链接（学会了、有宠物、光环不在才放）
                 if (learned("soul link"))
@@ -14059,9 +15274,331 @@ namespace ai
     }
 
     // [2026-11-02 站长口径] **Prep 层**（脱战 / 场景准备窗口）：整张表逐项补齐。
-    ai::dpsfsm::TickResult TickPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    ai::dpsfsm::TickResult TickPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool combatWindow = false)
     {
-        return TickPrepCore(ai, m, s, false);
+        return TickPrepCore(ai, m, s, false, combatWindow);
+    }
+
+    // Shared resource task: both expedition and imminent-combat preparation use it.
+    // Keep the engine's existing drink action available; never stand up to buff while
+    // recovery is in progress. Hysteresis avoids drinking a sip before each pull.
+    static bool PreparationNeedsRecovery(Player* bot, BotMem* m)
+    {
+        if (!bot || !m)
+            return false;
+        // [2026-11-05 修复] 必须读 **POWER_MANA 的真实百分比**：`GetPowerPercent()` 读的是
+        //   `GetPowerType()` —— 猫/熊形态下那是能量/怒气（常常接近 100%）⇒ 蓝只剩 10% 也判
+        //   “不用喝水”，于是准备层一直卡在“形态里不能补 MotW / 不能喝水”的死锁里。
+        //   这里改用 `GetPowerPercent(POWER_MANA)` 重载（德鲁伊任何形态都有真实法力池）。
+        if (!bot->GetMaxPower(POWER_MANA))
+        {
+            m->prepRecovering = false;
+            return false;
+        }
+        float const mana = bot->GetPowerPercent(POWER_MANA);
+        if (mana < float(sPlayerbotAIConfig.mediumMana)
+            || (!bot->IsStandState() && mana < 85.0f))
+            m->prepRecovering = true;
+        if (mana >= 85.0f)
+            m->prepRecovering = false;
+        return m->prepRecovering;
+    }
+
+    // Observational only: never call Mem/StateOf/CurrentOrd/FindTarget from here.
+    static bool TraceAdmissionDecision(PlayerbotAI* ai, Unit* target, char const* reason,
+        bool result, int routeGate = -1, int partyCombat = -1, int prepActive = -1, int eligible = -1)
+    {
+        if (!PlayerbotAI::PullAdmissionTraceEnabled()) return result;
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot) { sLog.outError("[PB-PREPGATE] reason=%s result=%d bot=none", reason, int(result)); return result; }
+        uint64 const seq = ai->TracePullAdmission(reason, target, int(result));
+        sLog.outError("[PB-PREPGATE] bot=%u seq=" UI64FMTD " traceId=" UI64FMTD " reason=%s result=%d routeGate=%d partyCombat=%d prepActive=%d eligible=%d intent=none",
+            bot->GetGUIDLow(), seq, ai->GetPullAdmissionTraceId(), reason, int(result), routeGate, partyCombat, prepActive, eligible);
+        if (!bot->IsInWorld()) return result;
+        bool const targetLocal = target && target->IsInWorld() && target->IsInMap(bot);
+        auto snapshot = [&](Player* member)
+        {
+            if (!member) return;
+            bool const world = member->IsInWorld();
+            bool const sameMap = world && member->IsInMap(bot);
+            if (!sameMap)
+            {
+                sLog.outError("[PB-PARTY] bot=%u seq=" UI64FMTD " member=%u map=0 inst=0 alive=-1 world=%d sameMap=0 combat=-1 victim=unknown sampling=not-local",
+                    bot->GetGUIDLow(), seq, member->GetGUIDLow(), int(world));
+                return;
+            }
+            Unit* victim = member->GetVictim();
+            sLog.outError("[PB-PARTY] bot=%u seq=" UI64FMTD " member=%u map=%u inst=%u alive=%d world=1 sameMap=1 combat=%d victim=" UI64FMTD " mana=%u/%u targetAttacksMember=%d memberAttacksTarget=%d targetHasMemberAttacker=%d",
+                bot->GetGUIDLow(), seq, member->GetGUIDLow(), member->GetMapId(), member->GetInstanceId(), int(member->IsAlive()), int(member->IsInCombat()),
+                victim ? victim->GetObjectGuid().GetRawValue() : uint64(0), member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA),
+                targetLocal ? int(target->GetVictim() == member) : -1, targetLocal ? int(victim == target) : -1,
+                targetLocal ? int(target->getAttackers().count(member) != 0) : -1);
+            {
+                std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
+                auto const it = dungeonroute::States().find(member);
+                if (it != dungeonroute::States().end())
+                    sLog.outError("[PB-ROUTESAVED] bot=%u seq=" UI64FMTD " member=%u stage=%u curOrdSaved=%u lockOrd=%u intent=none",
+                        bot->GetGUIDLow(), seq, member->GetGUIDLow(), uint32(it->second.stageOrd), uint32(it->second.ord), uint32(it->second.lockOrd));
+                else
+                    sLog.outError("[PB-ROUTESAVED] bot=%u seq=" UI64FMTD " member=%u state=none intent=none", bot->GetGUIDLow(), seq, member->GetGUIDLow());
+            }
+            std::lock_guard<std::mutex> lock(s_memMutex);
+            auto const it = s_mem.find(member->GetGUIDLow());
+            if (it == s_mem.end() || !it->second)
+            {
+                sLog.outError("[PB-PREPSAVED] bot=%u seq=" UI64FMTD " member=%u state=none", bot->GetGUIDLow(), seq, member->GetGUIDLow());
+                return;
+            }
+            BotMem const* pm = it->second.get();
+            sLog.outError("[PB-PREPSAVED] bot=%u seq=" UI64FMTD " member=%u prepDriver=" UI64FMTD " prepTarget=" UI64FMTD " prepStage=%u prepMap=%u prepInst=%u requestedAt=%u readyAt=%u resourcesReady=%d wasReady=%d recovering=%d",
+                bot->GetGUIDLow(), seq, member->GetGUIDLow(), pm->prepDriver.GetRawValue(), pm->prepTarget.GetRawValue(), uint32(pm->prepStage),
+                pm->prepMap, pm->prepInstance, pm->prepRequestedAt, pm->prepReadyAt, int(pm->prepResourcesReady), int(pm->prepWasReady), int(pm->prepRecovering));
+        };
+        snapshot(bot);
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (ref->getSource() != bot) snapshot(ref->getSource());
+        return result;
+    }
+
+    static void ClearCombatPrep(BotMem* m)
+    {
+        if (PlayerbotAI::PullAdmissionTraceEnabled())
+            sLog.outError("[PB-PREPCLEAR] ms=%u member=%u prepDriver=" UI64FMTD " prepTarget=" UI64FMTD " prepStage=%u prepMap=%u prepInst=%u requestedAt=%u readyAt=%u resourcesReady=%d wasReady=%d context=unavailable",
+                WorldTimer::getMSTime(), m->guid, m->prepDriver.GetRawValue(), m->prepTarget.GetRawValue(), uint32(m->prepStage), m->prepMap, m->prepInstance,
+                m->prepRequestedAt, m->prepReadyAt, int(m->prepResourcesReady), int(m->prepWasReady));
+        m->prepDriver.Clear();
+        m->prepTarget.Clear();
+        m->prepRequestedAt = 0;
+        m->prepReadyAt = 0;
+        m->prepWasReady = false;
+        m->prepResourcesReady = false;
+    }
+
+    // A native pending opening may preselect its victim without entering combat.
+    // The exception belongs only to the exact, unexpired route preparation tuple.
+    static bool NativePullReservation(Player* bot, BotMem* m, uint32 now)
+    {
+        if (!bot || !m || !bot->IsInWorld() || !bot->GetMap() || !m->prepRequestedAt
+            || bot->IsInCombat() || bot->GetMapId() != m->prepMap
+            || bot->GetInstanceId() != m->prepInstance
+            || WorldTimer::getMSTimeDiff(m->prepRequestedAt, now) >= 30000)
+            return false;
+        Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
+        Creature* target = bot->GetMap()->GetCreature(m->prepTarget);
+        if (!driver || !driver->IsAlive() || !driver->IsInWorld() || driver->IsInCombat()
+            || (driver != bot && (!bot->GetGroup() || driver->GetGroup() != bot->GetGroup()))
+            || !target || !target->IsAlive() || !target->IsInWorld() || target->IsInCombat()
+            || (driver->GetVictim() && driver->GetVictim() != target)
+            || (bot->GetVictim() && (bot != driver || bot->GetVictim() != target)))
+            return false;
+        ai::PullStrategy* pull = ai::PullStrategy::Get(driver->GetPlayerbotAI());
+        if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target
+            || !dungeonroute::RouteEnabled())
+            return false;
+        std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
+        auto const it = dungeonroute::States().find(driver);
+        return it != dungeonroute::States().end() && it->second.stageOrd == m->prepStage;
+    }
+
+    static bool CombatPrepActive(Player* bot, BotMem* m, uint32 now)
+    {
+        if (!m->prepRequestedAt)
+            return false;
+        Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
+        Creature* target = bot->GetMap()->GetCreature(m->prepTarget);
+        int routeEnabled = -1, driverStage = -1;
+        bool const reservation = NativePullReservation(bot, m, now);
+        // [2026-11-08] 死锁修正：准备窗口原先要求"driver 没有 victim（除非 native reservation）"，
+        //   但 reservation 又要求 `pull->IsPullPendingToStart()`，而 RequestPull 只在准备通过后才发，
+        //   于是"坦克先把要拉的怪选中 → 准备永远判无效 → 永远不 RequestPull"。
+        //   实测 557：[PB-PREPINVALID] driverVictim=<非0> routeEnabled=-1 driverStage=-1，整组停死。
+        //   ⇒ 只要 victim 就是本次要拉的那只目标，准备窗口仍然有效。
+        bool const botVictimOk = !bot->GetVictim() || reservation
+            || (bot == driver && target && bot->GetVictim() == target);
+        bool const driverVictimOk = !driver || !driver->GetVictim() || reservation
+            || (target && driver->GetVictim() == target);
+        bool const valid = !bot->IsInCombat() && botVictimOk
+            && bot->GetMapId() == m->prepMap && bot->GetInstanceId() == m->prepInstance
+            && WorldTimer::getMSTimeDiff(m->prepRequestedAt, now) < 30000
+            && driver && driver->IsAlive() && driver->IsInWorld()
+            && (driver == bot || (bot->GetGroup() && driver->GetGroup() == bot->GetGroup()))
+            && !driver->IsInCombat() && driverVictimOk
+            && (routeEnabled = int(dungeonroute::RouteEnabled()))
+            && (driverStage = int(dungeonroute::StateOf(driver).stageOrd)) == m->prepStage
+            && target && target->IsAlive() && target->IsInWorld() && !target->IsInCombat();
+        if (!valid)
+        {
+            if (PlayerbotAI::PullAdmissionTraceEnabled())
+            {
+                TraceAdmissionDecision(bot->GetPlayerbotAI(), target, "prep-invalid-before-clear", false, -1, -1, 0);
+                sLog.outError("[PB-PREPINVALID] bot=%u traceId=" UI64FMTD " now=%u age=%u driverExists=%d driverAlive=%d driverWorld=%d driverCombat=%d driverVictim=" UI64FMTD " routeEnabled=%d driverStage=%d targetExists=%d targetAlive=%d targetWorld=%d",
+                    bot->GetGUIDLow(), bot->GetPlayerbotAI() ? bot->GetPlayerbotAI()->GetPullAdmissionTraceId() : uint64(0), now,
+                    WorldTimer::getMSTimeDiff(m->prepRequestedAt, now), int(driver != nullptr), driver ? int(driver->IsAlive()) : -1,
+                    driver ? int(driver->IsInWorld()) : -1, driver ? int(driver->IsInCombat()) : -1,
+                    driver && driver->GetVictim() ? driver->GetVictim()->GetObjectGuid().GetRawValue() : uint64(0),
+                    routeEnabled, driverStage, int(target != nullptr), target ? int(target->IsAlive()) : -1, target ? int(target->IsInWorld()) : -1);
+            }
+            ClearCombatPrep(m);
+        }
+        return valid;
+    }
+
+    static bool FsmAdmissionEligible(Player* bot, BotMem* m)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai || !m) return false;
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        bool derived = false;
+        return ResolveMode(m, derived) == DecisionMode::Fsm && TP(m, "prep_enable", 1.0) >= 1.0;
+    }
+
+    static bool RouteAdmissionGate(Player* bot, BotMem* m)
+    {
+        if (!bot || !bot->GetMap() || !bot->GetMap()->IsDungeon() || !dungeonroute::RouteEnabled())
+            return false;
+        dungeonroute::MapRoute const* route = dungeonroute::GetMapRoute(bot->GetMapId());
+        return route && route->loaded && route->verified && FsmAdmissionEligible(bot, m);
+    }
+
+    static bool PartyInCombat(Player* bot, bool includeVictim = true)
+    {
+        if (bot->IsInCombat()) return true;
+        if (includeVictim && bot->GetVictim())
+        {
+            ai::PullStrategy* pull = ai::PullStrategy::Get(bot->GetPlayerbotAI());
+            // Even an invalid/expired native pending must not turn victim selection
+            // into a combat exemption. Its exact tuple is checked by the caller.
+            if (!pull || !pull->IsPullPendingToStart()
+                || !RouteAdmissionGate(bot, Mem(bot->GetGUIDLow())))
+                return true;
+        }
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(bot) && member->IsInCombat())
+                    return true;
+            }
+        return false;
+    }
+
+    bool PrepareForPull(PlayerbotAI* driverAi, Unit* target, uint16 stageOrd)
+    {
+        Player* driver = driverAi ? driverAi->GetBot() : nullptr;
+        if (!driver || !target || !driver->IsAlive() || !driver->IsInWorld()
+            || !target->IsAlive() || !target->IsInWorld() || !driver->IsInMap(target))
+            return false;
+        uint32 const raw = WorldTimer::getMSTime();
+        uint32 const now = raw ? raw : 1;
+        bool ready = true;
+        bool resourcesReady = true;
+        std::string blockedBy;
+        char const* blockedReason = "";
+        auto waitFor = [&](Player* member, char const* reason)
+        {
+            ready = false;
+            bool const resource = strcmp(reason, "mana") == 0 || strcmp(reason, "dead") == 0
+                || strcmp(reason, "regroup") == 0 || strcmp(reason, "combat") == 0;
+            if (resource)
+                resourcesReady = false;
+            // Missing acknowledgments are downstream of a resource barrier; report the cause.
+            if (blockedBy.empty() || (resource && strcmp(blockedReason, "fsm-pending") == 0))
+            {
+                blockedBy = member ? member->GetName() : "offline";
+                blockedReason = reason;
+            }
+        };
+        auto request = [&](Player* member)
+        {
+            // Only the current instance party can take part in this preparation.
+            if (!member || !member->IsInWorld() || !member->IsInMap(driver))
+                return;
+            if (!member->IsAlive())
+            {
+                waitFor(member, "dead"); // Allow resurrection; do not pull undermanned.
+                return;
+            }
+            if (member->GetDistance(driver) > 45.0f)
+                waitFor(member, "regroup");
+            BotMem* m = Mem(member->GetGUIDLow());
+            if (PreparationNeedsRecovery(member, m))
+                waitFor(member, "mana");
+            if (member->IsNonMeleeSpellCasted(false, false, true))
+                waitFor(member, "casting");
+            if (member->IsInCombat() || (member->GetVictim()
+                && !(member == driver && m->prepTarget == target->GetObjectGuid()
+                    && m->prepStage == stageOrd && NativePullReservation(member, m, now))))
+            {
+                ClearCombatPrep(m);
+                waitFor(member, "combat");
+                return;
+            }
+            // All members share resource/busy/combat barriers; only managed bots owe an FSM ack.
+            PlayerbotAI* ai = member->GetPlayerbotAI();
+            if (!ai)
+                return;
+            if (!FsmAdmissionEligible(member, m))
+                return;
+            bool const same = m->prepDriver == driver->GetObjectGuid()
+                && m->prepTarget == target->GetObjectGuid() && m->prepStage == stageOrd
+                && m->prepMap == driver->GetMapId() && m->prepInstance == driver->GetInstanceId();
+            if (!same || !m->prepRequestedAt
+                || WorldTimer::getMSTimeDiff(m->prepRequestedAt, now) >= 30000)
+            {
+                m->prepReadyAt = 0;
+                m->prepWasReady = false;
+                sLog.outError("[DPSFSM-PREP-WINDOW] %s phase=request driver=%u map=%u inst=%u stage=%u target=" UI64FMTD,
+                    member->GetName(), driver->GetGUIDLow(), driver->GetMapId(), driver->GetInstanceId(),
+                    uint32(stageOrd), target->GetObjectGuid().GetRawValue());
+            }
+            m->prepDriver = driver->GetObjectGuid();
+            m->prepTarget = target->GetObjectGuid();
+            m->prepStage = stageOrd;
+            m->prepMap = driver->GetMapId();
+            m->prepInstance = driver->GetInstanceId();
+            m->prepRequestedAt = now;
+            if (!m->prepReadyAt || WorldTimer::getMSTimeDiff(m->prepReadyAt, now) >= 1000
+                || member->HasGCD(nullptr))
+                waitFor(member, "fsm-pending");
+        };
+        request(driver);
+        if (Group* group = driver->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (ref->getSource() != driver)
+                    request(ref->getSource());
+        auto resourceGate = [&](Player* member)
+        {
+            if (!member || !member->IsInWorld() || !member->IsInMap(driver) || !member->GetPlayerbotAI())
+                return;
+            BotMem* m = Mem(member->GetGUIDLow());
+            if (m->prepDriver != driver->GetObjectGuid() || m->prepTarget != target->GetObjectGuid()
+                || m->prepStage != stageOrd || m->prepMap != driver->GetMapId()
+                || m->prepInstance != driver->GetInstanceId())
+                return;
+            m->prepResourcesReady = resourcesReady;
+            if (!resourcesReady)
+            {
+                m->prepReadyAt = 0;
+                m->prepWasReady = false;
+            }
+        };
+        resourceGate(driver);
+        if (Group* group = driver->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (ref->getSource() != driver)
+                    resourceGate(ref->getSource());
+        BotMem* driverMem = Mem(driver->GetGUIDLow());
+        if (!ready && (!driverMem->prepWaitLogAt
+            || WorldTimer::getMSTimeDiff(driverMem->prepWaitLogAt, now) >= 10000))
+        {
+            driverMem->prepWaitLogAt = now;
+            sLog.outError("[DPSFSM-PREP-WAIT] %s blocked_by=%s reason=%s map=%u inst=%u stage=%u target=" UI64FMTD,
+                driver->GetName(), blockedBy.c_str(), blockedReason, driver->GetMapId(), driver->GetInstanceId(),
+                uint32(stageOrd), target->GetObjectGuid().GetRawValue());
+        }
+        return TraceAdmissionDecision(driverAi, target, ready ? "prepare-ready" : blockedReason, ready);
     }
 
     // [2026-11-02 站长口径] **Upkeep 层**（战斗中）：与 Prep **同一张表**，只做"当前缺失/即将过期"的项。
@@ -14071,6 +15608,139 @@ namespace ai
     //   先补再输出 ⇒ Upkeep 排在填充技之前。最多滞后一个 tick，不影响语义。
     //   ⚠ 战斗中施法权始终在状态机（站长铁律）：Upkeep 自己放；失败只记日志、**绝不 Decline 死循环**，
     //     放不出就把这一手还给本专精的战斗图（Decline = 继续常规循环，不是交回引擎）。
+    bool WaitingForPreparation(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
+            return TraceAdmissionDecision(ai, target, "waiting-invalid-bot", false);
+        BotMem* m = Mem(bot->GetGUIDLow());
+        uint32 const now = WorldTimer::getMSTime();
+        if (!FsmAdmissionEligible(bot, m))
+            return TraceAdmissionDecision(ai, target, "waiting-unmanaged", false, -1, -1, -1, 0);
+        // An existing fight takes precedence over admission for a fresh opening.
+        if (PartyInCombat(bot))
+            return TraceAdmissionDecision(ai, target, "waiting-existing-party-combat", false, -1, 1, -1, 1);
+        if (!CombatPrepActive(bot, m, now ? now : 1))
+        {
+            bool const gate = RouteAdmissionGate(bot, m);
+            return TraceAdmissionDecision(ai, target, "waiting-no-active-prep", gate, int(gate), 0, 0, 1);
+        }
+        if (!target || target->GetObjectGuid() != m->prepTarget)
+            return TraceAdmissionDecision(ai, target, "waiting-target-mismatch", true, -1, 0, 1, 1);
+        Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
+        PlayerbotAI* driverAi = driver ? driver->GetPlayerbotAI() : nullptr;
+        if (!driverAi)
+            return TraceAdmissionDecision(ai, target, "waiting-no-driver-ai", true, -1, 0, 1, 1);
+        if (!PrepareForPull(driverAi, target, m->prepStage))
+            return TraceAdmissionDecision(ai, target, "waiting-prep-pending", true, -1, 0, 1, 1);
+        ai::PullStrategy* pull = ai::PullStrategy::Get(driverAi);
+        // Readiness does not transfer the opening to a generic attack. Reserve an
+        // applicable ranged pull for its controller, including the request/cast gap.
+        // A genuinely inapplicable pull path may still use the route's melee fallback.
+        bool const reserve = pull && (pull->IsPullPendingToStart() || pull->CanDoPullAction(target));
+        return TraceAdmissionDecision(ai, target, "waiting-prepared-pull-reservation", reserve, -1, 0, 1, 1);
+    }
+
+    bool CanRequestPreparedPull(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
+            return TraceAdmissionDecision(ai, target, "request-invalid-input", false);
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (!RouteAdmissionGate(bot, m))
+            return TraceAdmissionDecision(ai, target, "request-unmanaged", true, 0);
+        if (PartyInCombat(bot))
+            return TraceAdmissionDecision(ai, target, "request-existing-party-combat", true, 1, 1);
+        uint32 const now = WorldTimer::getMSTime();
+        if (!CombatPrepActive(bot, m, now ? now : 1))
+            return TraceAdmissionDecision(ai, target, "request-no-active-prep", false, 1, 0, 0);
+        if (m->prepDriver != bot->GetObjectGuid())
+            return TraceAdmissionDecision(ai, target, "request-driver-mismatch", false, 1, 0, 1);
+        if (m->prepTarget != target->GetObjectGuid())
+            return TraceAdmissionDecision(ai, target, "request-target-mismatch", false, 1, 0, 1);
+        bool const ready = PrepareForPull(ai, target, m->prepStage);
+        return TraceAdmissionDecision(ai, target, ready ? "request-prepared" : "request-prep-pending", ready, 1, 0, 1);
+    }
+
+    bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
+            return TraceAdmissionDecision(ai, target, "execute-invalid-input", false);
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (!RouteAdmissionGate(bot, m))
+            return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
+        if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
+            return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
+        // Victim selection and engine state are not evidence of an existing fight.
+        if (PartyInCombat(bot, false))
+            return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
+        uint32 const now = WorldTimer::getMSTime();
+        if (!CombatPrepActive(bot, m, now ? now : 1))
+            return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
+        if (m->prepDriver != bot->GetObjectGuid())
+            return TraceAdmissionDecision(ai, target, "execute-driver-mismatch", false, 1, 0, 1);
+        if (m->prepTarget != target->GetObjectGuid())
+            return TraceAdmissionDecision(ai, target, "execute-target-mismatch", false, 1, 0, 1);
+        ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
+        if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
+            return TraceAdmissionDecision(ai, target, "execute-pending-mismatch", false, 1, 0, 1);
+        bool const ready = PrepareForPull(ai, target, m->prepStage);
+        return TraceAdmissionDecision(ai, target, ready ? "execute-prepared" : "execute-prep-pending", ready, 1, 0, 1);
+    }
+
+    bool OwnsMaintenance(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld())
+            return false;
+        return FsmAdmissionEligible(bot, Mem(bot->GetGUIDLow()));
+    }
+
+    bool DeferEngineShortPreparation(PlayerbotAI* ai, uint32 spellId)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !spellId || !bot->IsAlive() || !bot->IsInWorld()
+            || !bot->GetMap()->IsDungeon()
+            || bot->IsInCombat() || bot->GetVictim())
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->insideFsm)
+            return false; // This extra ownership gate applies only to native engine callers.
+        bool derived = false;
+        if (ResolveMode(m, derived) != DecisionMode::Fsm || TP(m, "prep_enable", 1.0) < 1.0)
+            return false;
+        // Explicit preparation skills only: drinks, resource spells, healing,
+        // resurrection and travel retain their existing engine paths.
+        static char const* const names[] = {
+            // These combat forms are also FSM prerequisites: the engine must not
+            // re-shift while the preparation layer deliberately drinks/buffs in caster form.
+            "bear form", "dire bear form", "cat form", "moonkin form", "tree of life",
+            "battle stance", "defensive stance", "berserker stance", "lightning shield", "water shield",
+            "battle shout", "commanding shout", "shield block", "holy shield", "stealth",
+            "seal of righteousness", "seal of wisdom", "seal of command", "seal of blood",
+            "seal of vengeance", "seal of the crusader", "seal of justice", "seal of light",
+            "strength of earth totem", "stoneskin totem", "tremor totem", "totem of wrath",
+            "windfury totem", "grace of air totem", "wrath of air totem",
+            "searing totem", "magma totem", "fire nova totem", "fire elemental totem"
+        };
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(spellId);
+        for (char const* name : names)
+        {
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            if (!id)
+                continue;
+            uint32 const root = sSpellMgr.GetFirstSpellInChain(id);
+            if ((first ? first : spellId) == (root ? root : id))
+            {
+                // Shield choice belongs to the FSM even during recovery;
+                // native water-shield overrides must not restart the overwrite loop.
+                return true;
+            }
+        }
+        return false;
+    }
+
     ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -14088,25 +15758,351 @@ namespace ai
         return TickPrepCore(ai, m, s, true);
     }
 
+    // ==========================================================================
+    // Necessary strategy behavior is arbitrated inside the FSM, before its rotation.
+    // The engine admits mounted Boss rules and semantic support/interrupt candidates,
+    // including movement prerequisites. It never admits an ordinary legacy rotation.
+    // One real successful action consumes this tick, even when it is movement rather
+    // than a spell; failure leaves the FSM rotation available. No SIM-specific policy.
+    // ==========================================================================
+    static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
+    {
+        if (!ai || !m)
+            return false;
+
+        Player* bot = ai->GetBot();
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+            return false;
+
+        // One production support/mechanic path, independent of SIM registration and map type.
+        // Out-of-combat resurrection remains in the non-combat engine.
+        if (!bot->IsInCombat())
+            return false;
+
+        // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
+        //   上一版在这里 `STUNNED|FLEEING|CONFUSED|ROOT` 直接 return false，等于把"被恐惧时用
+        //   will of the forsaken 自解"这条正例也挡死（而 boss_common 的恐惧自解/恐惧结界正是**被控时**
+        //   才需要）。技能级准入交给动作自己：`Action::isPossible()` → `PlayerbotAI::CanCastSpell()`
+        //   只放行"失控时仍可施放"的白名单（7744 will of the forsaken、战栗图腾等），其余技能在
+        //   `UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL` 下被 `SPELL_FAILED_NOT_IN_CONTROL` 拒掉；
+        //   ROOT 本身不禁止施法（生产掩码里不在 CAN_NOT_REACT_OR_LOST_CONTROL 内），更不该在机制层拦。
+        //   本函数只负责"开窗"，放不放得出由引擎侧 isUseful/isPossible/Execute 决定。
+
+        // The constrained engine executor owns candidate and ActionNode-chain validation.
+        if (!ai->RunBossMechanicDecision())
+            return false;
+
+        // The bridge can execute movement/retargeting prerequisites as well as spells.
+        // Reserve the tick without falsely reporting a spell cast; DidCastThisTick also
+        // honors holdThisTick as the existing action-consumption gate.
+        m->holdThisTick = true;
+        return true;
+    }
+
+    // ==========================================================================
+    // [2026-11-07 站长口径] **prio5 抢占**：`ThreatTier>=5` 的目标一出现，**下一 tick** 就转火。
+    // --------------------------------------------------------------------------
+    // 病根（本轮要修的就是它）：tier>=5 过去只影响两件事 ——
+    //   ① `AttackAction::WaitingForTankThreat()` 里"非精英不用等坦克仇恨"；
+    //   ② `EvalThreat()` 里"prio 高危不受仇恨档位限制"。
+    //   但**没有任何代码把 victim 换成它**。状态机只看 `bot->GetVictim()`，而 victim 只在
+    //   "当前目标死了 / 引擎周期重选"时才变 ⇒ 新召唤的 Arcatraz 21395 Protean Spawn 这类
+    //   只能等前面的怪被打完才轮到，等于"优先级 5"名存实亡。
+    //
+    // 本函数是唯一入口，**不新造选目标逻辑**：
+    //   · 发现：`CountHostilesNear()`（现成的 `possible targets` 过滤 + 实例级共享扫描）。
+    //     刚召唤/刚刷出来的怪一旦进网格就能被扫到，不需要它先"进我的 AI 目标视野"；
+    //   · 范围：30 码内；没在打人的怪只有贴到 `kNearRange`（15 码）内才抢
+    //     —— 不把房间另一头/下一坨怪拉过来；
+    //   · 威胁口径：优先"本次战斗里已经在打人/被我们打"的（`IsEngagedHostile()`），同档取最近的；
+    //   · 仇恨门：**直接调 `AttackAction::WaitingForTankThreat()`**（与 AttackAction 同一份实现），
+    //     所以"普通 prio5 不等坦克、精英 prio5 仍等坦克"这条口径天然一致，绕不过去；
+    //   · 记账：`m->prio5Preempted` 里的目标不再抢（每个目标只抢一次 ⇒ 不抖）；
+    //   · 换目标走 `bot->Attack()`（= 引擎/真人点"攻击"的那条路径），近战 `melee=true`、
+    //     远程 `false`；并同步 `current target`/`old target` 两个 AI 值（`AttackAction::Attack()`
+    //     同一份额账）—— 否则引擎下一拍会按它自己的旧值把 victim 换回去；
+    //   · **不改施法锁、不改 FSM 独占语义、不写 `castThisTick`**：本函数只换 victim，
+    //     这一 tick 的技能仍由后面的专精派发按原语义放（单 tick 一发不变）。
+    //   · 抢占成功 ⇒ 按新目标重建快照（`BuildSnapshot`），后面的派发直接对新目标出手。
+    // ==========================================================================
+    static bool TryPriorityFivePreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!ai || !m)
+            return false;
+
+        Player* bot = ai->GetBot();
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+            return false;
+
+        // 只在 mode=5（Fsm）生效：Legacy / Value / Table 一个字节都不改。
+        if (m->mode != int(DecisionMode::Fsm))
+            return false;
+
+        // 只对**真实副本/团本战斗**开：假人仿真场景（SimScenario 登记 ⇒ SkipEngine）不是副本战斗。
+        if (!bot->GetMap() || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid()))
+            return false;
+        if (SkipEngine(bot->GetGUIDLow()))
+            return false;
+
+        // 非战斗（脱战/只是准备/拉怪窗口）：不抢。顺手把上一场的记账清掉。
+        if (!bot->IsInCombat())
+        {
+            m->prio5Preempted.clear();
+            return false;
+        }
+
+        // 发现半径 / 近身豁免：常量，**不新增配置键**（与 pack30、nearby_range 默认值同量级）。
+        float const kScanRange = 30.0f;
+        float const kNearRange = 15.0f;
+
+        Unit* victim = bot->GetVictim();
+        if (victim && !victim->IsAlive())
+            victim = nullptr;
+
+        std::vector<Unit*> cands;
+        CountHostilesNear(ai, bot, kScanRange, &cands);
+
+        Unit* pick = nullptr;
+        int pickTier = 0;
+        float pickDist = 0.0f;
+        bool pickEngaged = false;
+
+        for (Unit* u : cands)
+        {
+            if (!u || u == victim || !u->IsInWorld() || !u->IsAlive())
+                continue;
+            if (!sServerFacade.IsHostileTo(bot, u))
+                continue;
+
+            ObjectGuid const guid = u->GetObjectGuid();
+            if (m->prio5Preempted.count(guid))
+                continue;                       // 这只已经抢过：不再抢（防抖动）
+
+            float const dist = bot->GetDistance(u);
+            if (dist > kScanRange)
+                continue;
+
+            bool const engaged = IsEngagedHostile(u);
+            if (!engaged && dist > kNearRange)
+                continue;                       // 没在打人、又离得远：不拉
+
+            int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
+            if (tier < 5)
+                continue;                       // 只有 tier>=5 才抢
+
+            // 仇恨门：与 AttackAction 完全同一份实现（精英 prio5 在这里仍然被拦下）。
+            if (AttackAction::WaitingForTankThreat(ai, bot, u))
+                continue;
+
+            // 排序：先"已经在打人/被我们打"的（即时威胁），同档取最近的。
+            bool const better = !pick
+                || (engaged && !pickEngaged)
+                || (engaged == pickEngaged && dist < pickDist);
+            if (better)
+            {
+                pick = u;
+                pickTier = tier;
+                pickDist = dist;
+                pickEngaged = engaged;
+            }
+        }
+
+        // [2026-11-08 站长口径] **队伍级集火**：优先跟随坦克发布的集火目标。
+        //   注意：这里**不做任何仇恨豁免** —— 集火只决定"打谁"，能不能打仍由仇恨门判定。
+        {
+            uint32 const nowFocus = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            Unit* const focus = GetGroupFocus(bot->GetMap(), nowFocus, 3000);
+            if (focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
+                && focus != bot->GetVictim()
+                && bot->GetDistance(focus) <= kScanRange
+                && !AttackAction::WaitingForTankThreat(ai, bot, focus))
+            {
+                if (!bot->IsMounted())
+                {
+                    bool const followMelee = IsMeleeSpec(m->spec);
+                    if (bot->Attack(focus, followMelee) && bot->GetVictim() == focus)
+                    {
+                        s.target = focus;
+                        s.targetHp = focus->GetHealthPercent();
+                        s.dist = bot->GetDistance(focus);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (!pick)
+            return false;
+
+        // 骑乘状态 `Unit::Attack()` 直接返回 false（与 EngageScenarioTarget 同一处置）。
+        if (bot->IsMounted())
+            bot->Unmount();
+
+        bool const melee = IsMeleeSpec(m->spec);
+        bool ok = bot->Attack(pick, melee);
+        if (!ok || bot->GetVictim() != pick)
+        {
+            // `Unit::Attack()` 在本核心里有个不对称：bot 还挂在旧目标的 `m_attackers` 里、
+            // 但自己的 `m_attacking` 已经空了 ⇒ `_addAttacker()` 返回 false、Attack 直接失败。
+            // 先 AttackStop 把自己从旧目标摘掉再咬一次 —— **不** CombatStop：
+            // 那会清仇恨/脱战，等于把 boss 战重置。
+            bot->AttackStop();
+            ok = bot->Attack(pick, melee);
+        }
+        if (!ok || bot->GetVictim() != pick)
+        {
+            // 失败不记账（下一 tick 还会再试：可能只是这一拍被 evade/免疫拦住）。
+            uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->prio5FailLogAt || WorldTimer::getMSTimeDiff(m->prio5FailLogAt, nowSafe) >= 10000)
+            {
+                m->prio5FailLogAt = nowSafe;
+                sLog.outError("[PRIO5-PREEMPT] %s 转火失败：目标 %s(entry %u) tier=%d dist=%.1f engaged=%d "
+                              "victim=%s mounted=%d",
+                    bot->GetName(), pick->GetName(), pick->GetEntry(), pickTier, pickDist,
+                    pickEngaged ? 1 : 0, bot->GetVictim() ? bot->GetVictim()->GetName() : "-",
+                    bot->IsMounted() ? 1 : 0);
+            }
+            return false;
+        }
+
+        // 照现有语义记账：AI 值跟着走（AttackAction::Attack() 里同一组赋值），
+        // 否则引擎下一拍会按它自己的旧 `current target` 把 victim 换回去。
+        if (victim)
+            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target", victim->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", pick->GetObjectGuid());
+
+        m->prio5Preempted.insert(pick->GetObjectGuid());
+        ++m->prio5Preempts;
+
+        // 每个目标一条（抢占本身是离散事件，数量 = 本轮副本里 tier>=5 的怪数；不按 tick 刷）。
+        sLog.outError("[PRIO5-PREEMPT] %s 转火 %s(entry %u) tier=%d dist=%.1f engaged=%d from=%s preempts=%u",
+            bot->GetName(), pick->GetName(), pick->GetEntry(), pickTier, pickDist,
+            pickEngaged ? 1 : 0, victim ? victim->GetName() : "-", m->prio5Preempts);
+
+        // 同一 tick 立刻按新目标重建快照：后面的专精派发照原语义出手（不改 castThisTick）。
+        BuildSnapshot(ai, m, s);
+        return true;
+    }
+
+    // ==========================================================================
+    // [2026-11-08] 治疗派发从"三道门 + 全局 casting/GCD + 脱战 prep"之后**上移**。
+    //   原顺序：全局门 → 准备窗口/脱战 prep → 治疗派发 ⇒ 治疗在开怪前/读条中根本
+    //   轮不到；而 opening 预读的取消又必须在 `s.casting` 早退之前跑。
+    //   现在：治疗有活（战斗 / opening / 脱战病人）就先跑 HealCore；没有活的治疗
+    //   才落回原来的 prep/门。
+    // ==========================================================================
+    static bool HealAnyPatientHurt(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        (void)ai;
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return false;
+        float const range = float(TP(m, "heal_range", 35.0));
+        float const threshold = float(TP(m, "heal_target", 80.0));
+        auto hurt = [&](Player* p) -> bool
+        {
+            if (!p || !p->IsAlive() || !p->IsInWorld() || p->GetMap() != bot->GetMap())
+                return false;
+            float const maxHp = float(p->GetMaxHealth() ? p->GetMaxHealth() : 1);
+            if (100.0f * float(p->GetHealth()) / maxHp >= threshold)
+                return false;
+            if (p == bot)
+                return true;
+            return bot->IsWithinDistInMap(p, range) && bot->IsWithinLOSInMap(p, true);
+        };
+        if (hurt(bot))
+            return true;
+        if (Group* group = bot->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (hurt(ref->getSource()))
+                    return true;
+        }
+        return false;
+    }
+
+    static bool HealNeedsDispatch(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot)
+            return false;
+        if (m->healPending.active && m->healPending.opening)
+            return true;
+        if (bot->IsInCombat() || bot->GetVictim())
+            return true;
+        if (PartyInCombat(bot, false))
+            return true;
+        if (HealOpeningActive(ai, m, bot))
+            return true;
+        return HealAnyPatientHurt(ai, m, bot);
+    }
+
+    // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
+    static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot)
+            return false;
+        bool derived = false;
+        DecisionMode const healMode = ResolveMode(m, derived);
+        if (healMode != DecisionMode::Fsm)
+            return false;
+
+        // Opening 预读的取消/结算要每 tick 服务；其余治疗沿用 100ms 决策节流。
+        bool const openingCast = m->healPending.active && m->healPending.opening;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (!openingCast)
+        {
+            uint32 const throttleMs = uint32(TP(m, "decision_throttle_ms", 100.0));
+            if (throttleMs && m->lastDecisionMs
+                && WorldTimer::getMSTimeDiff(m->lastDecisionMs, now) < throttleMs)
+                return false;
+            m->lastDecisionMs = now;
+        }
+
+        m->mode = int(healMode);
+        if (!m->modeLogged)
+        {
+            m->modeLogged = true;
+            HealCfg const* healCfgHit = HealCfgFor(bot->getClass(), m->spec);
+            sLog.outError("[DPSFSM-MODE] %s spec=%s mode=%d(%s) heal=1 cfg=%s",
+                bot->GetName(), SpecName(m->spec), int(healMode), DecisionModeName(healMode),
+                healCfgHit ? healCfgHit->tag : "-");
+        }
+        if (!bot->IsStandState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        ++m->tickCount;
+        Snapshot hs;
+        BuildSnapshot(ai, m, hs);
+        ai::dpsfsm::TickResult const hr = TickHealFsm(ai, m, hs);
+        ManaLogTick(m, bot);
+        switch (hr)
+        {
+            case ai::dpsfsm::TickResult::Acted:
+                return true;
+            case ai::dpsfsm::TickResult::Hold:
+                m->holdThisTick = true;
+                return true;
+            case ai::dpsfsm::TickResult::Decline:
+            default:
+                // 治疗者的 Decline 也报"本 tick 由我接管"（理由见旧派发处注释）：
+                //   副本里 SkipEngine() 恒假，这里只影响施法权归属，走位/追击仍归引擎。
+                return true;
+        }
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
                 return false;
 
             Player* bot = ai->GetBot();
+            // [2026-11-08] 按身份撤销超过1.5秒未刷新的宠物动作限制，反应状态不变。
+            RefreshOffenseSuspension(bot);
             if (!bot->IsInWorld() || !bot->IsAlive())
             {
+                ClearCombatPrep(Mem(bot->GetGUIDLow()));
                 NoteBail(bot, !bot->IsInWorld() ? "not-in-world" : "dead");
                 return false;
             }
-            {
-                std::lock_guard<std::mutex> lock(s_disabledMutex);
-                if (s_disabled.count(bot->GetGUIDLow()))
-                {
-                    NoteBail(bot, "disabled");
-                    return false;
-                }
-            }
+            // The FSM is the single production decision path; no per-bot test bypass.
             BotMem* m = Mem(bot->GetGUIDLow());
             m->castThisTick = false;
             // [2026-10-31 站长口径] Hold 只活一个 tick：本 tick 重新决定。
@@ -14116,7 +16112,6 @@ namespace ai
             //   Tick() 的兜底读它（见派发处"Hold 的通用兜底"）。
             m->holdIntent = nullptr;
             m->decisionThisTick = false;    // [2026-11-02 PERF] 度量：本 tick 是否真的做出了决策
-            ReloadTune();
 
             // [2026-11-01 站长口径] A. **per-spell 伤害账本**（每 tick 结算一次，10 秒出一次账）：
             //   放在所有早退门之前 —— 脱战/坐地/没目标时也可能有 DoT 在跳，账不能漏。
@@ -14131,6 +16126,64 @@ namespace ai
             if (hbDue)
                 m->hbLast = hbNow ? hbNow : 1;
 
+            // [2026-11-01 站长口径] **专精判定上移到所有"必须进战斗"的门之前**。
+            //   治疗派发现在排在全球 casting/GCD 门之前，所以 spec 也必须先解析。
+            {
+                time_t const nowT = time(nullptr);
+                if (m->spec == Spec::Unknown || !m->specCheckedAt || nowT - m->specCheckedAt >= 5)
+                {
+                    m->specCheckedAt = nowT;
+                    m->spec = DetectSpec(ai);
+                }
+            }
+            bool const healSpec =
+                (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Holy)
+                || (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline)
+                || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Holy)
+                || (bot->getClass() == CLASS_SHAMAN && m->spec == Spec::Restoration)
+                || (bot->getClass() == CLASS_DRUID && m->spec == Spec::Restoration);
+
+            // Initialize ownership before any early return (also on the first DPS tick).
+            m->mode = int(DecisionMode::Fsm);
+
+            // Stop offensive casts/pets before arbitration, but do not suppress a rescue
+            // or defensive mechanic together with offense. The executor rechecks harmful
+            // candidates against the same production threat admission.
+            if (!healSpec && bot->GetVictim()
+                && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
+                dpsfsm::SuspendOffense(bot);
+
+            // Necessary strategy behavior precedes rotations, healing, offensive threat hold
+            // and rotation throttling. The constrained engine executor admits mechanics and
+            // support only; spell-level isPossible owns GCD/CC checks, not this global gate.
+            if (TryBossMechanicDecision(ai, m))
+                return true;
+
+            // ==================================================================
+            // [2026-11-08] **治疗派发上移**：治疗有活就先跑 HealCore。
+            //   旧位置在三道门 + prep 之后，导致开怪第一波前治疗没有动作；opening
+            //   预读的「落地前取消」也必须在下面的 `s.casting` 早退之前执行。
+            // ==================================================================
+            if (healSpec && HealNeedsDispatch(ai, m, bot))
+            {
+                if (DispatchHealFsm(ai, m, bot))
+                    return true;
+            }
+
+            // ==================================================================
+            // [2026-11-08] **早期收手门（有效 Hold）**：把仇恨门移到 casting/GCD
+            //   早退之前 —— 否则读条中的 DPS 永远不会被停，等门轮到已经晚了一手。
+            //   `WaitingForTankThreat()` 内部已排除治疗/坦克/野外/无坦克；`SuspendOffense()`
+            //   只停挥砍/宠物/敌对读条，保留 victim，且不会碰治疗友方动作。
+            // ==================================================================
+            if (!healSpec && !dpsfsm::SkipEngine(bot->GetGUIDLow()) && bot->GetVictim()
+                && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
+            {
+                dpsfsm::SuspendOffense(bot);
+                NoteBail(bot, "threat-hold-early");
+                return true;
+            }
+
             // ==================================================================
             // [2026-11-02 PERF] **闸门 A + B：所有专精共用的唯一入口**
             // ------------------------------------------------------------------
@@ -14139,13 +16192,22 @@ namespace ai
             //   所以这两类 tick 连快照都不该建。
             //   A. `casting || HasGCD(nullptr)` ⇒ 立即返回：
             //      ⚠ 这是"占住施法闸门 + 立即返回"，**不是** Hold：返回 false 后，
-            //      `Tick()` 里 mode=5 战斗中仍会 `owns=true`（`fsm_own_cast_combat`），
+            //   FSM combat ownership is fixed; mechanism actions use the same engine execution window.
             //      引擎照样不许施法，但走位/平追/喝水照旧归引擎。
             //   B. 100ms 节流：即使 GCD 空着，决策也不必比真人手速更快。
             //      `lastDecisionMs` 只在**真的做决策**时推进（读条/GCD 那两类不推进），
             //      所以 GCD 一转好第一 tick 立刻就能决策，不会白等。
             //   `decision_throttle_ms=0` / `gate_gcd=0` 可分别回滚这两道闸（A/B 用）。
             // ==================================================================
+            // [2026-11-08 撤掉位置错误的早期收手门] 这里原本是
+            //     `if (GetVictim() && WaitingForTankThreat(...)) { bot->AttackStop(false, true); ... return false; }`
+            //   三个问题（站长本轮点名）：
+            //     ① 位置在**治疗/坦克派发之前** ⇒ 一旦命中，整 tick 连治疗者/坦克都被直接 return 掉；
+            //     ② `AttackStop(..., true)` 会 `InterruptNonMeleeSpells`（无差别）⇒ 会砍掉治疗读条；
+            //     ③ `AttackStop` 把 `m_attacking` 清空 ⇒ `GetVictim()` 变 nullptr，下面的真门
+            //        （本函数末尾那份 `WaitingForTankThreat`）再也查不到目标，引擎又会按旧值重新 Attack。
+            //   正确的收手点是**专精派发之后那一份门**（同一份 `WaitingForTankThreat` 实现），
+            //   并且用 `SuspendOffense()`（保留目标、只停挥砍/宠物、只打断敌对读条）。
             if (m->mode == int(DecisionMode::Fsm))
             {
                 bool const gateGcd = TP(m, "gate_gcd", 1.0) >= 1.0;
@@ -14174,18 +16236,6 @@ namespace ai
                 }
                 m->lastDecisionMs = gateNowMs;
                 m->decisionThisTick = true;          // 度量：[DPSFSM-PERF] 只统"真决策"
-            }
-
-            // [2026-11-01 站长口径] **专精判定上移到所有"必须进战斗"的门之前**。
-            //   原来它排在 no-victim / 坦奶让位之后 ⇒ 治疗分支根本走不到（治疗者常常没有 victim）。
-            //   判定本身与位置无关（纯天赋/法术书判定，自带 5 秒节流），DPS 侧行为不受影响。
-            {
-                time_t const nowT = time(nullptr);
-                if (m->spec == Spec::Unknown || !m->specCheckedAt || nowT - m->specCheckedAt >= 5)
-                {
-                    m->specCheckedAt = nowT;
-                    m->spec = DetectSpec(ai);
-                }
             }
 
             // ==================================================================
@@ -14219,7 +16269,7 @@ namespace ai
                             //   （萨满的四槽图腾只是这张表的第一项，复用 `ShTickTotemsPrep()`）。
                             //   每个 tick 只做一个动作；到点没补完也没关系 —— 窗口只负责"少花 GCD"，
                             //   补不完的项开打后由各专精自己的战斗逻辑兜底。
-                            if (TickPrep(ai, m, ps) == ai::dpsfsm::TickResult::Acted)
+                            if (TickPrep(ai, m, ps, true) == ai::dpsfsm::TickResult::Acted)
                                 return true;
                         }
                         NoteBail(bot, "scenario-prep");
@@ -14228,75 +16278,118 @@ namespace ai
                 }
             }
 
-            // ==================================================================
-            // [2026-11-01 站长口径] **治疗派发（mode=5 · HealCore）**
-            //   放在三道门之前：
-            //     ① `no-victim`（治疗者没有敌人也要工作）；
-            //     ② `stunned/rooted`（治疗者被定身也该继续奶，核心会自己处理读条）；
-            //     ③ `坦/奶让位`（这一条本来就把所有治疗职业挡在 DPS 状态机外）。
-            //   **五张治疗配置表**（HealCfgFor），这里只判"职业 + 专精"这一对：
-            //     · 牧师 · 神圣；· 牧师 · 戒律（[2026-11-05] 独立表）；· 圣骑士 · 神圣；
-            //     · 萨满 · 恢复；· 德鲁伊 · 恢复。
-            //   ⚠ 必须看职业：`Spec::Holy` 同时是圣骑士/牧师，`Spec::Restoration` 同时是萨满/德鲁伊。
-            //   [2026-11-05 站长口径] **戒律牧走自己的 `kHealPriestDisc`**，不再返回 Decline；
-            //     门控与 `HealCfgFor` 必须成对出现 —— 只改一边 = 要么永远进不来，要么进来后撞空表。
-            //   mode != 5 ⇒ 原样落回 legacy（legacy 引擎的加血逻辑一个字节不动）。
-            // ==================================================================
-            bool const healSpec =
-                (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Holy)
-                || (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline)
-                || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Holy)
-                || (bot->getClass() == CLASS_SHAMAN && m->spec == Spec::Restoration)
-                || (bot->getClass() == CLASS_DRUID && m->spec == Spec::Restoration);
-            if (healSpec)
+            // Preparation is common to DPS, tanks and healers, before role dispatch.
+            // A route intent opens the short-buff window without installing a victim
+            // or pull pending flag. A same-target native reservation is still preparation;
+            // real party combat must release recovery/preparation immediately for rescue.
+            uint32 const reservationNow = WorldTimer::getMSTime();
+            bool const nativeReservation = NativePullReservation(bot, m, reservationNow ? reservationNow : 1);
+            if (bot->IsInCombat() || (bot->GetVictim() && !nativeReservation)
+                || (RouteAdmissionGate(bot, m) && PartyInCombat(bot, false)))
             {
-                bool healDerived = false;
-                DecisionMode const healMode = ResolveMode(m, healDerived);
-                if (healMode == DecisionMode::Fsm)
+                ClearCombatPrep(m);
+                m->prepRecovering = false;
+            }
+            else
+            {
+                bool prepDerived = false;
+                if (ResolveMode(m, prepDerived) == DecisionMode::Fsm)
                 {
-                    m->mode = int(healMode);
-                    if (!m->modeLogged)
+                    uint32 const rawNow = WorldTimer::getMSTime();
+                    uint32 const prepNow = rawNow ? rawNow : 1;
+                    bool const prepIntent = CombatPrepActive(bot, m, prepNow);
+                    bool const combatWindow = prepIntent && m->prepResourcesReady;
+                    m->prepReadyAt = 0;
+                    if (PreparationNeedsRecovery(bot, m))
                     {
-                        m->modeLogged = true;
-                        // [2026-11-05] 只读诊断：一次性打出**命中的配置表**（cfg=），
-                        //   每只 bot 一生一条，不刷 tick。命中即证明"spec → 表"没塞错。
-                        HealCfg const* healCfgHit = HealCfgFor(bot->getClass(), m->spec);
-                        sLog.outError("[DPSFSM-MODE] %s spec=%s mode=%d(%s) heal=1 cfg=%s",
-                            bot->GetName(), SpecName(m->spec), int(healMode), DecisionModeName(healMode),
-                            healCfgHit ? healCfgHit->tag : "-");
+                        m->prepWasReady = false;
+                        // [2026-11-05 修复] 德鲁伊回蓝必须人形：喝水/用物品在形态里做不了
+                        //   （`DrinkAction` 与核心都不会替我们脱形态）⇒ 需要喝水时先把形态摘掉。
+                        //   原形态记在 prepOrigForm/prepRole 里，喝到 85% 后由准备层按**熊角色**
+                        //   回巨熊 —— 不会因为此刻 FORM_NONE 被误判成猫（见 `DrResolveRole()`）。
+                        //   只在“真有水可喝”时才脱（BOT_CHEATS=item 走作弊饮水），否则保持形态。
+                        if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE
+                            && (ai->HasCheat(BotCheatMask::item) || DrHasDrink(ai)))
+                        {
+                            ShapeshiftForm const want = DrWantedForm(ai, m);
+                            // 只脱**角色形态**：旅行/水栖/飞行形态是引擎为走位挂的，不抢
+                            //   （抢会变成“引擎上形态 → 我们每 tick 脱形态”的来回）。
+                            if (DrInRoleForm(want, bot->GetShapeshiftForm()))
+                            {
+                                m->prepOrigForm = uint8(want != FORM_NONE ? want : bot->GetShapeshiftForm());
+                                bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                                return true;    // native 动作不是施法 ⇒ 不写 castThisTick
+                            }
+                        }
+                        // Deliberately leave the engine available when no drink can be used.
+                        // DrinkAction owns item selection and its normal action duration.
+                        if (ai->CanDoSpecificAction("drink", true, true))
+                        {
+                            Event recovery("preparation");
+                            if (ai->DoSpecificAction("drink", recovery, true))
+                                return true;
+                        }
+                        return false;
                     }
-                    if (!bot->IsStandState())
-                        bot->SetStandState(UNIT_STAND_STATE_STAND);
-                    ++m->tickCount;
-                    Snapshot hs;
-                    BuildSnapshot(ai, m, hs);
-                    ai::dpsfsm::TickResult const hr = TickHealFsm(ai, m, hs);
-                    ManaLogTick(m, bot);
-                    switch (hr)
+                    Snapshot ps;
+                    ps.bot = bot;
+                    ps.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+                    ps.gcd = bot->HasGCD(nullptr);
+                    ps.power = bot->GetPowerPercent();
+                    bool pending = false;
+                    if (TickPrepCore(ai, m, ps, false, combatWindow, &pending) == TickResult::Acted)
                     {
-                        case ai::dpsfsm::TickResult::Acted:
-                            return true;
-                        case ai::dpsfsm::TickResult::Hold:
-                            m->holdThisTick = true;
-                            return true;
-                        case ai::dpsfsm::TickResult::Decline:
-                        default:
-                            // [2026-11-01 站长口径·实测修] **治疗者的"Decline"也要报
-                            //   "本 tick 由我接管"**（返回 true），理由在 PlayerbotAI::UpdateAIInternal：
-                            //     `fsmHandled = dpsfsm::Tick(this)`；`fsmOwnsBot = fsmHandled && SkipEngine()`
-                            //     ⇒ 只有"状态机这一 tick 做了事"时引擎的**施法闸**才合上。
-                            //   治疗者绝大多数 tick 都是"现在没人需要加血"（Decline），于是闸门一直是开的 ⇒
-                            //   引擎那一 tick 自己给主坦放治疗。实测（神圣骑 heal_test, mode=5）：
-                            //   状态机 45 秒只记到 6 次治疗 7336，而 `botHealingDone` 是 17022
-                            //   —— 另外 11 次（`top=27137:10`）全是引擎的闪现，HPS 根本分不清是谁放的。
-                            //   改成返回 true 只动"这一 tick 谁占着施法权"：`skipEngine` 仍要求
-                            //   `DidCastThisTick`（真放了技能），所以**走位/追击照旧归引擎**；
-                            //   而且在副本里 `SkipEngine()` 恒假（没有场景登记）⇒ `fsmOwnsBot` 仍为假，
-                            //   真实游戏行为一个字节不变。
-                            return true;
+                        m->prepWasReady = false;
+                        return true;
                     }
+                    // [2026-11-05 修复] 德鲁伊的回执必须等**角色形态回位**：为补 MotW / 喝水
+                    //   主动脱掉的形态还在补时，这一 tick 不能报 ready —— 否则队伍会在坦克
+                    //   “光着身子/猫形态”时开拉。形态技能没学会时 want=FORM_NONE ⇒ 不拦。
+                    bool formReady = true;
+                    if (bot->getClass() == CLASS_DRUID)
+                    {
+                        ShapeshiftForm const wantDruid = DrWantedForm(ai, m);
+                        ShapeshiftForm const curDruid = bot->GetShapeshiftForm();
+                        // 熊的两种形态都算“回位”（巨熊/熊）；技能没学会时 want=NONE ⇒ 不拦。
+                        formReady = (wantDruid == FORM_NONE)
+                            || (wantDruid == FORM_DIREBEAR
+                                && (curDruid == FORM_DIREBEAR || curDruid == FORM_BEAR))
+                            || curDruid == wantDruid;
+                    }
+                    if (combatWindow && !pending && !ps.casting && !ps.gcd && formReady)
+                    {
+                        m->prepReadyAt = prepNow;
+                        if (!m->prepWasReady)
+                            sLog.outError("[DPSFSM-PREP-WINDOW] %s phase=ready map=%u inst=%u stage=%u target=" UI64FMTD,
+                                bot->GetName(), m->prepMap, m->prepInstance, uint32(m->prepStage),
+                                m->prepTarget.GetRawValue());
+                        m->prepWasReady = true;
+                    }
+                    else
+                    {
+                        m->prepWasReady = false;
+                        // [2026-11-08] 诊断：为什么没写准备回执。10 秒节流，只打一次原因组合，
+                        //   用于定位"坦克等自己的 fsm-pending"到底卡在哪一项。
+                        if (!m->prepWaitLogAt
+                            || WorldTimer::getMSTimeDiff(m->prepWaitLogAt, prepNow) >= 10000)
+                        {
+                            m->prepWaitLogAt = prepNow;
+                            sLog.outError("[DPSFSM-PREP-ACK] %s no-ack map=%u inst=%u stage=%u "
+                                "combatWindow=%d intent=%d resources=%d pending=%d casting=%d gcd=%d formReady=%d",
+                                bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(m->prepStage),
+                                int(combatWindow), int(prepIntent), int(m->prepResourcesReady), int(pending),
+                                int(ps.casting), int(ps.gcd), int(formReady));
+                        }
+                    }
+                    // Tank combat discovery must not start a pull while admission is waiting.
+                    if (prepIntent || ai->IsTank(bot))
+                        return false;
                 }
             }
+
+            // [2026-11-08] 治疗派发已上移到全局 casting/GCD 门之前（见 TickInner 前段
+            //   `HealNeedsDispatch()` / `DispatchHealFsm()`）。这里不再重复派发，
+            //   否则同一 tick 会跑两次 HealCore，把刚起的 opening 预读顶掉。
 
             // ==================================================================
             // [2026-11-01 站长口径] **坦克派发（mode=5 · 防护战 / 熊德 / 防护骑 · 第 1 层）**
@@ -14355,32 +16448,7 @@ namespace ai
                 }
             }
 
-            // [2026-11-01 站长口径] A. **图腾属于准备阶段**：脱战（开打前 / 假人场景的准备窗口）
-            //   就先把四槽插满，战斗中只按 `ShTotemNeed()` 的四条判据补。
-            //   [2026-11-02 站长口径] **扩成全职业**：这段改成调用统一的 `TickPrep()` ——
-            //   姿态/形态/圣印/护甲/宠物/武器附魔/队伍 buff 与萨满图腾一样，都在开打前补完；
-            //   每个 tick 只做一个动作，失败退避（绝不卡死）。战斗中不走这里。
-            //   放在 `no-victim` 门之前 —— 脱战时状态机本来整轮让路，但"准备动作"必须照做。
-            //   只在 mode=5 生效：mode=1/2/3/4 与 legacy 一个字节不变。
-            if (!bot->IsInCombat() && !bot->GetVictim())
-            {
-                bool prepDerived = false;
-                if (ResolveMode(m, prepDerived) == DecisionMode::Fsm)
-                {
-                    m->mode = int(DecisionMode::Fsm);
-                    if (!bot->IsStandState())
-                        bot->SetStandState(UNIT_STAND_STATE_STAND);
-                    // [2026-11-02 PERF] 同上：准备动作不需要完整快照，避免脱战每 tick 做敌对扫描
-                    Snapshot ps;
-                    ps.bot = bot;
-                    ps.target = bot->GetVictim();
-                    ps.casting = bot->IsNonMeleeSpellCasted(false, false, true);
-                    ps.gcd = bot->HasGCD(nullptr);
-                    ps.power = bot->GetPowerPercent();   // 只给 [DPSFSM-SH-PREP] 的 mana= 用
-                    if (TickPrep(ai, m, ps) == ai::dpsfsm::TickResult::Acted)
-                        return true;
-                }
-            }
+            // Detached preparation is serviced above role dispatch for every class.
 
             // [2026-10-29 诊断结论] 原来只认 IsInCombat()：本核心里"有目标但还没造成/受到伤害"不算战斗，
             //   于是远程 bot 永远不挥刀 -> 不进战斗 -> 状态机拒绝运行 -> 死锁（实测整场 incombat=0）。
@@ -14407,16 +16475,9 @@ namespace ai
                 return false;
             }
 
-            // [2026-10-29] 坦/奶不归 DPS 状态机管（副本里奶和坦另有职责，这里只做输出）
-            {
-                bool forced = false;
-                {
-                    std::lock_guard<std::mutex> lock(s_disabledMutex);
-                    forced = s_forceDps.count(bot->GetGUIDLow()) != 0;
-                }
-                if (!forced && (PlayerbotAI::IsHeal(bot) || ai->IsTank(bot)))
-                    return false;
-            }
+            // Tank and healer roles always remain on their production responsibility paths.
+            if (PlayerbotAI::IsHeal(bot) || ai->IsTank(bot))
+                return false;
 
             // 专精每 5 秒重判一次（**已在上面上移**，见"专精判定上移"注释：治疗分支必须排在门之前）
 
@@ -14425,9 +16486,15 @@ namespace ai
             // [2026-10-31 修] 假人场景**必须绕过**这道门：假人没有仇恨，`WaitingForTankThreat`
             //   会一直为真 ⇒ 状态机 return false、引擎的 AttackAction 也在等 ⇒ **互相推诿的死锁**。
             //   实测表现：bot 有目标、canattack=1、站 17.4 码，但 40 秒 0 施法 0 伤害（约 1/3 轮次）。
+            // [2026-11-08 站长口径·收手] 门命中时**要真的停手**：停已有的本体挥砍 + 宠物攻击 +
+            //   敌对读条，但**保留目标**（`SuspendOffense()`，见函数注释）；治疗/坦克/野外/无坦克
+            //   在 `WaitingForTankThreat()` 里已经排除，所以这里不会打断治疗友方动作。
             if (!dpsfsm::SkipEngine(bot->GetGUIDLow())
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
+            {
+                dpsfsm::SuspendOffense(bot);
                 return false;
+            }
 
             ++m->tickCount;
             if (bot->IsMoving())
@@ -14437,19 +16504,11 @@ namespace ai
             if (dpspolicy::PPolicy const* covPol = dpspolicy::PolicyFor(bot->getClass(), m->spec))
                 dpspolicy::LogCoverage(ai, m, bot, covPol);
 
-            // [2026-10-31 S1] 决策模式在这里**唯一一次**解析（新键 `mode` 优先；旧四键只用于
-            //   自动迁移并给一条 WARN）。TickPolicy 读 m->mode，不再自己去看 pselect/pauto。
-            bool derivedFromLegacy = false;
-            DecisionMode const dmode = ResolveMode(m, derivedFromLegacy);
-            m->mode = int(dmode);
             if (!m->modeLogged)
             {
                 m->modeLogged = true;
-                sLog.outError("[DPSFSM-MODE] %s spec=%s mode=%d(%s)%s",
-                    bot->GetName(), SpecName(m->spec), int(dmode), DecisionModeName(dmode),
-                    derivedFromLegacy
-                        ? " WARN:旧键 value/policy/pselect/pauto 已废弃，请改成 mode=N（见 dev/DESIGN_dps_fsm.md）"
-                        : "");
+                sLog.outError("[DPSFSM-MODE] %s spec=%s mode=fsm",
+                    bot->GetName(), SpecName(m->spec));
             }
 
             if (hbDue)
@@ -14459,38 +16518,13 @@ namespace ai
                 //   现在只是 DecisionMode 的一个投影；字段名保持不变，避免打断既有解析脚本。
                 sLog.outError("[DPSFSM-HB] %s spec=%s state=%s pol=%d incombat=%d target=%s hp=%.0f res=%.0f auras=%u dup=%u ticks=%u casts=%u eng=%u mov=%u melee=%u",
                     bot->GetName(), SpecName(m->spec), StateName(m->state),
-                    ModeIsTable(dmode) ? 1 : 0, bot->IsInCombat() ? 1 : 0,
+                    0, bot->IsInCombat() ? 1 : 0,
                     bot->GetVictim() ? bot->GetVictim()->GetName() : "-", bot->GetHealthPercent(), bot->GetPowerPercent(),
                     bot->GetVictim() ? uint32(bot->GetVictim()->GetSpellAuraHolderMap().size()) : 0u,
                     m->dupDebuff, m->tickCount, m->castCount, m->engRuns, m->movTicks, bot->botMeleeHits);
-
-                // [2026-10-31 S1] 唯一一处"语义会变"的旧组合：value=1 且 policy=1。
-                //   旧代码是 value 先跑、失败后落 policy（两段串联）；新口径只保留 value 引擎。
-                //   仓库里没有任何配置这样配过（conf 与 arms 都不带 value=），但要留痕，别让人以为是静默改行为。
-                if (derivedFromLegacy && TP(m, "value", 0.0) >= 1.0 && TP(m, "policy", 0.0) >= 1.0)
-                    sLog.outError("[DPSFSM-MODE] %s WARN:value=1 与 policy=1 同时设置在新口径里不再串联，已按 mode=4(value) 处理",
-                        bot->GetName());
             }
 
-            // [2026-10-30] 价值驱动：mode=4 时由价值引擎选技能；
-            //   它没有伤害技能可用（或都放不出）时返回 false，落回下面做 buff/圣印/形态维护。
-            if (dmode == DecisionMode::Value)
-            {
-                if (TickValue(ai, m))
-                    return true;
-                NoteBail(bot, "value-engine-declined");
-            }
-
-            // [2026-10-30] 职业技能空间 + 专精策略（mode=1/2/3 开启；默认 legacy 走原分专精处理器）
-            if (ModeIsTable(dmode))
-            {
-                bool const handled = TickPolicy(ai, m);
-                // [2026-10-31 站长口径] 本 tick 结束再结一次 [DPSFSM-MANA]（只统计，不改策略表行为）：
-                //   有蓝职业的 `spent` 按 `botSpellCounts` 的成功施法次数差累加（mode=3 的评分路径
-                //   走 dpsvalue::CastId，不经过 CastChecked，所以统一在这里结算），模式之间口径一致 ⇒ 可比 DPM。
-                ManaLogTick(m, bot);
-                return handled;
-            }
+            // The production FSM is the sole decision engine; no mode-selected fallbacks.
 
             // [2026-11-02 站长口径] **战斗中维护（Upkeep）**：与脱战 Prep **同一张表**
             //   （`TickPrepCore(..., inCombat=true)`），只补"当前缺失/即将到期"的形态/盾/图腾/
@@ -14551,8 +16585,7 @@ namespace ai
             //   mode=0/1/2/3/4 的德鲁伊照旧走 legacy，一个字节不动。
             bool const druidFsm = (m->spec == Spec::Feral || m->spec == Spec::Balance
                 || m->spec == Spec::Restoration);
-            if (dmode == DecisionMode::Fsm
-                && (mageFsm || IsHunterSpec(m->spec) || warriorFsm || rogueFsm || warlockFsm || retFsm
+            if ((mageFsm || IsHunterSpec(m->spec) || warriorFsm || rogueFsm || warlockFsm || retFsm
                     || shamanFsm || priestFsm || druidFsm))
             {
                 // [2026-11-01 站长口径] **坐姿是通用事故，不是某个专精的私事**：
@@ -14576,6 +16609,12 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
+                // [2026-11-07 站长口径] **prio5 抢占**（唯一入口，见 `TryPriorityFivePreempt()` 的长注释）：
+                //   战斗中若有可打的 `ThreatTier>=5` 目标且它不是当前 victim ⇒ 立刻换 victim 并
+                //   重建快照，下面的专精派发这一 tick 就对新目标出手。
+                //   返回 false = 没有可抢的目标 ⇒ 一个字节都不改。
+                //   抢占**只换 victim**，不写 castThisTick、不动施法锁、不改 FSM 独占语义。
+                (void)TryPriorityFivePreempt(ai, m, s);
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。
                 //   改成 if/else 链而不是嵌套三元：专精越加越多，三元的括号已经很难数
@@ -14629,69 +16668,8 @@ namespace ai
                 }
             }
 
-            bool handled = false;
-            switch (m->spec)
-            {
-                case Spec::Fire:
-                case Spec::Frost:
-                case Spec::Arcane:
-                    handled = TickMage(ai, m);
-                    break;
-
-                case Spec::Arms:
-                case Spec::Fury:
-                case Spec::Protection:
-                    handled = TickWarrior(ai, m);
-                    break;
-
-                case Spec::Combat:
-                case Spec::Assassination:
-                case Spec::Subtlety:
-                    handled = TickRogue(ai, m);
-                    break;
-
-                case Spec::BeastMastery:
-                case Spec::Marksmanship:
-                case Spec::Survival:
-                    handled = TickHunter(ai, m);
-                    break;
-
-                case Spec::Affliction:
-                case Spec::Demonology:
-                case Spec::Destruction:
-                    handled = TickWarlock(ai, m);
-                    break;
-
-                case Spec::Enhancement:
-                case Spec::Elemental:
-                case Spec::Restoration:
-                    handled = TickShaman(ai, m);
-                    break;
-
-                case Spec::Feral:
-                case Spec::Balance:
-                    handled = TickDruid(ai, m);
-                    break;
-
-                case Spec::Retribution:
-                case Spec::Holy:
-                    handled = TickPaladin(ai, m);
-                    break;
-
-                case Spec::Shadow:
-                case Spec::Discipline:
-                    handled = TickPriest(ai, m);
-                    break;
-
-                default:
-                    break;
-            }
-
-            if (handled)
-                return true;
-
             if (m->flags.insert("unimplemented logged").second)
-                sLog.outError("[DPSFSM] %s 职业/专精 %s 状态机还没写，先回退原引擎",
+                sLog.outError("[DPSFSM] %s 职业/专精 %s 无 FSM 派发，交回通用引擎",
                     bot->GetName(), SpecName(m->spec));
             return false;
         }
@@ -14731,7 +16709,19 @@ namespace ai
         }
         // [2026-11-02 PERF] 决策耗时用 steady_clock（毫秒级 getMSTime 量不出微秒口径）
         auto const perfT0 = std::chrono::steady_clock::now();
-        bool const handled = TickInner(ai);
+        bool const handled = [&]()
+        {
+            BotMem* origin = ai && ai->GetBot() ? Mem(ai->GetBot()->GetGUIDLow()) : nullptr;
+            bool const previous = origin && origin->insideFsm;
+            if (origin) origin->insideFsm = true;
+            struct RestoreOrigin
+            {
+                BotMem* mem;
+                bool previous;
+                ~RestoreOrigin() { if (mem) mem->insideFsm = previous; }
+            } restore{origin, previous};
+            return TickInner(ai);
+        }();
         if (!ai || !ai->GetBot())
             return handled;
 
@@ -14788,18 +16778,11 @@ namespace ai
         if (mode == DecisionMode::Fsm)
         {
             // 死/不在世界/被关掉的 bot：状态机自己都不跑，闸门必须放开（否则引擎也动不了）
-            bool eligible = bot->IsInWorld() && bot->IsAlive();
-            if (eligible)
-            {
-                std::lock_guard<std::mutex> lock(s_disabledMutex);
-                eligible = s_disabled.count(guid) == 0;
-            }
-            bool const gateCombat = TP(m, "fsm_own_cast_combat", 1.0) >= 1.0;
-            bool const gateOoc = TP(m, "fsm_own_cast_ooc", 0.0) >= 1.0;
+            bool const eligible = bot->IsInWorld() && bot->IsAlive();
             if (eligible && inCombat)
-                owns = gateCombat ? true : (handled && scenario);
+                owns = true;
             else
-                owns = handled && (scenario || (eligible && gateOoc));
+                owns = handled && scenario;
         }
         else
         {
@@ -14814,11 +16797,9 @@ namespace ai
             if (!m->lastOwnDiag || WorldTimer::getMSTimeDiff(m->lastOwnDiag, ownNow) >= 10000)
             {
                 m->lastOwnDiag = ownNow;
-                sLog.outError("[DPSFSM-OWN] %s map=%u dungeon=%d handled=%d fsmCast=%d scenario=%d owns=%d "
-                              "gateCombat=%d victim=%s",
+            sLog.outError("[DPSFSM-OWN] %s map=%u dungeon=%d handled=%d fsmCast=%d scenario=%d owns=%d fixedCombatGate=1 victim=%s",
                     bot->GetName(), bot->GetMapId(), bot->GetMap() && bot->GetMap()->IsDungeon() ? 1 : 0,
                     handled ? 1 : 0, fsmCast ? 1 : 0, scenario ? 1 : 0, owns ? 1 : 0,
-                    TP(m, "fsm_own_cast_combat", 1.0) >= 1.0 ? 1 : 0,
                     bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
             }
         }
@@ -14828,5 +16809,16 @@ namespace ai
             NoteOwnCastTick(ai, m, owns, fsmCast, inCombat);
         return owns;
     }
+    }
+}
+
+namespace
+{
+    // [2026-11-08] 文件前半段 legacy `TickWarlock()` 与后半段 `ai::dpsfsm::WarlockSeedThreatSafe()`
+    //   之间的桥：两者不在同一个 namespace（前半段是全局匿名，后半段在 ai::dpsfsm），
+    //   但都使用同一个 BotMem。这个包装保证 legacy Aoe 也走同一份 27285 爆炸预算。
+    bool WarlockSeedThreatSafeEarly(PlayerbotAI* ai, BotMem* m, ai::dpsfsm::Snapshot& s)
+    {
+        return ai::dpsfsm::WarlockSeedThreatSafe(ai, m, s);
     }
 }

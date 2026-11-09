@@ -2597,6 +2597,8 @@ uint32 RandomItemMgr::ItemStatWeight(Player* player, ItemQualifier& qualifier)
 
 uint32 RandomItemMgr::ItemStatWeight(Player* player, Item* item)
 {
+    if (item && sRandomPlayerbotMgr.GetValue(player, "specRetired:" + std::to_string(item->GetGUIDLow())))
+        return 0;
     ItemQualifier itemQualifier(item);
     return ItemStatWeight(player, itemQualifier);
 }
@@ -2857,6 +2859,9 @@ std::vector<uint32> RandomItemMgr::GetQuestIdsForItem(uint32 itemId)
 
 std::string RandomItemMgr::GetPlayerSpecName(Player* player)
 {
+    uint32 const pinned = GetExplicitSpecId(player);
+    if (pinned)
+        return GetSpecName(player->getClass(), pinned); // invalid pin fails closed; no other spec fallback
     std::string specName;
     int tab = AiFactory::GetPlayerSpecTab(player);
     switch (player->getClass())
@@ -2898,9 +2903,7 @@ std::string RandomItemMgr::GetPlayerSpecName(Player* player)
             specName = "balance";
         else if (tab == 1)
         {
-            specName = "feraltank";
-            if (player->GetLevel() > 19 && urand(0, 100) > 50)
-                specName = "feraldps";
+            specName = PlayerbotAI::IsTank(player) ? "feraltank" : "feraldps";
         }
         else if (tab == 2)
             specName = "resto";
@@ -2955,6 +2958,32 @@ std::string RandomItemMgr::GetPlayerSpecName(Player* player)
         break;
     }
     return specName;
+}
+
+uint32 RandomItemMgr::GetExplicitSpecId(Player* player)
+{
+    if (!player)                       // callers may hold an optional bot (null session / pending login)
+        return 0;
+    auto const& overrideSpec = CurrentSpecOverride();
+    if (overrideSpec.first == player)
+        return overrideSpec.second;
+    return sRandomPlayerbotMgr.GetValue(player, "specWeight");
+}
+
+uint32 RandomItemMgr::GetSpecId(uint8 classId, std::string const& name) const
+{
+    for (auto const& scale : m_weightScales)
+        if (scale.second.info.classId == classId && scale.second.info.name == name)
+            return scale.second.info.id;
+    return 0;
+}
+
+std::string RandomItemMgr::GetSpecName(uint8 classId, uint32 id) const
+{
+    auto const it = m_weightScales.find(id);
+    if (it != m_weightScales.end() && it->second.info.classId == classId)
+        return it->second.info.name;
+    return "";
 }
 
 uint32 RandomItemMgr::GetPlayerSpecId(Player* player)

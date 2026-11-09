@@ -94,6 +94,13 @@ bool AoeHealTrigger::IsActive()
 
 bool HealTargetFullHealthTrigger::IsActive()
 {
+    // [2026-11-08] FSM 的开场预读**必须**在满血时起手并读满（它算的就是"落地时坦克
+    //   正好开始承伤"）。旧触发器见到满血就返回 true ⇒ interrupt current spell 会在
+    //   第一个 tick 把预读掐掉。这里只放行这一种有意的预读；普通治疗/急救的满血
+    //   打断语义不变，取消由 DpsFsm.cpp → HealOpeningCancel() 在落地前统一判定。
+    if (ai->IsOpeningPrecast())
+        return false;
+
     // [precast 2026-10-19 站长口径] "预读打断应该对所有治疗技能都起效"。
     //   原来只看 CURRENT_GENERIC_SPELL（普通读条），于是：
     //     · 引导类治疗（CURRENT_CHANNELED_SPELL，如宁静）永远判不到；

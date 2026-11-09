@@ -241,6 +241,17 @@ namespace dungeonroute
         uint32 checkedAt = 0;                    // 上次查 verified 的时间（未放行时用来限流重查）
         std::map<uint16, Wave> waves;            // ord -> 波（升序，1..N）
         std::map<uint32, uint16> guidOrd;        // 刷点 guid -> ord
+        // [2026-11-08 站长口径] 每波离线算好的「拉怪点」(坦克开怪位) 与「聚怪点」(远程波次卡视野退点)。
+        //   数据表 `ai_playerbot_wave_anchor`（离线用 vmap WMO 射线 + navmesh 求解）；
+        //   运行时**直接按数据走**，不再现场搜候选点。needsCorner=1 表示拉到后要退到 combat 点。
+        struct WavePoint
+        {
+            float px = 0, py = 0, pz = 0;   // 拉怪点
+            float cx = 0, cy = 0, cz = 0;   // 聚怪点（卡视野）
+            uint8 needsCorner = 0;
+            uint8 rangedN = 0;
+        };
+        std::map<uint16, WavePoint> wavePoints;   // ord -> 拉怪点/聚怪点
         std::vector<BossSpawn> bosses;           // 静态 boss 刷点（可能同 entry 多刷点）
         std::vector<RouteLink> links;            // 跳点/升降台连接点
         std::vector<BossSwitch> switches;        // boss 战后开关（门禁面板/桥控制台）
@@ -290,6 +301,11 @@ namespace dungeonroute
             //   link 数据仍只存在 `ai_playerbot_route_link`（单一来源），加载时按 src 最近匹配填进来。
             float lx = 0.0f, ly = 0.0f, lz = 0.0f;
             uint8 lkind = 0;
+            // [2026-11-09 站长口径] **波次锚点**：这个 stage 对应的 route 波序号。
+            //   规则：波次优先于 stage 动作——当前未清波次还没走到 anchorOrd 时先清小怪，
+            //   避免"阶段要拉 460 码外的开关、路上被入口小怪堵死"（542 实测 clr=0/80）。
+            //   0 = 不设锚点（老行为，stage 直接执行）。
+            uint16 anchorOrd = 0;
         };
         std::vector<Stage> stages;   // 按 ord 升序
         // [2026-10-23] interact_go 用：GO entry -> 该图内的 guid 列表
@@ -529,6 +545,12 @@ namespace dungeonroute
 
         // [2026-11-02 站长口径] 远程起手/卡视野后拉 的日志节流（10 秒/bot）
         uint32 pullStanceLogAt = 0;
+        // [2026-11-08] 起手准备（PrepareForPull）等待超时控制：
+        //   FSM 只有在"准备窗口有效且无待办/无施法/无GCD"时才回执；条件不满足就会永远等不到回执，
+        //   坦克于是站在拉怪点上不出手（日志 blocked_by=<坦克> reason=fsm-pending）。
+        //   这里记录开始等待的时刻，超过阈值就放弃等待、直接起手，避免整组永久停住。
+        uint32 pullPrepSince = 0;
+        uint32 pullPrepTimeoutLogAt = 0;
         // [GHOST-FIGHT 2026-10-27] 幽灵战斗（顶着战斗标记但没有任何交战）的确认起点；0 = 不在该状态
         uint32 ghostCombatSince = 0;
         // [2026-10-28 站长口径] "全员一起行动"：非战斗时有人阵亡/掉队就停住**一直等**（不设超时）；
@@ -667,6 +689,109 @@ namespace dungeonroute
         uint32 unknownHoldSince = 0;  // [2026-10-21] "未登记怪在战斗"的保持起点（0 = 没保持）
         uint32 lastSeenAt = 0;
     };
+
+    // [2026-11-07 站长口径] **等待阶段的条件**：等"会自己消失的临时召唤怪"走干净。
+    //   判据 = 半径内还有 avoidEntries（如 Arcatraz 的 Protean Horror/Nightmare）活着；
+    //   它们不进路线表，所以要按地图对象扫，不能只查 route.guidOrd。
+    //   只有"附近没有这些怪"才允许继续推进（原来固定 25s 干等，怪没走也会被推进）。
+    //   ⚠ 局部类不能带成员模板（C++ 禁止），所以访问器放在命名空间级。
+    struct AvoidEntryAliveVisitor
+    {
+        std::set<uint32> const* entries;
+        float ax, ay, radius;
+        bool hit;
+
+        AvoidEntryAliveVisitor(std::set<uint32> const* e, float x, float y, float r)
+            : entries(e), ax(x), ay(y), radius(r), hit(false) {}
+
+        bool operator()(Creature* c)
+        {
+            if (hit || !c || !c->IsAlive() || !c->IsInWorld())
+            {
+                return true;
+            }
+
+            if (!entries->count(c->GetEntry()))
+            {
+                return true;
+            }
+
+            float const dx = c->GetPositionX() - ax;
+            float const dy = c->GetPositionY() - ay;
+            if (radius > 0.0f && std::sqrt(dx * dx + dy * dy) > radius)
+            {
+                return true;
+            }
+
+            hit = true;
+            return true;
+        }
+
+        template<class T>
+        void Visit(GridRefManager<T>&) {}
+
+        void Visit(CreatureMapType& m)
+        {
+            for (CreatureMapType::iterator itr = m.begin(); itr != m.end() && !hit; ++itr)
+            {
+                if (itr->getSource())
+                {
+                    (*this)(itr->getSource());
+                }
+            }
+        }
+    };
+
+    inline bool WaitStageCanAdvance(bool conditionalClear, bool partyCombat, bool hazardsNear,
+                                     uint32 elapsedMs, uint32 waitMs)
+    {
+        // Conditional clearance has no timeout escape: fight/remaining hazards keep it closed.
+        return conditionalClear ? !partyCombat && !hazardsNear : elapsedMs >= waitMs;
+    }
+
+    inline bool AnyAvoidEntryAliveNear(Map* map, Player* bot, float ax, float ay, float radius,
+                                       std::set<uint32> const& entries)
+    {
+        if (!map || !bot || entries.empty())
+        {
+            return false;
+        }
+
+        AvoidEntryAliveVisitor visitor(&entries, ax, ay, radius);
+
+        Cell::VisitAllObjects(bot, visitor, radius > 0.0f ? radius + 5.0f : 40.0f);
+        return visitor.hit;
+    }
+
+    inline bool PartyMemberInCombat(Player* bot)
+    {
+        if (!bot)
+        {
+            return false;
+        }
+
+        if (bot->IsInCombat())
+        {
+            return true;
+        }
+
+        Group* group = bot->GetGroup();
+        if (!group)
+        {
+            return false;
+        }
+
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* m = ref->getSource();
+            if (m && m != bot && m->IsInWorld() && m->IsAlive() && m->IsInCombat())
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     inline bool BossObjectiveSatisfied(Map* map, BossSpawn const& boss, BotState const& st)
     {
@@ -945,6 +1070,25 @@ namespace dungeonroute
             } while (stageRows->NextRow());
         }
 
+        // [2026-11-08 站长口径] 每波离线三点坐标（拉怪点/聚怪点），运行时按数据推进。
+        {
+            std::unique_ptr<QueryResult> ptRows = WorldDatabase.PQuery(
+                "SELECT `ord`, `pull_x`, `pull_y`, `pull_z`, `combat_x`, `combat_y`, `combat_z`, "
+                "`needs_corner`, `ranged_n` FROM `ai_playerbot_wave_anchor` WHERE `map` = '%u'", mapId);
+            if (ptRows)
+            {
+                do
+                {
+                    Field* f = ptRows->Fetch();
+                    MapRoute::WavePoint wp;
+                    wp.px = f[1].GetFloat(); wp.py = f[2].GetFloat(); wp.pz = f[3].GetFloat();
+                    wp.cx = f[4].GetFloat(); wp.cy = f[5].GetFloat(); wp.cz = f[6].GetFloat();
+                    wp.needsCorner = f[7].GetUInt8(); wp.rangedN = f[8].GetUInt8();
+                    route.wavePoints[f[0].GetUInt16()] = wp;
+                } while (ptRows->NextRow());
+            }
+        }
+
         // [2026-10-19] 跳点/升降台连接点：**必须在 stage 匹配之前加载**——
         //   下面 kind='link' 的阶段要按 src 最近匹配 route.links；之前这一段放在后面，
         //   匹配时 links 还是空的 ⇒ 所有 link 阶段都被 "15 码没有 route_link" 跳过（547 实测）。
@@ -1165,6 +1309,58 @@ namespace dungeonroute
                 it->second.cz = f[3].GetFloat();
                 it->second.hasCenter = true;
             } while (centers->NextRow());
+        }
+
+        // [2026-11-09 站长口径] 计算每个 stage 的**波次锚点**（波次优先于 stage 动作）：
+        //   boss  → 包含该 boss 的 route 波序号；
+        //   interact_go → 距该 GO 坐标最近的 route 波序号（开关属于那一段小怪之后）；
+        //   其它 kind 保持 0（老行为）。
+        //   注意：**必须放在波中心(hasCenter)与波成员都填好之后**，否则 cx/cy 还是 0、
+        //   "最近波"会算到入口，门控形同不存在（542 第一版就是这么失效的）。
+        for (auto& s : route.stages)
+        {
+            if (s.kind == "boss")
+            {
+                bool found = false;
+                for (auto const& kv : route.waves)
+                {
+                    for (auto const& m : kv.second.members)
+                    {
+                        if (m.entry == s.targetEntry)
+                        {
+                            s.anchorOrd = kv.first;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found)
+                        break;
+                }
+            }
+            else if (s.kind == "interact_go")
+            {
+                std::unique_ptr<QueryResult> goRows = WorldDatabase.PQuery(
+                    "SELECT position_x, position_y FROM `gameobject` WHERE `id` = '%u' AND `map` = '%u' LIMIT 1",
+                    s.targetEntry, mapId);
+                if (goRows)
+                {
+                    Field* gf = goRows->Fetch();
+                    float const gx = gf[0].GetFloat(), gy = gf[1].GetFloat();
+                    float best = 1e18f;
+                    for (auto const& kv : route.waves)
+                    {
+                        if (!kv.second.hasCenter)
+                            continue;
+                        float const dx = kv.second.cx - gx, dy = kv.second.cy - gy;
+                        float const d = std::sqrt(dx * dx + dy * dy);
+                        if (d < best)
+                        {
+                            best = d;
+                            s.anchorOrd = kv.first;
+                        }
+                    }
+                }
+            }
         }
 
         // ord 只作为 boss 的路线标记；加载顺序不表达战斗先后。
@@ -1920,7 +2116,10 @@ namespace dungeonroute
             case CLASS_ROGUE:    { uint32 const s[] = {11297, 6770, 8643, 408}; out.assign(s, s + 4); break; }
             case CLASS_HUNTER:   { uint32 const s[] = {14311, 14310, 1499, 13809}; out.assign(s, s + 4); break; }
             case CLASS_DRUID:    { uint32 const s[] = {26989, 9853, 5196}; out.assign(s, s + 3); break; }
-            case CLASS_WARLOCK:  { uint32 const s[] = {6215, 6213, 5782}; out.assign(s, s + 3); break; }
+            // Fear scatters the pack and can pull untouched groups. Warlock CC is
+            // handled by its class strategy (Banish or explicitly marked Fear),
+            // not by the route's unconditional, per-target hard-CC rotation.
+            case CLASS_WARLOCK:  break;
             case CLASS_PALADIN:  { uint32 const s[] = {20066, 10308, 5589}; out.assign(s, s + 3); break; }
             case CLASS_SHAMAN:   { uint32 const s[] = {2484}; out.assign(s, s + 1); break; }
             default: break;
@@ -4419,6 +4618,28 @@ namespace dungeonroute
                 return true;
             }
 
+            // [2026-11-09 站长口径] **波次优先于 stage 动作**：
+            //   只要还有未清的 route 波次、且它还没走到这个 stage 的锚点，就先清小怪。
+            //   否则会出现"阶段要求拉 460 码外的开关，路上被入口小怪堵死"（542 实测 clr=0/80）。
+            if (cur->anchorOrd)
+            {
+                uint16 const pending = CurrentOrd(bot, route);
+                if (pending && pending <= cur->anchorOrd)
+                {
+                    logStage("waves pending; clearing trash first", cur->ord, cur->ord);
+                    return false;
+                }
+            }
+
+            if (!st.stageLogAt || WorldTimer::getMSTimeDiff(st.stageLogAt, now ? now : 1) >= 5000)
+            {
+                st.stageLogAt = now ? now : 1;
+                bool const hasGo = cur->kind == "interact_go" && route.goGuids.find(cur->targetEntry) != route.goGuids.end();
+                sLog.outError("[STAGE-RESOLVE] %s map=%u stage=%u kind=%s target_entry=%u anchor=(%.1f,%.1f) radius=%.1f has_go=%d",
+                    bot->GetName(), map->GetId(), uint32(cur->ord), cur->kind.c_str(), cur->targetEntry,
+                    cur->ax, cur->ay, cur->radius, hasGo ? 1 : 0);
+            }
+
             auto advance = [&](const char* why)
             {
                 uint16 next = 9000;
@@ -4484,17 +4705,40 @@ namespace dungeonroute
                 continue;
             }
 
-            // [2026-10-26 站长口径] kind='wait'：原地干等 waitMs 再推进（等会自己消失的临时召唤怪走干净）
+            // Arcatraz clearance is a condition, not a countdown. Never advance into live
+            // hazards or party combat merely because a timer expired. Other maps retain
+            // their configured timed waits; avoid entries are hazards here, not proof of origin.
             if (cur->kind == "wait")
             {
                 uint32 const nowW = now ? now : 1;
                 if (!st.stageWaitSince)
                     st.stageWaitSince = nowW;
-                if (WorldTimer::getMSTimeDiff(st.stageWaitSince, nowW) >= cur->waitMs)
+
+                uint32 const waited = WorldTimer::getMSTimeDiff(st.stageWaitSince, nowW);
+                bool const conditionalClear = map->GetId() == 552 && !route.avoidEntries.empty();
+                bool const partyCombat = conditionalClear && PartyMemberInCombat(bot);
+                bool hazardsNear = false;
+                if (conditionalClear)
                 {
-                    advance("干等结束");
+                    // Scan at each living party member, not around a possibly distant
+                    // database anchor. A patrol touching a follower must also keep us held.
+                    auto nearMember = [&](Player* member)
+                    {
+                        return member && member->IsAlive() && member->IsInWorld() &&
+                            member->GetMap() == map && AnyAvoidEntryAliveNear(map, member,
+                                member->GetPositionX(), member->GetPositionY(), 40.0f, route.avoidEntries);
+                    };
+                    hazardsNear = nearMember(bot);
+                    if (Group* group = bot->GetGroup())
+                        for (GroupReference* ref = group->GetFirstMember(); ref && !hazardsNear; ref = ref->next())
+                            hazardsNear = nearMember(ref->getSource());
+                }
+                if (WaitStageCanAdvance(conditionalClear, partyCombat, hazardsNear, waited, cur->waitMs))
+                {
+                    advance(conditionalClear ? "附近危险怪已清空" : "配置等待结束");
                     continue;
                 }
+
                 out = Target();
                 out.guid = 0;
                 out.entry = 0;
@@ -4541,14 +4785,10 @@ namespace dungeonroute
                                     farC->GetPositionX(), farC->GetPositionY());
                             }
                             out = Target();
-                            SetLiveTargetIdentity(out, farC);
+                            SetStageLiveTarget(bot, farC, out);
                             out.entry = farC->GetEntry();
                             out.ord = 0;
                             out.boss = false;
-                            out.px = farC->GetPositionX();
-                            out.py = farC->GetPositionY();
-                            out.pz = farC->GetPositionZ();
-                            out.hasPullPoint = true;
                             return true;
                         }
 
@@ -4599,14 +4839,10 @@ namespace dungeonroute
 
                 st.stageSeen.insert(cur->ord);
                 out = Target();
-                SetLiveTargetIdentity(out, c);
+                SetStageLiveTarget(bot, c, out);
                 out.entry = c->GetEntry();
                 out.ord = 0;
                 out.boss = false;
-                out.px = c->GetPositionX();
-                out.py = c->GetPositionY();
-                out.pz = c->GetPositionZ();
-                out.hasPullPoint = true;
                 return true;
             }
 
@@ -4633,6 +4869,23 @@ namespace dungeonroute
                     if (b.entry == cur->targetEntry) { bp = &b; break; }
                 if (!bp)
                 {
+                    // [2026-11-09 站长口径] **事件/召唤型 Boss**（没有静态刷点、进不了 route）：
+                    //   例如 554 Pathaleon the Calculator(19220)：`creature` 表 map=554 零刷点，
+                    //   实例脚本刷出来的。老逻辑只"原地等"，永远等不到 ⇒ 该图第三 Boss 永远不打。
+                    //   现在：先按 entry 在 stage anchor 附近找**已经刷出来**的，找到就打；
+                    //   找不到就走到 anchor 等（而不是在当前位置干等）。
+                    float const waitR = cur->radius > 0.0f ? cur->radius : 80.0f;
+                    if (cur->ax != 0.0f || cur->ay != 0.0f)
+                    {
+                        if (Creature* dyn = FindStageCreature(bot, cur->targetEntry, cur->ax, cur->ay, waitR, true))
+                        {
+                            SetStageLiveTarget(bot, dyn, out, true);
+                            return true;
+                        }
+                        logStage("event boss not spawned yet; waiting at anchor", st.stageOrd, st.stageOrd);
+                        SetStageHoldTarget(cur->ax, cur->ay, bot->GetPositionZ(), out);
+                        return true;
+                    }
                     // Missing route data is not evidence that a mandatory boss is complete.
                     logStage("boss registry missing; waiting", st.stageOrd, st.stageOrd);
                     SetStageHoldTarget(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
@@ -4764,6 +5017,25 @@ namespace dungeonroute
                 }
                 if (!useGo)
                 {
+                    // Unloaded configured GO must remain the current stage target. Advancing here
+                    // skips entry events and can send the party into a closed-area path dead end.
+                    float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+                    bool const hasSpawn = it != route.goGuids.end();
+                    if (hasSpawn)
+                        for (uint32 guid : it->second)
+                            if (GameObjectData const* data = sObjectMgr.GetGOData(guid))
+                            { x = data->posX; y = data->posY; z = data->posZ; break; }
+                    if (hasSpawn && (x != bot->GetPositionX() || y != bot->GetPositionY() || z != bot->GetPositionZ()))
+                    {
+                        if (!st.stageLogAt || WorldTimer::getMSTimeDiff(st.stageLogAt, now ? now : 1) >= 5000)
+                        {
+                            st.stageLogAt = now ? now : 1;
+                            sLog.outError("[STAGE-RESOLVE] %s map=%u stage=%u kind=interact_go entry=%u GO unloaded; hold spawn=(%.1f,%.1f,%.1f)",
+                                bot->GetName(), map->GetId(), uint32(cur->ord), cur->targetEntry, x, y, z);
+                        }
+                        SetStageHoldTarget(x, y, z, out);
+                        return true;
+                    }
                     if (panelEncounter >= 0)
                     {
                         // Unloaded is not used. Approach the actual configured GO spawn.
@@ -6154,7 +6426,67 @@ namespace dungeonroute
         }
 
         bool const ret = ok && pathLen > 0;
-        if (ret)
+
+        // [2026-11-09 站长口径] **移动看门狗**：同一意图连续 8 秒位移不足 1.5 码 ⇒ 判定"发指令不走"。
+        //   实测 557：坦克连续 601 秒同坐标（状态里 dist 精确不变 34），DUNGEONMOVE 每 tick 都是
+        //   同一个目标点/同一个落点 ⇒ 每 tick 重发 MovePoint 但位移为 0，整组卡死。
+        //   处理：先停走，再朝**垂直方向**挪 4 码打破重发循环，并在 1.2 秒内不再重发原目标。
+        bool skipIssue = false;
+        {
+            static std::mutex s_wdLock;
+            struct Watchdog { float x = 0, y = 0, z = 0; uint32 at = 0; uint32 hits = 0; uint32 skipUntil = 0; uint32 logAt = 0; };
+            static std::unordered_map<uint32, Watchdog> s_wd;
+            uint32 const raw = WorldTimer::getMSTime();
+            uint32 const nowMs = raw ? raw : 1;
+            std::lock_guard<std::mutex> guard(s_wdLock);
+            Watchdog& w = s_wd[bot->GetGUIDLow()];
+            float const dx = bot->GetPositionX() - w.x;
+            float const dy = bot->GetPositionY() - w.y;
+            float const dz = bot->GetPositionZ() - w.z;
+            float const moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+            if (w.skipUntil && nowMs < w.skipUntil)
+                skipIssue = true;                      // 侧移还没走完，别立刻覆盖它
+
+            if (!w.at || moved >= 1.5f)
+            {
+                w.x = bot->GetPositionX(); w.y = bot->GetPositionY(); w.z = bot->GetPositionZ();
+                w.at = nowMs;
+                w.hits = 0;
+            }
+            else if (WorldTimer::getMSTimeDiff(w.at, nowMs) >= 8000)
+            {
+                ++w.hits;
+                if (!w.logAt || WorldTimer::getMSTimeDiff(w.logAt, nowMs) >= 10000)
+                {
+                    w.logAt = nowMs;
+                    sLog.outError("[MOVESTUCK] %s map=%u inst=%u why=%s pos=(%.1f,%.1f,%.1f) "
+                        "tgt=(%.1f,%.1f,%.1f) 8s 位移=%.2f hits=%u",
+                        bot->GetName(), map->GetId(), map->GetInstanceId(), why ? why : "-",
+                        bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                        tx, ty, tz, moved, w.hits);
+                }
+                // 侧移 4 码（垂直方向），并暂停重发原目标 1.2 秒
+                float const ddx = tx - bot->GetPositionX();
+                float const ddy = ty - bot->GetPositionY();
+                float const len = std::sqrt(ddx * ddx + ddy * ddy);
+                if (len > 0.5f)
+                {
+                    float const px = -ddy / len;
+                    float const py = ddx / len;
+                    bot->GetMotionMaster()->MovePoint(0,
+                        bot->GetPositionX() + px * 4.0f,
+                        bot->GetPositionY() + py * 4.0f,
+                        bot->GetPositionZ());
+                    w.skipUntil = nowMs + 1200;
+                    skipIssue = true;
+                }
+                w.x = bot->GetPositionX(); w.y = bot->GetPositionY(); w.z = bot->GetPositionZ();
+                w.at = nowMs;
+            }
+        }
+
+        if (ret && !skipIssue)
             bot->GetMotionMaster()->MovePoint(0, tx, ty, tz);
 
         // [DUNGEONMOVE] 失败必打；成功 10 秒/bot 一条（不含时间兜底，只是日志节流）。
@@ -6365,7 +6697,38 @@ namespace dungeonroute
             //   兜底会把怪脱战、引用自然消失，这里只是别让整队陪着干等。
             BotState& st = StateOf(bot);
             uint32 const nowMs = WorldTimer::getMSTime();
-            bool const ghost = !bot->GetVictim() && !GroupUnderAttack(bot);
+            // [2026-11-08 站长口径] 判"幽灵战斗"要用**服务端真相**：谁把我们当敌人。
+            //   `getHostileRefManager().getSize()` 是服务端维护的仇恨引用表——
+            //   非 0 表示真的有怪在仇恨它；为 0 且没有攻击者 ⇒ 战斗标记是残留。
+            //   不要用 victim 猜（victim 可能是过期/够不到/被别人拉走的怪）：
+            //   实测 557 坦克锁着一只够不到的怪，老条件判不成幽灵，
+            //   路线因"战斗中"拒绝推进、FSM 又因"没敌人"Idle，两边互等冻结 582 秒。
+            auto underThreat = [](Player* p) -> bool
+            {
+                if (!p || !p->IsAlive() || !p->IsInWorld())
+                    return false;
+                if (p->getHostileRefManager().getSize() != 0)
+                    return true;
+                if (!p->getAttackers().empty())
+                    return true;
+                if (Unit* pet = p->GetPet())
+                {
+                    if (pet->getHostileRefManager().getSize() != 0
+                        || !pet->getAttackers().empty())
+                        return true;
+                }
+                return false;
+            };
+            bool engaged = underThreat(bot);
+            if (!engaged)
+            {
+                if (Group* ghostGrp = bot->GetGroup())
+                {
+                    for (GroupReference* ref = ghostGrp->GetFirstMember(); ref && !engaged; ref = ref->next())
+                        engaged = underThreat(ref->getSource());
+                }
+            }
+            bool const ghost = !engaged;
             if (!ghost)
             {
                 st.ghostCombatSince = 0;

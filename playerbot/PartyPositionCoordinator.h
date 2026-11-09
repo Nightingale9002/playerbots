@@ -986,7 +986,8 @@ namespace partypos
             if (!member || !member->IsInWorld() || !member->IsAlive())
                 continue;
             members.push_back(member);
-            if (!tank && (member->GetVictim() == danger || member->getAttackers().count(danger)))
+            if (!tank && PlayerbotAI::IsTank(member)
+                && (member->GetVictim() == danger || member->getAttackers().count(danger)))
                 tank = member;
         }
         if (members.size() < 2)
@@ -1067,6 +1068,22 @@ namespace partypos
         if (mode == MODE_WALL)
             hasWallPoint = FindWallPoint(map, danger, 26.0f, wallX, wallY, wallZ);
 
+        Player* sandbagMember = nullptr;
+        float sandbagDistance = -1.0f;
+        if (mode == MODE_KNOCKBACK)
+        {
+            for (Player* member : members)
+            {
+                if (member == tank || RoleOf(member, danger) != ROLE_RANGED)
+                    continue;
+                float const distance = Dist2d(member->GetPositionX(), member->GetPositionY(), bx, by);
+                if (distance > sandbagDistance)
+                {
+                    sandbagMember = member;
+                    sandbagDistance = distance;
+                }
+            }
+        }
         int spreadIndex = 0;
         for (Player* member : members)
         {
@@ -1079,10 +1096,15 @@ namespace partypos
 
             if (member == tank && mode != MODE_LOS_PULL)
             {
-                // 坦克：站"远离队伍"那一侧（BOSS 转身面对坦克 ⇒ 背对队伍）
-                x = bx + awayX * 3.2f;
-                y = by + awayY * 3.2f;
-                z = bz;
+                // A tank already in melee holds ground. Recomputing an exact point
+                // from the moving party centroid makes tank -> boss -> party chase
+                // each other even when the encounter needs no repositioning.
+                if (!member->CanReachWithMeleeAttack(danger))
+                {
+                    x = bx + awayX * 3.2f;
+                    y = by + awayY * 3.2f;
+                    z = bz;
+                }
             }
             else if (losMode && hasCover)
             {
@@ -1118,8 +1140,8 @@ namespace partypos
             }
             else if (mode == MODE_KNOCKBACK)
             {
-                bool sandbag = (spreadIndex == 0);
-                float band = sandbag ? 32.0f : RoleBand(role);
+                bool sandbag = (member == sandbagMember);
+                float band = sandbag ? std::min(32.0f, RoleBand(role)) : RoleBand(role);
                 float lateral = sandbag ? 0.0f : float(spreadIndex) * 3.0f;
                 x = bx - fx * band - fy * lateral;
                 y = by - fy * band + fx * lateral;
@@ -1170,6 +1192,26 @@ namespace partypos
                 x = bx - fx * band;
                 y = by - fy * band;
                 z = bz;
+            }
+
+            // Generic bands are feasible AREAS, not exact offsets attached to a boss.
+            // Preserve a usable current position; sector/hazard/spacing/terrain checks
+            // below still override it when the encounter actually requires movement.
+            if (member != tank && (mode == MODE_ROLE_BANDS || mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
+            {
+                float const currentX = member->GetPositionX();
+                float const currentY = member->GetPositionY();
+                float const currentDistance = Dist2d(currentX, currentY, bx, by);
+                bool const inBand = role == ROLE_MELEE
+                    ? member->CanReachWithMeleeAttack(danger)
+                    : currentDistance >= RoleMinDistance(role, danger->GetEntry())
+                        && currentDistance <= RoleBand(role);
+                if (inBand && member->IsWithinLOSInMap(danger, true))
+                {
+                    x = currentX;
+                    y = currentY;
+                    z = member->GetPositionZ();
+                }
             }
 
             // 硬约束⑤：非坦克不许站禁站扇区（正前/正后/侧面，60° 一档）；坦克在正面拉住 BOSS，豁免

@@ -1451,6 +1451,11 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
                         continue;
                     }
 
+                    // [2026-11-06] 专精恢复失败的隔离 bot 不进入正常轮换池（隔离没有过期时间）。
+                    //   `add` 的读取刚刚已经把该 bot 的事件缓存载入，这里不产生额外 SQL。
+                    if (GetEventValue(guid, "specQuarantine"))
+                        continue;
+
                     if (GetEventValue(guid, "logout"))
                         continue;
 
@@ -2361,6 +2366,14 @@ bool RandomPlayerbotMgr::AddRandomBot(uint32 bot)
         return false;
     }
 
+    // [2026-11-06] 专精恢复失败被隔离的 bot 不再走正常自动登录轮换（隔离不按 15 天过期）。
+    //   招募/仿真各自另有候选过滤；这里只拦"普通自动上线"这一条既有入口。
+    if (GetEventValue(bot, "specQuarantine"))
+    {
+        sLog.outError("Bot #%d login skipped: quarantined by failed specialization restore", bot);
+        return false;
+    }
+
     if (!GetEventValue(bot, "login"))
     {
         AddPlayerBot(bot, 0);
@@ -2527,6 +2540,16 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     {
         if (!botsAllowedInWorld)
             return false;
+
+        // [2026-11-06] 已隔离的 bot 不从轮换池自动上线：从 currentBots 摘掉并清 add，
+        //   管理员清掉隔离后它会重新满足 AddRandomBots 的候选条件、自然回到轮换。
+        if (GetEventValue(bot, "specQuarantine"))
+        {
+            currentBots.remove(bot);
+            SetEventValue(bot, "add", 0, 0);
+            sLog.outError("Bot #%d login skipped: quarantined by failed specialization restore", bot);
+            return false;
+        }
 
         if (GetEventValue(bot, "login"))
             return true;
@@ -3919,7 +3942,11 @@ uint32 RandomPlayerbotMgr::GetEventValue(uint32 bot, std::string event)
             return e.value;
     }
 
-    if ((time(0) - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" && event != "init" && event != "current_time" && event != "always" && event != "selfbot")
+    if ((time(0) - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" && event != "init" && event != "current_time" && event != "always" && event != "selfbot"
+        // [spec 2026-11-06] 专精元数据没有"到期回健康池"语义：specWeight 是选装权重，
+        //   specQuarantine 是恢复失败的隔离标记，specRetired:<GUID> 是旧装备退休标记（GUID 级，
+        //   不按 entry 封新件）。其他事件的过期行为一个字节都不改。
+        && event != "specWeight" && event != "specQuarantine" && event.compare(0, 12, "specRetired:") != 0)
         e.value = 0;
 
     return e.value;
@@ -3987,6 +4014,22 @@ uint32 RandomPlayerbotMgr::GetValue(Player* bot, std::string type)
 std::string RandomPlayerbotMgr::GetData(uint32 bot, std::string type)
 {
     return GetEventData(bot, type);
+}
+
+// [2026-11-06] 只读隔离快路径：不查 DB、不触发事件加载，只用本进程 eventCache 里已有的值。
+//   SetValue() 同步写 eventCache，所以"本 tick 刚写隔离、DB 还没落"的情况这里能立刻看到；
+//   缓存里没有该 bot 时返回 false —— 那种情况下 DB 行（如果有）由调用方的 SQL 过滤负责。
+bool RandomPlayerbotMgr::IsSpecQuarantinedCached(uint32 bot)
+{
+    if (!bot)
+        return false;
+
+    auto cache = eventCache.find(bot);
+    if (cache == eventCache.end())
+        return false;
+
+    auto event = cache->second.find("specQuarantine");
+    return event != cache->second.end() && event->second.value != 0;
 }
 
 void RandomPlayerbotMgr::SetValue(uint32 bot, std::string type, uint32 value, std::string data, int32 validIn)

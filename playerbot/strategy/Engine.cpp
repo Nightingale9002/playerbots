@@ -7,9 +7,21 @@
 #include "Engine.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PerformanceMonitor.h"
+// The restricted pre-FSM executor uses real action types/effects, not action-name heuristics.
+#include "playerbot/strategy/actions/GenericSpellActions.h"
+#include "playerbot/strategy/actions/CastCustomSpellAction.h"
+#include "playerbot/strategy/actions/ReachTargetActions.h"
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/ServerFacade.h"
+#include "Spells/SpellMgr.h"
+#include <functional>
+#include <memory>
 
 #include <set>
 #include <cstdlib>
+#include <algorithm>
+#include <vector>
+#include <utility>
 
 #ifdef BUILD_ELUNA
 #include "LuaEngine/LuaEngine.h"
@@ -212,6 +224,7 @@ void Engine::Init()
         // [registry-audit 2026-11-01] D2：只校验 InitTriggers() 新追加的这一段。
         const std::size_t triggerFromIndex = triggers.size();
         strategy->InitTriggers(triggers, state);
+        TagStrategyTriggerSource(strategy, triggerFromIndex);
         ValidateStrategyTriggers(strategy, triggerFromIndex);
 
         // 默认动作列表只取一次，校验用的就是即将交给 MultiplyAndPush() 的同一份指针。
@@ -293,6 +306,31 @@ void Engine::ValidateNextActionNames(Strategy* strategy, NextAction** actions, c
         if (ClaimRegistryGap(strategyName + "|action|" + actionName, false))
             sLog.outError("[REGISTRY] strategy=%s action=%s MISSING (%s)",
                 strategyName.c_str(), actionName.c_str(), origin);
+    }
+}
+
+// [2026-11-07 站长口径] 只给 InitTriggers() **新追加的那一段** 写来源策略名。
+//   与 ValidateStrategyTriggers() 的定位方式相同（std::list 无随机访问 ⇒ 从头部走 triggerFromIndex 步），
+//   刻意不复用它：注册表自检可以被 BOT_REGISTRY_AUDIT=0 关掉，而来源标记是行为需要的，必须无条件执行。
+void Engine::TagStrategyTriggerSource(Strategy* strategy, std::size_t triggerFromIndex)
+{
+    if (!strategy)
+        return;
+
+    const std::string strategyName = strategy->getName();
+
+    std::size_t index = 0;
+    std::list<TriggerNode*>::iterator i = triggers.begin();
+    while (i != triggers.end() && index < triggerFromIndex)
+    {
+        ++i;
+        ++index;
+    }
+
+    for (; i != triggers.end(); ++i)
+    {
+        if (*i)
+            (*i)->setStrategySource(strategyName);
     }
 }
 
@@ -956,18 +994,36 @@ Action* Engine::InitializeAction(ActionNode* actionNode)
 
 bool Engine::ListenAndExecute(Action* action, Event& event)
 {
+    // [2026-11-07 站长口径·机制预通道] 老两参数调用点**原样**走同一条实现，返回语义逐字不变：
+    //   AllowExecution 拒绝时仍算处理成功，Before 拒绝时初始结果为 false；结果仍可被
+    //   OverrideResult 改写。真实出手信息由下面带 out 参数的重载提供。
+    return ListenAndExecute(action, event, nullptr);
+}
+
+bool Engine::ListenAndExecute(Action* action, Event& event, bool* outRealExecuted)
+{
     bool actionExecuted = false;
+    bool realExecuted = false;      // 只有 action->Execute() 真的返回 true 才是 true
     Action* prevExecutedAction = lastExecutedAction;
     if (actionExecutionListeners.Before(action, event))
     {
         ai->SetLastEvent(event);
-        actionExecuted = actionExecutionListeners.AllowExecution(action, event) ? action->Execute(event) : true;
+        // 监听器协议保持逐字等价：AllowExecution 只问一次；它拒绝时老协议算"处理过了"(true)，
+        // 但**真实出手**是 false（根本没人调 Execute）。
+        const bool allowed = actionExecutionListeners.AllowExecution(action, event);
+        realExecuted = allowed ? action->Execute(event) : false;
+        actionExecuted = allowed ? realExecuted : true;
         if (actionExecuted)
         {
             ai->SetActionDuration(action);
             lastExecutedAction = action;
         }
     }
+
+    // 真实出手立刻带出，早于下面所有日志/BOT_METRICS/OverrideResult —— 调用方要的是
+    // "Execute 到底返回了什么"，不是监听器最后把结果改成了什么。
+    if (outRealExecuted)
+        *outRealExecuted = realExecuted;
 
     // [rule-hit 2026-10-19] 规则命中遥测（只在 BOT_METRICS=1 且**动作真的换了**时记一行）：
     //   用途：① 找出"从不触发"的死规则（调参之前必须先知道哪些规则是死的）；
@@ -1056,6 +1112,281 @@ bool Engine::ListenAndExecute(Action* action, Event& event)
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);
     return actionExecuted;
+}
+
+// Restricted pre-FSM executor. No default actions or ordinary queue entries are admitted.
+bool Engine::IsBossRuleSource(const std::string& strategySource)
+{
+    static const std::string prefix = "custom::boss_";
+    return strategySource.size() > prefix.size() && strategySource.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool Engine::IsMechanicCastAction(Action* action)
+{
+    return dynamic_cast<CastSpellAction*>(action) != nullptr
+        || dynamic_cast<CastCustomSpellAction*>(action) != nullptr;
+}
+
+bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
+{
+    CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+    if (!cast)
+        return false;
+
+    const SpellEntry* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID());
+    if (!spell)
+        return false;
+
+    bool heal = false, protection = false, emergencyFullHeal = false;
+    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+    {
+        switch (spell->Effect[i])
+        {
+            case SPELL_EFFECT_INTERRUPT_CAST:
+            case SPELL_EFFECT_DISPEL:
+            case SPELL_EFFECT_DISPEL_MECHANIC:
+            case SPELL_EFFECT_STEAL_BENEFICIAL_BUFF:
+            case SPELL_EFFECT_RESURRECT:
+            case SPELL_EFFECT_RESURRECT_NEW:
+                return true;
+            case SPELL_EFFECT_HEAL_MAX_HEALTH:
+                emergencyFullHeal = true;
+                heal = true;
+                break;
+            case SPELL_EFFECT_HEAL:
+            case SPELL_EFFECT_HEAL_MECHANICAL:
+            case SPELL_EFFECT_HEAL_PCT:
+                heal = true;
+                break;
+            case SPELL_EFFECT_APPLY_AURA:
+            case SPELL_EFFECT_APPLY_AREA_AURA_FRIEND:
+            case SPELL_EFFECT_APPLY_AREA_AURA_PARTY:
+            case SPELL_EFFECT_APPLY_AREA_AURA_PET:
+                switch (spell->EffectApplyAuraName[i])
+                {
+                    case SPELL_AURA_PERIODIC_HEAL:
+                        heal = true;
+                        break;
+                    case SPELL_AURA_SCHOOL_ABSORB:
+                    case SPELL_AURA_SCHOOL_IMMUNITY:
+                    case SPELL_AURA_DAMAGE_IMMUNITY:
+                        protection = true;
+                        break;
+                }
+                break;
+        }
+    }
+
+    // Relevance is a necessary emergency threshold, NEVER a damage-action admission rule.
+    // Healing roles keep their normal healing entirely in the FSM. Shields/immunities are
+    // restricted to an actually injured friendly target, not ordinary buff maintenance.
+    if (relevance < ACTION_CRITICAL_HEAL || (!heal && !protection)
+        || (heal && ai->IsHeal(ai->GetBot()) && !emergencyFullHeal))
+        return false;
+    Unit* target = action->GetTarget();
+    if (!target || !sServerFacade.IsFriendlyTo(ai->GetBot(), target) || !target->GetMaxHealth())
+        return false;
+    return target->GetHealth() < target->GetMaxHealth()
+        && (!(protection || emergencyFullHeal) || float(target->GetHealth()) * 100.0f / target->GetMaxHealth() <= sPlayerbotAIConfig.lowHealth);
+}
+
+bool Engine::TryBossMechanicAction(bool minimal)
+{
+    struct MechanicCandidate
+    {
+        std::string ruleName, ruleSource, actionName;
+        Trigger* trigger;
+        Event event;
+        float relevance;
+        bool bossRule;
+    };
+    std::vector<MechanicCandidate> candidates;
+    std::list<std::pair<Trigger*, time_t> > consumedCheckWindows;
+    std::map<Trigger*, Event> checkedTriggers;
+
+    // Copy provenance, never keep TriggerNode/Strategy pointers across Execute callbacks.
+    // Action/Trigger objects are owned by AiObjectContext, not by Engine::Reset().
+    {
+        std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
+        for (TriggerNode* node : triggers)
+        {
+            if (!node)
+                continue;
+            NextAction** handlers = node->peekHandlers();
+            if (!handlers || !handlers[0])
+                continue;
+            const bool bossRule = IsBossRuleSource(node->getStrategySource());
+            std::vector<NextAction*> admitted;
+            for (int j = 0; handlers[j]; ++j)
+            {
+                if (minimal && handlers[j]->getRelevance() < 100)
+                    continue;
+                Action* action = aiObjectContext->GetAction(handlers[j]->getName());
+                if (action && (bossRule || IsRestrictedSupportAction(action, handlers[j]->getRelevance())))
+                    admitted.push_back(handlers[j]);
+            }
+            if (admitted.empty())
+                continue;
+            Trigger* trigger = node->getTrigger();
+            if (!trigger)
+            {
+                trigger = aiObjectContext->GetTrigger(node->getName());
+                node->setTrigger(trigger);
+            }
+            if (!trigger || trigger->IsExternalEvent())
+                continue; // Packet obligations retain the existing ordinary-engine protocol.
+
+            auto checked = checkedTriggers.find(trigger);
+            if (checked == checkedTriggers.end())
+            {
+                const time_t before = trigger->getLastCheckTime();
+                if (!(testMode || trigger->IsAlreadyTriggered() || trigger->needCheck()))
+                    continue;
+                if (trigger->getLastCheckTime() != before)
+                    consumedCheckWindows.push_back(std::make_pair(trigger, before));
+                checked = checkedTriggers.emplace(trigger, trigger->Check()).first;
+            }
+            if (!checked->second)
+                continue;
+            for (NextAction* handler : admitted)
+                candidates.push_back({node->getName(), node->getStrategySource(), handler->getName(),
+                    trigger, checked->second, handler->getRelevance(), bossRule});
+        }
+    }
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const MechanicCandidate& a, const MechanicCandidate& b) { return a.relevance > b.relevance; });
+
+    for (MechanicCandidate& candidate : candidates)
+    {
+        // A fresh budget per root ensures a broken/cyclic chain cannot starve later roots.
+        unsigned remaining = 32;
+        std::set<std::string> path;
+        Action* executedAction = nullptr;
+        float executedRelevance = 0;
+        std::function<bool(const std::string&, unsigned, bool, Action*)> attempt;
+        attempt = [&](const std::string& name, unsigned depth, bool root, Action* parent) -> bool
+        {
+            if (depth > 8 || !remaining || !path.insert(name).second)
+                return false;
+            --remaining;
+            // All exit paths below remove the active-path entry; unique ownership frees nodes
+            // and cloned NextAction arrays even when a prerequisite succeeds early.
+            struct PathGuard
+            {
+                std::set<std::string>& path;
+                const std::string& name;
+                ~PathGuard() { path.erase(name); }
+            } pathGuard{path, name};
+            std::unique_ptr<ActionNode> node(CreateActionNode(name));
+            Action* action = InitializeAction(node.get());
+            if (!action)
+                return false;
+
+            // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify
+            // semantically, or be a reach prerequisite for this exact approved parent target.
+            // In particular an interrupt -> damage alternative cannot inherit Boss permission.
+            const bool reach = parent && dynamic_cast<ReachTargetAction*>(action)
+                && parent->GetTarget() && action->GetTarget() == parent->GetTarget();
+            if (!(root && candidate.bossRule) && !reach
+                && !IsRestrictedSupportAction(action, candidate.relevance))
+                return false;
+
+            // No GCD-wide veto: actions own isPossible(). Avoid canceling an existing cast
+            // merely to cast/reach; explicit non-cast Boss avoidance remains eligible.
+            if ((IsMechanicCastAction(action) || reach)
+                && ai->GetBot()->IsNonMeleeSpellCasted(false, false, true))
+                return false;
+            Unit* const actionTarget = action->GetTarget();
+            if (dynamic_cast<AttackAction*>(action))
+            {
+                // Reasserting the same victim is not a mechanic. Unit::Attack reports
+                // success for it; consuming that success here would starve the FSM.
+                if (!actionTarget || actionTarget == ai->GetBot()->GetVictim())
+                    return false;
+                if (AttackAction::WaitingForTankThreat(ai, ai->GetBot(), actionTarget))
+                    return false;
+            }
+            if (IsMechanicCastAction(action)
+                && !IsRestrictedSupportAction(action, candidate.relevance))
+            {
+                CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+                SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
+                if ((!spell || !IsPositiveSpell(spell))
+                    && AttackAction::WaitingForTankThreat(ai, ai->GetBot(),
+                        actionTarget && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
+                            ? actionTarget : ai->GetBot()->GetVictim()))
+                    return false;
+            }
+            action->setRelevance(candidate.relevance);
+            if (!action->isUseful())
+                return false;
+            float relevance = candidate.relevance;
+            {
+                // Reset() deletes multipliers, so their traversal must not race it. Do NOT
+                // hold this lock through action Execute (which can rebuild strategies).
+                std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
+                for (Multiplier* multiplier : multipliers)
+                {
+                    relevance *= multiplier->GetValue(action);
+                    action->setRelevance(relevance);
+                    if (!(relevance > 0.0f))
+                        break;
+                }
+            }
+            if (!(relevance > 0.0f))
+                return false;
+
+            auto tryLinks = [&](NextAction** links, bool prerequisite) -> bool
+            {
+                bool handled = false;
+                if (links)
+                {
+                    for (int j = 0; links[j] && !handled && remaining; ++j)
+                        handled = attempt(links[j]->getName(), depth + 1, false, prerequisite ? action : nullptr);
+                    NextAction::destroy(links);
+                }
+                return handled;
+            };
+            if (tryLinks(node->getPrerequisites(), true))
+                return true; // A successful reach is handled too: never cast again this tick.
+            if (action->isPossible())
+            {
+                bool realExecuted = false;
+                ListenAndExecute(action, candidate.event, &realExecuted);
+                if (realExecuted)
+                {
+                    executedAction = action;
+                    executedRelevance = relevance;
+                    // Continuers deliberately NOT enqueued/persisted: they are not rooted in
+                    // a fresh trigger on later ticks and may resume an old damage rotation.
+                    return true;
+                }
+            }
+            return tryLinks(node->getAlternatives(), false);
+        };
+
+        if (!attempt(candidate.actionName, 0, true, nullptr))
+            continue;
+        lastRelevance = executedRelevance;
+        Player* receiptBot = ai->GetBot();
+        if (receiptBot)
+        {
+            Group* group = receiptBot->GetGroup();
+            sLog.outError("[BOSS-MECHANIC] bot=%s guid=%u map=%u inst=%u grp=%u src=%s rule=%s action=%s",
+                receiptBot->GetName(), receiptBot->GetGUIDLow(), receiptBot->GetMapId(),
+                receiptBot->GetMap() ? receiptBot->GetMap()->GetInstanceId() : 0,
+                group ? group->GetId() : 0, candidate.ruleSource.c_str(), candidate.ruleName.c_str(),
+                executedAction->getName().c_str());
+        }
+        candidate.trigger->Reset();
+        for (auto& window : consumedCheckWindows)
+            if (window.first != candidate.trigger)
+                window.first->restoreLastCheckTime(window.second);
+        return true; // Real Execute success, regardless of OverrideResult. At most ONE.
+    }
+    for (auto& window : consumedCheckWindows)
+        window.first->restoreLastCheckTime(window.second);
+    return false;
 }
 
 void Engine::LogAction(const char* format, ...)

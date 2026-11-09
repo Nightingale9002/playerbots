@@ -1289,10 +1289,10 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
         switch (priority)
         {
             case 6:
-                // [2026-10-26 站长口径] 6 = **必须立刻打，且不受"等坦克仇恨"门限制**
-                //   （原 ai_playerbot_dps_exempt 那张豁免表合并到这一档：Protean Spawn 这类
-                //     "等坦克仇恨就把队伍淹掉"的怪）。击杀优先级同样最高，且不因吃控制降级。
-                return 6;
+                // [2026-11-07 站长口径] 6 与 5 语义重叠 ⇒ **合并成单一 5**：
+                //   表里旧的 6 行数据会被改写成 5，这里保留 6 的容错映射，避免漏改的旧行掉档。
+                //   "要不要等坦克仇恨"不再由档位区分，改在 AttackAction 里按**精英/普通**判定。
+                return 5;
 
             case 5:
                 // 任何情况必须立刻转火击杀：最高档，不降级

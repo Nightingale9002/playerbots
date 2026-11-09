@@ -31,6 +31,7 @@ PullStrategy::PullStrategy(PlayerbotAI* ai, std::string pullAction, std::string 
 , pendingToStart(false)
 , pullStartTime(0)
 , petReactState(REACT_DEFENSIVE)
+, petReactStateSaved(false)
 {
     actionNodeFactories.Add(std::make_unique<PullStrategyActionNodeFactory>());
 
@@ -205,11 +206,7 @@ void PullStrategy::SetTarget(Unit* target)
 
 bool PullStrategy::CanDoPullAction(Unit* target)
 {
-    // Check if the bot can perform the pull action
-
-    // [2026-11-03 站长口径·更正] 起手 = **武器攻击**（throw 投掷 / shoot 弓枪弩），不是技能；
-    //   关键是远程槽（slot=17）里有东西。投掷武器与弓/枪**同占 EQUIPMENT_SLOT_RANGED**
-    //   ⇒ 直接看槽位非空即可（BIS 已给所有 (cls,spec) 补了 slot=17：弓/枪/弩/投掷/魔杖/图腾/神像/圣契）。
+    // Check whether this pull path is applicable; callers may still move into range or LOS.
     bool const hasRangedWeapon =
         ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
     if (ai->GetBot()->getClass() != CLASS_DRUID && ai->GetBot()->getClass() != CLASS_PALADIN &&
@@ -220,39 +217,80 @@ bool PullStrategy::CanDoPullAction(Unit* target)
     const std::string& pullAction = GetPullActionName();
     if (!pullAction.empty())
     {
-        // Temporarily set the pull target to be used by the can do specific action method
-        AiObjectContext* context = ai->GetAiObjectContext();
         Unit* previousTarget = GetTarget();
         SetTarget(target);
-
         canPull = ai->CanDoSpecificAction("pull action", true, false);
-        // [2026-11-03 站长口径·更正] 起手按序：throw（投掷）不行 ⇒ 回退 shoot（弓/枪/弩），都是武器攻击
-        if (!canPull && hasRangedWeapon && GetPullActionName() != "shoot")
+        if (!canPull && hasRangedWeapon && pullAction != "shoot")
             canPull = ai->CanDoSpecificAction("shoot", true, false);
-
-        // Restore the previous pull target
         SetTarget(previousTarget);
     }
-
     return canPull;
 }
 
+bool PullStrategy::CanCastPullAction(Unit* target)
+{
+    bool const hasRangedWeapon =
+        ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
+    if (ai->GetBot()->getClass() != CLASS_DRUID && ai->GetBot()->getClass() != CLASS_PALADIN &&
+        !hasRangedWeapon)
+        return false;
+
+    const std::string& pullAction = GetPullActionName();
+    if (pullAction.empty())
+        return false;
+
+    Unit* previousTarget = GetTarget();
+    SetTarget(target);
+    // PullAction::isPossible checks the actual spell state and its configured shoot fallback.
+    bool const canCast = ai->CanDoSpecificAction("pull action", true, true);
+    SetTarget(previousTarget);
+    return canCast;
+}
+
+
+// Unthrottled state transitions, separate from the unchanged legacy TracePull policy.
+static void TraceAdmissionPullState(PlayerbotAI* ai, char const* event, ObjectGuid oldTarget,
+    bool oldPending, time_t oldStart, bool pending, time_t start, int reset = -1)
+{
+    if (!PlayerbotAI::PullAdmissionTraceEnabled()) return;
+    AiObjectContext* context = ai->GetAiObjectContext();
+    ObjectGuid const target = AI_VALUE(ObjectGuid, "pull target");
+    uint64 const seq = ai->TracePullAdmission(event);
+    sLog.outError("[PB-PULLSTATE] bot=%u seq=" UI64FMTD " traceId=" UI64FMTD " event=%s oldTarget=" UI64FMTD " newTarget=" UI64FMTD " pending=%d->%d startTime=" UI64FMTD "->" UI64FMTD " reset=%d",
+        ai->GetBot()->GetGUIDLow(), seq, ai->GetPullAdmissionTraceId(), event,
+        oldTarget.GetRawValue(), target.GetRawValue(), int(oldPending), int(pending), uint64(oldStart), uint64(start), reset);
+}
 
 void PullStrategy::OnPullStarted()
 {
+    AiObjectContext* context = ai->GetAiObjectContext();
+    ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
     pendingToStart = false;
+    TraceAdmissionPullState(ai, "started", oldTarget, before, pullStartTime, pendingToStart, pullStartTime);
     TracePull(TRACE_STARTED, GetTarget(), 1, -1, -1, before, pullStartTime);
 }
 
 void PullStrategy::OnPullEnded()
 {
+    AiObjectContext* context = ai->GetAiObjectContext();
+    ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
+    bool const before = pendingToStart;
+    time_t const started = pullStartTime;
     pullStartTime = 0;
+    // Ending or cancelling a pull must leave no pending start behind.
+    // OnPullStarted() also clears this flag on the successful-start path;
+    // cancellation/reset must establish the same idle-state invariant.
+    pendingToStart = false;
+    petReactStateSaved = false;
     SetTarget(nullptr);
+    TraceAdmissionPullState(ai, "ended", oldTarget, before, started, pendingToStart, pullStartTime);
 }
 
 void PullStrategy::RequestPull(Unit* target, bool resetTime)
 {
+    AiObjectContext* context = ai->GetAiObjectContext();
+    ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
     time_t const started = pullStartTime;
     SetTarget(target);
@@ -261,6 +299,7 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
     {
         pullStartTime = time(0);
     }
+    TraceAdmissionPullState(ai, "request", oldTarget, before, started, pendingToStart, pullStartTime, int(resetTime));
     TracePull(TRACE_REQUEST, target, 1, -1, resetTime, before, started);
 }
 

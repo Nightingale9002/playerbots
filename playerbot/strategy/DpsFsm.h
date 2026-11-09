@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 
 namespace ai
 {
@@ -165,6 +166,11 @@ namespace ai
 
         Spec DetectSpec(PlayerbotAI* ai);
 
+        // Native request entry: only an exact prepared route intent may open a fresh pull.
+        bool CanRequestPreparedPull(PlayerbotAI* ai, Unit* target);
+        // Revalidate the live party immediately before each native opening attempt.
+        bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target);
+
         // 该 bot 半径 range 内看到的敌对数量（假人场景用来证明"1 目标就是 1 个目标"）
         int PackCount(Player* bot, float range);
 
@@ -281,15 +287,40 @@ namespace ai
         //   Hold 的全部意义就是"这一 tick 什么都别放，引擎也别插"（否则引擎立刻放自己的技能）。
         bool DidCastThisTick(uint32 guid);
 
+        // Route admission requests preparation; each member executes it on its own FSM tick.
+        // No pull target/pending flag is installed until the whole managed party is ready.
+        // The request is tied to an exact creature, route stage and instance, and expires
+        // if admission stops refreshing it. Legacy/disabled FSM members retain their engine.
+        bool PrepareForPull(PlayerbotAI* driver, Unit* target, uint16 stageOrd);
+        // Block automatic attacks while an existing route preparation is unresolved.
+        bool WaitingForPreparation(PlayerbotAI* ai, Unit* target);
+        // The legacy engine must not spend short preparation buffs outside their FSM window.
+        // Resource recovery, healing, resurrection and non-FSM bots are not deferred here.
+        bool DeferEngineShortPreparation(PlayerbotAI* ai, uint32 spellId);
+        // Ownership, not an action result: native maintenance must stand down
+        // even while the FSM is waiting on recovery, GCD or movement.
+        bool OwnsMaintenance(PlayerbotAI* ai);
+
+        // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + **敌对**读条，**保留目标**。
+        //   不能用 Unit::AttackStop：它把 m_attacking 清空（GetVictim() 立刻变空 ⇒ 下一 tick
+        //   仇恨门看不到目标、引擎按旧值重新 Attack ⇒ 打一下停一下的抖动），而且
+        //   AttackStop(targetSwitch, true) 是**无差别**打断读条 —— 治疗/增益也会被砍。
+        //   保留victim停挥砍；宠物按身份暂停并恢复自动动作限制。
+        //   同时处理自动射击和敌对地面AoE；友方治疗/增益保持。返回 true = 停掉了什么。
+        bool SuspendOffense(Player* bot);
+        // Recover owned pet action restrictions, including when the FSM is disabled.
+        void RefreshOffenseSuspension(Player* bot);
+
+        // [2026-11-08] True only while the FSM's own opening pre-heal is casting.
+        //   旧引擎的 HealTargetFullHealthTrigger 会把"满血目标"的治疗立刻打断；
+        //   开场预读必须在落地前由 FSM 自己决定取消，不能让旧触发器提前掐掉。
+        bool IsOpeningHealCast(Player* bot);
+
         // [2026-10-29] 调优并发：给**单只 bot** 覆盖某个参数，这样同一轮里可以用不同的参数值做 A/B。
-        void SetParamOverride(uint32 guid, char const* key, double value);
-        void ClearParamOverrides(uint32 guid);
 
         // [2026-10-29] 单只 bot 开关（A/B 对照：同一轮里一部分 bot 走状态机、一部分走原引擎）
-        void SetBotEnabled(uint32 guid, bool on);
 
         // [2026-10-29] 假人测试用：强制按 DPS 打（忽略"坦/奶不归状态机"的角色门）
-        void SetBotForceDps(uint32 guid, bool on);
 
         // 返回 true 表示本 tick 已由状态机接管（无论是否成功施法）。
         // [2026-10-30] 该 bot 当前专精的技能里是否有"必须站背后"的（只有这些才值得让移动层去摆位；
@@ -298,9 +329,12 @@ namespace ai
 
         // [2026-10-30 诊断] 引擎这一 tick 是否真的跑了（用来定位"policy 模式白字平砍变少"）：
         //   如果 policy 模式让引擎"少跑了"，白字/开怪这些由引擎负责的部分就会掉。
+        // Same bot update thread, while idle: discard all learned/negative spec caches.
+        void InvalidateSpecialization(uint32 guid);
         void NoteEngineRun(uint32 guid);
 
-        // [2026-11-01 站长口径] mode=5（显式状态图）当前覆盖的专精：
+        // Production combat decisions always use the FSM. The following role/spec notes describe admission,
+        // not configurable engine modes.
         //   法师 冰/奥/火 · 猎人 兽王/射击/生存 · 战士 武器/狂暴 · 盗贼 战斗/刺杀/敏锐
         //   · 术士 毁灭/**痛苦/恶魔** · 圣骑士 惩戒 · 萨满 元素/增强 · **牧师 暗影**
         //   · **德鲁伊 野性/平衡**（恢复德在 mode=5 里 Decline：治疗以后单独做）
@@ -335,7 +369,7 @@ namespace ai
         //       （moonfire → insect swarm 按 refresh_dot 续，starfire 填充；移动/蓝紧改 wrath）。
         //   见 DpsFsm.cpp → TickDruidFsm() / TickFeralFsm() / TickBalanceFsm()。
         //
-        // [2026-11-01 站长口径] **治疗侧（HealCore）**：`mode=5` 接**四治疗**——
+        // [2026-11-08] 治疗侧（HealCore）按治疗职责接入：
         //   牧师·神圣 / 圣骑士·神圣 / 萨满·恢复 / 德鲁伊·恢复（**戒律牧继续 Decline**）。
         //   骨架共用：Idle → Prep(自身 buff/形态/水盾) → Dispel(最高优先) → Emergency → Tank → Raid → Recover。
         //   三套"辅助功能"配置表在 DpsFsm.cpp → HealCfgFor()，只差技能名与阈值：
@@ -352,7 +386,7 @@ namespace ai
         //   派发在"必须进战斗 / 必须有 victim / 坦奶让位"三道门**之前**：治疗者没有敌人也要工作。
         //   见 DpsFsm.cpp → TickHealFsm() / TickHealHot() / HealCfgFor()。
         //
-        // [2026-11-01 站长口径] **坦克侧（第 1 层：仇恨/生存/嘲讽/加怪）**：`mode=5` 接
+        // [2026-11-08] 坦克侧按坦克职责接入仇恨/生存/嘲讽/加怪：
         //   **防护战（战士 · `Spec::Protection`）**、**熊德（德鲁伊 · `Spec::Feral` 且熊形态/坦克场景）**
         //   与 **[2026-11-01 站长口径] 防护骑（圣骑士 · `Spec::Protection`）**。
         //   状态：Idle → Prep(防御姿态/熊形态/正义之怒+光环) → Survival(按预期伤害) → Pickup(加怪)
@@ -367,15 +401,9 @@ namespace ai
         //     Survival : divine protection → holy shield；`tank_surv_emerg` 第二档 lay on hands
         //   ⚠ 惩戒骑（`Spec::Retribution`）走 `TickRetFsm()`，与这里**互斥**（派发处按职业+专精这一对判）。
         //   ⚠ 走位/拉怪路线/波次/boss 换嘲**不归 FSM**（DESIGN §14.3：只消费，不重造）。
-        // [2026-11-01 站长口径] **状态机独占施法权（mode=5）**：`Tick()` 的返回值 = "这一 tick
-        //   谁占着施法闸门"，不再等于"我放了技能"（后者看 DidCastThisTick）。规则：
-        //     · mode=5 且**战斗中**（IsInCombat 或 有 victim）：无论本 tick 出手与否都占闸
-        //       ⇒ 引擎不得施法（但照常走位/追击/平砍/上马/拾取/交易，没有用 Hold）；
-        //     · 脱战：放行（补 buff / 喝水 / 上马 / 治疗 / 复活 / 拾取 交给引擎）；
-        //     · mode=0~4：返回 `handled && SkipEngine()`，与 dd09509d 之前**完全一致**。
-        //   参数（tune 文件）：`fsm_own_cast_combat`（默认 1，0 = 回到旧行为）、
-        //     `fsm_own_cast_ooc`（默认 0；⚠ 置 1 目前不会真的挡住脱战施法 —— 闸门在
-        //     PlayerbotAI::UpdateAIInternal 里只于 inCombat||victim 时合上，需要那边配合）。
+        // [2026-11-08] 战斗中 FSM 固定拥有施法决策权；脱战由引擎处理补给、移动和杂项动作。
+        // [2026-11-08] Production ownership is fixed: FSM owns combat decisions; engine handles out-of-combat work.
+        // Tests may provide scenario inputs but cannot select another decision engine.
         //   统计日志：`[FSM-CAST] bot=%s fsm=%u engine=%u blocked=%u inCombat=%d`（每 bot 30 秒）。
         // [2026-11-02 站长口径] **战斗内 AI 更新可以更密**：状态机每 tick 的开销已经压到 ~50-100µs，
     //   而 bot AI 的更新间隔默认是 1 秒（`RandomBotUpdateInterval`）—— 打副本时反应太慢。

@@ -11,6 +11,7 @@
 #include "Database/DBCStore.h"
 #include "Globals/SharedDefines.h"
 #include "RandomItemMgr.h"
+#include "BotSpecialization.h"
 #include "RandomPlayerbotFactory.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/AiFactory.h"
@@ -203,6 +204,11 @@ void PlayerbotFactory::Prepare()
 
 void PlayerbotFactory::Randomize(bool incremental, bool syncWithMaster)
 {
+    // Explicitly prepared player recruits own a coherent loadout and archived old
+    // items. The legacy randomizer clears both before it knows a replacement works.
+    // Unprofiled random bots retain the existing randomization path unchanged.
+    if (sRandomItemMgr.GetExplicitSpecId(bot) || sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
+        return;
     sLog.outDetail("Preparing to %s randomize...", (incremental ? "incremental" : "full"));
     Prepare();
 
@@ -629,7 +635,7 @@ static bool HasWorldSpawn(uint32 entry)
     return spawnedEntries.empty() || spawnedEntries.count(entry);
 }
 
-void PlayerbotFactory::InitPet()
+void PlayerbotFactory::InitPet(bool prepareOnly)
 {
     // Randomize a new pet (only for hunters)
     if (bot->getClass() != CLASS_HUNTER)
@@ -748,7 +754,8 @@ void PlayerbotFactory::InitPet()
 #endif
 
             sLog.outDebug(  "Bot %s: assign pet %d (%d level)", bot->GetName(), co->Entry, bot->GetLevel());
-            pet->SavePetToDB(PET_SAVE_AS_CURRENT, bot);
+            if (!prepareOnly)
+                pet->SavePetToDB(PET_SAVE_AS_CURRENT, bot);
             bot->PetSpellInitialize();
             break;
         }
@@ -785,8 +792,9 @@ void PlayerbotFactory::InitPet()
         pet->ToggleAutocast(spellId, true);
     }
 
-    // Force dismiss pet to fix missing flags
-    if (pet->IsAlive())
+    // Legacy randomization dismisses after creation; a specialization transaction
+    // must validate a live companion before publishing its result.
+    if (!prepareOnly && pet->IsAlive())
     {
         pet->SetDeathState(JUST_DIED);
     }
@@ -3075,8 +3083,82 @@ void PlayerbotFactory::Shuffle(std::vector<uint32>& items)
     }
 }
 
+bool PlayerbotFactory::HasExplicitProfile()
+{
+    // Same predicate as Randomize()/InitEquipment(): an explicit specialization (or a quarantined
+    // half-restored bot) must never be mutated by legacy upkeep paths.
+    return sRandomItemMgr.GetExplicitSpecId(bot) != 0 || sRandomPlayerbotMgr.GetValue(bot, "specQuarantine") != 0;
+}
+
+void PlayerbotFactory::EquipGear()
+{
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        playerbot::UpdateFixedBotGear(bot, error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s", bot->GetGUIDLow(), error.c_str());
+        return;
+    }
+    if (HasExplicitProfile()) return;   // no-loss refusal: the profile loadout belongs to ApplyBotSpecialization
+    InitEquipment(false, false);
+    InitGems();
+}
+
+void PlayerbotFactory::EquipGearBest()
+{
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        playerbot::UpdateFixedBotGear(bot, error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s", bot->GetGUIDLow(), error.c_str());
+        return;
+    }
+    if (HasExplicitProfile()) return;
+    InitEquipment(false, false, false);
+    FillGems(bot, true);
+    // [totem 2026-11-05] 静态 BIS 换装不经 InitReagents()：元素萨补一次图腾物资（幂等，仅缺失才发）。
+    if (bot->getClass() == CLASS_SHAMAN) InitTotemItems();
+}
+
+void PlayerbotFactory::EquipGearPartialUpgrade()
+{
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        playerbot::UpdateFixedBotGear(bot, error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s", bot->GetGUIDLow(), error.c_str());
+        return;
+    }
+    if (HasExplicitProfile()) return;
+    InitEquipment(false, false, true, true);
+    FillGems(bot, true);
+}
+
+void PlayerbotFactory::UpgradeGear(bool syncWithMaster)
+{
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        playerbot::UpdateFixedBotGear(bot, error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s", bot->GetGUIDLow(), error.c_str());
+        return;
+    }
+    if (HasExplicitProfile()) return;
+    InitEquipment(!syncWithMaster, syncWithMaster);
+    FillGems(bot, true);
+}
+
 void PlayerbotFactory::InitEquipment(bool incremental, bool syncWithMaster, bool progressive, bool partialUpgrade)
 {
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        playerbot::UpdateFixedBotGear(bot, error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s", bot->GetGUIDLow(), error.c_str());
+        return; // Never destroy existing gear or fall through to random generation on refusal.
+    }
+    if (sRandomItemMgr.GetExplicitSpecId(bot) || sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
+        return; // complete explicit loadouts are changed through ApplyBotSpecialization only
     uint32 oldGS = ai->GetEquipGearScore(bot, false, false);
     uint32 masterGS = 0;
     if(syncWithMaster && ai->GetMaster())
@@ -5009,6 +5091,67 @@ void PlayerbotFactory::InitFood()
    }
 }
 
+bool PlayerbotFactory::InitSimulationConsumables()
+{
+    if (!ai)
+    {
+        sLog.outError("[SIM-STOCK] guid=%u ok=0 reason=no_ai", bot->GetGUIDLow());
+        return false;
+    }
+
+    for (uint32 category : { 11u, 59u })
+    {
+        // A shapeshifted druid still needs water; current power type is not a mana test.
+        if (category == 59 && !bot->GetMaxPower(POWER_MANA))
+            continue;
+
+        uint32 itemId = sRandomItemMgr.GetFood(bot->GetLevel(), category);
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+        FindFoodVisitor visitor(bot, category);
+        if (!proto || !visitor.Accept(proto) || bot->CanUseItem(proto) != EQUIP_ERR_OK)
+        {
+            sLog.outError("[SIM-STOCK] guid=%u entry=%u category=%u before=0 add=0 after=0 ok=0 reason=no_usable_native_food",
+                bot->GetGUIDLow(), itemId, category);
+            return false;
+        }
+
+        // Keep a usable existing stock at least as high as the native level tier.
+        // Stable entry choice prevents GetFood's random same-tier variants accumulating on retry.
+        uint32 const requiredLevel = proto->RequiredLevel;
+        uint32 existingId = 0;
+        ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
+        for (Item* item : visitor.GetResult())
+        {
+            if (item->GetProto()->RequiredLevel >= requiredLevel &&
+                (!existingId || item->GetEntry() < existingId))
+                existingId = item->GetEntry();
+        }
+        if (existingId)
+        {
+            itemId = existingId;
+            proto = sObjectMgr.GetItemPrototype(itemId);
+        }
+
+        uint32 const target = proto->GetMaxStackSize();
+        uint32 const before = bot->GetItemCount(itemId, false);
+        uint32 const add = before < target ? target - before : 0;
+        ItemPosCountVec dest;
+        InventoryResult const result = add
+            ? bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, add)
+            : EQUIP_ERR_OK;
+        bool const stored = result == EQUIP_ERR_OK &&
+            (!add || bot->StoreNewItemInInventorySlot(itemId, add));
+        uint32 const after = bot->GetItemCount(itemId, false);
+        bool const ok = target && stored && after >= target;
+        sLog.outError("[SIM-STOCK] guid=%u entry=%u category=%u before=%u add=%u after=%u ok=%u inventory_result=%u reason=%s",
+            bot->GetGUIDLow(), itemId, category, before, add, after, uint32(ok), uint32(result),
+            ok ? "ready" : (result != EQUIP_ERR_OK ? "cannot_store" : (!stored ? "store_failed" : "stock_short")));
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 void PlayerbotFactory::InitReagents()
 {
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reagents");
@@ -5101,6 +5244,15 @@ void PlayerbotFactory::InitReagents()
         sLog.outDetail("Bot %d got reagent %s x%d", bot->GetGUIDLow(), proto->Name1, randCount);
     }
 
+    InitTotemItems();
+}
+
+// [totem 2026-11-05] 按已学法术补"图腾道具 / 图腾分类物品"（原 InitReagents() 后半段原样搬出，供两条路径共用）：
+//   只补缺失（Totem[] 用 HasItemCount、TotemCategory 用 HasItemTotemCategory 判定），不重复发放、不销毁已有物品；
+//   StoreNewItemInInventorySlot() 放不下时返回 nullptr，这里如实记一条错误日志 —— 不把失败记成"got"。
+//   调用方：InitReagents()（保留旧行为）、EquipGearBest()（仅萨满：静态 BIS 换装不走 InitReagents）。
+void PlayerbotFactory::InitTotemItems()
+{
     for (PlayerSpellMap::iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
     {
         uint32 spellId = itr->first;
@@ -5126,9 +5278,10 @@ void PlayerbotFactory::InitReagents()
                     continue;
                 }
 
-                Item* newItem = bot->StoreNewItemInInventorySlot(totem, 1);
-
-                sLog.outDetail("Bot %d got totem %s x%d", bot->GetGUIDLow(), proto->Name1, 1);
+                if (bot->StoreNewItemInInventorySlot(totem, 1))
+                    sLog.outDetail("Bot %d got totem %s x%d", bot->GetGUIDLow(), proto->Name1, 1);
+                else
+                    sLog.outError("Bot %d cannot store totem %s (ItemId %d): inventory full", bot->GetGUIDLow(), proto->Name1, totem);
             }
         }
 #ifndef MANGOSBOT_ZERO
@@ -5155,9 +5308,10 @@ void PlayerbotFactory::InitReagents()
                         continue;
                     }
 
-                    Item* newItem = bot->StoreNewItemInInventorySlot(itemId, 1);
-
-                    sLog.outDetail("Bot %d got totem %s x%d", bot->GetGUIDLow(), proto->Name1, 1);
+                    if (bot->StoreNewItemInInventorySlot(itemId, 1))
+                        sLog.outDetail("Bot %d got totem %s x%d", bot->GetGUIDLow(), proto->Name1, 1);
+                    else
+                        sLog.outError("Bot %d cannot store totem %s (ItemId %d): inventory full", bot->GetGUIDLow(), proto->Name1, itemId);
                 }
             }
         }
@@ -5810,20 +5964,22 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
     static std::map<uint32, std::vector<uint32> > weightCache;
     // 缓存里的 vector 不能被别的线程边写边读 ⇒ 取用时一律拷贝到局部（候选表只有几百条，拷贝很便宜）。
     std::vector<uint32> weights;
-    bool const capAware = sRandomItemMgr.HasWeightCaps(specId);
+    bool const fixedGear = playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL;
+    bool const capAware = !fixedGear && sRandomItemMgr.HasWeightCaps(specId);
+    uint32 const gemCacheKey = specId + (fixedGear ? 256 : 0);
     if (!capAware)
     {
         std::lock_guard<std::mutex> lock(gemDataMtx);
-        auto it = weightCache.find(specId);
+        auto it = weightCache.find(gemCacheKey);
         if (it != weightCache.end())
             weights = it->second;
     }
     if (weights.empty())
     {
-        RandomItemMgr::WeightPlayerScope const weightScope(bot);   // 达标降权上下文
+        RandomItemMgr::WeightPlayerScope const weightScope(fixedGear ? nullptr : bot);
         weights.reserve(gemCandidates.size());
         for (GemCandidate const& gem : gemCandidates)
-            weights.push_back(sRandomItemMgr.CalculateEnchantWeight(cls, uint8(specId), gem.enchantId, bot));
+            weights.push_back(sRandomItemMgr.CalculateEnchantWeight(cls, uint8(specId), gem.enchantId, fixedGear ? nullptr : bot));
 
         uint32 usable = 0;
         for (uint32 w : weights)
@@ -5835,7 +5991,7 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
         {
             std::lock_guard<std::mutex> lock(gemDataMtx);
             if (!capAware)
-                weightCache[specId] = weights;
+                weightCache[gemCacheKey] = weights;
             if (loggedWeightSpecs.insert(specId).second)
                 sLog.outError("[GEMS] 职业 %u 专精 %u：%u/%u 个宝石有属性收益%s", cls, specId, usable, uint32(weights.size()),
                     capAware ? "（含达标降权）" : "");
@@ -5909,6 +6065,9 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
                 {
                     GemCandidate const& gem = gemCandidates[g];
 
+                    // Meta gems must never enter ordinary sockets (or vice versa), even on fallback.
+                    if (bool(gem.color & SOCKET_COLOR_META) != bool(socketColor & SOCKET_COLOR_META))
+                        continue;
                     if (pass <= 2 && !(gem.color & socketColor))
                         continue;
 

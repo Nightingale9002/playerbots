@@ -201,7 +201,7 @@ bool ReadyCheckAction::ReadyCheck(Player* requester)
     ai->TellPlayer(requester, out, PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 
     WorldPacket packet(MSG_RAID_READY_CHECK);
-    packet << uint8(1);
+    packet << uint8(result ? 1 : 0);
     bot->GetSession()->HandleRaidReadyCheckOpcode(packet);
 
     ai->ChangeStrategy("-ready check", BotState::BOT_STATE_NON_COMBAT);

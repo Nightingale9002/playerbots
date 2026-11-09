@@ -17,6 +17,7 @@ namespace ai
         const time_t& GetPullStartTime() const { return pullStartTime; }
         
         bool CanDoPullAction(Unit* target);
+        bool CanCastPullAction(Unit* target);
 
         Unit* GetTarget() const;
         bool HasTarget() const { return GetTarget() != nullptr; }
@@ -38,7 +39,8 @@ namespace ai
         void TracePull(PullTracePhase phase, Unit* target, int result = -1, int detail = -1,
             int resetTime = -1, bool pendingBefore = false, time_t startBefore = 0);
         ReactStates GetPetReactState() const { return petReactState; }
-        void SetPetReactState(ReactStates reactState) { petReactState = reactState; }
+        bool HasSavedPetReactState() const { return petReactStateSaved; }
+        void SetPetReactState(ReactStates reactState) { petReactState = reactState; petReactStateSaved = true; }
 
     private:
         void SetTarget(Unit* target);
@@ -54,6 +56,7 @@ namespace ai
         bool pendingToStart;
         time_t pullStartTime;
         ReactStates petReactState;
+        bool petReactStateSaved;
         struct PullTraceSlot { uint32 at = 0; uint64 target = 0; int state = 0; };
         PullTraceSlot pullTrace[TRACE_COUNT];
     };

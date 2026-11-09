@@ -1,5 +1,6 @@
 #include <regex>
 // [跑位 2026-10-18] 队伍整体跑位决策层（LOS 优先）：先 include 进编译单元，接线下一步做
+#include "playerbot/BotRecruitment.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include <algorithm>
 #include <cctype>
@@ -107,6 +108,8 @@ PlayerbotHolder::PlayerbotHolder() : PlayerbotAIBase()
 
 PlayerbotHolder::~PlayerbotHolder()
 {
+    // Late direct-login callbacks must not dereference a destroyed holder.
+    m_pendingBotLogins.reset();
 }
 
 void PlayerbotHolder::ForEachPlayerbot(std::function<void(Player*)> callback) const
@@ -143,6 +146,13 @@ void PlayerbotHolder::UpdateAIInternal(uint32 elapsed, bool minimal)
 
 void PlayerbotHolder::UpdateSessions(uint32 elapsed)
 {
+    if (this == &sRandomPlayerbotMgr)
+        playerbot::UpdateBotRecruitment();
+
+    // Safe world-thread point: reclaim quarantined bots before this holder's normal traversal.
+    // The reclaim itself snapshots first and only deletes after it has left the map traversal.
+    ReclaimQuarantinedBots();
+
     ForEachPlayerbot([&](Player* bot)
     {
         if (bot->GetPlayerbotAI() && bot->IsBeingTeleported())
@@ -161,6 +171,39 @@ void PlayerbotHolder::UpdateSessions(uint32 elapsed)
     });
 
     Cleanup();
+}
+
+void PlayerbotHolder::ReclaimQuarantinedBots()
+{
+    // Pass 1: snapshot only. LogoutPlayerBot() deletes the Player object at this call depth, so
+    // the holder map must not be traversed (or a Player* reused) while that happens.
+    std::vector<uint32> quarantined;
+    for (auto const& itr : playerBots)
+    {
+        Player* bot = itr.second;
+        if (!bot || !bot->GetSession()) continue;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai || ai->IsRealPlayer()) continue;                 // real player alts are never reclaimed
+        if (!sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId())) continue;
+        // The rollback failure writes the marker synchronously into the in-process cache, before
+        // the async DB row exists. Fall back to the persisted value only for a bot that is still
+        // inside a player group, so a full scan never turns into one SQL load per bot per tick.
+        if (sRandomPlayerbotMgr.IsSpecQuarantinedCached(itr.first) ||
+            (bot->GetGroup() && sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")))
+            quarantined.push_back(itr.first);
+    }
+    // Pass 2: detach from the current group and clear the master before the delete, so no
+    // half-switched bot keeps following the party with unverified talents/gear/strategies.
+    for (uint32 guid : quarantined)
+    {
+        Player* bot = GetPlayerBot(guid);
+        if (!bot || !bot->GetPlayerbotAI()) continue;
+        if (!bot->GetSession() || bot->GetSession()->isLogingOut()) continue;
+        sLog.outError("[BOTSPEC] reclaiming quarantined bot guid=%u: leaving group before logout", guid);
+        if (bot->GetGroup()) bot->RemoveFromGroup();
+        bot->GetPlayerbotAI()->SetMaster(nullptr);
+        LogoutPlayerBot(guid);
+    }
 }
 
 void PlayerbotHolder::Cleanup()
@@ -496,6 +539,14 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
     }
 
     ai->ResetStrategies();
+
+    int recruitment = this == &sRandomPlayerbotMgr ? playerbot::FinishBotRecruitment(bot) : 0;
+    if (recruitment)
+    {
+        if (recruitment < 0)
+            playerBots.erase(bot->GetGUIDLow());
+        return;
+    }
 
     if (master && !master->IsTaxiFlying())
     {
@@ -892,6 +943,19 @@ bool PlayerbotHolder::CheckPlayerBotCommand(Player* from, AccountTypes security,
     if (from->GetPlayerbotAI() && !from->GetPlayerbotAI()->IsRealPlayer())
         return true;
 
+    // [站长口径 2026-11-06] **只有"队伍里的 bot"放行**：follow / summon / attack / 策略切换等命令，
+    //   只要目标 bot 与发令者在同一队伍，就不再受黑/白名单限制。
+    //   刻意**不**包含"同账号 alt"——站长的产品规则是：
+    //     玩家不能用自己账号的角色凑 bot，只能跟**已存在的 bot**组队、或按专精挑队友。
+    //   因此 `.bot add/remove/delete/self/always` 仍然被黑名单挡住（目标角色不在队伍里 ⇒ 不走放行）。
+    if (targetGuid && !targetGuid.IsEmpty())
+    {
+        Player* bot = sObjectMgr.GetPlayer(targetGuid);
+        Group* fromGroup = from->GetGroup();
+        if (bot && fromGroup && bot->GetGroup() == fromGroup)
+            return true;
+    }
+
     std::string reason;
 
     if (IsBotCommandBlacklisted(command))
@@ -904,22 +968,7 @@ bool PlayerbotHolder::CheckPlayerBotCommand(Player* from, AccountTypes security,
     }
     else if (targetGuid && !targetGuid.IsEmpty())
     {
-        // 目标必须属于发令者：同一账号的 alt bot（与 PlayerbotSecurity::LevelFor 一致），或与发令者同队伍
-        bool owned = false;
-        uint32 botAccount = sObjectMgr.GetPlayerAccountIdByGUID(targetGuid);
-        if (botAccount && botAccount == from->GetSession()->GetAccountId())
-            owned = true;
-
-        if (!owned)
-        {
-            Player* bot = sObjectMgr.GetPlayer(targetGuid);
-            Group* fromGroup = from->GetGroup();
-            if (bot && fromGroup && bot->GetGroup() == fromGroup)
-                owned = true;
-        }
-
-        if (!owned)
-            reason = "target not in group";
+        reason = "target not in group";
     }
 
     if (reason.empty())
@@ -1075,12 +1124,30 @@ uint32 PlayerbotHolder::GetPlayerbotsAmount() const
     return amount;
 }
 
+bool ChatHandler::HandleRecruitBotCommand(char* args)
+{
+    if (!GetSession() || !GetSession()->GetPlayer()) return false;
+    auto message = playerbot::RecruitBot(GetSession()->GetPlayer(), args ? args : "");
+    PSendSysMessage("%s", message.c_str());
+    return true;
+}
+
+bool ChatHandler::HandleBotSpecializationCommand(char* args)
+{
+    if (!GetSession() || !GetSession()->GetPlayer()) return false;
+    auto message = playerbot::RespecializeGroupBot(GetSession()->GetPlayer(), args ? args : "");
+    PSendSysMessage("%s", message.c_str());
+    return true;
+}
+
 PlayerbotMgr::PlayerbotMgr(Player* const master) : PlayerbotHolder(),  master(master), lastErrorTell(0)
 {
 }
 
 PlayerbotMgr::~PlayerbotMgr()
 {
+    if (master)
+        playerbot::CancelBotRecruitmentForMaster(master->GetGUIDLow(), master);
 }
 
 void PlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)

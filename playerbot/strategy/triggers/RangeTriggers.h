@@ -36,6 +36,14 @@ namespace ai
                 if (ai->GetRange("flee") <= ATTACK_DISTANCE)
                     return false;
 
+                // [2026-11-07 站长口径] **组队里不因为"怪贴近"就整队往外跑**（站长实测："大部分 bot 会错误的 flee"）。
+                //   这条触发器原来对任何带 "ranged" 策略的 bot 一视同仁：怪进到"50% 施法距离"以内就跑。
+                //   副本拉怪时怪本来就会贴上来，仇恨在坦克身上时更不该跑 —— 法系该站着输出。
+                //   只有**这只怪正在打自己**（真被追）才轮到下面的后撤判断；其余情况交给引擎走位/施法。
+                //   真实组队与 SIM 同一条判据（不看 SimMode、不看是否 dummy）。
+                if (bot->GetGroup() && target->GetTarget() != bot)
+                    return false;
+
                 float const combatReach = bot->GetCombinedCombatReach(target, false);
                 float const minDistance = ai->GetRange("spell") + combatReach;
                 float const targetDistance = sServerFacade.GetDistance2d(bot, target) + combatReach;

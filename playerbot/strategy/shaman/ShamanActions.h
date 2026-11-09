@@ -60,17 +60,25 @@ namespace ai
         CastEarthShieldOnPartyAction(PlayerbotAI* ai) : BuffOnPartyAction(ai, "earth shield") {}
     };
 
-    class CastWaterShieldAction : public CastBuffSpellAction 
+    class CastShamanShieldAction : public CastBuffSpellAction
     {
     public:
-        CastWaterShieldAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "water shield") {}
+        CastShamanShieldAction(PlayerbotAI* ai, std::string name) : CastBuffSpellAction(ai, name) {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
     };
 
-	class CastLightningShieldAction : public CastBuffSpellAction 
+    class CastWaterShieldAction : public CastShamanShieldAction
     {
-	public:
-		CastLightningShieldAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "lightning shield") {}
-	};
+    public:
+        CastWaterShieldAction(PlayerbotAI* ai) : CastShamanShieldAction(ai, "water shield") {}
+    };
+
+    class CastLightningShieldAction : public CastShamanShieldAction
+    {
+    public:
+        CastLightningShieldAction(PlayerbotAI* ai) : CastShamanShieldAction(ai, "lightning shield") {}
+    };
 
     class CastEarthlivingWeaponAction : public CastEnchantItemAction 
     {

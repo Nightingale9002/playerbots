@@ -1,11 +1,13 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotSpecialization.h"
 #include "EquipAction.h"
 
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/RandomItemMgr.h"
 #include "playerbot/strategy/values/ItemCountValue.h"
 #include "playerbot/strategy/values/ItemUsageValue.h"
+#include "playerbot/strategy/values/SpecializationItemUsage.h"
 #include "UnequipAction.h"
 
 using namespace ai;
@@ -351,6 +353,8 @@ void EquipAction::EquipItem(PlayerbotAI* ai, Player* requester, Item* item, bool
 
 bool EquipUpgradesAction::Execute(Event& event)
 {
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+        return false; // Fixed loadouts are installed atomically, never by per-item upgrades.
     // [gear 2026-10-18 站长口径] "bot 会自动装备新拾取的、但是不如自己装备好的物品" —— 两个原因：
     //   ① 以前这里对**随机 bot 无视开关**（`|| sRandomPlayerbotMgr.IsRandomBot(bot)`），
     //      配置 `AiPlayerbot.AutoEquipUpgradeLoot=0` 也关不掉；
@@ -444,6 +448,11 @@ bool EquipUpgradesAction::Execute(Event& event)
 
     for (auto& item : items)
     {
+        // [spec-retire 2026-11-06] 退休的旧专精实物绝不自动装回；手动 .bot equip/EquipItem
+        //   是玩家明确操作，不受此限制（这里只拦"自动升级"入口）。
+        if (IsRetiredSpecializationItem(bot, item))
+            continue;
+
 #ifdef MANGOSBOT_TWO
         if (item->GetProto()->Class == ITEM_CLASS_GLYPH)
             continue;

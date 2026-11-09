@@ -2,9 +2,23 @@
 
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/actions/UseItemAction.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 
 namespace ai
 {
+    // Automatic summoning must not consume an active Demonic Sacrifice buff.
+    inline bool WarlockMayAutomaticallySummon(Player* bot)
+    {
+        if (!bot)
+            return false;
+        std::size_t count = 0;
+        uint32_t const* ids = dpsfsm::policy::WarlockSacrificeBuffIds(count);
+        for (std::size_t i = 0; i < count; ++i)
+            if (bot->HasAura(ids[i]))
+                return false;
+        return true;
+    }
+
 	SNARE_ACTION(CastDeathCoilSnareAction, "death coil");
 	ENEMY_HEALER_ACTION(CastDeathCoilOnHealerAction, "death coil");
 	SPELL_ACTION(CastDeathCoilAction, "death coil");
@@ -294,6 +308,8 @@ namespace ai
 
         bool isUseful() override
         {
+            if (!WarlockMayAutomaticallySummon(bot))
+                return false;
             Unit* pet = ai->GetUnit(AI_VALUE(ObjectGuid, "pet target"));
             if (pet)
             {
@@ -312,6 +328,8 @@ namespace ai
 
         bool isUseful() override
         {
+            if (!WarlockMayAutomaticallySummon(bot))
+                return false;
             Unit* pet = ai->GetUnit(AI_VALUE(ObjectGuid, "pet target"));
             if (pet)
             {
@@ -330,6 +348,8 @@ namespace ai
 
         bool isUseful() override
         {
+            if (!WarlockMayAutomaticallySummon(bot))
+                return false;
             Unit* pet = ai->GetUnit(AI_VALUE(ObjectGuid, "pet target"));
             if (pet)
             {
@@ -348,6 +368,8 @@ namespace ai
 
         bool isUseful() override
         {
+            if (!WarlockMayAutomaticallySummon(bot))
+                return false;
             Unit* pet = ai->GetUnit(AI_VALUE(ObjectGuid, "pet target"));
             if (pet)
             {
@@ -366,6 +388,8 @@ namespace ai
 
         bool isUseful() override
         {
+            if (!WarlockMayAutomaticallySummon(bot))
+                return false;
             Unit* pet = ai->GetUnit(AI_VALUE(ObjectGuid, "pet target"));
             if (pet)
             {
@@ -469,12 +493,16 @@ namespace ai
     {
     public:
         CastFearAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "fear") {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
     };
 
     class CastFearOnCcAction : public CastCrowdControlSpellAction
     {
     public:
         CastFearOnCcAction(PlayerbotAI* ai) : CastCrowdControlSpellAction(ai, "fear") {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
     };
 
     class CastLifeTapAction: public CastSpellAction
@@ -507,6 +535,8 @@ namespace ai
     {
     public:
 		CastHowlOfTerrorAction(PlayerbotAI* ai) : CastMeleeAoeSpellAction(ai, "howl of terror", 10.0f) {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
     };
 
 	SPELL_ACTION(CastSearingPainAction, "searing pain");

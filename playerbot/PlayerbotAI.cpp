@@ -1,5 +1,7 @@
 #include "PlayerbotMgr.h"
+#include "BotSpecialization.h"
 #include "playerbot/playerbot.h"
+#include "playerbot/GearScoreLite.h"
 #include <stdarg.h>
 #include <iomanip>
 
@@ -293,6 +295,49 @@ PlayerbotAI::~PlayerbotAI()
         delete aiObjectContext;
 }
 
+bool PlayerbotAI::PullAdmissionTraceEnabled()
+{
+    static bool const enabled = [] { char const* p = std::getenv("PB_PULL_ADMISSION_TRACE"); return p && std::string(p) == "1"; }();
+    return enabled;
+}
+
+uint64 PlayerbotAI::TracePullAdmission(char const* event, Unit* target, int result, uint64 call)
+{
+    if (!PullAdmissionTraceEnabled()) return 0;
+    uint64 const seq = ++m_admissionEventSeq;
+    bool const world = bot && bot->IsInWorld();
+    bool const targetLocal = world && target && target->IsInWorld() && bot->IsInMap(target);
+    Unit* victim = world ? bot->GetVictim() : nullptr;
+    Unit* targetVictim = targetLocal ? target->GetVictim() : nullptr;
+    sLog.outError("[PB-ADMISSION] bot=%u map=%u inst=%u world=%d ms=%u seq=" UI64FMTD " traceId=" UI64FMTD " call=" UI64FMTD " event=%s result=%d combat=%d victim=" UI64FMTD " target=" UI64FMTD " targetLocal=%d targetCombat=%d targetVictim=" UI64FMTD,
+        bot ? bot->GetGUIDLow() : 0, world ? bot->GetMapId() : 0, world ? bot->GetInstanceId() : 0, int(world), WorldTimer::getMSTime(), seq,
+        m_simExecutingTraceId, call, event, result, world ? int(bot->IsInCombat()) : -1,
+        victim ? victim->GetObjectGuid().GetRawValue() : uint64(0),
+        target ? target->GetObjectGuid().GetRawValue() : uint64(0), int(targetLocal), targetLocal ? int(target->IsInCombat()) : -1,
+        targetVictim ? targetVictim->GetObjectGuid().GetRawValue() : uint64(0));
+    return seq;
+}
+
+void PlayerbotAI::QueueSimAction(std::string const& action)
+{
+    std::lock_guard<std::mutex> guard(m_simActionMutex);
+    if (PullAdmissionTraceEnabled())
+    {
+        uint64 const id = ++m_simNextTraceId;
+        // World-thread enqueue: do not dereference any map-thread combat entity here.
+        sLog.outError("[PB-SIMQUEUE] event=queue-before bot=%u ms=%u traceId=" UI64FMTD " overwrittenId=" UI64FMTD " overwritten=%d oldAction=%s action=%s combat=unknown victim=unknown sampling=queue-only",
+            bot ? bot->GetGUIDLow() : 0, WorldTimer::getMSTime(), id,
+            m_simQueuedTraceId, int(!m_simPendingAction.empty()), m_simPendingAction.c_str(), action.c_str());
+        m_simQueuedTraceId = id;
+    }
+    m_simPendingAction = action;
+    if (PullAdmissionTraceEnabled())
+    {
+        sLog.outError("[PB-SIMQUEUE] event=queue-after bot=%u ms=%u traceId=" UI64FMTD " action=%s combat=unknown victim=unknown sampling=queue-only",
+            bot ? bot->GetGUIDLow() : 0, WorldTimer::getMSTime(), m_simQueuedTraceId, action.c_str());
+    }
+}
+
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     // [crash-fix 2026-10-19] 传送/移除世界期间 Player::UpdateAI 仍可能被调用，
@@ -304,12 +349,30 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // [2026-10-22 崩溃修] 先执行仿真排队的动作（本函数运行在 bot 自己的 map 线程里）。
     {
         std::string simAction;
+        uint64 simTraceId = 0;
         {
             std::lock_guard<std::mutex> guard(m_simActionMutex);
             simAction.swap(m_simPendingAction);
+            if (PullAdmissionTraceEnabled())
+            {
+                simTraceId = m_simQueuedTraceId;
+                m_simQueuedTraceId = 0;
+            }
         }
         if (!simAction.empty())
-            DoSpecificAction(simAction, Event(), true);
+        {
+            // Restore on every exit (including exceptions); never leak SIM identity to engine actions.
+            struct TraceScope
+            {
+                uint64& slot;
+                uint64 previous;
+                ~TraceScope() { slot = previous; }
+            } scope{m_simExecutingTraceId, m_simExecutingTraceId};
+            if (PullAdmissionTraceEnabled()) m_simExecutingTraceId = simTraceId;
+            uint64 const call = TracePullAdmission("sim-execute-before");
+            bool const result = DoSpecificAction(simAction, Event(), true);
+            TracePullAdmission("sim-execute-after", nullptr, int(result), call);
+        }
     }
 
     // [2026-10-25 站长口径] OT 后停手已**搬到策略里**（`dungeon dps hold fire`，优先级 95）：
@@ -456,6 +519,21 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         }
     }
 
+    // Fixed production gear is maintained in/out of instances and after deferred login/teleport.
+    // Retry refusals without publishing a successful entry key or falling back to random gear.
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL && bot->FindMap())
+    {
+        time_t const now = time(nullptr);
+        if (now >= nextFixedGearCheck)
+        {
+            nextFixedGearCheck = now + 30;
+            std::string error;
+            playerbot::UpdateFixedBotGear(bot,error);
+            if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u deferred: %s",bot->GetGUIDLow(),error.c_str());
+        }
+    }
+
+    // Legacy path for non-managed characters only.
     // [2026-10-22 站长口径] 进本换装：**进入副本/团本那一刻**换一次装备（不挂策略/触发器）。
     //   开了 AiPlayerbot.EquipBestGear ⇒ UpdateGearAction 会直接换最好装备并忽略装等限制；
     //   每个 (地图, 实例) 只做一次；离开副本后重置，下次进本再来。
@@ -1037,6 +1115,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
         YieldAIInternalThread(min);
     }
+}
+
+bool PlayerbotAI::CanMoveDuringFsmCast()
+{
+    if (!bot->IsNonMeleeSpellCasted(false, false, true) || !dpsfsm::OwnsMaintenance(this))
+        return true;
+    Reaction const* reaction = reactionEngine ? reactionEngine->GetReaction() : nullptr;
+    return reaction && reaction->ShouldInterruptMovement();
 }
 
 bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned)
@@ -1887,11 +1973,31 @@ void PlayerbotAI::CheckInstanceFollow()
     }
 }
 
+// FSM's constrained strategy window: mount Boss rules before arbitration, then
+// execute at most one real mechanic/support action through the combat engine.
+// This runs before the legacy spell lock; ordinary class rotations remain locked.
+// The caller consumes successful movement as well as successful spells.
+bool PlayerbotAI::RunBossMechanicDecision()
+{
+    if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+        return false;
+
+    bossstrategy::Update(this);
+
+    Engine* const combatEngine = engines[(uint8)BotState::BOT_STATE_COMBAT];
+    if (!combatEngine)
+        return false;
+
+    return combatEngine->TryBossMechanicAction(!AllowActivity());
+}
+
 void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
         return;
 
+    // AttackAction also uses the common threat hold in legacy mode.
+    dpsfsm::RefreshOffenseSuspension(bot);
     CheckInstanceFollow();
 
     aiTick++;
@@ -1974,7 +2080,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     //   两个容差很关键，否则会陷入"一直微调位置"（走动打断挥击，实测平砍 78→54、dps 824→518）：
     //     ① 角度容差：已经在目标后半球（dot < -0.3）就算站好了，不再调整；
     //     ② 距离容差：离"理想落脚点" 2 码以内就不动。
-    if (sPlayerbotAIConfig.dpsFsm && bot->IsInCombat() && bot->GetVictim() && dpsfsm::NeedsBehind(bot))
+    if (bot->IsInCombat() && bot->GetVictim() && dpsfsm::NeedsBehind(bot))
     {
         Unit* v = bot->GetVictim();
         float const dx = bot->GetPositionX() - v->GetPositionX();
@@ -2025,7 +2131,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
         }
     }
 
-    bool const fsmHandled = sPlayerbotAIConfig.dpsFsm && dpsfsm::Tick(this);
+    bool const fsmHandled = dpsfsm::Tick(this);
     // [2026-10-29 实测] 只有"状态机这一 tick 真的放出了技能"才让引擎让位。
     //   否则连走位/追击一起关掉 ⇒ 近战打不到人（fury 40 秒只有 11 次普攻、arms 2 次）。
     // [2026-10-29 站长口径] 假人场景里由状态机**独占移动权**。
@@ -2037,12 +2143,10 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     //   其余 tick 引擎照常跑（追击/站位都归它）。远程职业被拉进近战的问题，
     //   在**引擎侧**修（见 PlayerbotAI::GetRange("attack")）。
     uint32 const guid = bot->GetGUIDLow();
-    // [2026-11-01 站长口径] 状态机接入**战斗系统**：以前只有"假人场景登记过"的 bot 才让它接管
-    //   （SkipEngine = s_scenarioTargets 命中），线上 bot 永远走引擎。现在只要 Tick() 真的处理了
-    //   这一 tick（= AiPlayerbot.DpsFsm 打开、且它不是坦/奶/被控/无目标等早退情形），就由状态机接管
-    //   施法：引擎这一 tick 仍会跑（走位/追击/平砍归它），但它的施法被 m_fsmCastLock 拦掉；
-    //   状态机本 tick 已经放出技能时再整 tick 让位（skipEngine），避免抢 GCD。
-    //   Tick() 自己早退 ⇒ fsmHandled=false ⇒ 这里不接管，引擎全权负责（这就是回退路径）。
+    // [2026-11-08] FSM is the single production combat path; role/state admission remains inside Tick().
+    //   Tick returns ownership, not the inner rotation's Acted/Decline result. Combat ownership
+    //   stays with FSM; required strategy behavior executes in its constrained pre-rotation window.
+    //   Ordinary engine spell actions remain locked even when the rotation declines.
     bool const fsmOwnsBot = fsmHandled;
     bool const skipEngine = fsmOwnsBot && dpsfsm::DidCastThisTick(guid);
     if (!skipEngine)
@@ -3278,7 +3382,7 @@ void PlayerbotAI::DoNextAction(bool min)
 
     // [BOSS 战策略 2026-10-16] 按队伍正在打的 BOSS 自动挂载 / 卸载 custom::boss_*（见 BossStrategyHook.h）
     bossstrategy::Update(this);
-    bossarena::Tick(this);            // [2026-10-21] 场地 hold/bounds（ai_playerbot_boss_arena）
+    bossarena::Tick(this);            // Arena movement retains its existing ordinary-engine arbitration.
 }
 
 void PlayerbotAI::ReInitCurrentEngine()
@@ -3570,6 +3674,9 @@ void PlayerbotAI::ResetStrategies(bool autoLoad)
     }
 
     if (autoLoad && HasPlayerRelation()) sPlayerbotDbStore.Load(this);
+
+    // A prepared specialization survives saved strategy loads and master changes.
+    playerbot::EnforceBotSpecializationStrategies(bot);
 
 #ifdef GenerateBotTests
     for (auto& [state, strats] : testStrategies)
@@ -5713,7 +5820,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
 {
     // [2026-10-31 站长口径] 假人场景里状态机独占施法 ⇒ 引擎这一 tick 的施法在这里被拒（第二层闸门，
     //   见 NoteEngineCastDenied 上面的说明；第一层是 EngineCastGuardListener 的动作入口拦截）。
-    if (m_fsmCastLock)
+    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
         NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
         return false;
@@ -5976,7 +6083,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
         return false;
 
     // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NoteEngineCastDenied 上面的说明）。
-    if (m_fsmCastLock)
+    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
         NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
         return false;
@@ -6130,7 +6237,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         return false;
 
     // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NoteEngineCastDenied 上面的说明）。
-    if (m_fsmCastLock)
+    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
         NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
         return false;
@@ -6638,8 +6745,16 @@ void PlayerbotAI::WaitForSpellCast(Spell *spell)
     SetAIInternalUpdateDelay(GetSpellCastDuration(spell));
 }
 
+bool PlayerbotAI::IsOpeningPrecast()
+{
+    return dpsfsm::IsOpeningHealCast(bot);
+}
+
 bool PlayerbotAI::IsCurrentHealUseful()
 {
+    // 注意：这里**不要**为 opening 预读返回 true。`InterruptSpell(keepUsefulHeals=true)`
+    //   还承担反应引擎/状态切换的"自救先于治疗"语义；结局由 HealthTriggers 那边只放行
+    //   满血预读（IsOpeningPrecast），而不是把反应打断也一起挡掉。
     // [precast 2026-10-19 站长口径] 判据覆盖**所有**治疗技能：普通读条 + 引导，且用统一的 IsHealSpell。
     //   与 HealTargetFullHealthTrigger（预读打断）同一口径：目标已满 / 这一发过半溢出 ⇒ "不需要读完"。
     static CurrentSpellTypes const kCastSlots[] = { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
@@ -7604,6 +7719,39 @@ uint32 PlayerbotAI::GetEquipGearScore(Player* player, bool withBags, bool withBa
     }
     else
         return 0;
+}
+
+uint32 PlayerbotAI::GetGearScoreLite(Player* player)
+{
+    if (!player) return 0;
+    double total = 0.0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot <= EQUIPMENT_SLOT_RANGED; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_BODY) continue;
+        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item) continue;
+        unsigned gems = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            if (item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i))) ++gems;
+        ItemPrototype const* proto = item->GetProto();
+        uint32 const score = playerbot::gearscore::ItemScore(proto->ItemLevel, proto->Quality,
+            proto->InventoryType, item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) != 0, gems);
+        total += playerbot::gearscore::EquippedContribution(score, player->getClass(), slot);
+    }
+    return uint32(std::floor(total));
+}
+
+uint32 PlayerbotAI::GetEquippedAverageItemLevel(Player* player)
+{
+    if (!player) return 0;
+    uint32 sum = 0, count = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot <= EQUIPMENT_SLOT_RANGED; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_BODY) continue;
+        if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+        { sum += item->GetProto()->ItemLevel; ++count; }
+    }
+    return count ? sum / count : 0;
 }
 
 uint32 PlayerbotAI::GetEquipStatsValue(Player* player)

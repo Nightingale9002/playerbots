@@ -11,7 +11,50 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "Entities/Transports.h"
 
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
 using namespace MaNGOS;
+
+namespace
+{
+    // [2026-11-07] summon 静默失败诊断（站长报：对机器人喊 summon，有时它原地不动、也不回话）。
+    //   云端 `AiPlayerbot.NonGmFreeSummon = 1` ⇒ 走 Execute() 的第一分支，**成功/失败都不说话**，
+    //   所以"不回话"本身不能区分原因，只能在动作层留痕：
+    //     · 日志里有 [SUMMON] … reason=<原因> ⇒ 命令到了动作层，是传送流程被这里挡下；
+    //     · 一条 [SUMMON] 都没有           ⇒ 命令根本没到动作层（被命令闸门/不在队伍/机器人不 tick 挡掉）。
+    //   同一 bot 同一原因 6 秒一条，原因变了立刻打（`TellPlayerNoFacing` 的 repeatDelay 也是 5 秒口径）。
+    //   只记本文件里所有"返回 false 且不通知玩家"的出口，不改任何判断。
+    void SummonDiag(Player* bot, Player* requester, char const* phase, char const* reason)
+    {
+        if (!bot)
+            return;
+
+        uint32 const nowRaw = WorldTimer::getMSTime();
+        uint32 const now = nowRaw ? nowRaw : 1;
+        // 按 (bot, phase, reason) 分别节流：「命令到达」与「失败原因」交替出现时不会互相把节流重置掉。
+        std::string const key = std::to_string(bot->GetGUIDLow()) + ":" + phase + ":" + reason;
+        static std::mutex s_mtx;
+        static std::unordered_map<std::string, uint32> s_last;
+        {
+            std::lock_guard<std::mutex> lock(s_mtx);
+            uint32& last = s_last[key];
+            if (last && WorldTimer::getMSTimeDiff(last, now) < 6000)
+                return;
+            last = now;
+        }
+
+        sLog.outError("[SUMMON] bot=%s guid=%u req=%s reqmap=%u reqinst=%u botmap=%u botinst=%u "
+                      "botdead=%d botcombat=%d bottele=%d reqtele=%d phase=%s reason=%s",
+            bot->GetName(), bot->GetGUIDLow(),
+            requester ? requester->GetName() : "-",
+            requester ? requester->GetMapId() : 0, requester ? requester->GetInstanceId() : 0,
+            bot->GetMapId(), bot->GetInstanceId(),
+            bot->IsAlive() ? 0 : 1, bot->IsInCombat() ? 1 : 0, bot->IsBeingTeleported() ? 1 : 0,
+            requester && requester->IsBeingTeleported() ? 1 : 0, phase, reason);
+    }
+}
 
 bool UseMeetingStoneAction::Execute(Event& event)
 {
@@ -75,8 +118,21 @@ private:
 bool SummonAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    if (!requester || requester->IsBeingTeleported())
+    if (!requester)
+    {
+        SummonDiag(bot, nullptr, "execute", "no-requester");
         return false;
+    }
+
+    // 命令真的到动作层了：这条在"玩家喊了 summon 但什么也没发生"时是分水岭 ——
+    //   有它 = 传送流程失败（下面会跟着一条 reason）；没它 = 命令根本没送到（闸门/队伍/tick）。
+    SummonDiag(bot, requester, "execute", "arrived");
+
+    if (requester->IsBeingTeleported())
+    {
+        SummonDiag(bot, requester, "execute", "requester-teleporting");
+        return false;
+    }
 
     if (requester->GetSession()->GetSecurity() > SEC_PLAYER || sPlayerbotAIConfig.nonGmFreeSummon)
         return Teleport(requester, requester, bot);
@@ -85,7 +141,10 @@ bool SummonAction::Execute(Event& event)
         return Teleport(requester, requester, bot);
 
     if (bot->IsTaxiFlying())
+    {
+        SummonDiag(bot, requester, "execute", "bot-taxi");
         return false;
+    }
 
     if (SummonUsingGos(requester, requester, bot) || SummonUsingNpcs(requester, requester, bot))
     {
@@ -99,6 +158,7 @@ bool SummonAction::Execute(Event& event)
         return true;
     }
 
+    SummonDiag(bot, requester, "execute", "no-meeting-stone-and-no-innkeeper");
     return false;
 }
 
@@ -194,7 +254,12 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                 if (sServerFacade.UnitIsDead(player) && sServerFacade.IsAlive(summoner))
                 {
                     if (!ai->IsSafe(player) || !ai->IsSafe(summoner))
+                    {
+                        // 尸体在别的 map/instance（`IsSafe` 同时排除"正在传送中"）⇒ 不带复活、也不发请求。
+                        // 这是"喊 summon 没反应"最像的一种：玩家在副本里，尸体还在外面/别的实例。
+                        SummonDiag(bot, requester, "teleport", "dead-target-unsafe-cross-map");
                         return false;
+                    }
 
                     resurrectPlayer = true;
                 }
@@ -214,6 +279,9 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
 
                 if (!handled)
                 {
+                    // 正常请求发不出去（目标死亡/战斗中/无 session）或召唤者站在载具上 ⇒ 直传兜底。
+                    SummonDiag(bot, requester, "teleport",
+                        resurrectPlayer ? "direct-resurrect-teleport" : "direct-teleport");
                     ai->RunOnOwningThread(player, [mapId, x, y, z, resurrectPlayer, moveOnTransport, summonerGuid](Player* p)
                     {
                         if (resurrectPlayer)
@@ -251,6 +319,12 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                         }
                     });
                 }
+                else
+                {
+                    // 请求已经发出去（机器人会在自己那一 tick 应答） —— 留一条，证明"命令生效、不是没反应"。
+                    SummonDiag(bot, requester, "teleport",
+                        resurrectPlayer ? "sent-resurrect-request" : "sent-summon-request");
+                }
 
                 if (resurrectPlayer)
                     ai->TellPlayerNoFacing(requester, BOT_TEXT("I live, again!"));
@@ -267,6 +341,19 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
 
     if(summoner != player)
         ai->TellPlayerNoFacing(requester, BOT_TEXT("Not enough place to summon"));
+
+    // 走到这里 = 上面的守卫没过（任一方正在传送中 / 自己召唤自己），或 8 个候选落点没有一个通视。
+    //   这三种都不发请求、也不通知玩家，正是"卡住"里最安静的一类。
+    {
+        char const* reason = "no-los-spot";
+        if (summoner == player)
+            reason = "self-summon";
+        else if (summoner->IsBeingTeleported())
+            reason = "summoner-teleporting";
+        else if (player->IsBeingTeleported())
+            reason = "target-teleporting";
+        SummonDiag(bot, requester, "teleport", reason);
+    }
     return false;
 }
 

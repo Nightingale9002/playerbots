@@ -2,10 +2,33 @@
 #include "playerbot/playerbot.h"
 #include "ShamanTriggers.h"
 #include "ShamanActions.h"
+#include "ShamanShieldPolicy.h"
 
 using namespace ai;
 
 std::list<std::string> ShamanWeaponTrigger::spells;
+
+bool WaterShieldTrigger::IsActive()
+{
+    if (dpsfsm::OwnsMaintenance(ai))
+        return false;
+    char const* selected = PreferredShamanShield(ai);
+    if (!selected)
+        return false;
+    spell = selected;
+    return BuffTrigger::IsActive();
+}
+
+bool LightningShieldTrigger::IsActive()
+{
+    if (dpsfsm::OwnsMaintenance(ai))
+        return false;
+    char const* selected = PreferredShamanShield(ai);
+    if (!selected)
+        return false;
+    spell = selected;
+    return BuffTrigger::IsActive();
+}
 
 bool ShamanWeaponTrigger::IsActive()
 {

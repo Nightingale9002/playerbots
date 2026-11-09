@@ -3,6 +3,8 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/CoverSpot.h"   // 离线预筛的卡视野点库
 #include "DungeonRouteActions.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/actions/AttackAction.h"   // [2026-11-08] 统一仇恨门 WaitingForTankThreat
 #include "DungeonTelemetry.h"           // [2026-11-01] 诊断日志节流 + 结构化（PULLWHY/PULLSAFE/PULLCOST/MOVETGT/PULLDIAG）
 #include "MotionGenerators/MoveMap.h"   // [2026-10-25] 卡视野改用**导航网格**判墙面
 #include "MotionGenerators/WaypointManager.h"        // [2026-10-26] 巡逻怪按路径推演
@@ -180,7 +182,225 @@ static void LogPatrolTick(Player* bot, uint16 ord, dungeonroute::PatrolTick cons
 
 // [2026-11-02] 远程起手 → 立刻退到卡视野点（定义在文件后部，PickTankSpot 之后）
 static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
-    dungeonroute::MapRoute const* route, dungeonroute::Target const& target);
+    dungeonroute::MapRoute const* route, dungeonroute::Target const& target, bool* preparing = nullptr);
+// 与"能不能起手"同一套几何判据（定义在文件后部，PullGeometryFromPoint）
+static bool PullGeometryFromPoint(Player* bot, Creature* target, Map* map,
+    float x, float y, float z, float range, float& distance, bool& los);
+
+// [2026-11-07 站长口径] **接近不许走穿"还没参战"的怪群**（"入口 6 只怪一次全被拉进来"的接近层）。
+//   旧行为只有"点"的安全意识（拉怪位/安全点会用 UnsafeStandOffender 判仇恨圈），**没有"路"的安全意识**：
+//   MoveAction 一律 PathMoveTo 到目标点，中途经过哪些怪群完全不看。
+//   555（暗影迷宫）实测：stage 1 = kill_entry 18794，StageTarget 给的点就是怪本体
+//   （`[MOVETGT] goal=(-132.241,0.306,8.156)` = 5550164 的坐标，离入口 132 码），而 PULLSTANCE 在 132 码外
+//   39 个候选点全是 valid=0 ⇒ 退回"朝目标直走"⇒ 坦克从入口 (0.5,-0.2,-1.1) 一路走进 z=-1 的 Cabal 群，
+//   第一次接战就是 6 只（3 治疗 + 3 死誓）一起进战斗（97 死 / 0/59 波）。
+//   这里补的是"路"：沿真实 PathFinder 路径按 ~4 码采样，用**和拉怪位同一套** UnsafeStandOffender 判危险圈；
+//   命中 ⇒ 停在圈外最后一个采样点，并在站定后把挡路的那一只当作这一手的拉怪目标（一群一群来）。
+//   门控（任一不满足都保持原行为，绝不新增"站死"）：
+//     · 已参战（自己**或**任一队友）⇒ 不干预，战斗逻辑照旧；
+//     · 目标已在 25 码内 ⇒ 不筛（那是本次要打的那一波自己的圈）；
+//     · 路径算不出来 / 采样不足 ⇒ 不筛；
+//     · 挡路怪在 avoid/skip 表里 ⇒ 不筛（不抢躲怪/跳怪的活）；
+//     · 从停点**拉不到**它（> pull range 或 LOS 不通）⇒ 不筛（停那儿也开不了怪，只会钉住）。
+//   起手条件与 DungeonRoutePullAction 完全一致：PrepareForPull（准备门）→ CanCastPullAction（可施放门）
+//   → `pull my target`（原生链路，负责 posMap/OnCombatStarted）；不另发明距离、不新增表。
+static float const kApproachSampleYd = 4.0f;        // 路径采样密度
+static float const kApproachGoalGraceYd = 25.0f;    // 末尾这段 = 本次要打的那一波自己的圈
+static float const kApproachBackoffYd = 6.0f;       // 停点再退这么多码（圈外留余量）
+static float const kApproachDangerMargin = 2.0f;    // 与 PickTankSpot(SPOT_*) 的脱战余量同口径
+
+namespace approachguard
+{
+    struct Sample { float x, y, z, along; };
+
+    inline std::vector<Sample> SamplePath(std::vector<Sample> const& nodes, float spacing)
+    {
+        std::vector<Sample> samples;
+        if (nodes.empty() || spacing <= 0.0f)
+            return samples;
+        Sample const& first = nodes.front();
+        samples.push_back({ first.x, first.y, first.z, 0.0f });
+        float total = 0.0f, next = spacing;
+        for (size_t i = 1; i < nodes.size(); ++i)
+        {
+            Sample const& a = nodes[i - 1];
+            Sample const& b = nodes[i];
+            float const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+            float const seg = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (seg < 0.01f)
+                continue;
+            while (next <= total + seg)
+            {
+                float const t = (next - total) / seg;
+                samples.push_back({ a.x + dx * t, a.y + dy * t, a.z + dz * t, next });
+                next += spacing;
+            }
+            total += seg;
+        }
+        if (total - samples.back().along > 0.01f)
+        {
+            Sample const& last = nodes.back();
+            samples.push_back({ last.x, last.y, last.z, total });
+        }
+        return samples;
+    }
+
+    // [AG-EXTRACT-BEGIN approachguard::DecideApproachStop]
+    // Return the last sample safely before the first dangerous sample; zero holds at the start.
+    inline int DecideApproachStop(std::vector<Sample> const& samples, std::vector<char> const& danger,
+                                  float totalLength, float goalGraceYd, float backoffYd,
+                                  int* blockedIdx = nullptr)
+    {
+        if (blockedIdx)
+            *blockedIdx = -1;
+        if (samples.empty() || samples.size() != danger.size())
+            return -1;
+        for (size_t i = 0; i < samples.size(); ++i)
+        {
+            if (!danger[i] || totalLength - samples[i].along <= goalGraceYd)
+                continue;
+            if (blockedIdx)
+                *blockedIdx = int(i);
+            float const safeBefore = samples[i].along - backoffYd;
+            if (safeBefore <= samples.front().along)
+                return 0;
+            size_t stop = i - 1;
+            while (stop > 0 && samples[stop].along > safeBefore)
+                --stop;
+            return int(stop);
+        }
+        return -1;
+    }
+    // [AG-EXTRACT-END approachguard::DecideApproachStop]
+
+    // [AG-EXTRACT-BEGIN approachguard::ScreenEnabled]
+    // 纯门控：任何"已参战"信号都不许改道（验收要求：已接战不把整场战斗清掉）；
+    //   目标已在 goalGraceYd 内也不算"路被挡"。
+    inline bool ScreenEnabled(bool botInCombat, bool mateInCombat, float distToGoal, float goalGraceYd)
+    {
+        if (botInCombat || mateInCombat)
+            return false;
+        if (distToGoal <= goalGraceYd)
+            return false;
+        return true;
+    }
+    // [AG-EXTRACT-END approachguard::ScreenEnabled]
+}
+
+// [APPROACH] 日志槽：5 秒/bot 节流（只影响日志，不影响判断；写法同本文件其它静态槽）。
+static bool ApproachLogGate(uint32 botGuidLow, uint32 nowMs, uint32 gapMs)
+{
+    static std::mutex m;
+    static std::map<uint32, uint32> last;
+    std::scoped_lock lock(m);
+    uint32& at = last[botGuidLow];
+    uint32 const now = nowMs ? nowMs : 1;
+    if (at && WorldTimer::getMSTimeDiff(at, now) < gapMs)
+        return false;
+    at = now;
+    return true;
+}
+
+enum class ApproachStopResult { Clear, SafePoint, Hold };
+
+// 见上方注释：Clear=不改变原路；SafePoint=有安全停点；Hold=危险存在但不可安全通过。
+static ApproachStopResult ApproachDangerStop(Player* bot, ai::PullStrategy* ps, dungeonroute::MapRoute const* route,
+    float gx, float gy, float gz, float& sx, float& sy, float& sz, Creature*& blocker,
+    float goalGraceYd = kApproachGoalGraceYd)
+{
+    blocker = nullptr;
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
+        return ApproachStopResult::Clear;
+    Map* map = bot->GetMap();
+
+    bool mateInCombat = false;
+    if (Group* grp = bot->GetGroup())
+    {
+        for (GroupReference* ref = grp->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* m = ref->getSource();
+            if (m && m != bot && m->IsInWorld() && m->IsAlive() && m->IsInCombat())
+            {
+                mateInCombat = true;
+                break;
+            }
+        }
+    }
+    if (!approachguard::ScreenEnabled(bot->IsInCombat(), mateInCombat,
+            bot->GetDistance(gx, gy, gz), goalGraceYd))
+        return ApproachStopResult::Clear;
+
+    float const range = (ps && ps->GetRange() > 5.0f) ? ps->GetRange() : 25.0f;
+
+    PathFinder pf(bot);
+    if (!pf.calculate(gx, gy, gz) || pf.getPath().empty())
+        return ApproachStopResult::Clear;
+
+    std::vector<approachguard::Sample> nodes;
+    nodes.push_back({ bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 0.0f });
+    for (Vector3 const& p : pf.getPath())
+        nodes.push_back({ p.x, p.y, p.z, 0.0f });
+    std::vector<approachguard::Sample> samples = approachguard::SamplePath(nodes, kApproachSampleYd);
+    if (samples.size() < 2)
+        return ApproachStopResult::Clear;
+    float const totalLength = samples.back().along;
+
+    std::vector<char> danger(samples.size(), 0);
+    std::vector<Creature*> offenders(samples.size(), nullptr);
+    for (size_t i = 0; i < samples.size(); ++i)
+    {
+        offenders[i] = dungeonroute::UnsafeStandOffender(bot, samples[i].x, samples[i].y, samples[i].z,
+            kApproachDangerMargin);
+        danger[i] = offenders[i] ? 1 : 0;
+    }
+
+    int blockedIdx = -1;
+    int const stopIdx = approachguard::DecideApproachStop(samples, danger, totalLength,
+        goalGraceYd, kApproachBackoffYd, &blockedIdx);
+    if (stopIdx < 0)
+        return ApproachStopResult::Clear;
+    Creature* bad = (blockedIdx >= 0 && size_t(blockedIdx) < offenders.size())
+        ? offenders[size_t(blockedIdx)] : nullptr;
+    if (stopIdx == 0 || !bad || !bad->IsAlive() || !bad->IsInWorld() || bad->IsInCombat() ||
+        !bot->CanAttack(bad) || (route && (route->avoidEntries.count(bad->GetEntry()) ||
+        route->skipEntries.count(bad->GetEntry()))))
+    {
+        blocker = bad;
+        sx = samples[size_t(stopIdx)].x;
+        sy = samples[size_t(stopIdx)].y;
+        sz = samples[size_t(stopIdx)].z;
+        return ApproachStopResult::Hold;
+    }
+
+    // Search nearby earlier samples for a point outside every threat ring and within pull range/LOS.
+    for (int i = stopIdx; i >= 1 && i >= stopIdx - 2; --i)
+    {
+        if (dungeonroute::UnsafeStandOffender(bot, samples[size_t(i)].x, samples[size_t(i)].y,
+                samples[size_t(i)].z, kApproachDangerMargin))
+            continue;
+        float d = 0.0f;
+        bool los = false;
+        if (!PullGeometryFromPoint(bot, bad, map, samples[size_t(i)].x, samples[size_t(i)].y,
+                samples[size_t(i)].z, range, d, los) || !los)
+            continue;
+        blocker = bad;
+        sx = samples[size_t(i)].x;
+        sy = samples[size_t(i)].y;
+        sz = samples[size_t(i)].z;
+        return ApproachStopResult::SafePoint;
+    }
+
+    blocker = bad;
+    sx = samples[size_t(stopIdx)].x;
+    sy = samples[size_t(stopIdx)].y;
+    sz = samples[size_t(stopIdx)].z;
+    if (ApproachLogGate(bot->GetGUIDLow(), WorldTimer::getMSTime(), 5000))
+        sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u blocker=%s entry=%u phase=no-pull-window action=hold",
+            bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+            bad ? bad->GetName() : "unknown", bad ? bad->GetEntry() : 0);
+    return ApproachStopResult::Hold;
+}
+
 bool DungeonRouteMoveAction::Execute(Event& event)
 {
     // [ROUTEMOVE 2026-11-02] 走位可观测性：每个早退/走位失败都留一条带原因的日志（10 秒/bot 节流），
@@ -428,8 +648,11 @@ bool DungeonRouteMoveAction::Execute(Event& event)
     {
         // [2026-11-03 站长口径] talk_npc / interact_go 阶段**不进远程起手链**：
         //   那一步是"走过去对话/点开关"，不是拉怪；269 实测坦克去"拉" Sa'at 这个 NPC，永远拉不到。
-        if (DungeonPullStance(ai, bot, map, route, target))
+        bool preparing = false;
+        if (DungeonPullStance(ai, bot, map, route, target, &preparing))
             return true;
+        if (preparing)
+            return false; // No route movement/fallback; allow recovery actions in the engine.
     }
     // [2026-10-19] ① 跳点 / 升降台连接点（数据表 ai_playerbot_route_link）
     if (dungeonroute::TryRouteLink(bot, target.px, target.py, target.pz))
@@ -553,6 +776,104 @@ bool DungeonRouteMoveAction::Execute(Event& event)
                 }
                 // 还没到不完整路径的末端 ⇒ 交给下面的 PathMoveTo 朝目标一段段走
             }
+        }
+    }
+
+    // [2026-11-07 站长口径] **接近不许走穿未参战的怪群**：见 ApproachDangerStop() 的注释。
+    //   圈外停点站定 ⇒ 用与 DungeonRoutePullAction 相同的三道门（准备门 / 可施放门 / 原生 `pull my target`）
+    //   拉挡路的那一只（一群一群来）；没站到 ⇒ 先走到停点，绝不穿过去。
+    {
+        ai::PullStrategy* ps = ai::PullStrategy::Get(ai);
+        Creature* blocker = nullptr;
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+        ApproachStopResult const approach = ApproachDangerStop(bot, ps, route, target.px, target.py, target.pz,
+            sx, sy, sz, blocker);
+        if (approach != ApproachStopResult::Clear)
+        {
+            dungeonroute::BotState& ast = dungeonroute::StateOf(bot);
+            uint32 const nowA = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            bool const mayLog = ApproachLogGate(bot->GetGUIDLow(), nowA, 5000);
+            float const dStop = bot->GetDistance(sx, sy, sz);
+            if (approach == ApproachStopResult::Hold)
+            {
+                if (bot->IsMoving())
+                    ai->StopMoving();
+                if (mayLog)
+                    sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u stop=(%.1f,%.1f,%.1f) "
+                        "blocker=%s entry=%u phase=unsafe-hold pulled=0",
+                        bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(), target.guid,
+                        sx, sy, sz, blocker ? blocker->GetName() : "unknown", blocker ? blocker->GetEntry() : 0);
+                return true;
+            }
+            bool const atStop = dStop <= dungeonroute::AT_PULL_POINT_DIST;
+            bool pulled = false;
+            int addNow = -1;
+            char const* phase = atStop ? "prepare" : "hold-safe-point";
+
+            if (atStop)
+            {
+                dungeonroute::PullCostSample const cost = dungeonroute::PullCostAt(bot, blocker, 0.0f, 5.0f);
+                addNow = int(cost.adds);
+                if (!ai::dpsfsm::PrepareForPull(ai, blocker, ast.stageOrd))
+                {
+                    phase = "prepare-blocked";
+                    if (mayLog)
+                        sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u entry=%u dbguid=%u "
+                            "goal=(%.1f,%.1f,%.1f) stop=(%.1f,%.1f,%.1f) blocker=%s entry=%u dbguid=%u "
+                            "dist=%.1f adds=%d phase=prepare-blocked pulled=0",
+                            bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+                            target.guid, target.entry, target.guid, target.px, target.py, target.pz,
+                            sx, sy, sz, blocker->GetName(), blocker->GetEntry(), blocker->GetDbGuid(),
+                            bot->GetDistance(blocker), addNow);
+                    if (bot->IsMoving())
+                        ai->StopMoving();
+                    return true;                  // preparation gates block travel, retry next tick
+                }
+                if (ps && ps->CanDoPullAction(blocker) && !ps->CanCastPullAction(blocker))
+                {
+                    phase = "prepare-pull-cast";
+                    if (mayLog)
+                        sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u entry=%u dbguid=%u "
+                            "goal=(%.1f,%.1f,%.1f) stop=(%.1f,%.1f,%.1f) blocker=%s entry=%u dbguid=%u "
+                            "dist=%.1f adds=%d phase=prepare-pull-cast pulled=0",
+                            bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+                            target.guid, target.entry, target.guid, target.px, target.py, target.pz,
+                            sx, sy, sz, blocker->GetName(), blocker->GetEntry(), blocker->GetDbGuid(),
+                            bot->GetDistance(blocker), addNow);
+                    if (bot->IsMoving())
+                        ai->StopMoving();
+                    return true;                  // not castable: hold safely and retry next tick
+                }
+                Event pullEvent("attack anything", blocker->GetObjectGuid());
+                pulled = ai->DoSpecificAction("pull my target", pullEvent, true);
+                if (pulled)
+                {
+                    // 该接近分支直接调用原生 pull action，绕过 PullBegin；显式保留当前安全停点，
+                    // 否则起手后会继续沿原目标路径前进，把后续怪组一并带入战斗。
+                    ast.pullBackPending = 1;
+                    ast.standOverrideX = sx;
+                    ast.standOverrideY = sy;
+                    ast.standOverrideZ = sz;
+                    ast.standOverrideUntil = nowA + 20000;
+                    ast.safePullPoint = false;
+                }
+                phase = "pull-blocker";
+            }
+
+            if (mayLog || pulled)
+                sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u entry=%u dbguid=%u "
+                    "start=(%.1f,%.1f,%.1f) goal=(%.1f,%.1f,%.1f) stop=(%.1f,%.1f,%.1f) drop=%.1f "
+                    "blocker=%s entry=%u dbguid=%u dist=%.1f adds=%d phase=%s pulled=%d",
+                    bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+                    target.guid, target.entry, target.guid,
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                    target.px, target.py, target.pz, sx, sy, sz, dStop,
+                    blocker->GetName(), blocker->GetEntry(), blocker->GetDbGuid(),
+                    bot->GetDistance(blocker), addNow, phase, pulled ? 1 : 0);
+
+            if (!atStop)
+                return doMove(sx, sy, sz, "approach-safe-point");
+            return true;
         }
     }
 
@@ -1029,6 +1350,22 @@ bool DungeonRoutePullAction::Execute(Event& event)
                 return true;
             }
             break;
+        }
+    }
+
+    // Every deliberate opening path below (including melee fallback) shares admission.
+    if (!ai::dpsfsm::PrepareForPull(ai, creature, st.stageOrd))
+    {
+        dbgReason("prepare_party", bot->GetDistance(creature), uint32(target.ord));
+        if (bot->IsMoving()) ai->StopMoving();
+        return false;
+    }
+    if (ai::PullStrategy* pull = ai::PullStrategy::Get(ai))
+    {
+        if (pull->CanDoPullAction(creature) && !pull->CanCastPullAction(creature))
+        {
+            dbgReason("prepare_pull_cast", bot->GetDistance(creature), uint32(target.ord));
+            return false;
         }
     }
 
@@ -2022,7 +2359,7 @@ static bool PullGeometryFromPoint(Player* bot, Creature* target, Map* map,
 }
 
 static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
-    dungeonroute::MapRoute const* route, dungeonroute::Target const& target)
+    dungeonroute::MapRoute const* route, dungeonroute::Target const& target, bool* preparing)
 {
     if (!ai || !bot || !map || !route)
         return false;
@@ -2032,6 +2369,18 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
 
     PlayerbotAI* pai = bot->GetPlayerbotAI();
     ai::PullStrategy* ps = pai ? ai::PullStrategy::Get(pai) : nullptr;
+    // [2026-11-08 站长口径] 拉怪已经挂起（pending）时**不许换目标**：
+    //   原来每 tick 重新按路线挑最近的怪，起手不可用就换一只，日志里同一波会在
+    //   Crypt Raider / Mana Leech / Sorcerer / Darkcaster / Priest 之间来回跳。
+    //   只要原目标还活着、还在同一实例，就沿用它。
+    if (ps && ps->IsPullPendingToStart())
+    {
+        if (Unit* locked = ps->GetTarget())
+        {
+            if (locked->IsAlive() && locked->IsInWorld() && locked->GetTypeId() == TYPEID_UNIT)
+                pullTarget = static_cast<Creature*>(locked);
+        }
+    }
     float const range = (ps && ps->GetRange() > 5.0f) ? ps->GetRange() : 25.0f;
     float dist = 0.0f;
     bool los = false;
@@ -2042,14 +2391,31 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
     float const tz = pullTarget->GetPositionZ();
 
     dungeonroute::BotState& st = dungeonroute::StateOf(bot);
+    // [2026-11-09 站长口径] 准备计时**只在"正在准备起手"期间累计**：
+    //   不在射程内（要先去拉怪点）时清零，否则计时器会在跑路期间一直挂着，
+    //   等真正进入准备分支时 waitedMs 已经是 100+ 秒，立刻超时（那些
+    //   "准备 102s / 1103s 未就绪"就是这么来的）。
+    if (!canPullHere)
+        st.pullPrepSince = 0;
     uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
     uint32 const tgtDbGuid = pullTarget->GetDbGuid() ? pullTarget->GetDbGuid() : pullTarget->GetGUIDLow();
+
+    // [2026-11-08] 离线拉怪点按波次查：target.ord 可能为 0（目标来自查找而非波次选择），
+    //   这时用 guid -> ord 反查，保证能对上 ai_playerbot_wave_anchor 的 ord。
+    uint16 ptOrd = target.ord;
+    if (!ptOrd && target.guid)
+    {
+        auto gi = route->guidOrd.find(target.guid);
+        if (gi != route->guidOrd.end())
+            ptOrd = gi->second;
+    }
 
     char const* phase = "cannot-pull";
     bool acted = false;
     bool spotOk = false;
     bool gateExempt = false;
     uint32 candN = 0, validN = 0;
+    float bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
     TankSpotStats stats;
 
     // [2026-11-03 站长口径·修] 只有"根本没有 pull 策略"才提前退出；
@@ -2119,33 +2485,132 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
 
     if (canPullHere)
     {
-        // ① 就地起手
-        ps->RequestPull(pullTarget);
-        phase = "pulling";
-        gateExempt = true;
-
-        TankSpot spot = PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
-        if (spot.ok)
+        bool const prepared = ai::dpsfsm::PrepareForPull(ai, pullTarget, st.stageOrd);
+        if (!prepared)
         {
-            spotOk = true;
-            st.standOverrideX = spot.x;
-            st.standOverrideY = spot.y;
-            st.standOverrideZ = spot.z;
-            st.standOverrideUntil = nowMs + 20000;
-            st.pullBackPending = 1;
-            st.safePullPoint = false;
-            phase = "retreat-cover";
+            // [2026-11-08] 准备回执可能永远不来（FSM 只在不施法/无 GCD/无待办时回执）。
+            //   实测 557：坦克站在拉怪点 20+ 秒，blocked_by=自己 reason=fsm-pending，
+            //   整组因此停死。等满 15 秒就放弃等待、直接起手，并留日志。
+            uint32 const prepNowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!st.pullPrepSince)
+                st.pullPrepSince = prepNowMs;
+            uint32 const waitedMs = WorldTimer::getMSTimeDiff(st.pullPrepSince, prepNowMs);
+            if (waitedMs < 15000)
+            {
+                if (preparing) *preparing = true;
+                if (bot->IsMoving()) ai->StopMoving();
+                return false;
+            }
+            if (!st.pullPrepTimeoutLogAt
+                || WorldTimer::getMSTimeDiff(st.pullPrepTimeoutLogAt, prepNowMs) >= 10000)
+            {
+                st.pullPrepTimeoutLogAt = prepNowMs;
+                sLog.outError("[PULLSTANCE] %s 准备 %us 未就绪 ⇒ 放弃等待直接起手 map=%u inst=%u stage=%u entry=%u",
+                    bot->GetName(), waitedMs / 1000, map->GetId(), map->GetInstanceId(),
+                    uint32(st.stageOrd), pullTarget->GetEntry());
+            }
+            // [2026-11-09 站长口径] 计时器**不能累加**：超时起手后必须清零，否则下一次
+            //   等待会从上一次的时刻继续算，日志会出现"756s / 1103s 未就绪"这种假象，
+            //   下一次判定也会立刻超时（等于绕过了 15 秒的等待语义）。
+            st.pullPrepSince = 0;
         }
         else
-            phase = "no-spot";
-        acted = true;
+            st.pullPrepSince = 0;
+        // [r16 P0-A] 挂起前要确认这一手当前可施放，不能只确认动作类别适用。
+        //   不可施放就不 RequestPull，避免 PullMultiplier 静音其它动作后反复等待超时。
+        //   只在副本挂起点使用严格检查；共享 CanDoPullAction 保持供其它调用方判断动作适用性。
+        // [2026-11-08 站长口径] 起手技能在 CD 不算失败：**保持挂起、等 CD，不换目标、不打失败日志**。
+        //   原来 NOT_READY 走"不可施放"分支，最后被当成拉不到而换怪，实测整组停在聚怪点等 CD。
+        SpellCastResult castCheck = SPELL_CAST_OK;
+        bool const castReady = !ps->GetSpellName().empty() &&
+            ai->CanCastSpell(ps->GetSpellName(), pullTarget, true, nullptr, true, false, false, &castCheck);
+        if (!castReady && castCheck == SPELL_FAILED_NOT_READY)
+        {
+            // [2026-11-08 站长口径] 按**剩余 CD**对齐重试：等到 CD 结束那一刻再来，不再每 tick 重试。
+            uint32 const cdNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            uint32 const remainMs = bot->GetSpellCooldownLeftByName(ps->GetSpellName().c_str());
+            st.pullWaitUntil = cdNow + (remainMs ? remainMs + 200 : 2000);
+            if (preparing) *preparing = true;
+            phase = "waiting-cd";
+            if (!st.pullPrepTimeoutLogAt
+                || WorldTimer::getMSTimeDiff(st.pullPrepTimeoutLogAt, cdNow) >= 10000)
+            {
+                st.pullPrepTimeoutLogAt = cdNow;
+                sLog.outError("[PULLSTANCE] %s 起手技能在 CD ⇒ 等 %ums（不换目标）map=%u inst=%u entry=%u",
+                    bot->GetName(), remainMs, map->GetId(), map->GetInstanceId(), pullTarget->GetEntry());
+            }
+            return true;   // 本 tick 已处理：等到 CD 结束
+        }
+        if (!ps->CanCastPullAction(pullTarget))
+        {
+            // [2026-11-08] 起手技能长期不可施放也不能无限挂起（否则整组停在原地）：
+            //   等满 10 秒就放弃远程起手，交回正常推进（走上去打）。
+            uint32 const castNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!st.pullPrepSince)
+                st.pullPrepSince = castNow;
+            if (WorldTimer::getMSTimeDiff(st.pullPrepSince, castNow) < 10000)
+            {
+                if (preparing) *preparing = true;
+                phase = "prepare-pull-cast";
+            }
+            else
+            {
+                st.pullPrepSince = 0;
+                phase = "no-pull-cast-fallback";
+            }
+        }
+        else
+        {
+            // ① 就地起手
+            ps->RequestPull(pullTarget);
+            phase = "pulling";
+            gateExempt = true;
+
+            // [2026-11-08 站长口径] 远程波次：拉到后按**离线聚怪点**（卡视野退点）站位，
+            //   有数据就不再现场扫墙面找 cover；近战波次仍用现场 SPOT_LOS。
+            auto cornerIt = route->wavePoints.find(ptOrd);
+            bool const offlineCorner = cornerIt != route->wavePoints.end() && cornerIt->second.needsCorner;
+            TankSpot spot = offlineCorner ? TankSpot() :
+                PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
+            if (offlineCorner)
+            {
+                spot.ok = true;
+                spot.x = cornerIt->second.cx;
+                spot.y = cornerIt->second.cy;
+                spot.z = cornerIt->second.cz;
+            }
+            if (spot.ok)
+            {
+                spotOk = true;
+                st.standOverrideX = spot.x;
+                st.standOverrideY = spot.y;
+                st.standOverrideZ = spot.z;
+                st.standOverrideUntil = nowMs + 20000;
+                st.pullBackPending = 1;
+                st.safePullPoint = false;
+                phase = offlineCorner ? "retreat-offline-corner" : "retreat-cover";
+            }
+            else
+                phase = "no-spot";
+            acted = true;
+        }
     }
     else
     {
         // ② 找一个合法起手点（缓存 3 秒 / 同一目标）
         bool have = false;
-        float bx = 0, by = 0, bz = 0;
-        bool const cacheFresh = st.pullLosTarget == tgtDbGuid && st.pullLosAt &&
+        // [2026-11-08 站长口径] **离线拉怪点优先**：`ai_playerbot_wave_anchor` 已按每波算好
+        //   坦克开怪位（navmesh 可走 + vmap 视线 + 不 ADD）。有数据就直接按数据走；
+        //   现场多圈搜点只作为缺数据时的兜底，避免每 tick 重算 39 个候选点。
+        bool fromOffline = false;
+        auto pit = route->wavePoints.find(ptOrd);
+        if (pit != route->wavePoints.end() && (pit->second.px != 0.0f || pit->second.py != 0.0f))
+        {
+            bx = pit->second.px; by = pit->second.py; bz = pit->second.pz;
+            have = true;
+            fromOffline = true;
+        }
+        bool const cacheFresh = !have && st.pullLosTarget == tgtDbGuid && st.pullLosAt &&
             WorldTimer::getMSTimeDiff(st.pullLosAt, nowMs) < 3000;
         if (cacheFresh)
         {
@@ -2160,7 +2625,7 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
                 st.pullLosAt = 0; // Moving target/LOS changed: recompute, not a handled no-op.
             }
         }
-        if (!cacheFresh || !st.pullLosAt)
+        if (!have && (!cacheFresh || !st.pullLosAt))
         {
             st.pullLosTarget = tgtDbGuid;
             st.pullLosAt = nowMs;
@@ -2185,22 +2650,20 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
                 return have;
             };
 
-            // 层①：沿 自己→目标 方向、距目标 [range-5, range]
+            // 层①：沿 自己→目标 方向，从 range 一路缩到 10 码（越近越容易有 LOS/落点）
             std::vector<std::pair<float, float>> layer1;
-            for (float t : { range - 5.0f, range - 2.5f, range })
-            {
-                if (t < 3.0f) continue;
+            for (float t = range; t >= 10.0f; t -= 3.0f)
                 layer1.emplace_back(tx + ux * t, ty + uy * t);
-            }
             if (!pickNearest(layer1))
             {
-                // 层②：以目标为圆心、半径 range、12 方向
+                // 层②：以目标为圆心、多半径 × 12 方向（近距离圈优先）
                 std::vector<std::pair<float, float>> layer2;
-                for (int i = 0; i < 12; ++i)
-                {
-                    float const ang = float(i) * (2.0f * M_PI_F / 12.0f);
-                    layer2.emplace_back(tx + std::cos(ang) * range, ty + std::sin(ang) * range);
-                }
+                for (float r = range; r >= 10.0f; r -= 5.0f)
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        float const ang = float(i) * (2.0f * M_PI_F / 12.0f);
+                        layer2.emplace_back(tx + std::cos(ang) * r, ty + std::sin(ang) * r);
+                    }
                 if (!pickNearest(layer2))
                 {
                     // 层③：以自己为圆心、半径 10/20/30、8 方向
@@ -2224,9 +2687,27 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
             float const dx = bx - bot->GetPositionX(), dy = by - bot->GetPositionY();
             float const dz = bz - bot->GetPositionZ();
             // Admission failed above: being at the chosen point must not consume Move.
-            if (std::sqrt(dx * dx + dy * dy + dz * dz) > 0.5f)
-                acted = dungeonroute::PathMoveTo(bot, bx, by, bz, 45.0f, "pull-to-los");
-            phase = acted ? "can-pull" : "no-step";
+            // Screen the actual LOS approach, including cached points, before moving.
+            // On danger, decline this shortcut: Execute's normal approach path owns
+            // stopping safely and preparing/pulling the blocking pack. A stance is
+            // a safe standing point, not the pack itself: no final-25yd grace here.
+            Creature* blocker = nullptr;
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            ApproachStopResult const approach = ApproachDangerStop(bot, ps, route, bx, by, bz,
+                sx, sy, sz, blocker, 0.0f);
+            if (fromOffline || approach == ApproachStopResult::Clear)
+            {
+                if (std::sqrt(dx * dx + dy * dy + dz * dz) > 0.5f)
+                    acted = dungeonroute::PathMoveTo(bot, bx, by, bz, 45.0f,
+                        fromOffline ? "pull-to-offline" : "pull-to-los");
+                phase = acted ? (fromOffline ? "offline-pull-point" : "can-pull") : "no-step";
+            }
+            else
+            {
+                if (bot->IsMoving())
+                    ai->StopMoving();
+                phase = "unsafe-approach";
+            }
         }
         else
             phase = "no-valid-point";              // 三层都无合法点 ⇒ 停用远程起手，走正常流程
@@ -2241,12 +2722,13 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
         sLog.outError("[PULLSTANCE] %s target=%s phase=%s dist=%.1f range=%.1f spot_ok=%d gate_exempt=%d "
             "canPullAction=%d hasStrategy=%d cand=%u valid=%u "
             "nm_null=%u nm_noref=%u nm_far=%u path_fail=%u path_end=%u no_los=%u out_range=%u path_types=%u "
-            "map=%u inst=%u entry=%u dbguid=%u sample=%s pos=(%.3f,%.3f,%.3f) target_pos=(%.3f,%.3f,%.3f)",
+            "map=%u inst=%u entry=%u dbguid=%u sample=%s pos=(%.3f,%.3f,%.3f) pull_pos=(%.3f,%.3f,%.3f) target_pos=(%.3f,%.3f,%.3f)",
             bot->GetName(), pullTarget->GetName(), phase, dist, range, spotOk ? 1 : 0, gateExempt ? 1 : 0,
             ps->CanDoPullAction(pullTarget) ? 1 : 0, 1, candN, validN,
             nmNull, nmNoRef, nmFar, pathFail, pathEnd, noLos, outRange, pathTypes,
             map->GetId(), map->GetInstanceId(), pullTarget->GetEntry(), tgtDbGuid,
-            candN ? "fresh" : "in-range", bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), tx, ty, tz);
+            candN ? "fresh" : "in-range", bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+            bx, by, bz, tx, ty, tz);
     }
     return acted;
 }
@@ -2649,6 +3131,15 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
     if (!bot)
         return false;
 
+    // [2026-11-08 站长口径] 停手 = 停挥砍（本体 + 宠物）+ 只打断**敌对**读条，**保留目标**。
+    //   不再用 `AttackStop(false, true)`：那个 `includingCast` 是无差别打断（会砍掉治疗友方动作），
+    //   而且清 `m_attacking` 之后 `GetVictim()` 变空 —— 停手门自己下一 tick 就查不到目标。
+    //   实现与状态机仇恨门共用一份（`ai::dpsfsm::SuspendOffense()`），不复制判据。
+    auto stopOwnedAttacks = [&]()
+    {
+        ai::dpsfsm::SuspendOffense(bot);
+    };
+
     // The trigger can enqueue this action for CC or gather guards before reaching threat checks.
     if (Unit* victim = bot->GetVictim())
     {
@@ -2656,7 +3147,7 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
         auto it = dungeonroute::CcAssign().find(victim->GetObjectGuid().GetRawValue());
         if (it != dungeonroute::CcAssign().end() && it->second > WorldTimer::getMSTime())
         {
-            bot->AttackStop();
+            stopOwnedAttacks();
             return true;
         }
     }
@@ -2670,41 +3161,36 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
             gatherState.gatherSince = gatherNow;
         if (WorldTimer::getMSTimeDiff(gatherState.gatherSince, gatherNow) < 5000)
         {
-            if (bot->GetVictim())
-                bot->AttackStop();
+            stopOwnedAttacks();
             return true;
         }
     }
     else
         gatherState.gatherSince = 0;
 
-    // 与触发器同一套阈值（绝对仇恨下限 + 相对百分比），两者改一处就够。
-    auto tankLeadOk = [&](Creature* tgt, float& tankT, float& selfT, uint32& needAbs, uint32& needPct) -> bool
-    {
-        if (!tgt)
-            return false;
-        tankT = dungeonroute::ThreatOfTankOn(bot, tgt);
-        selfT = tgt->getThreatManager().getThreat(bot);
-        needAbs = sPlayerbotAIConfig.waitForAttackThreatLead;
-        if (dungeonroute::IsRouteBoss(tgt->GetMapId(), tgt->GetGUIDLow()))
-            needAbs = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
-        if (dungeonroute::IsImmuneToTaunt(tgt))
-            needAbs = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
-        needPct = sPlayerbotAIConfig.waitForAttackThreatPercent ? sPlayerbotAIConfig.waitForAttackThreatPercent : 90;
-        if (needAbs && tankT < float(needAbs))
-            return false;                                   // 坦克还没建立最低仇恨
-        if (selfT > 1.0f && tankT * 100.0f < selfT * float(needPct))
-            return false;                                   // 坦克的领先不够（DPS 会 OT）
-        return true;
-    };
-
+    // [2026-11-08] **统一门禁**：不再本地重写 tankLeadOk（旧实现漏了 prio>=5 非精英豁免，
+    //   而且 focus 直接 `bot->Attack()` 会绕过 AttackAction 的仇恨门/准备窗口）。
+    //   判据只留一份：AttackAction::WaitingForTankThreat()；准备窗口继续用
+    //   dpsfsm::WaitingForPreparation()，与所有 AttackAction 派生动作完全一致。
     Creature* focus = dungeonroute::FindTankFocusTarget(dungeonroute::GroupTank(bot));
     if (!focus)
         focus = dungeonroute::FindTankFocusTarget(bot);
 
-    float tankT = 0.0f, selfT = 0.0f;
-    uint32 needAbs = 0, needPct = 0;
-    if (focus && tankLeadOk(focus, tankT, selfT, needAbs, needPct))
+    // 仅用于日志的数值（不参与判断）。
+    float tankT = focus ? dungeonroute::ThreatOfTankOn(bot, focus) : 0.0f;
+    float selfT = focus ? focus->getThreatManager().getThreat(bot) : 0.0f;
+    uint32 needAbs = sPlayerbotAIConfig.waitForAttackThreatLead;
+    uint32 needPct = sPlayerbotAIConfig.waitForAttackThreatPercent ? sPlayerbotAIConfig.waitForAttackThreatPercent : 90;
+    if (focus)
+    {
+        if (dungeonroute::IsRouteBoss(focus->GetMapId(), focus->GetGUIDLow()))
+            needAbs = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
+        if (dungeonroute::IsImmuneToTaunt(focus))
+            needAbs = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
+    }
+
+    bool const focusBlocked = focus && AttackAction::WaitingForTankThreat(ai, bot, focus);
+    if (focus && !focusBlocked && !ai::dpsfsm::WaitingForPreparation(ai, focus))
     {
         if (!bot->GetVictim() || bot->GetVictim()->GetObjectGuid() != focus->GetObjectGuid())
         {
@@ -2714,11 +3200,13 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
         }
         return true;
     }
+    if (focusBlocked)
+        stopOwnedAttacks();
 
     if (bot->GetVictim())
     {
         dungeonroute::GatherState const g = dungeonroute::ComputeGather(dungeonroute::GroupTank(bot));
-        bot->AttackStop();
+        stopOwnedAttacks();
         static std::map<ObjectGuid, uint32> s_lastHold;
         uint32& lastHold = s_lastHold[bot->GetObjectGuid()];
         uint32 const nowH = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -2730,5 +3218,7 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
                 bot->GetName(), tankT, selfT, needAbs, needPct, g.pending);
         }
     }
+    else
+        stopOwnedAttacks();   // 本体没 victim，但宠物可能还在咬：同样暂停
     return true;
 }

@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotSpecialization.h"
 #include "UpdateGearAction.h"
 #include "playerbot/RandomPlayerbotMgr.h"
 #include "playerbot/RandomItemMgr.h"
@@ -17,6 +18,13 @@ UpdateGearAction::UpdateGearAction(PlayerbotAI* ai): Action(ai, "update gear")
 
 bool UpdateGearAction::Execute(Event& event)
 {
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+    {
+        std::string error;
+        bool const changed = playerbot::UpdateFixedBotGear(bot,error);
+        if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u refused: %s",bot->GetGUIDLow(),error.c_str());
+        return changed;
+    }
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 
     // [2026-10-22 站长口径] 开启"最好装备"配置 ⇒ 忽略装等/副本阶段限制：
@@ -179,6 +187,8 @@ bool UpdateGearAction::Execute(Event& event)
 
 bool UpdateGearAction::isUseful()
 {
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
+        return bot->IsAlive() && !bot->IsInCombat() && !bot->IsBeingTeleported() && !bot->IsNonMeleeSpellCasted(false);
     // [2026-10-22 站长口径] 最好装备模式：在副本/团本里就允许换（不看阶段配置，也不看装等上限）
     if (sPlayerbotAIConfig.equipBestGear && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
     {

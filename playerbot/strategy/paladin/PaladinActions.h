@@ -514,6 +514,8 @@ namespace ai
 	{
 	public:
 		CastDivineProtectionAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "divine protection") {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
 	};
 
     class CastDivineProtectionOnPartyAction : public HealPartyMemberAction
@@ -527,6 +529,8 @@ namespace ai
 	{
 	public:
 		CastDivineShieldAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "divine shield") {}
+        bool isUseful() override;
+        bool Execute(Event& event) override;
 	};
 
     class CastHolyWrathAction : public CastMeleeSpellAction

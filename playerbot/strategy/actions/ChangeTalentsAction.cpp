@@ -3,160 +3,89 @@
 #include "playerbot/Talentspec.h"
 #include "ChangeTalentsAction.h"
 #include "playerbot/AiFactory.h"
+#include "playerbot/BotSpecialization.h"
+#include "playerbot/RandomItemMgr.h"
 
 using namespace ai;
 
 bool ChangeTalentsAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    std::ostringstream out;
-    TalentSpec botSpec(bot);
-    uint8 cls = bot->getClass();
     std::string param = event.getParam();
-
-    if (!param.empty())
+    std::ostringstream out;
+    TalentSpec current(bot);
+    if (param.empty())
     {
-        if (param.find("auto") != std::string::npos)
+        out << "当前天赋：" << current.GetTalentLink();
+        ai->TellPlayer(requester,out,PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
+        return true;
+    }
+    if (param == "list" || param.compare(0,5,"list ") == 0)
+    {
+        out << playerbot::BotSpecializationHelp();
+        ai->TellPlayer(requester,out,PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
+        return true;
+    }
+    if (param == "reset")
+    {
+        ai->TellPlayer(requester,"重置天赋不是完整专精切换；请指定专精名称，天赋、装备和策略会一起更换",PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
+        return false;
+    }
+    if (param.compare(0,3,"do ") == 0) param = param.substr(3);
+    if (param.compare(0,6,"shift ") == 0) param = param.substr(6);
+    playerbot::BotSpecialization const* profile = playerbot::FindBotSpecialization(param);
+    std::string link;
+    if (param == "auto")
+    {
+        // This is the explicit player command, not factory's AutoSetTalentsAction.
+        uint32 weight = sRandomItemMgr.GetExplicitSpecId(bot);
+        for (std::string const& key : {"arms","fury","prot","hpal","protpal","ret","bm","marks","surv","assassination","combat","subtlety","discipline","holy","shadow","elemental","enhance","rsham","arcane","fire","frost","affliction","demonology","destro","balance","feral","bear","rdruid"})
         {
-            AutoSelectTalents(bot, &out);
+            auto candidate = playerbot::FindBotSpecialization(key);
+            if (!candidate) continue;
+            if (candidate->classId == bot->getClass() && ((weight && sRandomItemMgr.GetSpecId(candidate->classId,candidate->gearName) == weight) || (!weight && candidate->talentTab == current.highestTree() && bot->getClass() != CLASS_DRUID)))
+            { profile = candidate; break; }
         }
-        else  if (param.find("list ") != std::string::npos)
-        {
-            listPremadePaths(cls,getPremadePaths(cls, param.substr(5)), &out);
-        }
-        else  if (param.find("list") != std::string::npos)
-        {
-            listPremadePaths(cls, getPremadePaths(cls, ""), &out);
-        }
-        else if (param.find("reset") != std::string::npos)
-        {
-            out << "Reset talents and spec";
-            TalentSpec newSpec(bot, "0-0-0");
-            newSpec.ApplyTalents(bot, &out);
-            sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specNo", 0);
-            sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specLink", 0);
-        }
+    }
+    if (!profile)
+    {
+        std::ostringstream ignored;
+        if (current.CheckTalentLink(param,&ignored)) link = param;
         else
         {
-            bool crop = false;
-            bool shift = false;
-            if (param.find("do ") != std::string::npos)
+            auto paths = getPremadePaths(bot->getClass(),param);
+            if (paths.size() != 1 || paths.front()->talentSpec.empty())
             {
-                crop = true;
-                param = param.substr(3);
-            }
-            else if (param.find("shift ") != std::string::npos)
-            {
-                shift = true;
-                param = param.substr(6);
-            }
-
-            out << "Apply talents [" << param << "] ";
-            if (botSpec.CheckTalentLink(param, &out))
-            {
-                TalentSpec newSpec(bot, param);
-                std::string specLink = newSpec.GetTalentLink();
-
-                if (crop)
-                {
-                    newSpec.CropTalents(bot);
-                    out << "becomes: " << newSpec.GetTalentLink();
-                }
-
-                if (shift)
-                {
-                    TalentSpec botSpec(bot);
-                    newSpec.ShiftTalents(&botSpec, bot);
-                    out << "becomes: " << newSpec.GetTalentLink();
-                }
-
-                if (newSpec.CheckTalents(bot, &out))
-                {
-                    newSpec.ApplyTalents(bot, &out);
-                    sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specNo", 0);
-                    sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specLink", 1, specLink);
-                }
-
-                ai->UpdateTalentSpec();
-            }
-            else
-            {
-                std::vector<TalentPath*> paths = getPremadePaths(bot->getClass(), param);
-                if (paths.size() > 0)
-                {
-                    out.str("");
-                    out.clear();
-
-                    if (paths.size() > 1 && sPlayerbotAIConfig.autoPickTalents != "full")
-                    {
-                        out << "Found multiple specs: ";
-                        listPremadePaths(cls, paths, &out);
-                    }
-                    else
-                    {
-                        if (paths.size() > 1)
-                            out << "Found " << paths.size() << " possible specs to choose from. ";
-                        
-                        TalentPath* path = PickPremadePath(paths, sRandomPlayerbotMgr.IsRandomBot(bot));
-                        TalentSpec newSpec = *GetBestPremadeSpec(bot, path->id);
-                        std::string specLink = newSpec.GetTalentLink();
-                        newSpec.CropTalents(bot);
-                        newSpec.ApplyTalents(bot, &out);
-
-                        if (newSpec.GetTalentPoints() > 0)
-                        {
-                            out << "Apply spec " << "|h|cffffffff" << path->name << " " << newSpec.formatSpec(cls);
-                            sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specNo", path->id + 1);
-                            sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specLink", 0);
-
-                            ai->UpdateTalentSpec();
-                        }
-                    }
-                }
-            }
-        }
-
-        // learn available spells
-        ai->DoSpecificAction("auto learn spell");
-    }
-    else
-    {
-        botSpec.ApplyTalents(bot, &out);
-        out.str("");
-        out.clear();
-
-        uint32 specId = sRandomPlayerbotMgr.GetValue(bot->GetGUIDLow(), "specNo") - 1;
-        std::string specName = "";
-        TalentPath* specPath;
-        if (specId)
-        {
-            specPath = getPremadePath(bot->getClass(), specId);
-
-            if (!specPath)
-            {
-                ai->TellPlayer(requester,BOT_TEXT("Default talent spec for this class was not fount. Please check your config"),PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
+                ai->TellPlayer(requester,"专精名称不明确或天赋模板缺失，请使用中文专精名称",PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
                 return false;
             }
-
-
-            if (specPath->id == specId)
-                specName = specPath->name;
+            link = paths.front()->talentSpec.back().GetTalentLink();
         }
-
-        out << "My current talent spec is: " << "|h|cffffffff";
-
-        if (specName != "")
-            out << specName << " (" << botSpec.formatSpec(cls) << ")";
-        else
-            out << chat->formatClass(bot, botSpec.highestTree());
-
-        out << " Link: ";
-        out << botSpec.GetTalentLink();
+        TalentSpec target(bot,link);
+        int tab = target.highestTree();
+        for (std::string const& key : {"arms","fury","prot","hpal","protpal","ret","bm","marks","surv","assassination","combat","subtlety","discipline","holy","shadow","elemental","enhance","rsham","arcane","fire","frost","affliction","demonology","destro","balance","feral","bear","rdruid"})
+        {
+            auto candidate = playerbot::FindBotSpecialization(key);
+            if (!candidate) continue;
+            if (candidate->classId != bot->getClass() || candidate->talentTab != tab) continue;
+            if (bot->getClass() == CLASS_DRUID && tab == 1)
+            {
+                // A feral talent link alone cannot distinguish cat and bear gear/role.
+                if (param == candidate->premade) { profile = candidate; break; }
+                continue;
+            }
+            profile = candidate; break;
+        }
     }
-
-    ai->TellPlayer(requester, out, PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
-
-    return true;
+    if (!profile || profile->classId != bot->getClass())
+    {
+        ai->TellPlayer(requester,"专精与职业不符或猫熊职责不明确，请指定猫德或熊德等完整名称",PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
+        return false;
+    }
+    std::string error;
+    bool success = link.empty() ? playerbot::ApplyBotSpecialization(bot,*profile,error) : playerbot::ApplyBotSpecializationTalents(bot,*profile,link,error);
+    ai->TellPlayer(requester,success ? std::string("已完整切换为") + profile->name : error,PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL,false);
+    return success;
 }
 
 std::vector<TalentPath*> ChangeTalentsAction::getPremadePaths(uint8 cls, std::string findName, BotRoles role)
@@ -164,6 +93,9 @@ std::vector<TalentPath*> ChangeTalentsAction::getPremadePaths(uint8 cls, std::st
     std::vector<TalentPath*> ret;
     for (auto& path : sPlayerbotAIConfig.classSpecs[cls].talentPath)
     {
+        if (path.talentSpec.empty())   // an empty template cannot be scored or diffed
+            continue;
+
         if (!findName.empty() && path.name.find(findName) == std::string::npos)
             continue;
 
@@ -179,11 +111,11 @@ std::vector<TalentPath*> ChangeTalentsAction::getPremadePaths(uint8 cls, std::st
 std::vector<TalentPath*> ChangeTalentsAction::getPremadePaths(Player* bot, TalentSpec* oldSpec)
 {
     std::vector<TalentPath*> ret;
-    
+
     for (auto& path : sPlayerbotAIConfig.classSpecs[bot->getClass()].talentPath)
     {
         TalentSpec newSpec = *GetBestPremadeSpec(bot, path.id);
-        newSpec.CropTalents(bot);        
+        newSpec.CropTalents(bot);
         if (oldSpec->isEarlierVersionOf(newSpec))
         {
             ret.push_back(&path);
@@ -254,6 +186,11 @@ TalentPath* ChangeTalentsAction::PickPremadePath(std::vector<TalentPath*> paths,
 
 bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out, BotRoles role)
 {
+    if (sRandomItemMgr.GetExplicitSpecId(bot) || sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
+    {
+        *out << "显式专精已锁定；请使用中文切天赋命令完整更换天赋、装备和策略";
+        return false;
+    }
     //Does the bot have talentpoints?
     if (bot->GetLevel() < 10)
     {
@@ -318,7 +255,7 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
         TalentSpec oldSpec(bot);
         int currentTree = oldSpec.highestTree();
         std::vector<TalentPath*> paths;
-        
+
         if (oldSpec.points)
             paths = getPremadePaths(bot, &oldSpec);
 
@@ -331,7 +268,7 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
 
             if (paths.empty() && role != BotRoles::BOT_ROLE_NONE)
                 paths = getPremadePaths(bot->getClass(), "", BotRoles::BOT_ROLE_NONE);
-        }   
+        }
 
         if(paths.size() > 0 && oldSpec.GetTalentPoints() > 0)
         {
@@ -349,14 +286,14 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
             if (hasSameTree) //Remove specs that do not end up in the same tree.
             {
                 auto it = paths.begin();
-                while (it != paths.end()) 
+                while (it != paths.end())
                 {
                     TalentPath* path = *it;
-                    if (path->talentSpec.back().highestTree() != currentTree) 
+                    if (path->talentSpec.back().highestTree() != currentTree)
                     {
                         it = paths.erase(it);
                     }
-                    else 
+                    else
                     {
                         ++it;
                     }
@@ -400,7 +337,7 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
     return (specNo == 0) ? false : true;
 }
 
-//Returns a pre-made talent spec that best suits the bots current talents. 
+//Returns a pre-made talent spec that best suits the bots current talents.
 TalentSpec* ChangeTalentsAction::GetBestPremadeSpec(Player* bot, int specId)
 {
     TalentPath* path = getPremadePath(bot->getClass(), specId);

@@ -42,8 +42,11 @@ enum spec : uint8 {
    ROLE_CDPS = 3,
 };*/
 
+namespace playerbot { class SpecializationTransaction; }
+
 class PlayerbotFactory
 {
+    friend class playerbot::SpecializationTransaction;
 public:
     PlayerbotFactory(Player* bot, uint32 level, uint32 itemQuality = 0) : level(level), itemQuality(itemQuality), bot(bot), ai(bot->GetPlayerbotAI()) {}
 
@@ -61,19 +64,26 @@ public:
     static std::list<uint32> specialQuestIds;
     void InitSkills();
     void EnchantEquipment();
-    void EquipGear() { InitEquipment(false, false); InitGems(); }
-    void EquipGearBest() { InitEquipment(false, false, false); FillGems(bot, true); }
-    void EquipGearPartialUpgrade() { InitEquipment(false, false, true, true); FillGems(bot, true); }
-    void UpgradeGear(bool syncWithMaster) { InitEquipment(!syncWithMaster, syncWithMaster); FillGems(bot, true); }
+    // These four entry points are reachable from legacy random-bot upkeep (sim UpdateGearAction,
+    // .rndbot refresh/gear, ...). For a specialization profile they are a no-loss refusal: the
+    // profile's own loadout is only replaced by ApplyBotSpecialization, never re-gemmed or
+    // re-rolled behind its back.
+    void EquipGear();
+    void EquipGearBest();
+    void EquipGearPartialUpgrade();
+    void UpgradeGear(bool syncWithMaster);
     void AddReagents() { return InitReagents(); }
     void AddPotions() { return InitPotions(); }
     void AddConsumes() { return AddConsumables(); }
     void AddFood() { return InitFood(); }
+    // Simulation entry only: top up real food/drink stacks without refreshing the character.
+    bool InitSimulationConsumables();
     void InitAmmo();
-    void InitPet();
+    void InitPet(bool prepareOnly = false);
     void InitPetSpells();
 
 private:
+    bool HasExplicitProfile();
     void Prepare();
     void InitSecondEquipmentSet();
     void Shuffle(std::vector<uint32>& items);
@@ -104,6 +114,7 @@ private:
     void InitPotions();
     void InitFood();
     void InitReagents();
+    void InitTotemItems();
     bool CanEquipArmor(ItemPrototype const* proto);
     bool CanEquipWeapon(ItemPrototype const* proto);
     void EnchantItem(Item* item);

@@ -8,6 +8,7 @@
 #include "playerbot/strategy/generic/CombatStrategy.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/DungeonRoute.h"
+#include "playerbot/strategy/DpsFsm.h"
 
 using namespace ai;
 
@@ -93,6 +94,13 @@ bool AttackAction::Attack(Player* requester, Unit* target)
 
     if (IsTargetValid(requester, target))
     {
+        // A failed route action must leave recovery available without letting a
+        // lower-priority automatic attack begin the fight before the same preparation.
+        uint64 const admissionCall = ai->TracePullAdmission("attack-before-preparation", target);
+        bool const preparationBlocked = ai::dpsfsm::WaitingForPreparation(ai, target);
+        ai->TracePullAdmission("attack-preparation-blocked", target, int(preparationBlocked), admissionCall);
+        if (preparationBlocked)
+            return false;
         if (bot->IsMounted() && (sServerFacade.GetDistance2d(bot, target) < 40.0f || bot->IsFlying()))
         {
             ai->Unmount();
@@ -126,7 +134,17 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         //   会放过它们（见 CombatStrategy.cpp → WaitForAttackMultiplier::GetValue()）。
         //   这道门禁不依赖 AiPlayerbot.WaitForAttackTime / WaitForAttackThreatPercent 配置。
         if (IsWaitingForTankThreat(target))
+        {
             isWaitingForAttack = true;
+            // [2026-11-08 站长口径] 门禁命中要真的**停手**，但不能用 `AttackStop(false, true)`：
+            //   ① 第二个参数会 `InterruptNonMeleeSpells()` 无差别打断读条 ⇒ 治疗/增益（例如
+            //      惩戒骑自补、牧师的盾）会被砍掉，站长口径明令"不能打断治疗友方动作"；
+            //   ② 它把 `m_attacking` 清空 ⇒ `GetVictim()` 变 nullptr，本函数后面的
+            //      `isWaitingForAttack` 记账/宠物处置与状态机的仇恨门**都看不到这只目标**，
+            //      引擎下一拍又按 `current target` 重新 `Attack()` ⇒ 打一下停一下。
+            //   `SuspendOffense()` 只清挥砍状态（本体 + 宠物）、只打断**敌对**读条，目标保留。
+            ai::dpsfsm::SuspendOffense(bot);
+        }
 
         // [感知层 2026-10-19] "看着近其实过不去"不再硬追：mmap 明确判死路（PATHFIND_NOPATH）⇒ 不接这次攻击。
         //   值本身有三重限制（同图同实例 / 60 码内 / 约 2 秒缓存），超出范围一律返回可达，
@@ -197,7 +215,13 @@ bool AttackAction::Attack(Player* requester, Unit* target)
                             PetAttack(requester, target);
                         else
                         {
-                            strategy->SetPetReactState(creatureAI->GetReactState() != REACT_PASSIVE ? creatureAI->GetReactState() : REACT_PASSIVE);
+                            // [2026-11-08] 只在宠物**当前不是 passive** 时记录原状态。
+                            //   等待的第二个 tick 当前已经是 passive；旧写法会用 passive
+                            //   覆盖掉第一个 tick 记下的 defensive ⇒ PullEndAction 恢复成
+                            //   永久被动。DPS 仇恨门自己的 SuspendOffense 也用同一套
+                            //   "暂停-恢复"语义，两边都不许把 passive 当成原状态。
+                            if (creatureAI->GetReactState() != REACT_PASSIVE)
+                                strategy->SetPetReactState(creatureAI->GetReactState());
                             creatureAI->SetReactState(REACT_PASSIVE);
 
                             // Send pet action packet
@@ -261,7 +285,9 @@ bool AttackAction::Attack(Player* requester, Unit* target)
             }
 
             ai->PlayAttackEmote(1);
+            ai->TracePullAdmission("unit-attack-before", target, -1, admissionCall);
             result = bot->Attack(target, !ai->IsRanged(bot) || (sServerFacade.GetDistance2d(bot, target) < 5.0f));
+            ai->TracePullAdmission("unit-attack-after", target, int(result), admissionCall);
         }
 
         if (result)
@@ -319,19 +345,32 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (!tank)
         return false;
 
-    // [2026-10-26 站长口径] **priority=6 才豁免仇恨门**（必须立刻打、等坦克仇恨会出事）；
-    //   priority=5 不再豁免 —— 5 的职责只是"最高击杀优先级"，仇恨门照旧（MT 先拉、DPS 再打）。
-    if (PossibleAttackTargetsValue::ThreatTier(target, bot) >= 6)
+    // [2026-11-07 站长口径·覆盖前两条] **5 与 6 合并成单一 5**；"要不要等坦克仇恨"改按**精英**判定：
+    //   精英（含 boss/稀有精英）⇒ 仍然等坦克仇恨（下面的门全部生效）；
+    //   普通怪（Rank = CREATURE_ELITE_NORMAL）⇒ 不等仇恨，必须立刻打出去。
+    //   理由：6 档与 5 档语义重叠，且"必须立刻打"真正要解决的是**普通小怪不许因为等仇恨而站桩**
+    //   （例如 Arcatraz 的 Protean Spawn 这类），精英/boss 起手等 MT 才是站长的本意。
+    if (PossibleAttackTargetsValue::ThreatTier(target, bot) >= 5)
     {
-        dungeonroute::BotState& pst = dungeonroute::StateOf(bot);
-        uint32 const nowP = WorldTimer::getMSTime();
-        if (!pst.threatLogAt || WorldTimer::getMSTimeDiff(pst.threatLogAt, nowP ? nowP : 1) >= 30000)
+        Creature* targetCreature = target->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(target) : nullptr;
+        int const rank = (targetCreature && targetCreature->GetCreatureInfo())
+            ? int(targetCreature->GetCreatureInfo()->Rank) : -1;
+        // [2026-11-08] 判据抽到 DpsFsmPolicy.h → ThreatTierExemptsNormal()：
+        //   只有 prio>=5 且 Rank==NORMAL 才豁免；精英/boss/稀有继续等坦克仇恨。
+        //   离线回归测试跑同一份实现，DungeonDpsHoldFireAction 也改走这道门。
+        if (dpsfsm::policy::ThreatTierExemptsNormal(PossibleAttackTargetsValue::ThreatTier(target, bot), rank))
         {
-            pst.threatLogAt = nowP ? nowP : 1;
-            sLog.outError("[PRIO6] %s 目标 %s(entry %u) 优先级6 ⇒ 不适用仇恨门，直接开打",
-                bot->GetName(), target->GetName(), target->GetEntry());
+            dungeonroute::BotState& pst = dungeonroute::StateOf(bot);
+            uint32 const nowP = WorldTimer::getMSTime();
+            if (!pst.threatLogAt || WorldTimer::getMSTimeDiff(pst.threatLogAt, nowP ? nowP : 1) >= 30000)
+            {
+                pst.threatLogAt = nowP ? nowP : 1;
+                sLog.outError("[PRIO5] %s 目标 %s(entry %u) 优先级5 且为非精英 ⇒ 不适用仇恨门，直接开打",
+                    bot->GetName(), target->GetName(), target->GetEntry());
+            }
+            return false;      // 允许攻击
         }
-        return false;      // 允许攻击
+        // 精英：不在这里放行，继续走下面的坦克仇恨门。
     }
 
     // [2026-10-25 站长口径] **坦克没有仇恨，DPS 就不该开始打**：

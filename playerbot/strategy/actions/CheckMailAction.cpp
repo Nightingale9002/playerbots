@@ -4,7 +4,23 @@
 #include "Mails/Mail.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
+#include <set>
+#include <vector>
+
 using namespace ai;
+
+namespace
+{
+    char const* const ReturnedItemSubject = "Item(s) you've sent me";
+
+    bool IsAutomaticItemMail(Mail const& mail)
+    {
+        // Preserve both historical generated subjects and explicitly returned mail.
+        return (mail.checked & MAIL_CHECK_MASK_RETURNED) ||
+            mail.subject.find(ReturnedItemSubject) != std::string::npos ||
+            mail.subject.find("Item(s) you asked for") != std::string::npos;
+    }
+}
 
 bool CheckMailAction::Execute(Event& event)
 {
@@ -15,7 +31,7 @@ bool CheckMailAction::Execute(Event& event)
 
     PlayerMails mails;
 
-    //Fetch mails first and then loop over them to prevent needing to check mails sent to self.
+    // Sending a reply can change an online recipient's mailbox; iterate a snapshot.
     for (PlayerMails::iterator i = bot->GetMailBegin(); i != bot->GetMailEnd(); ++i)
     {
         mails.push_back(*i);
@@ -34,7 +50,9 @@ bool CheckMailAction::Execute(Event& event)
         if (sPlayerbotAIConfig.IsInRandomAccountList(account))
             continue;
 
-        ProcessMail(mail, owner);
+        if (!ProcessMail(mail, owner))
+            continue;
+
         ids.push_back(mail->messageID);
         mail->state = MAIL_STATE_DELETED;
     }
@@ -60,37 +78,48 @@ bool CheckMailAction::isUseful()
 }
 
 
-void CheckMailAction::ProcessMail(Mail* mail, Player* owner)
+bool CheckMailAction::ProcessMail(Mail* mail, Player* owner)
 {
-    if (mail->items.empty())
+    // Unhandled mail must remain intact: Execute only deletes after true.
+    if (!mail || !owner || owner->GetObjectGuid() == bot->GetObjectGuid() ||
+        mail->sender == bot->GetGUIDLow() || IsAutomaticItemMail(*mail))
+        return false;
+
+    if (mail->messageType != MAIL_NORMAL || mail->stationery == MAIL_STATIONERY_AUCTION ||
+        mail->money || mail->COD || mail->items.empty() || mail->items.size() > MAX_MAIL_ITEMS)
+        return false;
+
+    // Validate every attachment before constructing a draft or changing ownership.
+    // AddItem is keyed by GUID, so duplicate GUIDs must not be silently collapsed.
+    std::set<uint32> guids;
+    std::vector<Item*> items;
+    items.reserve(mail->items.size());
+    for (auto const& attachment : mail->items)
     {
-        return;
+        if (!guids.insert(attachment.item_guid).second)
+            return false;
+
+        Item* item = bot->GetMItem(attachment.item_guid);
+        if (!item || item->GetGUIDLow() != attachment.item_guid ||
+            item->GetEntry() != attachment.item_template)
+            return false;
+
+        items.push_back(item);
     }
 
-    if (mail->subject.find("Item(s) you asked for") != std::string::npos)
-        return;
-        
-    if (mail->messageType != MAIL_NORMAL || mail->stationery == MAIL_STATIONERY_AUCTION)
-        return;
-        
-    for (MailItemInfoVec::iterator i = mail->items.begin(); i != mail->items.end(); ++i)
-    {
-        Item *item = bot->GetMItem(i->item_guid);
-        if (!item)
-            continue;
+    std::ostringstream body;
+    body << "Hello, " << owner->GetName() << ",\n\n";
+    body << "Here are the item(s) you've sent me by mistake\nThanks,\n";
+    body << bot->GetName() << "\n";
 
-        std::ostringstream body;
-        body << "Hello, " << owner->GetName() << ",\n";
-        body << "\n";
-        body << "Here are the item(s) you've sent me by mistake";
-        body << "\n";
-        body << "Thanks,\n";
-        body << bot->GetName() << "\n";
-
-        MailDraft draft("Item(s) you've sent me", body.str());
+    MailDraft draft(ReturnedItemSubject, body.str());
+    for (Item* item : items)
         draft.AddItem(item);
-        bot->RemoveMItem(i->item_guid);
-        draft.SendMailTo(MailReceiver(owner), MailSender(bot));
-        return;
-    }
+    for (auto const& attachment : mail->items)
+        bot->RemoveMItem(attachment.item_guid);
+
+    // One complete draft, with a durable return marker as well as the legacy subject.
+    // SendMailTo is void/asynchronous; true means handed to that API, not DB commit ack.
+    draft.SendMailTo(MailReceiver(owner), MailSender(bot), MAIL_CHECK_MASK_RETURNED);
+    return true;
 }

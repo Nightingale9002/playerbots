@@ -1332,6 +1332,8 @@ Unit* MovementAction::GetMover(Player* bot)
 
 bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react, bool noPath, bool ignoreEnemyTargets)
 {
+    if (!ai->CanMoveDuringFsmCast())
+        return false;
     if (!endPos.isValid())
         return false;
 
@@ -2595,6 +2597,8 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
+    if (!ai->CanMoveDuringFsmCast())
+        return false;
     if (!ai->IsSafe(target))
         return MoveTo2(target);
 
@@ -2867,6 +2871,8 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    if (!ai->CanMoveDuringFsmCast())
+        return false;
     if (!ai->CanMove())
     {
         return false;

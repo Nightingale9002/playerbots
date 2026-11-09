@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/values/AttackersValue.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "PullActions.h"
@@ -10,6 +11,7 @@ using namespace ai;
 
 bool PullRequestAction::Execute(Event& event)
 {
+    ai->TracePullAdmission("pull-request-entry-generic");
     PullStrategy* strategy = PullStrategy::Get(ai);
     if (!strategy)
     {
@@ -38,6 +40,9 @@ bool PullRequestAction::Execute(Event& event)
         ai->TellPlayerNoFacing(requester,BOT_TEXT("The target can't be pulled"));
         return false;
     }
+
+    if (!ai::dpsfsm::CanRequestPreparedPull(ai, target))
+        return false;
 
     // [2026-10-20 站长口径] 拉怪策略自己找"能拉到的位置"：LOS/距离检查不过时不再原地拒绝，
     //   坦克在周围环形采样找有视线的点，走过去下一 tick 再拉。
@@ -138,9 +143,9 @@ bool PullStartAction::Execute(Event& event)
                     SetDuration(3000);
             }
 
-            // Set the pet on passive mode during the pull
+            // Save the original reaction once; retries must not overwrite it with PASSIVE.
             Pet* pet = bot->GetPet();
-            if (pet)
+            if (pet && !strategy->HasSavedPetReactState())
             {
                 UnitAI* creatureAI = ((Creature*)pet)->AI();
                 if (creatureAI)
@@ -151,7 +156,8 @@ bool PullStartAction::Execute(Event& event)
             }
 
             strategy->TracePull(PullStrategy::TRACE_START_ACTION, target, result, 0);
-            strategy->OnPullStarted();
+            // Keep the admitted opening pending until its spell actually succeeds.
+            // A transient cast failure must retain both the trigger and cast permission.
         }
     }
 
@@ -190,20 +196,30 @@ bool PullAction::Execute(Event& event)
 
                 std::string actionName = strategy->GetPullActionName();
 
-                // Execute the pull action
+                // Admission remains live until the native action, not just RequestPull.
+                if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
+                    return false;
                 SET_AI_VALUE(ObjectGuid, "current target", GetTarget()->GetObjectGuid());
+                uint64 const primaryCall = ai->TracePullAdmission("native-primary-call", target);
                 bool pulled = ai->DoSpecificAction(actionName, event, true);
+                ai->TracePullAdmission("native-primary-result", target, int(pulled), primaryCall);
                 strategy->TracePull(PullStrategy::TRACE_ACTION, target, pulled);
             // [2026-11-03 站长口径·更正] 起手按序：throw 放不出来 ⇒ 回退 shoot（要有远程武器）
             if (!pulled && strategy->GetPullActionName() != "shoot" &&
                 ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
             {
+                // A failed primary can change resources, GCD or combat state.
+                if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
+                    return false;
+                uint64 const shootCall = ai->TracePullAdmission("native-shoot-call", target);
                 pulled = ai->DoSpecificAction("shoot", event, true);
+                ai->TracePullAdmission("native-shoot-result", target, int(pulled), shootCall);
                 strategy->TracePull(PullStrategy::TRACE_FALLBACK, target, pulled);
             }
             if (pulled)
                 {
                     strategy->RequestPull(target); //extend pull timer to walk back.
+                    strategy->OnPullStarted(); // Acknowledge only the successful primary or shoot fallback.
                     return true;
                 }
                 else

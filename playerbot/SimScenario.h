@@ -37,6 +37,11 @@ namespace simscenario
     // 关服/进程退出兜底：把本进程注入的 bot 全部退队 + 下线
     void Shutdown();
 
+    // [2026-11-06] 招募与仿真互斥：guid 属于当前 run 的成员，或属于尚未报告的活动假人场景
+    //   （guid/pinnedGuid/healTankGuid/tankRivalGuid 任一）。只反映"当前"占用：
+    //   run 的 guids 在 FORM 阶段会从候选收缩成最终队伍，不能用历史名单永久封人。
+    bool IsBotReserved(unsigned int guid);
+
     // `[SIM]` 关键字：是否正在跑（后续采集脚本用）
     bool Running();
 }

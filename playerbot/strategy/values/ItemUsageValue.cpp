@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotSpecialization.h"
 #include "ItemUsageValue.h"
 #include "CraftValues.h"
 #include "MountValues.h"
@@ -8,6 +9,8 @@
 
 #include "playerbot/RandomItemMgr.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/strategy/ItemVisitors.h"      // IterateItemsVisitor（专精退休装备判定用）
+#include "SpecializationItemUsage.h"
 
 using namespace ai;
 
@@ -74,6 +77,68 @@ uint32 ItemQualifier::GemId(Item* item, uint8 gemSlot)
 #endif
 }
 
+// [spec-retire 2026-11-06] BEGIN specialization item usage helpers
+namespace ai
+{
+    bool IsRetiredSpecializationItem(Player* bot, Item* item)
+    {
+        if (!bot || !item)
+            return false;
+
+        ItemPrototype const* proto = item->GetProto();
+        // 只有装备会进退休名单；先按 Class 过滤，避免给材料/消耗品付 GetValue 的开销。
+        if (!proto || (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR))
+            return false;
+
+        return sRandomPlayerbotMgr.GetValue(bot, "specRetired:" + std::to_string(item->GetGUIDLow())) != 0;
+    }
+
+    namespace
+    {
+        class RetiredQualifierVisitor : public IterateItemsVisitor
+        {
+        public:
+            RetiredQualifierVisitor(Player* bot, ItemQualifier const& qualifier)
+                : matched(false), live(false), bot(bot), qualifier(qualifier) {}
+
+            virtual bool Visit(Item* item) override
+            {
+                if (!item || !(ItemQualifier(item) == qualifier))
+                    return true;
+
+                matched = true;
+                // 同 qualifier 里只要有一件没退休，就不能把整组当"只剩旧套"处理。
+                if (!IsRetiredSpecializationItem(bot, item))
+                    live = true;
+                return true;
+            }
+
+            bool matched;
+            bool live;
+
+        private:
+            Player* bot;
+            ItemQualifier qualifier;
+        };
+    }
+
+    bool HasOnlyRetiredSpecializationItems(Player* bot, ItemQualifier const& qualifier)
+    {
+        if (!bot || !bot->GetPlayerbotAI() || !qualifier)
+            return false;
+
+        ItemQualifier target(qualifier);
+        ItemPrototype const* proto = target.GetProto();
+        if (!proto || (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR))
+            return false;
+
+        RetiredQualifierVisitor visitor(bot, target);
+        bot->GetPlayerbotAI()->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ALL_ITEMS);
+        return visitor.matched && !visitor.live;
+    }
+}
+// [spec-retire 2026-11-06] END specialization item usage helpers
+
 ItemUsage ItemUsageValue::Calculate()
 {
     ItemQualifier itemQualifier(qualifier, false);
@@ -84,6 +149,12 @@ ItemUsage ItemUsageValue::Calculate()
     const ItemPrototype* proto = sObjectMgr.GetItemPrototype(itemId);
     if (!proto)
         return ItemUsage::ITEM_USAGE_NONE;
+
+    // [spec-retire 2026-11-06] 专精切换退休的旧实物不能因为"还对得上 item usage"被自动穿回、
+    //   卖掉或销毁：同 qualifier（entry/ench/random property/gems）的全部实物都退休时按 KEEP。
+    //   零匹配（普通物品）与 retired+live 混合都不拦，退休只按实物 GUID，不按 entry 封新件。
+    if (HasOnlyRetiredSpecializationItems(bot, itemQualifier))
+        return ItemUsage::ITEM_USAGE_KEEP;
 
     //FORCE
     ForceItemUsage forceUsage = AI_VALUE2_EXISTS(ForceItemUsage, "force item usage", proto->ItemId, ForceItemUsage::FORCE_USAGE_NONE);
@@ -630,6 +701,12 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemQualifier& itemQualifier, P
 
         return ItemUsage::ITEM_USAGE_EQUIP;
     }
+
+    // Server-owned fixed loadouts cannot be replaced by loot/auction upgrades.
+    // Bags and quivers were handled above; player characters are never affected.
+    if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL &&
+        itemProto->InventoryType != INVTYPE_BODY && itemProto->InventoryType != INVTYPE_TABARD)
+        return ItemUsage::ITEM_USAGE_NONE;
 
     bool shouldEquip = false;
 

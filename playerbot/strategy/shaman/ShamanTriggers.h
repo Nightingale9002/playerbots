@@ -301,12 +301,14 @@ namespace ai
     {
     public:
         WaterShieldTrigger(PlayerbotAI* ai) : BuffTrigger(ai, "water shield") {}
+        bool IsActive() override;
     };
 
     class LightningShieldTrigger : public BuffTrigger
     {
     public:
         LightningShieldTrigger(PlayerbotAI* ai) : BuffTrigger(ai, "lightning shield") {}
+        bool IsActive() override;
     };
 
     class PurgeTrigger : public TargetAuraDispelTrigger

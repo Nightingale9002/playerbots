@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/ServerFacade.h"
 #include "values/ItemUsageValue.h"
+#include "values/SpecializationItemUsage.h"
 
 char * strstri (const char* str1, const char* str2);
 
@@ -583,6 +584,12 @@ namespace ai
 
         virtual bool Accept(Item* item) override
         {
+            // [spec-retire 2026-11-06] 退休的旧专精实物不再匹配"可卖/可换/可销毁"等任何分类：
+            //   自动 sell/destroy（usage=VENDOR/NONE 等）与 EquipUpgradesAction（usage=EQUIP）
+            //   都会跳过它。只有显式找 KEEP 的调用仍能选中 ⇒ 实物留在背包，不删、不按 entry 封新件。
+            if (IsRetiredSpecializationItem(bot, item))
+                return usage == ItemUsage::ITEM_USAGE_KEEP;
+
             if (AI_VALUE2_LAZY(ItemUsage, "item usage", ItemQualifier(item).GetQualifier()) == usage)
                 return true;
 

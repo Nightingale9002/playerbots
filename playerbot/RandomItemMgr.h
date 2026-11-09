@@ -224,6 +224,22 @@ class RandomItemMgr
         std::vector<uint32> GetQuestIdsForItem(uint32 itemId);
         std::string GetPlayerSpecName(Player* player);
         uint32 GetPlayerSpecId(Player* player);
+        uint32 GetSpecId(uint8 classId, std::string const& name) const;
+        uint32 GetExplicitSpecId(Player* player);
+        static std::pair<Player*, uint32>& CurrentSpecOverride()
+        {
+            static thread_local std::pair<Player*, uint32> value(nullptr, 0);
+            return value;
+        }
+        struct SpecScope
+        {
+            SpecScope(Player* player, uint32 id) : previous(CurrentSpecOverride()) { CurrentSpecOverride() = {player, id}; }
+            ~SpecScope() { CurrentSpecOverride() = previous; }
+            SpecScope(SpecScope const&) = delete;
+            SpecScope& operator=(SpecScope const&) = delete;
+            std::pair<Player*, uint32> previous;
+        };
+        std::string GetSpecName(uint8 classId, uint32 id) const;
     // [gear 2026-10-16] 本职业第一个已定义专精 id（兜底，见 RandomItemMgr.cpp）
     uint32 GetDefaultSpecIdForClass(uint8 cls);
         std::vector<uint32> GetGlyphs(uint8 playerClass) { return glyphCache.at(playerClass); }

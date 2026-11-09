@@ -6,6 +6,15 @@ using namespace ai;
 
 namespace
 {
+    bool AllowTankImmunity(Player* bot)
+    {
+        // Do not turn the generic critical-health/LoH fallback into a routine
+        // aggro drop. Keep immunity as a last resort at <=5% HP for a grouped
+        // dungeon tank; solo, PvP and non-tank use retain their existing rules.
+        return !bot->IsInWorld() || !bot->GetMap()->IsDungeon() || !bot->GetGroup() ||
+            !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || bot->GetHealthPercent() <= 5.0f;
+    }
+
     bool HasOwnedBlessing(PlayerbotAI* ai, Unit* target, const std::vector<std::string>& blessings)
     {
         for (const std::string& blessing : blessings)
@@ -16,6 +25,34 @@ namespace
 
         return false;
     }
+}
+
+bool CastDivineShieldAction::isUseful()
+{
+    return AllowTankImmunity(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool CastDivineShieldAction::Execute(Event& event)
+{
+    return AllowTankImmunity(bot) && CastBuffSpellAction::Execute(event);
+}
+
+bool CastDivineProtectionAction::isUseful()
+{
+#ifdef MANGOSBOT_TWO
+    return CastBuffSpellAction::isUseful(); // Wrath: damage reduction, not TBC immunity.
+#else
+    return AllowTankImmunity(bot) && CastBuffSpellAction::isUseful();
+#endif
+}
+
+bool CastDivineProtectionAction::Execute(Event& event)
+{
+#ifdef MANGOSBOT_TWO
+    return CastBuffSpellAction::Execute(event);
+#else
+    return AllowTankImmunity(bot) && CastBuffSpellAction::Execute(event);
+#endif
 }
 
 bool ProtSealAction::Execute(Event& event)
