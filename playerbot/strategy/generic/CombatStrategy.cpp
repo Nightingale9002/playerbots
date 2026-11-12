@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "PullStrategy.h"
 #include "CombatStrategy.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -150,6 +151,9 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
         AiObjectContext* context = ai->GetAiObjectContext();
+        Unit* threatTarget = ai->GetUnit(context->GetValue<ObjectGuid>("current target")->Get());
+        if (!threatTarget) threatTarget = bot->GetVictim();
+        if (!AttackAction::ShouldControlThreat(ai, bot, threatTarget)) return false;
 
         // [threat 2026-10-16 站长口径] 坦克不压（要立刻开怪/接怪）
         if (ai->IsTank(bot))

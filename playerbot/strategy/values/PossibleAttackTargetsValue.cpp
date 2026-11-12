@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "PossibleTargetsValue.h"
@@ -816,6 +817,7 @@ bool PossibleAttackTargetsValue::IsAllowedForNonTank(Unit* target) const
 {
     if (!target)
         return false;
+    if (!AttackAction::ShouldControlThreat(ai, bot, target)) return true;
 
     // 坦克已经上过仇恨 ⇒ 可以打（这是"集火坦克的目标"）
     if (ThreatValue::GetTankThreat(ai, target) > 0)

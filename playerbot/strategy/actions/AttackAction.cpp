@@ -310,15 +310,31 @@ bool AttackAction::Attack(Player* requester, Unit* target)
 // A configured Nth tank must exist and establish threat; do not fall back to the
 // main tank if it is absent. Configured percentage and global opening lead both
 // apply. Returning true suspends offense while retaining the selected target.
+bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)
+{
+    if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap()
+        || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
+    // Reuse the core's grey-level threshold instead of a second level formula.
+    if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
+    if (ai->IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    Group* group = bot->GetGroup();
+    if (!group) return false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (member && member != bot && member->IsInWorld() && !member->IsBeingTeleported()
+            && member->IsInMap(bot) && member->IsAlive() && ai->IsTank(member)) return true;
+    }
+    return false;
+}
+
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
-    if (!target)
+    if (!target || !ShouldControlThreat(ai, bot, target))
         return false;
 
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
     bool const hasThreatRule = threatRule.Enabled();
-    if (!bot->GetMap() || (!hasThreatRule && !bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid()))
-        return false;
 
     if (!hasThreatRule && target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
         return false;
@@ -332,7 +348,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
     Group* group = bot->GetGroup();
     if (!group)
-        return hasThreatRule;
+        return false;
 
     Player* tank = nullptr;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -346,7 +362,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     }
 
     if (!tank)
-        return hasThreatRule;
+        return false;
 
     // [2026-11-07 站长口径·覆盖前两条] **5 与 6 合并成单一 5**；"要不要等坦克仇恨"改按**精英**判定：
     //   精英（含 boss/稀有精英）⇒ 仍然等坦克仇恨（下面的门全部生效）；

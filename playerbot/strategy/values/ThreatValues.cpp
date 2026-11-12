@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "ThreatValues.h"
 
 #include "playerbot/ServerFacade.h"
@@ -134,6 +135,8 @@ uint8 ThreatValue::Calculate(Unit* target)
 
     if (target->GetObjectGuid().IsPlayer())
         return 0;
+
+    if (!AttackAction::ShouldControlThreat(ai, bot, target)) return 0;
 
     Group* group = bot->GetGroup();
     if (!group)

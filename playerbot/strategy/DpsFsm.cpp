@@ -5489,7 +5489,8 @@ namespace ai
         bool const inDungeon = s.bot->GetMap()
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
-        if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow()))
+        if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+            || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
             // 假人 / 单人 / 野外：保持旧的"恒放开"行为，绝不因为威胁把 DPS 卡死
             level = ThreatLevel::Open;
@@ -7366,7 +7367,8 @@ namespace ai
     //       坦克在那只怪上没有仇恨、或我贴到 ratio 以上 ⇒ 收手。
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive || s.tankThreat <= 0.0f)
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive || s.tankThreat <= 0.0f
+            || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
             return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
         if (!ai)
@@ -7382,7 +7384,8 @@ namespace ai
         CountHostilesNear(ai, s.bot, 30.0f, &engaged, true);
         for (Unit* u : engaged)
         {
-            if (!u || !u->IsAlive() || u == s.target)
+            if (!u || !u->IsAlive() || u == s.target
+                || !AttackAction::ShouldControlThreat(ai, s.bot, u))
                 continue;
             float const myThreat = u->getThreatManager().getThreat(s.bot);
             if (myThreat <= 0.0f)
@@ -7430,7 +7433,8 @@ namespace ai
     {
         if (!ai || !m || !s.bot || !s.target || !s.target->IsAlive())
             return false;
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive)
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive
+            || !AttackAction::ShouldControlThreat(ai, s.bot))
             return true;
 
         // 学会的那条是 27243（DoT/aura）；这里只拿它证明"学会了"，不拿它当爆炸数据。
@@ -7541,6 +7545,7 @@ namespace ai
 
         for (Unit* victim : blast)
         {
+            if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
             uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
             damage = s.bot->SpellDamageBonusDone(victim, GetSpellSchoolMask(explosion), explosion,
