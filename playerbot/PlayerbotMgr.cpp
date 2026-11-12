@@ -541,12 +541,14 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
     ai->ResetStrategies();
 
     int recruitment = this == &sRandomPlayerbotMgr ? playerbot::FinishBotRecruitment(bot) : 0;
-    if (recruitment)
+    if (recruitment < 0)
     {
-        if (recruitment < 0)
-            playerBots.erase(bot->GetGUIDLow());
+        playerBots.erase(bot->GetGUIDLow());
         return;
     }
+    // A successful .添加 is now a normal logged-in public bot. Finish the
+    // same activity, channel, friend and hearthstone setup as existing bots.
+    master = ai->GetMaster();
 
     if (master && !master->IsTaxiFlying())
     {
@@ -571,7 +573,7 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
         else
             bot->GetPlayerbotAI()->SetPlayerFriend(false);
 
-        if (sPlayerbotAIConfig.instantRandomize && !sPlayerbotAIConfig.disableRandomLevels && !bot->GetTotalPlayedTime() && !sPlayerbotAIConfig.IsFreeAltBot(bot))
+        if (!recruitment && sPlayerbotAIConfig.instantRandomize && !sPlayerbotAIConfig.disableRandomLevels && !bot->GetTotalPlayedTime() && !sPlayerbotAIConfig.IsFreeAltBot(bot))
         {
             sRandomPlayerbotMgr.InstaRandomize(bot);
         }

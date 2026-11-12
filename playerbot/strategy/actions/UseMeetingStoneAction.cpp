@@ -3,6 +3,7 @@
 #include "UseMeetingStoneAction.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/BotSummonRevive.h"
 
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
@@ -250,45 +251,43 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
 
             if (summoner->IsWithinLOS(x, y, z + player->GetCollisionHeight(), true))
             {
-                bool resurrectPlayer = false;
-                if (sServerFacade.UnitIsDead(player) && sServerFacade.IsAlive(summoner))
-                {
-                    if (!ai->IsSafe(player) || !ai->IsSafe(summoner))
-                    {
-                        // 尸体在别的 map/instance（`IsSafe` 同时排除"正在传送中"）⇒ 不带复活、也不发请求。
-                        // 这是"喊 summon 没反应"最像的一种：玩家在副本里，尸体还在外面/别的实例。
-                        SummonDiag(bot, requester, "teleport", "dead-target-unsafe-cross-map");
-                        return false;
-                    }
-
-                    resurrectPlayer = true;
-                }
-
-                // Dead target: a summon request cannot be accepted, so send a resurrect request
-                // instead - the target teleports itself to the spot and resurrects itself. Alive
-                // target: a normal summon request. Only a transport boarding or a rejected request
-                // falls back to a direct, thread-safe teleport on the acting bot's own thread.
                 ObjectGuid summonerGuid = summoner->GetObjectGuid();
                 bool moveOnTransport = (summoner->GetTransport() != nullptr);
+                if (sServerFacade.UnitIsDead(player))
+                {
+                    if (!ai::summonrevive::CanRevive(summoner, player))
+                    {
+                        SummonDiag(bot, requester, "teleport", "resurrect-blocked-state");
+                        return false;
+                    }
+                    // Cross-map ghosts are deliberately permitted. Resolve and
+                    // recheck on the target owner before creating a tagged request.
+                    ai->RunOnOwningThread(player, [mapId, x, y, z, summonerGuid](Player* p)
+                    {
+                        Player* source = sObjectAccessor.FindPlayer(summonerGuid);
+                        if (!PlayerbotAI::SendResurrectRequest(source, p, mapId, x, y, z))
+                            SummonDiag(p, source, "request", "resurrect-blocked-or-pending");
+                    });
+                    SummonDiag(bot, requester, "teleport", "queued-resurrect-request");
+                    if (ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT))
+                        SET_AI_VALUE2(PositionEntry, "pos", "stay", PositionEntry(x, y, z, mapId));
+                    if (ai->HasStrategy("guard", BotState::BOT_STATE_NON_COMBAT))
+                        SET_AI_VALUE2(PositionEntry, "pos", "guard", PositionEntry(x, y, z, mapId));
+                    return true;
+                }
 
-                bool handled = false;
-                if (resurrectPlayer)
-                    handled = PlayerbotAI::SendResurrectRequest(summoner, player, mapId, x, y, z);
-                if (!handled && !moveOnTransport)
-                    handled = PlayerbotAI::SendSummonRequest(summoner, player, mapId, x, y, z);
+                // Alive targets retain their existing summon/transport behavior.
+                // No failure path may turn a dead target into a direct revive.
+                bool handled = !moveOnTransport
+                    && PlayerbotAI::SendSummonRequest(summoner, player, mapId, x, y, z);
 
                 if (!handled)
                 {
                     // 正常请求发不出去（目标死亡/战斗中/无 session）或召唤者站在载具上 ⇒ 直传兜底。
-                    SummonDiag(bot, requester, "teleport",
-                        resurrectPlayer ? "direct-resurrect-teleport" : "direct-teleport");
-                    ai->RunOnOwningThread(player, [mapId, x, y, z, resurrectPlayer, moveOnTransport, summonerGuid](Player* p)
+                    SummonDiag(bot, requester, "teleport", "direct-teleport");
+                    ai->RunOnOwningThread(player, [mapId, x, y, z, moveOnTransport, summonerGuid](Player* p)
                     {
-                        if (resurrectPlayer)
-                        {
-                            p->ResurrectPlayer(1.0f, false);
-                            p->SpawnCorpseBones();
-                        }
+                        if (!p->IsAlive()) return;
 
                         if (p->IsTaxiFlying())
                         {
@@ -322,12 +321,9 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                 else
                 {
                     // 请求已经发出去（机器人会在自己那一 tick 应答） —— 留一条，证明"命令生效、不是没反应"。
-                    SummonDiag(bot, requester, "teleport",
-                        resurrectPlayer ? "sent-resurrect-request" : "sent-summon-request");
+                    SummonDiag(bot, requester, "teleport", "sent-summon-request");
                 }
 
-                if (resurrectPlayer)
-                    ai->TellPlayerNoFacing(requester, BOT_TEXT("I live, again!"));
                     
                 if(ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT))
                     SET_AI_VALUE2(PositionEntry, "pos", "stay", PositionEntry(x, y, z, mapId));

@@ -37,7 +37,10 @@ public:
 				return false;
 		}
 
-        return player && !player->isRessurectRequested() && sServerFacade.GetDistance2d(ai->GetBot(), player) <= ai->GetRange("spell") && sServerFacade.GetDeathState(player) == CORPSE && !value->IsTargetOfSpellCast(player, predicate);
+        // The enclosing party search already enforces sight and actual map/instance.
+        // Do not discard out-of-spell-range corpses before their reach prerequisite.
+        return player && !player->isRessurectRequested() && sServerFacade.GetDeathState(player) == CORPSE
+            && !value->IsTargetOfSpellCast(player, predicate);
     }
 
 private:

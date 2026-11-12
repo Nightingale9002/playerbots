@@ -9,7 +9,7 @@ namespace ai
     public:
         Hazard();
         Hazard(const WorldPosition& position, uint64 expiration, float radius);
-        Hazard(const ObjectGuid& guid, uint64 expiration, float radius);
+        Hazard(const ObjectGuid& guid, uint64 expiration, float radius, uint32 requiredAura = 0);
         bool operator==(const Hazard& other) const;
         bool operator<(const Hazard& other) const;
 
@@ -30,6 +30,7 @@ namespace ai
         time_t expirationTime;
         ObjectGuid guid;
         float radius;
+        uint32 requiredAura = 0;
 
         uint32 hazardNavmeshArea;
         uint32 previousNavmeshArea;

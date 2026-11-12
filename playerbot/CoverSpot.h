@@ -242,7 +242,7 @@ namespace coverspot
                     Vm()->loadMap(vbase.c_str(), mapId, gx, gy);
         }
 
-        WorldDatabase.DirectPExecute("DELETE FROM ai_playerbot_cover_spot WHERE `map`=%u", mapId);
+        CharacterDatabase.DirectPExecute("DELETE FROM ai_playerbot_cover_spot WHERE `map`=%u", mapId);
 
         std::string batch;
         uint32 inBatch = 0;
@@ -251,7 +251,7 @@ namespace coverspot
             if (!inBatch)
                 return;
             batch.pop_back();                     // 去掉末尾逗号
-            WorldDatabase.DirectPExecute("INSERT INTO ai_playerbot_cover_spot "
+            CharacterDatabase.DirectPExecute("INSERT INTO ai_playerbot_cover_spot "
                 "(`map`,`x`,`y`,`z`,`wall_dist`,`block_rays`,`seen_max_ord`,`seen_count`) VALUES %s",
                 batch.c_str());
             batch.clear();
@@ -342,7 +342,7 @@ namespace coverspot
         rows.clear();
         std::string const q = "SELECT `x`,`y`,`z`,`wall_dist`,`seen_max_ord`,`seen_count` FROM ai_playerbot_cover_spot WHERE `map`="
             + std::to_string(mapId);
-        auto res = WorldDatabase.Query(q.c_str());
+        auto res = CharacterDatabase.Query(q.c_str());
         if (res)
         {
             do

@@ -4,6 +4,7 @@
 
 #include "playerbot/ServerFacade.h"
 #include "Combat/ThreatManager.h"
+#include "playerbot/CreatureThreatRules.h"
 
 using namespace ai;
 
@@ -94,6 +95,8 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target)
         return 0;
 
     float maxThreat = -1.0f;
+    std::vector<float> tankThreats;
+    creaturecombat::ThreatRule const rule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
 
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
@@ -103,13 +106,19 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target)
 
         if (ai->IsTank(player))
         {
+            if (!player->IsInMap(target)) continue;
+            if (rule.meleeTanksOnly && !target->CanReachWithMeleeAttack(player)) continue;
             float threat = sServerFacade.GetThreatManager(target).getThreat(player);
             if (maxThreat < threat)
                 maxThreat = threat;
+            if (rule.Enabled()) tankThreats.push_back(threat);
         }
     }
 
-    return maxThreat;
+    if (!rule.Enabled()) return maxThreat;
+    if (tankThreats.size() < rule.tankRank) return 0.0f;
+    std::sort(tankThreats.begin(), tankThreats.end(), std::greater<float>());
+    return std::max(0.0f, tankThreats[rule.tankRank - 1]);
 }
 
 uint8 ThreatValue::Calculate(Unit* target)

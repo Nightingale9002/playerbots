@@ -690,6 +690,11 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
         sLog.outError("[LOGIN] UpdateAIInternal() REACHED (elapsed=%u minimal=%u)", elapsed, (uint32)minimal);
     }
 
+    // Party ownership is independent of random login rotation (also for .添加).
+    if (sPlayerbotAIConfig.enabled && sPlayerbotAIConfig.autoDisbandBotOnlyGroups
+        && time(nullptr) > BotOnlyGroupCheckTimer + 15)
+        DisbandBotOnlyGroups();
+
     if (!sPlayerbotAIConfig.randomBotAutologin || !sPlayerbotAIConfig.enabled)
     {
         if (probeDiag)
@@ -800,9 +805,6 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     if (time(nullptr) > (OfflineGroupBotsTimer + 5) && players.size())
         AddOfflineGroupBots();
 
-    // [group 2026-10-16] 队伍里没有真人时的自动解散（每 15 秒扫一次）
-    if (sPlayerbotAIConfig.autoDisbandBotOnlyGroups && time(nullptr) > (BotOnlyGroupCheckTimer + 15))
-        DisbandBotOnlyGroups();
 
     uint32 updateBots = sPlayerbotAIConfig.randomBotsPerInterval == 0 ? UINT32_MAX : sPlayerbotAIConfig.randomBotsPerInterval;
 
@@ -1272,7 +1274,7 @@ void RandomPlayerbotMgr::LoadNamedLocations()
 {
     namedLocations.clear();
 
-    auto result = WorldDatabase.Query("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation` FROM `ai_playerbot_named_location` WHERE `name` NOT LIKE 'FISH_LOCATION%'");
+    auto result = CharacterDatabase.Query("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation` FROM `ai_playerbot_named_location` WHERE `name` NOT LIKE 'FISH_LOCATION%'");
 
     if (!result)
     {
@@ -3171,10 +3173,25 @@ void RandomPlayerbotMgr::PrepareTeleportCache()
 
     sLog.outString("Preparing RPG teleport caches for %d factions...", sFactionTemplateStore.GetNumRows());
 
-    results = WorldDatabase.PQuery("SELECT map, position_x, position_y, position_z, "
-        "r.race, r.minl, r.maxl "
-        "FROM creature c INNER JOIN ai_playerbot_rpg_races r ON c.id = r.entry "
-        "WHERE r.race < 15");
+    struct RpgRule { uint32 race, minLevel, maxLevel; };
+    std::map<uint32, std::vector<RpgRule>> rpgRules;
+    std::string rpgEntries;
+    if (auto rules = CharacterDatabase.Query("SELECT entry,race,minl,maxl FROM ai_playerbot_rpg_races WHERE race<15"))
+    {
+        do
+        {
+            Field* f = rules->Fetch();
+            uint32 const entry = f[0].GetUInt32();
+            if (!rpgRules.count(entry))
+            {
+                if (!rpgEntries.empty()) rpgEntries += ',';
+                rpgEntries += std::to_string(entry);
+            }
+            rpgRules[entry].push_back({ f[1].GetUInt32(), f[2].GetUInt32(), f[3].GetUInt32() });
+        } while (rules->NextRow());
+    }
+    results = rpgEntries.empty() ? nullptr : WorldDatabase.PQuery(
+        "SELECT map,position_x,position_y,position_z,id FROM creature WHERE id IN (%s)", rpgEntries.c_str());
 
     if (results)
     {
@@ -3187,18 +3204,12 @@ void RandomPlayerbotMgr::PrepareTeleportCache()
                 float x = fields[1].GetFloat();
                 float y = fields[2].GetFloat();
                 float z = fields[3].GetFloat();
-                //uint32 faction = fields[4].GetUInt32();
-                //string name = fields[5].GetCppString();
-                uint32 race = fields[4].GetUInt32();
-                uint32 minl = fields[5].GetUInt32();
-                uint32 maxl = fields[6].GetUInt32();
-
-                if (level > maxl || level < minl) continue;
-
                 WorldLocation loc(mapId, x, y, z, 0);
-                for (uint32 r = 1; r < MAX_RACES; r++)
+                for (auto const& rule : rpgRules[fields[4].GetUInt32()])
                 {
-                    if (race == r || race == 0) rpgLocsCacheLevel[r][level].push_back(loc);
+                    if (level > rule.maxLevel || level < rule.minLevel) continue;
+                    for (uint32 r = 1; r < MAX_RACES; r++)
+                        if (rule.race == r || rule.race == 0) rpgLocsCacheLevel[r][level].push_back(loc);
                 }
             }
             //bar.step();
@@ -3447,125 +3458,71 @@ bool RandomPlayerbotMgr::TeleportToFixedSpawn(Player* bot)
 // [group 2026-10-16] 站长口径：队伍里没有真人时自动解散。
 //   AiPlayerbot.AutoDisbandBotOnlyGroups = 0 关 / 1 只解散"曾经有真人、真人已离开"的队伍（默认）/ 2 任何纯机器人队伍
 // 只对"全是机器人"的队伍生效；带真人的队伍一律不动。
+void RandomPlayerbotMgr::RememberHumanGroup(Group* group, Player* player)
+{
+    // Called before the last human reference disappears, not just by a periodic poll.
+    if (sPlayerbotAIConfig.enabled && sPlayerbotAIConfig.autoDisbandBotOnlyGroups
+        && group && group->GetId() && player && player->isRealPlayer() && !group->IsBattleGroup())
+        botGroupLifecycle.RememberHuman(group->GetId());
+}
+
 void RandomPlayerbotMgr::DisbandBotOnlyGroups()
 {
     BotOnlyGroupCheckTimer = time(nullptr);
-
     uint8 const mode = sPlayerbotAIConfig.autoDisbandBotOnlyGroups;
-    if (!mode)
-        return;
+    if (!mode) return;
 
     std::map<uint32, Group*> groups;
-    for (auto& i : players)
+    // `players` is the REAL-player registry: it loses exactly the group we need
+    // when its last human leaves. Inspect the actual bot holder instead.
+    ForEachPlayerbot([&](Player* bot) {
+        if (bot && bot->GetGroup() && !bot->GetGroup()->IsBattleGroup())
+            groups[bot->GetGroup()->GetId()] = bot->GetGroup();
+    });
+    std::set<uint32> active;
+    for (auto const& entry : groups) active.insert(entry.first);
+    botGroupLifecycle.ForgetMissing(active);
+
+    for (auto const& entry : groups)
     {
-        Player* bot = i.second;
-        if (!bot || !bot->IsInWorld())
-            continue;
-
-        Group* group = bot->GetGroup();
-        if (!group)
-            continue;
-
-        groups[group->GetId()] = group;
-    }
-
-    time_t const now = time(nullptr);
-    std::map<uint32, time_t> realPlayerSeen = botOnlyGroupRealPlayerSeen;
-    std::map<uint32, time_t> noPlayerSince = botOnlyGroupNoPlayerSince;
-    botOnlyGroupRealPlayerSeen.clear();
-    botOnlyGroupNoPlayerSince.clear();
-
-    uint32 disbanded = 0;
-    for (auto& itr : groups)
-    {
-        uint32 const groupId = itr.first;
-        Group* group = itr.second;
-        if (!group)
-            continue;
-
-        bool hasRealPlayer = false;
-        std::vector<ObjectGuid> botMembers;
+        Group* group = entry.second;
+        bool humanPresent = false, protectedActivity = false, inInstance = false;
+        std::vector<ObjectGuid> bots;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member)
-                continue;
-
-            if (member->isRealPlayer())
+            if (!member) continue;
+            if (member->isRealPlayer()) humanPresent = true;
+            else if (IsFreeBot(member))
             {
-                hasRealPlayer = true;
-                break;
-            }
-
-            if (IsFreeBot(member))
-                botMembers.push_back(member->GetObjectGuid());
-        }
-
-        if (hasRealPlayer)
-        {
-            realPlayerSeen[groupId] = now;
-            noPlayerSince.erase(groupId);
-            botOnlyGroupRealPlayerSeen[groupId] = now;
-            continue;
-        }
-
-        // [自动进本 2026-10-18 站长口径] 副本推进期间不解散：
-        //   ① 路线开关打开（.bot route on / 配置）⇒ 这队伍正在被驱动打本；
-        //   ② 队伍里已经有人在本里 ⇒ 中途解散会让 bot 卡在副本里。
-        if (dungeonroute::RouteEnabled())
-            continue;
-
-        bool inInstance = false;
-        for (ObjectGuid const& guid : botMembers)
-        {
-            Player* member = sObjectMgr.GetPlayer(guid);
-            if (member && member->GetMap() && (member->GetMap()->IsDungeon() || member->GetMap()->IsRaid()))
-            {
-                inInstance = true;
-                break;
+                bots.push_back(member->GetObjectGuid());
+                protectedActivity |= simscenario::IsBotReserved(member->GetGUIDLow())
+                    || member->IsBeingTeleported() || !member->IsInWorld();
+                inInstance |= member->GetMap() && member->GetMap()->IsDungeon();
             }
         }
-        if (inInstance)
-            continue;
+        // A global route switch cannot exempt an unrelated abandoned raid.
+        // Never-human autonomous dungeon groups remain protected; human-owned
+        // leftovers use the same 60s grace, including when abandoned in a dungeon.
+        bool const autonomousInstance = inInstance || dungeonroute::RouteEnabled();
+        if (!botGroupLifecycle.ShouldDisband(entry.first, mode, humanPresent,
+                protectedActivity, autonomousInstance, BotOnlyGroupCheckTimer)) continue;
 
-        if (mode == 1 && realPlayerSeen.find(groupId) == realPlayerSeen.end())
-            continue;                       // 一直是纯机器人队伍（附近组队）⇒ 不动，交回模块自己的组队逻辑
-
-        auto since = noPlayerSince.find(groupId);
-        if (since == noPlayerSince.end())
-        {
-            noPlayerSince[groupId] = now;   // 刚开始没有真人，先等一会儿（默认 60 秒）
-            if (realPlayerSeen.find(groupId) != realPlayerSeen.end())
-                botOnlyGroupRealPlayerSeen[groupId] = realPlayerSeen[groupId];
-            continue;
-        }
-
-        if (now - since->second < 60)
-        {
-            if (realPlayerSeen.find(groupId) != realPlayerSeen.end())
-                botOnlyGroupRealPlayerSeen[groupId] = realPlayerSeen[groupId];
-            noPlayerSince[groupId] = since->second;
-            continue;
-        }
-
-        for (ObjectGuid const& guid : botMembers)
+        for (ObjectGuid const& guid : bots)
         {
             Player* bot = sObjectMgr.GetPlayer(guid);
-            if (!bot)
-                continue;
-
+            if (!bot || bot->GetGroup() != group) continue;
             bot->RemoveFromGroup();
-            if (bot->GetPlayerbotAI())
-                bot->GetPlayerbotAI()->Reset();
-
-            disbanded++;
+            if (PlayerbotAI* ai = bot->GetPlayerbotAI())
+            {
+                ai->SetMaster(nullptr);
+                ai->ResetStrategies();
+                ai->Reset();
+            }
         }
-
-        sLog.outString("[GROUP] 队伍 %u 里已无真人，解散（移出 %u 个机器人）", groupId, uint32(botMembers.size()));
+        botGroupLifecycle.Forget(entry.first);
+        sLog.outString("[GROUP] group=%u last-human-gone grace=60 removed=%u", entry.first, uint32(bots.size()));
     }
-
-    if (disbanded)
-        sLog.outString("[GROUP] 本轮共移出 %u 个机器人", disbanded);
 }
 
 void RandomPlayerbotMgr::RandomTeleport(Player* bot)
@@ -4243,6 +4200,7 @@ void RandomPlayerbotMgr::HandleCommand(uint32 type, const std::string& text, Pla
 
 void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
 {
+    RememberHumanGroup(player->GetGroup(), player);
     bool hadPlayerBot = GetPlayerBot(player->GetGUIDLow());
 
     DisablePlayerBot(player->GetGUIDLow());
@@ -4287,6 +4245,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player * const bot)
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
 {
+    RememberHumanGroup(player->GetGroup(), player);
     if (!sPlayerbotAIConfig.enabled)
         return;
 

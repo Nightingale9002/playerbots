@@ -169,6 +169,25 @@ namespace
                     if (Item* item = container->GetItemByPos(slot)) items.push_back({item,item->GetCount(),bag,slot});
         return items;
     }
+    void ClearRetiredGear(Player* bot)
+    {
+        if (!UsesFixedBotGear(bot)) return;
+        uint32 removed = 0;
+        for (auto const& old : Inventory(bot))
+        {
+            if (old.item->GetProto()->Class != ITEM_CLASS_WEAPON && old.item->GetProto()->Class != ITEM_CLASS_ARMOR) continue;
+            std::string const marker = "specRetired:" + std::to_string(old.item->GetGUIDLow());
+            if (!sRandomPlayerbotMgr.GetValue(bot,marker)) continue;
+            bot->DestroyItem(old.bag,old.slot,true);
+            sRandomPlayerbotMgr.SetValue(bot,marker,0);
+            ++removed;
+        }
+        if (removed)
+        {
+            bot->SaveToDB();
+            sLog.outString("[BOTSPEC] guid=%u retired gear cleared=%u", bot->GetGUIDLow(), removed);
+        }
+    }
     bool RequiredSlot(uint8 slot, uint32 level)
     {
         if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) return false;
@@ -206,7 +225,8 @@ void EnforceBotSpecializationStrategies(Player* bot)
         std::vector<std::string> old;
         for (auto name : ai->GetStrategies(engine)) old.emplace_back(name);
         for (auto const& name : old)
-            if (IsSpecRootStrategy(name, spec->classId)) ai->ChangeStrategy("-" + name, engine);
+            if (IsSpecRootStrategy(name, spec->classId) || name == "tank" || name == "heal" || name == "dps"
+                || (name == "tank assist" && spec->role != Tank)) ai->ChangeStrategy("-" + name, engine);
         ai->ChangeStrategy(std::string("+") + spec->strategy, engine);
         // Base combat strategy must follow the target spec's native StrategyType, not the old one.
         // The default StrategyContext does not register "close"/"ranged" as siblings, so a saved
@@ -290,8 +310,12 @@ public:
         sRandomPlayerbotMgr.SetValue(bot,"specWeight",weight);
         sRandomPlayerbotMgr.SetValue(bot,"specNo",customLink.empty() ? pathId + 1 : 0);
         sRandomPlayerbotMgr.SetValue(bot,"specLink",1,desired.GetTalentLink());
+        for (Item* item : installed)
+            if (item) sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(item->GetGUIDLow()),0);
         for (auto const& old : oldGear)
-            sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(old.item->GetGUIDLow()),1);
+            if (std::find(installed.begin(), installed.end(), old.item) == installed.end())
+                sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(old.item->GetGUIDLow()),1);
+        ClearRetiredGear(bot);
         ai::dpsfsm::InvalidateSpecialization(bot->GetGUIDLow());
         bot->UpdateAllStats();
         TalentSpec::SetPublicNote(bot);
@@ -329,8 +353,12 @@ public:
             bot->RemoveAmmo();
             factory.InitAmmo();
         }
+        for (Item* item : installed)
+            if (item) sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(item->GetGUIDLow()),0);
         for (auto const& old : oldGear)
-            sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(old.item->GetGUIDLow()),1);
+            if (std::find(installed.begin(), installed.end(), old.item) == installed.end())
+                sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(old.item->GetGUIDLow()),1);
+        ClearRetiredGear(bot);
         bot->SaveToDB();
         sLog.outString("[FIXED-GEAR] guid=%u spec=%s phase=%u ilvl=%u gs=%u",
             bot->GetGUIDLow(),spec.key,FixedBotGearPhase(bot),
@@ -361,6 +389,8 @@ private:
             { error = "固定装备数据非法，物品=" + std::to_string(entry); return false; }
             newGear[slot].reset(Item::CreateItem(entry,1,bot));
             if (!newGear[slot]) { error = "固定装备创建失败"; return false; }
+            if (Item* current = bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot))
+                if (current->GetEntry() == uint32(entry)) retainedGear[slot] = current;
         }
         ItemPrototype const* main = newGear[EQUIPMENT_SLOT_MAINHAND]->GetProto();
         if ((main->InventoryType == INVTYPE_2HWEAPON) == bool(newGear[EQUIPMENT_SLOT_OFFHAND]))
@@ -368,13 +398,19 @@ private:
         auto free = FreeStorage();
         std::size_t required = 0;
         for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
-            if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)) ++required;
-        if (free.size() < required + 6) { error = "背包空间不足，固定换装未开始"; return false; }
+            if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD
+                && !retainedGear[slot] && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)) ++required;
+        if (required && free.size() < required + 6) { error = "背包空间不足，固定换装未开始"; return false; }
         std::size_t pos=0;
         for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
             if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
                 if (Item* old=bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot))
                 {
+                    if (retainedGear[slot])
+                    {
+                        oldGear.emplace_back(old,slot,uint16(INVENTORY_SLOT_BAG_0)<<8|slot);
+                        continue;
+                    }
                     uint16 const storage=free[pos++]; ItemPosCountVec destinations; uint8 bagSlot=0;
                     if (bot->CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0)<<8|slot,false) != EQUIP_ERR_OK ||
                         bot->CanStoreItem(storage>>8,storage&255,destinations,old,bagSlot,false) != EQUIP_ERR_OK)
@@ -514,6 +550,7 @@ private:
     {
         for (auto& old : oldGear)
         {
+            if (retainedGear[old.slot] == old.item) continue;
             bot->RemoveItem(INVENTORY_SLOT_BAG_0,old.slot,true);
             old.enchants.Restore(old.item); // RemoveItem can strip held enchants/property prefixes
             ItemPosCountVec destination;
@@ -524,12 +561,37 @@ private:
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
             if (newGear[slot])
             {
+                if (retainedGear[slot])
+                {
+                    installed[slot] = retainedGear[slot];
+                    newGear[slot].reset();
+                    if (!EnchantForWeight(installed[slot],slot,error)) return false;
+                    continue;
+                }
                 Item* item = newGear[slot].get();
+                // MaxCount includes bag/bank ownership, so creating a second copy fails even
+                // after the old set was unequipped. Reuse the original instance instead.
+                if (item->GetProto()->MaxCount > 0)
+                {
+                    Item* owned = nullptr;
+                    for (auto const& candidate : Inventory(bot))
+                        if (candidate.item->GetEntry() == item->GetEntry()) { owned = candidate.item; break; }
+                    if (owned)
+                    {
+                        uint16 const source = uint16(owned->GetBagSlot()) << 8 | owned->GetSlot();
+                        borrowedGear.emplace_back(owned, slot, source);
+                        bot->RemoveItem(owned->GetBagSlot(), owned->GetSlot(), true);
+                        borrowedGear.back().enchants.Restore(owned);
+                        newGear[slot].reset();
+                        item = owned;
+                    }
+                }
                 uint16 destination = 0;
-                if (bot->CanEquipItem(slot,destination,item,false) != EQUIP_ERR_OK || (destination&255) != slot)
-                { error = "新专精装备合法性校验失败，部位=" + std::to_string(slot); return false; }
+                InventoryResult const result = bot->CanEquipItem(slot,destination,item,false);
+                if (result != EQUIP_ERR_OK || (destination&255) != slot)
+                { error = "新专精装备合法性校验失败，部位=" + std::to_string(slot) + " 物品=" + std::to_string(item->GetEntry()) + " 错误=" + std::to_string(uint32(result)); return false; }
                 if (bot->EquipItem(destination,item,true) != item) { error = "新专精穿装失败"; return false; }
-                installed[slot] = newGear[slot].release();
+                installed[slot] = newGear[slot] ? newGear[slot].release() : item;
                 if (!EnchantForWeight(installed[slot],slot,error)) return false;
             }
         PlayerbotFactory::FillGems(bot,false);
@@ -547,7 +609,7 @@ private:
         {
             if (entry->ClassId != spec.classId || entry->SlotId != slot) continue;
             SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(entry->SpellId);
-            if (!spell || spell->spellLevel > bot->GetLevel()) continue;
+            if (!spell || spell->spellLevel > bot->GetLevel() || !item->IsFitToSpellRequirements(spell)) continue;
             for (int effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                 if (spell->Effect[effect] == SPELL_EFFECT_ENCHANT_ITEM && spell->EffectMiscValue[effect] > 0)
                 {
@@ -601,7 +663,7 @@ private:
             SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(known.first);
             if (!spell || spell->SpellFamilyName != family) continue;
             for (int i=0;i<MAX_SPELL_REAGENTS;++i)
-                if (spell->Reagent[i] > 0 && !bot->HasItemCount(spell->Reagent[i],spell->ReagentCount[i]))
+                if (!ai->HasCheat(BotCheatMask::item) && spell->Reagent[i] > 0 && !bot->HasItemCount(spell->Reagent[i],spell->ReagentCount[i]))
                 { error = "职业材料不足，物品=" + std::to_string(spell->Reagent[i]); return false; }
             for (int i=0;i<MAX_SPELL_TOTEMS;++i)
                 if (spell->Totem[i] && !bot->HasItemCount(spell->Totem[i],1))
@@ -664,6 +726,8 @@ private:
         if (tank && !ai->ContainsStrategy(STRATEGY_TYPE_TANK)) { error = "目标专精未建立坦克策略类型"; return false; }
         if (healer && !ai->ContainsStrategy(STRATEGY_TYPE_HEAL)) { error = "目标专精未建立治疗策略类型"; return false; }
         if (!tank && !healer && !ai->ContainsStrategy(STRATEGY_TYPE_DPS)) { error = "目标专精未建立输出策略类型"; return false; }
+        if (!tank && ai->ContainsStrategy(STRATEGY_TYPE_TANK)) { error = "目标专精仍带坦克职责类型"; return false; }
+        if (!healer && ai->ContainsStrategy(STRATEGY_TYPE_HEAL)) { error = "目标专精仍带治疗职责类型"; return false; }
         if (tank && ai->ContainsStrategy(STRATEGY_TYPE_RANGED)) { error = "坦克专精仍带远程策略类型"; return false; }
         // Distance base is a per-engine invariant, not a tank-only one: melee DPS must not keep a
         // ranged base strategy (and vice versa), otherwise IsRanged()/movement read the wrong mode.
@@ -766,7 +830,8 @@ private:
             if (actual != installed[slot]) { error = "最终装备槽与计划不一致"; return false; }
             if (!actual) continue;
             uint16 dest=0;
-            if (bot->CanEquipItem(slot,dest,actual,true) != EQUIP_ERR_OK) { error = "最终装备不可用"; return false; }
+            InventoryResult const result = bot->CanEquipItem(slot,dest,actual,true);
+            if (result != EQUIP_ERR_OK) { error = "最终装备不可用，部位=" + std::to_string(slot) + " 物品=" + std::to_string(actual->GetEntry()) + " 错误=" + std::to_string(uint32(result)); return false; }
             for (int gem=0;gem<MAX_GEM_SOCKETS;++gem)
                 if (actual->GetProto()->Socket[gem].Color && !actual->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT+gem)))
                 { error = "缺少目标专精宝石数据"; return false; }
@@ -784,8 +849,18 @@ private:
         for (auto const& current : Inventory(bot))
             if (!keep.count(current.item)) bot->DestroyItem(current.bag,current.slot,true);
         for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
-            if (installed[slot] && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)==installed[slot])
+            if (installed[slot] && !keep.count(installed[slot]) && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)==installed[slot])
                 bot->DestroyItem(INVENTORY_SLOT_BAG_0,slot,true);
+        for (auto& borrowed : borrowedGear)
+        {
+            if (borrowed.item->GetSlot() != NULL_SLOT)
+                bot->RemoveItem(borrowed.item->GetBagSlot(), borrowed.item->GetSlot(), true);
+            borrowed.enchants.Restore(borrowed.item);
+            if (bot->GetItemByPos(borrowed.storage >> 8, borrowed.storage & 255)) return false;
+            ItemPosCountVec destination;
+            destination.push_back(ItemPosCount(borrowed.storage, 1));
+            if (bot->StoreItem(destination, borrowed.item, true) != borrowed.item) return false;
+        }
         std::vector<uint32> remove;
         for (auto const& spell : bot->GetSpellMap())
             if (spell.second.state != PLAYERSPELL_REMOVED && (!originalSpells.count(spell.first) || originalSpells.at(spell.first).state == PLAYERSPELL_REMOVED)) remove.push_back(spell.first);
@@ -799,7 +874,7 @@ private:
         for (auto const& skill : originalSkills) bot->SetSkill(skill.first,skill.second.value,skill.second.maximum,skill.second.step);
         for (auto& old : oldGear)
         {
-            if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0,old.slot)==old.item) continue;
+            if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0,old.slot)==old.item && old.enchants.Matches(old.item)) continue;
             if (old.item->GetSlot()!=NULL_SLOT) bot->RemoveItem(old.item->GetBagSlot(),old.item->GetSlot(),true);
             old.enchants.Restore(old.item);
             if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0,old.slot)) return false;
@@ -842,6 +917,8 @@ private:
             if (spell.second.state != PLAYERSPELL_REMOVED && bot->HasSpell(spell.first) == spell.second.disabled) return false;
         for (auto const& skill : originalSkills)
             if (bot->GetSkillValuePure(skill.first)!=skill.second.value || bot->GetSkillMaxPure(skill.first)!=skill.second.maximum || bot->GetSkillStep(skill.first)!=skill.second.step) return false;
+        for (auto const& borrowed : borrowedGear)
+            if (!borrowed.enchants.Matches(borrowed.item) || !borrowed.IdentityMatches(borrowed.item)) return false;
         std::set<uint32> restoredForms;
         for (auto aura : bot->GetAurasByType(SPELL_AURA_MOD_SHAPESHIFT)) restoredForms.insert(aura->GetId());
         if (restoredForms!=std::set<uint32>(oldForms.begin(),oldForms.end())) return false;
@@ -867,8 +944,10 @@ private:
     std::array<std::vector<std::string>,uint8(BotState::BOT_STATE_ALL)> originalStrategies;
     std::vector<InventorySnapshot> originalInventory;
     std::vector<OldGear> oldGear;
+    std::vector<OldGear> borrowedGear;
     std::array<std::unique_ptr<Item>,EQUIPMENT_SLOT_END> newGear;
     std::array<Item*,EQUIPMENT_SLOT_END> installed{};
+    std::array<Item*,EQUIPMENT_SLOT_END> retainedGear{};
     std::vector<uint32> oldForms;
     uint32 oldAmmo;
     Pet* oldPet;
@@ -960,6 +1039,7 @@ bool ApplyBotSpecializationTalents(Player* bot, BotSpecialization const& spec, s
     { error = "请在机器人存活、脱战且未传送或施法时切换专精"; return false; }
     uint32 weight=sRandomItemMgr.GetSpecId(spec.classId,spec.gearName);
     if (!weight) { error=std::string("缺少目标专精装备权重：")+spec.name; return false; }
+    ClearRetiredGear(bot);
     SpecializationTransaction transaction(bot,spec,weight,link);
     return transaction.Run(error);
 }

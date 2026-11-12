@@ -7,17 +7,19 @@ using namespace ai;
 bool MoveToPartySlotAction::isPossible()
 {
     partypos::Slot slot;
-    return partypos::SlotFor(bot, slot);
+    return partypos::SlotFor(bot, slot)
+        && bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f;
 }
 
 bool MoveToPartySlotAction::Execute(Event& event)
 {
+    if (bot->HasAura(29768)) return false;
     partypos::Slot slot;
     if (!partypos::SlotFor(bot, slot))
         return false;
 
-    // 已到位（1.5 码内）⇒ 不再动，交给其它动作（打怪/打断等）
-    if (bot->GetDistance(slot.x, slot.y, slot.z) <= 1.5f)
+    // 已到安全点（0.5码内）后停止位置调整。
+    if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;
 
     // [跑位 2026-10-18] 决策层已经保证"槽位"安全；这里对**走过去的路**再用服务端地形数据兜一次：
@@ -58,5 +60,5 @@ bool MoveToPartySlotAction::Execute(Event& event)
     }
 
 
-    return MoveTo(bot->GetMapId(), slot.x, slot.y, slot.z);
+    return MoveTo(bot->GetMapId(), slot.x, slot.y, slot.z, false, IsReaction());
 }

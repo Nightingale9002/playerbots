@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PossibleAttackTargetsValue.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 #include "PossibleTargetsValue.h"
 
 #include "playerbot/ServerFacade.h"
@@ -378,7 +379,7 @@ namespace
         priorityLoadTried = true;
 
         // 表是可选增强：先探测存在性，避免每次刷出 SQL 报错刷日志
-        auto exists = WorldDatabase.Query(
+        auto exists = CharacterDatabase.Query(
             "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
             "AND table_name = 'ai_playerbot_priority_target'");
         if (!exists)
@@ -396,7 +397,7 @@ namespace
             return;
         }
 
-        auto results = WorldDatabase.Query(
+        auto results = CharacterDatabase.Query(
             "SELECT entry, priority FROM ai_playerbot_priority_target WHERE priority > 0");
         if (!results)
             return;
@@ -498,7 +499,7 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, uint8 priority, c
     if (!checkedTable)
     {
         checkedTable = true;
-        std::unique_ptr<QueryResult> exists = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> exists = CharacterDatabase.Query(
             "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
             "AND table_name = 'ai_playerbot_priority_target'");
         tableExists = exists != nullptr;
@@ -508,9 +509,9 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, uint8 priority, c
     if (tableExists)
     {
         if (priority == 0)
-            persisted = WorldDatabase.PExecute("DELETE FROM `ai_playerbot_priority_target` WHERE `entry` = %u", entry);
+            persisted = CharacterDatabase.PExecute("DELETE FROM `ai_playerbot_priority_target` WHERE `entry` = %u", entry);
         else
-            persisted = WorldDatabase.PExecute(
+            persisted = CharacterDatabase.PExecute(
                 "INSERT INTO `ai_playerbot_priority_target` (`entry`,`priority`,`source`,`reason`) "
                 "VALUES (%u, %u, '%s', 'GM .bot prio 手动指定') "
                 "ON DUPLICATE KEY UPDATE `priority` = VALUES(`priority`), `source` = VALUES(`source`)",
@@ -1216,6 +1217,8 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
     if (!target)
         return 0;
+    if (target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
+        return 5;
 
     // ===========================================================================
     // [2026-10-18 站长口径] 威胁等级表（`ai_playerbot_priority_target`）的**正式语义**

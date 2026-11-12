@@ -5,9 +5,84 @@
 #include "playerbot/strategy/values/AttackersValue.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "PullActions.h"
+#include "AttackAction.h"
 #include "playerbot/strategy/values/PositionValue.h"
+#include "ReachTargetActions.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
+
+bool ReachPullAction::isUseful()
+{
+    PullStrategy* pull = PullStrategy::Get(ai);
+    Unit* target = pull ? pull->GetTarget() : nullptr;
+    if (!target || !target->IsAlive() || !bot->IsInMap(target)
+        || ai->HasStrategy("stay", ai->GetState())
+        || bot->IsNonMeleeSpellCasted(true, false, true))
+        return false;
+    // Form preparation and movement are separate prerequisites. A not-yet-ready
+    // opening spell must not make its own reach prerequisite unusable.
+    return bot->GetDistance(target) > pull->GetRange()
+        || !bot->IsWithinLOSInMap(target, true);
+}
+
+bool ReachPullAction::Execute(Event& event)
+{
+    if (!isUseful() || !ai->CanMove())
+        return false;
+    PullStrategy* pull = PullStrategy::Get(ai);
+    Unit* target = pull->GetTarget();
+    float maximum = pull->GetRange();
+    float minimum = 0.0f, spellMaximum = 0.0f;
+    ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum);
+    float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+    // Pull with the ranged opening, even when the puller is a melee tank. In
+    // particular, never hand this to ChaseTo's melee-only range calculation.
+    float x, y, z;
+    if (!partypos::FindNearestCombatPosition(bot, target,
+        minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
+        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z))
+        return false;
+    return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+}
+
+bool ai::IsTankCombatPickup(PlayerbotAI* ai)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !ai->IsTank(bot))
+        return false;
+    if (bot->IsInCombat())
+        return true;
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member->IsAlive() && member->IsInWorld()
+                && member->IsInMap(bot) && member->IsInCombat())
+                return true;
+        }
+    return false;
+}
+
+bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester)
+{
+    if (!IsTankCombatPickup(ai) || !target || !target->IsAlive()
+        || !target->IsInWorld() || !target->IsInMap(ai->GetBot()))
+        return false;
+    // Release the ranged opener's multiplier, return position and pet state.
+    PullEndAction end(ai);
+    Event event;
+    end.Execute(event);
+    class PickupAttack : public AttackAction
+    {
+    public:
+        explicit PickupAttack(PlayerbotAI* ai) : AttackAction(ai, "tank combat pickup") {}
+        using AttackAction::Attack;
+    } attack(ai);
+    // This only selects/engages the target. The tank FSM chooses threat skills
+    // and chase/range normally; it does not enter the ranged pull queue again.
+    return attack.Attack(requester, target);
+}
 
 bool PullRequestAction::Execute(Event& event)
 {
@@ -40,6 +115,9 @@ bool PullRequestAction::Execute(Event& event)
         ai->TellPlayerNoFacing(requester,BOT_TEXT("The target can't be pulled"));
         return false;
     }
+
+    if (IsTankCombatPickup(ai))
+        return ExecuteTankCombatPickup(ai, target, requester);
 
     if (!ai::dpsfsm::CanRequestPreparedPull(ai, target))
         return false;
@@ -87,6 +165,9 @@ bool PullRequestAction::Execute(Event& event)
     posMap["pull"] = pullPosition;
 
     strategy->RequestPull(target);
+    bot->GetMotionMaster()->Clear(false);
+    bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+    ai->StopMoving();
 
     // Force change combat state to have a faster reaction time
     ai->OnCombatStarted();
@@ -119,19 +200,19 @@ Unit* PullRTITargetAction::GetTarget(Event& event)
 
 bool PullStartAction::Execute(Event& event)
 {
+    if (IsTankCombatPickup(ai))
+    {
+        PullStrategy* pull = PullStrategy::Get(ai);
+        return ExecuteTankCombatPickup(ai, pull ? pull->GetTarget() : nullptr,
+            event.getOwner() ? event.getOwner() : GetMaster());
+    }
     bool result = false;
     PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy)
     {
         Unit* target = strategy->GetTarget();
-        // Throw pulls share the equipped-spell range used by reach and execution.
-        // Preserve the existing start envelope for other pulls and their pre-actions.
-        const float startRange = strategy->GetPullActionName() == "throw" ? strategy->GetRange() : 40.0f;
-        if (target && bot->GetDistance(target) > startRange)
-        {
-            strategy->TracePull(PullStrategy::TRACE_START_ACTION, target, 0, 2);
-            return false;
-        }
+        // Maintain the opening stance independently of distance. Reach uses
+        // the selected ranged spell; an already-bear pull has no form pre-action.
         if (target)
         {
             if (strategy->GetPreActionName().empty())
@@ -172,6 +253,12 @@ PullAction::PullAction(PlayerbotAI* ai, std::string name) : CastSpellAction(ai, 
 
 bool PullAction::Execute(Event& event)
 {
+    if (IsTankCombatPickup(ai))
+    {
+        PullStrategy* pull = PullStrategy::Get(ai);
+        return ExecuteTankCombatPickup(ai, pull ? pull->GetTarget() : nullptr,
+            event.getOwner() ? event.getOwner() : GetMaster());
+    }
     InitPullAction();
 
     PullStrategy* strategy = PullStrategy::Get(ai);
@@ -255,6 +342,12 @@ namespace
 
 bool PullAction::isPossible()
 {
+    if (IsTankCombatPickup(ai))
+    {
+        PullStrategy* pull = PullStrategy::Get(ai);
+        Unit* target = pull ? pull->GetTarget() : nullptr;
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
+    }
     InitPullAction();
 
     PullStrategy* strategy = PullStrategy::Get(ai);

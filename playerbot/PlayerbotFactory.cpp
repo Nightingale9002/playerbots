@@ -5712,7 +5712,7 @@ void PlayerbotFactory::LoadEnchantContainer()
 
    uint32 count = 0;
 
-   auto result = WorldDatabase.PQuery("SELECT class, spec, spellid, slotid FROM ai_playerbot_enchants");
+   auto result = CharacterDatabase.PQuery("SELECT class, spec, spellid, slotid FROM ai_playerbot_enchants");
    if (result)
    {
       do
@@ -6064,6 +6064,22 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
                 for (size_t g = 0; g < gemCandidates.size(); ++g)
                 {
                     GemCandidate const& gem = gemCandidates[g];
+                    ItemPrototype const* gemProto = ObjectMgr::GetItemPrototype(gem.itemId);
+                    if (!gemProto || bot->CanUseItem(gemProto) != EQUIP_ERR_OK)
+                        continue;
+                    // Socketing bypasses CMSG_SOCKET_GEMS: enforce its unique-equipped rule here.
+                    // Exclude only the socket being replaced, not the other sockets of this item.
+                    if (gemProto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE)
+                    {
+                        if (bot->CanEquipUniqueItem(gemProto, slot) != EQUIP_ERR_OK)
+                            continue;
+                        bool duplicate = false;
+                        for (uint32 other = 0; other < MAX_GEM_SOCKETS; ++other)
+                            if (other != i && item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + other)) == gem.enchantId)
+                                duplicate = true;
+                        if (duplicate)
+                            continue;
+                    }
 
                     // Meta gems must never enter ordinary sockets (or vice versa), even on fallback.
                     if (bool(gem.color & SOCKET_COLOR_META) != bool(socketColor & SOCKET_COLOR_META))

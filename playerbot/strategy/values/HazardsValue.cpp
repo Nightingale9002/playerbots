@@ -28,11 +28,12 @@ Hazard::Hazard(const WorldPosition& inPosition, uint64 inExpiration, float inRad
 
 }
 
-Hazard::Hazard(const ObjectGuid& inGuid, uint64 inExpiration, float inRadius)
+Hazard::Hazard(const ObjectGuid& inGuid, uint64 inExpiration, float inRadius, uint32 inRequiredAura)
 : position(WorldPosition())
 , expirationTime(time(0) + inExpiration)
 , guid(inGuid)
 , radius(inRadius)
+, requiredAura(inRequiredAura)
 , hazardNavmeshArea(14)
 , previousNavmeshArea(11)
 {
@@ -43,7 +44,7 @@ bool Hazard::operator==(const Hazard& other) const
 {
     if (!guid.IsEmpty())
     {
-        return (guid == other.guid);
+        return guid == other.guid && requiredAura == other.requiredAura;
     }
     else if (position)
     {
@@ -83,6 +84,12 @@ bool Hazard::IsExpired() const
 bool Hazard::IsValid(PlayerbotAI* ai) const
 {
     const WorldObject* object = GetObject(ai);
+    if (requiredAura)
+    {
+        Unit* unit = ai ? ai->GetUnit(guid) : nullptr;
+        return unit && unit->IsAlive() && unit->IsInWorld()
+            && unit->HasAura(requiredAura) && !IsExpired();
+    }
     return (object || position) && !IsExpired();
 }
 
@@ -113,6 +120,11 @@ void AddHazardValue::Set(Hazard hazard)
     if (it == storedHazards.end())
     {
         storedHazards.emplace_back(std::move(hazard));
+        SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
+    }
+    else
+    {
+        *it = std::move(hazard);
         SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
     }
 }

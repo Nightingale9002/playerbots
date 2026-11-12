@@ -6,6 +6,12 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/actions/DungeonActions.h"
+#include "playerbot/strategy/actions/PartyPositionActions.h"
+#include "playerbot/strategy/actions/PositionAction.h"
+#include "playerbot/strategy/values/AoeValues.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/CastAvoidance.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
@@ -15,6 +21,7 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 #include "Maps/Map.h"
+#include "Entities/Bag.h"
 #include "Entities/Pet.h"           // [2026-10-31 站长口径] 猎人宠物生命周期守卫要现场建宠物（Pet::Create）
 #include "Entities/Totem.h"         // [2026-11-01 站长口径] 萨满图腾：GetTotem()/GetTotemDuration() 要完整类型
 #include "Server/SQLStorages.h"     // sCreatureStorage：按 entry 取 CreatureInfo（hunter_pet_entry）
@@ -46,6 +53,14 @@ namespace ai
 {
     namespace dpsfsm
     {
+        void FaceForCombat(Player* bot, Unit* target)
+        {
+            if (bot && target && bot != target && bot->IsStopped()
+                && !bot->IsNonMeleeSpellCasted(false, false, true)
+                && !bot->HasInArc(target, 0.1f))
+                bot->SetFacingToObject(target);
+        }
+
         char const* StateName(State s)
         {
             switch (s)
@@ -233,6 +248,7 @@ namespace
         bool steadyCastLogged = false;
         // [2026-10-31] 猎人计时器窗口诊断（`hunter_diag=1` 才开，2 秒一条）：取证"为什么没读稳固"
         uint32 hunterDiagAt = 0;
+        uint32 hunterRangeMoveAt = 0;
         // [2026-10-31 实测结论] 本核心 **不递减** `m_attackTimer[RANGED_ATTACK]`
         //   （Unit::Update 只递减 BASE_ATTACK/OFF_ATTACK）⇒ getAttackTimer(RANGED_ATTACK)
         //   不会随时间下降，不能当"下一发平射还剩多久"。真实节奏由两个核心事实决定：
@@ -420,6 +436,15 @@ namespace
         //     用来识别"换图腾组"）、**插在哪里**（totemPos，队伍移动 > totem_range 就重插）。
         //   totemExpireAt = totemCastAt + 该法术的 Duration（拿不到按 120 秒兜底），
         //   剩余 < totem_refresh_ms(3000) 就补 —— 四条判据见 DpsFsm.cpp → ShTotemNeed()。
+        uint32 shTotemThreatAt = 0;
+        uint32 shTotemThreatMap = 0;
+        uint32 shTotemThreatInstance = 0;
+        bool shFearFoe = false;
+        bool shFearCasting = false;
+        bool shSpellFoe = false;
+        bool shEarthRescue = false;
+        bool shFireBurst = false;
+        ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
         uint32 totemExpireAt[MAX_TOTEM_SLOT] = {};
@@ -537,6 +562,8 @@ namespace
         uint32 healTheory = 0;
         uint32 healOver = 0;
         uint32 hpsWinStart = 0;
+        uint64 hpsCoreRawStart = 0;
+        uint64 hpsCoreEffectiveStart = 0;
         uint32 hpsWinEff = 0;
         uint32 hpsWinTheory = 0;
         uint32 hpsWinOver = 0;
@@ -591,6 +618,9 @@ namespace
         uint32 tankLastLog = 0;         // [DPSFSM-TANK] 10 秒节流
         uint32 tankTaunts = 0;
         uint32 tankPickups = 0;
+        ObjectGuid tankInterceptTarget;
+        uint32 tankInterceptStartedAt = 0;
+        uint32 tankInterceptAttemptAt = 0;
         uint32 tankSurvivals = 0;
         // [2026-11-01 站长口径·防护骑] 嘲讽**来源**计数（验收字段 `taunt=rd|reckoning` 的出处）：
         //   tankTauntRd     —— righteous defense 放出去的总次数（= direct + help）；
@@ -1704,7 +1734,8 @@ namespace
 
         s.rage = int32(bot->GetPower(POWER_RAGE));
         s.energy = int32(bot->GetPower(POWER_ENERGY));
-        s.combo = bot->GetComboPoints();
+        s.combo = s.target && bot->GetComboTargetGuid() == s.target->GetObjectGuid()
+            ? bot->GetComboPoints() : 0;
 
         if (!maxMana)
         {
@@ -1828,19 +1859,7 @@ namespace
             // [2026-11-02 PERF] 观测逻辑抽到 HunterObserveAutoShot()（闸门 A 的 tick 也要跑它）
             HunterObserveAutoShot(bot, m);
 
-            if (!repeatPresent || !m->autoShotAt)
-                s.autoRemainMs = 0;
-            else
-            {
-                // [2026-11-02 站长口径] **自动射击节奏 = 远程武器速度**（不是固定 2000ms，也不是观测值）：
-                //   核心 GetAttackTime(RANGED_ATTACK) 就是当前远程攻击间隔（含急速）⇒ 直接用它；
-                //   观测值只在核心读不到时兜底（实测某只射击猎被观测成 500ms，把稳固窗口永远判死）。
-                uint32 const weaponSpeed = uint32(s.bot->GetAttackTime(RANGED_ATTACK));
-                uint32 const interval = weaponSpeed ? weaponSpeed : (m->autoShotInterval ? m->autoShotInterval : 2000);
-                int const elapsed = int(WorldTimer::getMSTimeDiff(m->autoShotAt, safeNow));
-                int remain = int(interval) - elapsed;
-                s.autoRemainMs = remain > 0 ? (remain < int(interval) ? remain : int(interval)) : 0;
-            }
+            s.autoRemainMs = int(bot->GetAutoRepeatRemainingMs());
 
             int const steady = HunterRangedCastMs(ai, m, "steady shot");
             s.steadyCastMs = steady ? steady : int(TP(m, "steady_cast_ms", 1500.0));
@@ -2316,6 +2335,7 @@ namespace
     //   （Spell::CheckCast 的怒气/射程/朝向/条件都算上）；②失败按 globalCoolDown 退避，别死循环重试。
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target, Unit* selfTarget = nullptr)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 id = SpellId(ai, s.bot, m, name);
         if (NoGcd(name))
         {
@@ -2341,7 +2361,7 @@ namespace
         //   （实测 1/3 轮次 victim 正常、不 casting、不移动，却 0 施法 0 伤害）。
         //   修法：在调 CastSpell 之前自己先转向，让 IsInFront 成立，一次调用就真施法。
         if (tgt && tgt != s.bot)
-            s.bot->SetFacingToObject(tgt);
+            ai::dpsfsm::FaceForCombat(s.bot, tgt);
 
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
         if (!ai->CanCastSpell(id, tgt, 0, false, nullptr, false, false, false, &res))
@@ -2385,9 +2405,18 @@ namespace
         //   于是"自身法术能放、对敌技能全灭"（实测约 1/3 轮次 0 伤害、casts 只有冰冷血脉+水元素）。
         //   ⇒ 对敌施法直接走核心 Unit::CastSpell，绕开这段 bot 专用逻辑。
         if (tgt && tgt != s.bot)
-            s.bot->SetFacingToObject(tgt);
+            ai::dpsfsm::FaceForCombat(s.bot, tgt);
         if (tgt && tgt != s.bot)
         {
+            SpellEntry const* castEntry = sServerFacade.LookupSpellInfo(id);
+            if (castEntry && (GetSpellCastTime(castEntry, s.bot) > 0 || IsChanneledSpell(castEntry)))
+            {
+                s.bot->GetMotionMaster()->Clear(false);
+                s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+                ai->StopMoving();
+                if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
+                if (s.bot->IsMoving() || ai->IsJumping() || s.bot->IsFalling()) return false;
+            }
             SpellCastResult const r2 = s.bot->CastSpell(tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
@@ -3046,6 +3075,7 @@ namespace
     //   失败就按资源类/其它类退避，并且**返回 false 让表里的下一个技能兜底**。
     bool TryCastAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, float x, float y, float z)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 id = SpellId(ai, s.bot, m, name);
         if (!Ready(s.bot, id))
             return false;
@@ -3079,6 +3109,7 @@ namespace
     //   失败同样按资源类/其它类退避，并返回 false 让调用方回落到下一个技能。
     bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!Ready(s.bot, spellId))
             return false;
 
@@ -3440,13 +3471,17 @@ namespace
             return false;
         m->lastPotionTry = now;
 
+        std::vector<Item*> consumables;
         for (int slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) consumables.push_back(item);
+        for (int bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+            if (Bag* bag = dynamic_cast<Bag*>(s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot)))
+                for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                    if (Item* item = bag->GetItemByPos(slot)) consumables.push_back(item);
+        for (Item* item : consumables)
         {
-            Item* item = s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (!item)
-                continue;
             ItemPrototype const* proto = item->GetProto();
-            if (!proto)
+            if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || s.bot->CanUseItem(item) != EQUIP_ERR_OK)
                 continue;
 
             for (int e = 0; e < MAX_ITEM_PROTO_SPELLS; ++e)
@@ -3460,18 +3495,20 @@ namespace
 
                 bool energize = false;
                 for (int i = 0; i < 3; ++i)
-                    if (entry->Effect[i] == SPELL_EFFECT_ENERGIZE)
+                    if (entry->Effect[i] == SPELL_EFFECT_ENERGIZE && entry->EffectMiscValue[i] == POWER_MANA)
                         energize = true;
-                if (!energize)
-                    continue;
-                if (!s.bot->IsSpellReady(spellId))
+                if (!energize || !s.bot->IsSpellReady(spellId, proto))
                     continue;
 
+                uint32 const itemId = proto->ItemId;
+                uint32 const manaBefore = s.bot->GetPower(POWER_MANA);
                 SpellCastTargets targets;
                 targets.setUnitTarget(s.bot);
                 s.bot->CastItemUseSpell(item, targets, 0, 0);
-                sLog.outError("[DPSFSM] %s 喝法力药水（item=%u, res=%.0f%%）",
-                    s.bot->GetName(), proto->ItemId, s.power);
+                bool const used = s.bot->GetPower(POWER_MANA) > manaBefore || !s.bot->IsSpellReady(spellId, proto);
+                if (!used) continue;
+                sLog.outError("[DPSFSM] %s 法力药水生效（item=%u, mana=%u->%u）",
+                    s.bot->GetName(), itemId, manaBefore, s.bot->GetPower(POWER_MANA));
                 return true;
             }
         }
@@ -3533,22 +3570,40 @@ namespace
     //   用引擎的 MovePoint 走过去；已经在背后就不动。
     bool GetBehind(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (!s.target || s.dist > 15.0f)
-            return false;
-        if (s.bot->IsFacingTargetsBack(s.target))
-            return false;
-
-        time_t const now = time(nullptr);
-        if (m->lastBehindTry && now - m->lastBehindTry <= 1)
-            return false;
-        m->lastBehindTry = now;
-
-        float const dist = s.bot->GetCombinedCombatReach(s.target, true) * 0.8f;
-        float const ang = s.target->GetOrientation();
-        float x = s.target->GetPositionX() - cos(ang) * dist;
-        float y = s.target->GetPositionY() - sin(ang) * dist;
-        float z = s.target->GetPositionZ();
-        s.bot->UpdateGroundPositionZ(x, y, z);
+        if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
+            || !s.target || s.dist > 15.0f || !ai->IsMelee(s.bot)) return false;
+        bool const skillRequiresBack = s.target->GetVictim() != s.bot
+            && ((s.bot->getClass() == CLASS_ROGUE && m->spec == Spec::Assassination)
+                || (s.bot->getClass() == CLASS_DRUID && s.bot->GetShapeshiftForm() == FORM_CAT));
+        std::list<Unit*> const hostiles = partypos::ScanHostiles(s.bot, 15.0f);
+        auto safeFacing = [&](float x, float y) -> bool
+        {
+            if (skillRequiresBack && (x - s.target->GetPositionX()) * cosf(s.target->GetOrientation())
+                + (y - s.target->GetPositionY()) * sinf(s.target->GetOrientation()) >= -0.1f) return false;
+            for (Unit* enemy : hostiles)
+                if (partypos::MeleeFrontUnsafe(s.bot, enemy, x, y)) return false;
+            return true;
+        };
+        if (safeFacing(s.bot->GetPositionX(), s.bot->GetPositionY())) return false;
+        float const maximum = s.bot->GetCombinedCombatReach(s.target, true) * 0.9f;
+        if (!s.bot->GetTransport() && !s.bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = s.bot->movespline->FinalDestination();
+            float ground = s.bot->GetPositionZ();
+            if (partypos::Dist2d(end.x, end.y, s.target->GetPositionX(), s.target->GetPositionY()) <= maximum
+                && safeFacing(end.x, end.y) && partypos::SafeFromHazards(s.bot, end.x, end.y)
+                && partypos::TerrainOK(s.bot->GetMap(), s.bot->GetPositionZ(), end.x, end.y, ground)
+                && fabsf(ground - end.z) <= 0.75f
+                && partypos::SlotHasLosTo(s.target, s.bot->GetMap(), end.x, end.y, end.z)
+                && partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(),
+                    s.bot->GetPositionZ(), end.x, end.y, end.z)
+                && partypos::PathLooksWalkable(s.bot->GetMap(), s.bot->GetPositionX(), s.bot->GetPositionY(),
+                    s.bot->GetPositionZ(), end.x, end.y, end.z)) return true;
+        }
+        float x, y, z;
+        if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
+            x, y, z, skillRequiresBack)) return false;
+        if (s.bot->GetDistance(x, y, z) <= 0.5f) return false;
         s.bot->GetMotionMaster()->MovePoint(0, x, y, z);
         return true;
     }
@@ -3566,6 +3621,7 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        if (s.bot->HasAura(29768)) return false;
         if (!s.target || !s.bot->IsInWorld())
             return false;
 
@@ -3586,6 +3642,11 @@ namespace
         float y = s.target->GetPositionY() + dy / len * want;
         float z = s.target->GetPositionZ();
         s.bot->UpdateGroundPositionZ(x, y, z);
+        if (partypos::EpochBreathUnsafe(s.target, x, y)
+            || !partypos::SafeFromHazards(s.bot, x, y)
+            || !partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ(), x, y, z)
+            || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
+            return false;
         s.bot->GetMotionMaster()->MovePoint(0, x, y, z);
         return true;
     }
@@ -3629,6 +3690,7 @@ namespace
     //   自己守 GCD / 冷却，成功才算一次施法。
     bool CastSelfCentered(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 const id = SpellId(ai, s.bot, m, name);
         if (!Ready(s.bot, id))
             return false;
@@ -4808,6 +4870,10 @@ namespace ai
                 for (int k = 0; k < 3; ++k)
                     m->totemPos[i][k] = 0.0f;
             }
+            m->shTotemThreatAt = 0;
+            m->shTotemThreatMap = m->shTotemThreatInstance = 0;
+            m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+            m->shEarthRescue = m->shFireBurst = false;
             m->twistPhase = 0;
             m->twistNextAt = 0;
             m->lastShLog = 0;
@@ -5058,7 +5124,7 @@ namespace ai
                 name = "guid=" + std::to_string(healerGuid);
             double const overPct = m->healTheory
                 ? 100.0 * double(m->healOver) / double(m->healTheory) : 0.0;
-            sLog.outError("[DPSFSM-HPS-SUM] %s casts=%u heal=%u eff=%u over=%u overheal=%.0f%% runId=%u",
+            sLog.outError("[DPSFSM-HEAL-ESTIMATE-SUM] %s casts=%u heal=%u eff=%u over=%u overheal=%.0f%% runId=%u",
                 name.c_str(), m->healCasts, m->healTheory, m->healEff, m->healOver, overPct, runId);
         }
 
@@ -5223,6 +5289,7 @@ namespace ai
         // [2026-10-30 站长口径] 职业=技能空间、专精=策略；实现见 DpsPolicy.inc（纯文本包含，便于与旧处理器 A/B）
     // [2026-10-30] 顺序很重要：DpsValue 必须在 DpsPolicy 之前包含（表内打分调用 dpsvalue::ValueOfId）
 #include "playerbot/strategy/DpsValue.inc"
+    bool DrPowerShiftForPolicy(PlayerbotAI* ai, BotMem* m, Snapshot& s);
 #include "playerbot/strategy/DpsPolicy.inc"
 
 
@@ -5325,6 +5392,17 @@ namespace ai
             m->offensePetGuid = ObjectGuid();
         }
         m->offenseSuspendAt = 0;
+    }
+
+    bool OwnsCurrentHealCast(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld()) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (!m || !m->healPending.active) return false;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        Unit* patient = cur ? cur->m_targets.getUnitTarget() : nullptr;
+        return cur && cur->m_spellInfo && cur->m_spellInfo->Id == m->healPending.spellId
+            && patient && patient->GetObjectGuid() == m->healPending.tgt;
     }
 
     bool IsOpeningHealCast(Player* bot)
@@ -6124,7 +6202,7 @@ namespace ai
         // ④ 候选一个都不剩（真的一手都放不进 / 放不出）⇒ 有意空着；但**自己转向**，别让朝向冻住
         //    （Hold 时引擎整 tick 都不跑，而转向本来是引擎在 tick 里做的；见战士那套的注释）
         if (s.target && s.target != s.bot)
-            s.bot->SetFacingToObject(s.target);
+            ai::dpsfsm::FaceForCombat(s.bot, s.target);
         m->arcBranch = 'H';
         return TickResult::Hold;
     }
@@ -6302,6 +6380,164 @@ namespace ai
     //   Maintain 的动作表只读 Snapshot 里的 autoRemainMs / steadyCastMs / *Ready，
     //   窗口不够就返回 Hold（有意空着，引擎也不许插），而不是"随便放一个"把平射顶掉。
     // ==========================================================================
+    bool SeparateOverload(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!bot->HasAura(29768) || !bot->GetGroup() || !ai->CanMove()) return false;
+        float radius = 10.0f;
+        if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(29766))
+            for (int effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
+                    radius = std::max(radius, GetSpellRadius(entry) + 1.0f);
+        std::vector<Player*> members;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource())
+                if (member != bot && member->IsAlive() && member->IsInMap(bot)) members.push_back(member);
+        auto clear = [&](float x, float y) -> bool
+        {
+            for (Player* member : members)
+                if (partypos::Dist2d(x, y, member->GetPositionX(), member->GetPositionY()) < radius) return false;
+            return true;
+        };
+        if (clear(bot->GetPositionX(), bot->GetPositionY())) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750) return bot->IsMoving();
+        m->hunterRangeMoveAt = now ? now : 1;
+        auto const hostiles = partypos::ScanHostiles(bot, 40.0f);
+        for (float r = 0.75f; r <= 35.0f; r += 0.75f)
+            for (int direction = 0; direction < 24; ++direction)
+            {
+                float const angle = float(direction) * float(M_PI) / 12.0f;
+                float const x = bot->GetPositionX() + r*cosf(angle), y = bot->GetPositionY() + r*sinf(angle);
+                float z;
+                if (!clear(x,y) || !partypos::TerrainOK(bot->GetMap(), bot->GetPositionZ(), x,y,z)
+                    || !partypos::SafeFromIdleHostiles(bot,x,y,hostiles) || !partypos::SafeFromHazards(bot,x,y)
+                    || !partypos::PathLooksWalkable(bot->GetMap(),bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)
+                    || !partypos::PathSafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)) continue;
+                bot->InterruptNonMeleeSpells(false);
+                bot->GetMotionMaster()->Clear(false);
+                bot->GetMotionMaster()->MovePoint(0,x,y,z);
+                return true;
+            }
+        return false;
+    }
+
+    bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
+    {
+        if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
+            || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || bot->HasAura(29768)
+            || bot->getClass() == CLASS_HUNTER
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        bool const melee = ai->IsMelee(bot);
+        if (melee)
+        {
+            Snapshot position;
+            position.bot = bot;
+            position.target = target;
+            position.dist = bot->GetDistance(target);
+            if (GetBehind(ai, m, position)) return true;
+        }
+        float minimum = 0.0f;
+        float maximum = bot->GetCombinedCombatReach(target, true) * 0.9f;
+        if (!melee)
+        {
+            char const* spell = nullptr;
+            switch (bot->getClass())
+            {
+                case CLASS_WARLOCK: spell = "shadow bolt"; break;
+                case CLASS_MAGE: spell = m->spec == Spec::Fire ? "fireball" : (m->spec == Spec::Arcane ? "arcane blast" : "frostbolt"); break;
+                case CLASS_PRIEST: spell = "mind flay"; break;
+                case CLASS_DRUID: spell = "wrath"; break;
+                case CLASS_SHAMAN: spell = "lightning bolt"; break;
+            }
+            float range = 0.0f;
+            if (!spell || !ai->GetSpellRange(spell, &range) || range <= 0.0f) return false;
+            maximum = std::max(5.0f, range - 0.75f) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        }
+        bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
+            : bot->GetDistance(target) <= maximum - bot->GetObjectBoundingRadius() - target->GetObjectBoundingRadius();
+        if (inRange && bot->IsWithinLOSInMap(target, true)) return false;
+        if (!ai->CanMove()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            return bot->IsMoving();
+        m->hunterRangeMoveAt = now ? now : 1;
+        float x, y, z;
+        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z)
+            || bot->GetDistance(x, y, z) <= 0.5f) return false;
+        bot->GetMotionMaster()->Clear(false);
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+        bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        return true;
+    }
+
+    bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
+    {
+        if (bot->HasAura(29768)) return false;
+        if (!target || !target->IsAlive() || !target->IsInMap(bot)
+            || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
+            return false;
+        float const distance = bot->GetDistance(target);
+        float const minimum = 8.0f; // same dead-zone gate as HunterEnsureAutoShot
+        float const maximum = float(TP(m, "hunter_range", 35.0));
+        bot->MeleeAttackStop(target);
+        if (distance >= minimum && distance <= maximum && bot->IsWithinLOSInMap(target, true))
+        {
+            MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (movement == CHASE_MOTION_TYPE || movement == FOLLOW_MOTION_TYPE)
+            {
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                bot->StopMoving();
+            }
+            return false;
+        }
+        if (!ai->CanMove()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            return bot->IsMoving();
+        m->hunterRangeMoveAt = now ? now : 1;
+        auto const hostiles = MovementAction::GetNearbyCombatHostiles(ai);
+        float const cx = bot->GetPositionX(), cy = bot->GetPositionY(), cz = bot->GetPositionZ();
+        float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        for (float step = 0.75f; step <= 40.0f; step += 0.75f)
+            for (int direction = 0; direction < 24; ++direction)
+            {
+                float const angle = float(direction) * float(M_PI) / 12.0f;
+                float const x = cx + cosf(angle) * step;
+                float const y = cy + sinf(angle) * step;
+                float z = cz;
+                float const dx = x - target->GetPositionX(), dy = y - target->GetPositionY();
+                float const range = sqrtf(dx * dx + dy * dy) - bounds;
+                if (range < minimum + 0.75f || range > maximum - 0.75f) continue;
+                bot->UpdateGroundPositionZ(x, y, z);
+                if (partypos::EpochBreathUnsafe(target, x, y)
+                    || !partypos::SafeFromHazards(bot, x, y)
+                    || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
+                    || !partypos::PathLooksWalkable(bot->GetMap(), cx, cy, cz, x, y, z)
+                    || !partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
+                    || !MovementAction::IsCombatMovePointSafe(ai, hostiles,
+                        WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
+                    continue;
+                bool routeSafe = true;
+                for (int sample = 1; sample <= 8; ++sample)
+                {
+                    float const fraction = float(sample) / 8.0f;
+                    if (!MovementAction::IsCombatMovePointSafe(ai, hostiles,
+                        WorldPosition(bot->GetMapId(), cx + (x - cx) * fraction,
+                            cy + (y - cy) * fraction, cz + (z - cz) * fraction), 0.0f, target))
+                    { routeSafe = false; break; }
+                }
+                if (!routeSafe) continue;
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                bot->GetMotionMaster()->MovePoint(0, x, y, z);
+                return true;
+            }
+        return false;
+    }
+
     State EvalHunter(BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -6349,7 +6585,7 @@ namespace ai
             return TickResult::Acted;
 
         int const land = int(float(TP(m, "autoshot_land_ms", 500.0)) * HunterRangedSpeedMod(s.bot) + 0.5f);
-        int const steadyWindow = s.steadyCastMs + land;
+        int const steadyWindow = s.steadyCastMs + 50;
 
         // [站长口径] 瞄准射击只有 boss 策略点名（use_aimed=1）才允许出现；
         //   默认 0 ⇒ 本分支恒不进，瞄准射击不会出现在任何常规循环里。
@@ -6428,6 +6664,7 @@ namespace ai
         if (bot->GetVictim() != s.target)
             bot->SetSelectionGuid(s.target->GetObjectGuid());
 
+        ai::dpsfsm::FaceForCombat(bot, s.target);
         uint32 const id = SpellId(ai, bot, m, "auto shot", false);
         if (!id)
             return false;
@@ -6748,7 +6985,9 @@ namespace ai
         //   武器战 rage 采样只有 15~51 ⇒ 猛击整场 0 次、casts 只有 13，全是这一处单位错。
         //   legacy `TickWarrior` 之所以"能放"是**同一个 bug 的巧合**：它拿存储值 `s.rage` 直接比 `slamCost`
         //   （150 存储 = 15 真实），正好是正确价码 —— 所以 legacy 有 8 手猛击，而 mode=5 两手都错。
-        int const slamReserve = fury ? (coreCost + slamCost) / 10 : slamCost / 10;
+        // Both costs use stored rage (x10). A filler must leave enough for the
+        // next core strike; spending every 15 rage on Slam starves Mortal Strike.
+        int const slamReserve = (coreCost + slamCost) / 10;
         if (TP(m, "use_slam", slamDefault) >= 1.0
             && RageReal(s) >= slamReserve
             && CastFirst(ai, m, s, { "slam" }))
@@ -6762,7 +7001,8 @@ namespace ai
         //   实测 `top=29707:16,30330:16`、casts=32、dps=377.5（同一 bot 同轮，比 45 的 344.3 高 9.6%），
         //   而白字 melee=30（与 45 时的 32 基本不变）⇒ 没有饿到白字。
         double const hsDefault = fury ? 45.0 : 30.0;
-        if (RageReal(s) >= int(TP(m, "rage_reserve", hsDefault)) && TrySwing(ai, m, s, "heroic strike"))
+        int const hsReserve = (coreCost + SpellCost(ai, m, "heroic strike")) / 10;
+        if (RageReal(s) >= std::max(hsReserve, int(TP(m, "rage_reserve", hsDefault))) && TrySwing(ai, m, s, "heroic strike"))
             return TickResult::Acted;
 
         return TickResult::Decline;
@@ -6789,7 +7029,7 @@ namespace ai
         //   ⇒ 战士永远攒不到怒、永远出不了 Recover（实测 40 秒 dmg=594、melee=1、swing 恒 100ms、
         //   rage 只从 0 爬到 26）。所以这里自己转一次，和 CastChecked 里对施法目标转一次同理。
         if (s.target && s.target != s.bot)
-            s.bot->SetFacingToObject(s.target);
+            ai::dpsfsm::FaceForCombat(s.bot, s.target);
 
         // 仇恨档位本 tick 只算一次（诊断日志在 EvalThreat 内部按 10 秒节流）
         ThreatLevel const threat = EvalThreat(m, s);
@@ -6926,6 +7166,8 @@ namespace ai
     {
         if (!s.target)
             return State::Idle;
+        if (!s.bot->CanReachWithMeleeAttack(s.target))
+            return State::Approach;
 
         int const energyEnter = int(TP(m, "energy_enter", 20.0));
         int const energyExit = int(TP(m, "energy_exit", 40.0));
@@ -6957,20 +7199,22 @@ namespace ai
         using ai::dpsfsm::TickResult;
 
         bool const assassination = (m->spec == Spec::Assassination);
+        int const finCp = std::max(1, std::min(5, int(TP(m, "fin_cp", 5.0))));
+        int const finCost = SpellCost(ai, m, assassination ? "envenom" : "eviscerate");
+        int const finEnergy = std::max(finCost, int(TP(m, "fin_energy", double(finCost))));
+        bool const dumpCombo = s.targetHp <= float(TP(m, "fin_dump_hp", 25.0))
+            && s.combo >= std::max(1, int(TP(m, "fin_dump_cp", 2.0)));
 
         // ① 切割常驻：单位目标必须是**当前敌人** —— 核心对连击点法术要求
         //   unitTarget == GetComboTargetGuid()，对自己放会判 NO_COMBO_POINTS(73)（legacy 实测切割整场 0 次）。
         int const sndRefreshMs = int(TP(m, "snd_refresh", 3.0) * 1000.0);
         int const sndCp = int(TP(m, "snd_cp", 4.0));
-        if (TryTable(ai, m, s, {
+        if (!dumpCombo && TryTable(ai, m, s, {
                 { "slice and dice", nullptr, nullptr, sndRefreshMs, nullptr, sndCp, 0 } }))
             return TickResult::Acted;
 
-        int const finCp = int(TP(m, "fin_cp", 5.0));
-        int const finEnergy = int(TP(m, "fin_energy", 45.0));
-
-        // ② 星星满了：能量够就立刻泄；不够就**有意空着**（上限 5 星，再攒全浪费）
-        if (s.combo >= finCp)
+        // ② 满星或目标即将死亡：先泄星，避免短战斗一直等五星。
+        if (s.combo >= finCp || dumpCombo)
         {
             if (s.energy >= finEnergy)
             {
@@ -7005,7 +7249,7 @@ namespace ai
 
         // 朝向同上（战士那段注释）：Hold 时引擎不跑，没人替 bot 转向，普攻会全部 BAD_FACING
         if (s.target && s.target != s.bot)
-            s.bot->SetFacingToObject(s.target);
+            ai::dpsfsm::FaceForCombat(s.bot, s.target);
 
         ThreatLevel const threat = EvalThreat(m, s);
         State const st = EvalRogue(m, s, threat);
@@ -7061,7 +7305,8 @@ namespace ai
                 break;
 
             case State::Approach:
-                result = TickResult::Decline;   // 走位归引擎
+                CloseToMelee(ai, m, s);
+                result = TickResult::Decline;
                 break;
 
             case State::Maintain:
@@ -7712,6 +7957,21 @@ namespace ai
         return FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
     }
 
+    bool WarlockDestructionUsesFire(PlayerbotAI* ai, BotMem* m, Snapshot const& s)
+    {
+        // Imp sacrifice grants Burning Wish (fire); succubus grants Touch of
+        // Shadow. Follow the buff actually present, rather than a fixed filler.
+        return s.bot->HasAura(18789) && !s.bot->HasAura(18791)
+            && SpellId(ai, s.bot, m, "incinerate", false);
+    }
+
+    bool CastWarlockDestructionFiller(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (WarlockDestructionUsesFire(ai, m, s))
+            return CastFirst(ai, m, s, { "incinerate", "shadow bolt" });
+        return CastFirst(ai, m, s, { "shadow bolt" });
+    }
+
     // 单体输出表（全部施法前都过 Ready()/射程，由 CastChecked 统一判）。
     ai::dpsfsm::TickResult TickWarlockMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -7726,33 +7986,32 @@ namespace ai
         if (WarlockCurseTick(ai, m, s))
             return TickResult::Acted;
 
-        // ② DoT：只在"目标预期存活 > dot_min_lifetime"时才上（每 GCD 预期收益 > 暗影箭）
+        // Fire sacrifice: preserve Immolate for Incinerate's bonus damage.
+        bool const fire = WarlockDestructionUsesFire(ai, m, s);
         int const lifeSec = WarlockDotLifetimeSec(m, s);
         bool const dotWorth = (lifeSec < 0) || (float(lifeSec) > float(TP(m, "dot_min_lifetime", 8.0)));
-        if (dotWorth && AuraStacks(ai, s.bot, m, "corruption", s.target) == 0
+        if (!fire && dotWorth && AuraStacks(ai, s.bot, m, "corruption", s.target) == 0
             && TryCast(ai, m, s, "corruption", nullptr))
             return TickResult::Acted;
-        // 献祭：学会了才放（没点天赋时 SpellId 为 0，静默跳过，不打"没有可用技能"的错日志）
         if (dotWorth && SpellId(ai, s.bot, m, "immolate", false)
             && AuraStacks(ai, s.bot, m, "immolate", s.target) == 0
             && TryCast(ai, m, s, "immolate", nullptr))
             return TickResult::Acted;
 
-        // ③ 燃烧（conflagrate）：目标身上有献祭才值得，且是"高威胁牌"⇒ 仇恨越线时收起来
+        // Conflagrate consumes Immolate in TBC; fire fillers keep it until expiry.
         if (threatOk && SpellId(ai, s.bot, m, "conflagrate", false)
             && AuraStacks(ai, s.bot, m, "immolate", s.target) > 0
+            && (!fire || TargetAuraRemain(ai, s.bot, m, "immolate", s.target) <= 3000)
             && TryCast(ai, m, s, "conflagrate", nullptr))
             return TickResult::Acted;
 
-        // ④ 资源填充：暗影箭都放不起时，用一个 GCD 换蓝（血够 + 蓝缺口 > 阈值）
-        if (!AffordSpell(ai, m, s, "shadow bolt")
+        if (!AffordSpell(ai, m, s, fire ? "incinerate" : "shadow bolt")
             && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
 
-        // ⑤ 主输出：暗影箭（唯一的常规填充）
-        return FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
+        return FsmResult(CastWarlockDestructionFiller(ai, m, s));
     }
 
     // [2026-11-01 站长口径] 术士三系共用**同一份骨架**（`dotSpec=false` = 毁灭，`true` = 痛苦/恶魔）：
@@ -7810,6 +8069,14 @@ namespace ai
                 s.bot->GetName(), WarlockSpecTag(m->spec));
             return TickResult::Acted;
         }
+
+        // Refill during the rotation instead of waiting until the next filler is
+        // unaffordable. Keep both a health reserve and a meaningful mana deficit.
+        if (s.power < float(TP(m, "lifetap_power", 60.0))
+            && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
+            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
+            && TryCastSelf(ai, m, s, "life tap"))
+            return TickResult::Acted;
 
         ThreatLevel const threat = EvalThreat(m, s);
         State const st = dotSpec ? EvalWarlockDots(ai, m, s, threat) : EvalWarlock(ai, m, s, threat);
@@ -7889,7 +8156,8 @@ namespace ai
                     && TryCast(ai, m, s, "seed of corruption", nullptr))
                     result = TickResult::Acted;
                 else
-                    result = FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
+                    result = dotSpec ? FsmResult(CastFirst(ai, m, s, { "shadow bolt" }))
+                        : TickWarlockMaintain(ai, m, s);
                 break;
             }
 
@@ -7935,11 +8203,14 @@ namespace ai
                 else if (WarlockCanSacrifice(ai, m, s, safeNow)
                     && TryCastPet(ai, m, s, "demonic sacrifice"))
                     result = TickResult::Acted;
-                else if (!dotSpec && threatOk && SpellId(ai, s.bot, m, "shadowburn", false)
+                else if (!dotSpec && threatOk
+                    && (!WarlockDestructionUsesFire(ai, m, s) || s.targetHp <= 20.0f)
+                    && SpellId(ai, s.bot, m, "shadowburn", false)
                     && TryCast(ai, m, s, "shadowburn", nullptr))
                     result = TickResult::Acted;
                 else
-                    result = FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
+                    result = dotSpec ? FsmResult(CastFirst(ai, m, s, { "shadow bolt" }))
+                        : TickWarlockMaintain(ai, m, s);
                 break;
             }
 
@@ -8637,6 +8908,7 @@ namespace ai
     //   不是 DEST_LOCATION；走 bot 的 CanCastSpell 会被判成"负法术 + 友方目标"）。
     bool CastSelfCenteredId(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, char const* name)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!Ready(s.bot, id))
             return false;
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
@@ -8721,6 +8993,7 @@ namespace ai
     //   （与 CastChecked 里 TARGET_FRIENDLY 的 selfFix 同一条路），自己守 GCD/会没会。
     bool RetCastSealId(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!Ready(s.bot, id) || s.bot->HasAura(id))
             return false;
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
@@ -8828,7 +9101,7 @@ namespace ai
 
         Player* bot = s.bot;
         if (s.target != bot)
-            bot->SetFacingToObject(s.target);   // Acted/Hold 时引擎整 tick 不跑，朝向得自己转
+            ai::dpsfsm::FaceForCombat(bot, s.target);   // Acted/Hold 时引擎整 tick 不跑，朝向得自己转
 
         // 换目标 = 换一场战斗：交战计时/平砍计数/舞次数/爆发窗口都从头来
         uint32 const nowMs = WorldTimer::getMSTime();
@@ -9111,8 +9384,157 @@ namespace ai
 
     // 这一槽这一手**该插哪个**图腾（nullptr = 这槽不插）。
     //   名字一律用 DB 规范名；`SpellId(..., false)` 返回 0（没学）就静默跳过，不报错。
+    // Only metadata is shared. Combat observations and throttling belong to each bot.
+    void ShUpdateTotemThreat(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    {
+        Player* bot = s.bot;
+        if (m->shTotemThreatAt && m->shTotemThreatMap == bot->GetMapId()
+            && m->shTotemThreatInstance == bot->GetInstanceId()
+            && WorldTimer::getMSTimeDiff(m->shTotemThreatAt, now) < 250) return;
+        m->shTotemThreatAt = now;
+        m->shTotemThreatMap = bot->GetMapId();
+        m->shTotemThreatInstance = bot->GetInstanceId();
+        m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+        m->shEarthRescue = m->shFireBurst = false;
+        if (!bot->IsInCombat() && !s.target) return;
+        struct FearData
+        {
+            uint32 loadedAt = 0;
+            std::map<uint32, std::pair<bool, bool>> creatures;
+        };
+        static thread_local std::map<uint32, FearData> cache;
+        FearData& data = cache[bot->GetMapId()];
+        if (!data.loadedAt || WorldTimer::getMSTimeDiff(data.loadedAt, now) >= 60000)
+        {
+            data.loadedAt = now;
+            std::unique_ptr<QueryResult> rows = CharacterDatabase.PQuery(
+                "SELECT `entry`,`has_fear`,`has_spell` FROM `ai_playerbot_cc_creature` WHERE `map`='%u'", bot->GetMapId());
+            if (rows)
+            {
+                data.creatures.clear();
+                do
+                {
+                    Field* f = rows->Fetch();
+                    data.creatures[f[0].GetUInt32()] = { f[1].GetUInt32() != 0, f[2].GetUInt32() != 0 };
+                } while (rows->NextRow());
+            }
+        }
+        std::vector<Unit*> foes;
+        CountHostilesNear(ai, bot, 40.0f, &foes, true);
+        auto addKnownFoe = [&](Unit* foe)
+        {
+            if (!foe || !foe->IsInWorld() || !foe->IsAlive() || !foe->IsInMap(bot)
+                || bot->GetDistance(foe) > 40.0f || !sServerFacade.IsHostileTo(bot, foe)) return;
+            if (bot->IsInCombat() && !PossibleAttackTargetsValue::IsEngagedAttacker(foe, bot)) return;
+            if (std::find(foes.begin(), foes.end(), foe) == foes.end()) foes.push_back(foe);
+        };
+        addKnownFoe(s.target);
+        if (bot->IsInCombat() && bot->GetGroup())
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                addKnownFoe(member->GetVictim());
+                for (Unit* attacker : member->getAttackers()) addKnownFoe(attacker);
+            }
+        int engaged = 0;
+        for (Unit* foe : foes)
+        {
+            if (!foe || !foe->IsAlive() || (!PossibleAttackTargetsValue::IsEngagedAttacker(foe, bot)
+                && (bot->IsInCombat() || foe != s.target))) continue;
+            ++engaged;
+            auto const known = data.creatures.find(foe->GetEntry());
+            if (known != data.creatures.end())
+            {
+                m->shFearFoe = m->shFearFoe || known->second.first;
+                m->shSpellFoe = m->shSpellFoe || known->second.second;
+            }
+            for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            {
+                Spell* cast = foe->GetCurrentSpell(slot);
+                if (!cast || !cast->m_spellInfo) continue;
+                SpellEntry const* spell = cast->m_spellInfo;
+                bool fear = spell->Mechanic == MECHANIC_FEAR || spell->Mechanic == MECHANIC_CHARM
+                    || spell->Mechanic == MECHANIC_SLEEP;
+                for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+                    fear = fear || spell->EffectApplyAuraName[e] == SPELL_AURA_MOD_FEAR
+                        || spell->EffectApplyAuraName[e] == SPELL_AURA_MOD_CHARM
+                        || spell->EffectMechanic[e] == MECHANIC_SLEEP;
+                m->shFearCasting = m->shFearCasting || fear;
+            }
+            Unit* victim = foe->GetVictim();
+            Player* member = victim && victim->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(victim) : nullptr;
+            bool const inParty = member && (member == bot || (bot->GetGroup()
+                && bot->GetGroup()->SameSubGroup(bot, member)));
+            if (inParty && !PlayerbotAI::IsTank(member) && member->GetHealthPercent() <= 50.0f
+                && !partypos::IsBossLike(foe)) m->shEarthRescue = true;
+        }
+        m->shFireBurst = s.target && s.target->IsAlive() && s.target->GetHealthPercent() > 20.0f
+            && (partypos::IsBossLike(s.target) || engaged >= 3)
+            && !AttackAction::WaitingForTankThreat(ai, bot, s.target);
+        m->shFearFoe = m->shFearFoe || m->shFearCasting;
+    }
+
+    void ShSyncTotemSlot(BotMem* m, Snapshot& s, int slot)
+    {
+        Totem* totem = s.bot->GetTotem(TotemSlot(slot));
+        if (totem && totem->IsAlive())
+        {
+            m->totemObserved[slot] = totem->GetObjectGuid();
+            uint32 const id = totem->GetCreatedBySpellId();
+            if (id)
+            {
+                if (m->totemEntry[slot] != id || !m->totemCastAt[slot])
+                    m->totemCastAt[slot] = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                m->totemEntry[slot] = id;
+                m->totemExpireAt[slot] = WorldTimer::getMSTime() + totem->GetTotemDuration();
+                m->totemPos[slot][0] = totem->GetPositionX();
+                m->totemPos[slot][1] = totem->GetPositionY();
+                m->totemPos[slot][2] = totem->GetPositionZ();
+            }
+        }
+        else if (m->totemObserved[slot])
+        {
+            // An observed object died or was removed. Do not keep its guardian
+            // alive only in the planner's ledger until the original timeout.
+            m->totemObserved[slot].Clear();
+            m->totemEntry[slot] = m->totemExpireAt[slot] = m->totemCastAt[slot] = 0;
+        }
+    }
+
+    bool ShElementalTotemActive(PlayerbotAI* ai, BotMem* m, Snapshot& s, int slot, char const* name)
+    {
+        ShSyncTotemSlot(m, s, slot);
+        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        uint32 const now = WorldTimer::getMSTime();
+        return id && m->totemEntry[slot] == id && m->totemCastAt[slot] && m->totemExpireAt[slot] > now;
+    }
+
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
+        if (slot == TOTEM_SLOT_EARTH && m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem"))
+            return "tremor totem";
+        if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
+            return "grounding totem";
+        if (slot == TOTEM_SLOT_FIRE && ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
+            return "fire elemental totem";
+        if (ShElementalTotemActive(ai, m, s, slot, "earth elemental totem") && slot == TOTEM_SLOT_EARTH
+            && !(s.bot->IsInCombat() && m->shFearFoe))
+            return "earth elemental totem";
+        if (!c.preparing && s.bot->IsInCombat())
+        {
+            if (slot == TOTEM_SLOT_EARTH)
+            {
+                if (m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem")) return "tremor totem";
+                if (ShElementalTotemActive(ai, m, s, slot, "earth elemental totem")
+                    || (m->shEarthRescue && Ready(s.bot, SpellId(ai, s.bot, m, "earth elemental totem", false))))
+                    return "earth elemental totem";
+            }
+            if (slot == TOTEM_SLOT_FIRE
+                && (ShElementalTotemActive(ai, m, s, slot, "fire elemental totem")
+                    || (m->shFireBurst && Ready(s.bot, SpellId(ai, s.bot, m, "fire elemental totem", false)))))
+                return "fire elemental totem";
+        }
         // Searing/magma/nova can acquire enemies autonomously; defer those to combat.
         if (c.preparing && slot == TOTEM_SLOT_FIRE)
             return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : nullptr;
@@ -9121,10 +9543,6 @@ namespace ai
             switch (slot)
             {
                 case TOTEM_SLOT_EARTH:
-                    // 功能优先：自己吃到恐惧/迷惑就先插震颤图腾（解控 > 属性），否则石甲图腾
-                    if ((s.bot->isFeared() || s.bot->HasAuraType(SPELL_AURA_MOD_CONFUSE))
-                        && ShHasTotem(ai, m, s, "tremor totem"))
-                        return "tremor totem";
                     return "stoneskin totem";
                 case TOTEM_SLOT_FIRE:
                     // AOE 起手只放一次火元素新星（5 秒后自己炸），之后火焰槽回到熔岩图腾
@@ -9165,9 +9583,6 @@ namespace ai
             switch (slot)
             {
                 case TOTEM_SLOT_EARTH:
-                    if ((s.bot->isFeared() || s.bot->HasAuraType(SPELL_AURA_MOD_CONFUSE))
-                        && ShHasTotem(ai, m, s, "tremor totem"))
-                        return "tremor totem";               // 被控先解控（与元素萨同一条）
                     return c.restoMelee ? "strength of earth totem" : "stoneskin totem";
                 case TOTEM_SLOT_FIRE:
                     return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : "searing totem";
@@ -9188,8 +9603,14 @@ namespace ai
     {
         if (!wantId)
             return false;
+        ShSyncTotemSlot(m, s, slot);
+        bool const elemental = wantId == SpellId(ai, s.bot, m, "earth elemental totem", false)
+            || wantId == SpellId(ai, s.bot, m, "fire elemental totem", false);
+        if (elemental && m->totemEntry[slot] == wantId && m->totemExpireAt[slot] > now)
+            return false;
         int const refreshMs = int(TP(m, "totem_refresh_ms", 3000.0));
-        float const range = float(TP(m, "totem_range", 40.0));
+        float const range = wantId == SpellId(ai, s.bot, m, "tremor totem", false)
+            ? 30.0f : float(TP(m, "totem_range", 40.0));
 
         // ① 槽位没有登记过
         if (!m->totemEntry[slot])
@@ -9320,10 +9741,64 @@ namespace ai
         return true;
     }
 
+    bool ShTickFearProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    {
+        ShUpdateTotemThreat(ai, m, s, now);
+        if (!m->shFearFoe) return false;
+        uint32 const id = SpellId(ai, s.bot, m, "tremor totem", false);
+        bool const refreshForCast = m->shFearCasting && (!m->totemCastAt[TOTEM_SLOT_EARTH]
+            || WorldTimer::getMSTimeDiff(m->totemCastAt[TOTEM_SLOT_EARTH], now) >= 1000);
+        if ((!refreshForCast && !ShTotemNeed(ai, m, s, TOTEM_SLOT_EARTH, id, now))
+            || !Ready(s.bot, id)) return false;
+        if (s.bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            // Do not cancel a heal for routine maintenance. A hostile fear cast
+            // may preempt an offensive cast so the protection lands before fear.
+            Spell* cast = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!cast) cast = s.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!m->shFearCasting || !cast || IsPositiveSpell(cast->m_spellInfo)) return false;
+            s.bot->InterruptNonMeleeSpells(false);
+        }
+        return ShCastTotem(ai, m, s, TOTEM_SLOT_EARTH, "tremor totem", now);
+    }
+
+    bool ShTickGroundingProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    {
+        ShUpdateTotemThreat(ai, m, s, now);
+        if (!m->shSpellFoe || s.bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        uint32 const id = SpellId(ai, s.bot, m, "grounding totem", false);
+        if (!Ready(s.bot, id) || !ShTotemNeed(ai, m, s, TOTEM_SLOT_AIR, id, now)) return false;
+        return ShCastTotem(ai, m, s, TOTEM_SLOT_AIR, "grounding totem", now);
+    }
+
+    bool ShTickPartyHaste(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        if (!bot || bot->getClass() != CLASS_SHAMAN || !bot->GetGroup()
+            || !bot->IsInCombat() || s.casting || TP(m, "party_haste", 1.0) < 1.0
+            || bot->HasAura(2825) || bot->HasAura(32182))
+            return false;
+        for (char const* spell : { "heroism", "bloodlust" })
+        {
+            if (SpellId(ai, bot, m, spell, false) && TryCastSelf(ai, m, s, spell))
+            {
+                sLog.outError("[DPSFSM-SH-HASTE] %s cast=%s", bot->GetName(), spell);
+                return true;
+            }
+        }
+        return false;
+    }
+
     // 一次 tick 最多补**一个**图腾（占一个 GCD）。顺序：大地 → 火焰 → 水 → 空气。
     bool ShTickTotems(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, uint32 now)
     {
-        bool const twist = (c.enhance && c.twist);
+        ShUpdateTotemThreat(ai, m, s, now);
+        bool const twist = c.enhance && c.twist && !m->shSpellFoe;
+        if (!twist)
+        {
+            m->twistPhase = 0;
+            m->twistNextAt = 0;
+        }
         static int const kOrder[] = { TOTEM_SLOT_EARTH, TOTEM_SLOT_FIRE, TOTEM_SLOT_WATER, TOTEM_SLOT_AIR };
         for (int slot : kOrder)
         {
@@ -9540,7 +10015,7 @@ namespace ai
 
         Player* bot = s.bot;
         if (s.target != bot)
-            bot->SetFacingToObject(s.target);   // Acted/Hold 时引擎整 tick 不跑，朝向得自己转
+            ai::dpsfsm::FaceForCombat(bot, s.target);   // Acted/Hold 时引擎整 tick 不跑，朝向得自己转
 
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const safeNow = nowMs ? nowMs : 1;
@@ -9568,7 +10043,9 @@ namespace ai
         // ① 图腾优先（占一个 GCD）：空槽 / 快到期 / 换组 / 队伍走远
         // ------------------------------------------------------------------
         TickResult result = TickResult::Decline;
-        if (ShTickTotems(ai, m, s, c, safeNow))
+        if (ShTickPartyHaste(ai, m, s))
+            result = TickResult::Acted;
+        else if (ShTickTotems(ai, m, s, c, safeNow))
             result = TickResult::Acted;
 
         // ------------------------------------------------------------------
@@ -10554,6 +11031,7 @@ namespace ai
     //   等于 2 个 GCD，9 次变形 603 dps vs 0 次 723 dps）。代价只有法力 + 形态 1 秒冷却。
     bool DrPowerShift(PlayerbotAI* ai, BotMem* m, Snapshot& s, DrEnergyPhase const& p)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 const catId = SpellId(ai, s.bot, m, "cat form", false);
         if (!catId || !s.bot->HasSpell(catId))
             return false;
@@ -10618,6 +11096,14 @@ namespace ai
     // [DPSFSM-DRUID] 每 10 秒一条：
     //   猫：`spec=feral state= energy=<n> tick=<距下一跳ms> combo=<n> powershifts=<n> mana=<%>`
     //   鸟：`spec=balance state= dots=<n> mana=<%>`
+    bool DrPowerShiftForPolicy(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
+        DrEnergyPhase phase;
+        DrObserveEnergy(m, s, WorldTimer::getMSTime(), phase);
+        return DrPowerShift(ai, m, s, phase);
+    }
+
     void DrLogTick(PlayerbotAI* ai, BotMem* m, Snapshot& s, State st, DrEnergyPhase const& p)
     {
         uint32 const nowMs = WorldTimer::getMSTime();
@@ -10725,7 +11211,7 @@ namespace ai
         // 先转向：Acted/Hold 时引擎整 tick 不跑（与惩戒骑同一口径）。
         //   猫的每一手都要判朝向，不转就是 BAD_FACING 白字全丢。
         if (s.target && s.target != bot)
-            bot->SetFacingToObject(s.target);
+            ai::dpsfsm::FaceForCombat(bot, s.target);
 
         // 换目标 = 换一场战斗：只重置交战计时；累计 powershifts 保留（那是验收"真的变了"的数）
         if (s.target->GetObjectGuid() != m->drTarget)
@@ -11665,6 +12151,7 @@ namespace ai
     //      而"治疗术降级"要的正是**低级**强效治疗术。失败退避/朝向/记录口径与 CastChecked 一致。
     static bool HealCastId(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, char const* name, Unit* target)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!id || !Ready(s.bot, id))
             return false;
         time_t const now = time(nullptr);
@@ -11686,7 +12173,7 @@ namespace ai
                 return false; // Point/jump movement may be emergency avoidance: never cancel it to heal.
         }
         if (tgt != s.bot)
-            s.bot->SetFacingToObject(tgt);   // 核心的 CastSpellBody 会因"背对"先转向再放弃这一手
+            ai::dpsfsm::FaceForCombat(s.bot, tgt);   // 核心的 CastSpellBody 会因"背对"先转向再放弃这一手
 
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
         if (!ai->CanCastSpell(id, tgt, 0, false, nullptr, false, false, false, &res))
@@ -11716,7 +12203,7 @@ namespace ai
 
         if (tgt != s.bot)
         {
-            s.bot->SetFacingToObject(tgt);
+            ai::dpsfsm::FaceForCombat(s.bot, tgt);
             SpellCastResult const r2 = s.bot->CastSpell(tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
@@ -11791,6 +12278,8 @@ namespace ai
 
     // 解析当前 opening：patient / enemy / phase（1=pending 2=started 3=engaged）。
     // 返回 true = 这一 tick 允许（或继续）预读。
+    static bool PartyInCombat(Player* bot, bool includeVictim);
+
     static bool HealOpeningResolve(PlayerbotAI* ai, Player* bot, BotMem* m, uint32 now,
         Player*& patient, Unit*& enemy, uint8& phase)
     {
@@ -11824,6 +12313,12 @@ namespace ai
                 }
             }
         }
+
+        // Reserving a pull target is not incoming damage. The healer must finish
+        // preparation acknowledgments instead of starting a full-health heal
+        // while the tank is still waiting for that same preparation barrier.
+        if (tank && !tank->IsInCombat() && !started)
+            return false;
 
         // 实际接战优先于 pull target（坦克可能已经换手/被加怪）。
         if (tank && (tank->IsInCombat() || victim))
@@ -11862,17 +12357,18 @@ namespace ai
 
         // 目标/阶段变化：换目标 ⇒ 整段 opening 重来；阶段推进（pending→started→engaged）
         //   允许每个阶段各预读一次；阶段回退（新一轮 pull）⇒ 重置已用阶段。
+        bool const encounterOngoing = tank && (tank->IsInCombat() || PartyInCombat(bot, false));
         if (m->healOpeningEnemy != enemy->GetObjectGuid())
         {
             m->healOpeningEnemy = enemy->GetObjectGuid();
-            m->healOpeningUsedPhase = 0;
+            if (!encounterOngoing) m->healOpeningUsedPhase = 0;
             m->healOpeningAt = now;
             m->healOpeningPhase = 0;
             m->healOpeningLogged = false;
         }
         if (m->healOpeningPhase != phase)
         {
-            if (phase < m->healOpeningPhase)
+            if (!encounterOngoing && phase < m->healOpeningPhase)
                 m->healOpeningUsedPhase = 0;
             m->healOpeningPhase = phase;
             m->healOpeningAt = now;
@@ -11898,7 +12394,7 @@ namespace ai
         in.pullStarted = (phase == 2);
         in.tankEngaged = (phase == 3);
         in.tankFull = tankFull;
-        in.usedThisPhase = (m->healOpeningUsedPhase >= phase);
+        in.usedThisPhase = (m->healOpeningUsedPhase != 0);
         in.casting = false;                 // caller checks the real cast/GCD state
         in.gcd = false;
         in.inHealRange = inRange;
@@ -11962,6 +12458,10 @@ namespace ai
         if (!tgt || !tgt->IsAlive() || cur->m_targets.getUnitTarget() != tgt)
             return false;
 
+        if (cur->GetCastTime() <= 0
+            || cur->GetCastedTime() > uint32(cur->GetCastTime() / 2))
+            return false;
+
         uint64 damageSinceStart = 0;
         if (tgt->GetTypeId() == TYPEID_PLAYER)
         {
@@ -11986,7 +12486,7 @@ namespace ai
         bot->InterruptSpell(CURRENT_GENERIC_SPELL);
         p.active = false;
         p.opening = false;
-        m->healOpeningUsedPhase = 0; // Cancellation consumed no heal; keep preparing this pull.
+        // Keep this pull consumed; ordinary deficit-based healing remains available.
         m->healOpeningCancelAt = now;
         sLog.outError("[DPSFSM-HEAL-OPEN] %s cancel tgt=%s spell=%u remaining=%ums hp=%.0f%% dmg=0 (节蓝)",
             bot->GetName(), tgt->GetName(), p.spellId, in.remainingMs, in.targetHpPct);
@@ -12013,6 +12513,9 @@ namespace ai
         if (!id)
             return false;
         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
+        if (patient->GetHealthPercent() >= 99.0f
+            && !HealOpeningIncoming(patient, enemy, uint32(castMs > 0 ? castMs : 0)))
+            return false;
         int32 const theory = HealTheory(s.bot, patient, id);
         if (!HealCastId(ai, m, s, id, cfg->bigHeal, patient))
             return false;
@@ -12188,26 +12691,33 @@ namespace ai
         p.opening = false;
     }
 
-    // 汇总：[DPSFSM-HPS] 每 10 秒一条（hps = 估算有效量/窗口秒数，overheal = 估算溢出占比，
-    //   hpm = 每分钟有效治疗）。同样**是估算值**，与核心 botHealingDone 会有小差异。
+    // Ten-second core landing totals include direct heals, HoTs and attributed totems.
+    // Keep theory estimates separate so they cannot be mistaken for actual overheal.
     static void HealLogHps(BotMem* m, Snapshot& s, uint32 now)
     {
         if (!m->hpsWinStart)
         {
             m->hpsWinStart = now;
+            m->hpsCoreRawStart = s.bot->botHealingRaw;
+            m->hpsCoreEffectiveStart = s.bot->botHealingDone;
             return;
         }
         if (WorldTimer::getMSTimeDiff(m->hpsWinStart, now) < 10000)
             return;
 
         double const sec = double(WorldTimer::getMSTimeDiff(m->hpsWinStart, now)) / 1000.0;
-        double const hps = sec > 0.01 ? double(m->hpsWinEff) / sec : 0.0;
-        double const overPct = m->hpsWinTheory
-            ? 100.0 * double(m->hpsWinOver) / double(m->hpsWinTheory) : 0.0;
-        sLog.outError("[DPSFSM-HPS] %s hps=%.0f overheal=%.0f%% hpm=%.0f casts=%u eff=%u heal=%u",
-            s.bot->GetName(), hps, overPct, hps * 60.0, m->hpsWinCasts, m->hpsWinEff, m->hpsWinTheory);
+        uint64 const raw = s.bot->botHealingRaw >= m->hpsCoreRawStart ? s.bot->botHealingRaw - m->hpsCoreRawStart : 0;
+        uint64 const effective = s.bot->botHealingDone >= m->hpsCoreEffectiveStart ? s.bot->botHealingDone - m->hpsCoreEffectiveStart : 0;
+        double const hps = sec > 0.01 ? double(effective) / sec : 0.0;
+        double const overPct = raw > effective ? 100.0 * double(raw - effective) / double(raw) : 0.0;
+        sLog.outError("[DPSFSM-HPS] %s hps=%.0f overheal=%.0f%% hpm=%.0f casts=%u eff=%llu heal=%llu estimate_eff=%u estimate_heal=%u mana=%u/%u",
+            s.bot->GetName(), hps, overPct, hps * 60.0, m->hpsWinCasts,
+            (unsigned long long)effective, (unsigned long long)raw, m->hpsWinEff, m->hpsWinTheory,
+            s.bot->GetPower(POWER_MANA), s.bot->GetMaxPower(POWER_MANA));
 
         m->hpsWinStart = now;
+        m->hpsCoreRawStart = s.bot->botHealingRaw;
+        m->hpsCoreEffectiveStart = s.bot->botHealingDone;
         m->hpsWinEff = m->hpsWinTheory = m->hpsWinOver = m->hpsWinCasts = 0;
     }
 
@@ -12816,6 +13326,24 @@ namespace ai
     //   自然迅捷 + 治疗之触（**必须切出树形态**，放完由 Prep 切回来）。
     //   宁静 = 可预见的持续团队伤害窗口；激活给自己、约 15% 蓝就开（不要等见底）。
     // ==========================================================================
+    static double HealIncomingHot(Unit* target, double seconds)
+    {
+        if (!target || seconds <= 0.0) return 0.0;
+        double heal = 0.0;
+        for (Aura* aura : target->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
+        {
+            Unit* caster = aura->GetCaster();
+            Modifier const* mod = aura->GetModifier();
+            if (!caster || !mod->periodictime || mod->m_amount <= 0) continue;
+            double const left = aura->GetAuraDuration() < 0 ? seconds
+                : std::min(seconds, double(aura->GetAuraDuration()) / 1000.0);
+            uint32 const amount = target->SpellHealingBonusTaken(caster, aura->GetSpellProto(),
+                aura->GetEffIndex(), uint32(mod->m_amount), DOT, aura->GetStackAmount());
+            heal += double(amount) * left * 1000.0 / double(mod->periodictime);
+        }
+        return heal;
+    }
+
     static ai::dpsfsm::TickResult TickHealHot(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                                               std::vector<HealTgt> const& list, uint32 now)
     {
@@ -12954,8 +13482,8 @@ namespace ai
             {
                 if (!h.tank)
                     continue;
-                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec)
-                    / double(h.maxHp ? h.maxHp : 1);
+                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec
+                    + HealIncomingHot(h.u, leadSec)) / double(h.maxHp ? h.maxHp : 1);
                 bool const want = (h.hpPct < tankPct) || (h.rate > 0.5f && predictedPct < tankPct);
                 if (!want)
                     break;
@@ -13019,8 +13547,8 @@ namespace ai
 
             for (HealTgt const& h : sorted)
             {
-                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec)
-                    / double(h.maxHp ? h.maxHp : 1);
+                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec
+                    + HealIncomingHot(h.u, leadSec)) / double(h.maxHp ? h.maxHp : 1);
                 // 预铺：预计会更低就先铺；HoT 剩余还够就等（不重复铺同一条 HoT）
                 if (predictedPct >= raidPct && h.hpPct >= raidPct)
                     continue;
@@ -13071,6 +13599,41 @@ namespace ai
     // HealCore 主入口（mode=5：神圣牧 / 戒律牧 / 神圣骑 / 恢复萨 / 恢复德）
     //   五治疗共用这套骨架；差异全在 HealCfgFor() 那张表 + 奶德的 hotModel 分支。
     // ==========================================================================
+    static bool HealCancelRedundantCast(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        HealCfg const* cfg, std::vector<HealTgt> const& patients)
+    {
+        HealPending& p = m->healPending;
+        if (!p.active || !cfg || p.theory <= 0) return false;
+        Spell* cur = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cur || !cur->m_spellInfo || cur->m_spellInfo->Id != p.spellId
+            || cur->getState() != SPELL_STATE_CASTING) return false;
+        if (cur->GetCastTime() <= 0
+            || cur->GetCastedTime() > uint32(cur->GetCastTime() / 2)) return false;
+        auto named = [&](char const* name) { return name && std::string(p.name) == name; };
+        bool const direct = named(cfg->bigHeal) || named(cfg->flashHeal) || named(cfg->filler);
+        if (!direct) return false; // Never cancel a group heal or HoT based on one patient.
+        for (HealTgt const& h : patients)
+        {
+            if (!h.u || h.u->GetObjectGuid() != p.tgt || cur->m_targets.getUnitTarget() != h.u) continue;
+            ai::dpsfsm::policy::DirectHealCancelInput in;
+            in.singleTargetDirect = true;
+            in.remainingMs = cur->GetCastedTime();
+            in.targetHpPct = h.hpPct;
+            in.expectedHeal = float(p.theory);
+            in.projectedDeficit = float(h.maxHp - h.hp) + std::max(0.0f, h.rate) * float(in.remainingMs) / 1000.0f;
+            Unit* enemy = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(m->healOpeningEnemy) : nullptr;
+            in.imminentDamage = HealOpeningIncoming(h.u, enemy, in.remainingMs);
+            if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
+            s.bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+            p.active = p.opening = false;
+            sLog.outError("[DPSFSM-HEAL-CANCEL] %s tgt=%s spell=%u hp=%.0f%% remaining=%u deficit=%.0f heal=%d",
+                s.bot->GetName(), h.u->GetName(), p.spellId, h.hpPct, in.remainingMs, in.projectedDeficit, p.theory);
+            return true;
+        }
+        (void)ai;
+        return false;
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -13078,6 +13641,8 @@ namespace ai
         if (!cfg)
             return TickResult::Decline;
         uint32 const now = HealSafeNow();
+        if (!s.casting && s.bot->IsInCombat() && UseManaPotion(m, s))
+            return TickResult::Acted;
 
         // [2026-11-08] 开场预读的取消必须发生在任何 `s.casting` 早退之前：
         //   旧全局 casting/GCD 门在 heal 派发前就 return，取消逻辑永远跑不到。
@@ -13118,6 +13683,9 @@ namespace ai
             if (cfg->hotModel)
                 HealLogHot(ai, m, s, cfg, list, now);
         }
+
+        if (s.casting && HealCancelRedundantCast(ai, m, s, cfg, list))
+            return TickResult::Acted;
 
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
@@ -13223,6 +13791,9 @@ namespace ai
                 return TickResult::Acted;
             return TickResult::Decline;
         }
+
+        if (!emergencyPending && ShTickPartyHaste(ai, m, s))
+            return TickResult::Acted;
 
         if (role != 2 && !emergencyPending && HealTryDispel(ai, m, s, cfg, list))
             return TickResult::Acted;
@@ -13777,6 +14348,7 @@ namespace ai
     //   重定向时这条直接生效），失败由调用方回落到真实语义，并留一条 30 秒节流的诊断。
     bool PalCastOnEnemyRaw(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* enemy)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!m || !s.bot || !enemy || !enemy->IsAlive())
             return false;
         uint32 const id = SpellId(ai, s.bot, m, name, false);
@@ -13878,6 +14450,7 @@ namespace ai
     //   （核心 `Unit::CastSpell(self)`），失败按 10 秒节流记一条**带 result 码**的诊断。
     bool PalCastSelfRaw(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
+        if (!ai || ai->SkillIssuedThisTick()) return false;
         if (!m || !s.bot)
             return false;
 #ifndef MANGOSBOT_TWO
@@ -14045,6 +14618,75 @@ namespace ai
         return bot->Attack(tgt, melee);
     }
 
+    static Unit* TankInterceptPending(PlayerbotAI* ai, BotMem* m)
+    {
+        if (!ai || !m || !m->tankInterceptStartedAt)
+            return nullptr;
+        Player* bot = ai->GetBot();
+        Unit* target = ai->GetUnit(m->tankInterceptTarget);
+        Unit* victim = target ? target->GetVictim() : nullptr;
+        uint32 const now = WorldTimer::getMSTime();
+        bool const valid = bot && bot->IsAlive() && target && target->IsAlive()
+            && target->IsInWorld() && target->IsInMap(bot) && target->IsInCombat()
+            && victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)
+            && !PlayerbotAI::IsTank(static_cast<Player*>(victim))
+            && bot->GetDistance(target) >= 8.0f && bot->GetDistance(target) <= 25.0f
+            && WorldTimer::getMSTimeDiff(m->tankInterceptStartedAt, now) < 2500;
+        if (valid)
+            return target;
+        m->tankInterceptTarget = ObjectGuid();
+        m->tankInterceptStartedAt = 0;
+        return nullptr;
+    }
+
+    static bool TankRescueIntercept(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    {
+        if (TankKindOf(ai, m) != TankKind::WarriorProt || !target)
+            return false;
+        uint32 const raw = WorldTimer::getMSTime();
+        uint32 const now = raw ? raw : 1;
+        uint32 const intercept = SpellId(ai, s.bot, m, "intercept", false);
+        bool const pending = TankInterceptPending(ai, m) != nullptr;
+        if (!pending)
+        {
+            Unit* victim = target->GetVictim();
+            if (!target->IsInCombat() || !victim || victim == s.bot
+                || victim->GetTypeId() != TYPEID_PLAYER || !s.bot->IsFriend(victim)
+                || PlayerbotAI::IsTank(static_cast<Player*>(victim))
+                || s.bot->GetDistance(target) < 8.0f || s.bot->GetDistance(target) > 25.0f
+                || !s.bot->IsWithinLOSInMap(target, true)
+                || !Ready(s.bot, intercept) || s.rage < SpellCost(ai, m, "intercept")
+                || (m->tankInterceptAttemptAt && WorldTimer::getMSTimeDiff(m->tankInterceptAttemptAt, now) < 5000))
+                return false;
+            m->tankInterceptTarget = target->GetObjectGuid();
+            m->tankInterceptStartedAt = now;
+            m->tankInterceptAttemptAt = now;
+        }
+        TankFocusTarget(ai, m, s, target);
+        if (s.bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE)
+        {
+            if (TryCastSelf(ai, m, s, "berserker stance"))
+                return true;
+        }
+        else if (TryCast(ai, m, s, "intercept", target))
+        {
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+            ++m->tankPickups;
+            return true;
+        }
+        else if (s.bot->HasGCD(nullptr))
+        {
+            HoldWait(m, "rescue-intercept-stance");
+            return true;
+        }
+        // Not executable after the stance change (resource loss/blocked path):
+        // end this attempt; ordinary upkeep restores defensive stance.
+        m->tankInterceptStartedAt = 0;
+        m->tankInterceptTarget = ObjectGuid();
+        return false;
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -14055,12 +14697,8 @@ namespace ai
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const now = nowMs ? nowMs : 1;
         TankSampleTaken(m, bot, now);
-        // [2026-11-02 站长口径] **坦克的准备/维护也走唯一入口**（与 DPS/治疗同一张表）：
-        //   防御姿态 / 巨熊形态 / 正义之怒 / 神圣之盾 / 光环这些"掉了就补"的项由 `TickUpkeep()` 负责，
-        //   补上了就占这一手返回；**没补上就继续原来的仇恨/生存/嘲讽/加怪逻辑**（一行都没动，
-        //   所以补不出来绝不会卡住坦克循环 —— 原来的 `State::Prep` 兜底也是这个语义）。
-        if (TickUpkeep(ai, m, s) == TickResult::Acted)
-            return TickResult::Acted;
+        // Evaluate rescue/pickup before optional upkeep; required tank form is
+        // still admitted by Prep below, while ordinary buffs cannot delay rescue.
         // [2026-11-01 站长口径·防护骑] 可选技能 id 一次结算（见 PalOptionalIds()）
         if (kind == TankKind::PaladinProt)
             PalOptionalIds(ai, m);
@@ -14093,6 +14731,10 @@ namespace ai
                 ++onMe;
                 continue;
             }
+            Unit* const existingVictim = u->GetVictim();
+            if (existingVictim && existingVictim->GetTypeId() == TYPEID_PLAYER
+                && PlayerbotAI::IsTank(static_cast<Player*>(existingVictim)))
+                continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
             float const mine = u->getThreatManager().getThreat(bot);
             float const d = bot->GetDistance(u);
@@ -14147,17 +14789,33 @@ namespace ai
         bool const expectedDying = (m->tankDmgRate > 0.0f && projected <= floorHp);
         bool const veryLow = (bot->GetHealthPercent() <= float(TP(m, "tank_surv_emerg", 20.0)));
 
+        bool const survivalNeeded = (bot->IsInCombat() || !adds.empty()) && (expectedDying || veryLow);
+        if (survivalNeeded)
+        {
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+        }
+        else if (Unit* pending = TankInterceptPending(ai, m))
+        {
+            if (TankRescueIntercept(ai, m, s, pending))
+                return m->castThisTick ? TickResult::Acted : TickResult::Hold;
+        }
+
         State st = State::Maintain;
-        if (adds.empty())
+        if (survivalNeeded)
+            st = State::Survival;
+        else if (adds.empty())
             st = State::Idle;
         else if (needPrep)
             st = State::Prep;
-        else if (expectedDying || veryLow)
-            st = State::Survival;
         else if (fresh || (tankPickupAdds >= 1.0 && rescue))
             st = State::Pickup;
         else if (lost)
             st = State::Taunt;
+
+        if ((st == State::Prep || st == State::Maintain)
+            && TickUpkeep(ai, m, s) == TickResult::Acted)
+            return TickResult::Acted;
 
         char const* tauntName = (kind == TankKind::WarriorProt) ? "taunt" : "growl";
         bool acted = false;
@@ -14182,6 +14840,8 @@ namespace ai
                 {
                     if (CastFirst(ai, m, s, { "shield wall" })) { ++m->tankSurvivals; acted = true; }
                     else if (CastFirst(ai, m, s, { "last stand" })) { ++m->tankSurvivals; acted = true; }
+                    else if (bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE)
+                        acted = TryCastSelf(ai, m, s, "defensive stance");
                 }
                 else if (kind == TankKind::PaladinProt)
                 {
@@ -14238,6 +14898,11 @@ namespace ai
                 // [2026-11-08] 焦点必须 snapshot 与实际 victim 同时切（见 `TankFocusTarget()`）：
                 //   原来只写 `s.target`，距离/血量还是上一只怪的读数、白字还打在旧目标上。
                 TankFocusTarget(ai, m, s, pick);
+                if (TankRescueIntercept(ai, m, s, pick))
+                {
+                    acted = true;
+                    break;
+                }
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
                 if (pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
@@ -14266,7 +14931,9 @@ namespace ai
                 //    CD 中就审判（10 秒、不吃蓝），再不行回落到嘲讽（上面 ① 已经试过一次）。
                 if (kind == TankKind::WarriorProt)
                 {
-                    if (CastFirst(ai, m, s, { "shoot", "throw" }, pick)) { ++m->tankPickups; acted = true; }
+                    if (!bot->IsInCombat() && !pick->IsInCombat()
+                        && CastFirst(ai, m, s, { "shoot", "throw" }, pick))
+                    { ++m->tankPickups; acted = true; }
                 }
                 else if (kind == TankKind::PaladinProt)
                 {
@@ -14289,6 +14956,11 @@ namespace ai
                 }
                 // [2026-11-08] 焦点切到"正在打别人的那只"，snapshot 三项 + 实际 victim 一起同步。
                 TankFocusTarget(ai, m, s, lost);
+                if (TankRescueIntercept(ai, m, s, lost))
+                {
+                    acted = true;
+                    break;
+                }
                 // **只对"确实在打别人"的目标嘲讽**（站点口径：对已经在自己身上的目标无效）
                 if (kind == TankKind::PaladinProt)
                 {
@@ -14344,11 +15016,41 @@ namespace ai
 
             if (kind == TankKind::WarriorProt)
             {
-                // 群拉优先：顺劈/雷霆让**每只怪**都吃到仇恨（站长口径），而不是只堆主目标
-                if (aoe && rage >= SpellCost(ai, m, "cleave") && CastFirst(ai, m, s, { "cleave" }))
+                // Maintain mitigation on engaged enemies, including a single boss.
+                // A queued next-swing cleave must not starve these GCD actions.
+                auto debuffRadius = [&](char const* name) -> float
+                {
+                    uint32 const id = SpellId(ai, bot, m, name, false);
+                    SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
+                    float radius = 0.0f;
+                    if (spell)
+                        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                            if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
+                                radius = std::max(radius, GetSpellRadius(entry));
+                    return radius;
+                };
+                float const thunderRadius = debuffRadius("thunder clap");
+                float const demoRadius = debuffRadius("demoralizing shout");
+                bool needThunder = false, needDemo = false;
+                auto considerDebuffs = [&](Unit* enemy)
+                {
+                    if (!enemy || !enemy->IsAlive() || !enemy->IsInCombat()) return;
+                    float const distance = bot->GetDistance(enemy);
+                    if (thunderRadius > 0.0f && distance <= thunderRadius && TargetAuraRemain(ai, bot, m, "thunder clap", enemy) <= 3000)
+                        needThunder = true;
+                    if (demoRadius > 0.0f && distance <= demoRadius && TargetAuraRemain(ai, bot, m, "demoralizing shout", enemy) <= 3000)
+                        needDemo = true;
+                };
+                considerDebuffs(s.target);
+                for (Unit* enemy : adds) considerDebuffs(enemy);
+                if (needThunder && TP(m, "tank_thunder_clap", 1.0) >= 1.0
+                    && rage >= SpellCost(ai, m, "thunder clap")
+                    && CastSelfCentered(ai, m, s, "thunder clap"))
                     acted = true;
-                else if (aoe && TP(m, "tank_thunder_clap", 1.0) >= 1.0
-                    && rage >= SpellCost(ai, m, "thunder clap") && CastFirst(ai, m, s, { "thunder clap" }))
+                else if (needDemo && rage >= SpellCost(ai, m, "demoralizing shout")
+                    && CastSelfCentered(ai, m, s, "demoralizing shout"))
+                    acted = true;
+                else if (aoe && rage >= SpellCost(ai, m, "cleave") && TrySwing(ai, m, s, "cleave"))
                     acted = true;
                 // 单体仇恨：盾猛(6s) → 复仇(5s) → 盾牌格挡(提高格挡/复仇触发) → 破甲/毁灭打击
                 else if (CastFirst(ai, m, s, { "shield slam" }))
@@ -15076,6 +15778,8 @@ namespace ai
             // ---------------- 战士：姿态（按专精）→ 战斗怒吼（防护加盾牌格挡）----------------
             case CLASS_WARRIOR:
             {
+                if (TankInterceptPending(ai, m))
+                    return TickResult::Decline;
                 if (m->spec == Spec::Protection)
                 {
                     if (bot->GetShapeshiftForm() == FORM_DEFENSIVESTANCE)
@@ -15653,13 +16357,20 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "request-existing-party-combat", true, 1, 1);
         uint32 const now = WorldTimer::getMSTime();
         if (!CombatPrepActive(bot, m, now ? now : 1))
-            return TraceAdmissionDecision(ai, target, "request-no-active-prep", false, 1, 0, 0);
+        {
+            // A manual pull after follow/reset has no autonomous route reservation.
+            // Reserve its exact target now; spell execution still waits for the
+            // same party preparation acknowledgments in CanExecutePreparedPull.
+            PrepareForPull(ai, target, 0);
+            if (!CombatPrepActive(bot, m, now ? now : 1))
+                return TraceAdmissionDecision(ai, target, "request-no-active-prep", false, 1, 0, 0);
+        }
         if (m->prepDriver != bot->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "request-driver-mismatch", false, 1, 0, 1);
         if (m->prepTarget != target->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "request-target-mismatch", false, 1, 0, 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage);
-        return TraceAdmissionDecision(ai, target, ready ? "request-prepared" : "request-prep-pending", ready, 1, 0, 1);
+        return TraceAdmissionDecision(ai, target, ready ? "request-prepared" : "request-prep-reserved", true, 1, 0, 1);
     }
 
     bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target)
@@ -15697,16 +16408,45 @@ namespace ai
         return FsmAdmissionEligible(bot, Mem(bot->GetGUIDLow()));
     }
 
+    bool DeferEngineFormAction(PlayerbotAI* ai, std::string const& name)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld())
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->insideFsm || !OwnsMaintenance(ai))
+            return false;
+        if (bot->getClass() == CLASS_WARRIOR)
+            return name == "battle stance" || name == "defensive stance" || name == "berserker stance";
+        if (bot->getClass() != CLASS_DRUID)
+            return false;
+        if (name == "bear form" || name == "dire bear form" || name == "cat form"
+            || name == "moonkin form" || name == "tree of life")
+            return true;
+        // Native caster-form prerequisites must not strip a fighting tank.
+        // Out-of-combat resurrection remains available; FSM recovery and
+        // encounter support run insideFsm and can intentionally leave form.
+        return bot->IsInCombat() && TankKindOf(ai, m) == TankKind::Bear
+            && (name == "caster form" || name == "balance caster form"
+                || name == "restoration caster form" || name == "balance or restoration caster form");
+    }
+
     bool DeferEngineShortPreparation(PlayerbotAI* ai, uint32 spellId)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot || !spellId || !bot->IsAlive() || !bot->IsInWorld()
-            || !bot->GetMap()->IsDungeon()
-            || bot->IsInCombat() || bot->GetVictim())
+        if (!bot || !spellId || !bot->IsAlive() || !bot->IsInWorld())
             return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m->insideFsm)
             return false; // This extra ownership gate applies only to native engine callers.
+        // Persistent combat forms belong to FSM maintenance on every map and
+        // in every combat state, including the caster window for drinks/buffs.
+        for (char const* name : { "battle stance", "defensive stance", "berserker stance",
+            "bear form", "dire bear form", "cat form", "moonkin form", "tree of life" })
+            if (spellId == SpellId(ai, bot, m, name, false) && DeferEngineFormAction(ai, name))
+                return true;
+        if (!bot->GetMap()->IsDungeon() || bot->IsInCombat() || bot->GetVictim())
+            return false;
         bool derived = false;
         if (ResolveMode(m, derived) != DecisionMode::Fsm || TP(m, "prep_enable", 1.0) < 1.0)
             return false;
@@ -15722,7 +16462,7 @@ namespace ai
             "seal of vengeance", "seal of the crusader", "seal of justice", "seal of light",
             "strength of earth totem", "stoneskin totem", "tremor totem", "totem of wrath",
             "windfury totem", "grace of air totem", "wrath of air totem",
-            "searing totem", "magma totem", "fire nova totem", "fire elemental totem"
+            "searing totem", "magma totem", "fire nova totem", "fire elemental totem", "earth elemental totem"
         };
         uint32 const first = sSpellMgr.GetFirstSpellInChain(spellId);
         for (char const* name : names)
@@ -15812,12 +16552,12 @@ namespace ai
     // 本函数是唯一入口，**不新造选目标逻辑**：
     //   · 发现：`CountHostilesNear()`（现成的 `possible targets` 过滤 + 实例级共享扫描）。
     //     刚召唤/刚刷出来的怪一旦进网格就能被扫到，不需要它先"进我的 AI 目标视野"；
-    //   · 范围：30 码内；没在打人的怪只有贴到 `kNearRange`（15 码）内才抢
-    //     —— 不把房间另一头/下一坨怪拉过来；
-    //   · 威胁口径：优先"本次战斗里已经在打人/被我们打"的（`IsEngagedHostile()`），同档取最近的；
+    //   · 范围60码；未交战普通目标仍限近身15码，prio5激活引导装置按交战处理。
+    //   · 骷髅始终最高集火；同档自动目标保持稳定，已抢占过的目标仍可重新接管。
+    //   · 威胁口径：同档优先已交战目标，再取最近候选；
     //   · 仇恨门：**直接调 `AttackAction::WaitingForTankThreat()`**（与 AttackAction 同一份实现），
     //     所以"普通 prio5 不等坦克、精英 prio5 仍等坦克"这条口径天然一致，绕不过去；
-    //   · 记账：`m->prio5Preempted` 里的目标不再抢（每个目标只抢一次 ⇒ 不抖）；
+    //   · 记账仅作诊断，防抖依靠当前最高目标保持，不以整场一次性抑制阻止恢复转火；
     //   · 换目标走 `bot->Attack()`（= 引擎/真人点"攻击"的那条路径），近战 `melee=true`、
     //     远程 `false`；并同步 `current target`/`old target` 两个 AI 值（`AttackAction::Attack()`
     //     同一份额账）—— 否则引擎下一拍会按它自己的旧值把 victim 换回去；
@@ -15852,7 +16592,7 @@ namespace ai
         }
 
         // 发现半径 / 近身豁免：常量，**不新增配置键**（与 pack30、nearby_range 默认值同量级）。
-        float const kScanRange = 30.0f;
+        float const kScanRange = 60.0f;
         float const kNearRange = 15.0f;
 
         Unit* victim = bot->GetVictim();
@@ -15875,29 +16615,35 @@ namespace ai
                 continue;
 
             ObjectGuid const guid = u->GetObjectGuid();
-            if (m->prio5Preempted.count(guid))
-                continue;                       // 这只已经抢过：不再抢（防抖动）
 
             float const dist = bot->GetDistance(u);
             if (dist > kScanRange)
                 continue;
 
-            bool const engaged = IsEngagedHostile(u);
+            bool const mandatory = PossibleAttackTargetsValue::PriorityRankOf(u) >= 5
+                || policy::IsCuratorFlare(u->GetEntry());
+            bool const engaged = IsEngagedHostile(u)
+                || (mandatory && u->IsNonMeleeSpellCasted(false, false, true));
             if (!engaged && dist > kNearRange)
-                continue;                       // 没在打人、又离得远：不拉
+                continue;
+            if (!bot->CanAttack(u)) continue;
 
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
-            if (tier < 5)
-                continue;                       // 只有 tier>=5 才抢
+            bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
+            bool const currentSkull = victim && PossibleAttackTargetsValue::IsSkullMarked(victim, bot);
+            if (tier < 5 || currentSkull
+                || (victim && PossibleAttackTargetsValue::ThreatTier(victim, bot) >= tier && !skull))
+                continue;
 
             // 仇恨门：与 AttackAction 完全同一份实现（精英 prio5 在这里仍然被拦下）。
             if (AttackAction::WaitingForTankThreat(ai, bot, u))
                 continue;
 
             // 排序：先"已经在打人/被我们打"的（即时威胁），同档取最近的。
-            bool const better = !pick
-                || (engaged && !pickEngaged)
-                || (engaged == pickEngaged && dist < pickDist);
+            bool const pickSkull = pick && PossibleAttackTargetsValue::IsSkullMarked(pick, bot);
+            bool const better = !pick || (skull && !pickSkull)
+                || (skull == pickSkull && ((engaged && !pickEngaged)
+                    || (engaged == pickEngaged && dist < pickDist)));
             if (better)
             {
                 pick = u;
@@ -15912,27 +16658,34 @@ namespace ai
         {
             uint32 const nowFocus = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             Unit* const focus = GetGroupFocus(bot->GetMap(), nowFocus, 3000);
-            if (focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
+            if (!pick && focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
                 && focus != bot->GetVictim()
+                && PossibleAttackTargetsValue::ThreatTier(focus, bot) >= 5
+                && (!victim || (!PossibleAttackTargetsValue::IsSkullMarked(victim, bot)
+                    && (PossibleAttackTargetsValue::ThreatTier(focus, bot) > PossibleAttackTargetsValue::ThreatTier(victim, bot)
+                        || PossibleAttackTargetsValue::IsSkullMarked(focus, bot))))
                 && bot->GetDistance(focus) <= kScanRange
                 && !AttackAction::WaitingForTankThreat(ai, bot, focus))
             {
-                if (!bot->IsMounted())
-                {
-                    bool const followMelee = IsMeleeSpec(m->spec);
-                    if (bot->Attack(focus, followMelee) && bot->GetVictim() == focus)
-                    {
-                        s.target = focus;
-                        s.targetHp = focus->GetHealthPercent();
-                        s.dist = bot->GetDistance(focus);
-                        return true;
-                    }
-                }
+                pick = focus;
+                pickTier = PossibleAttackTargetsValue::ThreatTier(focus, bot);
+                pickDist = bot->GetDistance(focus);
+                pickEngaged = IsEngagedHostile(focus);
             }
         }
 
         if (!pick)
+        {
+            if (victim && PossibleAttackTargetsValue::ThreatTier(victim, bot) >= 5)
+                ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", victim->GetObjectGuid());
             return false;
+        }
+
+        bot->InterruptNonMeleeSpells(false);
+        bot->GetMotionMaster()->Clear(false);
+        bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+        ai->StopMoving();
+        m->lastDecisionMs = 0;
 
         // 骑乘状态 `Unit::Attack()` 直接返回 false（与 EngageScenarioTarget 同一处置）。
         if (bot->IsMounted())
@@ -15981,6 +16734,7 @@ namespace ai
 
         // 同一 tick 立刻按新目标重建快照：后面的专精派发照原语义出手（不改 castThisTick）。
         BuildSnapshot(ai, m, s);
+        CommandPetAttack(s);
         return true;
     }
 
@@ -16024,7 +16778,7 @@ namespace ai
     {
         if (!ai || !m || !bot)
             return false;
-        if (m->healPending.active && m->healPending.opening)
+        if (m->healPending.active)
             return true;
         if (bot->IsInCombat() || bot->GetVictim())
             return true;
@@ -16088,6 +16842,93 @@ namespace ai
         }
     }
 
+    static void TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat()) return;
+        // The outer survival hook is still an FSM decision. Keep its instant
+        // protection on the same native cast/budget path without releasing movement.
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore { BotMem* mem; bool previous; ~Restore() { mem->insideFsm = previous; } } restore{m, previous};
+        Snapshot support;
+        support.bot = bot;
+        support.target = bot->GetVictim();
+        uint32 const now = WorldTimer::getMSTime();
+        ShTickGroundingProtection(ai, m, support, now ? now : 1);
+    }
+
+    bool TickSurvival(PlayerbotAI* ai)
+    {
+        if (!OwnsMaintenance(ai) || !ai->CanMove()) return false;
+        Player* bot = ai->GetBot();
+        BotMem* m = Mem(bot->GetGUIDLow());
+        // Escape is a combat decision, not ordinary formation maintenance.
+        // Run before rotations/cast gates so melee cannot chase back into a
+        // live aura hazard, and a cast cannot freeze a bot inside it.
+        if (bot->IsInCombat())
+        {
+            HostileAoeValue::RegisterHostileAoeHazards(ai, true);
+            if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+            {
+                MoveAwayFromHazard escape(ai);
+                escape.SetReaction(true);
+                Event escapeEvent;
+                if (escape.isPossible() && escape.Execute(escapeEvent))
+                {
+                    bot->InterruptNonMeleeSpells(false);
+                    TickSurvivalInstants(ai, m, bot);
+                    m->holdThisTick = true;
+                    return true;
+                }
+                // If rooted or no safe route exists, retain defensive/healing
+                // decisions. Approach/get-behind independently reject hazards.
+            }
+        }
+
+        // Configured source-area casts own movement until the cast ends:
+        // escape a radius or reach genuine LOS cover, then stop without re-chasing.
+        if (castavoid::Tick(ai))
+        {
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
+
+        // Epoch Hunter's cone is not a ground hazard. Resolve explicit
+        // facing safety before spell/GCD gates, including healers mid-cast.
+        if (bot->IsInCombat() && !PlayerbotAI::IsTank(bot) && bot->GetGroup())
+        {
+            Unit* breathBoss = nullptr;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref && !breathBoss; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInMap(bot)) continue;
+                for (Unit* attacker : member->getAttackers())
+                    if (attacker && attacker->IsAlive()
+                        && (attacker->GetEntry() == 18096 || attacker->GetEntry() == 20531))
+                    { breathBoss = attacker; break; }
+            }
+            if (breathBoss)
+            {
+                if (partypos::EpochBreathUnsafe(breathBoss, bot->GetPositionX(), bot->GetPositionY())
+                    && partypos::Compute(bot))
+                {
+                    MoveToPartySlotAction evade(ai);
+                    evade.SetReaction(true);
+                    Event evadeEvent;
+                    if (evade.isPossible() && evade.Execute(evadeEvent))
+                    {
+                        bot->InterruptNonMeleeSpells(false);
+                        m->holdThisTick = true;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -16145,6 +16986,13 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
+            if (!healSpec && !PlayerbotAI::IsTank(bot))
+            {
+                Snapshot priority;
+                priority.bot = bot;
+                priority.target = bot->GetVictim();
+                (void)TryPriorityFivePreempt(ai, m, priority);
+            }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
             // or defensive mechanic together with offense. The executor rechecks harmful
@@ -16153,11 +17001,59 @@ namespace ai
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
                 dpsfsm::SuspendOffense(bot);
 
+            if (TickSurvival(ai)) return true;
+
             // Necessary strategy behavior precedes rotations, healing, offensive threat hold
             // and rotation throttling. The constrained engine executor admits mechanics and
             // support only; spell-level isPossible owns GCD/CC checks, not this global gate.
+            if (SeparateOverload(ai, m, bot))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            // After immediate escape, reserve a ready protection totem before
+            // ordinary mechanism prerequisites can consume every update.
+            if (bot->getClass() == CLASS_SHAMAN && bot->IsInCombat())
+            {
+                Snapshot support;
+                support.bot = bot;
+                support.target = bot->GetVictim();
+                uint32 const totemNow = WorldTimer::getMSTime();
+                if (ShTickFearProtection(ai, m, support, totemNow ? totemNow : 1)
+                    || ShTickGroundingProtection(ai, m, support, totemNow ? totemNow : 1)) return true;
+            }
+
             if (TryBossMechanicDecision(ai, m))
                 return true;
+
+            if (PlayerbotAI::IsTank(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+
+            if (bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+            {
+                Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+                if (!target) target = bot->GetVictim();
+                if (CorrectOffensivePosition(ai, m, bot, target))
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+            }
+
+            if (bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
+            {
+                Unit* rangedTarget = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+                if (!rangedTarget) rangedTarget = bot->GetVictim();
+                if (HunterCorrectRange(ai, m, bot, rangedTarget))
+                {
+                    bot->InterruptNonMeleeSpells(false);
+                    m->holdThisTick = true;
+                    return true;
+                }
+            }
 
             // ==================================================================
             // [2026-11-08] **治疗派发上移**：治疗有活就先跑 HealCore。
@@ -16168,6 +17064,24 @@ namespace ai
             {
                 if (DispatchHealFsm(ai, m, bot))
                     return true;
+            }
+
+            // Native non-combat resurrection owns this recovery window. In particular,
+            // do not reapply shadowform/buffs between the engine's remove-form
+            // prerequisite and its resurrection cast. Urgent living-patient healing
+            // above remains first; no alternate resurrection decision loop is added.
+            if (!bot->IsInCombat() && !bot->GetVictim() && bot->GetGroup())
+            {
+                char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
+                    : bot->getClass() == CLASS_PALADIN ? "redemption"
+                    : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit" : nullptr;
+                if (rez && SpellId(ai, bot, m, rez, false))
+                {
+                    ObjectGuid const guid = ai->GetAiObjectContext()->GetValue<ObjectGuid>("party member to resurrect")->Get();
+                    Unit* corpse = ai->GetUnit(guid);
+                    if (corpse && corpse->IsInWorld() && corpse->IsInMap(bot) && corpse->GetDeathState() == CORPSE)
+                        return false;
+                }
             }
 
             // ==================================================================
@@ -16215,7 +17129,11 @@ namespace ai
                 {
                     bool const castingNow = bot->IsNonMeleeSpellCasted(false, false, true);
                     bool const gcdNow = bot->HasGCD(nullptr);
-                    if (castingNow || gcdNow)
+                    // Tank pickup and interception must still observe party danger
+                    // during an ordinary threat skill's GCD. Each cast keeps its own
+                    // native readiness check; this does not bypass spell cooldowns.
+                    bool const tankPickupTick = gcdNow && TankKindOf(ai, m) != TankKind::None;
+                    if (castingNow || (gcdNow && !tankPickupTick))
                     {
                         // [2026-11-02 PERF] 猎人平射观测**不能**跟着快照一起跳过（见
                         //   HunterObserveAutoShot 的注释：观测窗口拉长会把 autoRemainMs 算错）。
@@ -16477,7 +17395,10 @@ namespace ai
 
             // Tank and healer roles always remain on their production responsibility paths.
             if (PlayerbotAI::IsHeal(bot) || ai->IsTank(bot))
+            {
+                NoteBail(bot, PlayerbotAI::IsHeal(bot) ? "healer-role" : "tank-role");
                 return false;
+            }
 
             // 专精每 5 秒重判一次（**已在上面上移**，见"专精判定上移"注释：治疗分支必须排在门之前）
 
@@ -16609,12 +17530,7 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
-                // [2026-11-07 站长口径] **prio5 抢占**（唯一入口，见 `TryPriorityFivePreempt()` 的长注释）：
-                //   战斗中若有可打的 `ThreatTier>=5` 目标且它不是当前 victim ⇒ 立刻换 victim 并
-                //   重建快照，下面的专精派发这一 tick 就对新目标出手。
-                //   返回 false = 没有可抢的目标 ⇒ 一个字节都不改。
-                //   抢占**只换 victim**，不写 castThisTick、不动施法锁、不改 FSM 独占语义。
-                (void)TryPriorityFivePreempt(ai, m, s);
+                // Priority target arbitration already ran before casting/GCD gates.
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。
                 //   改成 if/else 链而不是嵌套三元：专精越加越多，三元的括号已经很难数

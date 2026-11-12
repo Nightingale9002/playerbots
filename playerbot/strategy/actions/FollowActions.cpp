@@ -7,11 +7,15 @@
 #include "playerbot/strategy/values/FreeMoveValues.h"
 #include "playerbot/TravelMgr.h"
 #include "playerbot/LootObjectStack.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 
 using namespace ai;
 
 bool FollowAction::Execute(Event& event)
 {
+    if (PullStrategy* pull = PullStrategy::Get(ai))
+        if (pull->HasTarget())
+            return false;
     bool moved = false;
     Unit* followTarget = ai->GetUnit(AI_VALUE(ObjectGuid, "follow target"));
     Formation* formation = AI_VALUE(Formation*, "formation");
@@ -35,6 +39,9 @@ bool FollowAction::Execute(Event& event)
 
 bool FollowAction::isUseful()
 {
+    if (PullStrategy* pull = PullStrategy::Get(ai))
+        if (pull->HasTarget())
+            return false;
     if (!ai->CanMove())
         return false;
 

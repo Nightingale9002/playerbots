@@ -151,10 +151,9 @@ std::string PullStrategy::GetPreActionName() const
     {
         if (modPullActionName == "dire bear form")
         {
-            if (GetPullActionName() == "faerie fire")
-            {
+            ShapeshiftForm const form = ai->GetBot()->GetShapeshiftForm();
+            if (GetPullActionName() == "faerie fire" || form == FORM_BEAR || form == FORM_DIREBEAR)
                 modPullActionName.clear();
-            }
         }
     }
 

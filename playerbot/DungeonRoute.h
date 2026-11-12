@@ -551,6 +551,9 @@ namespace dungeonroute
         //   这里记录开始等待的时刻，超过阈值就放弃等待、直接起手，避免整组永久停住。
         uint32 pullPrepSince = 0;
         uint32 pullPrepTimeoutLogAt = 0;
+        // [2026-11-09 站长口径] 接近守卫 hold 的起点：近距仍拉不到挡路怪时，
+        //   12 秒后放弃守卫继续推进（否则 stand-override 把队伍永久钉住，542 实测 148 次 hold）。
+        uint32 approachHoldSince = 0;
         // [GHOST-FIGHT 2026-10-27] 幽灵战斗（顶着战斗标记但没有任何交战）的确认起点；0 = 不在该状态
         uint32 ghostCombatSince = 0;
         // [2026-10-28 站长口径] "全员一起行动"：非战斗时有人阵亡/掉队就停住**一直等**（不设超时）；
@@ -636,6 +639,12 @@ namespace dungeonroute
         uint32 guardLogAt = 0;         // [2026-11-03] event_guard：[GUARD] 日志节流（10s）
         uint32 moveTgtLogAt = 0;       // [2026-10-24] MOVETGT 诊断节流
         uint32 waveLogAt = 0;          // [2026-10-24] WAVE 诊断节流
+        bool manualPullbackSet = false;
+        uint32 manualPullbackMap = 0, manualPullbackInstance = 0;
+        ObjectGuid manualPullbackOwner;
+        float manualPullbackX = 0, manualPullbackY = 0, manualPullbackZ = 0;
+        float manualPullbackRadius = 4.0f;
+        uint32 manualPullbackUntil = 0, manualPullbackMoveAt = 0;
         uint32 pullBackPending = 0;        // [2026-10-24 站长口径] 拉完/挪位后的新站位：生效期间不再回原拉怪位
         float standOverrideX = 0, standOverrideY = 0, standOverrideZ = 0;
         uint32 standOverrideUntil = 0;
@@ -849,7 +858,7 @@ namespace dungeonroute
         std::scoped_lock lock(m);
         if (!loaded)
         {
-            std::unique_ptr<QueryResult> res = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> res = CharacterDatabase.PQuery(
                 "SHOW COLUMNS FROM `ai_playerbot_dungeon_route` LIKE 'verified'");
             has = (res != nullptr && res->GetRowCount() > 0);
             loaded = true;
@@ -869,20 +878,35 @@ namespace dungeonroute
             return;
         }
 
-        std::unique_ptr<QueryResult> ver = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> ver = CharacterDatabase.PQuery(
             "SELECT `verified` FROM `ai_playerbot_dungeon_route` WHERE `map` = '%u' LIMIT 1", mapId);
         route.verified = ver && ver->Fetch()[0].GetUInt32() != 0;
         if (!route.verified)
             return;
 
-        std::unique_ptr<QueryResult> rows = WorldDatabase.PQuery(
-            "SELECT r.guid, r.ord, r.group_id, c.id FROM `ai_playerbot_dungeon_route` r "
-            "JOIN `creature` c ON c.guid = r.guid WHERE r.map = '%u' ORDER BY r.ord, r.guid", mapId);
+        // Bot policies belong to CharacterDatabase; world spawns remain in WorldDatabase.
+        // Join in memory so separate database hosts work as well as separate schemas.
+        struct RouteSpawn { uint32 entry; float x, y, z; };
+        std::map<uint32, RouteSpawn> spawns;
+        if (auto spawnRows = WorldDatabase.PQuery(
+            "SELECT guid,id,position_x,position_y,position_z FROM creature WHERE map='%u' ORDER BY guid", mapId))
+        {
+            do
+            {
+                Field* f = spawnRows->Fetch();
+                spawns[f[0].GetUInt32()] = { f[1].GetUInt32(), f[2].GetFloat(), f[3].GetFloat(), f[4].GetFloat() };
+            } while (spawnRows->NextRow());
+        }
+        struct CenterSum { double x=0, y=0, z=0; uint32 count=0; };
+        std::map<uint16, CenterSum> centerSums;
+        std::map<uint32, uint16> bossRouteOrd;
+        std::unique_ptr<QueryResult> rows = CharacterDatabase.PQuery(
+            "SELECT guid,ord,group_id FROM ai_playerbot_dungeon_route WHERE map='%u' ORDER BY ord,guid", mapId);
         // [2026-10-24 站长口径] mmap 确实不可达的怪：**从一开始就跳过**（不登记进波次/guidOrd）。
         //   数据来源：离线 navmesh flood（ai_playerbot_unreachable，按 guid）。
         std::set<uint32> unreachable;
         {
-            std::unique_ptr<QueryResult> ur = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> ur = CharacterDatabase.PQuery(
                 "SELECT `guid` FROM `ai_playerbot_unreachable` WHERE `map` = '%u'", mapId);
             if (ur)
             {
@@ -897,9 +921,16 @@ namespace dungeonroute
                 uint32 guid = f[0].GetUInt32();
                 uint16 ord = uint16(f[1].GetUInt32());
                 uint32 gid = f[2].GetUInt32();
-                uint32 entry = f[3].GetUInt32();
+                auto spawn = spawns.find(guid);
+                if (spawn == spawns.end())
+                    continue;
+                uint32 const entry = spawn->second.entry;
+                if (!bossRouteOrd.count(guid)) bossRouteOrd[guid] = ord;
                 if (!guid || !ord)
                     continue;
+                // Preserve the old SQL center calculation, including unreachable members.
+                auto& sum = centerSums[ord];
+                sum.x += spawn->second.x; sum.y += spawn->second.y; sum.z += spawn->second.z; ++sum.count;
                 if (unreachable.count(guid))
                     continue;   // [2026-10-24] 不可达的怪不参与推进
 
@@ -924,7 +955,7 @@ namespace dungeonroute
         //   （历史：这里原本 SELECT ord,pull_x,pull_y,pull_z 覆盖实时点。）
 
         // [2026-10-22 站长口径] 按同类怪数量动态调整权重（540：Creeping Oozeling / Shattered Hand Zealot）
-        std::unique_ptr<QueryResult> cwrules = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> cwrules = CharacterDatabase.PQuery(
             "SELECT `entry`, `radius`, `engage_count`, `weight_per_count` FROM `ai_playerbot_mob_count_weight` "
             "WHERE `map` = '%u'", mapId);
         if (cwrules)
@@ -944,7 +975,7 @@ namespace dungeonroute
         // [2026-11-02 站长口径] 巡逻相位表（**只读**，不改表）：每波的 best_cost / best_phase_ms / cycle_ms。
         //   离线按刷怪组 + 巡逻周期算好；运行时只用来决定"这波要不要等最佳相位"（见 PullAdmissionDelayMs）。
         //   表里没有的波（例：555 走位骷髅波、547 俘虏）⇒ 不进 map，调用方退回原来的 8 秒前瞻。
-        std::unique_ptr<QueryResult> ptRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> ptRows = CharacterDatabase.PQuery(
             "SELECT ord, best_cost, best_phase_ms, cycle_ms FROM `ai_playerbot_pull_timing` WHERE map = '%u'", mapId);
         if (ptRows)
         {
@@ -961,7 +992,7 @@ namespace dungeonroute
 
         // [2026-11-02 站长口径] 巡逻"顺手拉"窗口（**只读**，不改表）：按 ord 索引，供拉怪点决策。
         //   解析 linked_ord_list（"1,4,7"）。表里没有的波 ⇒ 不参与（照常拉静止波）。
-        std::unique_ptr<QueryResult> pwRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> pwRows = CharacterDatabase.PQuery(
             "SELECT `group_key`, `ord`, `phase_ms`, `cycle_ms`, `min_dist`, `safe_static`, "
             "`near_waves_static`, `linked_waves_total`, `linked_ord_list` "
             "FROM `ai_playerbot_patrol_window` WHERE `map` = '%u'", mapId);
@@ -1001,7 +1032,7 @@ namespace dungeonroute
         }
 
         // [2026-10-23] 无敌+击飞类怪：加载"要躲"的 entry 列表（[2026-10-28] 带自定义危险半径）
-        std::unique_ptr<QueryResult> avoidRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> avoidRows = CharacterDatabase.PQuery(
             "SELECT `entry`, `radius` FROM `ai_playerbot_avoid_mob` WHERE `map` = '%u'", mapId);
         if (avoidRows)
         {
@@ -1023,7 +1054,7 @@ namespace dungeonroute
         //   等"会消失的怪"处理逻辑改成按**运行时状态**（目标消失/自动 despawn）判定后再启用。
         /*
         {
-            std::unique_ptr<QueryResult> skRows = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> skRows = CharacterDatabase.PQuery(
                 "SELECT `entry` FROM `ai_playerbot_skip_entry` WHERE `map` = '%u'", mapId);
             if (skRows)
             {
@@ -1033,7 +1064,7 @@ namespace dungeonroute
         */
 
         // [2026-10-23 站长指令] boss 前置条件：某些 boss 必须先清掉指定怪才能拉
-        std::unique_ptr<QueryResult> reqRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> reqRows = CharacterDatabase.PQuery(
             "SELECT `boss_entry`, `req_entry`, `radius` FROM `ai_playerbot_boss_require` WHERE `map` = '%u'", mapId);
         if (reqRows)
         {
@@ -1048,7 +1079,7 @@ namespace dungeonroute
         }
 
         // [2026-10-23 站长指令] 副本进度链
-        std::unique_ptr<QueryResult> stageRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> stageRows = CharacterDatabase.PQuery(
             "SELECT `stage_ord`, `kind`, `target_entry`, `anchor_x`, `anchor_y`, `radius`, `count_limit`, `keep_out`, `wait_ms` "
             "FROM `ai_playerbot_dungeon_stage` WHERE `map` = '%u' ORDER BY `stage_ord`", mapId);
         if (stageRows)
@@ -1072,7 +1103,7 @@ namespace dungeonroute
 
         // [2026-11-08 站长口径] 每波离线三点坐标（拉怪点/聚怪点），运行时按数据推进。
         {
-            std::unique_ptr<QueryResult> ptRows = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> ptRows = CharacterDatabase.PQuery(
                 "SELECT `ord`, `pull_x`, `pull_y`, `pull_z`, `combat_x`, `combat_y`, `combat_z`, "
                 "`needs_corner`, `ranged_n` FROM `ai_playerbot_wave_anchor` WHERE `map` = '%u'", mapId);
             if (ptRows)
@@ -1093,7 +1124,7 @@ namespace dungeonroute
         //   下面 kind='link' 的阶段要按 src 最近匹配 route.links；之前这一段放在后面，
         //   匹配时 links 还是空的 ⇒ 所有 link 阶段都被 "15 码没有 route_link" 跳过（547 实测）。
         {
-            std::unique_ptr<QueryResult> links = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> links = CharacterDatabase.PQuery(
                 "SELECT src_x, src_y, src_z, dst_x, dst_y, dst_z, kind FROM `ai_playerbot_route_link` WHERE map = '%u'",
                 mapId);
             if (links)
@@ -1193,7 +1224,7 @@ namespace dungeonroute
         }
 
         // [2026-10-23 站长指令] "先拉这一只、别引太多"
-        std::unique_ptr<QueryResult> pfRows = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> pfRows = CharacterDatabase.PQuery(
             "SELECT `entry`, `max_dist`, `max_adds` FROM `ai_playerbot_pull_first` WHERE `map` = '%u'", mapId);
         if (pfRows)
         {
@@ -1238,7 +1269,7 @@ namespace dungeonroute
 
         // [2026-10-23 站长指令] 危险法术列表（念到就跑）
         {
-            std::unique_ptr<QueryResult> asRows = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> asRows = CharacterDatabase.PQuery(
                 "SELECT `spell_id`, `radius` FROM `ai_playerbot_avoid_spell` WHERE `map` = '%u'", mapId);
             if (asRows)
             {
@@ -1255,7 +1286,7 @@ namespace dungeonroute
 
         // [2026-10-24 站长指令] 等怪之间打完再开怪 / 不要一次拉很多
         {
-            std::unique_ptr<QueryResult> pwRows = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> pwRows = CharacterDatabase.PQuery(
                 "SELECT `radius`,`max_assist`,`wait_enemy_fight` FROM `ai_playerbot_pull_wait` WHERE `map` = '%u'", mapId);
             if (pwRows)
             {
@@ -1273,7 +1304,7 @@ namespace dungeonroute
 
         // [2026-10-24] 弓箭手类：拉回很远再打
         {
-            std::unique_ptr<QueryResult> pbRows = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> pbRows = CharacterDatabase.PQuery(
                 "SELECT `entry`, `dist` FROM `ai_playerbot_pullback` WHERE `map` = '%u'", mapId);
             if (pbRows)
             {
@@ -1291,24 +1322,16 @@ namespace dungeonroute
         // [2026-10-18 站长口径] "让 bot 知道每一波怪的位置"：用刷点坐标算**波中心**。
         //   mmap 联通的简单图里，坦克直接朝波中心走即可（不依赖 wave_anchor 是否可达）；
         //   走到之后网格自然加载，再按"30 码视线内即停"开拉。
-        std::unique_ptr<QueryResult> centers = WorldDatabase.PQuery(
-            "SELECT r.ord, AVG(c.position_x), AVG(c.position_y), AVG(c.position_z) "
-            "FROM `ai_playerbot_dungeon_route` r JOIN `creature` c ON c.guid = r.guid AND c.map = r.map "
-            "WHERE r.map = '%u' AND r.ord > 0 GROUP BY r.ord", mapId);
-        if (centers)
+        for (auto const& center : centerSums)
         {
-            do
-            {
-                Field* f = centers->Fetch();
-                uint16 ord = uint16(f[0].GetUInt32());
-                auto it = route.waves.find(ord);
-                if (it == route.waves.end())
-                    continue;
-                it->second.cx = f[1].GetFloat();
-                it->second.cy = f[2].GetFloat();
-                it->second.cz = f[3].GetFloat();
-                it->second.hasCenter = true;
-            } while (centers->NextRow());
+            auto it = route.waves.find(center.first);
+            if (it == route.waves.end() || !center.second.count)
+                continue;
+            auto const& sum = center.second;
+            it->second.cx = float(sum.x / sum.count);
+            it->second.cy = float(sum.y / sum.count);
+            it->second.cz = float(sum.z / sum.count);
+            it->second.hasCenter = true;
         }
 
         // [2026-11-09 站长口径] 计算每个 stage 的**波次锚点**（波次优先于 stage 动作）：
@@ -1364,12 +1387,8 @@ namespace dungeonroute
         }
 
         // ord 只作为 boss 的路线标记；加载顺序不表达战斗先后。
-        std::unique_ptr<QueryResult> bosses = WorldDatabase.PQuery(
-            "SELECT b.entry, b.x, b.y, b.z, c.guid, "
-            "(SELECT MIN(r.ord) FROM `ai_playerbot_dungeon_route` r WHERE r.map = b.map AND r.guid = c.guid) "
-            "FROM `ai_playerbot_boss_spawn` b "
-            "JOIN `creature` c ON c.id = b.entry AND c.map = b.map WHERE b.map = '%u' "
-            "ORDER BY b.entry, c.guid", mapId);
+        std::unique_ptr<QueryResult> bosses = CharacterDatabase.PQuery(
+            "SELECT entry,x,y,z FROM ai_playerbot_boss_spawn WHERE map='%u' ORDER BY entry", mapId);
         if (bosses)
         {
             do
@@ -1380,15 +1399,20 @@ namespace dungeonroute
                 b.x = f[1].GetFloat();
                 b.y = f[2].GetFloat();
                 b.z = f[3].GetFloat();
-                b.guid = f[4].GetUInt32();
-                b.ord = uint16(f[5].GetUInt32());
-                route.bosses.push_back(b);
+                for (auto const& spawn : spawns)
+                {
+                    if (spawn.second.entry != b.entry) continue;
+                    b.guid = spawn.first;
+                    auto ord = bossRouteOrd.find(b.guid);
+                    b.ord = ord == bossRouteOrd.end() ? 0 : ord->second;
+                    route.bosses.push_back(b);
+                }
             } while (bosses->NextRow());
         }
 
         // [2026-10-19] 动态巡逻：只取 guid 集合；运行期遇到（可见/近）才动态决定拉不拉。
         {
-            std::unique_ptr<QueryResult> patrols = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> patrols = CharacterDatabase.PQuery(
                 "SELECT DISTINCT `guid` FROM `ai_playerbot_patrol` WHERE `map` = '%u'", mapId);
             if (patrols)
             {
@@ -1403,7 +1427,7 @@ namespace dungeonroute
 
         // [2026-10-19] boss 战后开关（门禁面板 / 桥控制台）：挂在 boss_entry 上
         {
-            std::unique_ptr<QueryResult> switches = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> switches = CharacterDatabase.PQuery(
                 "SELECT boss_entry, go_guid, go_entry, x, y, z, kind, note "
                 "FROM `ai_playerbot_boss_switch` WHERE map = '%u'", mapId);
             if (switches)
@@ -2423,7 +2447,7 @@ namespace dungeonroute
             return;                    // 别人正在生成：这次先不缓存，交给实时寻路
 
         std::vector<PathNode>& nodes = cache[mapId];
-        std::unique_ptr<QueryResult> res = WorldDatabase.PQuery(
+        std::unique_ptr<QueryResult> res = CharacterDatabase.PQuery(
             "SELECT `boss_guid`,`seq`,`x`,`y`,`z` FROM `ai_playerbot_map_path` WHERE `map` = '%u' ORDER BY `seq`",
             mapId);
         if (!res)
@@ -2490,7 +2514,7 @@ namespace dungeonroute
         if (ordered.empty())
             return false;
 
-        WorldDatabase.PExecute("DELETE FROM `ai_playerbot_map_path` WHERE `map` = '%u'", mapId);
+        CharacterDatabase.PExecute("DELETE FROM `ai_playerbot_map_path` WHERE `map` = '%u'", mapId);
 
         float sx = bot->GetPositionX();
         float sy = bot->GetPositionY();
@@ -2541,7 +2565,7 @@ namespace dungeonroute
                 if (acc < MAP_PATH_SAMPLE_DIST)
                     continue;
                 acc = 0.0f;
-                WorldDatabase.PExecute(
+                CharacterDatabase.PExecute(
                     "INSERT INTO `ai_playerbot_map_path` (`map`,`boss_guid`,`seq`,`x`,`y`,`z`) "
                     "VALUES ('%u','%u','%u','%f','%f','%f')",
                     mapId, bp->guid, ++seq, p.x, p.y, p.z);
@@ -2608,7 +2632,7 @@ namespace dungeonroute
         if (it == cache.end())
         {
             std::vector<PathNode>& nodes = cache[key];
-            std::unique_ptr<QueryResult> res = WorldDatabase.PQuery(
+            std::unique_ptr<QueryResult> res = CharacterDatabase.PQuery(
                 "SELECT `seq`,`x`,`y`,`z` FROM `ai_playerbot_map_path` "
                 "WHERE `map` = '%u' AND `stage_ord` = '%u' AND `verified` = 1 ORDER BY `seq`",
                 mapId, uint32(stageOrd));
@@ -2639,12 +2663,12 @@ namespace dungeonroute
     {
         if (pts.size() < 3)
             return;
-        WorldDatabase.PExecute(
+        CharacterDatabase.PExecute(
             "DELETE FROM `ai_playerbot_map_path` WHERE `map` = '%u' AND `stage_ord` = '%u'",
             mapId, uint32(stageOrd));
         for (size_t i = 0; i < pts.size(); ++i)
         {
-            WorldDatabase.PExecute(
+            CharacterDatabase.PExecute(
                 "INSERT INTO `ai_playerbot_map_path` (`map`,`boss_guid`,`seq`,`x`,`y`,`z`,`stage_ord`,`verified`) "
                 "VALUES ('%u','0','%u','%f','%f','%f','%u','1')",
                 mapId, uint32(i + 1), pts[i].x, pts[i].y, pts[i].z, uint32(stageOrd));
@@ -3382,10 +3406,23 @@ namespace dungeonroute
             if (SkipStillActive(st, kv.first) || st.cleared.count(kv.first))
                 continue;
 
+            // [2026-11-10 站长口径] **验收只看 Boss，ord 只是进度参考**：
+            //   统计这一波时，**已击杀的 route boss 成员直接排除**——Boss 死了就不该再让这个
+            //   ord 挡路；但波里其它还活着的随从仍然要打（整波记已清会把随从留在身后追人，
+            //   实测 542/554 死亡率因此翻倍）。
             bool anyAlive = false;
             bool anyUnloaded = false;
             for (auto& m : kv.second.members)
             {
+                bool const deadBoss = [&]() {
+                    for (auto const& b : route.bosses)
+                        if (b.guid == m.guid)
+                            return st.bossCleared.count(b.guid) != 0;
+                    return false;
+                }();
+                if (deadBoss)
+                    continue;
+
                 Creature* c = map->GetCreature(m.guid);
                 if (c)
                 {

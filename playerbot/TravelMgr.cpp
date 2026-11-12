@@ -1,4 +1,4 @@
-﻿#include "playerbot/TravelMgr.h"
+#include "playerbot/TravelMgr.h"
 #include <ctime>
 #include <cstdio>
 #include <numeric>
@@ -1186,12 +1186,12 @@ void TravelMgr::LoadAreaLevels()
     if (!areaLevels.empty())
         return;
 
-    WorldDatabase.PExecute("CREATE TABLE IF NOT EXISTS `ai_playerbot_zone_level` (`id` bigint(20) NOT NULL ,`level` bigint(20) NOT NULL,PRIMARY KEY(`id`))");
+    CharacterDatabase.PExecute("CREATE TABLE IF NOT EXISTS `ai_playerbot_zone_level` (`id` bigint(20) NOT NULL ,`level` bigint(20) NOT NULL,PRIMARY KEY(`id`))");
 
     std::string query = "SELECT id, level FROM ai_playerbot_zone_level";
 
     {
-        auto result = WorldDatabase.PQuery("%s", query.c_str());
+        auto result = CharacterDatabase.PQuery("%s", query.c_str());
 
         std::vector<uint32> loadedAreas;
 
@@ -1213,7 +1213,7 @@ void TravelMgr::LoadAreaLevels()
         }
 
         BarGoLink bar(sAreaStore.GetNumRows());
-        WorldDatabase.BeginTransaction();
+        CharacterDatabase.BeginTransaction();
         for (uint32 i = 0; i < sAreaStore.GetNumRows(); ++i)    // areaflag numbered from 0
         {
             bar.step();
@@ -1223,11 +1223,11 @@ void TravelMgr::LoadAreaLevels()
                 {
                     int32 level = sTravelMgr.GetAreaLevel(area->ID);
 
-                    WorldDatabase.PExecute("INSERT INTO `ai_playerbot_zone_level` (`id`, `level`) VALUES ('%d', '%d')", area->ID, level);
+                    CharacterDatabase.PExecute("INSERT INTO `ai_playerbot_zone_level` (`id`, `level`) VALUES ('%d', '%d')", area->ID, level);
                 }
             }
         }
-        WorldDatabase.CommitTransaction();
+        CharacterDatabase.CommitTransaction();
         if(areaLevels.size() > loadedAreas.size())
             sLog.outString(">> Generated " SIZEFMTD " areas.", areaLevels.size()- loadedAreas.size());
     }
@@ -2410,7 +2410,7 @@ void TravelMgr::LoadFishLocations()
 
     sLog.outString("Loading Fish locations.");
 
-    auto result = WorldDatabase.PQuery("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation`, `description` FROM `ai_playerbot_named_location` WHERE `name` LIKE 'FISH_LOCATION%%' AND `map_id` IN (%s)",
+    auto result = CharacterDatabase.PQuery("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation`, `description` FROM `ai_playerbot_named_location` WHERE `name` LIKE 'FISH_LOCATION%%' AND `map_id` IN (%s)",
         sPlayerbotAIConfig.randomBotMapsAsString.c_str());
 
     if (!result)
@@ -2644,7 +2644,7 @@ void TravelMgr::SaveFishLocations()
         if (i.getX() != j.getX()) return i.getX() > j.getX();
         return i.getY() > j.getY(); });
 
-    WorldDatabase.BeginTransaction();
+    CharacterDatabase.BeginTransaction();
 
     BarGoLink bar(fishPoints.size());
 
@@ -2656,14 +2656,14 @@ void TravelMgr::SaveFishLocations()
         std::string description = std::to_string(fishPoint.getAreaFlag());
         name.erase(remove(name.begin(), name.end(), '\''), name.end());
 
-        WorldDatabase.PExecute("INSERT INTO `ai_playerbot_named_location` (`name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation`, `description`) VALUES ('%s', '%d', '%f', '%f', '%f', '%f', '%s')"
+        CharacterDatabase.PExecute("INSERT INTO `ai_playerbot_named_location` (`name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation`, `description`) VALUES ('%s', '%d', '%f', '%f', '%f', '%f', '%s')"
             , name.c_str(), fishPoint.getMapId(), fishPoint.getX(), fishPoint.getY(), fishPoint.getZ(), fishPoint.getO(), description.c_str());
 
         bar.step();
         count++;
     }
 
-    WorldDatabase.CommitTransaction();
+    CharacterDatabase.CommitTransaction();
 }
 
 WorldPosition* TravelMgr::GetFishSpot(WorldPosition start, bool onlyNearestGrid)

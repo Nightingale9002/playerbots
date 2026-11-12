@@ -18,7 +18,20 @@ bool TellCastFailedAction::Execute(Event& event)
     if (result == SPELL_CAST_OK)
         return false;
 
-    const SpellEntry *const pSpellInfo =  sServerFacade.LookupSpellInfo(spellId);
+    // Always keep SpellInterrupted above this cosmetic gate: failures still
+    // refresh AI cast state, even when no whisper is appropriate.
+    if (!event.getOwner() && !ai->HasStrategy("debug spell", BotState::BOT_STATE_NON_COMBAT))
+    {
+        if (result == SPELL_FAILED_NO_POWER || result == SPELL_FAILED_NOT_READY
+            || result == SPELL_FAILED_OUT_OF_RANGE || result == SPELL_FAILED_LINE_OF_SIGHT
+            || result == SPELL_FAILED_SPELL_IN_PROGRESS) return true;
+        auto* next = ai->GetAiObjectContext()->GetValue<time_t>("last said", "cast failure");
+        time_t const now = time(nullptr);
+        if (now < next->Get()) return true;
+        next->Set(now + 30);
+    }
+    const SpellEntry *const pSpellInfo = sServerFacade.LookupSpellInfo(spellId);
+    if (!pSpellInfo) return false;
     std::ostringstream out; out << chat->formatSpell(pSpellInfo) << ": ";
     switch (result)
     {

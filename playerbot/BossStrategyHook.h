@@ -100,7 +100,7 @@ namespace bossstrategy
         listCheckedAt = WorldTimer::getMSTime();
 
         // owner=0 = 全服共享；owner 非 0 的是单 bot 自己写的，不参与 BOSS 策略
-        auto results = WorldDatabase.Query("SELECT DISTINCT name FROM ai_playerbot_custom_strategy WHERE owner = 0");
+        auto results = CharacterDatabase.Query("SELECT DISTINCT name FROM ai_playerbot_custom_strategy WHERE owner = 0");
         if (results)
         {
             do
@@ -125,7 +125,7 @@ namespace bossstrategy
         }
 
         // 登记表：只吃通用集、没有专属规则的 BOSS 也登记
-        auto listed = WorldDatabase.Query("SELECT entry FROM ai_playerbot_boss_strategy");
+        auto listed = CharacterDatabase.Query("SELECT entry FROM ai_playerbot_boss_strategy");
         if (listed)
         {
             do

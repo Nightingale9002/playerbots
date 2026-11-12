@@ -883,7 +883,7 @@ void RandomItemMgr::BuildItemInfoCache()
 
     // load weightscales
     sLog.outString("Loading weightscales info");
-    auto results = WorldDatabase.PQuery("select id, name, class from ai_playerbot_weightscales");
+    auto results = CharacterDatabase.PQuery("select id, name, class from ai_playerbot_weightscales");
 
     if (results)
     {
@@ -909,7 +909,7 @@ void RandomItemMgr::BuildItemInfoCache()
 
         sLog.outString("Loaded %d weightscale class specs", totalcount);
 
-        auto result = WorldDatabase.PQuery("select id, field, val from ai_playerbot_weightscale_data");
+        auto result = CharacterDatabase.PQuery("select id, field, val from ai_playerbot_weightscale_data");
         if (result)
         {
             do
@@ -2738,7 +2738,7 @@ void RandomItemMgr::LoadWeightCaps()
 {
     m_weightCaps.clear();
 
-    auto results = WorldDatabase.PQuery("select id, field, cap, capped, alt_field, alt_cap, cap2, capped2 from ai_playerbot_weightscale_caps");
+    auto results = CharacterDatabase.PQuery("select id, field, cap, capped, alt_field, alt_cap, cap2, capped2 from ai_playerbot_weightscale_caps");
     if (!results)
     {
         sLog.outString("No weight caps table (ai_playerbot_weightscale_caps) - cap-aware weighting off");

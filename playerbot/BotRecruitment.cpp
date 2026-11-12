@@ -27,10 +27,8 @@ struct Pending
     std::string spec;
     Clock::time_point deadline;
 };
-struct Recruited { uint32 master; WorldSession* session; uint32 group; };
 RecruitmentState state;
 std::map<uint32, Pending> pending;
-std::map<uint32, Recruited> recruited;
 ObjectGuid Guid(uint32 guid) { return ObjectGuid(HIGHGUID_PLAYER, guid); }
 void Tell(Player* player, std::string const& text)
 { if (player && player->GetSession()) ChatHandler(player->GetSession()).PSendSysMessage("%s", text.c_str()); }
@@ -203,11 +201,10 @@ int FinishBotRecruitment(Player* bot)
     if (bot->GetGroup() && bot->GetGroup() == offered) offeredId = bot->GetGroup()->GetId();
     if (!bot->GetGroup() || bot->GetGroup()->GetId() != offeredId || bot->GetGroup() != master->GetGroup()) return fail("核心接纳后未确认同队。");
     offered = nullptr;
-    bot->GetPlayerbotAI()->SetMaster(master);
-    bot->GetPlayerbotAI()->ChangeStrategy("+follow,-lfg,-bg", BotState::BOT_STATE_NON_COMBAT);
-    bot->GetPlayerbotAI()->AllowActivity(ALL_ACTIVITY, true);
-    bot->GetPlayerbotAI()->SetActionDuration(2000);
-    recruited.emplace(bot->GetGUIDLow(), Recruited{request->master, task.session, bot->GetGroup()->GetId()});
+    bot->GetPlayerbotAI()->InitializeGroupBehavior(master);
+    bot->GetPlayerbotAI()->DoSpecificAction("reset raids", Event("recruitment", "", master), true);
+    // The atomic profile already verified equipment; do not rerandomize it here.
+    // After acceptance this is an ordinary public bot, not a second lifecycle.
     state.Release(request); pending.erase(request->master);
     Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
     return 1;
@@ -238,49 +235,12 @@ void UpdateBotRecruitment()
     for (auto const& item : pending)
         if (!CurrentMaster(item.second) || !sRandomPlayerbotMgr.HasPendingBotLogin(item.second.request->bot)) expired.push_back(item.first);
     for (uint32 master : expired) Drop(master, "招募已取消或超时：玩家、队伍或登录请求状态已变化。");
-    std::vector<uint32> logout;
-    for (auto it = recruited.begin(); it != recruited.end(); )
-    {
-        Player* bot = sRandomPlayerbotMgr.GetPlayerBot(it->first);
-        Player* master = sObjectMgr.GetPlayer(Guid(it->second.master));
-        if (!bot) { it = recruited.erase(it); continue; }
-        Player* currentMaster = bot->GetPlayerbotAI() ? bot->GetPlayerbotAI()->GetMaster() : nullptr;
-        if (currentMaster && currentMaster != master && bot->GetGroup())
-        {
-            bool handedOver = false;
-            for (auto const& slot : bot->GetGroup()->GetMemberSlots())
-            {
-                Player* member = sObjectMgr.GetPlayer(slot.guid);
-                if (member && member == currentMaster && member->isRealPlayer()) { handedOver = true; break; }
-            }
-            if (handedOver) { it = recruited.erase(it); continue; }
-        }
-        if (!master || master->GetSession() != it->second.session || !bot->GetGroup() || master->GetGroup() != bot->GetGroup())
-        { logout.push_back(it->first); it = recruited.erase(it); }
-        else ++it;
-    }
-    for (uint32 guid : logout)
-    {
-        Player* bot = sRandomPlayerbotMgr.GetPlayerBot(guid);
-        if (bot)
-        {
-            if (bot->GetGroup()) bot->GetGroup()->RemoveMember(bot->GetObjectGuid(), 0);
-            if (bot->GetPlayerbotAI()) bot->GetPlayerbotAI()->SetMaster(nullptr);
-            sRandomPlayerbotMgr.LogoutPlayerBot(guid);
-        }
-    }
+
 }
-void CancelBotRecruitmentForMaster(unsigned int masterGuid, Player* master)
+void CancelBotRecruitmentForMaster(unsigned int masterGuid, Player* /*master*/)
 {
     Drop(masterGuid, "");
-    for (auto& item : recruited)
-    {
-        if (item.second.master != masterGuid) continue;
-        item.second.session = nullptr; // mark for removal outside a holder-map traversal
-        Player* bot = sRandomPlayerbotMgr.GetPlayerBot(item.first);
-        if (bot && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->GetMaster() == master)
-            bot->GetPlayerbotAI()->SetMaster(nullptr);
-    }
+
 }
 
 bool IsBotRecruitmentReserved(unsigned int guid)

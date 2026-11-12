@@ -6,23 +6,7 @@ using namespace ai;
 
 void SayStrategy::InitCombatTriggers(std::list<TriggerNode*> &triggers)
 {
-    triggers.push_back(new TriggerNode(
-        "critical health",
-        NextAction::array(0, new NextAction("say::critical health", 99.0f), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "low health",
-        NextAction::array(0, new NextAction("say::low health", 99.0f), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("say::low mana", 99.0f), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "tank aoe",
-        NextAction::array(0, new NextAction("say::taunt", 99.0f), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("say::aoe", 99.0f), NULL)));
+    // Low health/mana and ordinary attacks are decision state, not priority-99
+    // chat actions. Do not displace healing/movement or spam the whole party.
+    (void)triggers;
 }

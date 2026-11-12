@@ -3,6 +3,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/CoverSpot.h"   // 离线预筛的卡视野点库
 #include "DungeonRouteActions.h"
+#include "PullActions.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"   // [2026-11-08] 统一仇恨门 WaitingForTankThreat
 #include "DungeonTelemetry.h"           // [2026-11-01] 诊断日志节流 + 结构化（PULLWHY/PULLSAFE/PULLCOST/MOVETGT/PULLDIAG）
@@ -796,14 +797,67 @@ bool DungeonRouteMoveAction::Execute(Event& event)
             float const dStop = bot->GetDistance(sx, sy, sz);
             if (approach == ApproachStopResult::Hold)
             {
-                if (bot->IsMoving())
-                    ai->StopMoving();
+                // [2026-11-09 站长口径] **"没有安全窗口"不能等于"站着不动"**：
+                //   542 实测：守卫判 unsafe-hold（target=0、pulled=0）后一直 stop+stand-override，
+                //   队伍在入口钉了 900 秒、cleared 停在 4/80。安全窗口本来是离线算的，
+                //   现场这一层的职责只是"别走穿怪群"——脚下此刻已经能拉到 blocker（射程+视线）时，
+                //   就把这里当成安全停点去拉它，而不是原地等一个永远等不到的窗口。
+                bool canPullNow = false;
+                if (blocker && blocker->IsAlive() && blocker->IsInWorld() && bot->CanAttack(blocker)
+                    && !blocker->IsInCombat())
+                {
+                    float pd = 0.0f;
+                    bool plos = false;
+                    if (PullGeometryFromPoint(bot, blocker, map,
+                            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 28.0f, pd, plos)
+                        && plos)
+                        canPullNow = true;
+                }
+                if (!canPullNow)
+                {
+                    // [2026-11-09 站长口径·补] 停点上拉不到挡路怪时不能干等：
+                    //   ① 离它还远（>26 码）⇒ 先走近到可拉距离，再按上面"站定点拉"处理；
+                    //   ② 已经在近距却仍拉不到（视线/角度）⇒ 12 秒后放弃守卫、继续推进，
+                    //      否则 stand-override 会把它钉死在原地（542 实测 148 次 hold / cleared 10-4 波）。
+                    dungeonroute::BotState& hst = dungeonroute::StateOf(bot);
+                    float const dBlk = blocker ? bot->GetDistance(blocker) : -1.0f;
+                    if (blocker && dBlk > 26.0f)
+                    {
+                        hst.approachHoldSince = 0;
+                        return doMove(blocker->GetPositionX(), blocker->GetPositionY(),
+                            blocker->GetPositionZ(), "approach-blocker");
+                    }
+                    uint32 const nowH = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                    if (!hst.approachHoldSince)
+                        hst.approachHoldSince = nowH;
+                    if (WorldTimer::getMSTimeDiff(hst.approachHoldSince, nowH) >= 12000)
+                    {
+                        hst.approachHoldSince = 0;
+                        if (mayLog)
+                            sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u blocker=%s entry=%u "
+                                "dist=%.1f phase=escalate（近距拉不到 ⇒ 放弃守卫继续推进）",
+                                bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+                                blocker ? blocker->GetName() : "unknown", blocker ? blocker->GetEntry() : 0, dBlk);
+                        return doMove(target.px, target.py, target.pz, "approach-escalate");
+                    }
+                    if (bot->IsMoving())
+                        ai->StopMoving();
+                    if (mayLog)
+                        sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u stop=(%.1f,%.1f,%.1f) "
+                            "blocker=%s entry=%u phase=unsafe-hold pulled=0",
+                            bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(), target.guid,
+                            sx, sy, sz, blocker ? blocker->GetName() : "unknown", blocker ? blocker->GetEntry() : 0);
+                    return true;
+                }
+                // 脚下即可拉 ⇒ 用当前位置当安全停点，落到下面"站定点 ⇒ 拉"的分支
+                sx = bot->GetPositionX();
+                sy = bot->GetPositionY();
+                sz = bot->GetPositionZ();
                 if (mayLog)
-                    sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u target=%u stop=(%.1f,%.1f,%.1f) "
-                        "blocker=%s entry=%u phase=unsafe-hold pulled=0",
-                        bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(), target.guid,
-                        sx, sy, sz, blocker ? blocker->GetName() : "unknown", blocker ? blocker->GetEntry() : 0);
-                return true;
+                    sLog.outError("[APPROACH] %s map=%u inst=%u botGuid=%u blocker=%s entry=%u "
+                        "phase=unsafe-hold-canpull pulled=0",
+                        bot->GetName(), map->GetId(), map->GetInstanceId(), bot->GetGUIDLow(),
+                        blocker->GetName(), blocker->GetEntry());
             }
             bool const atStop = dStop <= dungeonroute::AT_PULL_POINT_DIST;
             bool pulled = false;
@@ -1022,10 +1076,19 @@ bool DungeonRoutePullAction::Execute(Event& event)
     }
 
     // [2026-11-03 站长口径] talk_npc / interact_go 阶段不是战斗阶段：不进准入/相位/起手链。
+    // [2026-11-09 站长口径·补] **波次优先于非战斗阶段**：只要还有未清的 route 波次，
+    //   就不能因为"当前 stage 是 interact_go"而拒绝拉怪——否则走位层已经按波次走
+    //   （`waves pending; clearing trash first`），拉怪层却被这道门挡住，全队空等。
+    //   542 实测：stage 1 = GO 181982，PULLWHY reason=stage_noncombat ×35，
+    //   坦克 460 秒内一次起手都没有，cleared 停在 2/80。
     if (dungeonroute::StageKindIs(bot, "talk_npc") || dungeonroute::StageKindIs(bot, "interact_go"))
     {
-        dbgReason("stage_noncombat");
-        return false;
+        if (!dungeonroute::CurrentOrd(bot, *route))
+        {
+            dbgReason("stage_noncombat");
+            return false;
+        }
+        // 有积压波次 ⇒ 照常往下走起手链，先清小怪
     }
 
     // [2026-10-24 站长口径] 拉怪位不能踩进"未进战斗怪"的仇恨圈（30 码内 + LOS 通过）
@@ -2366,6 +2429,8 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
     Creature* pullTarget = dungeonroute::ResolveTarget(map, target);
     if (!pullTarget || !pullTarget->IsAlive() || !pullTarget->IsInWorld())
         return false;
+    if (ai::IsTankCombatPickup(ai))
+        return ai::ExecuteTankCombatPickup(ai, pullTarget);
 
     PlayerbotAI* pai = bot->GetPlayerbotAI();
     ai::PullStrategy* ps = pai ? ai::PullStrategy::Get(pai) : nullptr;

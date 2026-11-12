@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "MovementActions.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/FleeManager.h"
@@ -1234,13 +1235,40 @@ void MovementAction::DispatchMovement(TravelPath movePath, bool generatePath, bo
     WorldPosition movePosition = path.back();
     float size = WorldPosition().getPathLength(path);    
 
+    // [BOT-SKY-PROBE 2026-11-11] **只观测、不改行为**。
+    //   用来证实"bot 该走路时仍然上天"到底是哪种原因：
+    //     generatePath=0 → 走了直线分支（门控问题）
+    //     dz 明显为正     → 目标点本身就在高处（导航面高位面 / 旧路线数据）
+    //   判定门槛 3 码，正常上下楼不会刷。
+    {
+        float const gz = bot->GetMap()->GetHeight(movePosition.getX(), movePosition.getY(), movePosition.getZ() + 5.0f);
+        if (gz > INVALID_HEIGHT && (movePosition.getZ() - gz) > 3.0f)
+            sLog.outError("[BOT-SKY-PROBE] %s dest(%.1f,%.1f,%.1f) ground=%.1f dz=%+.1f generatePath=%d flying=%d freeFly=%d taxi=%d",
+                          bot->GetGuidStr().c_str(),
+                          movePosition.getX(), movePosition.getY(), movePosition.getZ(), gz,
+                          movePosition.getZ() - gz, int(generatePath), int(bot->IsFlying()),
+                          int(bot->IsFreeFlying()), int(bot->IsTaxiFlying()));
+    }
+
     ForcedMovement moveMode = masterWalking ? FORCED_MOVEMENT_WALK : FORCED_MOVEMENT_RUN;
 #ifndef MANGOSBOT_ZERO
     if (bot->IsFlying())
         moveMode = FORCED_MOVEMENT_FLIGHT;
 #endif
 
-    if (!generatePath || bot->IsFreeFlying())
+    // [BOT-FREEFLY-GATE 2026-11-11] 原来这里写的是 `bot->IsFreeFlying()`，而
+    //   Player::IsFreeFlying() 的定义是"**有没有**飞行坐骑 / 飞行速度光环"：
+    //       HasAuraType(SPELL_AURA_MOD_FLIGHT_SPEED_MOUNTED) || HasAuraType(SPELL_AURA_FLY)
+    //   bot 会自己召唤飞行坐骑（CheckMountStateAction），所以只要骑着飞行坐骑
+    //   ——**哪怕还站在地上**——IsFreeFlying() 就是 true ⇒ 走下面这条**直线**分支，
+    //   完全绕开 navmesh ⇒ bot 沿直线撞墙、爬坡、飞天，而怪永远走 navmesh。
+    //   这正是"同一份 mmap 上，怪和 bot 走的面不一样"的根因。
+    //
+    //   改成本文件第 467 行本来就采用的判定：**既要有飞行光环、又得真的在空中**，
+    //   才算"自由飞行"。站在地上的 bot 恢复走 navmesh。
+    bool const airborneFlying = bot->IsFlying() && bot->IsFreeFlying();
+
+    if (!generatePath || airborneFlying)
     {
 #ifdef MANGOSBOT_ZERO
         mm.MovePoint(movePosition.getMapId(),
@@ -2477,17 +2505,7 @@ bool MovementAction::MoveTo(Unit* target, float distance)
 
     if (sServerFacade.IsHostileTo(bot, target))
     {
-        Stance* stance = AI_VALUE(Stance*, "stance");
-        WorldLocation loc = stance->GetLocation();
-        if (Formation::IsNullLocation(loc) || loc.mapid == -1)
-        {
-            //ai->TellError("Nowhere to move");
-            return false;
-        }
-
-        tx = loc.coord_x;
-        ty = loc.coord_y;
-        tz = loc.coord_z;
+        return ChaseTo(target, distance);
     }
     float distanceToTarget = 0;
 #ifndef MANGOSBOT_ZERO
@@ -2896,6 +2914,36 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         //return true;
     }
 #endif
+
+    if (obj->IsUnit() && sServerFacade.IsHostileTo(bot, static_cast<Unit*>(obj)))
+    {
+        Unit* target = static_cast<Unit*>(obj);
+        float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        if (bot->HasAura(29768)) return false;
+        bool const ranged = ai->IsRanged(bot) && !PlayerbotAI::IsTank(bot);
+        float attackRange = std::max(8.0f, distance);
+        char const* primary = nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_WARLOCK: primary = "shadow bolt"; break;
+            case CLASS_MAGE: primary = "frostbolt"; break;
+            case CLASS_PRIEST: primary = "mind flay"; break;
+            case CLASS_DRUID: if (ranged) primary = "wrath"; break;
+            case CLASS_SHAMAN: if (ranged) primary = "lightning bolt"; break;
+            case CLASS_HUNTER: primary = "auto shot"; break;
+        }
+        float spellRange = 0.0f;
+        if (primary && ai->GetSpellRange(primary, &spellRange) && spellRange > 0.0f)
+            attackRange = std::min(attackRange, std::max(8.0f, spellRange - 0.75f));
+        float const maximum = ranged ? attackRange + bounds
+            : bot->GetCombinedCombatReach(target, true) * 0.9f;
+        float const minimum = bot->getClass() == CLASS_HUNTER ? 8.75f + bounds : 0.0f;
+        float x, y, z;
+        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z))
+            return false;
+        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
+        return MoveTo(target->GetMapId(), x, y, z, false, IsReaction());
+    }
 
     /* Disabled: the active combat stance determines melee chase positioning.
     if (ai->HasStrategy("behind", BotState::BOT_STATE_COMBAT))
@@ -3601,7 +3649,35 @@ bool MoveOutOfEnemyContactAction::Execute(Event& event)
     if (!target)
         return false;
 
-    return MoveTo(target, sPlayerbotAIConfig.contactDistance);
+    // Only leave the target's collision volume. MoveTo(Unit*, distance)
+    // substitutes the stance location and ignores distance, which can send a
+    // melee bot all the way to a ranged formation point.
+    float dx = bot->GetPositionX() - target->GetPositionX();
+    float dy = bot->GetPositionY() - target->GetPositionY();
+    float const length = sqrtf(dx * dx + dy * dy);
+    if (length > 0.05f)
+    {
+        dx /= length;
+        dy /= length;
+    }
+    else
+    {
+        dx = -cosf(target->GetOrientation());
+        dy = -sinf(target->GetOrientation());
+    }
+    float const radius = bot->GetCombinedCombatReach(target, true) * 0.8f;
+    float x = target->GetPositionX() + dx * radius;
+    float y = target->GetPositionY() + dy * radius;
+    float z = target->GetPositionZ();
+    bot->UpdateGroundPositionZ(x, y, z);
+    WorldPosition const destination(bot->GetMapId(), x, y, z);
+    if (!IsCombatMovePointSafe(ai, destination, 0.0f, target))
+        return false;
+    const auto hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
+    for (HazardPosition const& hazard : hazards)
+        if (destination.distance(hazard.first) <= hazard.second)
+            return false;
+    return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
 }
 
 bool MoveOutOfEnemyContactAction::isUseful()

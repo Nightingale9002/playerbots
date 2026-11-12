@@ -33,7 +33,8 @@ namespace ai
             if (sServerFacade.UnitIsDead(member) || !sServerFacade.IsAlive(member))
                 continue;
 
-            if (member->GetMapId() == bot->GetMapId())
+            if (member->IsInWorld() && !member->IsBeingTeleported()
+                && bot->IsWithinDistInMap(member, sPlayerbotAIConfig.sightDistance, false))
                 return true;
         }
 
@@ -111,11 +112,10 @@ namespace ai
             if (!sServerFacade.UnitIsDead(bot))
                 return false;
 
-            // [2026-10-21 仿真] 副本里不自动释放灵魂：
-            //   放了就会走"跑尸/找灵魂医者"→ RepopAction 把 bot 移出队伍并传回主城
-            //   （实测 543 一支队伍 13.8 秒被解散），同时 → 530 的传送被出本守卫拦下后每 tick 重试。
-            //   仿真自己会在单人阵亡 8 秒后就地复活（SimScenario `soloReviveAt`）。
-            if (sPlayerbotAIConfig.simMode && bot->FindMap() && bot->FindMap()->IsDungeon() && bot->GetGroup())
+            // Preserve dungeon corpses for native party resurrection for every group,
+            // not only SIM or bots with an active human master. This must precede the
+            // no-master/self-leader shortcuts below, otherwise bot-led parties release first.
+            if (bot->FindMap() && bot->FindMap()->IsDungeon() && bot->GetGroup())
                 return false;
 
             if (bot->GetCorpse())
@@ -134,6 +134,10 @@ namespace ai
 
             if (!bot->GetGroup())
                 return true;
+
+            // In the open world let a living nearby party rezzer act before releasing.
+            if (GroupHasLivingRezzer(bot))
+                return false;
 
             if (!ai->GetGroupMaster())
                 return true;
@@ -171,9 +175,9 @@ namespace ai
     public:
         virtual bool Execute(Event& event) override
         {
-            // [2026-10-21 仿真] 副本里的仿真队员永远不做"找灵魂医者复活"：
-            //   这条路径会 RemoveMember 退出队伍 + 传回主城，等于把仿真队伍拆了。复活交给 SimScenario。
-            if (sPlayerbotAIConfig.simMode && bot->FindMap() && bot->FindMap()->IsDungeon() && bot->GetGroup())
+            // The same grouped-dungeon policy applies to real-player and bot-led parties.
+            // Never turn a corpse recovery attempt into instant resurrection + group removal.
+            if (bot->FindMap() && bot->FindMap()->IsDungeon() && bot->GetGroup())
                 return false;
 
             Player* requester = event.getOwner() ? event.getOwner() : GetMaster();

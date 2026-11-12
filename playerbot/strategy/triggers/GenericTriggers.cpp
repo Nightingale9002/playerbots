@@ -64,7 +64,8 @@ bool PartyPositionTrigger::IsActive()
     partypos::ComputeIfLeader(bot);
 
     partypos::Slot slot;
-    return partypos::SlotFor(bot, slot);
+    return partypos::SlotFor(bot, slot)
+        && bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f;
 }
 
 bool LoseAggroTrigger::IsActive()
@@ -518,8 +519,8 @@ bool ItemCountTrigger::IsActive()
 
 bool InterruptSpellTrigger::IsActive()
 {
-	if (!SpellTrigger::IsActive())
-		return false;
+    // Interrupt discovery does not require a normal attack/current target.
+    // Healers and bots between target switches still owe interrupts.
 
 	// [2026-10-18 站长口径] "所有威胁等级都需要 1s 内打断高危技能"：
 	//   本触发器 checkInterval=1（≈每个 AI tick，200~500ms）⇒ 反应天然 <1s；
@@ -962,12 +963,14 @@ bool IsNotFacingTargetTrigger::IsActive()
 //   这样"躲技能"= 检测(本触发器) → hazards → MoveAwayFromHazard 走位，全用既有零件。
 bool HostileAoeIncomingTrigger::IsActive()
 {
-    const bool incoming = AI_VALUE(bool, "hostile aoe incoming");
-
-    if (incoming)
-        HostileAoeValue::RegisterHostileAoeHazards(ai, true);
-
-    return incoming;
+    // Registration also discovers summoned-creature hazards. Gating it on the
+    // DynamicObject-only value makes that entire second detector unreachable.
+    HostileAoeValue::RegisterHostileAoeHazards(ai, true);
+    const auto hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
+    for (HazardPosition const& hazard : hazards)
+        if (bot->GetDistance(hazard.first.getX(), hazard.first.getY(), hazard.first.getZ()) <= hazard.second)
+            return true;
+    return false;
 }
 
 // [rules 2026-10-17] `target facing group`：当前目标正面朝着队伍质心。

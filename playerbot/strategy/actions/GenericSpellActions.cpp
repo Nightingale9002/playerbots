@@ -139,6 +139,23 @@ bool CastSpellAction::isPossible()
 	return ai->CanCastSpell(spellName, spellTarget, 0, nullptr, true);
 }
 
+bool ResurrectPartyMemberAction::isPossible()
+{
+    if (!bot->IsMounted())
+        return CastSpellAction::isPossible();
+    Unit* target = GetTarget();
+    // A mount is a removable prerequisite, not a reason to discard resurrection.
+    // All normal range, combat, mana, cooldown and spell checks remain enabled.
+    return target && ai->CanCastSpell(GetSpellName(), target, 0, nullptr, false, false, true);
+}
+
+bool ResurrectPartyMemberAction::Execute(Event& event)
+{
+    if (bot->IsMounted())
+        ai->Unmount();
+    return CastSpellAction::Execute(event);
+}
+
 bool CastSpellAction::isUseful()
 {
     if (ai->IsInVehicle() && !ai->IsInVehicle(false, false, true))

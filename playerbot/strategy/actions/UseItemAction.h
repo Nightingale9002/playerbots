@@ -666,22 +666,17 @@ namespace ai
                 if (bot->IsNonMeleeSpellCasted(true))
                     return false;
 
-                bot->clearUnitState(UNIT_STAT_CHASE);
-                bot->clearUnitState(UNIT_STAT_FOLLOW);
-
-                if (ai->GetBot()->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
-                {
-                    ai->StopMoving();
-                }
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+                ai->StopMoving();
 
                 if (sServerFacade.isMoving(bot))
                 {
-                    ai->StopMoving();
                     SetDuration(sPlayerbotAIConfig.globalCoolDown);
                     return false;
                 }
 
-                bot->addUnitState(UNIT_STAND_STATE_SIT);
+                bot->SetStandState(UNIT_STAND_STATE_SIT);
                 ai->InterruptSpell();
 
                 float drinkDuration = AI_VALUE(float, "drink duration");
@@ -692,7 +687,8 @@ namespace ai
 
                 ai->Unmount();
 
-                ai->CastSpell(24355, bot);
+                if (bot->CastSpell(bot, 24355, uint32(TRIGGERED_NONE)) != SPELL_CAST_OK)
+                    return false;
                 SetDuration(drinkDuration);
                 bot->RemoveSpellCooldown(*pSpellInfo);
 

@@ -49,6 +49,16 @@ namespace ai
                 return tier >= 5 && rank == 0;
             }
 
+            inline bool IsCuratorFlare(uint32_t entry)
+            {
+                return entry == 17096 || entry == 19781 || entry == 19782 || entry == 19783;
+            }
+
+            inline bool TankThreatHolds(bool configured, float tankThreat, float selfThreat, float pct)
+            {
+                return configured && (tankThreat <= 0.0f || selfThreat >= tankThreat * pct / 100.0f);
+            }
+
             struct OpeningInput
             {
                 bool hasPullTarget = false;
@@ -102,6 +112,27 @@ namespace ai
                 if (in.remainingMs == 0 || in.remainingMs > in.cancelWindowMs)
                     return false;
                 return in.targetHpPct >= in.cancelHpPct;
+            }
+
+            struct DirectHealCancelInput
+            {
+                bool singleTargetDirect = false;
+                bool imminentDamage = false;
+                uint32_t remainingMs = 0;
+                uint32_t cancelWindowMs = 500;
+                float targetHpPct = 100.0f;
+                float safeHpPct = 95.0f;
+                float projectedDeficit = 0.0f;
+                float expectedHeal = 0.0f;
+                float minEffectiveFraction = 0.25f;
+            };
+
+            inline bool ShouldCancelDirectHeal(DirectHealCancelInput const& in)
+            {
+                return in.singleTargetDirect && !in.imminentDamage
+                    && in.remainingMs > 0 && in.remainingMs <= in.cancelWindowMs
+                    && in.targetHpPct >= in.safeHpPct && in.expectedHeal > 0.0f
+                    && in.projectedDeficit < in.expectedHeal * in.minEffectiveFraction;
             }
 
             // Heal rate is computed from a monotonic damage counter, never from a

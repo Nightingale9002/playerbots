@@ -31,7 +31,7 @@ namespace dpsexempt
     inline void Load()
     {
         Table().clear();
-        std::unique_ptr<QueryResult> r(WorldDatabase.PQuery("SELECT `map`,`entry` FROM ai_playerbot_dps_exempt"));
+        std::unique_ptr<QueryResult> r(CharacterDatabase.PQuery("SELECT `map`,`entry` FROM ai_playerbot_dps_exempt"));
         if (!r)
             return;
         do

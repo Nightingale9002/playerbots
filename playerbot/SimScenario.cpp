@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/SimScenario.h"
+#include "playerbot/SimMechanicProbe.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/Talentspec.h"   // premade 天赋（按专精固定一套）
@@ -553,7 +554,7 @@ uint32 stuckFightCleared = 0;
                     continue;
                 if (used.count(p->GetGUIDLow()))
                     continue;
-                if (!p->GetPlayerbotAI())
+                if (!p->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(p) || p->GetPlayerbotAI()->HasRealPlayerMaster())
                     continue;
                 return p;
             }
@@ -859,7 +860,8 @@ uint32 stuckFightCleared = 0;
                 if (sRandomPlayerbotMgr.IsSpecQuarantinedCached(c.guid))
                     continue;
                 // [2026-10-18] 账号缺失的角色不能选（否则登录阶段报"拿不到账号"整组失败）
-                if (!sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(c.guid)))
+                uint32 const accountId = sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(c.guid));
+                if (!accountId || !sPlayerbotAIConfig.IsInRandomAccountList(accountId))
                     continue;
 
                 out.push_back(c);
@@ -3669,84 +3671,22 @@ uint32 stuckFightCleared = 0;
                 s_preparedSpec[d.guid] = d.premade;
                 if (bot->GetLevel() >= 70)
                 {
-                    // [站长口径 2026-10-29] 天赋是**按专精固定一套**（AiPlayerbot.PremadeSpecName/Link），
-                    //   不能用 PlayerbotFactory::Randomize 的随机填点 —— 那会把现成的 build 换成随机点，
-                    //   反而把 DPS 上限砸下来。这里按名字找 premade 那一套，直接 ApplyTalents。
-                    ClassSpecs& specs = sPlayerbotAIConfig.classSpecs[d.cls];
-                    bool applied = false;
-                    for (auto& path : specs.talentPath)
+                    // Use the production transaction: talent tree, persistent profile,
+                    // gear and role strategies must describe the same specialization.
+                    auto const* profile = playerbot::FindBotSpecialization(d.spec);
+                    std::string specError;
+                    if (!profile || profile->classId != d.cls ||
+                        !playerbot::ApplyBotSpecialization(bot, *profile, specError))
                     {
-                        if (path.name != d.premade || path.talentSpec.empty())
-                            continue;
-                        TalentSpec& ts = path.talentSpec.back();     // 最高等级那一档
-                        std::ostringstream out;
-                        bot->resetTalents(true);
-                        ts.ApplyTalents(bot, &out);
-                        applied = true;
-                        sLog.outError("[DUMMY] id=%u spec=%s premade=[%s] 天赋已套用", d.id, d.spec.c_str(), d.premade.c_str());
-                        break;
+                        sLog.outError("[DUMMY] id=%u spec=%s production specialization failed: %s",
+                            d.id, d.spec.c_str(), specError.c_str());
+                        d.gearReady = false;
+                        d.setupDone = false;
+                        d.respecced = false;
+                        s_preparedSpec.erase(d.guid);
+                        return;
                     }
-                    if (!applied)
-                    {
-                        // [2026-11-01 站长口径·防护骑] **protpal 的兜底**：本服 conf 里
-                        //   `AiPlayerbot.PremadeSpecName.2.2 = pve prot` 是真实存在的，正常走不到这里；
-                        //   但别的服/别的 conf 可能没有这个名字，而"随机 bot 的天赋"会让
-                        //   `DetectSpec()` 判不出 `Spec::Protection` ⇒ 坦克图根本不会被派发（整轮空转）。
-                        //   所以按 `s_protpalFallbackPremades` 依次找，再退到"名字里带 prot 的 pve 那一套"，
-                        //   命中就立刻 resetTalents + ApplyTalents；一条都找不到才保留原天赋并**如实说明**。
-                        bool forced = false;
-                        if (d.spec == "protpal")
-                        {
-                            auto tryApply = [&](TalentPath& path) -> bool
-                            {
-                                if (path.talentSpec.empty())
-                                    return false;
-                                TalentSpec& ts = path.talentSpec.back();
-                                std::ostringstream out;
-                                bot->resetTalents(true);
-                                ts.ApplyTalents(bot, &out);
-                                sLog.outError("[DUMMY] id=%u spec=protpal premade=[%s] 没找到 ⇒ "
-                                    "强设防护天赋 [%s]（tab=%u）", d.id, d.premade.c_str(),
-                                    path.name.c_str(), uint32(d.tab));
-                                return true;
-                            };
-                            for (char const* want : s_protpalFallbackPremades)
-                            {
-                                for (auto& path : specs.talentPath)
-                                {
-                                    if (path.name != want)
-                                        continue;
-                                    forced = tryApply(path);
-                                    if (forced)
-                                        break;
-                                }
-                                if (forced)
-                                    break;
-                            }
-                            if (!forced)
-                            {
-                                // 最后一档：名字里带 "prot"、且不是 pvp 的圣骑士 premade（conf 里的名字
-                                //   一律小写，所以这里不做大小写归一；再不行就算了，别硬塞随机天赋）。
-                                for (auto& path : specs.talentPath)
-                                {
-                                    if (path.name.find("prot") == std::string::npos
-                                        || path.name.find("pvp") != std::string::npos)
-                                        continue;
-                                    forced = tryApply(path);
-                                    if (forced)
-                                        break;
-                                }
-                            }
-                            if (!forced)
-                                sLog.outError("[DUMMY] id=%u spec=protpal 圣骑士 premade 里**没有任何** "
-                                    "防护天赋（找过 %s / *prot*），保留原天赋 ⇒ DetectSpec 可能判不出 "
-                                    "Spec::Protection，本轮坦克图不会接管（如实在报告里写清楚）",
-                                    d.id, d.premade.c_str());
-                        }
-                        if (!forced)
-                            sLog.outError("[DUMMY] id=%u spec=%s 没找到 premade 天赋 [%s]，保留原天赋",
-                                d.id, d.spec.c_str(), d.premade.c_str());
-                    }
+                    sLog.outError("[DUMMY] id=%u spec=%s production specialization ready", d.id, d.spec.c_str());
 
                     // 装备：`EquipGearBest` 的品质是按等级段 urand 出来的 ⇒ 会摇到很差的组合
                     //   （实测火法 sp 只有 669、野性德 ap 3360 但没智力）。这里给一个**属性下限**，
@@ -3932,7 +3872,7 @@ uint32 stuckFightCleared = 0;
                                 d.id, d.spec.c_str());
                         }
                     }
-                    sLog.outError("[DUMMY] id=%u spec=%s 换装完成：sp=%d ap=%d（GS %.0f）",
+                    sLog.outError("[DUMMY] id=%u spec=%s 当前装备：sp=%d ap=%d（GS %.0f）",
                         d.id, d.spec.c_str(),
                         int(bot->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE)),
                         int(bot->GetTotalAttackPowerValue(BASE_ATTACK)), double(fixedScore));
@@ -5027,6 +4967,15 @@ uint32 stuckFightCleared = 0;
                                 c->ForcedDespawn();
                 }
                 bot->CombatStopWithPets(true);
+                if (d.healTest)
+                {
+                    if (Player* tank = FindPlayerAny(d.healTankGuid))
+                    {
+                        tank->CombatStopWithPets(true);
+                        if (tank->GetGroup() == bot->GetGroup()) tank->RemoveFromGroup();
+                    }
+                    bot->RemoveFromGroup();
+                }
             }
         }
 
@@ -5061,12 +5010,32 @@ uint32 stuckFightCleared = 0;
             if (tank && (!tank->IsInWorld() || !tank->IsAlive() || tank == bot || tank->IsBeingTeleported()))
                 tank = nullptr;
 
+            if (!tank && d.healInCombatDone)
+            {
+                // A running measurement owns one patient. Transient teleports may
+                // settle, but losing that patient must never silently change samples.
+                Player* previous = FindPlayerAny(d.healTankGuid);
+                if (previous && previous->IsAlive())
+                    return false;
+                ReportDummy(d, bot, "aborted(patient-lost)");
+                return true;
+            }
+
             if (!tank)
             {
                 // 优先挑一个**已经在线的**坦克职业 bot（战士/圣骑士/德鲁伊）
-                static uint32 const kTankCls[] = { CLASS_WARRIOR, CLASS_PALADIN, CLASS_DRUID };
+                static uint32 const kTankCls[] = { CLASS_WARRIOR };
                 std::set<uint32> used;
                 used.insert(d.guid);
+                for (auto const& other : s_dummies)
+                    if (other.id != d.id)
+                    {
+                        used.insert(other.guid);
+                        used.insert(other.healTankGuid);
+                        used.insert(other.tankRivalGuid);
+                    }
+                for (auto const& run : s_runs)
+                    used.insert(run.guids.begin(), run.guids.end());
                 for (uint32 cls : kTankCls)
                 {
                     if (Player* p = FindOnlineBotOfClass(cls, used))
@@ -5078,7 +5047,7 @@ uint32 stuckFightCleared = 0;
                 // 没有在线的：拉一个候选上线（只拉一次，等 60 秒）
                 if (!tank && !d.healTankLoginAt)
                 {
-                    std::vector<Candidate> pool = LoadCandidates(60, {});
+                    std::vector<Candidate> pool = LoadCandidates(60, std::vector<uint32>(used.begin(), used.end()));
                     for (auto const& c : pool)
                     {
                         if (c.cls != CLASS_WARRIOR || c.guid == d.guid)
@@ -5133,6 +5102,7 @@ uint32 stuckFightCleared = 0;
                 tank->CombatStopWithPets(true);
                 // 主坦站在治疗者东侧 6 码（治疗射程 40，6 码保证 LOS/射程都不成为变量）
                 tank->TeleportTo(d.mapId, d.x + 6.0f, d.y, d.z, 3.14f);
+                tank->RemoveSpellsCausingAura(SPELL_AURA_PERIODIC_HEAL);
                 tank->SetHealthPercent(100.0f);
                 if (uint32 const mm = tank->GetMaxPower(POWER_MANA))
                     tank->SetPower(POWER_MANA, mm);
@@ -5166,6 +5136,9 @@ uint32 stuckFightCleared = 0;
                 std::vector<ObjectGuid> targets;
                 targets.push_back(tank->GetObjectGuid());
                 //   这里真配对：治疗者当队长、主坦入队。队伍只用于确定治疗目标，不改战斗逻辑。
+                // Isolate this test from a previous local healer/tank pairing.
+                bot->RemoveFromGroup();
+                tank->RemoveFromGroup();
                 if (!bot->GetGroup() && !tank->GetGroup())
                 {
                     Group* grp = new Group();
@@ -5195,6 +5168,8 @@ uint32 stuckFightCleared = 0;
                 if (d.healDps <= 0.0)
                     d.healDps = double(tankMaxHp) * d.healPct / 100.0;
 
+                bot->SetHealth(bot->GetMaxHealth());
+                bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
                 d.heal0 = bot->botHealingDone;
                 d.healTankHp0 = tank->GetHealth();
                 d.healDmgAt = now ? now : 1;
@@ -5262,6 +5237,7 @@ uint32 stuckFightCleared = 0;
                     if (!tank->IsInCombat())
                         tank->SetInCombatState(false, nullptr);
                     tank->ModifyHealth(-dmg);
+                    tank->damageTakenTotal += uint32(dmg);
                     d.healDmgTotal += uint32(dmg);
                 }
             }
@@ -5660,6 +5636,12 @@ uint32 stuckFightCleared = 0;
 
                 if (!d.setupDone)
                     ApplyDummySetup(d, bot);
+                if (!d.setupDone)
+                {
+                    ReportDummy(d, bot, "aborted(specialization-setup)");
+                    it = s_dummies.erase(it);
+                    continue;
+                }
 
                 // [2026-11-01 站长口径] 治疗通道：**不走木桩堆那条路**（它需要假人、接战、平砍），
                 //   只做"主坦稳定掉血 + 治疗者按 HealCore 加血"。收尾由它自己 Report。
@@ -6271,6 +6253,193 @@ uint32 stuckFightCleared = 0;
                 args.push_back(cur);
         }
 
+        // Explicit scenario login must work with RandomBotAutologin=0: rndbot add
+        // only enqueues AddRandomBot and cannot start that disabled scheduler.
+        if (args.size() == 6 && args[0] == "bosslogin")
+        {
+            if (master || !sPlayerbotAIConfig.simMode) return {"boss scene login requires local SimMode console"};
+            std::set<uint32> requested;
+            for (size_t i = 1; i < args.size(); ++i)
+            {
+                uint32 const guid = uint32(atoi(args[i].c_str()));
+                uint32 const account = sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(guid));
+                if (!guid || !requested.insert(guid).second || !account || !sPlayerbotAIConfig.IsInRandomAccountList(account)
+                    || sRandomPlayerbotMgr.IsSpecQuarantinedCached(guid) || playerbot::IsBotRecruitmentReserved(guid))
+                    return {"boss scene login refuses duplicate/non-public/quarantined/reserved guid"};
+                for (auto const& run : s_runs)
+                    if (std::find(run.guids.begin(), run.guids.end(), guid) != run.guids.end()) return {"boss scene login refuses active dungeon run member"};
+                for (auto const& run : s_dummies)
+                    if (guid == run.guid || guid == run.healTankGuid || guid == run.tankRivalGuid) return {"boss scene login refuses active measurement member"};
+            }
+            for (uint32 guid : requested)
+                if (!FindPlayerAny(guid)) sRandomPlayerbotMgr.AddPlayerBot(guid, sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(guid)));
+            return {"boss scene five explicit login requests queued; await actual in-world acknowledgments"};
+        }
+
+        // Dedicated five-bot full native Boss fight. The old mechcheck remains
+        // available as a single-ability diagnostic, never a full-fight substitute.
+        if (args.size() == 3 && args[0] == "bossfight")
+        {
+            std::string const action = args[2];
+            args[0] = "mechcheck";
+            if (action == "status") args[2] = "states";
+            else if (action == "stop") args[2] = "stopgroup";
+            else if (action == "reset") args[2] = "resetgroup";
+            else { args[2] = "boss"; args.push_back(action); }
+        }
+
+        if (args.size() >= 3 && args[0] == "mechcheck")
+        {
+            Player* actor = FindPlayerInWorld(uint32(atoi(args[1].c_str())));
+            if (master || !actor || !actor->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(actor)
+                || actor->GetPlayerbotAI()->HasRealPlayerMaster() || actor->IsBeingTeleported())
+                messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
+            else if (args[2] == "stage")
+            {
+                if (args.size() != 12 || (args[4] != "normal" && args[4] != "heroic"))
+                    messages.push_back("mechcheck leader stage map normal|heroic x y z member2 member3 member4 member5");
+                else
+                {
+                    std::vector<Player*> members = { actor };
+                    for (size_t i = 8; i < 12; ++i) members.push_back(FindPlayerInWorld(uint32(atoi(args[i].c_str()))));
+                    messages.push_back(simmechanic::Stage(members, uint32(atoi(args[3].c_str())),
+                        args[4] == "heroic" ? DUNGEON_DIFFICULTY_HEROIC : DUNGEON_DIFFICULTY_NORMAL,
+                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str()))));
+                }
+            }
+            else
+                messages.push_back(simmechanic::Handle(actor, args));
+            return messages;
+        }
+
+        // Console-only, SimMode-only native resurrection fixture. Never enabled on production.
+        if (args.size() >= 4 && args[0] == "rescheck")
+        {
+            Player* caster = FindPlayerInWorld(uint32(atoi(args[1].c_str())));
+            Player* patient = FindPlayerInWorld(uint32(atoi(args[2].c_str())));
+            if (master || !caster || !patient || caster == patient
+                || !caster->GetPlayerbotAI() || !patient->GetPlayerbotAI()
+                || !playerbot::UsesFixedBotGear(caster) || !playerbot::UsesFixedBotGear(patient)
+                || caster->GetPlayerbotAI()->HasRealPlayerMaster() || patient->GetPlayerbotAI()->HasRealPlayerMaster()
+                || caster->IsInCombat() || patient->IsInCombat()
+                || caster->IsBeingTeleported() || patient->IsBeingTeleported())
+            {
+                sLog.outError("[RESCHECK-REJECT] console=%u caster=%u patient=%u cFixed=%u pFixed=%u cMaster=%u pMaster=%u cCombat=%u pCombat=%u cTeleport=%u pTeleport=%u",
+                    uint32(!master), uint32(caster != nullptr), uint32(patient != nullptr),
+                    uint32(caster && playerbot::UsesFixedBotGear(caster)), uint32(patient && playerbot::UsesFixedBotGear(patient)),
+                    uint32(caster && caster->GetPlayerbotAI() && caster->GetPlayerbotAI()->HasRealPlayerMaster()),
+                    uint32(patient && patient->GetPlayerbotAI() && patient->GetPlayerbotAI()->HasRealPlayerMaster()),
+                    uint32(caster && caster->IsInCombat()), uint32(patient && patient->IsInCombat()),
+                    uint32(caster && caster->IsBeingTeleported()), uint32(patient && patient->IsBeingTeleported()));
+                messages.push_back("rescheck requires console and two idle public fixed-gear bots in local SimMode");
+                return messages;
+            }
+            std::string const mode = args[3];
+            if (mode == "setup" && caster->IsAlive() && patient->IsAlive())
+            {
+                caster->RemoveFromGroup(); patient->RemoveFromGroup();
+                Group* group = new Group();
+                bool ok = group->AddLeaderInvite(caster);
+                if (ok)
+                {
+                    group->RemoveInvite(caster);
+                    ok = group->Create(caster->GetObjectGuid(), caster->GetName());
+                }
+                if (!ok) { delete group; messages.push_back("rescheck group creation failed"); return messages; }
+                sObjectMgr.AddGroup(group);
+                group->AddMember(patient->GetObjectGuid(), patient->GetName());
+                float const distance = args.size() > 4 ? float(atoi(args[4].c_str())) : 6.0f;
+                if (distance < 2 || distance > 60) { messages.push_back("rescheck distance must be 2..60"); return messages; }
+                caster->TeleportTo(1, DUMMY_SPOT_X, DUMMY_SPOT_Y, DUMMY_SPOT_Z, 0);
+                patient->TeleportTo(1, DUMMY_SPOT_X + distance, DUMMY_SPOT_Y, DUMMY_SPOT_Z, 0);
+            }
+            else if (mode == "kill" && patient->IsAlive() && caster->IsInMap(patient))
+            {
+                Unit::DealDamage(patient, patient, patient->GetHealth(), nullptr, INSTAKILL, SPELL_SCHOOL_MASK_NORMAL, nullptr, false);
+            }
+            else if (mode == "ghost" && !patient->IsAlive())
+            {
+                WorldPacket packet(CMSG_REPOP_REQUEST, 1); packet << uint8(0);
+                patient->GetSession()->HandleRepopRequestOpcode(packet);
+            }
+            else if (mode == "resume")
+                patient->GetPlayerbotAI()->ChangeStrategy("+dead", BotState::BOT_STATE_DEAD);
+            else if (mode == "unmount")
+                caster->GetPlayerbotAI()->Unmount();
+            if (caster->IsBeingTeleported() || patient->IsBeingTeleported())
+            { messages.push_back("rescheck setup teleport pending; use state after acknowledgment"); return messages; }
+            auto* context = caster->GetPlayerbotAI()->GetAiObjectContext();
+            ObjectGuid const selectedGuid = context->GetValue<ObjectGuid>("party member to resurrect")->Get();
+            Unit* selected = caster->GetPlayerbotAI()->GetUnit(selectedGuid);
+            char const* spell = caster->getClass() == CLASS_PRIEST ? "resurrection" :
+                caster->getClass() == CLASS_PALADIN ? "redemption" :
+                caster->getClass() == CLASS_SHAMAN ? "ancestral spirit" : "rebirth";
+            Action* action = context->GetAction(spell);
+            SpellCastResult check = SPELL_CAST_OK;
+            caster->GetPlayerbotAI()->CanCastSpell(spell, patient, 0, nullptr, false, false, false, &check);
+            sLog.outError("[RESCHECK-CAST] mounted=%u shadowform=%u lock=%u result=%u",
+                uint32(caster->IsMounted()), uint32(caster->HasAura(15473)),
+                uint32(caster->GetPlayerbotAI()->IsEngineCastLocked()), uint32(check));
+            sLog.outError("[RESCHECK] caster=%u patient=%u state=%u ghost=%u request=%u distance=%.1f sameMap=%u selected=%u spell=%s id=%u useful=%u possible=%u casterCombat=%u patientCombat=%u casting=%u",
+                caster->GetGUIDLow(), patient->GetGUIDLow(), uint32(patient->GetDeathState()),
+                uint32(patient->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST)), uint32(patient->isRessurectRequested()),
+                caster->GetDistance(patient), uint32(caster->IsInMap(patient)), selected ? selected->GetGUIDLow() : 0,
+                spell, context->GetValue<uint32>("spell id", spell)->Get(), uint32(action && action->isUseful()),
+                uint32(action && action->isPossible()), uint32(caster->IsInCombat()), uint32(patient->IsInCombat()),
+                uint32(caster->IsNonMeleeSpellCasted(false)));
+            messages.push_back("rescheck snapshot recorded");
+            return messages;
+        }
+
+        if (args.size() >= 2 && args[0] == "verifybot")
+        {
+            Player* p = FindPlayerInWorld(uint32(atoi(args[1].c_str())));
+            if (!p || !p->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(p)
+                || p->GetPlayerbotAI()->HasRealPlayerMaster() || p->IsInCombat() || p->IsBeingTeleported())
+            {
+                messages.push_back("verifybot requires an idle public bot in this local simulation");
+                return messages;
+            }
+            std::string const action = args.size() > 2 ? args[2] : "state";
+            uint32 naked = 0;
+            if (action == "naked")
+            {
+                for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                    if (p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                    {
+                        WorldPacket packet(CMSG_AUTOSTORE_BAG_ITEM, 3);
+                        packet << uint8(INVENTORY_SLOT_BAG_0) << slot << uint8(NULL_BAG);
+                        p->GetSession()->HandleAutoStoreBagItemOpcode(packet);
+                    }
+                for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                    if (p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) ++naked;
+                sLog.outError("[VERIFYBOT] guid=%u stripped_remaining=%u", p->GetGUIDLow(), naked);
+            }
+            if (action == "repair" || action == "naked" || action == "spec")
+            {
+                std::string error;
+                playerbot::BotSpecialization const* spec = action == "spec" && args.size() > 3
+                    ? playerbot::FindBotSpecialization(args[3]) : playerbot::GearSpecialization(p);
+                bool const ok = spec && playerbot::ApplyBotSpecialization(p, *spec, error);
+                sLog.outError("[VERIFYBOT] guid=%u action=%s ready=%u error=%s", p->GetGUIDLow(), action.c_str(), uint32(ok), error.c_str());
+                messages.push_back(ok ? "verifybot specialization/gear ready" : "verifybot repair failed: " + error);
+            }
+            if (action == "drink")
+            {
+                p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) / 20);
+                Event recovery("simulation verification");
+                bool const ok = p->GetPlayerbotAI()->DoSpecificAction("drink", recovery, true);
+                messages.push_back(ok ? "verifybot drinking started" : "verifybot drinking did not start");
+            }
+            uint32 slots = 0;
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                if (p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) ++slots;
+            sLog.outError("[VERIFYBOT] guid=%u equipped=%u mana=%u/%u stand=%u drinking=%u",
+                p->GetGUIDLow(), slots, p->GetPower(POWER_MANA), p->GetMaxPower(POWER_MANA),
+                uint32(p->getStandState()), uint32(p->HasAura(24355)));
+            return messages;
+        }
+
         // [2026-10-24 站长口径] 不要靠加日志查问题：`.rndbot sim dump` 直接**读当前内存状态**打一行一份快照
         //   （每成员：目标/受害/距离/仇恨、坦克目标是否可达、队伍正在被几只怪打）
         if (!args.empty() && args[0] == "dump")
@@ -6453,9 +6622,9 @@ uint32 stuckFightCleared = 0;
                                                   : (master ? master->GetMapId() : 0);
                 uint32 cnt = 0;
                 if (auto qr = mapId
-                        ? WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
+                        ? CharacterDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
                                                "WHERE `map`=%u ORDER BY `entry`", mapId)
-                        : WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
+                        : CharacterDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
                                                "ORDER BY `map`,`entry`"))
                 {
                     do
@@ -6493,7 +6662,7 @@ uint32 stuckFightCleared = 0;
 
             if (args[1] == "add")
             {
-                WorldDatabase.DirectPExecute("REPLACE INTO ai_playerbot_dps_exempt (`map`,`entry`,`note`) "
+                CharacterDatabase.DirectPExecute("REPLACE INTO ai_playerbot_dps_exempt (`map`,`entry`,`note`) "
                     "VALUES (%u,%u,'%s 由 GM 命令添加')", mapId, entry, master ? master->GetName() : "GM");
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已加入 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry)
@@ -6501,7 +6670,7 @@ uint32 stuckFightCleared = 0;
             }
             else if (args[1] == "del")
             {
-                WorldDatabase.DirectPExecute("DELETE FROM ai_playerbot_dps_exempt WHERE `map`=%u AND `entry`=%u",
+                CharacterDatabase.DirectPExecute("DELETE FROM ai_playerbot_dps_exempt WHERE `map`=%u AND `entry`=%u",
                     mapId, entry);
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已移除 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry));
@@ -6523,7 +6692,7 @@ uint32 stuckFightCleared = 0;
             std::vector<uint32> maps;
             if (args[1] == "all")
             {
-                if (auto qr = WorldDatabase.Query(
+                if (auto qr = CharacterDatabase.Query(
                         "SELECT DISTINCT `map` FROM ai_playerbot_dungeon_route WHERE `verified`=1 ORDER BY `map`"))
                 {
                     do
@@ -6782,6 +6951,14 @@ uint32 stuckFightCleared = 0;
         for (auto const& run : s_runs)
             for (uint32 g : run.guids)
                 excluded.push_back(g);
+        for (auto const& dummy : s_dummies)
+        {
+            excluded.push_back(dummy.guid);
+            if (dummy.healTankGuid)
+                excluded.push_back(dummy.healTankGuid);
+            if (dummy.tankRivalGuid)
+                excluded.push_back(dummy.tankRivalGuid);
+        }
 
         uint32 minLevel = entrance.requiredLevel ? entrance.requiredLevel : 1;
         // [2026-10-25 修复] 同一批 bot 不能被分给多张图：
@@ -6922,6 +7099,8 @@ uint32 stuckFightCleared = 0;
     {
         if (!guid)
             return false;
+        if (simmechanic::Probes().count(guid))
+            return true;
 
         for (auto const& run : s_runs)
             for (uint32 g : run.guids)

@@ -22,6 +22,7 @@ namespace ai
             lastPath = other.lastPath;
             lastMoveShort = other.lastMoveShort;
             nextTeleport = other.nextTeleport;
+            hazardEscapeSpline = other.hazardEscapeSpline;
             moveEvent = Event();
         }
 
@@ -34,6 +35,7 @@ namespace ai
             lastFlee = 0;
             lastMoveShort = WorldPosition();
             nextTeleport = 0;
+            hazardEscapeSpline = 0;
             moveEvent = Event();
         }
 
@@ -54,6 +56,7 @@ namespace ai
         TravelPath lastPath;
         WorldPosition lastMoveShort;
         time_t nextTeleport;
+        uint32 hazardEscapeSpline;
         Event moveEvent;
     };
 

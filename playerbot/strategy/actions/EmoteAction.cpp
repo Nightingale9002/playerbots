@@ -652,6 +652,9 @@ bool EmoteActionBase::ReceiveEmote(Player* requester, Player* source, uint32 emo
 
 bool EmoteAction::Execute(Event& event)
 {
+    // Automatic/received social emotes must not turn fighters or interrupt
+    // useful work. Explicit human emote/sound commands remain available.
+    if (bot->IsInCombat() && (!event.getOwner() || event.getParam().empty())) return false;
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     WorldPacket p(event.getPacket());
     uint32 emote = 0;
@@ -824,6 +827,7 @@ bool EmoteAction::Execute(Event& event)
 
 bool EmoteAction::isUseful()
 {
+    if (bot->IsInCombat()) return false;
     if (!ai->AllowActivity())
         return false;
 

@@ -3,6 +3,10 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/strategy/values/FreeMoveValues.h"
 #include "PositionAction.h"
+#include "playerbot/DungeonRoute.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include <cmath>
+#include <cstdlib>
 
 using namespace ai;
 
@@ -29,6 +33,74 @@ bool PositionAction::Execute(Event& event)
 
     if (!requester)
         return false;
+
+    if (param == "pullback" || param.compare(0, 9, "pullback ") == 0)
+    {
+        if (!PlayerbotAI::IsTank(bot) || !bot->GetGroup() || !requester->IsInMap(bot)
+            || requester->GetGroup() != bot->GetGroup()
+            || (requester != GetMaster() && bot->GetGroup()->GetLeaderGuid() != requester->GetObjectGuid()))
+        {
+            ai->TellPlayer(requester, "Pullback requires your tank in the same party and instance.");
+            return false;
+        }
+        auto& st = dungeonroute::StateOf(bot);
+        std::istringstream input(param);
+        std::string command, action, radiusText, extra;
+        input >> command >> action;
+        if (action == "cancel" || action == "reset")
+        {
+            st.manualPullbackUntil = 0;
+            st.manualPullbackSet = false;
+            bot->StopMoving();
+            ai->TellPlayer(requester, "Pullback cancelled.");
+            return true;
+        }
+        if (action == "set")
+        {
+            float radius = 4.0f;
+            if (input >> radiusText)
+            {
+                char* end = nullptr;
+                radius = std::strtof(radiusText.c_str(), &end);
+                if (!end || *end || !std::isfinite(radius) || radius < 2.0f || radius > 10.0f || (input >> extra))
+                {
+                    ai->TellPlayer(requester, "Use position pullback set [radius 2..10].");
+                    return false;
+                }
+            }
+            if (requester->GetDistance(bot) > 60.0f)
+            {
+                ai->TellPlayer(requester, "Stand within 60 yards to choose the pullback area.");
+                return false;
+            }
+            st.manualPullbackSet = true;
+            st.manualPullbackUntil = 0;
+            st.manualPullbackMap = bot->GetMapId();
+            st.manualPullbackInstance = bot->GetInstanceId();
+            st.manualPullbackOwner = requester->GetObjectGuid();
+            st.manualPullbackX = requester->GetPositionX();
+            st.manualPullbackY = requester->GetPositionY();
+            st.manualPullbackZ = requester->GetPositionZ();
+            st.manualPullbackRadius = radius;
+            ai->TellPlayer(requester, "Pullback area saved at your position. Use position pullback go after engaging.");
+            return true;
+        }
+        if (action == "go" && !(input >> extra) && st.manualPullbackSet
+            && st.manualPullbackMap == bot->GetMapId() && st.manualPullbackInstance == bot->GetInstanceId()
+            && bot->IsInCombat() && bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ) <= 60.0f)
+        {
+            st.manualPullbackOwner = requester->GetObjectGuid();
+            st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
+            st.manualPullbackMoveAt = 0;
+            ai->TellPlayer(requester, "Pulling back into your area; rescue and hazards take priority.");
+            sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=start center=(%.2f,%.2f,%.2f) radius=%.1f",
+                bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), st.manualPullbackX,
+                st.manualPullbackY, st.manualPullbackZ, st.manualPullbackRadius);
+            return true;
+        }
+        ai->TellPlayer(requester, "Use position pullback set [radius], then go in combat, or cancel.");
+        return false;
+    }
 
     ai::PositionMap& posMap = context->GetValue<ai::PositionMap&>("position")->Get();
     if (param == "?")
@@ -89,6 +161,82 @@ bool PositionAction::Execute(Event& event)
 	}
 
     return false;
+}
+
+bool ai::TickPlayerPullback(PlayerbotAI* ai)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+    auto& st = dungeonroute::StateOf(bot);
+    if (!st.manualPullbackUntil) return false;
+    uint32 const now = WorldTimer::getMSTime();
+    Player* owner = bot->GetMap()->GetPlayer(st.manualPullbackOwner);
+    auto finish = [&](char const* reason)
+    {
+        st.manualPullbackUntil = 0;
+        bot->StopMoving();
+        sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=%s",
+            bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), reason);
+        if (owner) ai->TellPlayer(owner, std::string("Pullback: ") + reason);
+    };
+    if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || !bot->IsInCombat()
+        || bot->IsBeingTeleported() || bot->GetMapId() != st.manualPullbackMap
+        || bot->GetInstanceId() != st.manualPullbackInstance || !owner || !owner->IsInMap(bot)
+        || !bot->GetGroup() || owner->GetGroup() != bot->GetGroup()
+        || (owner != ai->GetMaster() && bot->GetGroup()->GetLeaderGuid() != owner->GetObjectGuid())
+        || int32(now - st.manualPullbackUntil) >= 0)
+    {
+        finish("ended");
+        return false;
+    }
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* mate = ref->getSource();
+        if (!mate || mate == bot || !mate->IsAlive() || !mate->IsInMap(bot) || PlayerbotAI::IsTank(mate)) continue;
+        for (Unit* enemy : mate->getAttackers())
+            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate && enemy->CanReachWithMeleeAttack(mate))
+                return false; // Resume the retained request after rescue; do not pin the tank.
+    }
+    float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
+    if (distance <= st.manualPullbackRadius)
+    {
+        if (bot->IsMoving()) bot->StopMoving();
+        Unit* victim = bot->GetVictim();
+        if (victim && victim->GetVictim() == bot && bot->CanReachWithMeleeAttack(victim))
+        {
+            finish("arrived");
+            return false;
+        }
+        return true; // Stay inside the chosen area while the pulled target approaches.
+    }
+    if (distance > 60.0f) { finish("out-of-range"); return false; }
+    if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
+        return true;
+    st.manualPullbackMoveAt = now ? now : 1;
+    float const fraction = (distance - st.manualPullbackRadius + 0.5f) / distance;
+    float const x = bot->GetPositionX() + (st.manualPullbackX - bot->GetPositionX()) * fraction;
+    float const y = bot->GetPositionY() + (st.manualPullbackY - bot->GetPositionY()) * fraction;
+    float const z = bot->GetPositionZ() + (st.manualPullbackZ - bot->GetPositionZ()) * fraction;
+    PathFinder path(bot);
+    if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)) || path.getPath().empty())
+    { finish("unreachable"); return false; }
+    auto const& end = path.getPath().back();
+    if (std::sqrt((end.x-x)*(end.x-x)+(end.y-y)*(end.y-y)+(end.z-z)*(end.z-z)) > 1.5f)
+    { finish("unreachable"); return false; }
+    float previousX = bot->GetPositionX(), previousY = bot->GetPositionY();
+    for (auto const& point : path.getPath())
+    {
+        float const dx = point.x - previousX, dy = point.y - previousY;
+        unsigned const samples = std::max(1u, unsigned(std::ceil(std::sqrt(dx*dx + dy*dy))));
+        for (unsigned i = 1; i <= samples; ++i)
+            if (!partypos::SafeFromHazards(bot, previousX + dx * float(i) / samples,
+                previousY + dy * float(i) / samples))
+            { finish("unsafe-path"); return false; }
+        previousX = point.x; previousY = point.y;
+    }
+    bot->InterruptNonMeleeSpells(false);
+    bot->GetMotionMaster()->MovePoint(0, x, y, z);
+    return true;
 }
 
 bool MoveToPositionAction::Execute(Event& event)

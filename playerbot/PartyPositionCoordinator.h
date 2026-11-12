@@ -27,6 +27,8 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/DecisionWeights.h"
+#include "Server/SQLStorages.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
 #include <cmath>
 #include <functional>
@@ -161,7 +163,7 @@ namespace partypos
         if (!map)
             return false;
 
-        float ground = map->GetHeight(x, y, bz, false);
+        float ground = map->GetHeight(x, y, bz, true);
         if (fabsf(ground - bz) > 3.0f)
             return false;
 
@@ -182,9 +184,10 @@ namespace partypos
     //   （全用服务端地形/vmap 数据；直线不可走 ⇒ 不把这个槽位下发，避免穿墙/跳崖）
     inline bool PathLooksWalkable(Map* map, float x1, float y1, float z1, float x2, float y2, float z2)
     {
+        if (!map || fabsf(z2 - z1) > 3.0f) return false;
         float dist = Dist2d(x1, y1, x2, y2);
         if (dist < 1.0f)
-            return true;
+            return fabsf(map->GetHeight(x2, y2, z1, true) - z2) <= 0.75f;
 
         int steps = (int)(dist / 2.0f) + 1;
         if (steps > 24)
@@ -197,7 +200,7 @@ namespace partypos
             float x = x1 + (x2 - x1) * t;
             float y = y1 + (y2 - y1) * t;
 
-            float ground = map->GetHeight(x, y, prevZ, false);
+            float ground = map->GetHeight(x, y, prevZ, true);
             if (fabsf(ground - prevZ) > 1.5f)
                 return false;                                   // 台阶/悬崖
 
@@ -476,16 +479,16 @@ namespace partypos
         tried = true;
         loadedAt = now;
 
-        std::unique_ptr<QueryResult> table = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> table = CharacterDatabase.Query(
             "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
             "AND table_name = 'ai_playerbot_boss_ability'");
         if (!table)
             return;
 
         std::map<uint8, std::set<uint32>> entries;
-        std::unique_ptr<QueryResult> res = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
             "SELECT DISTINCT `category`, `boss_entry`, `owner_entry` FROM `ai_playerbot_boss_ability` "
-            "WHERE `category` IN ('los','frontal','knockback','stack','spread','wall','los_pull','los_backline','los_break')");
+            "WHERE `category` IN ('los','frontal','knockback','stack','spread','wall','los_pull','los_backline','los_break','role_bands','default')");
         if (res)
         {
             do
@@ -515,7 +518,7 @@ namespace partypos
         // [2026-10-26 站长口径] los_break 改为**读条触发**：记下每个 boss/owner 的"断视线技能 id"，
         //   只有它正在读这些技能时才进掩体；读条结束就回正常阵型。
         std::map<uint32, std::set<uint32>> breakSpells;
-        std::unique_ptr<QueryResult> bres = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> bres = CharacterDatabase.Query(
             "SELECT `boss_entry`,`owner_entry`,`spell_id` FROM `ai_playerbot_boss_ability` "
             "WHERE `category` = 'los_break' AND `spell_id` <> 0");
         if (bres)
@@ -533,7 +536,7 @@ namespace partypos
         SetBreakSpells(breakSpells);
 
         std::map<uint32, uint8> masks;
-        std::unique_ptr<QueryResult> mres = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> mres = CharacterDatabase.Query(
             "SELECT DISTINCT `boss_entry`,`owner_entry`,`avoid_sectors` FROM `ai_playerbot_boss_ability` "
             "WHERE `avoid_sectors` <> ''");        if (mres)
         {
@@ -544,15 +547,15 @@ namespace partypos
                 if (!mask)
                     continue;
                 if (uint32 boss = fields[0].GetUInt32())
-                    masks[boss] = mask;
+                    masks[boss] |= mask;
                 if (uint32 owner = fields[1].GetUInt32())
-                    masks[owner] = mask;
+                    masks[owner] |= mask;
             } while (mres->NextRow());
         }
         SetAvoidMasks(masks);
 
         std::map<uint32, FacingRule> facingRules;
-        std::unique_ptr<QueryResult> fres = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> fres = CharacterDatabase.Query(
             "SELECT DISTINCT `boss_entry`,`owner_entry`,`facing_mode`,`facing_deg` FROM `ai_playerbot_boss_ability` "
             "WHERE `facing_mode` <> 'away_group'");
         if (fres)
@@ -574,7 +577,7 @@ namespace partypos
         SetFacingRules(facingRules);
 
         std::set<uint32> meleeAoe;
-        std::unique_ptr<QueryResult> ares = WorldDatabase.Query(
+        std::unique_ptr<QueryResult> ares = CharacterDatabase.Query(
             "SELECT DISTINCT `boss_entry`,`owner_entry` FROM `ai_playerbot_boss_ability` WHERE `category` = 'melee_aoe'");
         if (ares)
         {
@@ -818,6 +821,10 @@ namespace partypos
         if (it == Plans().end())
             return false;
 
+        if (!bot->IsInWorld() || it->second.mapId != bot->GetMapId()
+            || it->second.instanceId != bot->GetInstanceId())
+            return false;
+
         // 阵型过期（决策者没在刷新）⇒ 不再按旧点走，避免"追着已经作废的槽位跑"
         if (it->second.computedAt &&
             WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 3000)
@@ -844,7 +851,7 @@ namespace partypos
         loadedAt = now;
 
         std::set<uint32> set;
-        std::unique_ptr<QueryResult> res = WorldDatabase.Query("SELECT entry FROM ai_playerbot_boss_strategy");
+        std::unique_ptr<QueryResult> res = CharacterDatabase.Query("SELECT entry FROM ai_playerbot_boss_strategy");
         if (res)
         {
             do
@@ -903,6 +910,129 @@ namespace partypos
         return false;
     }
 
+    inline bool EpochBreathUnsafe(Unit* boss, float x, float y)
+    {
+        if (!boss || (boss->GetEntry() != 18096 && boss->GetEntry() != 20531))
+            return false;
+        float const dx = x - boss->GetPositionX();
+        float const dy = y - boss->GetPositionY();
+        float const distance = sqrtf(dx * dx + dy * dy);
+        if (distance < 0.1f) return true;
+        if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(31914))
+        {
+            float radius = 0.0f;
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
+                    radius = std::max(radius, GetSpellRadius(entry));
+            if (radius > 0.0f && distance > radius + boss->GetObjectBoundingRadius() + 1.0f)
+                return false;
+        }
+        float angle = float(M_PI) / 3.0f; // Spell::GetCone() default
+        if (SpellCone const* cone = sSpellCones.LookupEntry<SpellCone>(31914))
+            angle = cone->coneAngle * float(M_PI) / 180.0f;
+        float const halfAngle = std::min(float(M_PI), fabsf(angle) * 0.5f + float(M_PI) / 36.0f);
+        float const projection = dx * cosf(boss->GetOrientation()) + dy * sinf(boss->GetOrientation());
+        return projection / distance >= cosf(halfAngle);
+    }
+
+    inline bool MeleeFrontUnsafe(Player* member, Unit* enemy, float x, float y)
+    {
+        if (!member || !enemy || PlayerbotAI::IsTank(member) || !enemy->IsAlive()
+            || !enemy->IsInCombat() || enemy->GetVictim() == member
+            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy)) return false;
+        float const dx = x - enemy->GetPositionX(), dy = y - enemy->GetPositionY();
+        float const distance = sqrtf(dx * dx + dy * dy);
+        if (distance > member->GetCombinedCombatReach(enemy, true) + 1.0f) return false;
+        if (distance < 0.1f) return true;
+        // Use the frontal half-plane; either side or the back is acceptable.
+        return dx * cosf(enemy->GetOrientation()) + dy * sinf(enemy->GetOrientation()) > 0.0f;
+    }
+
+    inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
+        float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false)
+    {
+        if (!member || !target || !member->IsInMap(target)) return false;
+        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+        std::list<Unit*> const hostiles = ScanHostiles(member, 40.0f);
+        auto usable = [&](float px, float py, float& pz) -> bool
+        {
+            float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
+            if (distance < minCenterRange || distance > maxCenterRange) return false;
+            if (requireBehind && (px - target->GetPositionX()) * cosf(target->GetOrientation())
+                + (py - target->GetPositionY()) * sinf(target->GetOrientation()) >= -0.1f) return false;
+            if (!TerrainOK(member->GetMap(), cz, px, py, pz)
+                || !SlotHasLosTo(target, member->GetMap(), px, py, pz)
+                || !SafeFromIdleHostiles(member, px, py, hostiles)
+                || !SafeFromHazards(member, px, py)
+                || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
+                || !PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)) return false;
+            if (!PlayerbotAI::IsTank(member))
+            {
+                for (Unit* enemy : hostiles)
+                    if (MeleeFrontUnsafe(member, enemy, px, py)) return false;
+                if (EpochBreathUnsafe(target, px, py)) return false;
+                float sx = px, sy = py;
+                EnforceSectors(target->GetPositionX(), target->GetPositionY(), target->GetOrientation(),
+                    AvoidMaskFor(target->GetEntry()), sx, sy);
+                if (Dist2d(px, py, sx, sy) > 0.05f) return false;
+            }
+            for (int sample = 1; sample <= 8; ++sample)
+            {
+                float const fraction = float(sample) / 8.0f;
+                if (!SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
+                    cy + (py - cy) * fraction, hostiles)) return false;
+            }
+            return true;
+        };
+        float ground = cz;
+        if (usable(cx, cy, ground)) { x = cx; y = cy; z = ground; return true; }
+        for (float radius = 0.75f; radius <= 40.0f; radius += 0.75f)
+            for (int direction = 0; direction < 24; ++direction)
+            {
+                float const angle = float(direction) * float(M_PI) / 12.0f;
+                float const px = cx + radius * cosf(angle), py = cy + radius * sinf(angle);
+                ground = cz;
+                if (usable(px, py, ground)) { x = px; y = py; z = ground; return true; }
+            }
+        return false;
+    }
+
+    // Ability limits define a usable interval, never a preferred distance.
+    inline float UsableCombatRange(Player* member, Unit* target, uint8 role)
+    {
+        if (role == ROLE_MELEE || role == ROLE_TANK)
+            return member->GetCombinedCombatReach(target, true);
+        char const* spell = nullptr;
+        int const spec = AiFactory::GetPlayerSpecTab(member);
+        if (role == ROLE_HEALER)
+        {
+            switch (member->getClass())
+            {
+                case CLASS_PRIEST: spell = "flash heal"; break;
+                case CLASS_PALADIN: spell = "flash of light"; break;
+                case CLASS_SHAMAN: spell = "healing wave"; break;
+                case CLASS_DRUID: spell = "healing touch"; break;
+            }
+        }
+        else
+        {
+            switch (member->getClass())
+            {
+                case CLASS_PRIEST: spell = "mind flay"; break;
+                case CLASS_MAGE: spell = spec == 0 ? "arcane blast" : spec == 1 ? "fireball" : "frostbolt"; break;
+                case CLASS_WARLOCK: spell = "shadow bolt"; break;
+                case CLASS_SHAMAN: spell = "lightning bolt"; break;
+                case CLASS_DRUID: spell = "wrath"; break;
+                case CLASS_HUNTER: spell = "steady shot"; break;
+            }
+        }
+        float maximum = 0.0f;
+        if (spell && member->GetPlayerbotAI()
+            && member->GetPlayerbotAI()->GetSpellRange(spell, &maximum) && maximum > 0.0f)
+            return maximum;
+        return 30.0f;
+    }
+
     inline bool Compute(Player* leader)
     {        if (!leader || !leader->IsInWorld())
             return false;
@@ -920,12 +1050,27 @@ namespace partypos
         for (GroupReference* ref = group->GetFirstMember(); ref && !danger; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->IsInWorld() || !member->IsAlive())
+            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(leader))
                 continue;
             for (Unit* attacker : member->getAttackers())
             {
                 if (!attacker || !attacker->IsAlive() || attacker->GetTypeId() != TYPEID_UNIT)
                     continue;
+                if (attacker->GetEntry() == 16457 || attacker->GetEntry() == 15691)
+                {
+                    danger = attacker;
+                    mode = MODE_SPREAD;
+                    break;
+                }
+                // Epoch Hunter uses EventAI rather than a boss_ ScriptName.
+                // Sand Breath (31914) is a frontal cone in both difficulties;
+                // treat its facing requirement as explicit encounter geometry.
+                if (attacker->GetEntry() == 18096 || attacker->GetEntry() == 20531)
+                {
+                    danger = attacker;
+                    mode = MODE_FRONTAL;
+                    break;
+                }
                 // [决策参数化 2026-10-18] 模式选择也走权重表（position.mode.*）
                 static uint8 const candidates[] = { MODE_LOS_ALL, MODE_LOS_PULL, MODE_LOS_BACKLINE, MODE_LOS_BREAK,
                                                     MODE_FRONTAL, MODE_KNOCKBACK, MODE_STACK, MODE_SPREAD, MODE_WALL,
@@ -983,7 +1128,7 @@ namespace partypos
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->IsInWorld() || !member->IsAlive())
+            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(leader))
                 continue;
             members.push_back(member);
             if (!tank && PlayerbotAI::IsTank(member)
@@ -1007,7 +1152,7 @@ namespace partypos
         int gn = 0;
         for (Player* member : members)
         {
-            if (!member) continue;
+            if (!member || member == tank) continue;
             gx += member->GetPositionX(); gy += member->GetPositionY(); ++gn;
         }
         if (gn) { gx /= float(gn); gy /= float(gn); }
@@ -1024,7 +1169,7 @@ namespace partypos
         ComputeFaceDir(map, danger, baseX, baseY, awayX, awayY, facingMode);
 
         const float behindX = bx - awayX * 8.0f;
-        const float behindY = by - fy * 8.0f;
+        const float behindY = by - awayY * 8.0f;
         int nonTank = 0;
         for (Player* member : members)
             if (member != tank)
@@ -1096,10 +1241,12 @@ namespace partypos
 
             if (member == tank && mode != MODE_LOS_PULL)
             {
-                // A tank already in melee holds ground. Recomputing an exact point
-                // from the moving party centroid makes tank -> boss -> party chase
-                // each other even when the encounter needs no repositioning.
-                if (!member->CanReachWithMeleeAttack(danger))
+                float const tankDX = member->GetPositionX() - bx;
+                float const tankDY = member->GetPositionY() - by;
+                float const tankDistance = sqrtf(tankDX * tankDX + tankDY * tankDY);
+                bool const facingSafe = tankDistance > 0.1f
+                    && (tankDX * awayX + tankDY * awayY) / tankDistance >= 0.5f;
+                if (!member->CanReachWithMeleeAttack(danger) || !facingSafe)
                 {
                     x = bx + awayX * 3.2f;
                     y = by + awayY * 3.2f;
@@ -1194,10 +1341,78 @@ namespace partypos
                 z = bz;
             }
 
-            // Generic bands are feasible AREAS, not exact offsets attached to a boss.
-            // Preserve a usable current position; sector/hazard/spacing/terrain checks
-            // below still override it when the encounter actually requires movement.
-            if (member != tank && (mode == MODE_ROLE_BANDS || mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
+            // Ordinary combat positioning minimizes displacement. A safe usable
+            // position is already a solution; fixed offsets are only a fallback.
+            if (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL)
+            {
+                float const currentX = member->GetPositionX();
+                float const currentY = member->GetPositionY();
+                float const currentZ = member->GetPositionZ();
+                float const usableRange = UsableCombatRange(member, danger, role);
+                auto usable = [&](float px, float py, float& pz) -> bool
+                {
+                    float const distance = Dist2d(px, py, bx, by);
+                    if (distance > usableRange
+                        || (member->getClass() == CLASS_HUNTER && distance < 8.0f))
+                        return false;
+                    if (member == tank)
+                    {
+                        // Turn the boss only when its mechanics constrain facing.
+                        if ((mode == MODE_FRONTAL || avoidMask || facingMode != FACING_AWAY_GROUP)
+                            && (distance <= 0.1f
+                                || ((px - bx) * awayX + (py - by) * awayY) / distance < 0.5f))
+                            return false;
+                    }
+                    else
+                    {
+                        float sx = px, sy = py;
+                        EnforceSectors(bx, by, facing, avoidMask, sx, sy);
+                        if (Dist2d(px, py, sx, sy) > 0.05f) return false;
+                        if (mode == MODE_FRONTAL)
+                        {
+                            if (danger->GetEntry() == 18096 || danger->GetEntry() == 20531)
+                            {
+                                if (EpochBreathUnsafe(danger, px, py)) return false;
+                            }
+                            else if ((px - bx) * fx + (py - by) * fy > -0.5f * distance)
+                                return false;
+                        }
+                    }
+                    return SafeFromIdleHostiles(leader, px, py, hostiles)
+                        && SafeFromHazards(member, px, py)
+                        && TerrainOK(map, currentZ, px, py, pz)
+                        && SlotHasLosTo(danger, map, px, py, pz)
+                        && PathLooksWalkable(map, currentX, currentY, currentZ, px, py, pz);
+                };
+                float candidateZ = currentZ;
+                if (usable(currentX, currentY, candidateZ))
+                {
+                    x = currentX; y = currentY; z = candidateZ;
+                }
+                else
+                {
+                    bool found = false;
+                    // Concentric samples make movement distance the primary cost.
+                    // Check every direction at a radius before considering a farther one.
+                    for (float radius = 0.75f; radius <= 15.0f && !found; radius += 0.75f)
+                        for (int direction = 0; direction < 24; ++direction)
+                        {
+                            float const angle = float(direction) * 6.2831853f / 24.0f;
+                            float const px = currentX + radius * cosf(angle);
+                            float const py = currentY + radius * sinf(angle);
+                            float pz = currentZ;
+                            if (!usable(px, py, pz)) continue;
+                            x = px; y = py; z = pz;
+                            found = true;
+                            break;
+                        }
+                    // Do not issue a distant default formation point when no nearby
+                    // feasible point exists. Normal chase/range and emergency escape
+                    // actions retain ownership instead.
+                    if (!found) continue;
+                }
+            }
+            else if (member != tank && (mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
             {
                 float const currentX = member->GetPositionX();
                 float const currentY = member->GetPositionY();
@@ -1219,17 +1434,18 @@ namespace partypos
                 EnforceSectors(bx, by, facing, avoidMask, x, y);
 
             // [跑位 2026-10-19] 通用分带阵型才夹距离带（stack/knockback 等特殊队形保持原样）
-            if (mode == MODE_SPREAD || mode == MODE_ROLE_BANDS)
+            if (mode == MODE_SPREAD)
                 FitRoleBand(role, danger->GetEntry(), bx, by, x, y);
 
-            ClampToLeash(bx, by, x, y);                                     // 硬约束①（不跑出战斗范围）
+            if (mode != MODE_ROLE_BANDS && mode != MODE_FRONTAL)
+                ClampToLeash(bx, by, x, y);
 
             if (!AdjustForIdleHostiles(leader, hostiles, x, y))             // 硬约束④（不引到未参战怪）
                 continue;                                                   // 找不到安全点 ⇒ 这格不下发
             if (!AdjustForHazards(member, x, y))                            // 硬约束：不站在地面 AOE 里
                 continue;
 
-            if (mode == MODE_SPREAD || mode == MODE_ROLE_BANDS)             // 安全点挪动后仍保持距离带
+            if (mode == MODE_SPREAD)             // 安全点挪动后仍保持距离带
                 FitRoleBand(role, danger->GetEntry(), bx, by, x, y);
             if (!SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y))
                 continue;                                                   // 夹带后不满足安全 ⇒ 这格不下发
@@ -1254,6 +1470,15 @@ namespace partypos
                 }
             }
 
+            float sectorX = x, sectorY = y;
+            if (member != tank)
+                EnforceSectors(bx, by, facing, avoidMask, sectorX, sectorY);
+            if (Dist2d(x, y, sectorX, sectorY) > 0.05f
+                || (member != tank && EpochBreathUnsafe(danger, x, y))
+                || !SafeFromIdleHostiles(leader, x, y, hostiles)
+                || !SafeFromHazards(member, x, y))
+                continue;
+
             slot.x = x;
             slot.y = y;
             slot.z = z;
@@ -1262,7 +1487,7 @@ namespace partypos
 
         // 硬约束⑥：远程/治疗两两最小间距（防链式 AOE），2 轮互推；推完重新校验，非法则恢复
         std::vector<Slot> const beforeSpacing = plan.slots;
-        for (int iter = 0; iter < 2; ++iter)
+        for (int iter = 0; mode == MODE_SPREAD && iter < 2; ++iter)
         {
             for (size_t i = 0; i < plan.slots.size(); ++i)
             {
@@ -1297,10 +1522,118 @@ namespace partypos
             if (s.role != ROLE_RANGED && s.role != ROLE_HEALER)
                 continue;
             float gz = s.z;
-            if (TerrainOK(map, bz, s.x, s.y, gz) && SafeFromIdleHostiles(leader, s.x, s.y, hostiles))
+            Player* member = nullptr;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* candidate = ref->getSource())
+                    if (candidate->GetGUIDLow() == s.guid) { member = candidate; break; }
+            float sectorX = s.x, sectorY = s.y;
+            EnforceSectors(bx, by, facing, avoidMask, sectorX, sectorY);
+            if (member && TerrainOK(map, bz, s.x, s.y, gz)
+                && Dist2d(s.x, s.y, sectorX, sectorY) <= 0.05f
+                && SafeFromIdleHostiles(leader, s.x, s.y, hostiles)
+                && SafeFromHazards(member, s.x, s.y)
+                && (losMode || SlotHasLosTo(danger, map, s.x, s.y, gz))
+                && PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz)
+                && PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz))
                 s.z = gz;
             else
                 plan.slots[i] = beforeSpacing[i];        // 推坏了就恢复原槽位
+        }
+
+        if (danger->GetEntry() == 16457 || danger->GetEntry() == 15691)
+        {
+            // Plan support positions first; every later member must be reachable
+            // by a healer and a magic dispeller at their planned positions.
+            std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+            { return PlayerbotAI::IsHeal(a) && !PlayerbotAI::IsHeal(b); });
+            std::vector<Slot> dispersed;
+            auto supportRange = [](Player* support, bool dispel) -> float
+            {
+                if (!support || !support->GetPlayerbotAI()) return 0.0f;
+                char const* spell = nullptr;
+                switch (support->getClass())
+                {
+                    case CLASS_PRIEST: spell = dispel ? "dispel magic" : "flash heal"; break;
+                    case CLASS_PALADIN: spell = dispel ? "cleanse" : "flash of light"; break;
+                    case CLASS_SHAMAN: if (!dispel) spell = "healing wave"; break;
+                    case CLASS_DRUID: if (!dispel) spell = "healing touch"; break;
+                }
+                float maximum = 0.0f;
+                return spell && support->GetPlayerbotAI()->GetSpellRange(spell, &maximum)
+                    ? std::max(0.0f, maximum - 1.0f) : 0.0f;
+            };
+            for (Player* member : members)
+            {
+                uint8 const role = member == tank ? ROLE_TANK : RoleOf(member, danger);
+                float const maxRange = UsableCombatRange(member, danger, role);
+                auto valid = [&](float px, float py, float& pz) -> bool
+                {
+                    float const distance = Dist2d(px, py, bx, by);
+                    if (distance > maxRange || (member->getClass() == CLASS_HUNTER && distance < 8.0f)
+                        || !TerrainOK(map, member->GetPositionZ(), px, py, pz)
+                        || !SlotHasLosTo(danger, map, px, py, pz)
+                        || !SafeFromIdleHostiles(leader, px, py, hostiles)
+                        || !SafeFromHazards(member, px, py)
+                        || !PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), px, py, pz)
+                        || !PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), px, py, pz)) return false;
+                    for (Slot const& other : dispersed)
+                        if (Dist2d(px, py, other.x, other.y) < 6.5f) return false;
+                    bool healed = false, dispelled = danger->GetEntry() != 16457;
+                    for (Player* support : members)
+                    {
+                        float sx = support->GetPositionX(), sy = support->GetPositionY(), sz = support->GetPositionZ();
+                        for (Slot const& slot : dispersed)
+                            if (slot.guid == support->GetGUIDLow()) { sx = slot.x; sy = slot.y; sz = slot.z; break; }
+                        if (support == member) { sx = px; sy = py; sz = pz; }
+                        if (!map->IsInLineOfSight(sx, sy, sz + 1.0f, px, py, pz + 1.0f, false)) continue;
+                        float const d = sqrtf((sx-px)*(sx-px)+(sy-py)*(sy-py)+(sz-pz)*(sz-pz));
+                        if (PlayerbotAI::IsHeal(support) && d <= supportRange(support, false)) healed = true;
+                        if (d <= supportRange(support, true) && supportRange(support, true) > 0.0f) dispelled = true;
+                    }
+                    return healed && dispelled;
+                };
+                float x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
+                bool found = valid(x, y, z);
+                for (float radius = 0.75f; radius <= 30.0f && !found; radius += 0.75f)
+                    for (int direction = 0; direction < 24 && !found; ++direction)
+                    {
+                        float const a = float(direction) * float(M_PI) / 12.0f;
+                        x = member->GetPositionX() + radius * cosf(a);
+                        y = member->GetPositionY() + radius * sinf(a);
+                        z = member->GetPositionZ();
+                        found = valid(x, y, z);
+                    }
+                if (!found) { dispersed.clear(); break; }
+                Slot slot; slot.guid = member->GetGUIDLow(); slot.role = role; slot.x = x; slot.y = y; slot.z = z;
+                dispersed.push_back(slot);
+            }
+            // Recheck earlier members against the FINAL support positions.
+            for (Slot const& patient : dispersed)
+            {
+                bool healed = false, dispelled = danger->GetEntry() != 16457;
+                for (Slot const& supportSlot : dispersed)
+                {
+                    Player* support = nullptr;
+                    for (Player* candidate : members)
+                        if (candidate->GetGUIDLow() == supportSlot.guid) { support = candidate; break; }
+                    if (!support || !map->IsInLineOfSight(supportSlot.x, supportSlot.y, supportSlot.z + 1.0f,
+                        patient.x, patient.y, patient.z + 1.0f, false)) continue;
+                    float const dx = supportSlot.x - patient.x, dy = supportSlot.y - patient.y, dz = supportSlot.z - patient.z;
+                    float const distance = sqrtf(dx*dx + dy*dy + dz*dz);
+                    if (PlayerbotAI::IsHeal(support) && distance <= supportRange(support, false)) healed = true;
+                    float const dispelRange = supportRange(support, true);
+                    if (dispelRange > 0.0f && distance <= dispelRange) dispelled = true;
+                }
+                if (!healed || !dispelled) { dispersed.clear(); break; }
+            }
+            // Do not publish a partially covered or non-dispersed plan.
+            if (dispersed.size() != members.size())
+            {
+                std::scoped_lock lock(PlanMutex());
+                Plans().erase(groupId);
+                return false;
+            }
+            plan.slots = dispersed;
         }
 
         if (plan.slots.empty())

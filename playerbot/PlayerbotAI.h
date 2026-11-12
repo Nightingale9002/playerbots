@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/SkillTickBudget.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotAIBase.h"
 #include "strategy/AiObjectContext.h"
@@ -435,6 +436,7 @@ public:
     // [2026-10-24 站长口径] 观测用：记录 bot 最近几次施法的 spell id（dump 里看坦克是不是只在普攻）
     static std::vector<uint32> LastSpellCasts(ObjectGuid guid);
     static void RecordSpellCast(ObjectGuid guid, uint32 spellId);
+    bool SkillIssuedThisTick() const { return m_skillTick.Issued(); }
 
     void QueueSimAction(std::string const& action);
     static bool PullAdmissionTraceEnabled();
@@ -503,6 +505,7 @@ public:
     void RecordActionHistory(Action* action, bool executed, bool reaction, uint32 elapsedMs);
     uint32 GetAITick() const { return aiTick; }
     void ResetStrategies(bool autoLoad = true);
+    void InitializeGroupBehavior(Player* inviter);
     void ReInitCurrentEngine();
     void Reset(bool full = false);
     static bool IsTank(Player* player, bool inGroup = true);
@@ -866,6 +869,7 @@ protected:
     //   它发起的任何施法都被 PlayerbotAI::CastSpell 闸掉（走位/追击/平砍不受影响）。
     //   只在"状态机已接管这只 bot（dpsfsm::SkipEngine）+ 已经开打"时置位，副本里恒为 false。
     bool m_fsmCastLock = false;
+    ai::SkillTickBudget m_skillTick;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
     time_t nextFixedGearCheck = 0;

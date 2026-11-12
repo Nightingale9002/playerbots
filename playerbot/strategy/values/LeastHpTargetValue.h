@@ -27,6 +27,8 @@ namespace ai
         {
             minHealth = 0;
             resultTier = -1;
+            resultSkull = false;
+            resultCurrent = false;
             resultMelee = false;
             resultDistance = 0.0f;
             resultThreat = 0.0f;
@@ -54,10 +56,20 @@ namespace ai
             const float threat = threatManager->getThreat(bot);
             const float health = attacker->GetHealth();
 
-            if (!result || IsBetter(tier, melee, distance, threat, health))
+            bool const skull = PossibleAttackTargetsValue::IsSkullMarked(attacker, bot);
+            bool const current = bot->GetVictim() == attacker;
+            // Valid skull first, then tier. At equal priority retain the
+            // admitted current target, not the one that just moved 0.6yd closer.
+            bool const better = !result || (skull != resultSkull ? skull
+                : tier != resultTier ? tier > resultTier
+                : current != resultCurrent ? current
+                : IsBetter(tier, melee, distance, threat, health));
+            if (better)
             {
                 result = attacker;
                 resultTier = tier;
+                resultSkull = skull;
+                resultCurrent = current;
                 resultMelee = melee;
                 resultDistance = distance;
                 resultThreat = threat;
@@ -86,6 +98,8 @@ namespace ai
     protected:
         float minHealth;
         int resultTier;
+        bool resultSkull;
+        bool resultCurrent;
         bool resultMelee;
         float resultDistance;
         float resultThreat;

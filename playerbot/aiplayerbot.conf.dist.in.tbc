@@ -698,11 +698,13 @@ AiPlayerbot.PremadeSpecLink.7.13.70 = 5500015500301-5025230005501330011
 
 # Mage
 AiPlayerbot.PremadeSpecName.8.0 = pve dps arcane
-AiPlayerbot.PremadeSpecLink.8.0.70 = 2500052300030150330125--053500031003001
+# 40/0/21: 3/3 Permafrost + 3/3 Improved Blizzard; retain Improved Frostbolt.
+AiPlayerbot.PremadeSpecLink.8.0.70 = 2500052300030150330125--053000331303000
 AiPlayerbot.PremadeSpecName.8.1 = pve dps fire
 AiPlayerbot.PremadeSpecLink.8.1.70 = 230001-505002302320330053125-203302001
 AiPlayerbot.PremadeSpecName.8.2 = pve dps frost
-AiPlayerbot.PremadeSpecLink.8.2.70 = 230005--0535323310033010251551
+# 10/0/51: trade 3/3 Frostbite for 3/3 Improved Blizzard; keep 3/3 Permafrost.
+AiPlayerbot.PremadeSpecLink.8.2.70 = 230005--0535023313033010251551
 
 AiPlayerbot.PremadeSpecName.8.3 = pvp dps arcane
 AiPlayerbot.PremadeSpecProb.8.3 = 37

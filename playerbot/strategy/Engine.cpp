@@ -1219,8 +1219,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
             std::vector<NextAction*> admitted;
             for (int j = 0; handlers[j]; ++j)
             {
-                if (minimal && handlers[j]->getRelevance() < 100)
-                    continue;
+                // This executor admits only explicit encounter mechanics and
+                // restricted support. Inactivity must not suppress interrupts.
                 Action* action = aiObjectContext->GetAction(handlers[j]->getName());
                 if (action && (bossRule || IsRestrictedSupportAction(action, handlers[j]->getRelevance())))
                     admitted.push_back(handlers[j]);
@@ -1291,12 +1291,28 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 && !IsRestrictedSupportAction(action, candidate.relevance))
                 return false;
 
-            // No GCD-wide veto: actions own isPossible(). Avoid canceling an existing cast
-            // merely to cast/reach; explicit non-cast Boss avoidance remains eligible.
-            if ((IsMechanicCastAction(action) || reach)
-                && ai->GetBot()->IsNonMeleeSpellCasted(false, false, true))
-                return false;
             Unit* const actionTarget = action->GetTarget();
+            bool interruptAction = false;
+            if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
+                if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
+                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                        interruptAction = interruptAction || spell->Effect[effect] == SPELL_EFFECT_INTERRUPT_CAST;
+            bool const castingSelf = ai->GetBot()->IsNonMeleeSpellCasted(false, false, true);
+            if ((IsMechanicCastAction(action) || reach) && castingSelf && !interruptAction)
+                return false;
+            if (interruptAction && castingSelf)
+            {
+                CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+                uint32 const spell = cast->GetSpellID();
+                SpellCastResult check = SPELL_CAST_OK;
+                if (!actionTarget || !ai->IsInterruptableSpellCasting(actionTarget, action->getName())
+                    || !ai->GetBot()->IsSpellReady(spell)
+                    || !ai->GetBot()->IsWithinLOSInMap(actionTarget, true))
+                    return false;
+                bool const canCast = ai->CanCastSpell(spell, actionTarget, 0, true, nullptr, false, false, false, &check);
+                if (!canCast && check != SPELL_FAILED_SPELL_IN_PROGRESS)
+                    return false;
+            }
             if (dynamic_cast<AttackAction*>(action))
             {
                 // Reasserting the same victim is not a mechanic. Unit::Attack reports
@@ -1347,6 +1363,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 }
                 return handled;
             };
+            if (interruptAction && castingSelf)
+                ai->GetBot()->InterruptNonMeleeSpells(false);
             if (tryLinks(node->getPrerequisites(), true))
                 return true; // A successful reach is handled too: never cast again this tick.
             if (action->isPossible())

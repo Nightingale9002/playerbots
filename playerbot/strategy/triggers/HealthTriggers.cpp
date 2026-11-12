@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "HealthTriggers.h"
+#include "playerbot/strategy/DpsFsm.h"
 
 using namespace ai;
 
@@ -98,7 +99,7 @@ bool HealTargetFullHealthTrigger::IsActive()
     //   正好开始承伤"）。旧触发器见到满血就返回 true ⇒ interrupt current spell 会在
     //   第一个 tick 把预读掐掉。这里只放行这一种有意的预读；普通治疗/急救的满血
     //   打断语义不变，取消由 DpsFsm.cpp → HealOpeningCancel() 在落地前统一判定。
-    if (ai->IsOpeningPrecast())
+    if (dpsfsm::OwnsCurrentHealCast(bot))
         return false;
 
     // [precast 2026-10-19 站长口径] "预读打断应该对所有治疗技能都起效"。
@@ -112,6 +113,13 @@ bool HealTargetFullHealthTrigger::IsActive()
     {
         Spell* currentSpell = bot->GetCurrentSpell(slot);
         if (!currentSpell || currentSpell->getState() != SPELL_STATE_CASTING || currentSpell->GetCastedTime() == 0U)
+            continue;
+
+        // Ordinary overheal cancellation is a late decision. A fresh cast
+        // must not be cancelled immediately and restarted on the next tick.
+        if (slot != CURRENT_GENERIC_SPELL || currentSpell->GetCastTime() <= 0
+            || currentSpell->GetCastedTime() > uint32(currentSpell->GetCastTime() / 2)
+            || currentSpell->GetCastedTime() > 500)
             continue;
 
         // Interrupt pre casted heals if target is not injured.

@@ -9,6 +9,7 @@
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/CreatureThreatRules.h"
 
 using namespace ai;
 
@@ -302,22 +303,24 @@ bool AttackAction::Attack(Player* requester, Unit* target)
     return false;
 }
 
-// [threat 2026-10-17 站长口径] 副本/团本专用门禁："非坦克只打坦克已经有仇恨的目标"。
-//   规则（顺序即短路顺序）：
-//     1) 不是副本/团本（bot->GetMap()->IsDungeon() || IsRaid()）⇒ 不限制（野外照旧自由开打）；
-//     2) 自己就是坦克 ⇒ 不限制（坦克要能自己起手、自己接怪）；
-//     3) 队里没有**活着的**坦克 ⇒ 不限制（纯机器人小队、坦克阵亡/不在队里时不能集体发呆）；
-//     4) 目标上已经有某个坦克的仇恨（ThreatValue::GetTankThreat() > 0）⇒ 允许打；
-//     5) 目标正在攻击队伍成员（含自己）⇒ 允许打（队友被咬了要能还手，这不是"开新怪"）；
-//     6) 其余情况 ⇒ 返回 true = 现在先不出手（选目标/朝向可以做，"出手"这一步被拦下）。
-//   注意：门禁**不依赖** AiPlayerbot.WaitForAttackTime / WaitForAttackThreatPercent
-//   （那两个配置是全局的"等坦克"，关掉 0 时这道副本门禁依然生效）。
+// Shared DPS admission gate. Explicit (map, creature entry) database rules apply
+// to normal mobs, elites and bosses, including outside instances. They take
+// precedence over ordinary-mob/flare exemptions; tanks and healers stay exempt.
+// Without an explicit rule, preserve the default instance tank-threat gate.
+// A configured Nth tank must exist and establish threat; do not fall back to the
+// main tank if it is absent. Configured percentage and global opening lead both
+// apply. Returning true suspends offense while retaining the selected target.
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
     if (!target)
         return false;
 
-    if (!bot->GetMap() || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid()))
+    creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
+    bool const hasThreatRule = threatRule.Enabled();
+    if (!bot->GetMap() || (!hasThreatRule && !bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid()))
+        return false;
+
+    if (!hasThreatRule && target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
         return false;
 
     if (ai->IsTank(bot))
@@ -329,7 +332,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
     Group* group = bot->GetGroup();
     if (!group)
-        return false;
+        return hasThreatRule;
 
     Player* tank = nullptr;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -343,14 +346,14 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     }
 
     if (!tank)
-        return false;
+        return hasThreatRule;
 
     // [2026-11-07 站长口径·覆盖前两条] **5 与 6 合并成单一 5**；"要不要等坦克仇恨"改按**精英**判定：
     //   精英（含 boss/稀有精英）⇒ 仍然等坦克仇恨（下面的门全部生效）；
     //   普通怪（Rank = CREATURE_ELITE_NORMAL）⇒ 不等仇恨，必须立刻打出去。
     //   理由：6 档与 5 档语义重叠，且"必须立刻打"真正要解决的是**普通小怪不许因为等仇恨而站桩**
     //   （例如 Arcatraz 的 Protean Spawn 这类），精英/boss 起手等 MT 才是站长的本意。
-    if (PossibleAttackTargetsValue::ThreatTier(target, bot) >= 5)
+    if (!hasThreatRule && PossibleAttackTargetsValue::ThreatTier(target, bot) >= 5)
     {
         Creature* targetCreature = target->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(target) : nullptr;
         int const rank = (targetCreature && targetCreature->GetCreatureInfo())
@@ -383,6 +386,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         //   治疗不受这道门限制（奶要先保证奶得住）。
         float const selfThreat = target->getThreatManager().getThreat(bot);
         float const tankThreat = ThreatValue::GetTankThreat(ai, target);
+        if (dpsfsm::policy::TankThreatHolds(hasThreatRule, tankThreat, selfThreat, threatRule.dpsPct))
+            return true;
         uint32 const pct = sPlayerbotAIConfig.waitForAttackThreatPercent
             ? sPlayerbotAIConfig.waitForAttackThreatPercent : 90;
         // [2026-10-24 站长口径] 分档：起手 500 / boss 级 1000 / 不吃嘲讽 1500
@@ -397,7 +402,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         }
 
         // ① 起手门槛：坦克仇恨没到固定值 ⇒ 不开打（selfThreat 此时通常为 0，以前这里直接放行 = OT 根因）
-        if (absLead != 0 && tankThreat < float(absLead))
+        if (tankThreat <= 0.0f || (absLead != 0 && tankThreat < float(absLead)))
         {
             // [2026-10-24] 门禁必须可观测：每 30 秒打一条（outDetail 在服务端日志级别下不显示）
             {
@@ -413,10 +418,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             }
             return true;
         }
-        // ② 已经开打后：坦克仇恨必须领先自己到 pct%
-        bool const pctOk = (tankThreat * 100.0f >= selfThreat * float(pct));
-        bool const absOk = (absLead == 0) || (tankThreat - selfThreat >= float(absLead));
-        if (selfThreat > 1.0f && (!pctOk || !absOk))
+        // Opening lead is an admission threshold, not a permanent absolute gap.
+        // Once established, cap DPS threat at pct% of tank threat (not its inverse).
+        if (dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, float(pct)))
         {
             // [2026-10-27 整合] 这条原来**每 tick 一条**（r93 实测一场 8573 条）：改为每 bot 30 秒最多一条。
             dungeonroute::BotState& hst = dungeonroute::StateOf(bot);

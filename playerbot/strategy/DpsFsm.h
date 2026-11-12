@@ -297,8 +297,11 @@ namespace ai
         // The legacy engine must not spend short preparation buffs outside their FSM window.
         // Resource recovery, healing, resurrection and non-FSM bots are not deferred here.
         bool DeferEngineShortPreparation(PlayerbotAI* ai, uint32 spellId);
+        bool DeferEngineFormAction(PlayerbotAI* ai, std::string const& name);
         // Ownership, not an action result: native maintenance must stand down
         // even while the FSM is waiting on recovery, GCD or movement.
+        // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
+        bool TickSurvival(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);
 
         // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + **敌对**读条，**保留目标**。
@@ -314,6 +317,7 @@ namespace ai
         // [2026-11-08] True only while the FSM's own opening pre-heal is casting.
         //   旧引擎的 HealTargetFullHealthTrigger 会把"满血目标"的治疗立刻打断；
         //   开场预读必须在落地前由 FSM 自己决定取消，不能让旧触发器提前掐掉。
+        bool OwnsCurrentHealCast(Player* bot);
         bool IsOpeningHealCast(Player* bot);
 
         // [2026-10-29] 调优并发：给**单只 bot** 覆盖某个参数，这样同一轮里可以用不同的参数值做 A/B。

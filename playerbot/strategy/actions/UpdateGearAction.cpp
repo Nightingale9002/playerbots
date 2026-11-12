@@ -389,7 +389,7 @@ void UpdateGearAction::EnchantItem(Item* item)
 
         if (enchants.empty())
         {
-            auto result = WorldDatabase.PQuery("SELECT class, spec, spellid, slotid FROM ai_playerbot_enchants");
+            auto result = CharacterDatabase.PQuery("SELECT class, spec, spellid, slotid FROM ai_playerbot_enchants");
             if (result)
             {
                 do

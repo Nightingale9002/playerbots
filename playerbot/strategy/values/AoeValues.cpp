@@ -15,6 +15,26 @@ using namespace ai;
 // [dodge 2026-10-17 方案A] 一轮"敌方地面 AOE"圆环。
 namespace
 {
+    // Hazard visibility is not attack targetability: poison clouds and pursuing
+    // flame NPCs may be unselectable/immune while still dealing real damage.
+    // Preserve hostility, live map/instance, perception range and LOS; player
+    // sources retain the ordinary PvP attack-admission rules.
+    class HostileHazardSourceInRange
+    {
+    public:
+        HostileHazardSourceInRange(Player* observer, float range) : observer(observer), range(range) {}
+        WorldObject const& GetFocusObject() const { return *observer; }
+        bool operator()(Unit* source) const
+        {
+            return source && source->IsInWorld() && source->IsAlive() && source->IsInMap(observer)
+                && (source->IsPlayer() ? observer->CanAttackSpell(source) : sServerFacade.IsHostileTo(observer, source))
+                && observer->IsWithinDistInMap(source, range) && observer->IsWithinLOSInMap(source);
+        }
+    private:
+        Player* observer;
+        float range;
+    };
+
     struct HostileAoeCircle
     {
         WorldLocation center;
@@ -76,7 +96,7 @@ namespace
                 continue;
 
             // 火焰花环特例：与 HasAreaDebuffValue 保持一致（"the raid blows up" 那种不该乱跑）
-            if (spellProto->Id == 29946)
+            if (spellProto->Id == 29946 || spellProto->Id == 29882)
                 continue;
 
             // 正面效果（奉献、治疗之泉、我方放的地板）不算敌方 AOE
@@ -225,7 +245,7 @@ bool HasAreaDebuffValue::Calculate()
             continue;
         
         // I will not move when flame wreath is cast or the raid blows up
-        if (spellProto->Id == 29946)
+        if (spellProto->Id == 29946 || spellProto->Id == 29882)
             continue;
 
         if (IsPositiveEffect(spellProto, go->GetEffIndex()))
@@ -350,6 +370,37 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     if (!summonBot || !summonBot->IsInWorld())
         return registered;
 
+    // Shadowmoon Technician: 30846/32784 create GO 181877/182607,
+    // not a DynamicObject. Notice the bomb before its four-second arming delay.
+    // Use the explosion's radius rather than the smaller proximity trigger radius.
+    for (uint32 const entry : { 181877u, 182607u })
+    {
+        auto* objects = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>(
+            "nearest game objects no los", std::to_string(entry));
+        if (!objects) continue;
+        for (ObjectGuid const& guid : objects->Get())
+        {
+            GameObject* bomb = ai->GetGameObject(guid);
+            if (!bomb || !bomb->IsSpawned() || bomb->GetMap() != summonBot->GetMap()
+                || summonBot->GetDistance(bomb) > summonScanRange)
+                continue;
+            GameObjectInfo const* info = bomb->GetGOInfo();
+            if (!info || info->type != GAMEOBJECT_TYPE_TRAP) continue;
+            SpellEntry const* explosion = sSpellTemplate.LookupEntry<SpellEntry>(info->trap.spellId);
+            if (!explosion) continue;
+            float radius = 0.0f;
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+            {
+                if (explosion->Effect[effect] != SPELL_EFFECT_SCHOOL_DAMAGE) continue;
+                if (SpellRadiusEntry const* r = sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]))
+                    radius = std::max(radius, GetSpellRadius(r));
+            }
+            if (radius <= 0.0f) continue;
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", Hazard(guid, 2, radius + 0.75f));
+            ++registered;
+        }
+    }
+
     for (SummonHazard const& h : kSummonHazards)
     {
         std::list<Unit*> nearby;
@@ -368,6 +419,53 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
             break;
+        }
+    }
+
+    // Periodic self-centred damage follows its aura owner, not a DynamicObject.
+    // Derive it from active effects (e.g. Disease Cloud and Whirlwind), without
+    // maintaining a creature or boss whitelist. Targeted periodic bolts are excluded.
+    std::list<Unit*> auraEnemies;
+    HostileHazardSourceInRange auraCheck(summonBot, summonScanRange);
+    MaNGOS::UnitListSearcher<HostileHazardSourceInRange> auraSearch(auraEnemies, auraCheck);
+    Cell::VisitAllObjects(summonBot, auraSearch, summonScanRange);
+    for (Unit* enemy : auraEnemies)
+    {
+        if (!enemy || !enemy->IsAlive())
+            continue;
+        for (auto const& pair : enemy->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* holder = pair.second;
+            SpellEntry const* aura = holder->GetSpellProto();
+            float radius = 0.0f;
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+            {
+                if (!holder->GetAuraByEffectIndex(SpellEffectIndex(effect))
+                    || aura->EffectApplyAuraName[effect] != SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                    continue;
+                SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[effect]);
+                if (!damage) continue;
+                for (uint8 hit = 0; hit < MAX_EFFECT_INDEX; ++hit)
+                {
+                    bool const atSource = damage->EffectImplicitTargetA[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC
+                        || damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
+                    bool const hurts = damage->Effect[hit] == SPELL_EFFECT_SCHOOL_DAMAGE
+                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE
+                        || damage->Effect[hit] == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
+                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
+                        || (damage->Effect[hit] == SPELL_EFFECT_APPLY_AURA
+                            && damage->EffectApplyAuraName[hit] == SPELL_AURA_PERIODIC_DAMAGE);
+                    if (!atSource || !hurts || IsPositiveEffect(damage, SpellEffectIndex(hit)))
+                        continue;
+                    if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
+                        radius = std::max(radius, GetSpellRadius(entry));
+                }
+            }
+            if (radius <= 0.0f) continue;
+            Hazard hazard(enemy->GetObjectGuid(), 2, radius + 0.75f, aura->Id);
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
+            ++registered;
         }
     }
 

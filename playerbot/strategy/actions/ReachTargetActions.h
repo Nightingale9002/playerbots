@@ -215,6 +215,9 @@ namespace ai
             range = range > threshold ? range - threshold : range;
         }
 
+        bool Execute(Event& event) override;
+        bool isUseful() override;
+
         std::string GetTargetName() override { return "pull target"; }
     };
 

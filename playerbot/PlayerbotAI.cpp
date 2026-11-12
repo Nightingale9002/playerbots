@@ -1,3 +1,5 @@
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/BotSummonRevive.h"
 #include "PlayerbotMgr.h"
 #include "BotSpecialization.h"
 #include "playerbot/playerbot.h"
@@ -139,10 +141,23 @@ PlayerbotAI::PlayerbotAI() : PlayerbotAIBase(), bot(NULL), aiObjectContext(NULL)
     }
 }
 
+static bool BotSpellReflectionRisk(Player* caster, Unit* target, SpellEntry const* spell)
+{
+    return caster && target && target != caster && target->IsAlive() && spell
+        && IsReflectableSpell(spell)
+        && !IsPositiveEffectMask(spell, EFFECT_MASK_ALL, caster, target)
+        && target->GetReflectChance(GetSpellSchoolMask(spell)) > 0.0f;
+}
+
 PlayerbotAI::PlayerbotAI(Player* bot) :
     PlayerbotAIBase(), chatHelper(this), chatFilter(this), security(bot), master(NULL), faceTargetUpdateDelay(0), jumpTime(0), fallAfterJump(false)
 {
     this->bot = bot;
+    // Bot convenience belongs to initialization, before readiness/rotations.
+    // Use the core repair path so broken-weapon stats and spell requirements
+    // are restored together; never patch durability directly in the database.
+    if (!bot->isRealPlayer() && !bot->IsInCombat())
+        bot->DurabilityRepairAll(false, 1.0f, false);
     if (!bot->isTaxiCheater() && HasCheat(BotCheatMask::taxi))
         bot->SetTaxiCheater(true);
 
@@ -340,11 +355,35 @@ void PlayerbotAI::QueueSimAction(std::string const& action)
 
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
+    m_skillTick.BeginTick();
     // [crash-fix 2026-10-19] 传送/移除世界期间 Player::UpdateAI 仍可能被调用，
     //   此时 m_currMap 已被 ResetMap 置空，任何 bot->GetMap() 都会触发
     //   "m_currMap" 断言并 abort（仿真 3 开 40 分钟必现）。先按 m_inWorld 挡掉。
     if (!bot || !bot->IsInWorld())
         return;
+
+    // Re-evaluate already-started casts when a reflection aura appears.
+    for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
+        if (Spell* cast = bot->GetCurrentSpell(slot))
+            if (BotSpellReflectionRisk(bot, GetUnit(cast->m_targets.getUnitTargetGuid()), cast->m_spellInfo))
+                bot->InterruptSpell(slot, false);
+
+    // Personal bot lockouts must not prevent a later run with another party.
+    // Unbind only this character, never reset/delete the shared dungeon state.
+    // Preserve the occupied instance; after leaving, its personal bind is removed.
+    if (!bot->isRealPlayer() && !bot->IsInCombat() && !bot->IsBeingTeleported())
+        for (uint8 difficulty = 0; difficulty < MAX_DIFFICULTY; ++difficulty)
+        {
+            Difficulty const mode = Difficulty(difficulty);
+            auto const& binds = bot->GetBoundInstances(mode);
+            for (auto itr = binds.begin(); itr != binds.end();)
+            {
+                uint32 const mapId = itr->first;
+                ++itr; // UnbindInstance erases the other iterator and may free the state.
+                if (mapId == bot->GetMapId() && bot->GetMap()->IsDungeon()) continue;
+                bot->UnbindInstance(mapId, mode);
+            }
+        }
 
     // [2026-10-22 崩溃修] 先执行仿真排队的动作（本函数运行在 bot 自己的 map 线程里）。
     {
@@ -378,146 +417,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // [2026-10-25 站长口径] OT 后停手已**搬到策略里**（`dungeon dps hold fire`，优先级 95）：
     //   统一由"坦克仇恨 + 聚怪是否完成"决定是否开打，不再在这个函数里硬编码。
 
-    // [2026-10-23 站长指令] 危险 AoE 远离（燃烧新星这一类）：
-    //   当前攻击我们的怪正在念 avoid_spell 列表里的法术 ⇒ 立刻朝反方向退到 radius 外（本函数在 map 线程，可直接走位）
-    {
-        static thread_local uint32 s_lastAvoidSpellAt = 0;
-        uint32 const nowMs = WorldTimer::getMSTime();
-        if (!s_lastAvoidSpellAt || WorldTimer::getMSTimeDiff(s_lastAvoidSpellAt, nowMs) >= 300)
-        {
-            s_lastAvoidSpellAt = nowMs;
-            Map* asMap = bot->FindMap();
-            dungeonroute::MapRoute const* asRoute = asMap ? dungeonroute::GetMapRoute(asMap->GetId()) : nullptr;
-            if (asRoute && !asRoute->avoidSpells.empty())
-            {
-                for (Unit* attacker : bot->getAttackers())
-                {
-                    if (!attacker || attacker->GetTypeId() != TYPEID_UNIT)
-                        continue;
-                    Spell* cur = attacker->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                    if (!cur || !cur->m_spellInfo)
-                        continue;
-                    for (auto const& as : asRoute->avoidSpells)
-                    {
-                        if (as.spellId != cur->m_spellInfo->Id)
-                            continue;
-                        float const d = bot->GetDistance(attacker);
-                        if (d > as.radius)
-                            break;
-                        float dx = bot->GetPositionX() - attacker->GetPositionX();
-                        float dy = bot->GetPositionY() - attacker->GetPositionY();
-                        float len = std::sqrt(dx * dx + dy * dy);
-                        if (len < 0.01f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
-                        float const tx = attacker->GetPositionX() + dx / len * (as.radius + 5.0f);
-                        float const ty = attacker->GetPositionY() + dy / len * (as.radius + 5.0f);
-                        bot->GetMotionMaster()->MovePoint(0, tx, ty, bot->GetPositionZ());
-                        sLog.outError("[AVOIDSPELL] %s 躲 %s spell=%u dist=%.1f ⇒ 退到 %.0f 码外",
-                            bot->GetName(), attacker->GetName(), as.spellId, d, as.radius + 5.0f);
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    // Configured AoE-cast avoidance is owned by the FSM's castavoid::Tick().
+    // Do not run a second raw MovePoint loop here (it overwrites cover routes,
+    // misses ranged/healers without personal attackers, and shares a thread timer).
 
-    // [2026-10-23 站长指令] 萨满图腾策略：
-    //   ① 附近有怪正在放恐惧类技能 ⇒ 立刻插战栗图腾(8143)
-    //   ② 敌方"有恐惧技能"（ai_playerbot_cc_creature.has_fear=1）⇒ 常驻战栗图腾
-    //   ③ 否则敌方"有施法技能"（has_spell=1）⇒ 插根基图腾(8177)
-    if (bot->getClass() == CLASS_SHAMAN && bot->IsInCombat())
-    {
-        static thread_local uint32 s_lastTotemAt = 0;
-        static thread_local uint32 s_totemMapId = 0;
-        static thread_local std::map<uint32, std::pair<uint8, uint8>> s_ccCache;
-        uint32 const tnow = WorldTimer::getMSTime();
-        if (!s_lastTotemAt || WorldTimer::getMSTimeDiff(s_lastTotemAt, tnow) >= 800)
-        {
-            s_lastTotemAt = tnow;
-            Map* tmap = bot->FindMap();
-            if (tmap && s_totemMapId != tmap->GetId())
-            {
-                s_totemMapId = tmap->GetId();
-                s_ccCache.clear();
-                std::unique_ptr<QueryResult> q = WorldDatabase.PQuery(
-                    "SELECT `entry`,`has_fear`,`has_spell` FROM `ai_playerbot_cc_creature` WHERE `map` = '%u'",
-                    s_totemMapId);
-                if (q)
-                {
-                    do
-                    {
-                        Field* f = q->Fetch();
-                        s_ccCache[f[0].GetUInt32()] = std::make_pair(uint8(f[1].GetUInt32()), uint8(f[2].GetUInt32()));
-                    } while (q->NextRow());
-                }
-            }
-
-            // 收集正在打我们的怪
-            std::vector<Unit*> foes;
-            for (Unit* a : bot->getAttackers())
-                if (a && a->IsAlive())
-                    foes.push_back(a);
-            if (bot->GetVictim() && bot->GetVictim()->IsAlive())
-                foes.push_back(bot->GetVictim());
-
-            bool fearCasting = false, hasFearFoe = false, hasSpellFoe = false;
-            for (Unit* f : foes)
-            {
-                Spell* cur = f->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (cur && cur->m_spellInfo)
-                {
-                    SpellEntry const* si = cur->m_spellInfo;
-                    bool const isFear = (si->Mechanic == MECHANIC_FEAR) ||
-                        si->EffectApplyAuraName[0] == SPELL_AURA_MOD_FEAR ||
-                        si->EffectApplyAuraName[1] == SPELL_AURA_MOD_FEAR ||
-                        si->EffectApplyAuraName[2] == SPELL_AURA_MOD_FEAR;
-                    if (isFear)
-                        fearCasting = true;
-                }
-                if (f->GetTypeId() == TYPEID_UNIT)
-                {
-                    auto it = s_ccCache.find(f->GetEntry());
-                    if (it != s_ccCache.end())
-                    {
-                        if (it->second.first)
-                            hasFearFoe = true;
-                        if (it->second.second)
-                            hasSpellFoe = true;
-                    }
-                }
-            }
-
-            // 土系图腾是否还在
-            bool earthTotemOk = false;
-            if (Totem* et = bot->GetTotem(TOTEM_SLOT_EARTH))
-                if (et->IsAlive() && bot->GetDistance(et) <= 25.0f)
-                    earthTotemOk = true;
-
-            if (fearCasting)
-            {
-                // [2026-10-23 站长指令] "有怪正在放恐惧"这一条**不受重复插限制**：直接插（只做 1 秒防刷屏节流）
-                static thread_local uint32 s_tremorBurstAt = 0;
-                if (!s_tremorBurstAt || WorldTimer::getMSTimeDiff(s_tremorBurstAt, tnow) >= 1000)
-                {
-                    s_tremorBurstAt = tnow;
-                    bot->CastSpell(bot, 8143, uint32(0));   // Tremor Totem
-                    sLog.outError("[TOTEM] %s 插战栗图腾（有怪正在放恐惧，无视重复插限制）", bot->GetName());
-                }
-            }
-            else if (hasFearFoe)
-            {
-                if (!earthTotemOk)
-                {
-                    bot->CastSpell(bot, 8143, uint32(0));   // Tremor Totem
-                    sLog.outError("[TOTEM] %s 插战栗图腾（敌方有恐惧技能）", bot->GetName());
-                }
-            }
-            else if (hasSpellFoe && !earthTotemOk)
-            {
-                bot->CastSpell(bot, 8177, uint32(0));       // Grounding Totem
-                sLog.outError("[TOTEM] %s 插根基图腾（敌方有单体法术）", bot->GetName());
-            }
-        }
-    }
+    // Shaman utility and elemental totems are owned by the shared FSM planner.
 
     // Fixed production gear is maintained in/out of instances and after deferred login/teleport.
     // Retry refusals without publishing a successful entry key or falling back to random gear.
@@ -1075,6 +979,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         MANGOS_ASSERT(botPos.fDist(bot) < 500.0f);
         bot->StopMoving();
     }
+
+    // Survival preempts ordinary facing/reactions/cast waits, NOT core
+    // control rules or knockback/jump landing bookkeeping. Never freeze the
+    // mandatory movement protocol while retaining a defensive spline.
+    if (dpsfsm::TickSurvival(this))
+        return;
 
     // Update facing
     UpdateFaceTarget(elapsed, minimal);
@@ -1786,8 +1696,9 @@ bool PlayerbotAI::SendResurrectRequest(Player* summoner, Player* target, uint32 
     if (!summoner || !target || !target->GetSession())
         return false;
 
-    // Only dead targets without an already pending request can be resurrected.
-    if (target->IsAlive() || target->isRessurectRequested())
+    // Summon convenience is never a battle resurrection, even for a ghost
+    // whose own combat flag is already gone. Check both whole parties.
+    if (!ai::summonrevive::CanRevive(summoner, target) || target->isRessurectRequested())
         return false;
 
     // Any valid SpellEntry works - AddResurrectRequest only reads SPELL_ATTR_EX3_NO_RES_TIMER from
@@ -1802,7 +1713,7 @@ bool PlayerbotAI::SendResurrectRequest(Player* summoner, Player* target, uint32 
     target->AddResurrectRequest(summoner->GetObjectGuid(), spellInfo, Position(x, y, z, 0.0f), mapId,
         target->GetMaxHealth(), target->GetMaxPower(POWER_MANA), false, "", false);
 #else
-    target->AddResurrectRequest(summoner->GetObjectGuid(), spellInfo, Position(x, y, z, 0.0f), mapId, target->GetMaxHealth(), target->GetMaxPower(POWER_MANA), false, "");
+    target->AddResurrectRequest(summoner->GetObjectGuid(), spellInfo, Position(x, y, z, 0.0f), mapId, target->GetMaxHealth(), target->GetMaxPower(POWER_MANA), false, "", true);
 #endif
     return true;
 }
@@ -2952,7 +2863,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
     }
     case SMSG_MOVE_KNOCK_BACK: // handle knockbacks
     {
-        if (!sPlayerbotAIConfig.useKnockback || !HasPlayerNearby())
+        if (!sPlayerbotAIConfig.useKnockback)
             return;
 
         WorldPacket p(packet);
@@ -3634,6 +3545,27 @@ bool PlayerbotAI::HasStrategy(const std::string& name, BotState type)
     }
 
     return false;
+}
+
+void PlayerbotAI::InitializeGroupBehavior(Player* inviter)
+{
+    if (!inviter) return;
+    if (bot->isAFK()) bot->ToggleAFK();
+    bool const freeBot = sRandomPlayerbotMgr.IsFreeBot(bot);
+    if (freeBot) SetMaster(inviter);
+    // Resolve defaults AFTER the real owner and verified specialization are set.
+    // Both normal invites and .添加 enter this exact combat/movement initialization.
+    ResetStrategies();
+    if (freeBot) ChangeStrategy("+" + GetDefaultMovementStrategy(), BotState::BOT_STATE_NON_COMBAT);
+    ChangeStrategy("-lfg,-bg", BotState::BOT_STATE_NON_COMBAT);
+    Reset();
+    if (PlayerbotAI* masterAI = inviter->GetPlayerbotAI())
+    {
+        Formation* formation = masterAI->GetAiObjectContext()->GetValue<Formation*>("formation")->Get();
+        FormationValue* value = (FormationValue*)GetAiObjectContext()->GetValue<Formation*>("formation");
+        if (formation && value) value->Load(formation->getName());
+    }
+    sRandomPlayerbotMgr.RememberHumanGroup(bot->GetGroup(), inviter);
 }
 
 void PlayerbotAI::ResetStrategies(bool autoLoad)
@@ -5238,6 +5170,7 @@ void PlayerbotAI::RecordSpellCast(ObjectGuid guid, uint32 spellId)
     // [2026-10-29 战斗取证] 技能释放计数（含失败尝试）：查"到底有没有在放技能"
     if (Player* p = sObjectMgr.GetPlayer(guid))
     {
+        if (PlayerbotAI* actorAI = p->GetPlayerbotAI()) actorAI->m_skillTick.NoteSuccess();
         if (!p->isRealPlayer())
         {
             ++p->botCasts;
@@ -5325,6 +5258,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
             *checkResult = SPELL_FAILED_NOT_KNOWN;
         }
 
+        return false;
+    }
+
+    if (BotSpellReflectionRisk(bot, target, spellInfo))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_BAD_TARGETS;
         return false;
     }
 
@@ -5792,7 +5731,12 @@ static void NoteEngineCastGateArmed(Player* bot)
 
 bool EngineCastGuardListener::Before(Action* action, const Event& event)
 {
-    if (!ai || !action || !ai->IsEngineCastLocked())
+    if (!ai || !action)
+        return true;
+
+    if (ai::dpsfsm::DeferEngineFormAction(ai, action->getName()))
+        return false;
+    if (!ai->IsEngineCastLocked())
         return true;
 
     if (!IsSpellCastingAction(action))
@@ -5818,6 +5762,7 @@ bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bo
 //   现在拆成两层：CastSpell 只在**真正成功**时记账，实际逻辑在 CastSpellBody 里。
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    if (m_skillTick.Issued()) return false;
     // [2026-10-31 站长口径] 假人场景里状态机独占施法 ⇒ 引擎这一 tick 的施法在这里被拒（第二层闸门，
     //   见 NoteEngineCastDenied 上面的说明；第一层是 EngineCastGuardListener 的动作入口拦截）。
     if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
@@ -5839,6 +5784,9 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
     if (!target)
         target = bot;
+
+    if (BotSpellReflectionRisk(bot, target, sServerFacade.LookupSpellInfo(spellId)))
+        return false;
 
     Pet* pet = bot->GetPet();
     if (pet && pet->HasSpell(spellId))
@@ -5974,14 +5922,11 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
         StopMoving();
 
-        // fail if not with real player to avoid movement glitches
-        if (!HasActivePlayerMaster())
+        // Inspect the actual post-stop state, not whether a real master is
+        // nearby. If movement has not settled, retry on a later normal update;
+        // do not inject a synthetic GCD or count this as a successful skill.
+        if (sServerFacade.isMoving(bot))
         {
-            if (waitForSpell)
-            {
-                SetAIInternalUpdateDelay(sPlayerbotAIConfig.globalCoolDown);
-            }
-
             spell->cancel();
             return false;
         }
@@ -6079,6 +6024,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
 bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    if (m_skillTick.Issued()) return false;
     if (!spellId)
         return false;
 
@@ -6187,14 +6133,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
 
         StopMoving();
 
-        // fail if not with real player to avoid movement glitches
-        if (!HasActivePlayerMaster())
+        // Inspect the actual post-stop state, not whether a real master is
+        // nearby. If movement has not settled, retry on a later normal update;
+        // do not inject a synthetic GCD or count this as a successful skill.
+        if (sServerFacade.isMoving(bot))
         {
-            if (waitForSpell)
-            {
-                SetAIInternalUpdateDelay(sPlayerbotAIConfig.globalCoolDown);
-            }
-
             spell->cancel();
             return false;
         }
@@ -6228,11 +6171,12 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
         TellPlayerNoFacing(GetMaster() ? GetMaster() : bot, out);
     }
 
-    return true;
+    return (m_skillTick.NoteSuccess(), true);
 }
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    if (m_skillTick.Issued()) return false;
     if (!spellId)
         return false;
 
@@ -6299,7 +6243,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         {
             bot->GetTradeData()->SetSpell(spellId);
             delete spell;
-            return true;
+            return (m_skillTick.NoteSuccess(), true);
         }
     }
     else if (pSpellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
@@ -6334,21 +6278,17 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
         StopMoving();
 
-        // fail if not with real player to avoid movement glitches
-        if (!HasActivePlayerMaster())
+        // Inspect the actual post-stop state, not whether a real master is
+        // nearby. If movement has not settled, retry on a later normal update;
+        // do not inject a synthetic GCD or count this as a successful skill.
+        if (sServerFacade.isMoving(bot))
         {
-            if (waitForSpell)
-            {
-                SetAIInternalUpdateDelay(sPlayerbotAIConfig.globalCoolDown);
-            }
-
             spell->cancel();
             return false;
         }
     }
 
-    spell->SpellStart(&targets);
-
+    if (spell->SpellStart(&targets) != SPELL_CAST_OK) return false;
     if (pSpellInfo->Effect[0] == SPELL_EFFECT_OPEN_LOCK ||
         pSpellInfo->Effect[0] == SPELL_EFFECT_SKINNING)
     {
@@ -6387,7 +6327,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         TellPlayerNoFacing(GetMaster() ? GetMaster() : bot, out);
     }
 
-    return true;
+    return (m_skillTick.NoteSuccess(), true);
 }
 
 bool PlayerbotAI::CastPetSpell(uint32 spellId, Unit* target)
@@ -6653,7 +6593,7 @@ bool PlayerbotAI::CastVehicleSpell(uint32 spellId, Unit* target, float projectil
     spell->prepare(&targets);
 #endif
 #ifdef CMANGOS
-    spell->SpellStart(&targets);
+    if (spell->SpellStart(&targets) != SPELL_CAST_OK) return false;
 #endif
 
     if (canControl && !vehicle->IsStopped() && spell->GetCastTime())
@@ -6752,9 +6692,11 @@ bool PlayerbotAI::IsOpeningPrecast()
 
 bool PlayerbotAI::IsCurrentHealUseful()
 {
-    // 注意：这里**不要**为 opening 预读返回 true。`InterruptSpell(keepUsefulHeals=true)`
-    //   还承担反应引擎/状态切换的"自救先于治疗"语义；结局由 HealthTriggers 那边只放行
-    //   满血预读（IsOpeningPrecast），而不是把反应打断也一起挡掉。
+    // The FSM owns late overheal cancellation. Emergency escape still uses
+    // explicit core interruption/movement, rather than this maintenance guard.
+    if (dpsfsm::OwnsCurrentHealCast(bot))
+        return true;
+
     // [precast 2026-10-19 站长口径] 判据覆盖**所有**治疗技能：普通读条 + 引导，且用统一的 IsHealSpell。
     //   与 HealTargetFullHealthTrigger（预读打断）同一口径：目标已满 / 这一发过半溢出 ⇒ "不需要读完"。
     static CurrentSpellTypes const kCastSlots[] = { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
@@ -8205,6 +8147,16 @@ float PlayerbotAI::GetRange(std::string type)
         type = "followraid";
 
     if (aiObjectContext) val = aiObjectContext->GetValue<float>("range", type)->Get();
+    if (type == "attack" && HasStrategy("ranged", BotState::BOT_STATE_COMBAT))
+    {
+        // A shoot-distance setting is not the range of a caster's core spell.
+        // Reuse the same learned-spell/talent limit as combat positioning, and
+        // treat it as a maximum, not a preferred point that forces movement.
+        float const maximum = partypos::UsableCombatRange(bot, bot->GetVictim(), partypos::ROLE_RANGED);
+        float const requested = abs(val) >= 0.1f ? val
+            : bot->getClass() == CLASS_HUNTER ? sPlayerbotAIConfig.shootDistance : sPlayerbotAIConfig.spellDistance;
+        return std::min(requested, maximum);
+    }
     if (abs(val) >= 0.1f) return val;
 
     if (type == "spell") return sPlayerbotAIConfig.spellDistance;
@@ -10080,19 +10032,22 @@ void PlayerbotAI::QueueChatResponse(uint32 msgType, ObjectGuid guid1, ObjectGuid
 
 bool PlayerbotAI::PlayAttackEmote(float chanceMultiplier)
 {
-    auto group = bot->GetGroup();
-    if (group) chanceMultiplier /= (group->GetMembersCount() - 1);
-    if ((float)urand(0, 10000) * chanceMultiplier < sPlayerbotAIConfig.attackEmoteChance * 10000.0f && bot->IsInCombat())
-    {
-        std::vector<uint32> sounds;
-        sounds.push_back(TEXTEMOTE_OPENFIRE);
-        sounds.push_back(305);
-        sounds.push_back(307);
-        PlaySound(sounds[urand(0, sounds.size() - 1)]);
-        return true;
-    }
-
-    return false;
+    if (!bot || !bot->IsInWorld() || !bot->IsInCombat()
+        || HasStrategy("silent", BotState::BOT_STATE_NON_COMBAT)) return false;
+    time_t const now = time(nullptr);
+    auto* next = aiObjectContext->GetValue<time_t>("last emote", "combat voice");
+    if (now < next->Get()) return false;
+    Group* group = bot->GetGroup();
+    uint32 const members = group ? std::max(1u, uint32(group->GetMembersCount())) : 1u;
+    // The old division of the random multiplier INCREASED chatter with group
+    // size and divided by zero for a one-member group. Scale probability down.
+    float const chance = sPlayerbotAIConfig.attackEmoteChance
+        / (float(members) * std::max(1.0f, chanceMultiplier));
+    if (float(urand(0, 10000)) >= chance * 10000.0f) return false;
+    next->Set(now + 60);
+    std::vector<uint32> sounds = { TEXTEMOTE_OPENFIRE, 305, 307 };
+    PlaySound(sounds[urand(0, sounds.size() - 1)]);
+    return true;
 }
 
 void PlayerbotAI::QueuePacket(WorldPacket& pkt)

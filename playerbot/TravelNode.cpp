@@ -1,4 +1,4 @@
-﻿#include "TravelNode.h"
+#include "TravelNode.h"
 #include "playerbot/TravelMgr.h"
 
 #include <iomanip>
@@ -3222,7 +3222,7 @@ void TravelNodePath::loadPathPoints()
 
     complete = true;   // 先标记，避免重复查询/递归
 
-    auto result = WorldDatabase.PQuery(
+    auto result = CharacterDatabase.PQuery(
         "SELECT map_id, x, y, z FROM ai_playerbot_travelnode_path WHERE node_id = %u AND to_node_id = %u ORDER BY nr",
         fromNodeId, toNodeId);
 
@@ -3350,20 +3350,20 @@ void TravelNodeMap::saveNodeStore(bool force)
 
     hasToSave = false;
 
-    WorldDatabase.BeginTransaction();
+    CharacterDatabase.BeginTransaction();
 
-    WorldDatabase.PExecute("DELETE FROM ai_playerbot_travelnode");
-    WorldDatabase.PExecute("DELETE FROM ai_playerbot_travelnode_link");
-    WorldDatabase.PExecute("DELETE FROM ai_playerbot_travelnode_path");
+    CharacterDatabase.PExecute("DELETE FROM ai_playerbot_travelnode");
+    CharacterDatabase.PExecute("DELETE FROM ai_playerbot_travelnode_link");
+    CharacterDatabase.PExecute("DELETE FROM ai_playerbot_travelnode_path");
 
-    WorldDatabase.CommitTransaction();
+    CharacterDatabase.CommitTransaction();
 
     std::unordered_map<TravelNode*, uint32> saveNodes;
     std::vector<TravelNode*> anodes = sTravelNodeMap.getNodes();
 
     std::sort(anodes.begin(), anodes.end(), [](TravelNode* i, TravelNode* j) {return i->getName() + std::to_string(i->getMapId()) + std::to_string(i->getX()) < j->getName() + std::to_string(j->getMapId()) + std::to_string(j->getX()); });
 
-    WorldDatabase.BeginTransaction();
+    CharacterDatabase.BeginTransaction();
 
     BarGoLink bar(anodes.size());
     for (uint32 i = 0; i < anodes.size(); i++)
@@ -3373,7 +3373,7 @@ void TravelNodeMap::saveNodeStore(bool force)
         std::string name = node->getName();
         name.erase(remove(name.begin(), name.end(), '\''), name.end());
 
-        WorldDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode` (`id`, `name`, `map_id`, `x`, `y`, `z`, `linked`) VALUES ('%u', '%s', '%d', '%f', '%f', '%f', '%d')"
+        CharacterDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode` (`id`, `name`, `map_id`, `x`, `y`, `z`, `linked`) VALUES ('%u', '%s', '%d', '%f', '%f', '%f', '%d')"
             , i, name.c_str(), node->getMapId(), node->getX(), node->getY(), node->getZ(), (node->isLinked() ? 1 : 0));
 
         saveNodes.insert(std::make_pair(node, i));
@@ -3381,7 +3381,7 @@ void TravelNodeMap::saveNodeStore(bool force)
         bar.step();
     }
 
-    WorldDatabase.CommitTransaction();
+    CharacterDatabase.CommitTransaction();
 
     sLog.outString(">> Saved " SIZEFMTD " travelNodes.", anodes.size());
 
@@ -3389,7 +3389,7 @@ void TravelNodeMap::saveNodeStore(bool force)
         uint32 paths = 0, points = 0;
         BarGoLink bar(anodes.size());
 
-        WorldDatabase.BeginTransaction();
+        CharacterDatabase.BeginTransaction();
 
         for (uint32 i = 0; i < anodes.size(); i++)
         {
@@ -3406,7 +3406,7 @@ void TravelNodeMap::saveNodeStore(bool force)
             {
                 TravelNodePath* path = link.second;
 
-                WorldDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode_link` (`node_id`, `to_node_id`,`type`,`object`,`distance`,`swim_distance`, `extra_cost`,`calculated`, `max_creature_0`,`max_creature_1`,`max_creature_2`) VALUES ('%d','%d', '%d', '%lu', '%f', '%f', '%f', '%d', '%d', '%d', '%d')"
+                CharacterDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode_link` (`node_id`, `to_node_id`,`type`,`object`,`distance`,`swim_distance`, `extra_cost`,`calculated`, `max_creature_0`,`max_creature_1`,`max_creature_2`) VALUES ('%d','%d', '%d', '%lu', '%f', '%f', '%f', '%d', '%d', '%d', '%d')"
                     , i
                     , saveNodes.find(link.first)->second
                     , uint8(path->getPathType())
@@ -3426,7 +3426,7 @@ void TravelNodeMap::saveNodeStore(bool force)
                 for (uint32 j = 0; j < ppath.size(); j++)
                 {
                     WorldPosition point = ppath[j];
-                    WorldDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode_path` (`node_id`, `to_node_id`, `nr`, `map_id`, `x`, `y`, `z`) VALUES ('%d', '%d', '%d','%d', '%f', '%f', '%f')"
+                    CharacterDatabase.PExecute("INSERT INTO `ai_playerbot_travelnode_path` (`node_id`, `to_node_id`, `nr`, `map_id`, `x`, `y`, `z`) VALUES ('%d', '%d', '%d','%d', '%f', '%f', '%f')"
                         , i
                         , saveNodes.find(link.first)->second
                         , j
@@ -3442,7 +3442,7 @@ void TravelNodeMap::saveNodeStore(bool force)
             bar.step();
         }
 
-        WorldDatabase.CommitTransaction();
+        CharacterDatabase.CommitTransaction();
 
         sLog.outString(">> Saved %d travelNode Paths, %d points.", paths,points);
     }
@@ -3455,7 +3455,7 @@ void TravelNodeMap::loadNodeStore()
     std::unordered_map<uint32, TravelNode*> saveNodes;   
 
     {
-        auto result = WorldDatabase.PQuery("%s", query.c_str());
+        auto result = CharacterDatabase.PQuery("%s", query.c_str());
 
         if (result)
         {
@@ -3491,7 +3491,7 @@ void TravelNodeMap::loadNodeStore()
         //                     0        1          2    3      4         5              6          7          8               9             10 
         std::string query = "SELECT node_id, to_node_id,type,object,distance,swim_distance, extra_cost,calculated, max_creature_0,max_creature_1,max_creature_2 FROM ai_playerbot_travelnode_link";
 
-        auto result = WorldDatabase.PQuery("%s", query.c_str());
+        auto result = CharacterDatabase.PQuery("%s", query.c_str());
 
         if (result)
         {
@@ -3535,7 +3535,7 @@ void TravelNodeMap::loadNodeStore()
         // 需要恢复全量加载：把 WHERE 1=0 换成 `order by node_id, to_node_id, nr` 即可。
         std::string query = "SELECT node_id, to_node_id, nr, map_id, x, y, z FROM ai_playerbot_travelnode_path WHERE 1=0";
 
-        auto result = WorldDatabase.PQuery("%s", query.c_str());
+        auto result = CharacterDatabase.PQuery("%s", query.c_str());
 
         if (result)
         {

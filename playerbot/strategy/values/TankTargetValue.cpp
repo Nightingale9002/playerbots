@@ -29,6 +29,8 @@ public:
     }
 
 public:
+    bool NeedsPickup() const { return resultDuty > 0; }
+
     virtual void CheckAttacker(Unit* creature, ThreatManager* threatManager) override
     {
         Player* bot = ai->GetBot();
@@ -54,9 +56,16 @@ public:
         const bool melee = PossibleAttackTargetsValue::IsMeleeAttacker(creature);
         const float distance = bot->GetDistance(creature, true, DIST_CALC_COMBAT_REACH);
         const float threat = threatManager->getThreat(bot);
+        Unit* victim = creature->GetVictim();
+        bool const otherTank = victim && victim->GetTypeId() == TYPEID_PLAYER
+            && PlayerbotAI::IsTank(static_cast<Player*>(victim));
+        bool const attackingFriend = victim && victim != bot && bot->IsFriend(victim) && !otherTank;
+        bool const engaged = PossibleAttackTargetsValue::IsEngagedAttacker(creature, bot);
+        int const duty = attackingFriend ? 2 : (engaged && !otherTank && threat <= 0.0f ? 1 : 0);
 
-        if (IsBetter(tier, melee, distance, threat))
+        if (IsBetter(duty, tier, melee, distance, threat))
         {
+            resultDuty = duty;
             result = creature;
             resultTier = tier;
             resultMelee = melee;
@@ -66,10 +75,11 @@ public:
     }
 
 protected:
-    bool IsBetter(int tier, bool melee, float distance, float threat) const
+    bool IsBetter(int duty, int tier, bool melee, float distance, float threat) const
     {
         if (!result)
             return true;
+        if (duty != resultDuty) return duty > resultDuty;
 
         // 0 级 = 未交战（只是被塞进候选的远处目标）；1 级以上 = 已交战。分级已含此语义。
         if (tier != resultTier)
@@ -86,6 +96,7 @@ protected:
 
 protected:
     float minThreat;
+    int resultDuty = 0;
     int resultTier;
     bool resultMelee;
     float resultDistance;
@@ -95,9 +106,9 @@ protected:
 ObjectGuid TankTargetValue::Calculate()
 {
     ObjectGuid rti = RtiTargetValue::Calculate();
-    if (rti) return rti;
-
     FindTargetForTankStrategy strategy(ai);
     Unit* target = FindTarget(&strategy);
+    if (target && strategy.NeedsPickup()) return target->GetObjectGuid();
+    if (rti) return rti;
     return target ? target->GetObjectGuid() : ObjectGuid();
 }

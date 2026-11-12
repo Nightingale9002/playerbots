@@ -296,7 +296,7 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
     std::map<uint32, std::pair<uint32, std::vector<WorldPosition>>> dockWalkPath; // dock id -> (first walk-target node, points)
     std::map<uint32, std::set<uint32>> dockWalkTargets; // dock id -> all type=1 targets (docks, stops and world nodes)
 
-    auto result = WorldDatabase.PQuery("SELECT id, name, map_id, x, y, z FROM ai_playerbot_travelnode");
+    auto result = CharacterDatabase.PQuery("SELECT id, name, map_id, x, y, z FROM ai_playerbot_travelnode");
     if (!result)
     {
         sLog.outString("[TRANSPORTGEN] travel node store missing in world DB - generation skipped");
@@ -312,7 +312,7 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
         dbNodes[f[0].GetUInt32()] = node;
     } while (result->NextRow());
 
-    result = WorldDatabase.PQuery("SELECT node_id, to_node_id, object, distance, extra_cost FROM ai_playerbot_travelnode_link WHERE type=3");
+    result = CharacterDatabase.PQuery("SELECT node_id, to_node_id, object, distance, extra_cost FROM ai_playerbot_travelnode_link WHERE type=3");
     if (result)
     {
         do
@@ -329,7 +329,7 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
 
     // Stored path points for all transport links. Ride legs carry the ride waypoints; dock
     // links carry {stop pos, dock world pos}.
-    result = WorldDatabase.PQuery(
+    result = CharacterDatabase.PQuery(
         "SELECT p.node_id, p.to_node_id, p.nr, p.map_id, p.x, p.y, p.z "
         "FROM ai_playerbot_travelnode_path p JOIN ai_playerbot_travelnode_link l "
         "ON l.node_id=p.node_id AND l.to_node_id=p.to_node_id "
@@ -377,7 +377,7 @@ void TestRegistry::GenerateTransportTestsImpl(int maxTests)
 
     if (!dockIdList.str().empty())
     {
-        result = WorldDatabase.PQuery((std::string(
+        result = CharacterDatabase.PQuery((std::string(
             "SELECT l.node_id, l.distance, l.to_node_id, p.nr, p.map_id, p.x, p.y, p.z "
             "FROM ai_playerbot_travelnode_link l JOIN ai_playerbot_travelnode_path p "
             "ON p.node_id=l.node_id AND p.to_node_id=l.to_node_id "

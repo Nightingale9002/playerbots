@@ -6,6 +6,7 @@
 #include "PlayerbotMgr.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "WorldPosition.h"
+#include "BotGroupLifecycle.h"
 #include <map>
 #include <list>
 
@@ -158,6 +159,7 @@ public:
         bool TeleportToFixedSpawn(Player* bot);
         // [group 2026-10-16] "队伍里没有真人"时的自动解散（AiPlayerbot.AutoDisbandBotOnlyGroups）
         void DisbandBotOnlyGroups();
+        void RememberHumanGroup(Group* group, Player* player);
         static Item* CreateTempItem(uint32 item, uint32 count, Player const* player, uint32 randomPropertyId = 0);
         static InventoryResult CanEquipUnseenItem(Player* player, uint8 slot, uint16& dest, uint32 item);
 
@@ -203,8 +205,7 @@ public:
         time_t EventTimeSyncTimer;
         time_t OfflineGroupBotsTimer;
         time_t BotOnlyGroupCheckTimer = 0;
-        std::map<uint32, time_t> botOnlyGroupRealPlayerSeen;   // groupId -> 最后一次见到真人的时间
-        std::map<uint32, time_t> botOnlyGroupNoPlayerSince;    // groupId -> 第一次见到"没有真人"的时间
+        playerbot::BotGroupLifecycle botGroupLifecycle;
         uint32 AddRandomBots();
         bool ProcessBot(uint32 bot);
         void ScheduleRandomize(uint32 bot, uint32 time);

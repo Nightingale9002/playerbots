@@ -589,26 +589,9 @@ namespace dpspolicy
                     return TryCastPet(ai, m, s, st.name);
                 return TryCastSelf(ai, m, s, st.name);
             case PKind::PowerShift:
-            {
-                // [2026-10-30 站长口径] **单 tick 原子动作**：取消形态 + 立即变回猫。
-                //   真实游戏里变形不在公共冷却上（只有 1 秒形态冷却）⇒ 代价只有法力，不占 GCD。
-                //   之前拆成两个 tick（先取消、下个 tick 再变）⇒ 等于 2 个 GCD，实测变形越多 dps 越低
-                //   （9 次变形 603 dps  vs  0 次变形 723 dps）。
-                s.bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
-                uint32 const catId = SpellId(ai, s.bot, m, "cat form", false);
-                if (catId && s.bot->HasSpell(catId))
-                {
-                    SpellCastResult const res = s.bot->CastSpell(s.bot, catId, uint32(TRIGGERED_NONE));
-                    if (res == SPELL_CAST_OK)
-                    {
-                        ++m->castCount;
-                        m->castThisTick = true;
-                        PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), catId);
-                        return true;
-                    }
-                }
-                return true;        // 形态已取消，下一 tick 的 cat form 步骤会补回
-            }
+                // Share the native handler's budget/readiness/GCD guards before
+                // removing Cat Form; failed casts must not fake an Acted step.
+                return DrPowerShiftForPolicy(ai, m, s);
             case PKind::Hold:
                 return true;        // 有意等待：不施法，但"本 tick 由状态机决定"（别让引擎插动作）
             case PKind::Target:

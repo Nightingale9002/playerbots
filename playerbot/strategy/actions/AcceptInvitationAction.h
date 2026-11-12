@@ -53,18 +53,7 @@ namespace ai
                     bot->Whisper(line, LANG_UNIVERSAL, inviter->GetObjectGuid());
             }
 
-            if (sRandomPlayerbotMgr.IsFreeBot(bot))
-            {
-                ai->SetMaster(inviter);
-
-                std::string defaultMovementStrategy = ai->GetDefaultMovementStrategy();
-                ai->ChangeStrategy("+" + defaultMovementStrategy, BotState::BOT_STATE_NON_COMBAT);
-            }
-
-            ai->ResetStrategies();
-            
-            ai->ChangeStrategy("-lfg,-bg", BotState::BOT_STATE_NON_COMBAT);
-            ai->Reset();
+            ai->InitializeGroupBehavior(inviter);
 
             sPlayerbotAIConfig.logEvent(ai, "AcceptInvitationAction", grp->GetLeaderName(), std::to_string(grp->GetMembersCount()));
 
@@ -90,9 +79,7 @@ namespace ai
                         bot->Say(reply, (bot->GetTeam() == ALLIANCE ? LANG_COMMON : LANG_ORCISH));
                 }
 
-                Formation* masterFormation = MAI_VALUE(Formation*, "formation");
-                FormationValue* value = (FormationValue*)context->GetValue<Formation*>("formation");
-                value->Load(masterFormation->getName());
+                // Formation is copied by the shared group initialization above.
             }
 
             ai->TellPlayer(inviter, BOT_TEXT("hello"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
