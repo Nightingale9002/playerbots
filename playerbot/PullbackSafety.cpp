@@ -1,0 +1,420 @@
+#include "playerbot/playerbot.h"
+#include "playerbot/PullbackSafety.h"
+#include "playerbot/DungeonRoute.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "Movement/MoveSpline.h"
+#include "MotionGenerators/PathFinder.h"
+#include "MotionGenerators/WaypointManager.h"
+#include "MotionGenerators/WaypointMovementGenerator.h"
+#include "playerbot/strategy/values/PositionValue.h"
+
+namespace ai { namespace pullback
+{
+    namespace
+    {
+        State& OwnState(Player* bot) { return dungeonroute::StateOf(bot).combatPullback; }
+        bool Valid(Player* bot, State const& state)
+        {
+            return bot && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
+                && state.active && bot->GetMapId() == state.map && bot->GetInstanceId() == state.instance
+                && bot->GetGroup() && bot->GetGroup()->GetId() == state.group;
+        }
+        Player* Owner(Player* member)
+        {
+            if (!member || !member->IsInWorld() || !member->GetGroup()) return nullptr;
+            Player* owner = nullptr;
+            for (GroupReference* ref = member->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* candidate = ref->getSource();
+                if (!candidate || !candidate->IsInMap(member) || !candidate->GetPlayerbotAI()) continue;
+                State const& state = OwnState(candidate);
+                if (Valid(candidate, state) && (!owner || candidate->GetGUIDLow() < owner->GetGUIDLow()))
+                    owner = candidate;
+            }
+            return owner;
+        }
+        Point At(Unit* unit) { return {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()}; }
+        float Distance(Point a, Point b) { return SegmentDistance(a, b, b); }
+        float ObstacleDistance(Point p, Obstacle const& obstacle)
+        {
+            float best = Distance(p, obstacle.points.front());
+            for (size_t i = 1; i < obstacle.points.size(); ++i)
+                best = std::min(best, SegmentDistance(p, obstacle.points[i - 1], obstacle.points[i]));
+            return best;
+        }
+        bool EngagedByParty(Player* owner, Creature* creature)
+        {
+            for (GroupReference* ref = owner->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsInMap(owner)) continue;
+                if (creature->GetVictim() == member || creature->getThreatManager().getThreat(member) > 0)
+                    return true;
+                if (Pet* pet = member->GetPet())
+                    if (creature->GetVictim() == pet || creature->getThreatManager().getThreat(pet) > 0)
+                        return true;
+            }
+            return false;
+        }
+        void Collect(Player* owner, State& state, uint32 now)
+        {
+            state.obstacles.clear();
+            state.routesKnown = true;
+            Map* map = owner->GetMap();
+            Unit* target = owner->GetPlayerbotAI()->GetUnit(ObjectGuid(state.target));
+            uint32 const pack = target && target->GetTypeId() == TYPEID_UNIT
+                ? map->GetSpawnManager().GetGroupIdForObject(target->GetObjectGuid()) : 0;
+            // Scan the map store, not just a 30/40-yard grid around the tank:
+            // a distant patroller can have a route passing through this position.
+            auto& store = map->GetObjectsStore();
+            static std::mutex patrolMutex;
+            static std::map<std::pair<uint32, uint64>, PatrolCache> patrolGeometry;
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || c->IsCritter() || !owner->CanAttack(c)) continue;
+                if (c == target || (pack && map->GetSpawnManager().GetGroupIdForObject(c->GetObjectGuid()) == pack)
+                    || EngagedByParty(owner, c)) continue;
+                Obstacle obstacle;
+                // Include combat reach so the requested clearance is outside its body.
+                obstacle.radius = CLEARANCE + c->GetCombatReach();
+                obstacle.points.push_back(At(c));
+                // A fighting patroller is no longer travelling its patrol route.
+                // Party-engaged creatures were excluded above; other fights only
+                // reserve the creature's current position, not its idle route.
+                if (c->IsInCombat())
+                {
+                    Bound(obstacle);
+                    state.obstacles.push_back(std::move(obstacle));
+                    continue;
+                }
+                WaypointPath* patrol = nullptr;
+                WaypointMovementGenerator<Creature>* waypoints = nullptr;
+                for (auto motion = c->GetMotionMaster()->begin(); motion != c->GetMotionMaster()->end(); ++motion)
+                    if (auto* candidate = dynamic_cast<WaypointMovementGenerator<Creature>*>(*motion))
+                        waypoints = candidate;
+                bool const liveWaypoints = waypoints != nullptr;
+                bool const closed = !dynamic_cast<LinearWPMovementGenerator<Creature>*>(waypoints);
+                auto const known = state.patrols.find(c->GetObjectGuid().GetRawValue());
+                if (waypoints)
+                {
+                    uint32 pathId = 0;
+                    WaypointPathOrigin origin = PATH_NO_PATH;
+                    waypoints->GetPathInformation(pathId, origin);
+                    patrol = sWaypointMgr.GetPathFromOrigin(c->GetEntry(), c->GetDbGuid(), int32(pathId), origin);
+                }
+                else if (known == state.patrols.end() && c->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE)
+                {
+                    WaypointPathOrigin origin = PATH_NO_PATH;
+                    patrol = sWaypointMgr.GetDefaultPath(c->GetEntry(), c->GetDbGuid(), &origin);
+                }
+                if (patrol)
+                {
+                    WaypointPath* path = patrol;
+                    {
+                        std::vector<Point> nodes;
+                        for (auto const& node : *path)
+                            nodes.push_back({node.second.x, node.second.y, node.second.z});
+                        PatrolCache& cached = state.patrols[c->GetObjectGuid().GetRawValue()];
+                        auto const cacheKey = std::make_pair(owner->GetMapId(), c->GetObjectGuid().GetRawValue());
+                        if (!cached.initialized)
+                        {
+                            std::lock_guard<std::mutex> lock(patrolMutex);
+                            auto previous = patrolGeometry.find(cacheKey);
+                            if (previous != patrolGeometry.end()) cached = previous->second;
+                        }
+                        bool const unchanged = cached.initialized && cached.closed == closed && nodes.size() == cached.nodes.size()
+                            && std::equal(nodes.begin(), nodes.end(), cached.nodes.begin(),
+                                [](Point a, Point b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+                        if (!unchanged)
+                        {
+                            cached.initialized = true; cached.closed = closed;
+                            cached.nodes = nodes; cached.route.clear(); cached.valid = !nodes.empty();
+                            size_t const legs = nodes.size() > 1 ? nodes.size() - (closed ? 0 : 1) : 0;
+                            if (nodes.size() == 1) cached.route = nodes;
+                            for (size_t i = 0; i < legs && cached.valid; ++i)
+                            {
+                                Point const a = nodes[i], b = nodes[(i + 1) % nodes.size()];
+                                PathFinder leg(c);
+                                if (!leg.calculate(G3D::Vector3(a.x, a.y, a.z), G3D::Vector3(b.x, b.y, b.z))
+                                    || (leg.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
+                                    || leg.getPath().empty())
+                                { cached.valid = false; break; }
+                                auto const& end = leg.getPath().back();
+                                if (Distance({end.x, end.y, end.z}, b) > 1.0f)
+                                { cached.valid = false; break; }
+                                for (auto const& p : leg.getPath()) cached.route.push_back({p.x, p.y, p.z});
+                            }
+                            std::lock_guard<std::mutex> lock(patrolMutex);
+                            patrolGeometry[cacheKey] = cached;
+                        }
+                        if (cached.valid)
+                            obstacle.points.insert(obstacle.points.end(), cached.route.begin(), cached.route.end());
+                        else
+                            state.routesKnown = false;
+                    }
+                }
+                else if (known != state.patrols.end())
+                {
+                    if (known->second.valid)
+                        obstacle.points.insert(obstacle.points.end(), known->second.route.begin(), known->second.route.end());
+                    else
+                        state.routesKnown = false;
+                }
+                else if (liveWaypoints || c->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE)
+                    state.routesKnown = false;
+                else if (c->GetDefaultMovementType() == RANDOM_MOTION_TYPE)
+                {
+                    Point home;
+                    c->GetRespawnCoord(home.x, home.y, home.z);
+                    obstacle.points.push_back(home);
+                    obstacle.radius += c->GetRespawnRadius();
+                }
+                Bound(obstacle);
+                state.obstacles.push_back(std::move(obstacle));
+            }
+            state.scanned = now;
+        }
+        bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles)
+        {
+            if (path.size() < 2) return false;
+            Point const start = At(bot);
+            Point low = start, high = start;
+            for (auto const& point : path)
+            {
+                low.x = std::min(low.x, point.x); high.x = std::max(high.x, point.x);
+                low.y = std::min(low.y, point.y); high.y = std::max(high.y, point.y);
+                low.z = std::min(low.z, point.z); high.z = std::max(high.z, point.z);
+            }
+            for (Obstacle const& obstacle : obstacles)
+            {
+                if (obstacle.bounded && (high.x < obstacle.low.x - obstacle.radius || low.x > obstacle.high.x + obstacle.radius
+                    || high.y < obstacle.low.y - obstacle.radius || low.y > obstacle.high.y + obstacle.radius
+                    || high.z < obstacle.low.z - obstacle.radius || low.z > obstacle.high.z + obstacle.radius)) continue;
+                float floor = std::min(obstacle.radius, ObstacleDistance(start, obstacle));
+                for (size_t i = 1; i < path.size(); ++i)
+                {
+                    Point const a{path[i - 1].x, path[i - 1].y, path[i - 1].z};
+                    Point const b{path[i].x, path[i].y, path[i].z};
+                    uint32 const steps = std::max(1u, uint32(std::ceil(Distance(a, b) * 2.0f)));
+                    for (uint32 n = 0; n <= steps; ++n)
+                    {
+                        float const t = float(n) / steps;
+                        Point const p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+                        // If already too close, escape without approaching it further.
+                        float const clearance = ObstacleDistance(p, obstacle);
+                        if (clearance + 0.05f < floor) return false;
+                        floor = std::max(floor, std::min(obstacle.radius, clearance));
+                    }
+                }
+            }
+            for (size_t i = 1; i < path.size(); ++i)
+                if (!partypos::PathSafeFromHazards(bot, path[i - 1].x, path[i - 1].y, path[i - 1].z,
+                    path[i].x, path[i].y, path[i].z)) return false;
+            return true;
+        }
+        bool Plan(Player* bot, State& state, Point center, Movement::PointsArray& best)
+        {
+            if (!state.routesKnown) return false;
+            State& progress = OwnState(bot);
+            Point const start = At(bot);
+            float bestLength = std::numeric_limits<float>::max();
+            uint32 checked = 0, finders = 0, index = progress.search;
+            uint32 bestRing = 0;
+            for (; index < 577 && checked < 96 && finders < 16; ++index)
+            {
+                uint32 const ring = index == 0 ? 0 : 1 + (index - 1) / 24;
+                if (!best.empty() && ring != bestRing) break;
+                ++checked;
+                float const radius = float(ring) * 3.0f;
+                float const theta = float(index == 0 ? 0 : (index - 1) % 24) * M_PI_F / 12.0f;
+                Point point{center.x + radius * std::cos(theta), center.y + radius * std::sin(theta), center.z};
+                if (!partypos::TerrainOK(bot->GetMap(), center.z, point.x, point.y, point.z)
+                    || !Clear(point, state.obstacles) || !partypos::SafeFromHazards(bot, point.x, point.y)) continue;
+                ++finders;
+                PathFinder finder(bot);
+                if (!finder.calculate(point.x, point.y, point.z)
+                    || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) continue;
+                auto path = finder.getPath();
+                if (path.size() < 2) continue;
+                path.front() = G3D::Vector3(start.x, start.y, start.z);
+                Point const end{path.back().x, path.back().y, path.back().z};
+                if (Distance(end, point) > 1.0f || !Clear(end, state.obstacles)
+                    || !RouteSafe(bot, path, state.obstacles)) continue;
+                float length = 0;
+                for (size_t i = 1; i < path.size(); ++i) length += (path[i] - path[i - 1]).length();
+                if (length < bestLength) { bestLength = length; bestRing = ring; best = std::move(path); }
+            }
+            progress.search = best.empty() && index < 577 ? index : 0;
+            return !best.empty();
+        }
+        void Publish(Player* bot, State const& state)
+        {
+            auto* ai = bot->GetPlayerbotAI();
+            auto& positions = ai->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get();
+            positions["pull"].Set(state.anchor.x, state.anchor.y, state.anchor.z, bot->GetMapId());
+        }
+    }
+
+    void Started(Player* bot, Unit* target)
+    {
+        if (!bot || !target || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
+            || !PlayerbotAI::IsTank(bot)) return;
+        State& state = OwnState(bot);
+        if (Valid(bot, state)) return;
+        state = State();
+        state.active = true;
+        state.map = bot->GetMapId(); state.instance = bot->GetInstanceId();
+        state.group = bot->GetGroup()->GetId(); state.target = target->GetObjectGuid().GetRawValue();
+        state.started = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        // Old route and legacy return points must not compete with this owner.
+        auto& route = dungeonroute::StateOf(bot);
+        route.pullBackPending = 0; route.standOverrideUntil = 0; route.safePullPoint = false;
+    }
+    bool Active(Player* bot) { return Owner(bot) != nullptr; }
+    bool Returning(Player* bot)
+    {
+        Player* owner = Owner(bot);
+        return owner && OwnState(owner).returning;
+    }
+    bool PositionSafe(Player* bot, float x, float y, float z)
+    {
+        Player* owner = Owner(bot);
+        return !owner || (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles));
+    }
+    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath)
+    {
+        if (checkedPath) checkedPath->clear();
+        Player* owner = Owner(bot);
+        if (!owner) return true;
+        State const& state = OwnState(owner);
+        if (!state.scanned || !state.routesKnown || !Clear({x, y, z}, state.obstacles)) return false;
+        PathFinder finder(bot);
+        if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+            return false;
+        auto path = finder.getPath();
+        if (path.empty()) return false;
+        auto const& end = path.back();
+        if (!Clear({end.x, end.y, end.z}, state.obstacles)) return false;
+        if (path.size() == 1)
+        {
+            if (Distance(At(bot), {end.x, end.y, end.z}) > 0.5f) return false;
+        }
+        else
+        {
+            path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            if (!RouteSafe(bot, path, state.obstacles)) return false;
+        }
+        if (checkedPath)
+            for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
+        return true;
+    }
+    bool Tick(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+        State& own = OwnState(bot);
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (own.active && (!Valid(bot, own) || (!bot->IsInCombat()
+            && WorldTimer::getMSTimeDiff(own.started, now) > 10000))) own = State();
+        Player* owner = Owner(bot);
+        if (!owner && bot->IsInCombat() && PlayerbotAI::IsTank(bot) && bot->GetGroup())
+        {
+            Unit* victim = bot->GetVictim();
+            if (victim && victim->GetTypeId() == TYPEID_UNIT && victim->IsInCombat()
+                && EngagedByParty(bot, static_cast<Creature*>(victim)))
+            {
+                Started(bot, victim);
+                owner = Owner(bot);
+            }
+        }
+        if (!owner) return false;
+        MovementGeneratorType const motion = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+        if (motion == FOLLOW_MOTION_TYPE || motion == CHASE_MOTION_TYPE)
+        {
+            bot->GetMotionMaster()->Clear(false);
+            ai->StopMoving();
+        }
+        State& state = OwnState(owner);
+        if (bot == owner && (!state.scanned || WorldTimer::getMSTimeDiff(state.scanned, now) >= 1000))
+            Collect(owner, state, now);
+        if (!state.scanned && bot != owner) return false;
+        bool const safeHere = state.routesKnown && Clear(At(bot), state.obstacles);
+        if (bot == owner && safeHere)
+        {
+            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+                ai->StopMoving();
+            own.spline = 0;
+            if (state.returning)
+                sLog.outError("[PULLBACK30] bot=%s phase=arrived clearance=%.1f", bot->GetName(), CLEARANCE);
+            state.returning = false;
+            state.anchor = At(bot); state.anchorSet = true;
+            Publish(bot, state);
+            return false;
+        }
+        if (bot != owner && safeHere && !state.returning) return false;
+        if (!ai->CanMove() || bot->IsStunned()) return false;
+        // Keep an owned, still-safe spline. Never restart it every AI update.
+        if (own.spline && !bot->movespline->Finalized() && own.spline == bot->movespline->GetId())
+        {
+            if (own.checked == state.scanned) return true;
+            own.checked = state.scanned;
+            auto const& original = own.escapePath;
+            Movement::PointsArray remaining;
+            size_t segment = 0;
+            float nearest = std::numeric_limits<float>::max();
+            for (size_t i = 1; i < original.size(); ++i)
+            {
+                float const d = SegmentDistance(At(bot),
+                    {original[i - 1].x, original[i - 1].y, original[i - 1].z},
+                    {original[i].x, original[i].y, original[i].z});
+                if (d < nearest) { nearest = d; segment = i; }
+            }
+            remaining.push_back(G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()));
+            for (size_t i = segment; i < original.size(); ++i)
+                remaining.push_back(G3D::Vector3(original[i].x, original[i].y, original[i].z));
+            if (state.routesKnown && remaining.size() >= 2)
+            {
+                auto const& end = remaining.back();
+                if (Clear({end.x, end.y, end.z}, state.obstacles) && RouteSafe(bot, remaining, state.obstacles))
+                    return true;
+            }
+            ai->StopMoving();
+            own.spline = 0;
+        }
+        if (own.planned && WorldTimer::getMSTimeDiff(own.planned, now) < 1000) return false;
+        own.planned = now;
+        Movement::PointsArray path;
+        Point const center = bot == owner || !state.anchorSet ? At(bot) : state.anchor;
+        if (!Plan(bot, state, center, path))
+        {
+            bot->GetMotionMaster()->Clear(false);
+            ai->StopMoving();
+            if (!own.logged || WorldTimer::getMSTimeDiff(own.logged, now) >= 5000)
+            {
+                own.logged = now;
+                sLog.outError("[PULLBACK30] bot=%s map=%u inst=%u phase=no-safe-route threats=%u clearance=%.1f",
+                    bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(state.obstacles.size()), CLEARANCE);
+            }
+            return false;
+        }
+        Point const end{path.back().x, path.back().y, path.back().z};
+        if (bot == owner)
+        {
+            state.returning = true; state.anchorSet = true; state.anchor = end;
+            Publish(bot, state);
+        }
+        bot->InterruptNonMeleeSpells(false);
+        bot->GetMotionMaster()->Clear(true, true);
+        own.escapePath.clear();
+        for (auto const& point : path) own.escapePath.push_back({point.x, point.y, point.z});
+        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (bot->movespline->Finalized()) return false;
+        own.spline = bot->movespline->GetId();
+        own.checked = state.scanned;
+        sLog.outError("[PULLBACK30] bot=%s map=%u inst=%u phase=move target=(%.2f,%.2f,%.2f) threats=%u clearance=%.1f",
+            bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), end.x, end.y, end.z,
+            uint32(state.obstacles.size()), CLEARANCE);
+        return true;
+    }
+} }

@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/Action.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/PullbackSafety.h"
 #include "PullTriggers.h"
 #include "playerbot/strategy/values/PositionValue.h"
 
@@ -15,6 +16,8 @@ bool PullStartTrigger::IsActive()
 
 bool PullEndTrigger::IsActive()
 {
+    if (ai::pullback::Returning(bot))
+        return false;
     const PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy && strategy->HasPullStarted())
     {

@@ -235,12 +235,14 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         previousX = point.x; previousY = point.y;
     }
     bot->InterruptNonMeleeSpells(false);
-    bot->GetMotionMaster()->MovePoint(0, x, y, z);
+    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
     return true;
 }
 
 bool MoveToPositionAction::Execute(Event& event)
 {
+    if (qualifier == "pull" && ai::pullback::Active(bot))
+        return ai::pullback::Tick(ai);
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 	ai::PositionEntry pos = context->GetValue<ai::PositionMap&>("position")->Get()[qualifier];
     if (!pos.isSet())

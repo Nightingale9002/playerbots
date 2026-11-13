@@ -128,9 +128,7 @@ bool MoveToRpgTargetAction::Execute(Event& event)
         ai->Poi(x, y, name);
     }
 	
-	if (sPlayerbotAIConfig.RandombotsWalkingRPG)
-        if (!bot->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
-            bot->m_movementInfo.AddMovementFlag(MOVEFLAG_WALK_MODE);
+    bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_WALK_MODE);
 
     float angle;
     float distance = 1.0f;

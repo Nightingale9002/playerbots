@@ -64,7 +64,7 @@ namespace ai
             float maxDist,
             bool isWalking);
 
-        void DispatchMovement(TravelPath movePath, bool generatePath, bool masterWalking);
+        bool DispatchMovement(TravelPath movePath, bool generatePath);
 
         Unit* GetMover(Player* bot);
 

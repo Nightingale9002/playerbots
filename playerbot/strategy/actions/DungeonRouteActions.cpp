@@ -1941,7 +1941,10 @@ bool DungeonTankAoeAction::Execute(Event& event)
 namespace { bool RepositionUnreachableTarget(Player* bot, dungeonroute::BotState& rst, uint32 nowMs); }
 
 bool DungeonTankRepositionAction::Execute(Event& event)
-{    if (!bot || !PlayerbotAI::IsTank(bot) || !bot->GetMap())
+{
+    if (ai::pullback::Active(bot))
+        return ai::pullback::Tick(ai);
+    if (!bot || !PlayerbotAI::IsTank(bot) || !bot->GetMap())
         return false;
 
     dungeonroute::BotState& rst = dungeonroute::StateOf(bot);

@@ -16,6 +16,7 @@
 // 安全：verified 列不存在 / 没有 verified=1 的图 ⇒ 整个模块不生效，回落原 playerbots 逻辑。
 // ---------------------------------------------------------------------------
 
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -639,6 +640,7 @@ namespace dungeonroute
         uint32 guardLogAt = 0;         // [2026-11-03] event_guard：[GUARD] 日志节流（10s）
         uint32 moveTgtLogAt = 0;       // [2026-10-24] MOVETGT 诊断节流
         uint32 waveLogAt = 0;          // [2026-10-24] WAVE 诊断节流
+        ai::pullback::State combatPullback;
         bool manualPullbackSet = false;
         uint32 manualPullbackMap = 0, manualPullbackInstance = 0;
         ObjectGuid manualPullbackOwner;
@@ -6420,6 +6422,8 @@ namespace dungeonroute
     {
         if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
             return false;
+        if (!ai::pullback::MoveAllowed(bot, x, y, z))
+            return false;
         Map* map = bot->GetMap();
         if (!map)
             return false;
@@ -6512,12 +6516,14 @@ namespace dungeonroute
                 {
                     float const px = -ddy / len;
                     float const py = ddx / len;
-                    bot->GetMotionMaster()->MovePoint(0,
-                        bot->GetPositionX() + px * 4.0f,
-                        bot->GetPositionY() + py * 4.0f,
-                        bot->GetPositionZ());
-                    w.skipUntil = nowMs + 1200;
-                    skipIssue = true;
+                    float const sx = bot->GetPositionX() + px * 4.0f;
+                    float const sy = bot->GetPositionY() + py * 4.0f;
+                    if (ai::pullback::MoveAllowed(bot, sx, sy, bot->GetPositionZ()))
+                    {
+                        bot->GetMotionMaster()->MovePoint(0, sx, sy, bot->GetPositionZ(), FORCED_MOVEMENT_RUN);
+                        w.skipUntil = nowMs + 1200;
+                        skipIssue = true;
+                    }
                 }
                 w.x = bot->GetPositionX(); w.y = bot->GetPositionY(); w.z = bot->GetPositionZ();
                 w.at = nowMs;
@@ -6525,7 +6531,10 @@ namespace dungeonroute
         }
 
         if (ret && !skipIssue)
-            bot->GetMotionMaster()->MovePoint(0, tx, ty, tz);
+        {
+            if (!ai::pullback::MoveAllowed(bot, tx, ty, tz)) return false;
+            bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
+        }
 
         // [DUNGEONMOVE] 失败必打；成功 10 秒/bot 一条（不含时间兜底，只是日志节流）。
         {

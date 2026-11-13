@@ -3604,7 +3604,8 @@ namespace
         if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
             x, y, z, skillRequiresBack)) return false;
         if (s.bot->GetDistance(x, y, z) <= 0.5f) return false;
-        s.bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
+        s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
 
@@ -3647,7 +3648,8 @@ namespace
             || !partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ(), x, y, z)
             || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
             return false;
-        s.bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
+        s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
 
@@ -5543,6 +5545,34 @@ namespace ai
         return AuraStacks(ai, s.bot, m, "chilled", s.target) == 0;
     }
 
+    // Share the talent-modified primary range with CorrectOffensivePosition.
+    // A fixed 30-yard gate otherwise leaves ranged talents inside a dead band:
+    // positioning is satisfied, while the rotation still declines to cast.
+    char const* MagePrimarySpell(BotMem* m)
+    {
+        return m->spec == Spec::Fire ? "fireball"
+            : (m->spec == Spec::Arcane ? "arcane blast" : "frostbolt");
+    }
+
+    float MageCastRange(PlayerbotAI* ai, BotMem* m)
+    {
+        float range = 0.0f;
+        if (ai->GetSpellRange(MagePrimarySpell(m), &range) && range > 0.0f)
+            return range;
+        return float(TP(m, "range_caster", 30.0));
+    }
+
+    bool FrostNeedsAoeSlow(BotMem* m, Snapshot& s)
+    {
+        if (!s.target || TP(m, "slow_role", -1.0) == 0.0
+            || s.target->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) < 0
+            || !ScanSpellbookByName(s.bot, "Improved Blizzard"))
+            return false;
+        // Explicit slowing duty may cover the tank's pack. Automatic downranking
+        // is only justified while this mage is actually being chased.
+        return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot;
+    }
+
     State EvalFrost(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.target)                                     return State::Idle;
@@ -5568,7 +5598,7 @@ namespace ai
             && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
             return State::Burst;
 
-        if (s.dist > float(TP(m, "range_caster", 30.0)))   return State::Approach;
+        if (s.dist > MageCastRange(ai, m))                 return State::Approach;
         return State::Burn;
     }
 
@@ -5624,21 +5654,24 @@ namespace ai
                 //   10 秒一条 [DPSFSM-PET] 状态日志）
                 CommandPetAttack(s);
                 // 动作表：**魔爆术（近身、仇恨安全）→ 冰锥（近身且仇恨 Open）→ 暴风雪（可选）→ 冰枪/寒冰箭**。
-                //   暴风雪已降级：只在"不在近身 10 码"或"需要减速"时用（aoe_slow_rank 默认 1 级，
-                //   减速效果一样、蓝耗低得多；中心点直接用当前目标坐标，pack30>1 就是这个怪堆）。
+                //   暴风雪用于远程群伤或减速；伤害用最高已学等级，低等级仅用于实际减速职责。
+                //   不把全程低级引导当作伤害循环。
                 // [2026-10-31 站长口径] 冰锥=高威胁牌，**只在 Open 档用**；Throttle/Wait 时改用
                 //   魔爆术/暴风雪这类低威胁群伤 —— 仇恨没拉开时把冰锥砸下去，等于替坦克把怪拉过来。
                 bool const threatOpen = (threat == ThreatLevel::Open);
                 bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
                 bool const wantBlizzard = AoeWantBlizzard(ai, m, s);
                 uint32 const slowRank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
-                uint32 const blizzardId = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
+                bool const slowing = FrostNeedsAoeSlow(m, s);
+                uint32 const blizzardId = slowing
+                    ? SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1)
+                    : SpellId(ai, s.bot, m, "blizzard", false);
                 if (!m->aoeLogDone)
                 {
                     m->aoeLogDone = true;
                     sLog.outError("[DPSFSM-AOE] %s inmelee=%d threatOk=%d threat=%s blizzard rank=%u id=%u use=%d pack30=%d dist=%.1f",
                         s.bot->GetName(), inMelee ? 1 : 0, threatOpen ? 1 : 0, ThreatLevelName(threat),
-                        slowRank ? slowRank : 1, blizzardId, wantBlizzard ? 1 : 0, s.pack30, s.dist);
+                        slowing ? (slowRank ? slowRank : 1) : 0, blizzardId, wantBlizzard ? 1 : 0, s.pack30, s.dist);
                 }
                 // 主力：魔爆术（近身群伤，仇恨安全）
                 if (inMelee && TryCast(ai, m, s, "arcane explosion", nullptr))
@@ -5646,12 +5679,12 @@ namespace ai
                 // 冰锥：只在近身**且仇恨 Open**时用（Throttle/Wait 时容易抢坦的仇恨）
                 if (inMelee && threatOpen && CastFirst(ai, m, s, { "cone of cold" }))
                     return ai::dpsfsm::TickResult::Acted;
-                // 暴风雪（可选、低威胁）：不在近身 / 需要减速才用
+                // Damage uses the highest learned Blizzard; rank 1 is reserved for actual slowing duty.
                 if (wantBlizzard && blizzardId
                     && CastIdAt(ai, m, s, blizzardId, s.target->GetPositionX(),
                         s.target->GetPositionY(), s.target->GetPositionZ()))
                     return ai::dpsfsm::TickResult::Acted;
-                if (CastFirst(ai, m, s, { "ice lance" }))
+                if (s.moving && CastFirst(ai, m, s, { "ice lance" }))
                     return ai::dpsfsm::TickResult::Acted;
                 return FsmResult(CastFirst(ai, m, s, { "frostbolt" }));
             }
@@ -5954,7 +5987,7 @@ namespace ai
 
     // 状态转移（顺序 = 站长口径）：Idle → Recover（蓝见底）→ Aoe（群架）→ Burst（仇恨稳定 + CD 到）
     //   → Approach（够不着）→ Maintain（平稳输出，里面跑 3+3）。
-    State EvalArcane(BotMem* m, Snapshot& s, ThreatLevel threat)
+    State EvalArcane(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
             return State::Idle;
@@ -5980,7 +6013,7 @@ namespace ai
             && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
             return State::Burst;
 
-        if (s.dist > float(TP(m, "range_caster", 30.0)))
+        if (s.dist > MageCastRange(ai, m))
             return State::Approach;
 
         return State::Maintain;
@@ -6210,7 +6243,7 @@ namespace ai
 
         // 仇恨档位本 tick 只算一次（诊断由 EvalThreat 内部按 10 秒节流）
         ThreatLevel const threat = EvalThreat(m, s);
-        State const st = EvalArcane(m, s, threat);
+        State const st = EvalArcane(ai, m, s, threat);
 
         // 进入 Burst 的那一刻打点（不是每 tick 重置）：窗口才能跨 tick 放完"奥强 → 冰脉"
         if (st == State::Burst && m->state != State::Burst)
@@ -6412,7 +6445,8 @@ namespace ai
                     || !partypos::PathSafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)) continue;
                 bot->InterruptNonMeleeSpells(false);
                 bot->GetMotionMaster()->Clear(false);
-                bot->GetMotionMaster()->MovePoint(0,x,y,z);
+                if (!ai::pullback::MoveAllowed(bot, x, y, z)) continue;
+                bot->GetMotionMaster()->MovePoint(0,x,y,z, FORCED_MOVEMENT_RUN);
                 return true;
             }
         return false;
@@ -6443,7 +6477,7 @@ namespace ai
             switch (bot->getClass())
             {
                 case CLASS_WARLOCK: spell = "shadow bolt"; break;
-                case CLASS_MAGE: spell = m->spec == Spec::Fire ? "fireball" : (m->spec == Spec::Arcane ? "arcane blast" : "frostbolt"); break;
+                case CLASS_MAGE: spell = MagePrimarySpell(m); break;
                 case CLASS_PRIEST: spell = "mind flay"; break;
                 case CLASS_DRUID: spell = "wrath"; break;
                 case CLASS_SHAMAN: spell = "lightning bolt"; break;
@@ -6471,7 +6505,8 @@ namespace ai
         if (bounded ? dx*dx + dy*dy + dz*dz <= 0.0001f : bot->GetDistance(x, y, z) <= 0.5f) return false;
         bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-        bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
+        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
 
@@ -6532,11 +6567,11 @@ namespace ai
                             cy + (y - cy) * fraction, cz + (z - cz) * fraction), 0.0f, target))
                     { routeSafe = false; break; }
                 }
-                if (!routeSafe) continue;
+                if (!routeSafe || !ai::pullback::MoveAllowed(bot, x, y, z)) continue;
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->GetMotionMaster()->Clear(false);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                bot->GetMotionMaster()->MovePoint(0, x, y, z);
+                bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
                 return true;
             }
         return false;
@@ -8614,7 +8649,7 @@ namespace ai
 
     // 状态转移只看 Snapshot + TP + 本 tick 已经点好的爆发窗口（不读世界、不打日志）：
     //   Idle → Recover(蓝见底) → Approach(够不着) → Aoe(群架且仇恨 Open) → Burst → Burn
-    State EvalFire(BotMem* m, Snapshot& s, ThreatLevel threat)
+    State EvalFire(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
             return State::Idle;
@@ -8625,7 +8660,7 @@ namespace ai
             return State::Recover;
 
         // ② 射程：先到位再谈别的（爆发牌打在 OUT_OF_RANGE 上等于白丢一个 GCD）
-        if (s.dist > float(TP(m, "range_caster", 30.0)))
+        if (s.dist > MageCastRange(ai, m))
             return State::Approach;
 
         // ③ 群架：火法**没有减仇恨手段** ⇒ 只有 `EvalThreat == Open` 才许开 AoE。
@@ -8813,14 +8848,14 @@ namespace ai
         // 爆发点火：**唯一一处**写 fireBurstDone / burstUntil（窗口从这一刻撑开）。
         //   出射程时不点火：爆发牌打在 OUT_OF_RANGE 上等于白丢（口径的"先到位"同理）。
         if (time(nullptr) >= m->burstUntil && s.target
-            && s.dist <= float(TP(m, "range_caster", 30.0)))
+            && s.dist <= MageCastRange(ai, m))
         {
             int const round = FireBurstRound(ai, m, s, plan, elapsedSec, fightLen, scorchFull);
             if (round)
                 FireBurstOpen(m, plan, round);
         }
 
-        State const st = EvalFire(m, s, threat);
+        State const st = EvalFire(ai, m, s, threat);
         m->state = st;
 
         TickResult result = TickResult::Decline;
@@ -14504,17 +14539,58 @@ namespace ai
         return !PalBuffUp(ai, bot, m, "righteous fury") || !PalAuraUp(ai, bot, m);
     }
 
-    // 防护骑的仇恨循环（Maintain）。返回 true = 这一 tick 放了技能。
-    //   顺序 = 站长口径：多目标 consecration → holy shield（掉了补）→ avenger's shield
-    //          → judgement → seal of righteousness + hammer of the righteous（若学会）。
-    //   蓝量：`prot_mana_low`（默认 25%）以下**只留最省的**（审判/圣印/锤子），
-    //        奉献降级到 1 级（与惩戒同一套 `consecration_rank` 口径），复仇者之盾整场停
-    //        （30 秒 CD 的大蓝耗技，蓝紧时把 GCD 让给嘲讽/审判）。
+    // 防骑共用的圣印/审判判据：低蓝智慧，Boss正常蓝量十字军。
+    // Judgements are triggered effects, not learned spells. Check all TBC ranks.
+    bool PalProtJudgementUp(Unit* target, bool wisdom)
+    {
+        if (!target || !target->IsAlive())
+            return false;
+        if (wisdom)
+            return target->HasAura(20186) || target->HasAura(20354)
+                || target->HasAura(20355) || target->HasAura(27164);
+        return target->HasAura(21183) || target->HasAura(20188)
+            || target->HasAura(20300) || target->HasAura(20301)
+            || target->HasAura(20302) || target->HasAura(20303) || target->HasAura(27159);
+    }
+
+    bool PalProtBossTarget(Snapshot& s)
+    {
+        return s.target && s.target->IsAlive() && s.target->GetTypeId() == TYPEID_UNIT
+            && sObjectMgr.IsEncounter(s.target->GetEntry(), s.target->GetMapId());
+    }
+
+    // Preparation/upkeep and combat must agree on the seal, including a
+    // Crusader seal staged for judgement while the global cooldown expires.
+    char const* PalProtSeal(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (double(s.power) < TP(m, "prot_mana_low", 25.0))
+            return SpellId(ai, s.bot, m, "seal of wisdom", false)
+                ? "seal of wisdom" : "seal of righteousness";
+        if (PalProtBossTarget(s) && !PalProtJudgementUp(s.target, false)
+            && SpellId(ai, s.bot, m, "seal of the crusader", false)
+            && (PalBuffUp(ai, s.bot, m, "seal of the crusader")
+                || Ready(s.bot, SpellId(ai, s.bot, m, "judgement", false))))
+            return "seal of the crusader";
+        return "seal of righteousness";
+    }
+
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool aoe)
     {
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
+        bool const boss = PalProtBossTarget(s);
+        char const* const seal = PalProtSeal(ai, m, s);
+        if (PalKeepBuff(ai, m, s, seal))
+            return true;
+        // Put the required debuff up before spending GCDs on optional damage.
+        // Melee refreshes our judgement; Wisdom need not be consumed repeatedly.
+        bool const utilityJudgement = boss || lowMana;
+        char const* const judgeSeal = lowMana ? "seal of wisdom" : "seal of the crusader";
+        if (utilityJudgement && !PalProtJudgementUp(s.target, lowMana)
+            && PalBuffUp(ai, s.bot, m, judgeSeal)
+            && CastFirst(ai, m, s, { "judgement" }))
+            return true;
 
         // ① 多目标：奉献（地面 AoE 由技能自身处理落点；`CastSelfCenteredId` 与惩戒/神圣骑同一条路）
         if (aoe && !lowMana)
@@ -14538,16 +14614,11 @@ namespace ai
         // ③ 复仇者之盾：**移出 Maintain** —— [2026-11-08 站长口径] 它是**拉怪起手**，
         //   不能被输出循环消耗 CD（实测：一场里 202 次命中/23.8% 伤害，拉下一波时永远 NOT_READY，
         //   坦克只能站在聚怪点等 CD，整组停死）。拉怪由 PullStrategy 负责出手，这里不再施放。
-        // ④ 圣印没挂就先挂（审判必须有圣印，否则核心直接拒）
-        if (!acted && !PalAnySealUp(ai, s.bot, m) && TryCastSelf(ai, m, s, "seal of righteousness"))
+        // 正义的伤害审判不移除已有辅助审判；低蓝时保留智慧圣印回蓝。
+        if (!acted && !lowMana && PalBuffUp(ai, s.bot, m, "seal of righteousness")
+            && CastFirst(ai, m, s, { "judgement" }))
             acted = true;
-        // ⑤ 审判（10 秒 CD、不吃蓝 ⇒ 蓝紧时也照打）
-        if (!acted && CastFirst(ai, m, s, { "judgement" }))
-            acted = true;
-        // ⑥ 单体填充：锤子（若学会；TBC 没有 53595 ⇒ id=0 自动跳过）→ 圣印兜底
         if (!acted && m->palHammerId && CastFirst(ai, m, s, { "hammer of the righteous" }))
-            acted = true;
-        if (!acted && PalKeepBuff(ai, m, s, "seal of righteousness"))
             acted = true;
         return acted;
     }
@@ -15807,17 +15878,22 @@ namespace ai
             // ---------------- 圣骑：圣印（按专精）→ 光环（已有不换）→ 祝福 ----------------
             case CLASS_PALADIN:
             {
-                if (!PalAnySealUp(ai, bot, m, combatWindow ? 5000 : 0))
+                char const* seal = "seal of righteousness";
+                if (m->spec == Spec::Protection)
+                    seal = PalProtSeal(ai, m, s);
+                else if (m->spec == Spec::Retribution)
+                    seal = (bot->GetTeam() == HORDE) ? "seal of blood" : "seal of command";
+                else if (m->spec == Spec::Holy)
+                    seal = "seal of wisdom";
+                bool const sealUp = m->spec == Spec::Protection
+                    ? TargetAuraRemain(ai, bot, m, seal, bot) > (combatWindow ? 5000 : 0)
+                    : PalAnySealUp(ai, bot, m, combatWindow ? 5000 : 0);
+                if (!sealUp)
                 {
-                    char const* seal = "seal of righteousness";
-                    if (m->spec == Spec::Retribution)
-                        seal = (bot->GetTeam() == HORDE) ? "seal of blood" : "seal of command";
-                    else if (m->spec == Spec::Holy)
-                        seal = "seal of wisdom";
                     if (learned(seal) && prepSelf(seal))
                         return TickResult::Acted;
-                    if (strcmp(seal, "seal of righteousness") != 0 && learned("seal of righteousness")
-                        && prepSelf("seal of righteousness"))
+                    if (m->spec != Spec::Protection && strcmp(seal, "seal of righteousness") != 0
+                        && learned("seal of righteousness") && prepSelf("seal of righteousness"))
                         return TickResult::Acted;
                     if (!learned(seal))
                         prepLog(seal, "notlearned");
@@ -16925,7 +17001,8 @@ namespace ai
         if (tx * tx + ty * ty + tz * tz > range * range) return false;
         bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-        bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
+        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
 
@@ -17027,6 +17104,13 @@ namespace ai
         // Configured source-area casts own movement until the cast ends:
         // escape a radius or reach genuine LOS cover, then stop without re-chasing.
         if (castavoid::Tick(ai))
+        {
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
+
+        if (ai::pullback::Tick(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -17223,7 +17307,8 @@ namespace ai
             // do not reapply shadowform/buffs between the engine's remove-form
             // prerequisite and its resurrection cast. Urgent living-patient healing
             // above remains first; no alternate resurrection decision loop is added.
-            if (!bot->IsInCombat() && !bot->GetVictim() && bot->GetGroup())
+            if (!bot->IsInCombat() && !bot->GetVictim() && bot->GetGroup()
+                && !PartyInCombat(bot, false))
             {
                 char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
                     : bot->getClass() == CLASS_PALADIN ? "redemption"
@@ -17355,8 +17440,10 @@ namespace ai
             // real party combat must release recovery/preparation immediately for rescue.
             uint32 const reservationNow = WorldTimer::getMSTime();
             bool const nativeReservation = NativePullReservation(bot, m, reservationNow ? reservationNow : 1);
-            if (bot->IsInCombat() || (bot->GetVictim() && !nativeReservation)
-                || (RouteAdmissionGate(bot, m) && PartyInCombat(bot, false)))
+            // A teammate's real combat releases preparation on every map, not only
+            // verified dungeon routes. Target discovery/AttackAction still owns engage;
+            // do not manufacture a victim or set the core combat flag here.
+            if (PartyInCombat(bot, false) || (bot->GetVictim() && !nativeReservation))
             {
                 ClearCombatPrep(m);
                 m->prepRecovering = false;

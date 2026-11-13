@@ -121,7 +121,7 @@ namespace bossarena
                 float const tx = a->hasHold ? a->hx : a->bx;
                 float const ty = a->hasHold ? a->hy : a->by;
                 float const tz = a->hasHold ? a->hz : a->bz;
-                bot->GetMotionMaster()->MovePoint(0, tx, ty, tz);
+                bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
                 return;
             }
         }
@@ -131,6 +131,6 @@ namespace bossarena
 
         // 坦克：偏离 hold 点就回去（允许朝向/微调：只在超容忍且未在移动时触发）
         if (Dist2d(px, py, a->hx, a->hy) > a->holdTol && !bot->IsMoving())
-            bot->GetMotionMaster()->MovePoint(0, a->hx, a->hy, a->hz);
+            bot->GetMotionMaster()->MovePoint(0, a->hx, a->hy, a->hz, FORCED_MOVEMENT_RUN);
     }
 }

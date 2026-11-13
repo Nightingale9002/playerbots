@@ -9,6 +9,7 @@ namespace ai
     public:
         EmoteActionBase(PlayerbotAI* ai, std::string name);
         static uint32 GetNumberOfEmoteVariants(TextEmotes emote, uint8 race, uint8 gender);
+        static bool AllowFeedback(PlayerbotAI* ai, uint32 type, bool textEmote = true);
 
     protected:
         bool Emote(Unit* target, uint32 type, bool textEmote = false);

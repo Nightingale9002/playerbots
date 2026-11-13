@@ -94,6 +94,16 @@ bool FollowAction::isUseful()
         return true;
     }
 
+    // Finish an admitted nearby corpse before restoring formation. Emergency
+    // catch-up above still wins, and IsLootPossible releases this reservation
+    // when the corpse becomes invalid or leaves the leader's loot leash.
+    if (!bot->IsInCombat() && bot->IsAlive())
+    {
+        LootObject loot = AI_VALUE(LootObject, "loot target");
+        if (loot.IsLootPossible(bot))
+            return false;
+    }
+
     // maybe jump is faster?
     if (ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT) && ai->AllowActivity())
     {

@@ -6112,7 +6112,7 @@ uint32 stuckFightCleared = 0;
                     //   一开打就把远程 bot 拽进近战（18.9 → 2.2 码，自动射击进死区）。
                     //   ⇒ 场景驱动层把远程 bot 钉回站位（不动引擎、不动状态机）。
                     if (!d.meleeSpec && bot->IsInWorld() && !bot->IsWithinDist3d(d.x, d.y, d.z, 2.0f))
-                        bot->GetMotionMaster()->MovePoint(0, d.x, d.y, d.z);
+                        bot->GetMotionMaster()->MovePoint(0, d.x, d.y, d.z, FORCED_MOVEMENT_RUN);
 
                     if (!bot->GetVictim())
                     {

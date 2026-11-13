@@ -1,6 +1,8 @@
 #pragma once
 
 #include "playerbot/strategy/Action.h"
+#include "playerbot/BotSpecialization.h"
+#include "playerbot/SimScenario.h"
 
 namespace ai
 {
@@ -19,7 +21,16 @@ namespace ai
             if (!inviter)
                 return false;
 
-			if (!ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, inviter))
+            bool humanPresent = inviter->isRealPlayer();
+            if (!humanPresent)
+                for (GroupReference* ref = grp->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource())
+                        humanPresent |= member->isRealPlayer();
+            bool const fixedBotOnlyInvite = !humanPresent && playerbot::UsesFixedBotGear(bot)
+                && sRandomPlayerbotMgr.GetValue(bot, "always") == uint32(BotAlwaysOnline::ACTIVE)
+                && !simscenario::IsBotReserved(bot->GetGUIDLow());
+
+            if (fixedBotOnlyInvite || !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, inviter))
             {
                 WorldPacket data(SMSG_GROUP_DECLINE, 10);
                 data << bot->GetName();
@@ -45,7 +56,13 @@ namespace ai
                 uint32 stored = sRandomPlayerbotMgr.GetValue(bot->GetGUIDLow(), "specNo");
                 uint32 specNo = stored > 0 ? stored - 1 : 0;
                 std::string line;
-                if (cls < MAX_CLASSES && specNo < 10 && !sPlayerbotAIConfig.specSayCn[cls][specNo].empty())
+                if (playerbot::BotSpecialization const* spec = playerbot::GearSpecialization(bot))
+                {
+                    line = std::string("我是") + spec->name;
+                    line += spec->role == playerbot::Tank ? "，负责拉怪（坦克）" :
+                        spec->role == playerbot::Healer ? "，负责治疗" : "，负责输出";
+                }
+                else if (stored > 0 && cls < MAX_CLASSES && specNo < 10 && !sPlayerbotAIConfig.specSayCn[cls][specNo].empty())
                     line = sPlayerbotAIConfig.specSayCn[cls][specNo];
                 else if (ChrClassesEntry const* ce = sChrClassesStore.LookupEntry(cls))
                     line = std::string("我是") + ce->name[sWorld.GetDefaultDbcLocale()];

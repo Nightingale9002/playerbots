@@ -98,8 +98,30 @@ void EmoteActionBase::InitEmotes()
     textEmotes["flirt"] = TEXTEMOTE_FLIRT;
 }
 
+bool EmoteActionBase::AllowFeedback(PlayerbotAI* ai, uint32 type, bool textEmote)
+{
+    if (ai->HasStrategy("silent", BotState::BOT_STATE_NON_COMBAT))
+        return false;
+
+    time_t const now = time(nullptr);
+    auto* next = ai->GetAiObjectContext()->GetValue<time_t>("last emote", "feedback global");
+    // Sounds and text emotes use the same ID space, so /oom and its voice
+    // share a repeat cooldown. Animation IDs belong to a different namespace.
+    std::string const key = std::string(textEmote ? "feedback text " : "feedback anim ") + std::to_string(type);
+    auto* repeat = ai->GetAiObjectContext()->GetValue<time_t>("last emote", key);
+    if (now < next->Get() || now < repeat->Get())
+        return false;
+
+    next->Set(now + 10);
+    repeat->Set(now + 60);
+    return true;
+}
+
 bool EmoteActionBase::Emote(Unit* target, uint32 type, bool textEmote)
 {
+    if (!AllowFeedback(ai, type, textEmote))
+        return false;
+
     if (target && !sServerFacade.IsInFront(bot, target, sPlayerbotAIConfig.sightDistance, M_PI_F))
         sServerFacade.SetFacingTo(bot, target);
 
@@ -621,6 +643,10 @@ bool EmoteActionBase::ReceiveEmote(Player* requester, Player* source, uint32 emo
         break;
     }
 
+    if ((textEmote || emoteId || !emoteText.empty() || !emoteYell.empty())
+        && !AllowFeedback(ai, textEmote ? textEmote : emoteId, textEmote != 0))
+        return false;
+
     if (source && !sServerFacade.isMoving(bot) && !sServerFacade.IsInFront(bot, source, sPlayerbotAIConfig.farDistance, M_PI_F))
         sServerFacade.SetFacingTo(bot, source);
 
@@ -780,6 +806,8 @@ bool EmoteAction::Execute(Event& event)
     if ((!isReact && param.empty()) || emote)
     {
         time_t lastEmote = AI_VALUE2(time_t, "last emote", qualifier);
+        if (time(0) < lastEmote)
+            return false;
         ai->GetAiObjectContext()->GetValue<time_t>("last emote", qualifier)->Set(time(0) + urand(5, 25));
         param = qualifier;
     }
@@ -794,6 +822,8 @@ bool EmoteAction::Execute(Event& event)
 
     if (!param.empty() && textEmotes.find(param) != textEmotes.end())
     {
+        if (!AllowFeedback(ai, textEmotes[param]))
+            return false;
         WorldPacket data(SMSG_TEXT_EMOTE);
         data << textEmotes[param];
         data << urand(0, GetNumberOfEmoteVariants((TextEmotes)textEmotes[param], bot->getRace(), bot->getGender()) - 1);
@@ -858,6 +888,8 @@ bool TalkAction::Execute(Event& event)
         context->GetValue<ObjectGuid>("talk target")->Set(target->GetObjectGuid());
         //return Emote(target, GetRandomEmote(target, true), true);
         uint32 emote = GetRandomEmote(target, true);
+        if (!AllowFeedback(ai, emote))
+            return false;
         WorldPacket data(SMSG_TEXT_EMOTE);
         data << emote;
         data << urand(0, GetNumberOfEmoteVariants((TextEmotes)emote, bot->getRace(), bot->getGender()) - 1);

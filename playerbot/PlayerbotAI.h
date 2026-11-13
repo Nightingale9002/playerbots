@@ -880,6 +880,11 @@ protected:
     uint32 m_manualPartyHasteMap = 0;
     uint32 m_manualPartyHasteInstance = 0;
     bool m_manualPartyHasteInCombat = false;
+    time_t m_manualInnervateUntil = 0;
+    ObjectGuid m_manualInnervateOwner;
+    uint32 m_manualInnervateMap = 0;
+    uint32 m_manualInnervateInstance = 0;
+    bool m_manualInnervateInCombat = false;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
     time_t nextFixedGearCheck = 0;

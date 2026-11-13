@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
+#include "playerbot/PullbackSafety.h"
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 
@@ -262,6 +263,7 @@ static void TraceAdmissionPullState(PlayerbotAI* ai, char const* event, ObjectGu
 
 void PullStrategy::OnPullStarted()
 {
+    ai::pullback::Started(ai->GetBot(), GetTarget());
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;

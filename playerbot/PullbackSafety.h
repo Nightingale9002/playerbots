@@ -1,0 +1,94 @@
+#pragma once
+
+#include "Common.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
+
+class Player;
+class Unit;
+class PlayerbotAI;
+
+namespace ai { namespace pullback
+{
+    // One yard of tolerance beyond the requested strict 30-yard clearance.
+    constexpr float CLEARANCE = 31.0f;
+    struct Point { float x = 0, y = 0, z = 0; };
+    struct Obstacle
+    {
+        std::vector<Point> points;
+        float radius = CLEARANCE;
+        bool bounded = false;
+        Point low, high;
+    };
+    inline void Bound(Obstacle& obstacle)
+    {
+        if (obstacle.points.empty()) return;
+        obstacle.low = obstacle.high = obstacle.points.front();
+        for (Point const p : obstacle.points)
+        {
+            obstacle.low.x = std::min(obstacle.low.x, p.x); obstacle.high.x = std::max(obstacle.high.x, p.x);
+            obstacle.low.y = std::min(obstacle.low.y, p.y); obstacle.high.y = std::max(obstacle.high.y, p.y);
+            obstacle.low.z = std::min(obstacle.low.z, p.z); obstacle.high.z = std::max(obstacle.high.z, p.z);
+        }
+        obstacle.bounded = true;
+    }
+    inline bool Outside(Point p, Obstacle const& obstacle)
+    {
+        return obstacle.bounded && (p.x < obstacle.low.x - obstacle.radius || p.x > obstacle.high.x + obstacle.radius
+            || p.y < obstacle.low.y - obstacle.radius || p.y > obstacle.high.y + obstacle.radius
+            || p.z < obstacle.low.z - obstacle.radius || p.z > obstacle.high.z + obstacle.radius);
+    }
+    struct PatrolCache
+    {
+        std::vector<Point> nodes, route;
+        bool valid = false, initialized = false, closed = true;
+    };
+    struct State
+    {
+        bool active = false, returning = true, anchorSet = false;
+        uint32 map = 0, instance = 0, group = 0;
+        uint32 started = 0, scanned = 0, checked = 0, planned = 0, logged = 0, spline = 0;
+        uint32 search = 0;
+        uint64 target = 0;
+        Point anchor;
+        std::vector<Obstacle> obstacles;
+        std::vector<Point> escapePath;
+        std::map<uint64, PatrolCache> patrols;
+        bool routesKnown = true;
+    };
+
+    inline float SegmentDistance(Point p, Point a, Point b)
+    {
+        float const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        float const length2 = dx * dx + dy * dy + dz * dz;
+        float const t = length2 > 0 ? std::max(0.0f, std::min(1.0f,
+            ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / length2)) : 0;
+        float const x = p.x - a.x - t * dx, y = p.y - a.y - t * dy, z = p.z - a.z - t * dz;
+        return std::sqrt(x * x + y * y + z * z);
+    }
+
+    inline bool Clear(Point p, std::vector<Obstacle> const& obstacles)
+    {
+        for (Obstacle const& obstacle : obstacles)
+        {
+            if (obstacle.points.empty() || Outside(p, obstacle)) continue;
+            if (SegmentDistance(p, obstacle.points.front(), obstacle.points.front()) <= obstacle.radius)
+                return false;
+            for (size_t i = 1; i < obstacle.points.size(); ++i)
+                if (SegmentDistance(p, obstacle.points[i - 1], obstacle.points[i]) <= obstacle.radius)
+                    return false;
+        }
+        return true;
+    }
+
+    void Started(Player* bot, Unit* target);
+    bool Active(Player* bot);
+    bool Returning(Player* bot);
+    bool PositionSafe(Player* bot, float x, float y, float z);
+    // Optional output is populated only with the exact active-pullback path checked below.
+    // Non-active callers retain the old allow/no-path behavior; failures clear stale output.
+    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr);
+    bool Tick(PlayerbotAI* ai);
+} }

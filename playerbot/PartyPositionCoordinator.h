@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 
 #include "playerbot/playerbot.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "Server/SQLStorages.h"
@@ -602,6 +603,8 @@ namespace partypos
     // 硬约束④：与"还没参战的敌对怪"保持距离
     inline bool SafeFromIdleHostiles(Player* leader, float x, float y, std::list<Unit*> const& idle)
     {
+        if (leader && !ai::pullback::PositionSafe(leader, x, y, leader->GetPositionZ()))
+            return false;
         for (Unit* unit : idle)
         {
             if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat())
@@ -966,7 +969,8 @@ namespace partypos
                 || !SafeFromIdleHostiles(member, px, py, hostiles)
                 || !SafeFromHazards(member, px, py)
                 || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
-                || !PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)) return false;
+                || !PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
+                || !ai::pullback::MoveAllowed(member, px, py, pz)) return false;
             if (center3d)
             {
                 float const dz = pz - target->GetPositionZ();

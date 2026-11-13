@@ -178,7 +178,7 @@ void AttackersValue::AddTargetsOf(Group* group, std::set<Unit*>& targets, std::s
            sServerFacade.IsAlive(member) &&
            member->IsInWorld() &&
            !member->IsBeingTeleported() &&
-           (member->GetMapId() == bot->GetMapId()) && 
+           member->IsInMap(bot) &&
            (sServerFacade.GetDistance2d(bot, member) <= GetRange()))
         {
             AddTargetsOf(member, targets, invalidTargets, getOne);
@@ -246,6 +246,19 @@ void AttackersValue::AddTargetsOf(Player* player, std::set<Unit*>& targets, std:
                 {
                     units.insert(pullTarget);
                 }
+            }
+        }
+
+        // Spell/ranged combat may create threat without a melee Attack() link.
+        // Real players have no bot "possible targets" scan above, so enumerate
+        // their actual hostile references too. Keep the common IsValid filter:
+        // merely selecting an idle creature must never make the party pull it.
+        for (HostileReference* ref = player->getHostileRefManager().getFirst(); ref; ref = ref->next())
+        {
+            if (ThreatManager* threat = ref->getSource())
+            {
+                if (Unit* hostile = threat->getOwner())
+                    units.insert(hostile);
             }
         }
 

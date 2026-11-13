@@ -221,10 +221,21 @@ LootObject::LootObject(const LootObject& other)
 
 bool LootObject::IsLootPossible(Player* bot)
 {
-    if (IsEmpty() || !GetWorldObject(bot))
+    WorldObject* object = IsEmpty() ? nullptr : GetWorldObject(bot);
+    if (!object)
         return false;
 
     PlayerbotAI* ai = bot->GetPlayerbotAI();
+    AiObjectContext* context = ai->GetAiObjectContext();
+
+    // Loot may make a short detour around the follow center, not just the
+    // default 1.5-yard formation radius. Recheck active targets as the leader
+    // moves, so an abandoned corpse cannot pull us back after following.
+    float range = AI_VALUE(float, "free move range");
+    if (range && ai->HasStrategy("follow", ai->GetState()))
+        range = std::max(range, sPlayerbotAIConfig.lootDistance);
+    if (range && AI_VALUE(GuidPosition, "free move center").distance(WorldPosition(object)) >= range)
+        return false;
 
     if (reqItem && !bot->HasItemCount(reqItem, 1))
     {
@@ -259,8 +270,6 @@ bool LootObject::IsLootPossible(Player* bot)
                     return false;
         }
     }
-
-    AiObjectContext* context = ai->GetAiObjectContext();
 
     if (!AI_VALUE2_LAZY(bool, "should loot object", std::to_string(guid.GetRawValue())))
         return false;

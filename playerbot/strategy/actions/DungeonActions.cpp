@@ -9,6 +9,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
 #include "Movement/MoveSpline.h"
+#include "MotionGenerators/PathFinder.h"
+#include "playerbot/EscapePathSafety.h"
 
 using namespace ai;
 
@@ -36,6 +38,56 @@ namespace
             if (!outside) return false;
         }
         return true;
+    }
+
+    bool EscapePathSafe(Player* bot, Movement::PointsArray const& path,
+        std::list<HazardPosition> const& hazards)
+    {
+        if (path.size() < 2) return false;
+        G3D::Vector3 const& end = path.back();
+        for (HazardPosition const& hazard : hazards)
+            if (hazard.first.getMapId() == bot->GetMapId()
+                && partypos::Dist2d(end.x, end.y, hazard.first.getX(), hazard.first.getY()) < hazard.second + 0.75f)
+                return false;
+
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            G3D::Vector3 const& a = path[i - 1];
+            G3D::Vector3 const& b = path[i];
+            for (HazardPosition const& hazard : hazards)
+                if (hazard.first.getMapId() == bot->GetMapId()
+                    && !pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
+                        hazard.first.getX(), hazard.first.getY(), hazard.second + 0.75f))
+                    return false;
+
+            // Check both feet and body: head-height LOS alone can pass over a
+            // low wall. The spline's actual Z must stay on the sampled floor,
+            // not merely have some ground within TerrainOK's three-yard band.
+            for (float height : { 0.5f, bot->GetCollisionHeight() })
+                if (!bot->GetMap()->IsInLineOfSight(a.x, a.y, a.z + height, b.x, b.y, b.z + height, false))
+                    return false;
+            uint32 const steps = std::max(1u, uint32(std::ceil((b - a).length() / 0.5f)));
+            for (uint32 step = 0; step <= steps; ++step)
+            {
+                float const t = float(step) / steps;
+                G3D::Vector3 const point = a + (b - a) * t;
+                float ground;
+                if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, ground)
+                    || fabsf(ground - point.z) > 0.75f)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    Movement::PointsArray RemainingEscapePath(Player* bot)
+    {
+        Movement::PointsArray path;
+        path.emplace_back(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        auto const& spline = bot->movespline->_Spline();
+        for (int32 i = bot->movespline->GetRawPathIndex() + 1; i <= spline.last(); ++i)
+            path.push_back(spline.getPoint(i));
+        return path;
     }
 }
 
@@ -73,15 +125,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
             if (!bot->GetTransport() && !bot->movespline->Finalized()
                 && lastMove.hazardEscapeSpline == bot->movespline->GetId())
             {
-                G3D::Vector3 const destination = bot->movespline->FinalDestination();
-                WorldPosition point(bot->GetMapId(), destination.x, destination.y, destination.z);
-                float ground;
-                if (!IsHazardNearby(point, hazards) && EscapeRouteSafe(origin, point, hazards)
-                    && partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground)
-                    && fabsf(ground - point.getZ()) < 0.75f
-                    && partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
-                        point.getX(), point.getY(), point.getZ()))
+                if (EscapePathSafe(bot, RemainingEscapePath(bot), hazards))
                     return true;
+                ai->StopMoving();
             }
             lastMove.hazardEscapeSpline = 0;
 
@@ -133,26 +179,31 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         {
                             // 这个方向落地就贴着一堆怪：先看下一个方向（第二遍会放宽）
                         }
-                        else if (bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight()) && WorldPosition(bot).canPathTo(point, bot))
+                        else if (bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight()))
                         {
-                            if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
+                            PathFinder finder(bot);
+                            if (finder.calculate(point.getX(), point.getY(), point.getZ())
+                                && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
                             {
-                                bot->SummonCreature(15631, point.getX(), point.getY(), point.getZ(), 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
-                            }
-
-                            // The FSM invokes this reaction directly, outside the
-                            // reaction engine. Interrupt before MoveTo's cast gate.
-                            if (IsReaction()) bot->InterruptNonMeleeSpells(false);
-                            if (MoveTo(bot->GetMapId(), point.getX(), point.getY(), point.getZ(), false, IsReaction(), false, true))
-                            {
-                                if (!bot->movespline->Finalized())
-                                    lastMove.hazardEscapeSpline = bot->movespline->GetId();
-                                if (!IsReaction())
+                                Movement::PointsArray path = finder.getPath();
+                                if (!path.empty()) path.front() = origin.getVector3();
+                                if (path.size() >= 2
+                                    && (path.back() - point.getVector3()).squaredLength() <= 1.0f
+                                    && EscapePathSafe(bot, path, hazards))
                                 {
-                                    WaitForReach(point.distance(origin));
-                                }
+                                    if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
+                                        bot->SummonCreature(15631, path.back().x, path.back().y, path.back().z, 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
 
-                                return true;
+                                    if (IsReaction()) bot->InterruptNonMeleeSpells(false);
+                                    if (!ai->CanMoveDuringFsmCast() || !ai->CanMove() || bot->GetTransport())
+                                        return false;
+                                    bot->GetMotionMaster()->Clear(true, true);
+                                    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                                    if (bot->movespline->Finalized()) return false;
+                                    lastMove.hazardEscapeSpline = bot->movespline->GetId();
+                                    if (!IsReaction()) WaitForReach(path);
+                                    return true;
+                                }
                             }
                         }
                     }

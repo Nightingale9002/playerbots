@@ -1225,9 +1225,35 @@ void MovementAction::UpdateFlyingState(
 #endif // !MANGOSBOT_ZERO
 }
 
-void MovementAction::DispatchMovement(TravelPath movePath, bool generatePath, bool masterWalking)
+bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
 {
     MotionMaster& mm = *bot->GetMotionMaster();
+
+    if (ai::pullback::Active(bot))
+    {
+        // Resolve/shortcut/clip/water correction may all change the requested endpoint.
+        // Validate that final endpoint and execute precisely the returned navigation path:
+        // no hazard rewrite, Z normalization or MovePoint's second pathfinding pass.
+        if (movePath.empty() || bot->GetTransport()) return false;
+        for (auto const& point : movePath.getPointPath())
+            if (point.getMapId() != bot->GetMapId()) return false;
+        WorldPosition const end = movePath.getBack();
+        std::vector<ai::pullback::Point> checkedPath;
+        if (!ai::pullback::MoveAllowed(bot, end.getX(), end.getY(), end.getZ(), &checkedPath)
+            || checkedPath.size() < 2) return false;
+        std::vector<G3D::Vector3> points;
+        for (auto const& point : checkedPath) points.emplace_back(point.x, point.y, point.z);
+        mm.Clear();
+#ifndef MANGOSBOT_TWO
+        mm.MovePath(points, FORCED_MOVEMENT_RUN, false, false);
+#else
+        mm.MovePath(points, FORCED_MOVEMENT_RUN, false);
+#endif
+        std::vector<WorldPosition> path;
+        for (auto const& point : checkedPath) path.emplace_back(bot->GetMapId(), point.x, point.y, point.z);
+        WaitForReach(WorldPosition().getPathLength(path));
+        return true;
+    }
 
     mm.Clear();
 
@@ -1250,7 +1276,7 @@ void MovementAction::DispatchMovement(TravelPath movePath, bool generatePath, bo
                           int(bot->IsFreeFlying()), int(bot->IsTaxiFlying()));
     }
 
-    ForcedMovement moveMode = masterWalking ? FORCED_MOVEMENT_WALK : FORCED_MOVEMENT_RUN;
+    ForcedMovement moveMode = FORCED_MOVEMENT_RUN;
 #ifndef MANGOSBOT_ZERO
     if (bot->IsFlying())
         moveMode = FORCED_MOVEMENT_FLIGHT;
@@ -1334,6 +1360,7 @@ void MovementAction::DispatchMovement(TravelPath movePath, bool generatePath, bo
         }
     }
     WaitForReach(size);
+    return true;
 }
 
 
@@ -1360,9 +1387,16 @@ Unit* MovementAction::GetMover(Player* bot)
 
 bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react, bool noPath, bool ignoreEnemyTargets)
 {
+    if (endPos.getMapId() == bot->GetMapId()
+        && !ai::pullback::MoveAllowed(bot, endPos.getX(), endPos.getY(), endPos.getZ()))
+        return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
     if (!endPos.isValid())
+        return false;
+    bool const pullbackActive = ai::pullback::Active(bot);
+    // Transport/special travel can dispatch outside the final ground-path gate.
+    if (pullbackActive && (endPos.getMapId() != bot->GetMapId() || bot->GetTransport()))
         return false;
 
     UpdateMovementState();
@@ -1387,7 +1421,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     else
         lastMove.nextTeleport = 0;
 
-    if (WaitForTransport())
+    if (!pullbackActive && WaitForTransport())
         return true;
 
     WorldPosition startPos(bot);
@@ -1408,7 +1442,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     }
 
     WorldPosition flyMovePosition;
-    if (FlyDirect(startPos, endPos, flyMovePosition, lastMove.lastPath))
+    if (!pullbackActive && FlyDirect(startPos, endPos, flyMovePosition, lastMove.lastPath))
         return true;
 
     
@@ -1438,7 +1472,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     bool specialMovement = movePath.UpcommingSpecialMovement(startPos, sPlayerbotAIConfig.reactDistance,bot->GetTransport());
 
     if (specialMovement)
-        return HandleSpecialMovement(movePath);
+        return !pullbackActive && HandleSpecialMovement(movePath);
     
     if (bot->GetTransport()) //Transports needed to be handled before now.
         return false;
@@ -1496,7 +1530,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
             ai->InterruptSpell(false);
     }
 
-    if (totalDistance > sPlayerbotAIConfig.reactDistance && !detailedMove)
+    if (!pullbackActive && totalDistance > sPlayerbotAIConfig.reactDistance && !detailedMove)
     {
         WorldPosition teleportPosition = movePath.getBack();
         if (!ai->HasPlayerNearby(teleportPosition))
@@ -1511,18 +1545,6 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
         }
     }
 
-    bool masterWalking = false;
-    if (sPlayerbotAIConfig.walkDistance)
-    {
-        if (Unit* master = ai->GetMaster())
-        {
-            if (sServerFacade.IsFriendlyTo(bot, master) && master->m_movementInfo.HasMovementFlag(MOVEFLAG_WALK_MODE) && sServerFacade.GetDistance2d(bot, master) < sPlayerbotAIConfig.walkDistance)
-            {
-                masterWalking = true;
-            }
-        }
-    }
-
     // [2026-10-19] 上游行为：水里/游泳时**不生成寻路**（退化成直线游，遇到池壁/落差就卡住）。
     //   [2026-10-27 重构] 副本里不再关：AllowWaterPathing() 让 bot 和 creature 一样走 mmap
     //   （能游泳、能沿岸/楼梯上岸）；野外仍按 WaterPath 配置。
@@ -1530,7 +1552,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     bool generatePath = !noPath && !bot->IsFlying() && (!inWater || AllowWaterPathing(bot));
 
 #ifndef MANGOSBOT_ZERO
-    if (bot->IsFreeFlying())
+    if (!pullbackActive && bot->IsFreeFlying())
     {
         if (bot->HasMovementFlag(MOVEFLAG_SWIMMING) && startPos.isInWater() && !startPos.isUnderWater() &&
             (endPos.getMapId() != bot->GetMapId() || !endPos.isInWater()))
@@ -1610,7 +1632,8 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     */
     // END DEBUG
 
-    DispatchMovement(movePath, generatePath, masterWalking);
+    if (!DispatchMovement(movePath, generatePath))
+        return false;
 
     if (!idle)
         ClearIdleState();
@@ -2359,15 +2382,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool idle, 
         return bot->TeleportTo(movePosition.getMapId(), movePosition.getX(), movePosition.getY(), movePosition.getZ(), startPosition.getAngleTo(movePosition));
     }
 
-    // walk if master walks and is close
-    bool masterWalking = false;
-    Unit* master = ai->GetMaster();
-    if (master && sServerFacade.IsFriendlyTo(bot, master))
-    {
-        if (master->m_movementInfo.HasMovementFlag(MOVEFLAG_WALK_MODE) && sServerFacade.GetDistance2d(bot, master) < 20.0f)
-            masterWalking = true;
-    }
-
     // Prevent moving if requested to move into a hazard
     if (IsHazardNearPosition(movePosition))
     {
@@ -2380,7 +2394,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool idle, 
     }
 
 #ifdef MANGOSBOT_ZERO
-        mm.MovePoint(movePosition.getMapId(), movePosition.getX(), movePosition.getY(), movePosition.getZ(), masterWalking ? FORCED_MOVEMENT_WALK : FORCED_MOVEMENT_RUN, generatePath);
+        mm.MovePoint(movePosition.getMapId(), movePosition.getX(), movePosition.getY(), movePosition.getZ(), FORCED_MOVEMENT_RUN, generatePath);
 #else
     if (!bot->IsFreeFlying())
     {
@@ -2388,7 +2402,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool idle, 
         if (bot->HasMovementFlag(MOVEFLAG_SWIMMING) && startPosition.isInWater() && !startPosition.isUnderWater() && !movePosition.isInWater())
             generatePath = true;
 
-        mm.MovePoint(movePosition.getMapId(), movePosition.getX(), movePosition.getY(), movePosition.getZ(), masterWalking ? FORCED_MOVEMENT_WALK : FORCED_MOVEMENT_RUN, generatePath);
+        mm.MovePoint(movePosition.getMapId(), movePosition.getX(), movePosition.getY(), movePosition.getZ(), FORCED_MOVEMENT_RUN, generatePath);
     }
     else
     {
@@ -2615,6 +2629,7 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
+    if (ai::pullback::Active(bot)) return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
     if (!ai->IsSafe(target))

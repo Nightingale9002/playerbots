@@ -12,6 +12,26 @@
 
 using namespace ai;
 
+namespace
+{
+    bool PullFallsBackToAttack(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || ai->IsTank(bot) || ai->IsHeal(bot))
+            return false;
+
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(bot) && ai->IsTank(member))
+                    return false;
+            }
+        return true;
+    }
+}
+
 bool ReachPullAction::isUseful()
 {
     PullStrategy* pull = PullStrategy::Get(ai);
@@ -87,12 +107,6 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
 bool PullRequestAction::Execute(Event& event)
 {
     ai->TracePullAdmission("pull-request-entry-generic");
-    PullStrategy* strategy = PullStrategy::Get(ai);
-    if (!strategy)
-    {
-        return false;
-    }
-
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 
     Unit* target = GetTarget(event);
@@ -101,6 +115,32 @@ bool PullRequestAction::Execute(Event& event)
         ai->TellPlayerNoFacing(requester,BOT_TEXT("You have no target"));
         return false;
     }
+
+    if (PullFallsBackToAttack(ai))
+    {
+        // DPS without a live local tank use the normal attack path, even if
+        // their class has no ranged-pull strategy. Preserve the resolved target.
+        PullStrategy* pending = PullStrategy::Get(ai);
+        if (pending && pending->HasTarget())
+        {
+            PullEndAction end(ai);
+            end.Execute(event);
+        }
+        class PullAttack : public AttackAction
+        {
+        public:
+            explicit PullAttack(PlayerbotAI* ai) : AttackAction(ai, "pull as attack") { MakeVerbose(true); }
+            using AttackAction::Attack;
+        } attack(ai);
+        if (!attack.isPossible() || !attack.Attack(requester, target))
+            return false;
+        SET_AI_VALUE(ObjectGuid, "attack target", target->GetObjectGuid());
+        return true;
+    }
+
+    PullStrategy* strategy = PullStrategy::Get(ai);
+    if (!strategy)
+        return false;
 
     const float maxPullDistance = sPlayerbotAIConfig.reactDistance * 3;
     const float distanceToPullTarget = target->GetDistance(ai->GetBot());
@@ -139,7 +179,7 @@ bool PullRequestAction::Execute(Event& event)
                 continue;
             if (!map->IsInLineOfSight(px, py, pz + 1.5f, tx, ty, tz + 1.0f, false))
                 continue;
-            bot->GetMotionMaster()->MovePoint(0, px, py, pz);
+            bot->GetMotionMaster()->MovePoint(0, px, py, pz, FORCED_MOVEMENT_RUN);
             return true;
         }
         return false;
@@ -153,7 +193,7 @@ bool PullRequestAction::Execute(Event& event)
 
         // [2026-10-20 站长口径] 四个半径都找不到能拉的位置：用 mmap 寻路继续往怪身上走，
         //   走到进近战范围为止；返回 true 表示本 tick 已处理（在移动），下一 tick 重新判定。
-        bot->GetMotionMaster()->MovePoint(0, tx, ty, tz);
+        bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
         return true;
     }
 
@@ -200,6 +240,9 @@ Unit* PullRTITargetAction::GetTarget(Event& event)
 
 bool PullStartAction::Execute(Event& event)
 {
+    // Actions are cached: a previous form change must not delay a later pull
+    // whose opening stance is already ready.
+    SetDuration(sPlayerbotAIConfig.reactDelay);
     if (IsTankCombatPickup(ai))
     {
         PullStrategy* pull = PullStrategy::Get(ai);

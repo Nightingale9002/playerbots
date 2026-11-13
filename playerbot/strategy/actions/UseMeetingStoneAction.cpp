@@ -276,9 +276,10 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                     return true;
                 }
 
-                // Alive targets retain their existing summon/transport behavior.
-                // No failure path may turn a dead target into a direct revive.
-                bool handled = !moveOnTransport
+                // Real clients accept a request; a bot command moves on its owner
+                // now, without a second AI tick or combat-sensitive response packet.
+                bool const botTarget = player->GetPlayerbotAI() && !player->GetPlayerbotAI()->IsRealPlayer();
+                bool handled = !botTarget && !moveOnTransport
                     && PlayerbotAI::SendSummonRequest(summoner, player, mapId, x, y, z);
 
                 if (!handled)

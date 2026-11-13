@@ -2,6 +2,7 @@
 #include "playerbot/BotSummonRevive.h"
 #include "PlayerbotMgr.h"
 #include "BotSpecialization.h"
+#include "SimScenario.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/GearScoreLite.h"
 #include <stdarg.h>
@@ -21,6 +22,7 @@
 #include "strategy/actions/LogLevelAction.h"
 #include "strategy/actions/SayAction.h"
 #include "strategy/actions/EmoteAction.h"
+#include "strategy/actions/UseMeetingStoneAction.h"
 // [2026-10-31 假人测量台] 动作层闸门要按**动作类型**判断"这是不是施法动作"（见 IsSpellCastingAction）
 #include "strategy/actions/GenericSpellActions.h"
 #include "strategy/actions/CastCustomSpellAction.h"
@@ -140,6 +142,8 @@ PlayerbotAI::PlayerbotAI() : PlayerbotAIBase(), bot(NULL), aiObjectContext(NULL)
         allowActive[i] = false;
     }
 }
+
+static bool BotDispelBacklashRisk(Player* caster, Unit* target, SpellEntry const* spell);
 
 static bool BotSpellReflectionRisk(Player* caster, Unit* target, SpellEntry const* spell)
 {
@@ -361,6 +365,16 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     //   "m_currMap" 断言并 abort（仿真 3 开 40 分钟必现）。先按 m_inWorld 挡掉。
     if (!bot || !bot->IsInWorld())
         return;
+
+    // Commands must be drained on the bot's owning thread even while survival
+    // or a long reaction owns the tick. Summon is dispatched by HandleCommands
+    // directly rather than waiting for a second engine turn.
+    if (!bot->IsBeingTeleported())
+    {
+        HandleCommands();
+        if (bot->IsBeingTeleported() || !bot->IsInWorld())
+            return;
+    }
 
     // Re-evaluate already-started casts when a reflection aura appears.
     for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
@@ -983,7 +997,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
-    if (dpsfsm::TickSurvival(this))
+    if (dpsfsm::TickSurvival(this)
+        || (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this)))
         return;
 
     // Update facing
@@ -1621,7 +1636,24 @@ void PlayerbotAI::HandleCommands()
 
         std::string command = holder.GetCommand();
         Player* owner = holder.GetOwner();
-        if (!helper.ParseChatCommand(command, owner) && holder.GetType() == CHAT_MSG_WHISPER)
+        if (command == "summon")
+        {
+            SummonAction summon(this);
+            Event event("summon", "", owner);
+            summon.Execute(event);
+        }
+        else if ((command == "pull" || command.compare(0, 5, "pull ") == 0)
+            && bot->IsAlive() && !bot->IsStunned())
+        {
+            // Handle an explicit pull on the owning thread, without waiting
+            // for another reaction scan and its find/start round trip.
+            bool const rti = command == "pull rti" || command.compare(0, 9, "pull rti ") == 0;
+            std::string const source = rti ? "pull rti" : "pull";
+            std::string const param = command.size() > source.size() ? command.substr(source.size() + 1) : "";
+            Event event(source, param, owner);
+            DoSpecificAction(rti ? "pull rti target" : "pull my target", event, true);
+        }
+        else if (!helper.ParseChatCommand(command, owner) && holder.GetType() == CHAT_MSG_WHISPER)
         {
             //ostringstream out; out << "Unknown command " << command;
             //TellPlayer(out);
@@ -1629,6 +1661,8 @@ void PlayerbotAI::HandleCommands()
         }
 
         chatCommands.pop();
+        if (bot->IsBeingTeleported() || !bot->IsInWorld())
+            break;
     }
 
     for (std::list<ChatCommandHolder>::iterator i = delayed.begin(); i != delayed.end(); ++i)
@@ -1906,6 +1940,17 @@ bool PlayerbotAI::RunBossMechanicDecision()
     return combatEngine->TryBossMechanicAction(!AllowActivity());
 }
 
+static bool ManualInnervateTankUnderAttack(PlayerbotAI* ai, Player* bot)
+{
+    if (!ai->IsTank(bot))
+        return false;
+
+    for (Unit* attacker : bot->getAttackers())
+        if (attacker && attacker->IsAlive() && attacker->GetVictim() == bot)
+            return true;
+    return false;
+}
+
 void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
@@ -1985,6 +2030,55 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     botOutgoingPacketHandlers.Handle(helper);
     masterIncomingPacketHandlers.Handle(helper);
     masterOutgoingPacketHandlers.Handle(helper);
+
+    // Resolve the requester on this map thread; never retain a Player pointer
+    // from chat. A tank taking hits must not leave bear form for this request.
+    if (m_manualInnervateUntil)
+    {
+        // Innervate applies its aura during the instant CastSpell call. Keep
+        // the aura check and cast together across bot update threads so only
+        // one druid can spend the cooldown on this requester.
+        static std::mutex requestMutex;
+        std::lock_guard<std::mutex> requestLock(requestMutex);
+        Player* requester = bot->GetMap()->GetPlayer(m_manualInnervateOwner);
+        if (time(nullptr) >= m_manualInnervateUntil || !bot->IsAlive()
+            || bot->getClass() != CLASS_DRUID || IsRealPlayer()
+            || bot->GetMapId() != m_manualInnervateMap
+            || bot->GetInstanceId() != m_manualInnervateInstance
+            || (m_manualInnervateInCombat && !bot->IsInCombat())
+            || !requester || !requester->IsAlive() || !requester->isRealPlayer()
+            || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
+            || !bot->IsWithinDistInMap(requester, 30.0f)
+            || requester->GetMaxPower(POWER_MANA) == 0 || requester->HasAura(29166)
+            || ManualInnervateTankUnderAttack(this, bot))
+            m_manualInnervateUntil = 0;
+        else if (!m_skillTick.Issued() && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !dpsfsm::HasPendingEmergencyHeal(this) && bot->HasSpell(29166)
+            && bot->IsSpellReady(29166) && bot->IsWithinLOSInMap(requester))
+        {
+            SpellCastResult result = SPELL_CAST_OK;
+            bool canCast = CanCastSpell(29166, requester, EFFECT_MASK_ALL, true, nullptr,
+                false, false, false, &result);
+            if (!canCast && result == SPELL_FAILED_NOT_SHAPESHIFT)
+            {
+                bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                canCast = CanCastSpell(29166, requester, EFFECT_MASK_ALL);
+            }
+            if (canCast)
+            {
+                // CastSpellBody otherwise turns a masterless bot and returns
+                // before casting; its rotation could turn it away again.
+                sServerFacade.SetFacingTo(bot, requester);
+                if (CastSpell(29166, requester))
+                {
+                    m_manualInnervateUntil = 0;
+                    sLog.outString("[BOT-MANUAL-INNERVATE] %s requester=%s",
+                        bot->GetName(), requester->GetName());
+                    return;
+                }
+            }
+        }
+    }
 
     // Execute on the bot's update thread before either rotation owns the tick.
     // Keep an in-progress heal intact; a request only waits through a short GCD
@@ -2069,7 +2163,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             {
                 float z = tz;
                 bot->UpdateGroundPositionZ(tx, ty, z);
-                bot->GetMotionMaster()->MovePoint(0, tx, ty, z);
+                bot->GetMotionMaster()->MovePoint(0, tx, ty, z, FORCED_MOVEMENT_RUN);
             }
         }
     }
@@ -2392,6 +2486,28 @@ static std::string ResolveBotChatCommand(const std::string& text)
 void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang)
 {
     std::string filtered = text;
+
+    std::string innervateCommand = text;
+    trim(innervateCommand);
+    if (lang != LANG_ADDON && innervateCommand == "激活"
+        && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
+            || type == CHAT_MSG_WHISPER))
+    {
+        if (bot->getClass() == CLASS_DRUID && !IsRealPlayer() && bot->IsAlive()
+            && bot->HasSpell(29166) && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && fromPlayer.isRealPlayer() && fromPlayer.IsAlive() && fromPlayer.IsInWorld()
+            && fromPlayer.GetMap() == bot->GetMap() && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
+            && fromPlayer.GetMaxPower(POWER_MANA) > 0)
+        {
+            m_manualInnervateOwner = fromPlayer.GetObjectGuid();
+            m_manualInnervateMap = bot->GetMapId();
+            m_manualInnervateInstance = bot->GetInstanceId();
+            m_manualInnervateInCombat = bot->IsInCombat();
+            m_manualInnervateUntil = time(nullptr) + 10;
+        }
+        return;
+    }
 
     // These two literal party/raid commands work without the general command
     // prefix. Only a real member of this bot's own group can request haste.
@@ -3304,8 +3420,8 @@ void PlayerbotAI::DoNextAction(bool min)
 
     if (master && master->IsInWorld())
 	{
-		if (master->m_movementInfo.HasMovementFlag(MOVEFLAG_WALK_MODE) && sServerFacade.GetDistance2d(bot, master) < 20.0f) bot->m_movementInfo.AddMovementFlag(MOVEFLAG_WALK_MODE);
-		else bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_WALK_MODE);
+        // Bot movement never inherits a master's walking mode.
+        bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_WALK_MODE);
 
         if (master->IsSitState() && aiInternalUpdateDelay < 1000)
         {
@@ -3551,6 +3667,8 @@ bool PlayerbotAI::PlaySound(uint32 emote)
 {
     if (EmotesTextSoundEntry const* soundEntry = FindTextSoundEmoteFor(emote, bot->getRace(), bot->getGender()))
     {
+        if (!EmoteActionBase::AllowFeedback(this, emote))
+            return false;
         bot->PlayDistanceSound(soundEntry->SoundId);
         return true;
     }
@@ -3560,6 +3678,8 @@ bool PlayerbotAI::PlaySound(uint32 emote)
 
 bool PlayerbotAI::PlayEmote(uint32 emote)
 {
+    if (!EmoteActionBase::AllowFeedback(this, emote))
+        return false;
     WorldPacket data(SMSG_TEXT_EMOTE);
     data << (TextEmotes)emote;
     data << urand(0, EmoteAction::GetNumberOfEmoteVariants((TextEmotes)emote, bot->getRace(), bot->getGender()) - 1);
@@ -5272,6 +5392,11 @@ std::vector<uint32> PlayerbotAI::LastSpellCasts(ObjectGuid guid)
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, bool checkHasSpell, Item* itemTarget, bool ignoreRange, bool ignoreInCombat, bool ignoreMount, SpellCastResult* checkResult)
 {
+    if (BotDispelBacklashRisk(bot, target ? target : bot, sServerFacade.LookupSpellInfo(spellid)))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_BAD_TARGETS;
+        return false;
+    }
     if (!spellid)
     {
         if (checkResult)
@@ -5342,7 +5467,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
-    if (BotSpellReflectionRisk(bot, target, spellInfo))
+    if (BotSpellReflectionRisk(bot, target, spellInfo) || BotDispelBacklashRisk(bot, target, spellInfo))
     {
         if (checkResult) *checkResult = SPELL_FAILED_BAD_TARGETS;
         return false;
@@ -5866,7 +5991,8 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     if (!target)
         target = bot;
 
-    if (BotSpellReflectionRisk(bot, target, sServerFacade.LookupSpellInfo(spellId)))
+    if (BotSpellReflectionRisk(bot, target, sServerFacade.LookupSpellInfo(spellId))
+        || BotDispelBacklashRisk(bot, target, sServerFacade.LookupSpellInfo(spellId)))
         return false;
 
     Pet* pet = bot->GetPet();
@@ -6413,6 +6539,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
 bool PlayerbotAI::CastPetSpell(uint32 spellId, Unit* target)
 {
+    if (BotDispelBacklashRisk(bot, target ? target : bot, sServerFacade.LookupSpellInfo(spellId)))
+        return false;
     Pet* pet = bot->GetPet();
     if (pet && spellId && pet->HasSpell(spellId))
     {
@@ -6880,9 +7008,54 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 	return false;
 }
 
+// Dispel selection is random within a type: another removable debuff does not
+// make a target carrying a backlash aura safe to cleanse.
+static bool BotDispelBacklashAura(SpellEntry const* aura)
+{
+    if (!aura) return false;
+    switch (aura->Id)
+    {
+        // All auras bound to spell_unstable_affliction, including NPC versions.
+        case 30108: case 30404: case 30405:
+        case 34438: case 34439: case 35183:
+        // Huhuran's poison deals 3000 instead of 500 when dispelled early.
+        case 26180:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static uint32 BotDispelBacklashMask(Unit* target)
+{
+    uint32 mask = 0;
+    if (target)
+        for (auto const& pair : target->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* holder = pair.second;
+            SpellEntry const* aura = holder->GetSpellProto();
+            if (!holder->IsPositive() && BotDispelBacklashAura(aura))
+                mask |= GetDispellMask(DispelType(aura->Dispel));
+        }
+    return mask;
+}
+
+static bool BotDispelBacklashRisk(Player* caster, Unit* target, SpellEntry const* spell)
+{
+    if (!caster || !target || !spell || !sServerFacade.IsFriendlyTo(caster, target))
+        return false;
+    uint32 dispelMask = 0;
+    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+        if (spell->Effect[effect] == SPELL_EFFECT_DISPEL)
+            dispelMask |= GetDispellMask(DispelType(spell->EffectMiscValue[effect]));
+    return dispelMask && (dispelMask & BotDispelBacklashMask(target));
+}
+
 bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
 {
     bool isFriend = sServerFacade.IsFriendlyTo(bot, target);
+    if (isFriend && (BotDispelBacklashMask(target) & GetDispellMask(DispelType(dispelType))))
+        return false;
 	for (uint32 type = SPELL_AURA_NONE; type < TOTAL_AURAS; ++type)
 	{
 		Unit::AuraList const& auras = target->GetAurasByType((AuraType)type);
@@ -7166,6 +7339,13 @@ uint32 PlayerbotAI::GetFixedBotNumber(BotTypeNumber typeNumber, uint32 maxNum, f
 
 GrouperType PlayerbotAI::GetGrouperType()
 {
+    // Permanent public bots wait for players; autonomous parties would occupy
+    // the fixed recruitment pool. Explicit simulation reservations still work.
+    if (!IsRealPlayer() && sPlayerbotAIConfig.IsInRandomAccountList(accountId)
+        && sRandomPlayerbotMgr.GetValue(bot, "always") == uint32(BotAlwaysOnline::ACTIVE)
+        && !simscenario::IsBotReserved(bot->GetGUIDLow()))
+        return GrouperType::SOLO;
+
     AiObjectContext* context = GetAiObjectContext();
     int32 grouperOverride = AI_VALUE2(int32, "manual saved int", "grouper override");
 
