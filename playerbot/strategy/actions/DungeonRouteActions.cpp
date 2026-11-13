@@ -963,6 +963,13 @@ bool DungeonRoutePullAction::Execute(Event& event)
         return false;
     }
 
+    // [2026-11-12 站长口径] 真人队长在队 ⇒ 路线推进不自动开怪，起手交给人类队长。
+    if (ai->GroupLedByHuman())
+    {
+        dbgReason("human_leader_pull");
+        return false;
+    }
+
     Map* map = bot->GetMap();
     dungeonroute::MapRoute const* route = dungeonroute::GetMapRoute(map->GetId());
     if (!route)

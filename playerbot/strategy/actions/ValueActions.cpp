@@ -245,6 +245,7 @@ bool SetFollowTargetAction::Execute(Event& event)
         if (removeTarget)
         {
             SET_AI_VALUE(GuidPosition, "manual follow target", GuidPosition());
+            context->GetValue<ObjectGuid>("follow target")->Reset();
             ai->TellPlayerNoFacing(requester,BOT_TEXT("Removed follow target"));
             return true;
         }
@@ -258,6 +259,7 @@ bool SetFollowTargetAction::Execute(Event& event)
                     if (target != bot)
                     {
                         SET_AI_VALUE(GuidPosition, "manual follow target", target);
+                        context->GetValue<ObjectGuid>("follow target")->Reset();
                         std::stringstream message; message << "Set " << param << " as the follow target";
                         ai->TellPlayerNoFacing(requester, message.str());
                         return true;

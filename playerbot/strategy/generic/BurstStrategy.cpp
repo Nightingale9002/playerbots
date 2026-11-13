@@ -61,12 +61,6 @@ void BurstStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
             AddBurst(triggers, "rapid fire", p + 1);
             break;
 
-        case CLASS_SHAMAN:
-            // 团队爆发（同一 CD 组，触发器自己判冷却/是否已用）
-            AddBurst(triggers, "bloodlust", p + 3);
-            AddBurst(triggers, "heroism", p + 3);
-            break;
-
         case CLASS_PALADIN:
             if (tab == 2)                        // 惩戒
                 AddBurst(triggers, "avenging wrath", p + 1);

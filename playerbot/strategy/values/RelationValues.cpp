@@ -151,7 +151,7 @@ std::list<ObjectGuid> LooseMobsValue::Calculate()
                 continue;
 
             bool const hitsHealer = PlayerbotAI::IsHeal(member);
-            ranked.push_back({ hitsHealer ? 0 : 1, (uint8)member->GetHealthPercent(), attacker->GetObjectGuid() });
+            ranked.push_back({ uint8(hitsHealer ? 0 : 1), (uint8)member->GetHealthPercent(), attacker->GetObjectGuid() });
         }
     }
 

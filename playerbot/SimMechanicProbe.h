@@ -159,6 +159,56 @@ namespace simmechanic
     inline std::string Handle(Player* bot, std::vector<std::string> const& args)
     {
         std::string const mode = args[2];
+        if (mode == "motionstage" && args.size() == 7)
+        {
+            uint32 const map = uint32(std::stoul(args[3]));
+            if ((map != 532 && map != 547) || bot->IsInCombat() || !bot->IsAlive())
+                return "motionstage requires idle actor and map532/547";
+            float const x = std::stof(args[4]), y = std::stof(args[5]), z = std::stof(args[6]);
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return "invalid motionstage coordinates";
+            Cleanup(bot);
+            bot->RemoveFromGroup();
+            bot->GetPlayerbotAI()->Unmount();
+            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon,-dungeon route", BotState::BOT_STATE_NON_COMBAT);
+            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon,-dungeon route", BotState::BOT_STATE_COMBAT);
+            return bot->TeleportTo(map, x, y, z, 0) ? "motionstage pending native teleport" : "motionstage refused";
+        }
+        if (mode == "motionobserve")
+        {
+            std::list<Unit*> units;
+            MaNGOS::AnyUnitInObjectRangeCheck check(bot, 180.0f);
+            MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+            Cell::VisitAllObjects(bot, searcher, 180.0f);
+            for (Unit* unit : units)
+                if (unit && unit->IsCreature() && (unit->GetEntry() == 17521 || unit->GetEntry() == 17942))
+                {
+                    Creature* boss = static_cast<Creature*>(unit);
+                    sLog.outString("[MOTIONCHECK] entry=%u guid=%u dbguid=%u map=%u inst=%u alive=%u combat=%u motion=%u moving=%u xyz=%.5f,%.5f,%.5f actor=%.5f,%.5f,%.5f ignoreMmap=%u",
+                        boss->GetEntry(), boss->GetGUIDLow(), boss->GetDbGuid(), boss->GetMapId(), boss->GetInstanceId(),
+                        uint32(boss->IsAlive()), uint32(boss->IsInCombat()), uint32(boss->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                        uint32(boss->IsMoving()), boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(),
+                        bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), uint32(boss->IsIgnoringMMAP() == Unit::MmapForcingStatus::IGNORED));
+                }
+            return "motion observations recorded; no boss movement injected";
+        }
+        if (mode == "motionwolf")
+        {
+            if (bot->GetMapId() != 532 || bot->IsInCombat() || !bot->IsAlive()) return "motionwolf requires idle actor in532";
+            Cleanup(bot);
+            Creature* boss = bot->SummonCreature(17521, -10890.22070312f, -1763.26367188f, 90.62062836f, 0, TEMPSPAWN_TIMED_DESPAWN, 60000);
+            if (!boss) return "motionwolf summon failed";
+            Probe p; p.boss = boss->GetObjectGuid(); p.started = WorldTimer::getMSTime();
+            p.x = bot->GetPositionX(); p.y = bot->GetPositionY(); p.z = bot->GetPositionZ(); p.taken = bot->botDamageTaken;
+            Probes()[bot->GetGUIDLow()] = p;
+            boss->AI()->AttackStart(bot);
+            return "motionwolf native AI chase started; no forced movement";
+        }
+        if (mode == "motioncleanup")
+        {
+            Cleanup(bot);
+            bot->GetPlayerbotAI()->ResetStrategies();
+            return "motion fixture cleaned and strategies restored";
+        }
         if (mode == "state") { Snapshot(bot); return "mechanic snapshot recorded (observer does not register hazards)"; }
         if (mode == "states")
         {

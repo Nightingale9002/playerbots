@@ -38,7 +38,7 @@ public:
         if (!mode || (mode == 1 && !hadHuman))
             return false;
         State& state = groups[group];
-        if (protectedActivity || (!hadHuman && autonomousInstance))
+        if (protectedActivity || (mode == 1 && !hadHuman && autonomousInstance))
         {
             state.absenceStarted = false;
             return false;

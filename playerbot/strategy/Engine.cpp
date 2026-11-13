@@ -1127,6 +1127,19 @@ bool Engine::IsMechanicCastAction(Action* action)
         || dynamic_cast<CastCustomSpellAction*>(action) != nullptr;
 }
 
+// Structural discovery only; execution still requires IsRestrictedSupportAction.
+static bool IsStunAction(Action* action)
+{
+    CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+    SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
+    if (spell)
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
+                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN)
+                return true;
+    return false;
+}
+
 bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
 {
     CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
@@ -1164,6 +1177,14 @@ bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
             case SPELL_EFFECT_APPLY_AREA_AURA_PET:
                 switch (spell->EffectApplyAuraName[i])
                 {
+                    case SPELL_AURA_MOD_STUN:
+                    {
+                        Unit* target = action->GetTarget();
+                        if (target && sServerFacade.IsHostileTo(ai->GetBot(), target)
+                            && ai->IsInterruptableSpellCasting(target, action->getName()))
+                            return true;
+                        break;
+                    }
                     case SPELL_AURA_PERIODIC_HEAL:
                         heal = true;
                         break;
@@ -1222,7 +1243,10 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 // This executor admits only explicit encounter mechanics and
                 // restricted support. Inactivity must not suppress interrupts.
                 Action* action = aiObjectContext->GetAction(handlers[j]->getName());
-                if (action && (bossRule || IsRestrictedSupportAction(action, handlers[j]->getRelevance())))
+                // A stun trigger may discover a caster while current target is idle/friendly.
+                // This grants trigger evaluation only; recheck support admission below.
+                if (action && (bossRule || IsStunAction(action)
+                    || IsRestrictedSupportAction(action, handlers[j]->getRelevance())))
                     admitted.push_back(handlers[j]);
             }
             if (admitted.empty())
@@ -1249,8 +1273,12 @@ bool Engine::TryBossMechanicAction(bool minimal)
             if (!checked->second)
                 continue;
             for (NextAction* handler : admitted)
-                candidates.push_back({node->getName(), node->getStrategySource(), handler->getName(),
-                    trigger, checked->second, handler->getRelevance(), bossRule});
+            {
+                Action* action = aiObjectContext->GetAction(handler->getName());
+                if (action && (bossRule || IsRestrictedSupportAction(action, handler->getRelevance())))
+                    candidates.push_back({node->getName(), node->getStrategySource(), handler->getName(),
+                        trigger, checked->second, handler->getRelevance(), bossRule});
+            }
         }
     }
     std::stable_sort(candidates.begin(), candidates.end(),
@@ -1297,6 +1325,9 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
                     for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                         interruptAction = interruptAction || spell->Effect[effect] == SPELL_EFFECT_INTERRUPT_CAST;
+            interruptAction = interruptAction || (IsStunAction(action) && actionTarget
+                && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
+                && ai->IsInterruptableSpellCasting(actionTarget, action->getName()));
             bool const castingSelf = ai->GetBot()->IsNonMeleeSpellCasted(false, false, true);
             if ((IsMechanicCastAction(action) || reach) && castingSelf && !interruptAction)
                 return false;

@@ -3456,7 +3456,7 @@ bool RandomPlayerbotMgr::TeleportToFixedSpawn(Player* bot)
 }
 
 // [group 2026-10-16] 站长口径：队伍里没有真人时自动解散。
-//   AiPlayerbot.AutoDisbandBotOnlyGroups = 0 关 / 1 只解散"曾经有真人、真人已离开"的队伍（默认）/ 2 任何纯机器人队伍
+//   AiPlayerbot.AutoDisbandBotOnlyGroups = 0 关 / 1 只解散真人离开的队伍 / 2 任何纯机器人队伍（默认）
 // 只对"全是机器人"的队伍生效；带真人的队伍一律不动。
 void RandomPlayerbotMgr::RememberHumanGroup(Group* group, Player* player)
 {
@@ -3473,12 +3473,14 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
     if (!mode) return;
 
     std::map<uint32, Group*> groups;
-    // `players` is the REAL-player registry: it loses exactly the group we need
-    // when its last human leaves. Inspect the actual bot holder instead.
-    ForEachPlayerbot([&](Player* bot) {
-        if (bot && bot->GetGroup() && !bot->GetGroup()->IsBattleGroup())
-            groups[bot->GetGroup()->GetId()] = bot->GetGroup();
-    });
+    // Inspect registered groups, including alt/recruited bots held by a player
+    // manager rather than this random-bot holder.
+    for (auto it = sObjectMgr.GetGroupMapBegin(); it != sObjectMgr.GetGroupMapEnd(); ++it)
+    {
+        Group* group = it->second;
+        if (group && !group->IsBattleGroup())
+            groups[group->GetId()] = group;
+    }
     std::set<uint32> active;
     for (auto const& entry : groups) active.insert(entry.first);
     botGroupLifecycle.ForgetMissing(active);
@@ -3493,7 +3495,7 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
             Player* member = ref->getSource();
             if (!member) continue;
             if (member->isRealPlayer()) humanPresent = true;
-            else if (IsFreeBot(member))
+            else if (member->GetPlayerbotAI())
             {
                 bots.push_back(member->GetObjectGuid());
                 protectedActivity |= simscenario::IsBotReserved(member->GetGUIDLow())
@@ -3501,9 +3503,9 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
                 inInstance |= member->GetMap() && member->GetMap()->IsDungeon();
             }
         }
-        // A global route switch cannot exempt an unrelated abandoned raid.
-        // Never-human autonomous dungeon groups remain protected; human-owned
-        // leftovers use the same 60s grace, including when abandoned in a dungeon.
+        // Mode 2 also cleans never-human autonomous dungeon parties.
+        // Active test scenarios and in-flight transfers retain their existing protection.
+        if (bots.empty()) continue;
         bool const autonomousInstance = inInstance || dungeonroute::RouteEnabled();
         if (!botGroupLifecycle.ShouldDisband(entry.first, mode, humanPresent,
                 protectedActivity, autonomousInstance, BotOnlyGroupCheckTimer)) continue;
@@ -3511,8 +3513,13 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
         for (ObjectGuid const& guid : bots)
         {
             Player* bot = sObjectMgr.GetPlayer(guid);
-            if (!bot || bot->GetGroup() != group) continue;
-            bot->RemoveFromGroup();
+            if (!bot) continue;
+            if (bot->GetGroup() == group)
+                bot->RemoveFromGroup();
+            else if (bot->GetGroup())
+                continue;
+            // Removing the penultimate member can disband the entire party.
+            // The remaining snapshot member still needs its AI state cleared.
             if (PlayerbotAI* ai = bot->GetPlayerbotAI())
             {
                 ai->SetMaster(nullptr);
@@ -3521,7 +3528,7 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
             }
         }
         botGroupLifecycle.Forget(entry.first);
-        sLog.outString("[GROUP] group=%u last-human-gone grace=60 removed=%u", entry.first, uint32(bots.size()));
+        sLog.outString("[GROUP] group=%u bot-only grace=60 removed=%u", entry.first, uint32(bots.size()));
     }
 }
 

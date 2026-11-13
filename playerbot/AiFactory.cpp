@@ -1141,6 +1141,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 #endif
         }
     }
+    // Group members follow their live leader even when configured defaults wander.
+    if (player->GetGroup() && !facade->IsGroupLeader())
+        nonCombatEngine->ChangeStrategy("+follow,-wander");
 }
 
 Engine* AiFactory::createNonCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* AiObjectContext) 

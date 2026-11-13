@@ -862,7 +862,7 @@ namespace
             SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
             if (!entry || !entry->SpellName[0])
                 continue;
-            if (strcasecmp(entry->SpellName[0], name) != 0)
+            if (stricmp(entry->SpellName[0], name) != 0)
                 continue;
             if (!best || sSpellMgr.IsSpellHigherRankOfSpell(id, best))
                 best = id;
@@ -4242,8 +4242,6 @@ namespace
                 if (enhance)
                 {
                     if (TotemUpkeep(ai, m, s)) break;
-                    if (TryCastSelf(ai, m, s, "bloodlust")) break;
-                    if (TryCastSelf(ai, m, s, "heroism")) break;
                     if (TryCastSelf(ai, m, s, "shamanistic rage")) break;
                     if (CastFirst(ai, m, s, { "stormstrike" })) break;
                 }
@@ -4264,8 +4262,6 @@ namespace
                     if (TotemUpkeep(ai, m, s)) break;
                     // [2026-10-30] 萨满之怒/嗜血/英雄都是自身增益：原来走 CastFirst（对敌目标）
                     //   被判 TARGET_ENEMY(108) ⇒ 整场 0 次。改 TryCastSelf。
-                    if (TryCastSelf(ai, m, s, "bloodlust")) break;
-                    if (TryCastSelf(ai, m, s, "heroism")) break;
                     if (TryCastSelf(ai, m, s, "shamanistic rage")) break;
                     if (CastFirst(ai, m, s, { "stormstrike" })) break;
                     // 震击共用冷却：烈焰震击常驻，地球震击补位
@@ -6427,6 +6423,7 @@ namespace ai
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || bot->HasAura(29768)
+            || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         bool const melee = ai->IsMelee(bot);
@@ -6454,9 +6451,13 @@ namespace ai
             float range = 0.0f;
             if (!spell || !ai->GetSpellRange(spell, &range) || range <= 0.0f) return false;
             maximum = std::max(5.0f, range - 0.75f) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+            if (bot->getClass() == CLASS_WARLOCK)
+                maximum = partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
         }
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
-            : bot->GetDistance(target) <= maximum - bot->GetObjectBoundingRadius() - target->GetObjectBoundingRadius();
+            : bot->getClass() == CLASS_WARLOCK
+                ? bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() <= maximum
+                : bot->GetDistance(target) <= maximum - bot->GetObjectBoundingRadius() - target->GetObjectBoundingRadius();
         if (inRange && bot->IsWithinLOSInMap(target, true)) return false;
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
@@ -6464,8 +6465,10 @@ namespace ai
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
-        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z)
-            || bot->GetDistance(x, y, z) <= 0.5f) return false;
+        bool const bounded = bot->getClass() == CLASS_WARLOCK;
+        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, bounded)) return false;
+        float const dx = x-bot->GetPositionX(), dy = y-bot->GetPositionY(), dz = z-bot->GetPositionZ();
+        if (bounded ? dx*dx + dy*dy + dz*dz <= 0.0001f : bot->GetDistance(x, y, z) <= 0.5f) return false;
         bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         bot->GetMotionMaster()->MovePoint(0, x, y, z);
@@ -9776,24 +9779,6 @@ namespace ai
         return ShCastTotem(ai, m, s, TOTEM_SLOT_AIR, "grounding totem", now);
     }
 
-    bool ShTickPartyHaste(PlayerbotAI* ai, BotMem* m, Snapshot& s)
-    {
-        Player* bot = s.bot;
-        if (!bot || bot->getClass() != CLASS_SHAMAN || !bot->GetGroup()
-            || !bot->IsInCombat() || s.casting || TP(m, "party_haste", 1.0) < 1.0
-            || bot->HasAura(2825) || bot->HasAura(32182))
-            return false;
-        for (char const* spell : { "heroism", "bloodlust" })
-        {
-            if (SpellId(ai, bot, m, spell, false) && TryCastSelf(ai, m, s, spell))
-            {
-                sLog.outError("[DPSFSM-SH-HASTE] %s cast=%s", bot->GetName(), spell);
-                return true;
-            }
-        }
-        return false;
-    }
-
     // 一次 tick 最多补**一个**图腾（占一个 GCD）。顺序：大地 → 火焰 → 水 → 空气。
     bool ShTickTotems(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, uint32 now)
     {
@@ -10048,9 +10033,7 @@ namespace ai
         // ① 图腾优先（占一个 GCD）：空槽 / 快到期 / 换组 / 队伍走远
         // ------------------------------------------------------------------
         TickResult result = TickResult::Decline;
-        if (ShTickPartyHaste(ai, m, s))
-            result = TickResult::Acted;
-        else if (ShTickTotems(ai, m, s, c, safeNow))
+        if (ShTickTotems(ai, m, s, c, safeNow))
             result = TickResult::Acted;
 
         // ------------------------------------------------------------------
@@ -10915,7 +10898,7 @@ namespace ai
         {
             SpellAuraHolder* holder = itr.second;
             SpellEntry const* proto = holder ? holder->GetSpellProto() : nullptr;
-            if (proto && proto->SpellName[0] && strcasecmp(proto->SpellName[0], name) == 0)
+            if (proto && proto->SpellName[0] && stricmp(proto->SpellName[0], name) == 0)
                 return true;
         }
         return false;
@@ -13639,6 +13622,24 @@ namespace ai
         return false;
     }
 
+    static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct)
+    {
+        HealTgt const* lowest = nullptr;
+        projectedPct = 101.0f;
+        for (HealTgt const& h : list)
+        {
+            uint32 const maxHp = h.u->GetMaxHealth();
+            // Reserve the same 1.5-second maintenance GCD as the healer planner.
+            float const projected = h.hpPct - (maxHp ? h.rate * 150.0f / float(maxHp) : 0.0f);
+            if (!lowest || projected < projectedPct)
+            {
+                lowest = &h;
+                projectedPct = projected;
+            }
+        }
+        return lowest;
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -13727,19 +13728,8 @@ namespace ai
         if (s.casting)
             return HoldWait(m, "healing");
 
-        HealTgt const* lowest = nullptr;
-        float lowestProjectedPct = 101.0f;
-        for (HealTgt const& h : list)
-        {
-            uint32 const maxHp = h.u->GetMaxHealth();
-            // A maintenance GCD must not consume the last time left to save a patient.
-            float const projected = h.hpPct - (maxHp ? h.rate * 150.0f / float(maxHp) : 0.0f);
-            if (!lowest || projected < lowestProjectedPct)
-            {
-                lowest = &h;
-                lowestProjectedPct = projected;
-            }
-        }
+        float lowestProjectedPct;
+        HealTgt const* lowest = HealLowestProjected(list, lowestProjectedPct);
         bool const emergencyPending = lowest && lowestProjectedPct < emergencyHp;
 
         // Direct-heal specs get an immediate emergency action before dispel or upkeep.
@@ -13796,9 +13786,6 @@ namespace ai
                 return TickResult::Acted;
             return TickResult::Decline;
         }
-
-        if (!emergencyPending && ShTickPartyHaste(ai, m, s))
-            return TickResult::Acted;
 
         if (role != 2 && !emergencyPending && HealTryDispel(ai, m, s, cfg, list))
             return TickResult::Acted;
@@ -14644,13 +14631,28 @@ namespace ai
         return nullptr;
     }
 
-    static bool TankRescueIntercept(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    // [2026-11-12 站长口径] 坦克远距离救场：熊 = **野性冲锋**（不换形态），战士 = 切
+    //   **战斗姿态**后拦截。两条共用一个限时意图（`tankIntercept*`），窗口内独占决策。
+    //   ⚠ 以前只做战士且切的是**狂暴姿态**：TBC 的 Intercept 只接受战斗姿态 ⇒ 每次都失败，
+    //   失败后维护循环又把姿态恢复成防御、5 秒后再切回狂暴 —— 这就是"救场和拉当前怪
+    //   冲突、来回切换"的直接原因（站长 2026-11-12 实测）。
+    static bool TankRescueCharge(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
     {
-        if (TankKindOf(ai, m) != TankKind::WarriorProt || !target)
+        TankKind const kind = TankKindOf(ai, m);
+        if (!target || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
             return false;
+        // 熊只有保持熊/巨熊形态才能冲锋；形态丢了就作废本窗口，交回常规流程（会先补形态）。
+        if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
+        {
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+            return false;
+        }
+
+        char const* const spell = (kind == TankKind::Bear) ? "feral charge - bear" : "intercept";
+        uint32 const spellId = SpellId(ai, s.bot, m, spell, false);
         uint32 const raw = WorldTimer::getMSTime();
         uint32 const now = raw ? raw : 1;
-        uint32 const intercept = SpellId(ai, s.bot, m, "intercept", false);
         bool const pending = TankInterceptPending(ai, m) != nullptr;
         if (!pending)
         {
@@ -14660,33 +14662,62 @@ namespace ai
                 || PlayerbotAI::IsTank(static_cast<Player*>(victim))
                 || s.bot->GetDistance(target) < 8.0f || s.bot->GetDistance(target) > 25.0f
                 || !s.bot->IsWithinLOSInMap(target, true)
-                || !Ready(s.bot, intercept) || s.rage < SpellCost(ai, m, "intercept")
+                || !Ready(s.bot, spellId) || s.rage < SpellCost(ai, m, spell)
                 || (m->tankInterceptAttemptAt && WorldTimer::getMSTimeDiff(m->tankInterceptAttemptAt, now) < 5000))
                 return false;
             m->tankInterceptTarget = target->GetObjectGuid();
             m->tankInterceptStartedAt = now;
             m->tankInterceptAttemptAt = now;
         }
+
         TankFocusTarget(ai, m, s, target);
-        if (s.bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE)
+
+        if (kind == TankKind::Bear)
         {
-            if (TryCastSelf(ai, m, s, "berserker stance"))
+            if (TryCast(ai, m, s, spell, target))
+            {
+                m->tankInterceptStartedAt = 0;
+                m->tankInterceptTarget = ObjectGuid();
+                ++m->tankPickups;
                 return true;
+            }
+            if (s.bot->HasGCD(nullptr))
+            {
+                HoldWait(m, "rescue-charge-gcd");
+                return true;
+            }
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+            return false;
         }
-        else if (TryCast(ai, m, s, "intercept", target))
+
+        // 战士：拦截必须在**战斗姿态**下施放。姿态切换本身占一个 GCD，所以分两个 tick：
+        //   这一 tick 切姿态（意图保留，窗口不被维护循环打断），下一 tick 再真正拦截。
+        if (s.bot->GetShapeshiftForm() != FORM_BATTLESTANCE)
+        {
+            if (TryCastSelf(ai, m, s, "battle stance"))
+                return true;
+            if (s.bot->HasGCD(nullptr))
+            {
+                HoldWait(m, "rescue-intercept-stance");
+                return true;
+            }
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+            return false;
+        }
+        if (TryCast(ai, m, s, spell, target))
         {
             m->tankInterceptStartedAt = 0;
             m->tankInterceptTarget = ObjectGuid();
             ++m->tankPickups;
             return true;
         }
-        else if (s.bot->HasGCD(nullptr))
+        if (s.bot->HasGCD(nullptr))
         {
-            HoldWait(m, "rescue-intercept-stance");
+            HoldWait(m, "rescue-intercept");
             return true;
         }
-        // Not executable after the stance change (resource loss/blocked path):
-        // end this attempt; ordinary upkeep restores defensive stance.
         m->tankInterceptStartedAt = 0;
         m->tankInterceptTarget = ObjectGuid();
         return false;
@@ -14802,8 +14833,12 @@ namespace ai
         }
         else if (Unit* pending = TankInterceptPending(ai, m))
         {
-            if (TankRescueIntercept(ai, m, s, pending))
+            if (TankRescueCharge(ai, m, s, pending))
                 return m->castThisTick ? TickResult::Acted : TickResult::Hold;
+            // [2026-11-12 站长口径] 救场意图有效期内**独占**这一 tick：不落回 Prep/Maintain，
+            //   否则 `TickUpkeep()` 立刻把姿态恢复成防御（熊则是别的形态维护），下一 tick 又
+            //   切回战斗姿态重试 ⇒ 表现为"救场和拉当前怪冲突、来回切换"。窗口最多 2.5s。
+            return HoldWait(m, "rescue-window");
         }
 
         State st = State::Maintain;
@@ -14900,10 +14935,17 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
-                // [2026-11-08] 焦点必须 snapshot 与实际 victim 同时切（见 `TankFocusTarget()`）：
-                //   原来只写 `s.target`，距离/血量还是上一只怪的读数、白字还打在旧目标上。
-                TankFocusTarget(ai, m, s, pick);
-                if (TankRescueIntercept(ai, m, s, pick))
+                // [2026-11-12 站长口径] 真人队长在队 ⇒ 机器人不主动开怪：`fresh`（还没人打、
+                //   只是站着的怪）一律不拉，起手交给人类队长；`rescue`（怪已经在打队友）照常救场。
+                if (ai->GroupLedByHuman() && !rescue)
+                {
+                    st = State::Maintain;
+                    break;
+                }
+                // [2026-11-12 修·救场与拉怪来回切] 先试着真正出手，**出手成功后才切焦点**。
+                //   原来先 `TankFocusTarget(pick)` 再试冲锋/嘲讽/远程拉：pick 够不着时焦点已经
+                //   切过去（当前正在拉的怪被丢），下一 tick 又切回来 —— 这就是站长说的来回切换。
+                if (TankRescueCharge(ai, m, s, pick))
                 {
                     acted = true;
                     break;
@@ -14919,6 +14961,7 @@ namespace ai
                         {
                             ++m->tankTaunts;
                             ++m->tankPickups;
+                            TankFocusTarget(ai, m, s, pick);
                             acted = true;
                             break;
                         }
@@ -14927,6 +14970,7 @@ namespace ai
                     {
                         ++m->tankTaunts;
                         ++m->tankPickups;
+                        TankFocusTarget(ai, m, s, pick);
                         acted = true;
                         break;
                     }
@@ -14938,15 +14982,15 @@ namespace ai
                 {
                     if (!bot->IsInCombat() && !pick->IsInCombat()
                         && CastFirst(ai, m, s, { "shoot", "throw" }, pick))
-                    { ++m->tankPickups; acted = true; }
+                    { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 }
                 else if (kind == TankKind::PaladinProt)
                 {
                     // [2026-11-08 站长口径] 复仇者之盾只做拉怪起手，不在这里抢 CD：
                     //   拾取阶段直接用审判，够不到就交给上层走位接触。
-                    if (CastFirst(ai, m, s, { "judgement" }, pick)) { ++m->tankPickups; acted = true; }
+                    if (CastFirst(ai, m, s, { "judgement" }, pick)) { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 }
-                else if (CastFirst(ai, m, s, { "faerie fire (feral)" }, pick)) { ++m->tankPickups; acted = true; }
+                else if (CastFirst(ai, m, s, { "faerie fire (feral)" }, pick)) { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 // ③ 拉不到（没远程/够不着）：按常规仇恨打，交给上层走位去接触
                 if (!acted)
                     st = State::Maintain;
@@ -14959,9 +15003,9 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
-                // [2026-11-08] 焦点切到"正在打别人的那只"，snapshot 三项 + 实际 victim 一起同步。
-                TankFocusTarget(ai, m, s, lost);
-                if (TankRescueIntercept(ai, m, s, lost))
+                // [2026-11-12 修·来回切换] 同样先出手、成功后再切焦点：嘲讽/拦截放不出时
+                //   不动当前目标（继续把仇恨打回旧目标），避免焦点在 lost/rescue 之间来回跳。
+                if (TankRescueCharge(ai, m, s, lost))
                 {
                     acted = true;
                     break;
@@ -14977,6 +15021,7 @@ namespace ai
                         if (PalTaunt(ai, m, s, lost, &tsrc))
                         {
                             ++m->tankTaunts;
+                            TankFocusTarget(ai, m, s, lost);
                             acted = true;
                             break;
                         }
@@ -14988,15 +15033,13 @@ namespace ai
                     && CastFirst(ai, m, s, { tauntName }, lost))
                 {
                     ++m->tankTaunts;
+                    TankFocusTarget(ai, m, s, lost);
                     acted = true;
                     break;
                 }
-                // [2026-11-08] 嘲讽放不出（CD / 没学会 / 免疫 / 超距）时**不能空转**：
-                //   如果还有"正在打队友"的怪（rescue，参数关掉 Pickup 时它仍然会被算出来），
-                //   把焦点切给**那只**（这才叫切救援目标），否则继续把仇恨打回 lost 身上
-                //   （lost 的威胁本来就在我这儿，打回来比换目标快）。
-                //   无论哪一支，都走一次 `TankFocusTarget()` ⇒ 距离/血量/victim 与目标一致。
-                TankFocusTarget(ai, m, s, (rescue && rescue != lost) ? rescue : lost);
+                // [2026-11-12] 嘲讽放不出（CD / 没学会 / 免疫 / 超距）时**不切目标**：
+                //   继续把仇恨打回 lost 身上（lost 的威胁本来就在我这儿，打回来比换目标快）；
+                //   以前这里一律 `TankFocusTarget(rescue ?: lost)`，会在两只怪之间来回跳。
                 st = State::Maintain;
                 break;
 
@@ -15087,8 +15130,39 @@ namespace ai
             }
             else
             {
-                // 熊：横扫（多目标）→ 裂伤(6s) → 割伤(叠 5) → 割伤/槌击填充
-                if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
+                // [2026-11-12 站长口径] 熊坦**保持挫志**（Demoralizing Roar）：和战士的挫志同一口径 ——
+                //   按法术半径扫"已进战"的怪，目标/近身怪缺了或 3 秒内过期就补；范围外的不算。
+                bool const bearNeedDemo = [&]() -> bool
+                {
+                    uint32 const demoId = SpellId(ai, bot, m, "demoralizing roar", false);
+                    SpellEntry const* demoSpell = sSpellTemplate.LookupEntry<SpellEntry>(demoId);
+                    if (!demoSpell)
+                        return false;
+                    float demoRadius = 0.0f;
+                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                        if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(demoSpell->EffectRadiusIndex[effect]))
+                            demoRadius = std::max(demoRadius, GetSpellRadius(entry));
+                    if (demoRadius <= 0.0f)
+                        return false;
+                    bool need = false;
+                    auto consider = [&](Unit* enemy)
+                    {
+                        if (need || !enemy || !enemy->IsAlive() || !enemy->IsInCombat())
+                            return;
+                        if (bot->GetDistance(enemy) <= demoRadius
+                            && TargetAuraRemain(ai, bot, m, "demoralizing roar", enemy) <= 3000)
+                            need = true;
+                    };
+                    consider(s.target);
+                    for (Unit* enemy : adds)
+                        consider(enemy);
+                    return need;
+                }();
+                // 熊：保持挫志 → 横扫（多目标）→ 裂伤(6s) → 割伤(叠 5) → 割伤/槌击填充
+                if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
+                    && CastSelfCentered(ai, m, s, "demoralizing roar"))
+                    acted = true;
+                else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
                     acted = true;
                 // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
                 //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
@@ -16229,7 +16303,14 @@ namespace ai
                 waitFor(member, "dead"); // Allow resurrection; do not pull undermanned.
                 return;
             }
-            if (member->GetDistance(driver) > 45.0f)
+            float const regroupRange = PlayerbotAI::IsHeal(member)
+                ? std::min(35.0f, partypos::UsableCombatRange(member, driver, partypos::ROLE_HEALER)) : 45.0f;
+            float const regroupDx = member->GetPositionX() - driver->GetPositionX();
+            float const regroupDy = member->GetPositionY() - driver->GetPositionY();
+            float const regroupDz = member->GetPositionZ() - driver->GetPositionZ();
+            if (PlayerbotAI::IsHeal(member)
+                ? regroupDx * regroupDx + regroupDy * regroupDy + regroupDz * regroupDz > regroupRange * regroupRange
+                : member->GetDistance(driver) > 45.0f)
                 waitFor(member, "regroup");
             BotMem* m = Mem(member->GetGUIDLow());
             if (PreparationNeedsRecovery(member, m))
@@ -16403,6 +16484,21 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-pending-mismatch", false, 1, 0, 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage);
         return TraceAdmissionDecision(ai, target, ready ? "execute-prepared" : "execute-prep-pending", ready, 1, 0, 1);
+    }
+
+    bool HasPendingEmergencyHeal(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !PlayerbotAI::IsHeal(bot))
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        Snapshot s;
+        s.bot = bot;
+        std::vector<HealTgt> list;
+        HealCollectTargets(ai, m, s, list, true);
+        float projectedPct;
+        return HealLowestProjected(list, projectedPct)
+            && projectedPct < TP(m, "emergency_hp", 35.0);
     }
 
     bool OwnsMaintenance(PlayerbotAI* ai)
@@ -16795,6 +16891,44 @@ namespace ai
     }
 
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
+    static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!bot->GetGroup() || !ai->CanMove() || bot->HasAura(29768)
+            || partypos::MechanicOwnsPosition(bot)
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (!bot->IsInCombat() && !CombatPrepActive(bot, m, now ? now : 1)
+            && !PartyInCombat(bot, false)) return false;
+        Player* tank = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member != bot && member->IsAlive() && member->IsInWorld()
+                && member->IsInMap(bot) && PlayerbotAI::IsTank(member))
+            { tank = member; break; }
+        }
+        if (!tank) return false;
+        float const range = partypos::UsableCombatRange(bot, tank, partypos::ROLE_HEALER);
+        float const dx = bot->GetPositionX() - tank->GetPositionX();
+        float const dy = bot->GetPositionY() - tank->GetPositionY();
+        float const dz = bot->GetPositionZ() - tank->GetPositionZ();
+        if (dx * dx + dy * dy + dz * dz <= range * range
+            && bot->IsWithinLOSInMap(tank, true)) return false;
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            return bot->IsMoving();
+        m->hunterRangeMoveAt = now ? now : 1;
+        float x, y, z;
+        if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z, false, true)) return false;
+        float const mx = x-bot->GetPositionX(), my = y-bot->GetPositionY(), mz = z-bot->GetPositionZ();
+        if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
+        float const tx = x - tank->GetPositionX(), ty = y - tank->GetPositionY(), tz = z - tank->GetPositionZ();
+        if (tx * tx + ty * ty + tz * tz > range * range) return false;
+        bot->GetMotionMaster()->Clear(false);
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+        bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        return true;
+    }
+
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!ai || !m || !bot)
@@ -17065,6 +17199,20 @@ namespace ai
             //   旧位置在三道门 + prep 之后，导致开怪第一波前治疗没有动作；opening
             //   预读的「落地前取消」也必须在下面的 `s.casting` 早退之前执行。
             // ==================================================================
+            // Give reachable emergency patients a real HealCore attempt first.
+            // Dispatch's Decline also returns true, so only actual work may preempt movement.
+            bool healDispatched = false;
+            if (healSpec && HasPendingEmergencyHeal(ai))
+            {
+                healDispatched = DispatchHealFsm(ai, m, bot);
+                if (m->castThisTick || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+            }
+            if (healSpec && CorrectHealerWorkingPosition(ai, m, bot))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            if (healDispatched) return true;
             if (healSpec && HealNeedsDispatch(ai, m, bot))
             {
                 if (DispatchHealFsm(ai, m, bot))

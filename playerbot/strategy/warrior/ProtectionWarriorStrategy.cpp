@@ -391,6 +391,10 @@ void ProtectionWarriorCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& tr
         NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
+        "concussion blow interrupt",
+        NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
+
+    triggers.push_back(new TriggerNode(
         "shield bash",
         NextAction::array(0, new NextAction("shield bash", ACTION_INTERRUPT), NULL)));
 
@@ -793,6 +797,10 @@ void ProtectionWarriorCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& tr
         NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
+        "concussion blow interrupt",
+        NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
+
+    triggers.push_back(new TriggerNode(
         "shield bash",
         NextAction::array(0, new NextAction("shield bash", ACTION_INTERRUPT), NULL)));
 
@@ -1182,6 +1190,10 @@ void ProtectionWarriorCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& tr
 
     triggers.push_back(new TriggerNode(
         "concussion blow",
+        NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
+
+    triggers.push_back(new TriggerNode(
+        "concussion blow interrupt",
         NextAction::array(0, new NextAction("concussion blow", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(

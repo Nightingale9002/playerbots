@@ -1802,28 +1802,32 @@ void PlayerbotAI::CheckInstanceFollow()
         return;
     }
 
-    // 1) 必须有真人 master（且在同一队伍里）
-    if (!HasRealPlayerMaster() || !master->isRealPlayer() || !master->IsInWorld())
+    // 1) Only an active follow strategy may follow a real group member through a door.
+    Unit* target = GetFollowTarget();
+    Player* followTarget = target && target->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(target) : nullptr;
+    if (!HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT) ||
+        HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) || HasStrategy("guard", BotState::BOT_STATE_NON_COMBAT) ||
+        !followTarget || !followTarget->isRealPlayer() || !followTarget->IsInWorld())
     {
         instanceFollowTrigger = 0;
         return;
     }
 
-    if (!bot->GetGroup() || bot->GetGroup() != master->GetGroup())
+    if (!bot->GetGroup() || bot->GetGroup() != followTarget->GetGroup())
     {
         instanceFollowTrigger = 0;
         return;
     }
 
-    // 2) master 在副本/团本里，而 bot 还在外面的另一个 map
-    Map* masterMap = master->GetMap();
+    // 2) The followed player is inside a dungeon/raid on another map.
+    Map* masterMap = followTarget->GetMap();
     if (!masterMap || !(masterMap->IsDungeon() || masterMap->IsRaid()))
     {
         instanceFollowTrigger = 0;
         return;
     }
 
-    if (bot->GetMapId() == master->GetMapId())
+    if (bot->GetMapId() == followTarget->GetMapId())
     {
         instanceFollowTrigger = 0;
         return;
@@ -1840,7 +1844,7 @@ void PlayerbotAI::CheckInstanceFollow()
             continue;
 
         AreaTrigger const* at = sObjectMgr.GetAreaTrigger(i);
-        if (!at || at->target_mapId != master->GetMapId())
+        if (!at || at->target_mapId != followTarget->GetMapId())
             continue;
 
         float dist = bot->GetDistance(entry->x, entry->y, entry->z);
@@ -1879,8 +1883,8 @@ void PlayerbotAI::CheckInstanceFollow()
     if (DoSpecificAction("area trigger", Event("instance follow", packet, bot), true))
     {
         instanceFollowTrigger = 0;
-        sLog.outString("[进本跟随] bot=%s 跟着 master=%s 从 map %u 用门 %u 进入 map %u",
-            bot->GetName(), master->GetName(), bot->GetMapId(), triggerId, master->GetMapId());
+        sLog.outString("[进本跟随] bot=%s 跟着 target=%s 从 map %u 用门 %u 进入 map %u",
+            bot->GetName(), followTarget->GetName(), bot->GetMapId(), triggerId, followTarget->GetMapId());
     }
 }
 
@@ -1981,6 +1985,34 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     botOutgoingPacketHandlers.Handle(helper);
     masterIncomingPacketHandlers.Handle(helper);
     masterOutgoingPacketHandlers.Handle(helper);
+
+    // Execute on the bot's update thread before either rotation owns the tick.
+    // Keep an in-progress heal intact; a request only waits through a short GCD
+    // or cast, and cannot silently fire in a later fight.
+    if (m_manualPartyHasteUntil)
+    {
+        if (time(nullptr) >= m_manualPartyHasteUntil || !bot->IsAlive()
+            || bot->GetMapId() != m_manualPartyHasteMap
+            || bot->GetInstanceId() != m_manualPartyHasteInstance
+            || (m_manualPartyHasteInCombat && !bot->IsInCombat())
+            || !bot->GetGroup() || !bot->GetGroup()->IsMember(m_manualPartyHasteOwner)
+            || bot->HasAura(2825) || bot->HasAura(32182))
+            m_manualPartyHasteUntil = 0;
+        else if (!m_skillTick.Issued() && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !dpsfsm::HasPendingEmergencyHeal(this))
+        {
+            for (uint32 spellId : { 32182u, 2825u })
+            {
+                if (bot->HasSpell(spellId) && CanCastSpell(spellId, bot, EFFECT_MASK_ALL) && CastSpell(spellId, bot))
+                {
+                    m_manualPartyHasteUntil = 0;
+                    sLog.outString("[BOT-MANUAL-HASTE] %s spell=%u requester=%s",
+                        bot->GetName(), spellId, m_manualPartyHasteOwner.GetString().c_str());
+                    return;
+                }
+            }
+        }
+    }
 
     // [2026-10-29 站长口径] DPS 技能释放状态机：开启时先由状态机决策本 GCD 的施法，
     //   再走原引擎（其他动作/走位/打断保持不动）。默认关。
@@ -2361,6 +2393,27 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
 {
     std::string filtered = text;
 
+    // These two literal party/raid commands work without the general command
+    // prefix. Only a real member of this bot's own group can request haste.
+    std::string hasteCommand = text;
+    trim(hasteCommand);
+    if ((type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING)
+        && lang != LANG_ADDON && (hasteCommand == "英勇" || hasteCommand == "嗜血"))
+    {
+        if (bot->getClass() == CLASS_SHAMAN && !IsRealPlayer() && bot->IsAlive()
+            && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && (!fromPlayer.GetPlayerbotAI() || fromPlayer.GetPlayerbotAI()->IsRealPlayer()))
+        {
+            m_manualPartyHasteOwner = fromPlayer.GetObjectGuid();
+            m_manualPartyHasteMap = bot->GetMapId();
+            m_manualPartyHasteInstance = bot->GetInstanceId();
+            m_manualPartyHasteInCombat = bot->IsInCombat();
+            m_manualPartyHasteUntil = time(nullptr) + 10;
+        }
+        return;
+    }
+
     if (!IsAllowedCommand(filtered) && !GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, &fromPlayer))
         return;
 
@@ -2381,7 +2434,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
         split(commands, filtered, sPlayerbotAIConfig.commandSeparator.c_str());
         for (std::vector<std::string>::iterator i = commands.begin(); i != commands.end(); ++i)
         {
-            HandleCommand(type, *i, fromPlayer);
+            HandleCommand(type, *i, fromPlayer, lang);
         }
         return;
     }
@@ -3555,6 +3608,9 @@ void PlayerbotAI::InitializeGroupBehavior(Player* inviter)
     if (freeBot) SetMaster(inviter);
     // Resolve defaults AFTER the real owner and verified specialization are set.
     // Both normal invites and .添加 enter this exact combat/movement initialization.
+    // A new group must not inherit an override from the previous group.
+    aiObjectContext->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
+    aiObjectContext->GetValue<ObjectGuid>("follow target")->Reset();
     ResetStrategies();
     if (freeBot) ChangeStrategy("+" + GetDefaultMovementStrategy(), BotState::BOT_STATE_NON_COMBAT);
     ChangeStrategy("-lfg,-bg", BotState::BOT_STATE_NON_COMBAT);
@@ -3606,6 +3662,10 @@ void PlayerbotAI::ResetStrategies(bool autoLoad)
     }
 
     if (autoLoad && HasPlayerRelation()) sPlayerbotDbStore.Load(this);
+
+    if (bot->GetGroup() && !IsGroupLeader())
+        engines[(uint8)BotState::BOT_STATE_NON_COMBAT]->ChangeStrategy("+follow,-wander");
+    aiObjectContext->GetValue<ObjectGuid>("follow target")->Reset();
 
     // A prepared specialization survives saved strategy loads and master changes.
     playerbot::EnforceBotSpecializationStrategies(bot);
@@ -3668,6 +3728,27 @@ bool PlayerbotAI::IsTank(Player* player, bool inGroup)
     BotRoles botRoles = AiFactory::GetPlayerRoles(player);
 
     return (botRoles & BOT_ROLE_TANK) != 0;
+}
+
+// [2026-11-12 站长口径] 真人队长在队时，机器人**不主动开怪**：
+//   以前坦克 FSM 的 Pickup 会对"没人打"的站桩怪直接起手（远程拉/嘲讽），
+//   在真人带的队里表现成"机器人抢着拉怪"，和人类队长的节奏打架。
+bool PlayerbotAI::GroupLedByHuman()
+{
+    Player* bot = GetBot();
+    if (!bot)
+        return false;
+
+    Group* group = bot->GetGroup();
+    if (!group)
+        return false;
+
+    ObjectGuid const leaderGuid = group->GetLeaderGuid();
+    if (leaderGuid.IsEmpty() || leaderGuid == bot->GetObjectGuid())
+        return false;
+
+    Player* leader = sObjectMgr.GetPlayer(leaderGuid);
+    return leader && !leader->GetPlayerbotAI();
 }
 
 bool PlayerbotAI::IsHeal(Player* player, bool inGroup)
@@ -6771,25 +6852,28 @@ bool PlayerbotAI::RemoveAura(const std::string& name)
 
 bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 {
-	uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
-	if (!spellid || !target->IsNonMeleeSpellCasted(true) || !target->IsInterruptible())
-		return false;
+    uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
+    if (!spellid || !target || !target->IsNonMeleeSpellCasted(false, false, true))
+        return false;
 
-	SpellEntry const *spellInfo = sServerFacade.LookupSpellInfo(spellid);
-	if (!spellInfo)
-		return false;
+    SpellEntry const *spellInfo = sServerFacade.LookupSpellInfo(spellid);
+    if (!spellInfo)
+        return false;
 
-	for (uint8 i = EFFECT_INDEX_0; i <= EFFECT_INDEX_2; i++)
-    {
-        if (target->IsImmuneToSpell(spellInfo, false, (1 << SpellEffectIndex(i)), bot) || target->IsImmuneToSpellEffect(spellInfo, SpellEffectIndex(i), false))
-            return false;
-	}
     for (uint8 i = EFFECT_INDEX_0; i <= EFFECT_INDEX_2; i++)
     {
-        if (spellInfo->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST)
-            return true;
+        // Only the effect that can stop this cast must land. Damage or other
+        // secondary-effect immunity must not hide a usable interrupt/stun.
+        bool const stun = spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
+            && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN;
+        bool const interrupt = spellInfo->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
+            || (spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
+                && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE);
+        if (!stun && !(interrupt && target->IsInterruptible()))
+            continue;
 
-        if ((spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA) && (spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE || spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN))
+        if (!target->IsImmuneToSpell(spellInfo, false, (1 << SpellEffectIndex(i)), bot)
+            && !target->IsImmuneToSpellEffect(spellInfo, SpellEffectIndex(i), false))
             return true;
     }
 
@@ -7817,8 +7901,39 @@ std::string PlayerbotAI::BotStateToString(BotState state)
     }
 }
 
+Unit* PlayerbotAI::GetFollowTarget()
+{
+    GuidPosition manualTarget = aiObjectContext->GetValue<GuidPosition>("manual follow target")->Get();
+    if (Group* group = bot->GetGroup())
+    {
+        if (manualTarget)
+        {
+            if (manualTarget.IsPlayer() && manualTarget != bot->GetObjectGuid() && group->IsMember(manualTarget))
+                return manualTarget.GetPlayer(); // Keep the GUID while offline or on another map.
+
+            aiObjectContext->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
+        }
+
+        ObjectGuid leader = group->GetLeaderGuid();
+        return leader != bot->GetObjectGuid() ? sObjectAccessor.FindPlayer(leader) : nullptr;
+    }
+
+    // Manual group overrides expire on leaving the group.
+    if (manualTarget)
+        aiObjectContext->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
+
+    Formation* formation = aiObjectContext->GetValue<Formation*>("formation")->Get();
+    if (formation && !formation->GetTargetName().empty())
+        return GetUnit(aiObjectContext->GetValue<ObjectGuid>(formation->GetTargetName())->Get());
+
+    return GetUnit(aiObjectContext->GetValue<ObjectGuid>("master target")->Get());
+}
+
 std::string PlayerbotAI::GetDefaultMovementStrategy()
 {
+    if (Group* group = bot->GetGroup())
+        return group->GetLeaderGuid() != bot->GetObjectGuid() ? "follow" : "wander";
+
     // Player master -> follow
     if (HasActivePlayerMaster())
         return "follow";

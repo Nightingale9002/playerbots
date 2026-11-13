@@ -27,6 +27,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/DecisionWeights.h"
+#include "playerbot/strategy/AiObjectContext.h"
 #include "Server/SQLStorages.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
@@ -949,7 +950,7 @@ namespace partypos
     }
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false)
+        float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
@@ -957,7 +958,7 @@ namespace partypos
         auto usable = [&](float px, float py, float& pz) -> bool
         {
             float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
-            if (distance < minCenterRange || distance > maxCenterRange) return false;
+            if (!center3d && (distance < minCenterRange || distance > maxCenterRange)) return false;
             if (requireBehind && (px - target->GetPositionX()) * cosf(target->GetOrientation())
                 + (py - target->GetPositionY()) * sinf(target->GetOrientation()) >= -0.1f) return false;
             if (!TerrainOK(member->GetMap(), cz, px, py, pz)
@@ -966,6 +967,13 @@ namespace partypos
                 || !SafeFromHazards(member, px, py)
                 || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
                 || !PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)) return false;
+            if (center3d)
+            {
+                float const dz = pz - target->GetPositionZ();
+                float const distanceSq = distance * distance + dz * dz;
+                if (distanceSq < minCenterRange * minCenterRange || distanceSq > maxCenterRange * maxCenterRange)
+                    return false;
+            }
             if (!PlayerbotAI::IsTank(member))
             {
                 for (Unit* enemy : hostiles)
@@ -995,6 +1003,50 @@ namespace partypos
                 if (usable(px, py, ground)) { x = px; y = py; z = ground; return true; }
             }
         return false;
+    }
+
+    // Keep normal range correction out of an active encounter-owned position,
+    // including ticks where the member has already reached its slot.
+    inline bool MechanicOwnsPosition(Player* member)
+    {
+        Group* group = member ? member->GetGroup() : nullptr;
+        if (!group) return false;
+        Plan plan;
+        {
+            std::scoped_lock lock(PlanMutex());
+            auto it = Plans().find(group->GetId());
+            if (it == Plans().end()) return false;
+            plan = it->second;
+        }
+        if (plan.mapId != member->GetMap()->GetId() || plan.instanceId != member->GetMap()->GetInstanceId())
+            return false;
+        bool assigned = false;
+        for (Slot const& slot : plan.slots)
+            if (slot.guid == member->GetGUIDLow()) { assigned = true; break; }
+        if (!assigned) return false;
+        bool const owns = plan.mode == MODE_LOS_ALL || plan.mode == MODE_LOS_PULL
+            || plan.mode == MODE_LOS_BACKLINE || plan.mode == MODE_LOS_BREAK
+            || plan.mode == MODE_STACK || plan.mode == MODE_WALL;
+        if (!owns) return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* other = ref->getSource();
+            if (!other || !other->IsAlive() || !other->IsInWorld() || !other->IsInMap(member)) continue;
+            for (Unit* enemy : other->getAttackers())
+                if (enemy && enemy->IsAlive() && enemy->IsInMap(member) && enemy->GetEntry() == plan.bossEntry
+                    && (plan.mode != MODE_LOS_BREAK || IsCastingBreakSpell(enemy))) return true;
+        }
+        return false;
+    }
+
+    inline Unit* CombatRangeTarget(Player* member, Unit* fallback)
+    {
+        if (member->getClass() != CLASS_WARLOCK) return fallback;
+        Unit* target = nullptr;
+        if (PlayerbotAI* ai = member->GetPlayerbotAI())
+            target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        if (!target) target = member->GetVictim();
+        return target && target->IsAlive() && target->IsInMap(member) && member->CanAttack(target) ? target : fallback;
     }
 
     // Ability limits define a usable interval, never a preferred distance.
@@ -1027,10 +1079,23 @@ namespace partypos
             }
         }
         float maximum = 0.0f;
-        if (spell && member->GetPlayerbotAI()
-            && member->GetPlayerbotAI()->GetSpellRange(spell, &maximum) && maximum > 0.0f)
-            return maximum;
-        return 30.0f;
+        PlayerbotAI* ai = member->GetPlayerbotAI();
+        if (!(spell && ai && ai->GetSpellRange(spell, &maximum) && maximum > 0.0f))
+            maximum = 30.0f;
+        if (member->getClass() == CLASS_WARLOCK)
+        {
+            // The filler may have less reach than Shadow Bolt's talented range.
+            for (char const* needed : { spec == 0 ? "drain life" : "shadow bolt",
+                spec == 2 ? "immolate" : "corruption", spec == 2 ? "incinerate" : "shadow bolt" })
+            {
+                float range = 0.0f;
+                if (ai && ai->GetSpellRange(needed, &range) && range > 0.0f)
+                    maximum = std::min(maximum, range);
+            }
+        }
+        if (role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK)
+            return std::min(35.0f, std::max(0.0f, maximum - 0.75f));
+        return maximum;
     }
 
     inline bool Compute(Player* leader)
@@ -1341,9 +1406,25 @@ namespace partypos
                 z = bz;
             }
 
+            bool const boundedCaster = role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK;
+            bool const ordinaryRangeMode = mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL
+                || mode == MODE_SPREAD || mode == MODE_KNOCKBACK;
+            Unit* const healAnchor = role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, danger);
+            auto withinWorkingRange = [&](float px, float py, float pz) -> bool
+            {
+                if (!boundedCaster || !ordinaryRangeMode || !healAnchor) return true;
+                float const range = UsableCombatRange(member, healAnchor, role);
+                float const dx = px - healAnchor->GetPositionX();
+                float const dy = py - healAnchor->GetPositionY();
+                float const dz = pz - healAnchor->GetPositionZ();
+                return dx * dx + dy * dy + dz * dz <= range * range
+                    && (mode != MODE_KNOCKBACK || Dist2d(px, py, bx, by) >= RoleMinDistance(role, danger->GetEntry()))
+                    && SlotHasLosTo(healAnchor, map, px, py, pz);
+            };
+
             // Ordinary combat positioning minimizes displacement. A safe usable
             // position is already a solution; fixed offsets are only a fallback.
-            if (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL)
+            if (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL || (boundedCaster && ordinaryRangeMode))
             {
                 float const currentX = member->GetPositionX();
                 float const currentY = member->GetPositionY();
@@ -1352,7 +1433,7 @@ namespace partypos
                 auto usable = [&](float px, float py, float& pz) -> bool
                 {
                     float const distance = Dist2d(px, py, bx, by);
-                    if (distance > usableRange
+                    if ((!boundedCaster && distance > usableRange)
                         || (member->getClass() == CLASS_HUNTER && distance < 8.0f))
                         return false;
                     if (member == tank)
@@ -1381,7 +1462,8 @@ namespace partypos
                     return SafeFromIdleHostiles(leader, px, py, hostiles)
                         && SafeFromHazards(member, px, py)
                         && TerrainOK(map, currentZ, px, py, pz)
-                        && SlotHasLosTo(danger, map, px, py, pz)
+                        && withinWorkingRange(px, py, pz)
+                        && (role == ROLE_HEALER || (boundedCaster && healAnchor != danger) || SlotHasLosTo(danger, map, px, py, pz))
                         && PathLooksWalkable(map, currentX, currentY, currentZ, px, py, pz);
                 };
                 float candidateZ = currentZ;
@@ -1460,9 +1542,9 @@ namespace partypos
                 continue;
 
             // [LOS 2026-10-19] 远程/治疗/中距离：槽位必须能看见 BOSS（LOS 专属模式除外）
-            if (!losMode && (role == ROLE_RANGED || role == ROLE_HEALER || role == ROLE_MID))
+            if (!losMode && (role == ROLE_RANGED || role == ROLE_MID))
             {
-                if (!AdjustForLos(member, map, danger, x, y, z))
+                if (!AdjustForLos(member, map, boundedCaster ? healAnchor : danger, x, y, z))
                 {
                     sLog.outDebug("[POSITION] %s 的 %u 号槽位无视线，跳过（避免卡视角）",
                         member->GetName(), uint32(role));
@@ -1473,7 +1555,7 @@ namespace partypos
             float sectorX = x, sectorY = y;
             if (member != tank)
                 EnforceSectors(bx, by, facing, avoidMask, sectorX, sectorY);
-            if (Dist2d(x, y, sectorX, sectorY) > 0.05f
+            if (!withinWorkingRange(x, y, z) || Dist2d(x, y, sectorX, sectorY) > 0.05f
                 || (member != tank && EpochBreathUnsafe(danger, x, y))
                 || !SafeFromIdleHostiles(leader, x, y, hostiles)
                 || !SafeFromHazards(member, x, y))
@@ -1528,11 +1610,25 @@ namespace partypos
                     if (candidate->GetGUIDLow() == s.guid) { member = candidate; break; }
             float sectorX = s.x, sectorY = s.y;
             EnforceSectors(bx, by, facing, avoidMask, sectorX, sectorY);
-            if (member && TerrainOK(map, bz, s.x, s.y, gz)
+            bool workingRangeOK = true;
+            if (member && !losMode && (s.role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK)
+                && (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL || mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
+            {
+                Unit* const anchor = s.role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, danger);
+                float const range = UsableCombatRange(member, anchor, s.role);
+                if (!TerrainOK(map, bz, s.x, s.y, gz)) { plan.slots[i] = beforeSpacing[i]; continue; }
+                if (!anchor) continue;
+                float const dx = s.x - anchor->GetPositionX(), dy = s.y - anchor->GetPositionY();
+                float const dz = gz - anchor->GetPositionZ();
+                workingRangeOK = dx * dx + dy * dy + dz * dz <= range * range
+                    && (mode != MODE_KNOCKBACK || Dist2d(s.x, s.y, bx, by) >= RoleMinDistance(s.role, danger->GetEntry()))
+                    && SlotHasLosTo(anchor, map, s.x, s.y, gz);
+            }
+            if (member && workingRangeOK && TerrainOK(map, bz, s.x, s.y, gz)
                 && Dist2d(s.x, s.y, sectorX, sectorY) <= 0.05f
                 && SafeFromIdleHostiles(leader, s.x, s.y, hostiles)
                 && SafeFromHazards(member, s.x, s.y)
-                && (losMode || SlotHasLosTo(danger, map, s.x, s.y, gz))
+                && (losMode || s.role == ROLE_HEALER || SlotHasLosTo(member ? CombatRangeTarget(member, danger) : danger, map, s.x, s.y, gz))
                 && PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz)
                 && PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz))
                 s.z = gz;
@@ -1566,16 +1662,36 @@ namespace partypos
             {
                 uint8 const role = member == tank ? ROLE_TANK : RoleOf(member, danger);
                 float const maxRange = UsableCombatRange(member, danger, role);
+                auto healerWorking = [&](float px, float py, float pz, std::vector<Slot> const& slots) -> bool
+                {
+                    if (role != ROLE_HEALER || !tank) return true;
+                    float tx = tank->GetPositionX(), ty = tank->GetPositionY(), tz = tank->GetPositionZ();
+                    for (Slot const& slot : slots)
+                        if (slot.guid == tank->GetGUIDLow()) { tx = slot.x; ty = slot.y; tz = slot.z; break; }
+                    float const range = UsableCombatRange(member, tank, ROLE_HEALER);
+                    float const dx = px-tx, dy = py-ty, dz = pz-tz;
+                    return dx*dx + dy*dy + dz*dz <= range*range
+                        && map->IsInLineOfSight(px, py, pz+1.5f, tx, ty, tz+1.5f, false);
+                };
                 auto valid = [&](float px, float py, float& pz) -> bool
                 {
                     float const distance = Dist2d(px, py, bx, by);
-                    if (distance > maxRange || (member->getClass() == CLASS_HUNTER && distance < 8.0f)
+                    bool const warlock = member->getClass() == CLASS_WARLOCK;
+                    if ((role != ROLE_HEALER && !warlock && distance > maxRange) || (member->getClass() == CLASS_HUNTER && distance < 8.0f)
                         || !TerrainOK(map, member->GetPositionZ(), px, py, pz)
-                        || !SlotHasLosTo(danger, map, px, py, pz)
+                        || !healerWorking(px, py, pz, plan.slots)
+                        || (role != ROLE_HEALER && !SlotHasLosTo(CombatRangeTarget(member, danger), map, px, py, pz))
                         || !SafeFromIdleHostiles(leader, px, py, hostiles)
                         || !SafeFromHazards(member, px, py)
                         || !PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), px, py, pz)
                         || !PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), px, py, pz)) return false;
+                    if (warlock)
+                    {
+                        Unit* target = CombatRangeTarget(member, danger);
+                        float const range = UsableCombatRange(member, target, role);
+                        float const dx = px-target->GetPositionX(), dy = py-target->GetPositionY(), dz = pz-target->GetPositionZ();
+                        if (dx*dx + dy*dy + dz*dz > range*range) return false;
+                    }
                     for (Slot const& other : dispersed)
                         if (Dist2d(px, py, other.x, other.y) < 6.5f) return false;
                     bool healed = false, dispelled = danger->GetEntry() != 16457;
@@ -1611,6 +1727,21 @@ namespace partypos
             for (Slot const& patient : dispersed)
             {
                 bool healed = false, dispelled = danger->GetEntry() != 16457;
+                if (patient.role == ROLE_HEALER && tank)
+                {
+                    Player* healer = nullptr;
+                    Slot const* tankSlot = nullptr;
+                    for (Player* candidate : members)
+                        if (candidate->GetGUIDLow() == patient.guid) healer = candidate;
+                    for (Slot const& slot : dispersed)
+                        if (slot.guid == tank->GetGUIDLow()) tankSlot = &slot;
+                    if (!healer || !tankSlot) { dispersed.clear(); break; }
+                    float const range = UsableCombatRange(healer, tank, ROLE_HEALER);
+                    float const dx = patient.x-tankSlot->x, dy = patient.y-tankSlot->y, dz = patient.z-tankSlot->z;
+                    if (dx*dx + dy*dy + dz*dz > range*range
+                        || !map->IsInLineOfSight(patient.x, patient.y, patient.z+1.5f,
+                            tankSlot->x, tankSlot->y, tankSlot->z+1.5f, false)) { dispersed.clear(); break; }
+                }
                 for (Slot const& supportSlot : dispersed)
                 {
                     Player* support = nullptr;

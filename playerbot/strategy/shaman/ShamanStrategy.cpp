@@ -940,14 +940,6 @@ void ShamanBuffRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& trig
 void ShamanBoostStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     BoostStrategy::InitCombatTriggers(triggers);
-
-    triggers.push_back(new TriggerNode(
-        "heroism",
-        NextAction::array(0, new NextAction("heroism", ACTION_HIGH), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "bloodlust",
-        NextAction::array(0, new NextAction("bloodlust", ACTION_HIGH), NULL)));
 }
 
 void ShamanBoostStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1494,14 +1486,6 @@ void ShamanBuffRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& trig
 void ShamanBoostStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     BoostStrategy::InitCombatTriggers(triggers);
-
-    triggers.push_back(new TriggerNode(
-        "heroism",
-        NextAction::array(0, new NextAction("heroism", ACTION_HIGH), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "bloodlust",
-        NextAction::array(0, new NextAction("bloodlust", ACTION_HIGH), NULL)));
 }
 
 void ShamanBoostStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

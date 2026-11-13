@@ -656,7 +656,7 @@ bool PlayerbotAIConfig::Initialize()
     randomBotInvitePlayer = config.GetBoolDefault("AiPlayerbot.RandomBotInvitePlayer", true);
     randomBotGroupNearby = config.GetBoolDefault("AiPlayerbot.RandomBotGroupNearby", true);
     // [group 2026-10-16] 队伍里没有真人时的自动解散（0 关 / 1 真人离开后解散 / 2 任何纯机器人队伍）
-    autoDisbandBotOnlyGroups = (uint8)config.GetIntDefault("AiPlayerbot.AutoDisbandBotOnlyGroups", 1);
+    autoDisbandBotOnlyGroups = (uint8)config.GetIntDefault("AiPlayerbot.AutoDisbandBotOnlyGroups", 2);
     // [threat 2026-10-16 站长口径] 自己仇恨 ≥ 坦克仇恨的这个百分比就压着不出手（0 = 关）
     waitForAttackThreatPercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatPercent", 90);
     // [threat 2026-10-24 站长口径] 固定仇恨差：坦克仇恨领先不足这个值 ⇒ 继续压着不出手（0 = 关）

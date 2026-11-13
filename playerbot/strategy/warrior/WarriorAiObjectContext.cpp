@@ -138,6 +138,7 @@ namespace ai
                 creators["shield bash"] = [](PlayerbotAI* ai) { return new ShieldBashInterruptSpellTrigger(ai); };
                 creators["disarm"] = [](PlayerbotAI* ai) { return new DisarmDebuffTrigger(ai); };
                 creators["concussion blow"] = [](PlayerbotAI* ai) { return new ConcussionBlowTrigger(ai); };
+                creators["concussion blow interrupt"] = [](PlayerbotAI* ai) { return new InterruptSpellTrigger(ai, "concussion blow"); };
                 creators["sword and board"] = [](PlayerbotAI* ai) { return new SwordAndBoardTrigger(ai); };
                 creators["shield bash on enemy healer"] = [](PlayerbotAI* ai) { return new ShieldBashInterruptEnemyHealerSpellTrigger(ai); };
                 creators["battle stance"] = [](PlayerbotAI* ai) { return new BattleStanceTrigger(ai); };

@@ -5757,11 +5757,12 @@ namespace dungeonroute
                     auto cwit = route.countWeights.find(c->GetEntry());
                     if (cwit != route.countWeights.end())
                     {
-                        uint32 const near = CountNearbyEntry(map, route, c->GetEntry(),
+                        // NB: do not name this `near` - that is a legacy macro in the Windows headers.
+                        uint32 const nearCount = CountNearbyEntry(map, route, c->GetEntry(),
                             c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), cwit->second.radius);
-                        if (near < EngageCount(cwit->second))
+                        if (nearCount < EngageCount(cwit->second))
                             continue;
-                        d = d / (1.0f + cwit->second.weightPerCount * float(near));
+                        d = d / (1.0f + cwit->second.weightPerCount * float(nearCount));
                     }
 
                     // [2026-10-22 站长口径] boss 优先模式：只把"30 码内、视线内、且**拉它不会引到别的怪**"

@@ -194,6 +194,7 @@ namespace ai
             TriggerFactoryInternal()
             {
                 creators["kick"] = [](PlayerbotAI* ai) { return new KickInterruptSpellTrigger(ai); };
+                creators["kidney shot interrupt"] = [](PlayerbotAI* ai) { return new InterruptSpellTrigger(ai, "kidney shot"); };
                 creators["rupture"] = [](PlayerbotAI* ai) { return new RuptureTrigger(ai); };
                 creators["slice and dice"] = [](PlayerbotAI* ai) { return new SliceAndDiceTrigger(ai); };
                 creators["expose armor"] = [](PlayerbotAI* ai) { return new ExposeArmorTrigger(ai); };

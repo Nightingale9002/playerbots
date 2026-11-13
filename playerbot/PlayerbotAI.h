@@ -476,6 +476,7 @@ public:
     // location before resurrecting it. The target accepts and does all of it on its own map thread.
     // Returns false if the target is alive, already has a pending request, or no rez spell resolves.
     static bool SendResurrectRequest(Player* summoner, Player* target, uint32 mapId, float x, float y, float z);
+    Unit* GetFollowTarget();
     std::string GetDefaultMovementStrategy();
     void EnsureDefaultMovementStrategy(Player* requester = nullptr);
 	std::string HandleRemoteCommand(std::string command);
@@ -510,6 +511,9 @@ public:
     void Reset(bool full = false);
     static bool IsTank(Player* player, bool inGroup = true);
     static bool IsHeal(Player* player, bool inGroup = true);
+    // [2026-11-12 站长口径] 队伍由**真人队长**带 ⇒ 机器人不主动开怪/拉怪（起手交给人类队长）：
+    //   判据 = bot 在队、leader 是真实玩家（无 PlayerbotAI）、且 bot 自己不是队长。
+    bool GroupLedByHuman();
     bool IsRanged(Player* player, bool inGroup = true);
     bool IsMelee(Player* player, bool inGroup = true);
     Creature* GetCreature(ObjectGuid guid) const;
@@ -870,6 +874,12 @@ protected:
     //   只在"状态机已接管这只 bot（dpsfsm::SkipEngine）+ 已经开打"时置位，副本里恒为 false。
     bool m_fsmCastLock = false;
     ai::SkillTickBudget m_skillTick;
+    // A short-lived player request, never an automatic combat cooldown.
+    time_t m_manualPartyHasteUntil = 0;
+    ObjectGuid m_manualPartyHasteOwner;
+    uint32 m_manualPartyHasteMap = 0;
+    uint32 m_manualPartyHasteInstance = 0;
+    bool m_manualPartyHasteInCombat = false;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
     time_t nextFixedGearCheck = 0;

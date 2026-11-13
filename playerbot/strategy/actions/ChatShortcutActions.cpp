@@ -38,8 +38,20 @@ bool FollowChatShortcutAction::Execute(Event& event)
     if (!requester)
         return false;
 
-    ai->Reset();
-    ai->ChangeStrategy("+follow,-passive,-stay,-wander,", BotState::BOT_STATE_NON_COMBAT);
+    // Only an explicit human group member may replace the group follow target.
+    if (Group* group = bot->GetGroup())
+    {
+        Player* sender = event.getOwner();
+        if (sender && sender != bot && sender->isRealPlayer() && group->IsMember(sender->GetObjectGuid()))
+        {
+            GuidPosition target;
+            if (sender->GetObjectGuid() != group->GetLeaderGuid())
+                target = GuidPosition(sender);
+            SET_AI_VALUE(GuidPosition, "manual follow target", target);
+        }
+    }
+    context->GetValue<ObjectGuid>("follow target")->Reset();
+    ai->ChangeStrategy("+follow,-passive,-stay,-guard,-wander", BotState::BOT_STATE_NON_COMBAT);
     ai->ChangeStrategy("-stay,-guard,-wander", BotState::BOT_STATE_COMBAT);
 
     if(ai->HasStrategy("passive", BotState::BOT_STATE_COMBAT)) //Remove flee
@@ -55,38 +67,29 @@ bool FollowChatShortcutAction::Execute(Event& event)
     Formation* formation = AI_VALUE(Formation*, "formation");
     MEM_AI_VALUE(WorldPosition, "master position")->Reset();
 
-    if (formation->getName() == "custom") //If in custom formation set relative position to current position.
+    Unit* followTarget = ai->GetFollowTarget();
+    if (formation && formation->getName() == "custom") // Preserve the relative position to the actual follow target.
     {
         ai::PositionEntry pos = posMap["follow"];
 
         WorldPosition relPos(bot);
 
-        if (!ai->IsSafe(requester) || sServerFacade.GetDistance2d(bot, requester) > sPlayerbotAIConfig.reactDistance) //Use default formation location.
+        if (!followTarget || !ai->IsSafe(followTarget) || bot->GetMapId() != followTarget->GetMapId() ||
+            sServerFacade.GetDistance2d(bot, followTarget) > sPlayerbotAIConfig.reactDistance) //Use default formation location.
         {
             relPos = WorldPosition(bot->GetMapId(), cos(GetFollowAngle()) * ai->GetRange("follow"), sin(GetFollowAngle()) * ai->GetRange("follow"), 0);
         }
         else //Use relative location.
         {
-            relPos -= WorldPosition(ai->GetMaster());
-            relPos.rotateXY(-1 * ai->GetMaster()->GetOrientation());
+            relPos -= WorldPosition(followTarget);
+            relPos.rotateXY(-1 * followTarget->GetOrientation());
         }
 
         pos.Set(relPos.getX(), relPos.getY(), relPos.getZ(), relPos.getMapId());
         posMap["follow"] = pos;
     }
 
-    if (sServerFacade.IsInCombat(bot))
-    {     
-        WorldLocation loc = formation->GetLocation();
-        if (Formation::IsNullLocation(loc) || loc.mapid == -1)
-            return false;
-
-        if (MoveTo(loc.mapid, loc.coord_x, loc.coord_y, loc.coord_z, false, false))
-        {
-            ai->TellPlayerNoFacing(requester, BOT_TEXT("following"));
-            return true;
-        }
-    }
+    // Normal movement arbitration handles follow without interrupting casts or mechanics.
 
     ai->TellPlayerNoFacing(requester, BOT_TEXT("following"));
     return true;

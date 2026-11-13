@@ -242,9 +242,9 @@ AiPlayerbot.RandomBotQuestIds = 7848,3802,5505,6502,7761,9378
 # AiPlayerbot.RandomBotRaidNearby = 1
 # AiPlayerbot.RandomBotGuildNearby = 1
 
-# [2026-10-16] 队伍里没有真人时的自动解散：0 = 关；1 = 只解散"曾经有真人、真人已离开"的队伍（默认）；
-# 2 = 任何纯机器人队伍（会把"附近机器人自动组队"一起解散，一般不需要）
-# AiPlayerbot.AutoDisbandBotOnlyGroups = 1
+# 队伍里没有真人时自动解散：0 = 关；1 = 只解散曾经有真人的队伍；
+# 2 = 任何纯机器人队伍（默认）。保留60秒宽限，每15秒检查；活动仿真与传送中暂缓。
+# AiPlayerbot.AutoDisbandBotOnlyGroups = 2
 
 # [2026-10-16] BOSS 战策略：战斗中按"队伍当前正在打的 BOSS entry"自动挂载 / 卸载自定义策略
 # custom::boss_<entry>。规则行写在角色库 tbccharacters.ai_playerbot_custom_strategy（owner = 0 = 全服共享），
