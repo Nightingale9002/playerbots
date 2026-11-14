@@ -27,6 +27,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/QuagmirranGeometry.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "Server/SQLStorages.h"
@@ -93,6 +94,8 @@ namespace partypos
         uint32 bossEntry;
         uint8 mode;
         uint32 computedAt;
+        uint32 mechanicSpell = 0;
+        uint64 mechanicTarget = 0;
         std::vector<Slot> slots;
 
         Plan() : groupId(0), mapId(0), instanceId(0), bossEntry(0), mode(MODE_NONE), computedAt(0) {}
@@ -410,6 +413,7 @@ namespace partypos
     {
         switch (role)
         {
+            case ROLE_TANK:
             case ROLE_MELEE:   return dw::Get("position.band.melee");
             case ROLE_MID:     return dw::Get("position.band.mid_range");
             case ROLE_RANGED:  return dw::Get("position.band.ranged");
@@ -742,10 +746,11 @@ namespace partypos
         if (!member || !boss)
             return ROLE_NONE;
 
+        // Tank identity must survive target switches and temporary aggro loss.
+        if (PlayerbotAI::IsTank(member))
+            return ROLE_TANK;
         if (PlayerbotAI::IsHeal(member))
             return ROLE_HEALER;
-        if (PlayerbotAI::IsTank(member))
-            return ROLE_MELEE;
 
         int spec = AiFactory::GetPlayerSpecTab(member);
         switch (member->getClass())
@@ -914,6 +919,58 @@ namespace partypos
         return false;
     }
 
+    inline Unit* QuagmirranEnemy(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetGroup() || bot->GetMapId() != 547) return nullptr;
+        auto engaged = [&](Unit* enemy) -> bool
+        {
+            return enemy && enemy->IsAlive() && enemy->IsInMap(bot)
+                && enemy->IsInCombat() && quagmirran::IsEntry(enemy->GetEntry());
+        };
+        if (engaged(bot->GetVictim())) return bot->GetVictim();
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                if (engaged(member->GetVictim())) return member->GetVictim();
+                for (Unit* enemy : member->getAttackers()) if (engaged(enemy)) return enemy;
+            }
+        return nullptr;
+    }
+
+    inline Spell* QuagmirranChannel(Unit* boss)
+    {
+        Spell* cast = boss ? boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
+        return cast && cast->m_spellInfo && cast->m_spellInfo->Id == 38153 ? cast : nullptr;
+    }
+
+    inline float QuagmirranRadius(Unit* boss)
+    {
+        SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(38163);
+        if (!damage) return 0.0f;
+        SpellRadiusEntry const* radius = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[EFFECT_INDEX_1]);
+        return radius ? GetSpellRadius(radius) + (boss->IsMoving() && !boss->IsWalking() ? AOE_LEEWAY : 0.0f) : 0.0f;
+    }
+
+    inline float QuagmirranCone()
+    {
+        SpellCone const* cone = sSpellCones.LookupEntry<SpellCone>(38163);
+        return cone ? fabsf(cone->coneAngle) * float(M_PI) / 180.0f : float(M_PI) / 3.0f;
+    }
+
+    inline bool QuagmirranAcidUnsafe(Player* member, Unit* boss, float x, float y, float z)
+    {
+        Spell* channel = QuagmirranChannel(boss);
+        if (!channel) return false;
+        Unit* selected = channel->m_targets.getUnitTarget();
+        float const bearing = selected ? atan2f(selected->GetPositionY() - boss->GetPositionY(),
+            selected->GetPositionX() - boss->GetPositionX()) : boss->GetOrientation();
+        return quagmirran::Unsafe(x - boss->GetPositionX(), y - boss->GetPositionY(), z - boss->GetPositionZ(),
+            QuagmirranRadius(boss), member->GetCombatReach(), boss->GetOrientation(), bearing,
+            QuagmirranCone(), selected == member);
+    }
+
     inline bool EpochBreathUnsafe(Unit* boss, float x, float y)
     {
         if (!boss || (boss->GetEntry() != 18096 && boss->GetEntry() != 20531))
@@ -1013,6 +1070,7 @@ namespace partypos
     // including ticks where the member has already reached its slot.
     inline bool MechanicOwnsPosition(Player* member)
     {
+        if (QuagmirranEnemy(member)) return true;
         Group* group = member ? member->GetGroup() : nullptr;
         if (!group) return false;
         Plan plan;
@@ -1030,7 +1088,8 @@ namespace partypos
         if (!assigned) return false;
         bool const owns = plan.mode == MODE_LOS_ALL || plan.mode == MODE_LOS_PULL
             || plan.mode == MODE_LOS_BACKLINE || plan.mode == MODE_LOS_BREAK
-            || plan.mode == MODE_STACK || plan.mode == MODE_WALL;
+            || plan.mode == MODE_STACK || plan.mode == MODE_WALL
+            || quagmirran::IsEntry(plan.bossEntry);
         if (!owns) return false;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
@@ -1054,7 +1113,7 @@ namespace partypos
     }
 
     // Ability limits define a usable interval, never a preferred distance.
-    inline float UsableCombatRange(Player* member, Unit* target, uint8 role)
+    inline float UsableCombatRange(Player* member, Unit* target, uint8 role, bool capSupport = true)
     {
         if (role == ROLE_MELEE || role == ROLE_TANK)
             return member->GetCombinedCombatReach(target, true);
@@ -1097,9 +1156,170 @@ namespace partypos
                     maximum = std::min(maximum, range);
             }
         }
-        if (role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK)
+        if (capSupport && (role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK))
             return std::min(35.0f, std::max(0.0f, maximum - 0.75f));
         return maximum;
+    }
+
+    // Quagmirran turns Acid Spray towards its selected unit. Establish angular
+    // separation on engagement, not on the first damage tick; never rotate the
+    // whole formation with the channel's changing orientation.
+    inline bool ComputeQuagmirran(Player* leader, Unit* boss)
+    {
+        Group* group = leader->GetGroup();
+        Map* map = leader->GetMap();
+        std::vector<Player*> members;
+        Player* tank = nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(leader)) continue;
+            members.push_back(member);
+            if (!tank && PlayerbotAI::IsTank(member)) tank = member;
+        }
+        // Human positions and the tank anchor are fixed constraints. Plan healers
+        // before DPS so the final DPS slots stay inside actual healing coverage.
+        std::stable_sort(members.begin(), members.end(), [tank](Player* a, Player* b)
+        {
+            auto rank = [tank](Player* p) { return !p->GetPlayerbotAI() ? 0 : p == tank ? 1 : PlayerbotAI::IsHeal(p) ? 2 : 3; };
+            return rank(a) < rank(b) || (rank(a) == rank(b) && a->GetGUIDLow() < b->GetGUIDLow());
+        });
+        Spell* channel = QuagmirranChannel(boss);
+        Unit* selected = channel ? channel->m_targets.getUnitTarget() : nullptr;
+        uint64 const selectedGuid = selected ? selected->GetObjectGuid().GetRawValue() : 0;
+        Plan previous;
+        {
+            std::scoped_lock lock(PlanMutex());
+            auto it = Plans().find(group->GetId());
+            if (it != Plans().end() && it->second.mapId == map->GetId()
+                && it->second.instanceId == map->GetInstanceId() && it->second.bossEntry == boss->GetEntry()) previous = it->second;
+            if (previous.computedAt && previous.mechanicSpell == (channel ? 38153u : 0u)
+                && previous.mechanicTarget == selectedGuid
+                && WorldTimer::getMSTimeDiff(previous.computedAt, WorldTimer::getMSTime()) < 150) return true;
+        }
+        Plan plan;
+        plan.groupId = group->GetId(); plan.mapId = map->GetId(); plan.instanceId = map->GetInstanceId();
+        plan.bossEntry = boss->GetEntry(); plan.mode = MODE_SPREAD; plan.computedAt = WorldTimer::getMSTime();
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
+        float const radius = QuagmirranRadius(boss), separation = QuagmirranCone() * 0.5f + float(M_PI) / 45.0f;
+        plan.mechanicSpell = channel ? 38153u : 0u; plan.mechanicTarget = selectedGuid;
+        std::list<Unit*> const idle = ScanHostiles(leader, 80.0f);
+        auto positionOf = [&](Player* member, float& x, float& y, float& z)
+        {
+            x = member->GetPositionX(); y = member->GetPositionY(); z = member->GetPositionZ();
+            for (Slot const& slot : plan.slots)
+                if (slot.guid == member->GetGUIDLow()) { x = slot.x; y = slot.y; z = slot.z; break; }
+        };
+        for (Player* member : members)
+        {
+            Slot slot; slot.guid = member->GetGUIDLow(); slot.role = member == tank ? ROLE_TANK : RoleOf(member, boss);
+            float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+            float x = cx, y = cy, z = cz;
+            bool const movable = member->GetPlayerbotAI() && (member != tank || QuagmirranAcidUnsafe(member, boss, cx, cy, cz));
+            if (movable)
+            {
+                auto valid = [&](float px, float py, float& pz) -> bool
+                {
+                    float const dx = px - bx, dy = py - by;
+                    if (!TerrainOK(map, cz, px, py, pz)
+                        || QuagmirranAcidUnsafe(member, boss, px, py, pz)
+                        || !SafeFromIdleHostiles(member, px, py, idle) || !SafeFromHazards(member, px, py)) return false;
+                    if (selected == member)
+                    {
+                        // A tracked beam still hits after a sideways dodge. Keep
+                        // its bearing and escape radially, without sweeping allies.
+                        float const bearing = atan2f(cy - by, cx - bx);
+                        if (quagmirran::AngleDifference(atan2f(dy, dx), bearing) > float(M_PI) / 90.0f) return false;
+                    }
+                    if (!channel)
+                    {
+                        if (MeleeFrontUnsafe(member, boss, px, py)) return false;
+                        for (Slot const& peer : plan.slots)
+                        {
+                            Player* other = nullptr;
+                            for (Player* p : members) if (p->GetGUIDLow() == peer.guid) { other = p; break; }
+                            if (!other) continue;
+                            // Two truly out-of-radius members need no artificial
+                            // angular offset. Offensive range includes boss size;
+                            // acid radius only includes the receiving player's reach.
+                            if (!quagmirran::InRadius(dx, dy, pz - bz, radius, member->GetCombatReach())
+                                && !quagmirran::InRadius(peer.x - bx, peer.y - by, peer.z - bz, radius, other->GetCombatReach())) continue;
+                            if (quagmirran::AngleDifference(atan2f(dy, dx), atan2f(peer.y - by, peer.x - bx)) < separation) return false;
+                        }
+                    }
+                    // Survival can temporarily leave offensive/healing range.
+                    // Otherwise retain real spell reach rather than role-band radii.
+                    if (!channel)
+                    {
+                        Unit* anchor = slot.role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
+                        float ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
+                        if (anchor == tank) positionOf(tank, ax, ay, az);
+                        float maximum = UsableCombatRange(member, anchor, slot.role, false);
+                        if (slot.role != ROLE_HEALER && slot.role != ROLE_TANK && slot.role != ROLE_MELEE)
+                            maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
+                        if ((px-ax)*(px-ax)+(py-ay)*(py-ay)+(pz-az)*(pz-az) > maximum*maximum
+                            || (member->getClass() == CLASS_HUNTER && dx*dx+dy*dy < 64.0f)
+                            || !map->IsInLineOfSight(px, py, pz+member->GetCollisionHeight(), ax, ay, az+anchor->GetCollisionHeight(), true)) return false;
+                        bool hasHealer = false, covered = false;
+                        for (Player* healer : members)
+                        {
+                            if (!PlayerbotAI::IsHeal(healer) || !healer->GetPlayerbotAI()) continue;
+                            hasHealer = true;
+                            float hx, hy, hz; positionOf(healer, hx, hy, hz);
+                            if (healer == member) { hx = px; hy = py; hz = pz; }
+                            char const* heal = healer->getClass() == CLASS_PRIEST ? "flash heal"
+                                : healer->getClass() == CLASS_PALADIN ? "flash of light"
+                                : healer->getClass() == CLASS_SHAMAN ? "healing wave" : "healing touch";
+                            float range = 0.0f;
+                            if (healer->GetPlayerbotAI() && healer->GetPlayerbotAI()->GetSpellRange(heal, &range)
+                                && (px-hx)*(px-hx)+(py-hy)*(py-hy)+(pz-hz)*(pz-hz) <= range*range
+                                && map->IsInLineOfSight(px,py,pz+1.0f,hx,hy,hz+1.0f,true)) covered = true;
+                        }
+                        if (hasHealer && !covered) return false;
+                    }
+                    if (!PathLooksWalkable(map, cx, cy, cz, px, py, pz)
+                        || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)) return false;
+                    for (int sample = 1; sample <= 16; ++sample)
+                        if (!SafeFromIdleHostiles(member, cx+(px-cx)*float(sample)/16.0f,
+                            cy+(py-cy)*float(sample)/16.0f, idle)) return false;
+                    return true;
+                };
+                bool found = valid(x, y, z);
+                // Keep a feasible in-flight endpoint stable while allies disperse.
+                if (!found)
+                    for (Slot const& old : previous.slots)
+                        if (old.guid == slot.guid)
+                        {
+                            float oz = old.z;
+                            if (valid(old.x, old.y, oz)) { x = old.x; y = old.y; z = oz; found = true; }
+                            break;
+                        }
+                if (!found && selected == member)
+                {
+                    float const bearing = atan2f(cy-by, cx-bx);
+                    for (float step = 0.75f; step <= 45.0f && !found; step += 0.75f)
+                    {
+                        x = cx + step*cosf(bearing); y = cy + step*sinf(bearing); z = cz;
+                        found = valid(x, y, z);
+                    }
+                }
+                else
+                    for (float step = 0.75f; step <= 45.0f && !found; step += 0.75f)
+                        for (int direction = 0; direction < 48 && !found; ++direction)
+                        {
+                            float const angle = float(direction)*float(M_PI)/24.0f;
+                            x = cx+step*cosf(angle); y = cy+step*sinf(angle); z = cz;
+                            found = valid(x,y,z);
+                        }
+                if (!found) continue; // Never publish an unsafe fallback slot.
+            }
+            slot.x = x; slot.y = y; slot.z = z; plan.slots.push_back(slot);
+        }
+        {
+            std::scoped_lock lock(PlanMutex());
+            Plans()[plan.groupId] = plan;
+        }
+        return !plan.slots.empty();
     }
 
     inline bool Compute(Player* leader)
@@ -1109,6 +1329,9 @@ namespace partypos
         Map* map = leader->GetMap();
         if (!group || !map)
             return false;
+
+        if (Unit* quag = QuagmirranEnemy(leader))
+            return ComputeQuagmirran(leader, quag);
 
         std::map<uint8, std::set<uint32>> const& modeEntries = ModeEntries();
         EnsureRegisteredBosses();
@@ -1200,8 +1423,8 @@ namespace partypos
             if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(leader))
                 continue;
             members.push_back(member);
-            if (!tank && PlayerbotAI::IsTank(member)
-                && (member->GetVictim() == danger || member->getAttackers().count(danger)))
+            // Keep the tank anchor while picking up adds or temporarily losing aggro.
+            if (PlayerbotAI::IsTank(member) && (!tank || danger->GetVictim() == member))
                 tank = member;
         }
         if (members.size() < 2)
@@ -1305,6 +1528,12 @@ namespace partypos
             slot.guid = member->GetGUIDLow();
             uint8 role = (member == tank) ? ROLE_TANK : RoleOf(member, danger);
             slot.role = role;
+
+            // Ordinary formation must not pull an add tank off its combat target.
+            // Explicit LOS/stack/wall encounter mechanics retain their own handling.
+            if (role == ROLE_TANK && (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL)
+                && (member != tank || (member->GetVictim() && member->GetVictim() != danger)))
+                continue;
 
             float x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
 

@@ -3571,6 +3571,7 @@ namespace
     bool GetBehind(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
+            || partypos::QuagmirranEnemy(s.bot)
             || !s.target || s.dist > 15.0f || !ai->IsMelee(s.bot)) return false;
         bool const skillRequiresBack = s.target->GetVictim() != s.bot
             && ((s.bot->getClass() == CLASS_ROGUE && m->spec == Spec::Assassination)
@@ -3622,7 +3623,9 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.bot->HasAura(29768)) return false;
+        if (s.bot->HasAura(29768)
+            || (partypos::QuagmirranEnemy(s.bot)
+                && (!PlayerbotAI::IsTank(s.bot) || partypos::QuagmirranChannel(partypos::QuagmirranEnemy(s.bot))))) return false;
         if (!s.target || !s.bot->IsInWorld())
             return false;
 
@@ -6457,6 +6460,7 @@ namespace ai
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || bot->HasAura(29768)
+            || partypos::QuagmirranEnemy(bot)
             || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -6512,7 +6516,7 @@ namespace ai
 
     bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
-        if (bot->HasAura(29768)) return false;
+        if (bot->HasAura(29768) || partypos::QuagmirranEnemy(bot)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
@@ -9555,6 +9559,9 @@ namespace ai
 
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
+        if (slot == TOTEM_SLOT_WATER && partypos::QuagmirranEnemy(s.bot)
+            && ShHasTotem(ai, m, s, "poison cleansing totem"))
+            return "poison cleansing totem";
         if (slot == TOTEM_SLOT_EARTH && m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem"))
             return "tremor totem";
         if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
@@ -9647,6 +9654,33 @@ namespace ai
         if (!wantId)
             return false;
         ShSyncTotemSlot(m, s, slot);
+        if (slot == TOTEM_SLOT_WATER && wantId == SpellId(ai, s.bot, m, "poison cleansing totem", false)
+            && m->totemEntry[slot] == wantId)
+        {
+            // The cleansing pulse is 20 yd in the current DBC, not the generic
+            // 40 yd buff-totem range. Keep this tied to the real pulse effect.
+            SpellEntry const* pulse = sSpellTemplate.LookupEntry<SpellEntry>(8168);
+            SpellRadiusEntry const* radius = pulse ? sSpellRadiusStore.LookupEntry(pulse->EffectRadiusIndex[EFFECT_INDEX_0]) : nullptr;
+            float const range = radius ? GetSpellRadius(radius) : 0.0f;
+            if (range > 0.0f)
+            {
+                float const ox = m->totemPos[slot][0], oy = m->totemPos[slot][1], oz = m->totemPos[slot][2];
+                float const nx = s.bot->GetPositionX(), ny = s.bot->GetPositionY(), nz = s.bot->GetPositionZ();
+                if ((nx-ox)*(nx-ox)+(ny-oy)*(ny-oy)+(nz-oz)*(nz-oz) > range*range) return true;
+                int oldCoverage = 0, newCoverage = 0;
+                if (Group* group = s.bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* member = ref->getSource();
+                        if (!member || !member->IsAlive() || !member->IsInMap(s.bot) || !group->SameSubGroup(s.bot, member)) continue;
+                        float const x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
+                        int const weight = member->HasAura(34780) || member->HasAura(39340) ? 4 : 1;
+                        if ((x-ox)*(x-ox)+(y-oy)*(y-oy)+(z-oz)*(z-oz) <= range*range) oldCoverage += weight;
+                        if ((x-nx)*(x-nx)+(y-ny)*(y-ny)+(z-nz)*(z-nz) <= range*range) newCoverage += weight;
+                    }
+                if (newCoverage > oldCoverage && WorldTimer::getMSTimeDiff(m->totemCastAt[slot], now) >= 5000) return true;
+            }
+        }
         bool const elemental = wantId == SpellId(ai, s.bot, m, "earth elemental totem", false)
             || wantId == SpellId(ai, s.bot, m, "fire elemental totem", false);
         if (elemental && m->totemEntry[slot] == wantId && m->totemExpireAt[slot] > now)
@@ -9697,6 +9731,17 @@ namespace ai
         if (slot == TOTEM_SLOT_FIRE && strcmp(name, "fire nova totem") == 0)
             m->shAoeNova = true;                // AOE 起手只放一次
         return true;
+    }
+
+    bool ShTickQuagmirranPoison(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    {
+        if (!partypos::QuagmirranEnemy(s.bot)) return false;
+        uint32 const id = SpellId(ai, s.bot, m, "poison cleansing totem", false);
+        if (!id || !ShTotemNeed(ai, m, s, TOTEM_SLOT_WATER, id, now)
+            || !Ready(s.bot, id) || s.bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        bool const cast = ShCastTotem(ai, m, s, TOTEM_SLOT_WATER, "poison cleansing totem", now);
+        if (cast) sLog.outError("[QUAG-POISON] bot=%s map=%u inst=%u spell=%u", s.bot->GetName(), s.bot->GetMapId(), s.bot->GetInstanceId(), id);
+        return cast;
     }
 
     // 本小队（同一 sub-group）的近战人数，**含自己**。
@@ -17058,9 +17103,9 @@ namespace ai
         }
     }
 
-    static void TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat()) return;
+        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat()) return false;
         // The outer survival hook is still an FSM decision. Keep its instant
         // protection on the same native cast/budget path without releasing movement.
         bool const previous = m->insideFsm;
@@ -17070,7 +17115,95 @@ namespace ai
         support.bot = bot;
         support.target = bot->GetVictim();
         uint32 const now = WorldTimer::getMSTime();
-        ShTickGroundingProtection(ai, m, support, now ? now : 1);
+        if (ShTickQuagmirranPoison(ai, m, support, now ? now : 1)) return true;
+        return ShTickGroundingProtection(ai, m, support, now ? now : 1);
+    }
+
+    static bool QuagmirranPathSafe(Player* bot, Unit* boss, Movement::PointsArray const& path)
+    {
+        if (path.size() < 2) return false;
+        G3D::Vector3 current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        size_t next = 1;
+        float nearest = std::numeric_limits<float>::max();
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            G3D::Vector3 const delta = path[i]-path[i-1];
+            float const length = delta.squaredLength();
+            float const t = length > 0 ? std::max(0.0f,std::min(1.0f,(current-path[i-1]).dot(delta)/length)) : 0.0f;
+            float const distance = (current-(path[i-1]+delta*t)).squaredLength();
+            if (distance < nearest) { nearest = distance; next = i; }
+        }
+        Spell* channel = partypos::QuagmirranChannel(boss);
+        bool const selected = channel && channel->m_targets.getUnitTarget() == bot;
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY();
+        float const bearing = atan2f(current.y-by,current.x-bx);
+        bool reachedSafe = !partypos::QuagmirranAcidUnsafe(bot,boss,current.x,current.y,current.z);
+        for (size_t i = next; i < path.size(); ++i)
+        {
+            G3D::Vector3 const end = path[i];
+            if (selected && !quagmirran::RadialSegment(current.x-bx,current.y-by,end.x-bx,end.y-by,bearing)) return false;
+            uint32 const samples = std::max(1u,uint32(ceilf((end-current).length()/0.5f)));
+            for (uint32 sample = 1; sample <= samples; ++sample)
+            {
+                G3D::Vector3 const point = current+(end-current)*(float(sample)/float(samples));
+                bool const unsafe = partypos::QuagmirranAcidUnsafe(bot,boss,point.x,point.y,point.z);
+                if (reachedSafe && unsafe) return false;
+                reachedSafe = reachedSafe || !unsafe;
+            }
+            current = end;
+        }
+        auto const idle = partypos::ScanHostiles(bot,80.0f);
+        return reachedSafe && castavoid::RemainingPathSafe(bot,path,nullptr,&idle);
+    }
+
+    static bool TickQuagmirranPosition(PlayerbotAI* ai, Player* bot, Unit* boss)
+    {
+        struct PathState { uint32 spline = 0; Movement::PointsArray path; };
+        static thread_local std::map<uint32, PathState> paths;
+        PathState& state = paths[bot->GetGUIDLow()];
+        auto cancel = [&]() -> bool
+        {
+            if (!bot->movespline->Finalized() || bot->IsMoving())
+            {
+                ai->StopMoving();
+                bot->GetMotionMaster()->Clear(true,true);
+            }
+            state = PathState();
+            return false;
+        };
+        partypos::ComputeQuagmirran(bot, boss);
+        partypos::Slot slot;
+        if (!partypos::SlotFor(bot, slot)) return cancel();
+        float const dx = slot.x - bot->GetPositionX(), dy = slot.y - bot->GetPositionY(), dz = slot.z - bot->GetPositionZ();
+        if (dx*dx+dy*dy+dz*dz <= 0.0625f
+            && !partypos::QuagmirranAcidUnsafe(bot,boss,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()))
+        {
+            return cancel(); // Safe: normal healing/DPS must continue during the channel.
+        }
+        if (partypos::QuagmirranAcidUnsafe(bot, boss, slot.x, slot.y, slot.z)) return cancel();
+        if (!bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            float const ex = end.x-slot.x, ey = end.y-slot.y, ez = end.z-slot.z;
+            if (ex*ex+ey*ey+ez*ez <= 0.0625f && state.spline == bot->movespline->GetId()
+                && QuagmirranPathSafe(bot,boss,state.path)) return true;
+            cancel();
+        }
+        PathFinder pf(bot);
+        if (!pf.calculate(slot.x, slot.y, slot.z) || (pf.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return cancel();
+        Movement::PointsArray path = pf.getPath();
+        if (path.size() < 2 || (path.back()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() > 0.25f
+            || !QuagmirranPathSafe(bot,boss,path)) return cancel();
+        bot->InterruptNonMeleeSpells(false);
+        bot->GetMotionMaster()->Clear(true, true);
+        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        state.path = path; state.spline = bot->movespline->GetId();
+        sLog.outError("[QUAG-POSITION] bot=%s map=%u inst=%u channel=%u selected=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f radius=%.2f reach=%.2f",
+            bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),uint32(partypos::QuagmirranChannel(boss)!=nullptr),
+            uint32(partypos::QuagmirranChannel(boss) && partypos::QuagmirranChannel(boss)->m_targets.getUnitTarget()==bot),
+            bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),slot.x,slot.y,slot.z,
+            partypos::QuagmirranRadius(boss),bot->GetCombatReach());
+        return true;
     }
 
     bool TickSurvival(PlayerbotAI* ai)
@@ -17098,6 +17231,17 @@ namespace ai
                 }
                 // If rooted or no safe route exists, retain defensive/healing
                 // decisions. Approach/get-behind independently reject hazards.
+            }
+        }
+
+        if (Unit* quag = partypos::QuagmirranEnemy(bot))
+        {
+            bool const moving = TickQuagmirranPosition(ai, bot, quag);
+            bool const protection = TickSurvivalInstants(ai, m, bot);
+            if (moving || protection)
+            {
+                m->holdThisTick = true;
+                return true;
             }
         }
 

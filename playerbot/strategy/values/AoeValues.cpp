@@ -422,9 +422,9 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         }
     }
 
-    // Periodic self-centred damage follows its aura owner, not a DynamicObject.
-    // Derive it from active effects (e.g. Disease Cloud and Whirlwind), without
-    // maintaining a creature or boss whitelist. Targeted periodic bolts are excluded.
+    // Self-centred triggered damage follows its aura owner, not a DynamicObject.
+    // Include periodic triggers (Disease Cloud/Whirlwind) and hit procs
+    // (Charged Fist 36582 -> 36583), but not targeted bolts or non-damage procs.
     std::list<Unit*> auraEnemies;
     HostileHazardSourceInRange auraCheck(summonBot, summonScanRange);
     MaNGOS::UnitListSearcher<HostileHazardSourceInRange> auraSearch(auraEnemies, auraCheck);
@@ -440,8 +440,9 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             float radius = 0.0f;
             for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
             {
+                bool const hitProc = aura->EffectApplyAuraName[effect] == SPELL_AURA_PROC_TRIGGER_SPELL;
                 if (!holder->GetAuraByEffectIndex(SpellEffectIndex(effect))
-                    || aura->EffectApplyAuraName[effect] != SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                    || (!hitProc && aura->EffectApplyAuraName[effect] != SPELL_AURA_PERIODIC_TRIGGER_SPELL))
                     continue;
                 SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[effect]);
                 if (!damage) continue;
@@ -456,7 +457,13 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                         || damage->Effect[hit] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
                         || (damage->Effect[hit] == SPELL_EFFECT_APPLY_AURA
                             && damage->EffectApplyAuraName[hit] == SPELL_AURA_PERIODIC_DAMAGE);
-                    if (!atSource || !hurts || IsPositiveEffect(damage, SpellEffectIndex(hit)))
+                    // Procs may inherit the melee victim as their target/source.
+                    // Only anchor them to the aura owner when the spell explicitly
+                    // resolves its source to the caster (36583 uses targets 63/16).
+                    bool const casterSource = damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_SRC
+                        || damage->EffectImplicitTargetB[hit] == TARGET_LOCATION_CASTER_SRC;
+                    if (!atSource || (hitProc && !casterSource) || !hurts
+                        || IsPositiveEffect(damage, SpellEffectIndex(hit)))
                         continue;
                     if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
                         radius = std::max(radius, GetSpellRadius(entry));

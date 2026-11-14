@@ -129,6 +129,18 @@ bool SummonAction::Execute(Event& event)
     //   有它 = 传送流程失败（下面会跟着一条 reason）；没它 = 命令根本没送到（闸门/队伍/tick）。
     SummonDiag(bot, requester, "execute", "arrived");
 
+    // Repair on every summon command, not just when the bot AI is created.
+    // Keep item/stat updates on the bot's owner thread; never repair the requester.
+    ai->RunOnOwningThread(bot, [](Player* p)
+    {
+        if (!p->isRealPlayer())
+        {
+            p->DurabilityRepairAll(false, 1.0f, false);
+            if (PlayerbotAI* botAi = p->GetPlayerbotAI())
+                botAi->GetAiObjectContext()->GetValue<uint8>("durability inventory")->Reset();
+        }
+    });
+
     if (requester->IsBeingTeleported())
     {
         SummonDiag(bot, requester, "execute", "requester-teleporting");

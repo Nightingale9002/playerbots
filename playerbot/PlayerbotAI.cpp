@@ -15,6 +15,7 @@
 #include "playerbot/strategy/tests/TestRegistry.h"
 
 #include "MotionGenerators/MovementGenerator.h"
+#include "Movement/MoveSpline.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -3048,6 +3049,15 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
         // stop casting
         InterruptSpell(false);
 
+        // A new forced knockback replaces an existing fall; ordinary AI stops
+        // must not cancel gravity, but this movement has its own trajectory.
+        if (bot->movespline->IsFalling() &&
+            bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FALL_MOTION_TYPE)
+        {
+            bot->InterruptMoving(true);
+            bot->GetMotionMaster()->Clear(false, true);
+            bot->GetMotionMaster()->MoveIdle();
+        }
         // stop movement
         StopMoving();
 
@@ -10236,6 +10246,9 @@ bool PlayerbotAI::CanMove()
 
 void PlayerbotAI::StopMoving()
 {
+    if (bot->IsAlive() && !bot->IsBeingTeleported() && bot->movespline->IsFalling() &&
+        bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FALL_MOTION_TYPE)
+        return;
     if (bot->IsTaxiFlying())
         return;
 
@@ -10245,19 +10258,22 @@ void PlayerbotAI::StopMoving()
     if (bot->IsBeingTeleportedFar())
         return;
 
+    // The stop path must inspect the original jump/fall/swim state before it
+    // decides whether a server-driven ground player can settle onto the floor.
+    bot->InterruptMoving(true);
+
     if (bot->GetTransport())
         bot->m_movementInfo.SetMovementFlags(MOVEFLAG_ONTRANSPORT);
     else
     {
 #ifndef MANGOSBOT_ZERO
         if (!bot->IsFlying())
-            bot->m_movementInfo.SetMovementFlags(MOVEFLAG_NONE);
+            bot->m_movementInfo.SetMovementFlags(bot->IsRooted() ? MOVEFLAG_ROOT : MOVEFLAG_NONE);
 #else
-        bot->m_movementInfo.SetMovementFlags(MOVEFLAG_NONE);
+        bot->m_movementInfo.SetMovementFlags(bot->IsRooted() ? MOVEFLAG_ROOT : MOVEFLAG_NONE);
 #endif        
     }
     
-    bot->InterruptMoving(true);
     MovementInfo mInfo = bot->m_movementInfo;
     float x, y, z;
     bot->GetPosition(x, y, z);
