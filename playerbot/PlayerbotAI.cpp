@@ -435,6 +435,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         }
     }
 
+    // Unit::Update already runs the core PlayerAI installed by TakeCharmOf.
+    // A charmed human cannot also execute its ordinary combat controller;
+    // bots must likewise leave spells, targets and motion to that native AI.
+    // Explicit queued SIM snapshots above remain available for observation.
+    if (bot->HasCharmer())
+        return;
+
     // [2026-10-25 站长口径] OT 后停手已**搬到策略里**（`dungeon dps hold fire`，优先级 95）：
     //   统一由"坦克仇恨 + 聚怪是否完成"决定是否开打，不再在这个函数里硬编码。
 

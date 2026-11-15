@@ -8,9 +8,7 @@ namespace ai
 	public:
         CurrentTargetValue(PlayerbotAI* ai, std::string name = "current target") : UnitManualSetValue(ai, ObjectGuid(), name) {}
         virtual ObjectGuid Get() override;
+        virtual ObjectGuid LazyGet() override { return Get(); }
         virtual void Set(ObjectGuid unitGuid) override;
-
-    private:
-        ObjectGuid selection;
     };
 }

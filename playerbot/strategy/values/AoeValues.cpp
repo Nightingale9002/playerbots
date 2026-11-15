@@ -117,7 +117,7 @@ namespace
                 bool covered = false;
                 for (Unit* member : members)
                 {
-                    if (go->GetDistance(member) <= radius)
+                    if (go->GetDistance(member, true, DIST_CALC_COMBAT_REACH) <= radius)
                     {
                         covered = true;
                         break;
@@ -130,7 +130,10 @@ namespace
 
             HostileAoeCircle circle;
             circle.center = WorldLocation(go->GetMapId(), go->GetPositionX(), go->GetPositionY(), go->GetPositionZ(), 0.0f);
-            circle.radius = radius;
+            // PersistentAreaAura::Update keeps an existing aura until the
+            // combat-reach distance exceeds the DynamicObject radius. Leaving
+            // only the visual circle (e.g. Vorpil's rain) still takes damage.
+            circle.radius = radius + bot->GetCombatReach() + go->GetCombatReach();
             result.push_back(circle);
         }
 

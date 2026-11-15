@@ -3631,7 +3631,7 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.bot->HasAura(29768) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+        if (s.bot->HasAura(29768) || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
                 && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return false;
         if (!s.target || !s.bot->IsInWorld())
@@ -14765,7 +14765,7 @@ namespace ai
         Unit* target = ai->GetUnit(m->tankInterceptTarget);
         Unit* victim = target ? target->GetVictim() : nullptr;
         uint32 const now = WorldTimer::getMSTime();
-        bool const valid = bot && bot->IsAlive() && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && target && target->IsAlive()
+        bool const valid = bot && bot->IsAlive() && !partypos::TankWallAssigned(bot) && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && target && target->IsAlive()
             && target->IsInWorld() && target->IsInMap(bot) && target->IsInCombat()
             && victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)
             && !PlayerbotAI::IsTank(static_cast<Player*>(victim))
@@ -14789,7 +14789,7 @@ namespace ai
             return false;
         };
         TankKind const kind = TankKindOf(ai, m);
-        if (!target || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+        if (!target || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
             return release();
         if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
@@ -17454,7 +17454,31 @@ namespace ai
             return true;
         }
 
-        if (!aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
+        partypos::ComputeIfLeader(bot);
+        if (partypos::TankWallAssigned(bot))
+        {
+            partypos::Slot wall;
+            if (partypos::SlotFor(bot, wall))
+            {
+                MoveToPartySlotAction position(ai);
+                position.SetReaction(true);
+                Event positionEvent;
+                if (position.isPossible() && position.Execute(positionEvent))
+                {
+                    TickSurvivalInstants(ai, m, bot);
+                    m->holdThisTick = true;
+                    return true;
+                }
+                if (bot->GetDistance(wall.x, wall.y, wall.z) <= 0.5f
+                    && bot->IsMoving() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+                    && !bot->movespline->IsFalling() && !ai->IsJumping())
+                    ai->StopMoving();
+                // At the wall, continue ranged taunts and mitigation. Ordinary
+                // chase and rescue charge independently respect wall ownership.
+            }
+        }
+
+        if (!partypos::TankWallAssigned(bot) && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -17600,7 +17624,7 @@ namespace ai
             if (TryBossMechanicDecision(ai, m))
                 return true;
 
-            if (PlayerbotAI::IsTank(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            if (PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 m->holdThisTick = true;
                 return true;

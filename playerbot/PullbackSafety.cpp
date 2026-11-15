@@ -347,12 +347,8 @@ namespace ai { namespace pullback
             }
         }
         if (!owner) { releaseOwn(); return false; }
-        MovementGeneratorType const motion = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
-        if (motion == FOLLOW_MOTION_TYPE || motion == CHASE_MOTION_TYPE)
-        {
-            bot->GetMotionMaster()->Clear(false);
-            ai->StopMoving();
-        }
+        // Preserve ordinary follow/chase until this executor actually owns
+        // an escape. Safe positions return below without disrupting approach.
         State& state = OwnState(owner);
         if (bot == owner && (!state.scanned || WorldTimer::getMSTimeDiff(state.scanned, now) >= 1000))
             Collect(owner, state, now);

@@ -76,6 +76,7 @@ namespace partypos
         MODE_LOS_PULL = 7,    // 卡视角拉怪（坦克把怪拉过来）
         MODE_LOS_BACKLINE = 8,// 只有远程/治疗卡视野
         MODE_LOS_BREAK = 9,   // 断读条卡视野
+        MODE_TANK_WALL = 11,  // tank backs against terrain; teammates keep working positions
         MODE_ROLE_BANDS = 10, // 分带阵型（独立策略；未登记 BOSS 的兜底）（未登记 ai_playerbot_boss_ability 的 BOSS）
     };
 
@@ -147,6 +148,7 @@ namespace partypos
             case MODE_KNOCKBACK: return "knockback";
             case MODE_STACK:     return "stack";
             case MODE_SPREAD:    return "spread";
+            case MODE_TANK_WALL: return "tank_wall";
             case MODE_WALL:      return "wall";
             case MODE_LOS_PULL:  return "los_pull";
             case MODE_LOS_BACKLINE: return "los_backline";
@@ -497,7 +499,7 @@ namespace partypos
         std::map<uint8, std::set<uint32>> entries;
         std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
             "SELECT DISTINCT `category`, `boss_entry`, `owner_entry` FROM `ai_playerbot_boss_ability` "
-            "WHERE `category` IN ('los','frontal','knockback','stack','spread','wall','los_pull','los_backline','los_break','role_bands','default')");
+            "WHERE `category` IN ('los','frontal','knockback','stack','spread','wall','tank_wall','los_pull','los_backline','los_break','role_bands','default')");
         if (res)
         {
             do
@@ -510,6 +512,7 @@ namespace partypos
                 else if (category == "knockback") mode = MODE_KNOCKBACK;
                 else if (category == "stack") mode = MODE_STACK;
                 else if (category == "spread") mode = MODE_SPREAD;
+                else if (category == "tank_wall") mode = MODE_TANK_WALL;
                 else if (category == "wall") mode = MODE_WALL;
                 else if (category == "los_pull") mode = MODE_LOS_PULL;
                 else if (category == "los_backline") mode = MODE_LOS_BACKLINE;
@@ -1204,7 +1207,7 @@ namespace partypos
         if (plan.strategyGeneration) return false;
         bool const owns = plan.mode == MODE_LOS_ALL || plan.mode == MODE_LOS_PULL
             || plan.mode == MODE_LOS_BACKLINE || plan.mode == MODE_LOS_BREAK
-            || plan.mode == MODE_STACK || plan.mode == MODE_WALL;
+            || plan.mode == MODE_STACK || plan.mode == MODE_WALL || plan.mode == MODE_TANK_WALL;
         if (!owns) return false;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
@@ -1440,6 +1443,59 @@ namespace partypos
         return !plan.slots.empty();
     }
 
+    inline bool TankWallAssigned(Player* bot)
+    {
+        if (!bot || !bot->GetGroup() || !PlayerbotAI::IsTank(bot)) return false;
+        std::scoped_lock lock(PlanMutex());
+        auto it = Plans().find(bot->GetGroup()->GetId());
+        if (it == Plans().end() || it->second.mode != MODE_TANK_WALL
+            || it->second.mapId != bot->GetMapId() || it->second.instanceId != bot->GetInstanceId()
+            || !it->second.computedAt || WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 3000) return false;
+        for (Slot const& slot : it->second.slots) if (slot.guid == bot->GetGUIDLow()) return true;
+        return false;
+    }
+
+    inline bool FindTankWallPoint(Player* tank, Unit* boss, float& ox, float& oy, float& oz)
+    {
+        if (!tank || !boss || !tank->IsInMap(boss)) return false;
+        Map* map = tank->GetMap();
+        float const cx = tank->GetPositionX(), cy = tank->GetPositionY(), cz = tank->GetPositionZ();
+        auto const hostiles = ScanHostiles(tank, 80.0f);
+        auto usable = [&](float x, float y, float& z)
+        {
+            float dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
+            float const length = std::hypot(dx, dy);
+            if (length < 1.0f || length > 35.0f) return false;
+            dx /= length; dy /= length;
+            if (!TerrainOK(map, cz, x, y, z) || !WallAt(map, x, y, z, dx, dy)
+                || !SlotHasLosTo(boss, map, x, y, z)
+                || !SafeFromIdleHostiles(tank, x, y, hostiles) || !SafeFromHazards(tank, x, y)
+                || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
+                || !PathSafeFromHazards(tank, cx, cy, cz, x, y, z)) return false;
+            if (Dist2d(cx, cy, x, y) < 0.1f) return true;
+            PathFinder path(tank);
+            if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
+            auto const& points = path.getPath();
+            if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.25f) return false;
+            for (auto const& p : points)
+                if (!SafeFromIdleHostiles(tank, p.x, p.y, hostiles) || !SafeFromHazards(tank, p.x, p.y)) return false;
+            return true;
+        };
+        float z = cz;
+        if (usable(cx, cy, z)) { ox = cx; oy = cy; oz = z; return true; }
+        for (float radius = 0.75f; radius <= 35.0f; radius += 0.75f)
+            for (int direction = 0; direction < 32; ++direction)
+            {
+                float const angle = float(direction) * 6.2831853f / 32.0f;
+                float const x = cx + radius * cosf(angle), y = cy + radius * sinf(angle);
+                z = cz;
+                if (!usable(x, y, z)) continue;
+                ox = x; oy = y; oz = z;
+                return true;
+            }
+        return false;
+    }
+
     inline bool Compute(Player* leader)
     {        if (!leader || !leader->IsInWorld())
             return false;
@@ -1485,7 +1541,7 @@ namespace partypos
                 }
                 // [决策参数化 2026-10-18] 模式选择也走权重表（position.mode.*）
                 static uint8 const candidates[] = { MODE_LOS_ALL, MODE_LOS_PULL, MODE_LOS_BACKLINE, MODE_LOS_BREAK,
-                                                    MODE_FRONTAL, MODE_KNOCKBACK, MODE_STACK, MODE_SPREAD, MODE_WALL,
+                                                    MODE_FRONTAL, MODE_KNOCKBACK, MODE_STACK, MODE_SPREAD, MODE_WALL, MODE_TANK_WALL,
                                                     MODE_ROLE_BANDS };
                 float bestModeScore = -1e18f;
                 for (uint8 want : candidates)
@@ -1651,6 +1707,16 @@ namespace partypos
             slot.guid = member->GetGUIDLow();
             uint8 role = (member == tank) ? ROLE_TANK : RoleOf(member, danger);
             slot.role = role;
+
+            if (mode == MODE_TANK_WALL)
+            {
+                if (member != tank) continue;
+                float x = 0.0f, y = 0.0f, z = 0.0f;
+                if (!FindTankWallPoint(member, danger, x, y, z)) continue;
+                slot.x = x; slot.y = y; slot.z = z;
+                plan.slots.push_back(slot);
+                continue;
+            }
 
             // Ordinary formation must not pull an add tank off its combat target.
             // Explicit LOS/stack/wall encounter mechanics retain their own handling.

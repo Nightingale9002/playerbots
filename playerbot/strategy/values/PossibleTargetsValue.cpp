@@ -5,6 +5,7 @@
 #include "FreeMoveValues.h"
 
 #include "playerbot/ServerFacade.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -123,7 +124,11 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
                 return false;
             }
         }
-        if (!CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target))
+        // Free-move range limits admitting a new fight, not perception of an
+        // enemy already attacking this party. Knockback/charge can move the
+        // formation center out of range while the encounter is still active.
+        if (!partypos::EngagedByParty(player, target)
+            && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target))
             return false;
 
         return true;

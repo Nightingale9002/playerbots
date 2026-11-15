@@ -3,6 +3,8 @@
 // Console-only SIM fixture: inject native encounter spells, never bot movement.
 // Public-map probes isolate recognition/priority; they are not dungeon acceptance.
 #include "playerbot/strategy/values/HazardsValue.h"
+#include "playerbot/strategy/values/FreeMoveValues.h"
+#include "playerbot/strategy/values/PossibleTargetsValue.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/AuraHazardRules.h"
@@ -64,6 +66,31 @@ namespace simmechanic
         if (!enemyCast && boss) enemyCast = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         if (boss)
         {
+            ObjectGuid const current = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get();
+            sLog.outError("[MECHCHECK-CONTROL] ms=%u guid=%u charmed=%u faction=%u victim=%u current=%u bossVictim=%u canAttackBoss=%u bossFlags=%u myThreat=%.1f",
+                WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(bot->HasCharmer()),
+                bot->GetFaction(), target ? target->GetGUIDLow() : 0, current.GetCounter(),
+                boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0, uint32(bot->CanAttack(boss)),
+                boss->GetUInt32Value(UNIT_FIELD_FLAGS), boss->getThreatManager().getThreat(bot));
+            GuidPosition const center = ai->GetAiObjectContext()->GetValue<GuidPosition>("free move center")->Get();
+            auto const possible = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible targets")->Get();
+            bool listed = false;
+            for (ObjectGuid const& candidate : possible) if (candidate == boss->GetObjectGuid()) listed = true;
+            sLog.outError("[MECHCHECK-TARGET] ms=%u guid=%u bossListed=%u possible=%u validBoss=%u freeAttack=%u attackRange=%.2f centerDistance=%.2f",
+                WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(listed), uint32(possible.size()),
+                uint32(ai::PossibleTargetsValue::IsValid(boss, bot, false)),
+                uint32(ai::CanFreeMoveValue::CanFreeAttack(ai, WorldPosition(boss))), ai->GetRange("attack"), center.distance(WorldPosition(boss)));
+            if (PlayerbotAI::IsTank(bot))
+            {
+                float dx = bot->GetPositionX() - boss->GetPositionX(), dy = bot->GetPositionY() - boss->GetPositionY();
+                float const length = std::hypot(dx, dy);
+                bool const backed = length > 0.01f && partypos::WallAt(bot->GetMap(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), dx / length, dy / length);
+                partypos::Slot wall;
+                bool const assigned = partypos::TankWallAssigned(bot) && partypos::SlotFor(bot, wall);
+                sLog.outError("[MECHCHECK-TANK-WALL] ms=%u guid=%u backed=%u assigned=%u bossDistance=%.2f slotDistance=%.2f",
+                    WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(backed), uint32(assigned), length,
+                    assigned ? std::hypot(bot->GetPositionX() - wall.x, bot->GetPositionY() - wall.y) : -1.0f);
+            }
             Totem* air = bot->GetTotem(TOTEM_SLOT_AIR);
             sLog.outError("[MECHCHECK-PROTECTION] ms=%u guid=%u airEntry=%u airSpell=%u airAlive=%u airDistance=%.2f grounding=%u polymorph=%u canMove=%u targetGuid=%u",
                 WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), air ? air->GetEntry() : 0,

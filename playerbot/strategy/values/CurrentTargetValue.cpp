@@ -7,10 +7,10 @@ using namespace ai;
 
 ObjectGuid CurrentTargetValue::Get()
 {
-    if (selection.IsEmpty())
+    if (value.IsEmpty())
         return ObjectGuid();
 
-    Unit* unit = sObjectAccessor.GetUnit(*bot, selection);
+    Unit* unit = sObjectAccessor.GetUnit(*bot, value);
     if (unit && !bot->IsWithinDistInMap(unit, sPlayerbotAIConfig.sightDistance))
         return ObjectGuid();
 
@@ -19,5 +19,5 @@ ObjectGuid CurrentTargetValue::Get()
 
 void CurrentTargetValue::Set(ObjectGuid unitGuid)
 {
-    selection = unitGuid;
+    value = unitGuid;
 }
