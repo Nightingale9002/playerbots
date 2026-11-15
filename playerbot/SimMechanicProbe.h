@@ -220,9 +220,17 @@ namespace simmechanic
         group->SetDifficulty(difficulty);
         if (onlyBoss)
         {
-            Map* instance = sMapMgr.CreateMap(map,leader);
-            if (!instance || instance->HavePlayers() || !instance->IsDungeon())
+            static std::map<uint32,std::pair<uint32,uint32>> prepared;
+            Map* instance=nullptr;
+            auto prior=prepared.find(leader->GetGUIDLow());
+            if (prior!=prepared.end() && prior->second.first==map)
+                instance=sMapMgr.FindMap(map,prior->second.second);
+            if (!instance) instance=sMapMgr.CreateMap(map,leader);
+            if (!instance || instance->HavePlayers() || !instance->IsDungeon() || instance->GetDifficulty()!=difficulty)
                 return "pre-entry clean refuses missing/shared instance";
+            prepared[leader->GetGUIDLow()]={map,instance->GetInstanceId()};
+            if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
+                return "pre-entry clean instance binding failed";
             auto spawns = WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=%u",map);
             if (!spawns) return "pre-entry clean has no native spawn inventory";
             do
@@ -243,6 +251,7 @@ namespace simmechanic
                 if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
                 { preserved=creature; ++kept; }
             }
+            if (!kept) return "pre-entry clean pending original spawn update; no teleport";
             if (kept!=1) return "pre-entry clean requires exactly one original living boss";
             for (Creature* creature : creatures)
                 if (creature!=preserved) { creature->ForcedDespawn(); ++removed; }
@@ -252,6 +261,7 @@ namespace simmechanic
             if (residual || !preserved->IsAlive()) return "pre-entry clean refuses residual creatures or missing living boss; no teleport";
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
                 return "pre-entry clean instance binding failed";
+            prepared.erase(leader->GetGUIDLow());
             sLog.outError("[BOSS-PREENTRY-CLEAN] leader=%u map=%u inst=%u players=0 boss=%u kept=%u removed=%u beforeTeleport=1",
                 leader->GetGUIDLow(),map,instance->GetInstanceId(),onlyBoss,kept,removed);
         }
