@@ -3,6 +3,8 @@
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/EncounterAddRange.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "PossibleTargetsValue.h"
 
 #include "playerbot/ServerFacade.h"
@@ -1023,6 +1025,8 @@ bool PossibleAttackTargetsValue::IsSkullMarked(Unit* target, Player* bot)
 // [2026-10-18 站长口径] 暴露"表里的优先级原值"，给 CC 选目标用（4 = 需要优先控制）
 uint8 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
 {
+    auto const addRange=encounteradds::Inspect(target);
+    if (addRange.configured) return addRange.urgent ? 5 : 0;
     // 优先级来源：人工表(ai_playerbot_priority_target) > 观测表(ai_playerbot_priority_obs)
     //   观测只补"人工表里没有这只怪"的 entry。
     if (uint8 rank = PriorityTargetRank(target))
@@ -1282,6 +1286,8 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     //   必须压过表里的优先级（以前这段在表判定之后 ⇒ 表里已有档位的怪被标成骷髅也不生效）。
     if (IsSkullMarked(target, bot))
         return 5;
+    auto const addRange=encounteradds::Inspect(target);
+    if (addRange.configured) return addRange.urgent ? 5 : 0;
 
     // 优先级来源（高 → 低）：人工表 ai_playerbot_priority_target > 观测表 ai_playerbot_priority_obs
     //   > 启发式；观测只补"人工表里没有这只怪"的 entry。
@@ -1656,6 +1662,9 @@ bool PossibleAttackTargetsValue::IsTapped(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float range, bool ignoreCC, bool checkAttackerValid)
 {
+    auto const addRange=encounteradds::Inspect(target);
+    if (addRange.urgent && partypos::EngagedByParty(player,addRange.anchor))
+        return IsPossibleTarget(target,player,range,ignoreCC);
     // Check for the valid attackers value
     if (checkAttackerValid && !AttackersValue::IsValid(target, player))
     {

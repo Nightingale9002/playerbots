@@ -147,6 +147,21 @@ namespace simmechanic
                 uint32(ai::pullback::Clear(here, pullback->obstacles)), uint32(pullback->obstacles.size()),
                 uint32(pullback->patrols.size()), invalid, firstInvalid);
         }
+        if (boss && boss->GetEntry()==18732 && bot->GetGroup() && bot->GetGroup()->IsLeader(bot->GetObjectGuid()))
+        {
+            auto& store=bot->GetMap()->GetObjectsStore();
+            for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
+            {
+                Creature* traveler=i->second;
+                if (!traveler || !traveler->IsAlive() || traveler->GetEntry()!=19226) continue;
+                auto const end=traveler->movespline->FinalDestination();
+                sLog.outError("[MECHCHECK-TRAVELER] observer=%u ms=%u map=%u inst=%u guid=%u xyz=%.2f,%.2f,%.2f bossxyz=%.2f,%.2f,%.2f distance=%.2f endpoint=%.2f,%.2f,%.2f motion=%u moving=%u victim=%u",
+                    bot->GetGUIDLow(),WorldTimer::getMSTime()-p.started,bot->GetMapId(),bot->GetInstanceId(),traveler->GetGUIDLow(),
+                    traveler->GetPositionX(),traveler->GetPositionY(),traveler->GetPositionZ(),boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),
+                    std::sqrt(traveler->GetDistance(boss,true,DIST_CALC_NONE)),end.x,end.y,end.z,
+                    uint32(traveler->GetMotionMaster()->GetCurrentMovementGeneratorType()),uint32(traveler->IsMoving()),traveler->GetVictim()?traveler->GetVictim()->GetGUIDLow():0);
+            }
+        }
         for (uint32 entry : {17662u, 20481u})
         {
             std::list<Unit*> units;

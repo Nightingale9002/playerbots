@@ -10,6 +10,7 @@
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/strategy/actions/PositionAction.h"
 #include "playerbot/strategy/values/AoeValues.h"
+#include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
@@ -17065,7 +17066,9 @@ namespace ai
                 || policy::IsCuratorFlare(u->GetEntry());
             bool const engaged = IsEngagedHostile(u)
                 || (mandatory && u->IsNonMeleeSpellCasted(false, false, true));
-            if (!engaged && dist > kNearRange)
+            auto const addRange=encounteradds::Inspect(u);
+            bool const encounterUrgent=addRange.urgent && partypos::EngagedByParty(bot,addRange.anchor);
+            if (!engaged && dist > kNearRange && !encounterUrgent)
                 continue;
             if (!bot->CanAttack(u)) continue;
 
@@ -17163,6 +17166,7 @@ namespace ai
         // 否则引擎下一拍会按它自己的旧 `current target` 把 victim 换回去。
         if (victim)
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target", victim->GetObjectGuid());
+        bot->SetSelectionGuid(pick->GetObjectGuid());
         ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", pick->GetObjectGuid());
 
         m->prio5Preempted.insert(pick->GetObjectGuid());
