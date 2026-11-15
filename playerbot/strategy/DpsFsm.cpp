@@ -228,6 +228,9 @@ namespace
         bool modeLogged = false;        // [2026-10-31 S1] 决策模式日志只打一次
         int  mode = 0;                  // [2026-10-31 S1] 本 tick 解析出的 DecisionMode（存 int：
                                         //   枚举声明在 BotMem 之后；TickPolicy 直接读它，不再二次读 conf）
+        uint64 encounterOpeningGuid = 0;
+        uint32 encounterOpeningInstance = 0;
+        uint32 encounterOpeningAt = 0;
         time_t lastBurst = 0;           // [2026-10-31 S2] 上次进入爆发的时间（"早用早 CD"的门）
         int  burstRounds = 0;           // [2026-10-31 站长口径] 冰法进入 Burst 的轮数：
                                         //   急冷(cold snap) 只在第 2 轮及以后放（第一轮先叠 buff/召水元素）
@@ -13829,6 +13832,73 @@ namespace ai
         return lowest;
     }
 
+    static void ObserveEncounterOpening(BotMem* m, Player* bot)
+    {
+        if (!bot->IsInCombat())
+        { m->encounterOpeningGuid = 0; m->encounterOpeningAt = 0; return; }
+        Unit* enemy = encountertactics::Enemy(bot);
+        if (!enemy) return;
+        uint64 const guid = enemy->GetObjectGuid().GetRawValue();
+        if (m->encounterOpeningGuid != guid || m->encounterOpeningInstance != bot->GetInstanceId())
+        {
+            m->encounterOpeningGuid = guid;
+            m->encounterOpeningInstance = bot->GetInstanceId();
+            m->encounterOpeningAt = HealSafeNow();
+        }
+    }
+
+    static bool TickEncounterOpening(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!m->encounterOpeningAt || s.bot->HasCharmer() || s.casting
+            || WorldTimer::getMSTimeDiff(m->encounterOpeningAt, HealSafeNow()) >= 10000) return false;
+        encountertactics::Rule rule;
+        Unit* boss = encountertactics::Enemy(s.bot, &rule);
+        if (!boss || !rule.openingCooldowns || boss->GetObjectGuid().GetRawValue() != m->encounterOpeningGuid
+            || s.bot->GetInstanceId() != m->encounterOpeningInstance) return false;
+        Player* tank = nullptr;
+        for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member->IsAlive() && !member->HasCharmer() && member->IsInMap(s.bot)
+                && PlayerbotAI::IsTank(member) && boss->GetVictim() == member) { tank = member; break; }
+        }
+        if (!tank || boss->getThreatManager().getThreat(tank) <= 0.0f
+            || AttackAction::WaitingForTankThreat(ai,s.bot,boss)) return false;
+        auto const spells = rule.openingSpells.find(s.bot->getClass());
+        if (spells == rule.openingSpells.end()) return false;
+        for (std::string const& name : spells->second)
+        {
+            uint32 const id = SpellId(ai,s.bot,m,name.c_str(),false);
+            // Explicit readiness is mandatory even for NoGcd() candidates.
+            if (!Ready(s.bot,id) || TargetAuraRemain(ai,s.bot,m,name.c_str(),s.bot) > 0) continue;
+            if (TryCastSelf(ai,m,s,name.c_str()))
+            {
+                sLog.outError("[ENCOUNTER-OPENING] bot=%s boss=%u spell=%u elapsed=%u",
+                    s.bot->GetName(),boss->GetEntry(),id,WorldTimer::getMSTimeDiff(m->encounterOpeningAt,HealSafeNow()));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool HealEncounterHealth(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt> const& list)
+    {
+        encountertactics::Rule rule;
+        if (s.casting || !encountertactics::Enemy(s.bot,&rule) || rule.healFloor <= 0) return false;
+        float projected;
+        HealTgt const* patient = HealLowestProjected(list,projected);
+        // Keep native emergency cooldown selection for genuinely critical cases.
+        if (!patient || projected < TP(m,"emergency_hp",35.0) || projected >= rule.healFloor
+            || (patient->rate > 0.5f && float(patient->hp)/patient->rate < 3.0f)) return false;
+        if (cfg->disc)
+            for (HealTgt const& h : list)
+                if (DiscTtdSec(h) < TP(m,"disc_ps_ttd",6.0)) return false;
+        char const* fast = cfg->hotModel ? cfg->hotFill : cfg->flashHeal;
+        if (fast && HealCastNamed(ai,m,s,fast,*patient,State::Raid)) return true;
+        return HealOneTarget(ai,m,s,cfg,*patient,rule.healFloor,TP(m,"heal_cap",90.0),false,State::Raid);
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -13863,6 +13933,7 @@ namespace ai
             HealLogHps(m, s, now);
             if (role != 3 && !s.casting)
             {
+                if (HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
                 ai::dpsfsm::TickResult const dr = TickHealDiscLead(ai, m, s, cfg, list, now);
                 if (dr != TickResult::Decline)
                     return dr;
@@ -13879,6 +13950,7 @@ namespace ai
                 HealLogHot(ai, m, s, cfg, list, now);
         }
 
+        if (role != 3 && !disc && HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
         if (s.casting && HealCancelRedundantCast(ai, m, s, cfg, list))
             return TickResult::Acted;
 
@@ -13946,6 +14018,8 @@ namespace ai
             if (HealOneTarget(ai, m, s, cfg, *lowest, goalPct, goalPct, lowMana, State::Emergency))
                 return TickResult::Acted;
         }
+
+        if (!emergencyPending && TickEncounterOpening(ai,m,s)) return TickResult::Acted;
 
         // [2026-11-08] 直疗开场预读：坦克还满血、pull 已 pending/started 或已接战。
         //   放在救急之后（救急永远优先）、dispel/upkeep 之前（预读要占住开怪这一手）。
@@ -16761,8 +16835,10 @@ namespace ai
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
         float projectedPct;
+        encountertactics::Rule rule;
+        float const floor = encountertactics::Enemy(bot,&rule) ? rule.healFloor : 0.0f;
         return HealLowestProjected(list, projectedPct)
-            && projectedPct < TP(m, "emergency_hp", 35.0);
+            && projectedPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
     }
 
     bool OwnsMaintenance(PlayerbotAI* ai)
@@ -17587,7 +17663,18 @@ namespace ai
         }
 
         partypos::ComputeIfLeader(bot);
-        if (partypos::TankWallAssigned(bot))
+        bool const tacticalSpread = partypos::TacticalSpreadAssigned(bot);
+        bool const preserveHealing = tacticalSpread && PlayerbotAI::IsHeal(bot)
+            && (HasPendingEmergencyHeal(ai) || (m->healPending.active && bot->IsNonMeleeSpellCasted(false,false,true)));
+        if (preserveHealing && bot->IsMoving() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+            && !bot->movespline->IsFalling() && !ai->IsJumping())
+        {
+            partypos::Slot slot;
+            if (partypos::SlotFor(bot,slot)
+                && (bot->movespline->FinalDestination()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() <= 0.0625f)
+                ai->StopMoving();
+        }
+        if (partypos::TankWallAssigned(bot) || (tacticalSpread && !preserveHealing))
         {
             partypos::Slot wall;
             if (partypos::SlotFor(bot, wall))
@@ -17597,11 +17684,19 @@ namespace ai
                 Event positionEvent;
                 if (position.isPossible() && position.Execute(positionEvent))
                 {
+                    if (partypos::TacticalSpreadAssigned(bot))
+                    {
+                        bot->InterruptNonMeleeSpells(false);
+                        Snapshot opening;
+                        opening.bot=bot; opening.target=bot->GetVictim(); opening.casting=false;
+                        if (!PlayerbotAI::IsHeal(bot) || !HasPendingEmergencyHeal(ai))
+                            (void)TickEncounterOpening(ai,m,opening);
+                    }
                     TickSurvivalInstants(ai, m, bot);
                     m->holdThisTick = true;
                     return true;
                 }
-                if (bot->GetDistance(wall.x, wall.y, wall.z) <= 0.5f
+                if (std::sqrt(bot->GetDistance(wall.x, wall.y, wall.z, DIST_CALC_NONE)) <= 0.25f
                     && bot->IsMoving() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
                     && !bot->movespline->IsFalling() && !ai->IsJumping())
                     ai->StopMoving();
@@ -17610,7 +17705,8 @@ namespace ai
             }
         }
 
-        if (!partypos::TankWallAssigned(bot) && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
+        if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)
+            && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -17737,6 +17833,7 @@ namespace ai
                         bot->InterruptSpell(type, false);
                 }
             }
+            ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
             if (healSpec && healingpause::Active(ai))
             {
@@ -17854,6 +17951,14 @@ namespace ai
                 dpsfsm::SuspendOffense(bot);
                 NoteBail(bot, "threat-hold-early");
                 return true;
+            }
+
+            if (!healSpec && bot->IsInCombat())
+            {
+                Snapshot opening;
+                opening.bot = bot; opening.target = bot->GetVictim();
+                opening.casting = bot->IsNonMeleeSpellCasted(false,false,true);
+                if (TickEncounterOpening(ai,m,opening)) return true;
             }
 
             // ==================================================================

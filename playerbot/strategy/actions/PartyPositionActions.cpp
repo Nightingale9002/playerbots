@@ -9,7 +9,7 @@ bool MoveToPartySlotAction::isPossible()
 {
     partypos::Slot slot;
     return partypos::SlotFor(bot, slot)
-        && (partypos::TankWallAssigned(bot)
+        && ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
             ? std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.25f
             : bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f);
 }
@@ -21,7 +21,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (!partypos::SlotFor(bot, slot))
         return false;
 
-    if (partypos::TankWallAssigned(bot))
+    if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
     {
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);

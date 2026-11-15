@@ -6294,9 +6294,10 @@ uint32 stuckFightCleared = 0;
             if (master || !actor || !actor->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(actor)
                 || actor->GetPlayerbotAI()->HasRealPlayerMaster() || actor->IsBeingTeleported())
                 messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
-            else if (args[2] == "stage")
+            else if (args[2] == "stage" || args[2] == "stageclean")
             {
-                if (args.size() != 12 || (args[4] != "normal" && args[4] != "heroic"))
+                bool const clean = args[2] == "stageclean";
+                if (args.size() != (clean ? 13u : 12u) || (clean && !atoi(args[12].c_str())) || (args[4] != "normal" && args[4] != "heroic"))
                     messages.push_back("mechcheck leader stage map normal|heroic x y z member2 member3 member4 member5");
                 else
                 {
@@ -6304,7 +6305,7 @@ uint32 stuckFightCleared = 0;
                     for (size_t i = 8; i < 12; ++i) members.push_back(FindPlayerInWorld(uint32(atoi(args[i].c_str()))));
                     messages.push_back(simmechanic::Stage(members, uint32(atoi(args[3].c_str())),
                         args[4] == "heroic" ? DUNGEON_DIFFICULTY_HEROIC : DUNGEON_DIFFICULTY_NORMAL,
-                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str()))));
+                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str())), clean ? uint32(atoi(args[12].c_str())) : 0));
                 }
             }
             else

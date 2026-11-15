@@ -192,7 +192,7 @@ namespace simmechanic
         bot->GetMotionMaster()->MoveIdle();
     }
 
-    inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z)
+    inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
         if (members.size() != 5 || !mapEntry || !mapEntry->IsNonRaidDungeon()
@@ -218,6 +218,43 @@ namespace simmechanic
         for (size_t i = 1; i < members.size(); ++i)
             if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
         group->SetDifficulty(difficulty);
+        if (onlyBoss)
+        {
+            Map* instance = sMapMgr.CreateMap(map,leader);
+            if (!instance || instance->HavePlayers() || !instance->IsDungeon())
+                return "pre-entry clean refuses missing/shared instance";
+            auto spawns = WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=%u",map);
+            if (!spawns) return "pre-entry clean has no native spawn inventory";
+            do
+            {
+                Field* f=spawns->Fetch();
+                instance->ForceLoadGrid(f[2].GetFloat(),f[3].GetFloat());
+            } while (spawns->NextRow());
+            std::vector<Creature*> creatures;
+            Creature* preserved=nullptr;
+            uint32 kept=0,removed=0;
+            auto& store=instance->GetObjectsStore();
+            for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+            {
+                Creature* creature=it->second;
+                if (!creature) continue;
+                creatures.push_back(creature);
+                CreatureData const* data=sObjectMgr.GetCreatureData(creature->GetDbGuid());
+                if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
+                { preserved=creature; ++kept; }
+            }
+            if (kept!=1) return "pre-entry clean requires exactly one original living boss";
+            for (Creature* creature : creatures)
+                if (creature!=preserved) { creature->ForcedDespawn(); ++removed; }
+            uint32 residual=0;
+            for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+                if (it->second && it->second!=preserved && it->second->IsAlive()) ++residual;
+            if (residual || !preserved->IsAlive()) return "pre-entry clean refuses residual creatures or missing living boss; no teleport";
+            if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
+                return "pre-entry clean instance binding failed";
+            sLog.outError("[BOSS-PREENTRY-CLEAN] leader=%u map=%u inst=%u players=0 boss=%u kept=%u removed=%u beforeTeleport=1",
+                leader->GetGUIDLow(),map,instance->GetInstanceId(),onlyBoss,kept,removed);
+        }
         for (Player* member : members)
         {
             member->SetDifficulty(difficulty);
@@ -733,7 +770,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             sLog.outError("[BOSS-SCENE-RESET] leader=%u members=5 reset=%u resurrected=0", bot->GetGUIDLow(), uint32(mode == "resetgroup"));
             return mode == "resetgroup" ? "boss scene reset ready after teleport acknowledgments" : "boss scene party stopped";
         }
-        if (mode == "room" || mode == "gather" || mode == "roomkeep")
+        if (mode == "room" || mode == "gather" || mode == "roomkeep" || mode == "roomkeepwide" || mode == "roomauditwide")
         {
             if (!bot->GetMap()->IsDungeon() || bot->GetMap()->IsRaid() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != 5)
                 return "mechanic room requires a real five-member non-raid dungeon group";
@@ -744,6 +781,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot) || member->IsBeingTeleported()
                     || !member->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(member) || member->GetPlayerbotAI()->HasRealPlayerMaster())
                     return "mechanic room rejects incomplete/non-public/dead/transitioning roster";
+                if (mode == "roomkeepwide" && (member->IsInCombat() || Probes().count(member->GetGUIDLow())))
+                    return "room isolation refuses active combat or an already tracked encounter";
                 members.push_back(member);
             }
             if (members.size() != 5) return "mechanic room needs all five actual members in the instance";
@@ -752,7 +791,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             if (mode != "gather")
             {
                 std::set<uint32> keep;
-                if (mode == "roomkeep")
+                if (mode == "roomkeep" || mode == "roomkeepwide" || mode == "roomauditwide")
                 {
                     if (args.size() < 4) return "roomkeep requires native creature entries to preserve";
                     std::string entries;
@@ -775,16 +814,29 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 }
                 // Isolate only unrelated DB populations. Preserved native objects
                 // retain instance GUIDs, spawn groups and their original AI state.
+                float const radius = mode == "roomkeepwide" ? 300.0f : mode == "roomauditwide" ? 250.0f : 100.0f;
+                bool const audit = mode == "roomauditwide";
                 std::list<Unit*> units;
-                MaNGOS::AnyUnitInObjectRangeCheck check(bot, 100.0f);
+                MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius);
                 MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
-                Cell::VisitAllObjects(bot, searcher, 100.0f);
+                Cell::VisitAllObjects(bot, searcher, radius, mode != "roomkeepwide");
                 uint32 count = 0;
                 for (Unit* unit : units)
-                    if (unit && unit->IsCreature() && static_cast<Creature*>(unit)->GetDbGuid()
+                    if (unit && unit->IsCreature() && unit->IsAlive() && static_cast<Creature*>(unit)->GetDbGuid()
                         && !keep.count(static_cast<Creature*>(unit)->GetDbGuid()))
-                    { static_cast<Creature*>(unit)->ForcedDespawn(); ++count; }
-                sLog.outError("[MECHCHECK-ROOM] map=%u inst=%u members=5 isolatedDbSpawns=%u", bot->GetMapId(), bot->GetInstanceId(), count);
+                    {
+                        CreatureData const* spawn = sObjectMgr.GetCreatureData(static_cast<Creature*>(unit)->GetDbGuid());
+                        if (!spawn || spawn->mapid != bot->GetMapId()) continue;
+                        if (audit)
+                            sLog.outError("[MECHCHECK-ROOM-RESIDUAL] leader=%u map=%u inst=%u guid=%u dbguid=%u entry=%u distance=%.2f",
+                                bot->GetGUIDLow(),bot->GetMapId(),bot->GetInstanceId(),unit->GetGUIDLow(),
+                                static_cast<Creature*>(unit)->GetDbGuid(),unit->GetEntry(),bot->GetDistance(unit));
+                        else static_cast<Creature*>(unit)->ForcedDespawn();
+                        ++count;
+                    }
+                sLog.outError("[MECHCHECK-ROOM] leader=%u map=%u inst=%u members=5 radius=%.1f audit=%u unrelatedDbSpawns=%u",
+                    bot->GetGUIDLow(),bot->GetMapId(),bot->GetInstanceId(),radius,uint32(audit),count);
+                if (audit) return count ? "room audit refuses residual unrelated spawns" : "room audit clear; no resources changed";
             }
             if (mode == "gather" && args.size() < 6) return "mechanic gather requires x y z";
             float const x = mode == "gather" ? std::stof(args[3]) : bot->GetPositionX();

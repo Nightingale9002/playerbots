@@ -1,4 +1,7 @@
 #pragma once
+#include "playerbot/EncounterTactics.h"
+#include <cstdlib>
+#include <functional>
 
 // ---------------------------------------------------------------------------
 // [跑位 2026-10-18 站长口径] 跑位是**队伍整体策略**：同一时刻每队只由**一个决策者**算阵型，
@@ -101,6 +104,7 @@ namespace partypos
         uint64 strategyGeneration = 0;
         uint32 mechanicSpell = 0;
         uint64 mechanicTarget = 0;
+        bool tacticalSpread = false;
         std::vector<Slot> slots;
 
         Plan() : groupId(0), mapId(0), instanceId(0), bossEntry(0), mode(MODE_NONE), computedAt(0) {}
@@ -897,7 +901,7 @@ namespace partypos
 
     inline bool SlotFor(Player* bot, Slot& out)
     {
-        if (!bot || aurahazard::PartyActive(bot) || CastCoverActive(bot))
+        if (!bot || !bot->IsAlive() || bot->HasCharmer() || aurahazard::PartyActive(bot) || CastCoverActive(bot))
             return false;
         Group* group = bot->GetGroup();
         if (!group)
@@ -1527,6 +1531,178 @@ namespace partypos
                 return true;
             }
         return false;
+    }
+
+    inline bool TacticalSpreadAssigned(Player* bot)
+    {
+        if (!bot || !bot->GetGroup() || bot->HasCharmer()) return false;
+        std::scoped_lock lock(PlanMutex());
+        auto it = Plans().find(bot->GetGroup()->GetId());
+        if (it == Plans().end() || !it->second.tacticalSpread
+            || it->second.mapId != bot->GetMapId() || it->second.instanceId != bot->GetInstanceId()
+            || WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 1000) return false;
+        for (Slot const& slot : it->second.slots)
+            if (slot.guid == bot->GetGUIDLow())
+                return slot.role == ROLE_MID || slot.role == ROLE_RANGED || slot.role == ROLE_HEALER;
+        return false;
+    }
+
+    inline void ApplyTacticalSpread(Player* leader, Unit* boss, Player* tank,
+        std::vector<Player*> members, Plan& plan, encountertactics::Rule const& rule)
+    {
+        if (rule.separation <= 0.0f) return;
+        Plan previous;
+        {
+            std::scoped_lock lock(PlanMutex());
+            auto const it = Plans().find(plan.groupId);
+            if (it != Plans().end() && it->second.tacticalSpread && it->second.mapId == plan.mapId
+                && it->second.instanceId == plan.instanceId && it->second.bossEntry == plan.bossEntry)
+                previous = it->second;
+        }
+        Map* map = leader->GetMap();
+        auto const hostiles = ScanHostiles(leader, 80.0f);
+        // Reserve healer coverage first. Existing tank-wall slots remain anchors.
+        std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+        { return PlayerbotAI::IsHeal(a) && !PlayerbotAI::IsHeal(b); });
+        std::vector<Player*> movable;
+        std::set<uint32> pending;
+        for (Player* member : members)
+        {
+            uint8 const role = RoleOf(member,boss);
+            if (!member->HasCharmer() && member->GetPlayerbotAI()
+                && (role == ROLE_MID || role == ROLE_RANGED || role == ROLE_HEALER))
+            { movable.push_back(member); pending.insert(member->GetGUIDLow()); }
+        }
+        plan.slots.erase(std::remove_if(plan.slots.begin(),plan.slots.end(),[&](Slot const& s)
+            { return pending.count(s.guid) != 0; }),plan.slots.end());
+        auto position = [&](Player* member) -> Slot
+        {
+            for (Slot const& slot : plan.slots)
+                if (slot.guid == member->GetGUIDLow()) return slot;
+            Slot slot; slot.guid = member->GetGUIDLow(); slot.role = RoleOf(member, boss);
+            slot.x = member->GetPositionX(); slot.y = member->GetPositionY(); slot.z = member->GetPositionZ();
+            return slot;
+        };
+        uint32 branches = 0;
+        std::function<bool(size_t)> place = [&](size_t index) -> bool
+        {
+            if (index == movable.size()) return true;
+            if (branches >= 64) return false;
+            Player* member = movable[index];
+            uint8 const role = RoleOf(member,boss);
+            float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+            uint32 rejected[6] = {};
+            auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
+            auto valid = [&](float x, float y, float& z) -> bool
+            {
+                float const bd = Dist2d(x, y, boss->GetPositionX(), boss->GetPositionY());
+                if (bd < rule.rangedBossDistance || bd > LEASH_DIST) return reject(0);
+                if (!TerrainOK(map, cz, x, y, z)
+                    || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)
+                    || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
+                    || !PathSafeFromHazards(member, cx, cy, cz, x, y, z)) return reject(1);
+                Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, boss);
+                if (!target) return reject(2);
+                float tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
+                if (role == ROLE_HEALER && tank)
+                { Slot const s = position(tank); tx = s.x; ty = s.y; tz = s.z; }
+                float const range = UsableCombatRange(member, target, role);
+                float const dx = x-tx, dy = y-ty, dz = z-tz;
+                if (dx*dx+dy*dy+dz*dz > range*range
+                    || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false)) return reject(2);
+                for (Player* other : members)
+                {
+                    if (other == member || pending.count(other->GetGUIDLow())) continue;
+                    Slot const s = position(other);
+                    if (Dist2d(x,y,s.x,s.y) < rule.separation) return reject(3);
+                    // Every candidate preserves actual healing coverage, including
+                    // both final support slots and still-unmoved party members.
+                    Player* healer = role == ROLE_HEALER ? member : (PlayerbotAI::IsHeal(other) ? other : nullptr);
+                    if (!healer) continue;
+                    float const hr = UsableCombatRange(healer, role == ROLE_HEALER ? other : member, ROLE_HEALER);
+                    float const hx = x-s.x, hy = y-s.y, hz = z-s.z;
+                    if (hx*hx+hy*hy+hz*hz > hr*hr
+                        || !map->IsInLineOfSight(x,y,z+1.5f,s.x,s.y,s.z+1.5f,false)) return reject(4);
+                }
+                if (Dist2d(cx,cy,x,y) > 0.1f)
+                {
+                    PathFinder path(member);
+                    if (!path.calculate(x,y,z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return reject(5);
+                    auto const& points = path.getPath();
+                    if (points.size() < 2 || (points.back()-G3D::Vector3(x,y,z)).squaredLength() > 0.0625f) return reject(5);
+                    for (size_t i=1; i<points.size(); ++i)
+                    {
+                        if (!PathSafeFromHazards(member,points[i-1].x,points[i-1].y,points[i-1].z,
+                            points[i].x,points[i].y,points[i].z)) return false;
+                        uint32 const samples = std::max(1u,uint32(std::ceil((points[i]-points[i-1]).length()/0.5f)));
+                        for (uint32 j=0;j<=samples;++j)
+                        {
+                            auto const p = points[i-1]+(points[i]-points[i-1])*(float(j)/float(samples));
+                            if (!SafeFromIdleHostiles(leader,p.x,p.y,hostiles)) return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            std::vector<Slot> candidates;
+            auto add = [&](float x,float y,float z)
+            {
+                if (!valid(x,y,z)) return;
+                Slot slot; slot.guid=member->GetGUIDLow(); slot.role=role; slot.x=x; slot.y=y; slot.z=z;
+                for (Slot const& old : candidates)
+                    if (Dist2d(x,y,old.x,old.y) < 2.0f) return;
+                candidates.push_back(slot);
+            };
+            auto tryCandidate = [&](Slot const& candidate) -> bool
+            {
+                if (++branches > 64) return false;
+                pending.erase(member->GetGUIDLow());
+                plan.slots.push_back(candidate);
+                if (place(index+1)) return true;
+                plan.slots.pop_back();
+                pending.insert(member->GetGUIDLow());
+                return false;
+            };
+            add(cx,cy,cz);
+            if (!candidates.empty() && tryCandidate(candidates.back())) return true;
+            size_t const currentCount=candidates.size();
+            for (Slot const& old : previous.slots)
+                if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
+            if (candidates.size()>currentCount && tryCandidate(candidates.back())) return true;
+            size_t const checked=candidates.size();
+            for (float radius=0.75f; radius<=40.0f && candidates.size()<12; radius+=0.75f)
+            {
+                size_t const ringStart=candidates.size();
+                for (int direction=0;direction<48;++direction)
+                {
+                    float const a=float(direction)*6.2831853f/48.0f;
+                    add(cx+radius*cosf(a),cy+radius*sinf(a),cz);
+                    if (candidates.size()>=12) break;
+                }
+                if (rule.preferWall)
+                    std::stable_sort(candidates.begin()+ringStart,candidates.end(),[&](Slot const& a,Slot const& b)
+                    {
+                        auto backed=[&](Slot const& s)
+                        {
+                            float const d=std::max(0.1f,Dist2d(s.x,s.y,boss->GetPositionX(),boss->GetPositionY()));
+                            return WallAt(map,s.x,s.y,s.z,(s.x-boss->GetPositionX())/d,(s.y-boss->GetPositionY())/d);
+                        };
+                        return backed(a) && !backed(b);
+                    });
+            }
+            for (size_t i=checked;i<candidates.size();++i)
+            {
+                if (branches>=64) break;
+                if (tryCandidate(candidates[i])) return true;
+            }
+            if (std::getenv("PB_TACTIC_TRACE"))
+                sLog.outError("[TACTICAL-SPREAD] bot=%s guid=%u role=%u found=0 candidates=%u branches=%u reject=%u/%u/%u/%u/%u/%u",
+                    member->GetName(),member->GetGUIDLow(),uint32(role),uint32(candidates.size()),branches,
+                    rejected[0],rejected[1],rejected[2],rejected[3],rejected[4],rejected[5]);
+            return false;
+        };
+        (void)place(0);
+        plan.tacticalSpread = true;
     }
 
     inline bool Compute(Player* leader)
@@ -2222,8 +2398,15 @@ namespace partypos
             plan.slots = dispersed;
         }
 
+        encountertactics::Rule const tactics = encountertactics::For(map->GetId(), danger->GetEntry());
+        ApplyTacticalSpread(leader, danger, tank, members, plan, tactics);
+
         if (plan.slots.empty())
+        {
+            std::scoped_lock lock(PlanMutex());
+            Plans().erase(groupId);
             return false;
+        }
 
         {
             std::scoped_lock lock(PlanMutex());
@@ -2247,7 +2430,8 @@ namespace partypos
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->IsInWorld() || !member->GetPlayerbotAI())
+            if (!member || !member->IsInWorld() || !member->IsAlive() || member->HasCharmer()
+                || !member->IsInMap(bot) || !member->GetPlayerbotAI())
                 continue;
             if (!leaderGuid || member->GetGUIDLow() < leaderGuid)
                 leaderGuid = member->GetGUIDLow();
