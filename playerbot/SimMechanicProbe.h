@@ -254,11 +254,12 @@ namespace simmechanic
             if (!kept) return "pre-entry clean pending original spawn update; no teleport";
             if (kept!=1) return "pre-entry clean requires exactly one original living boss";
             for (Creature* creature : creatures)
-                if (creature!=preserved) { creature->ForcedDespawn(); ++removed; }
+                if (creature!=preserved && creature->IsAlive()) { creature->ForcedDespawn(); ++removed; }
             uint32 residual=0;
             for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
                 if (it->second && it->second!=preserved && it->second->IsAlive()) ++residual;
             if (residual || !preserved->IsAlive()) return "pre-entry clean refuses residual creatures or missing living boss; no teleport";
+            if (removed) return "pre-entry clean pending original spawn update; no teleport";
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
                 return "pre-entry clean instance binding failed";
             prepared.erase(leader->GetGUIDLow());
