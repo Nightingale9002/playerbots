@@ -83,6 +83,9 @@ namespace ai { namespace pullback
         return true;
     }
 
+    // Passive, stationary, non-melee encounter objects are not proximity adds.
+    // Their damaging spells/auras remain subject to the independent hazard layer.
+    bool NeedsAggroClearance(Unit* unit);
     void Started(Player* bot, Unit* target);
     bool Active(Player* bot);
     bool Returning(Player* bot);

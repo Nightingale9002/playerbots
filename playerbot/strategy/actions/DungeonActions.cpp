@@ -16,13 +16,13 @@ using namespace ai;
 
 namespace
 {
-    bool EscapeRouteSafe(WorldPosition const& from, WorldPosition const& to,
+    bool EscapeRouteSafe(Player* bot, WorldPosition const& from, WorldPosition const& to,
         std::list<HazardPosition> const& hazards)
     {
         for (HazardPosition const& hazard : hazards)
         {
             if (hazard.first.getMapId() != from.getMapId()) continue;
-            float const radius = hazard.second + 0.75f;
+            float const radius = partypos::HazardAvoidanceRadius(bot, hazard.second);
             float previous = partypos::Dist2d(from.getX(), from.getY(), hazard.first.getX(), hazard.first.getY());
             bool outside = previous >= radius;
             for (int step = 1; step <= 12; ++step)
@@ -47,7 +47,7 @@ namespace
         G3D::Vector3 const& end = path.back();
         for (HazardPosition const& hazard : hazards)
             if (hazard.first.getMapId() == bot->GetMapId()
-                && partypos::Dist2d(end.x, end.y, hazard.first.getX(), hazard.first.getY()) < hazard.second + 0.75f)
+                && partypos::Dist2d(end.x, end.y, hazard.first.getX(), hazard.first.getY()) < partypos::HazardAvoidanceRadius(bot, hazard.second))
                 return false;
 
         for (size_t i = 1; i < path.size(); ++i)
@@ -57,7 +57,7 @@ namespace
             for (HazardPosition const& hazard : hazards)
                 if (hazard.first.getMapId() == bot->GetMapId()
                     && !pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
-                        hazard.first.getX(), hazard.first.getY(), hazard.second + 0.75f))
+                        hazard.first.getX(), hazard.first.getY(), partypos::HazardAvoidanceRadius(bot, hazard.second)))
                     return false;
 
             // Check both feet and body: head-height LOS alone can pass over a
@@ -101,8 +101,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
     for (const HazardPosition& hazard : hazards)
     {
         const WorldPosition& hazardPosition = hazard.first;
-        const float distance = bot->GetDistance(hazardPosition.getX(), hazardPosition.getY(), hazardPosition.getZ());
-        if (distance <= hazard.second && distance < closestHazardDistance)
+        if (hazardPosition.getMapId() != bot->GetMapId()) continue;
+        const float distance = partypos::Dist2d(bot->GetPositionX(), bot->GetPositionY(), hazardPosition.getX(), hazardPosition.getY());
+        if (distance <= partypos::HazardAvoidanceRadius(bot, hazard.second) && distance < closestHazardDistance)
         {
             closestHazardDistance = distance;
             closestHazard = &hazard;
@@ -112,7 +113,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
     if (closestHazard)
     {
         // Check if the bot is inside the closest hazard
-        const float hazardRadius = closestHazard->second;
+        const float hazardRadius = partypos::HazardAvoidanceRadius(bot, closestHazard->second);
         if (closestHazardDistance <= hazardRadius)
         {
             // [BOT-METRICS 2026-10-17] 记一次"被地面技覆盖"（= 需要躲），用于量化躲地板能力。
@@ -171,7 +172,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     if (onFloor) point.setZ(ground);
 
                     // Exit the current floor hazard without entering another one.
-                    if (onFloor && !IsHazardNearby(point, hazards) && EscapeRouteSafe(origin, point, hazards)
+                    if (onFloor && !IsHazardNearby(point, hazards) && EscapeRouteSafe(bot, origin, point, hazards)
                         && partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
                             point.getX(), point.getY(), point.getZ()))
                     {
@@ -236,10 +237,11 @@ bool MoveAwayFromHazard::IsHazardNearby(const WorldPosition& point, const std::l
 {
     for (const HazardPosition& hazard : hazards)
     {
-        const float hazardRange = hazard.second;
+        if (hazard.first.getMapId() != point.getMapId()) continue;
+        const float hazardRange = partypos::HazardAvoidanceRadius(bot, hazard.second);
         const WorldPosition& hazardPosition = hazard.first;
-        const float distance = point.distance(hazardPosition);
-        if (distance < hazardRange + 0.75f)
+        const float distance = partypos::Dist2d(point.getX(), point.getY(), hazardPosition.getX(), hazardPosition.getY());
+        if (distance <= hazardRange)
         {
             return true;
         }
@@ -438,10 +440,11 @@ bool MoveAwayFromCreature::IsHazardNearby(const WorldPosition& point, const std:
 {
     for (const HazardPosition& hazard : hazards)
     {
-        const float hazardRange = hazard.second;
+        if (hazard.first.getMapId() != point.getMapId()) continue;
+        const float hazardRange = partypos::HazardAvoidanceRadius(bot, hazard.second);
         const WorldPosition& hazardPosition = hazard.first;
-        const float distance = point.distance(hazardPosition);
-        if (distance < hazardRange)
+        const float distance = partypos::Dist2d(point.getX(), point.getY(), hazardPosition.getX(), hazardPosition.getY());
+        if (distance <= hazardRange)
         {
             return true;
         }

@@ -17,11 +17,12 @@ Hazard::Hazard()
 
 }
 
-Hazard::Hazard(const WorldPosition& inPosition, uint64 inExpiration, float inRadius)
+Hazard::Hazard(const WorldPosition& inPosition, uint64 inExpiration, float inRadius, bool inBodyIncluded)
 : position(inPosition)
 , expirationTime(time(0) + inExpiration)
 , guid(ObjectGuid())
 , radius(inRadius)
+, bodyIncluded(inBodyIncluded)
 , hazardNavmeshArea(14)
 , previousNavmeshArea(11)
 {
@@ -38,6 +39,11 @@ Hazard::Hazard(const ObjectGuid& inGuid, uint64 inExpiration, float inRadius, ui
 , previousNavmeshArea(11)
 {
 
+}
+
+float Hazard::GetCenterRadius(Player* bot) const
+{
+    return radius + ((!bodyIncluded && bot) ? bot->GetObjectBoundingRadius() : 0.0f);
 }
 
 bool Hazard::operator==(const Hazard& other) const
@@ -148,7 +154,7 @@ std::list<HazardPosition> HazardsValue::Calculate()
             WorldPosition hazardPosition;
             if (hazard.GetPosition(ai, hazardPosition))
             {
-                hazards.emplace_back(std::make_pair(hazardPosition, hazard.GetRadius()));
+                hazards.emplace_back(std::make_pair(hazardPosition, hazard.GetCenterRadius(bot)));
                 validHazard = true;
             }
         }

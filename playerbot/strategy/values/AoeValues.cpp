@@ -346,7 +346,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     {
         // 过期时间给足：动态对象本身消失时 Hazard::IsValid() 会失败并被自动清掉，
         //   Hazard 构造里的 expirationTime 参数是**相对秒数**（内部会 + time(0)）。
-        Hazard hazard(circle.center, 15, circle.radius);
+        Hazard hazard(circle.center, 15, circle.radius, true);
 
         // 这里是 static 成员函数，SET_AI_VALUE 宏依赖类内的 `context` 成员 ⇒ 必须显式取 context。
         ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
@@ -399,7 +399,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     radius = std::max(radius, GetSpellRadius(r));
             }
             if (radius <= 0.0f) continue;
-            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", Hazard(guid, 2, radius + 0.75f));
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", Hazard(guid, 2, radius));
             ++registered;
         }
     }
@@ -473,7 +473,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                 }
             }
             if (radius <= 0.0f) continue;
-            Hazard hazard(enemy->GetObjectGuid(), 2, radius + 0.75f, aura->Id);
+            Hazard hazard(enemy->GetObjectGuid(), 2, radius, aura->Id);
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
         }

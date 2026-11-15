@@ -194,8 +194,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         Player* mate = ref->getSource();
         if (!mate || mate == bot || !mate->IsAlive() || !mate->IsInMap(bot) || PlayerbotAI::IsTank(mate)) continue;
         for (Unit* enemy : mate->getAttackers())
-            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate && enemy->CanReachWithMeleeAttack(mate))
-                return false; // Resume the retained request after rescue; do not pin the tank.
+            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate)
+                return false; // Ranged attacks also require rescue; do not wait for melee contact.
     }
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)

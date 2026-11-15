@@ -8,13 +8,14 @@ namespace ai
     {
     public:
         Hazard();
-        Hazard(const WorldPosition& position, uint64 expiration, float radius);
+        Hazard(const WorldPosition& position, uint64 expiration, float radius, bool bodyIncluded = false);
         Hazard(const ObjectGuid& guid, uint64 expiration, float radius, uint32 requiredAura = 0);
         bool operator==(const Hazard& other) const;
         bool operator<(const Hazard& other) const;
 
         bool GetPosition(PlayerbotAI* ai, WorldPosition& outPosition);
         float GetRadius() const { return radius; }
+        float GetCenterRadius(Player* bot) const;
 
         bool IsValid(PlayerbotAI* ai) const;
         bool IsExpired() const;
@@ -30,13 +31,15 @@ namespace ai
         time_t expirationTime;
         ObjectGuid guid;
         float radius;
+        bool bodyIncluded = false;
         uint32 requiredAura = 0;
 
         uint32 hazardNavmeshArea;
         uint32 previousNavmeshArea;
     };
 
-    // Hazard position, Hazard radius
+    // Hazard position and effective bot-centre radius; body is included once,
+    // movement policy adds its exit margin separately.
     typedef std::pair<WorldPosition, float> HazardPosition;
 
     // DO NOT USE. Value to store hazards which the bot must avoid when moving around

@@ -27,6 +27,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "MotionGenerators/PathFinder.h"
 #include "playerbot/QuagmirranGeometry.h"
 #include "playerbot/EncounterStrategy.h"
 #include "playerbot/AuraHazardRules.h"
@@ -617,7 +618,8 @@ namespace partypos
             return false;
         for (Unit* unit : idle)
         {
-            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat())
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
+                || !ai::pullback::NeedsAggroClearance(unit))
                 continue;
             float safe = unit->GetCombatReach() + IDLE_MOB_MARGIN;
             if (Dist2d(x, y, unit->GetPositionX(), unit->GetPositionY()) < safe)
@@ -628,6 +630,14 @@ namespace partypos
 
     // 附近敌对单位扫描（只取"未参战"的用于安全距离；参战的由触发链路处理）
     // ---- 硬约束：当前地面 AOE（hazards）不能站、不能穿 -----------------------
+    inline float HazardAvoidanceRadius(Player* bot, float radius)
+    {
+        // HazardPosition already includes the bot body (or the core's larger
+        // persistent-aura retention reach). Do not inflate it a second time.
+        (void)bot;
+        return radius + HAZARD_MARGIN;
+    }
+
     inline bool SafeFromHazards(Player* bot, float x, float y)
     {
         if (!bot)
@@ -643,7 +653,7 @@ namespace partypos
         {
             if (hp.first.mapid != bot->GetMapId())
                 continue;
-            if (Dist2d(x, y, hp.first.coord_x, hp.first.coord_y) < hp.second + HAZARD_MARGIN)
+            if (Dist2d(x, y, hp.first.coord_x, hp.first.coord_y) <= HazardAvoidanceRadius(bot, hp.second))
                 return false;
         }
         return true;
@@ -1132,6 +1142,7 @@ namespace partypos
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
         std::list<Unit*> const hostiles = ScanHostiles(member, 40.0f);
+        unsigned detourChecks = 0;
         auto usable = [&](float px, float py, float& pz) -> bool
         {
             float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
@@ -1142,8 +1153,6 @@ namespace partypos
                 || !SlotHasLosTo(target, member->GetMap(), px, py, pz)
                 || !SafeFromIdleHostiles(member, px, py, hostiles)
                 || !SafeFromHazards(member, px, py)
-                || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
-                || !PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
                 || !ai::pullback::MoveAllowed(member, px, py, pz)) return false;
             if (center3d)
             {
@@ -1162,11 +1171,35 @@ namespace partypos
                     AvoidMaskFor(target->GetEntry()), sx, sy);
                 if (Dist2d(px, py, sx, sy) > 0.05f) return false;
             }
-            for (int sample = 1; sample <= 8; ++sample)
+            bool straightSafe = PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
+                && PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz);
+            for (int sample = 1; sample <= 8 && straightSafe; ++sample)
             {
                 float const fraction = float(sample) / 8.0f;
-                if (!SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
-                    cy + (py - cy) * fraction, hostiles)) return false;
+                straightSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
+                    cy + (py - cy) * fraction, hostiles);
+            }
+            if (straightSafe) return true;
+            // A blocked chord does not mean that the enemy is unreachable.
+            // Admit a real navmesh detour only after checking every path segment.
+            if (++detourChecks > 16) return false;
+            PathFinder finder(member);
+            if (!finder.calculate(px, py, pz)
+                || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
+            auto const& path = finder.getPath();
+            if (path.size() < 2 || (path.back() - G3D::Vector3(px, py, pz)).squaredLength() > 0.25f) return false;
+            for (size_t i = 1; i < path.size(); ++i)
+            {
+                auto const& a = path[i - 1];
+                auto const& b = path[i];
+                if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z)) return false;
+                unsigned const samples = std::max(1u, unsigned(std::ceil((b - a).length() * 2.0f)));
+                for (unsigned n = 0; n <= samples; ++n)
+                {
+                    float const fraction = float(n) / float(samples);
+                    if (!SafeFromIdleHostiles(member, a.x + (b.x - a.x) * fraction,
+                        a.y + (b.y - a.y) * fraction, hostiles)) return false;
+                }
             }
             return true;
         };

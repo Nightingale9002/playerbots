@@ -2335,6 +2335,70 @@ namespace
     // [2026-10-29 诊断结论] 原来只判 IsSpellReady 就放，失败也照样每 tick 重试（怒气不够、目标闪避条件、
     //   移动中读条被静默取消…），统计里就出现 "40 秒 1204 次施法"。现在：①先跑一遍完整的 CanCastSpell
     //   （Spell::CheckCast 的怒气/射程/朝向/条件都算上）；②失败按 globalCoolDown 退避，别死循环重试。
+    // Area admission must inspect the footprint, including enemies omitted from
+    // attack candidates because they are sheeped. Never change core damage/CC rules.
+    bool MageAreaSafe(PlayerbotAI* ai, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
+    {
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (bot->getClass() != CLASS_MAGE || !spell || IsPositiveSpell(id)
+            || !IsAreaOfEffectSpell(spell)) return true;
+        float radius = 0.0f;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+        bot->ApplySpellMod(id, SPELLMOD_RADIUS, radius);
+        if (radius <= 0.0f) return false;
+        std::list<Unit*> units;
+        float const scan = bot->GetDistance(x, y, z) + radius + 5.0f;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+        Cell::VisitAllObjects(bot, searcher, scan);
+        for (Unit* enemy : units)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot)
+                || !sServerFacade.IsHostileTo(bot, enemy)
+                || enemy->GetDistance(x, y, z) > radius) continue;
+            if (enemy->IsPolymorphed() || enemy->HasBreakableByDamageCrowdControlAura()) return false;
+            if (dpsfsm::SkipEngine(bot->GetGUIDLow())
+                || !AttackAction::ShouldControlThreat(ai, bot, enemy)) continue;
+            if (AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
+            if (!reserveDamage) continue;
+            float extraThreat = 0.0f;
+            auto addDamage = [&](SpellEntry const* damageSpell, SpellEffectIndex effect, int ticks, bool periodic)
+            {
+                int32 const base = damageSpell->CalculateSimpleValue(effect)
+                    + std::max(0, damageSpell->EffectDieSides[effect] - 1);
+                uint32 const hit = bot->SpellDamageBonusDone(enemy, GetSpellSchoolMask(damageSpell), damageSpell,
+                    effect, uint32(std::max(0, base)), periodic ? DOT : SPELL_DIRECT_DAMAGE);
+                extraThreat += float(hit) * float(ticks) * sSpellMgr.GetSpellThreatMultiplier(damageSpell)
+                    * bot->ApplyTotalThreatModifier(1.0f, GetSpellSchoolMask(damageSpell))
+                    * bot->GetCritMultiplier(GetSpellSchoolMask(damageSpell), 0, damageSpell, false);
+            };
+            for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            {
+                SpellEffectIndex const effect = SpellEffectIndex(i);
+                int const ticks = spell->EffectAmplitude[i]
+                    ? std::max(1, GetSpellDuration(spell) / int32(spell->EffectAmplitude[i])) : 1;
+                bool const periodic = spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_DAMAGE;
+                if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE || periodic)
+                    addDamage(spell, effect, periodic ? ticks : 1, periodic);
+                // Blizzard's channel periodically triggers a separate damage spell.
+                // Its parent has no damage effect, so budgeting only the parent is zero.
+                if (spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                {
+                    SpellEntry const* child = sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[i]);
+                    if (!child) return false;
+                    for (int j = 0; j < MAX_EFFECT_INDEX; ++j)
+                        if (child->Effect[j] == SPELL_EFFECT_SCHOOL_DAMAGE)
+                            addDamage(child, SpellEffectIndex(j), ticks, false);
+                }
+            }
+            float const predicted = enemy->getThreatManager().getThreat(bot) + extraThreat;
+            float const tank = ThreatValue::GetTankThreat(ai, enemy);
+            if (tank > 0.0f && predicted >= tank * 0.8f) return false;
+        }
+        return true;
+    }
+
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target, Unit* selfTarget = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
@@ -2353,6 +2417,8 @@ namespace
             return false;
 
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        if (!MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
+            return false;
 
         // [2026-10-31 根因] `PlayerbotAI::CastSpellBody` 里有一段：
         //     if (!IsInFront(bot, faceTo, ...)) { SetFacingTo(bot, faceTo);
@@ -3085,6 +3151,7 @@ namespace
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 id = SpellId(ai, s.bot, m, name);
+        if (!MageAreaSafe(ai, s.bot, id, x, y, z)) return false;
         if (!Ready(s.bot, id))
             return false;
 
@@ -3118,6 +3185,7 @@ namespace
     bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (!MageAreaSafe(ai, s.bot, spellId, x, y, z)) return false;
         if (!Ready(s.bot, spellId))
             return false;
 
@@ -3705,6 +3773,7 @@ namespace
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 const id = SpellId(ai, s.bot, m, name);
+        if (!MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ())) return false;
         if (!Ready(s.bot, id))
             return false;
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
@@ -5559,7 +5628,7 @@ namespace ai
     //   `aoe_blizzard=0` 可整体关掉。
     bool AoeWantBlizzard(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (TP(m, "aoe_blizzard", 1.0) < 1.0)
+        if (TP(m, "aoe_blizzard", 1.0) < 1.0 || s.dist < 15.0f)
             return false;
         if (s.dist > float(TP(m, "aoe_melee_range", 10.0)))
             return true;
@@ -5709,6 +5778,14 @@ namespace ai
                     && CastIdAt(ai, m, s, blizzardId, s.target->GetPositionX(),
                         s.target->GetPositionY(), s.target->GetPositionZ()))
                     return ai::dpsfsm::TickResult::Acted;
+                if (!slowing && wantBlizzard && ScanSpellbookByName(s.bot, "Improved Blizzard"))
+                {
+                    uint32 const low = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
+                    if (low && low != blizzardId && CastIdAt(ai, m, s, low,
+                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ()))
+                        return ai::dpsfsm::TickResult::Acted;
+                }
+                if (threat == ThreatLevel::Wait) return HoldWait(m, "threat-wait");
                 if (s.moving && CastFirst(ai, m, s, { "ice lance" }))
                     return ai::dpsfsm::TickResult::Acted;
                 return FsmResult(CastFirst(ai, m, s, { "frostbolt" }));
@@ -6513,12 +6590,18 @@ namespace ai
             maximum = std::max(5.0f, range - 0.75f) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
             if (bot->getClass() == CLASS_WARLOCK)
                 maximum = partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
+            if (bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost
+                && TP(m, "aoe_blizzard", 1.0) >= 1.0
+                && CountEngagedHostilesNear(ai, bot, 30.0f) >= AoEPack(m))
+                minimum = std::min(maximum - 1.0f, 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius());
         }
+        bool const tooClose = minimum > 0.0f
+            && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
             : bot->getClass() == CLASS_WARLOCK
                 ? bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() <= maximum
                 : bot->GetDistance(target) <= maximum - bot->GetObjectBoundingRadius() - target->GetObjectBoundingRadius();
-        if (inRange && bot->IsWithinLOSInMap(target, true)) return false;
+        if (inRange && !tooClose && bot->IsWithinLOSInMap(target, true)) return false;
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
@@ -14846,6 +14929,48 @@ namespace ai
         return true;
     }
 
+    // Rescue movement keeps the combat focus until a safe path is admitted.
+    // A failed taunt must not fall back to attacking the old, already-held mob.
+    bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
+    {
+        Player* bot = s.bot;
+        if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)) return false;
+        if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
+        {
+            if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
+            return false;
+        }
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || partypos::TankWallAssigned(bot) || partypos::TrackedConeEnemy(bot)
+            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || bot->HasAura(29768)) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            return bot->IsMoving();
+        m->hunterRangeMoveAt = now ? now : 1;
+        float x, y, z;
+        float const reach = bot->GetCombinedCombatReach(target, true) * 0.9f;
+        if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z)
+            || !ai::pullback::MoveAllowed(bot, x, y, z))
+        {
+            time_t const stamp = time(nullptr);
+            if (!m->lastCloseTry || stamp - m->lastCloseTry >= 5)
+            {
+                m->lastCloseTry = stamp;
+                auto const* pull = ai::pullback::Inspect(bot);
+                sLog.outError("[DPSFSM-TANK-MOVE] bot=%s target=%u rescue=%d dist=%.1f los=%d phase=no-safe-position pullback=%d scanned=%u routesKnown=%d obstacles=%u",
+                    bot->GetName(), target->GetGUIDLow(), rescue ? 1 : 0, bot->GetDistance(target),
+                    bot->IsWithinLOSInMap(target, true) ? 1 : 0, pull ? 1 : 0,
+                    pull ? pull->scanned : 0, pull && pull->routesKnown ? 1 : 0,
+                    pull ? uint32(pull->obstacles.size()) : 0);
+            }
+            return false;
+        }
+        bot->GetMotionMaster()->Clear(false);
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        return true;
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -15174,6 +15299,10 @@ namespace ai
                 break;
         }
 
+        if (!acted && !survivalNeeded && !needPrep && rescue && tankPickupAdds >= 1.0
+            && TankApproach(ai, m, s, rescue, true))
+            return HoldWait(m, "tank-rescue-approach");
+
         // ---- ③ Maintain：仇恨循环（"其余"那一档；多目标优先群体仇恨）----
         if (st == State::Maintain && !acted)
         {
@@ -15338,6 +15467,9 @@ namespace ai
                 double(bot->GetHealthPercent()), double(m->tankDmgRate), s.engaged30);
             (void)minMine;      // 只做诊断预留（"最少的那只怪有多少仇恨"），不进日志格式
         }
+
+        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, s.target, false))
+            return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是
         //   交回引擎：坦克站在怪堆里等 CD/怒气时，引擎会拿这一手去切姿态（实测一轮
@@ -17592,6 +17724,19 @@ namespace ai
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
                 dpsfsm::SuspendOffense(bot);
 
+            if (bot->getClass() == CLASS_MAGE)
+            {
+                for (CurrentSpellTypes const type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                {
+                    Spell* cast = bot->GetCurrentSpell(type);
+                    if (!cast) continue;
+                    float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+                    if (cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
+                        cast->m_targets.getDestination(x, y, z);
+                    if (!MageAreaSafe(ai, bot, cast->m_spellInfo->Id, x, y, z, false))
+                        bot->InterruptSpell(type, false);
+                }
+            }
             if (TickSurvival(ai)) return true;
             if (healSpec && healingpause::Active(ai))
             {

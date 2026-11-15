@@ -123,13 +123,19 @@ namespace castavoid
         return checked;
     }
 
+    inline float AvoidanceRadius(Player* bot, Threat const& threat)
+    {
+        float const leeway = threat.source->IsMoving() && !threat.source->IsWalking() ? AOE_LEEWAY : 0.0f;
+        return partypos::HazardAvoidanceRadius(bot, threat.rule.radius + leeway + bot->GetObjectBoundingRadius());
+    }
+
     inline bool SafeAt(Player* bot, std::vector<Threat> const& threats, float x, float y, float z)
     {
         for (Threat const& t : threats)
         {
             float const dx = x - t.source->GetPositionX(), dy = y - t.source->GetPositionY(), dz = z - t.source->GetPositionZ();
-            float const radius = t.rule.radius + 1.0f;
-            if (dx * dx + dy * dy + dz * dz >= radius * radius) continue;
+            float const radius = AvoidanceRadius(bot, t);
+            if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
             if (t.rule.cover && SpellCovered(bot, t, x, y, z)) continue;
             return false;
         }
@@ -141,7 +147,8 @@ namespace castavoid
         if (idle)
             for (Unit* unit : *idle)
             {
-                if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()) continue;
+                if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
+                    || !ai::pullback::NeedsAggroClearance(unit)) continue;
                 if (!ai::pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
                     unit->GetPositionX(), unit->GetPositionY(), unit->GetCombatReach() + partypos::IDLE_MOB_MARGIN))
                 { if (failure) *failure = "idle-add"; return false; }
@@ -211,7 +218,7 @@ namespace castavoid
     {
         best.clear(); bestLength = std::numeric_limits<float>::max();
         float maxRadius = 0;
-        for (Threat const& t : threats) maxRadius = std::max(maxRadius, t.rule.radius + 2.0f);
+        for (Threat const& t : threats) maxRadius = std::max(maxRadius, AvoidanceRadius(bot, t) + 0.75f);
         maxRadius = std::min(60.0f, maxRadius);
         float const away = std::atan2(bot->GetPositionY() - threats.front().source->GetPositionY(), bot->GetPositionX() - threats.front().source->GetPositionX());
         for (float r = 0.75f; r <= maxRadius && r <= bestLength + 0.1f; r += 0.75f)
@@ -315,7 +322,7 @@ namespace castavoid
                     auto const idle=partypos::ScanHostiles(member,80.0f);
                     if(!finder.calculate(p.x,p.y,p.z)||(finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))) {valid=false;break;}
                     auto const& path=finder.getPath();
-                    if(path.size()<2 || (path.back()-p).squaredLength()>0.25f || !RemainingPathSafe(member,path,nullptr,&idle)) {valid=false;break;}
+                    if(path.size()<2 || (path.back()-p).squaredLength()>0.25f || !endpointValid(member,path.back()) || !RemainingPathSafe(member,path,nullptr,&idle)) {valid=false;break;}
                 }
             }
             auto const own=plan.destinations.find(bot->GetGUIDLow());
@@ -328,7 +335,7 @@ namespace castavoid
         Player* anchor=healers.empty()?members.front():healers.front();
         float const ax=anchor->GetPositionX(),ay=anchor->GetPositionY(),az=anchor->GetPositionZ();
         float maxRadius=0;
-        for(auto const& t:threats) maxRadius=std::max(maxRadius,t.rule.radius+2.0f);
+        for(auto const& t:threats) maxRadius=std::max(maxRadius,AvoidanceRadius(bot,t)+0.75f);
         maxRadius=std::min(60.0f,maxRadius);
         G3D::Vector3 best;
         float bestCost=std::numeric_limits<float>::max();bool found=false;
@@ -352,7 +359,7 @@ namespace castavoid
                     if(!finder.calculate(p.x,p.y,p.z)||(finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))){valid=false;break;}
                     auto const& path=finder.getPath();
                     auto const idle=partypos::ScanHostiles(member,80.0f);
-                    if(path.size()<2||(path.back()-p).squaredLength()>0.25f||!RemainingPathSafe(member,path,nullptr,&idle)){valid=false;break;}
+                    if(path.size()<2||(path.back()-p).squaredLength()>0.25f||!endpointValid(member,path.back())||!RemainingPathSafe(member,path,nullptr,&idle)){valid=false;break;}
                     float length=0;
                     for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
                     cost+=length;worst=std::max(worst,length);
@@ -480,6 +487,8 @@ namespace castavoid
             {
                 path=finder.getPath();
                 found=path.size()>=2 && (path.back()-groupDestination).squaredLength()<=0.25f
+                    && SafeAt(bot,threats,path.back().x,path.back().y,path.back().z)
+                    && partypos::SafeFromHazards(bot,path.back().x,path.back().y)
                     && RemainingPathSafe(bot,path,nullptr,&idle);
                 length=0;
                 for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();

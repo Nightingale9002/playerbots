@@ -75,7 +75,8 @@ namespace ai { namespace pullback
             for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             {
                 Creature* c = it->second;
-                if (!c || !c->IsAlive() || !c->IsInWorld() || c->IsCritter() || !owner->CanAttack(c)) continue;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || c->IsCritter() || !owner->CanAttack(c)
+                    || !NeedsAggroClearance(c)) continue;
                 if (c == target || (pack && map->GetSpawnManager().GetGroupIdForObject(c->GetObjectGuid()) == pack)
                     || EngagedByParty(owner, c)) continue;
                 Obstacle obstacle;
@@ -259,6 +260,16 @@ namespace ai { namespace pullback
             auto& positions = ai->GetAiObjectContext()->GetValue<PositionMap&>("position")->Get();
             positions["pull"].Set(state.anchor.x, state.anchor.y, state.anchor.z, bot->GetMapId());
         }
+    }
+
+    bool NeedsAggroClearance(Unit* unit)
+    {
+        if (!unit) return false;
+        if (unit->GetTypeId() != TYPEID_UNIT) return true;
+        Creature* creature = static_cast<Creature*>(unit);
+        UnitAI* ai = creature->AI();
+        return creature->IsInCombat() || !ai || ai->GetReactState() != REACT_PASSIVE
+            || ai->IsMeleeEnabled() || ai->IsCombatMovement();
     }
 
     void Started(Player* bot, Unit* target)
