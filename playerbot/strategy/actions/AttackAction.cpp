@@ -316,6 +316,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
         || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
+    if (dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
     if (ai->IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
     Group* group = bot->GetGroup();
     if (!group) return false;

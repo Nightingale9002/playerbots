@@ -1,8 +1,8 @@
 #pragma once
 
 // ---------------------------------------------------------------------------
-// [卡视野点库 2026-10-26 站长口径] 离线预筛一批"贴着墙、怪从别的方向看不见"的点，
-//   存进 ai_playerbot_cover_spot；战斗时不需要现场盲扫，直接从库里挑最合适的点。
+// Legacy precomputed cover points: SIM setup/comparison only.
+// Production neither loads nor selects this database; it uses live geometry.
 //
 // 生成：控制台 `.rndbot sim spots <mapId|all>`（或 `spots rebuild <mapId>`）
 //   ① 用本图路线怪（ai_playerbot_dungeon_route + creature 刷点）的包围盒当扫描范围；
@@ -173,6 +173,7 @@ namespace coverspot
     inline void ScanMap(uint32 mapId, uint32& scanned, uint32& kept, std::string& msg)
     {
         scanned = kept = 0;
+        if (!sPlayerbotAIConfig.simMode) { msg = "离线点库仅用于SIM测试"; return; }
         std::vector<MobRef> mobs;
         CollectMobs(mapId, mobs);
         if (mobs.empty())
@@ -335,6 +336,7 @@ namespace coverspot
 
     inline void EnsureLoaded(uint32 mapId)
     {
+        if (!sPlayerbotAIConfig.simMode) return;
         std::scoped_lock lock(CacheMutex());
         if (LoadedAt().count(mapId))
             return;
@@ -366,6 +368,7 @@ namespace coverspot
     inline bool Find(uint32 mapId, uint16 ord, float nearX, float nearY, float maxDist,
                      float& outX, float& outY, float& outZ)
     {
+        if (!sPlayerbotAIConfig.simMode) return false;
         EnsureLoaded(mapId);
         std::scoped_lock lock(CacheMutex());
         auto it = Cache().find(mapId);

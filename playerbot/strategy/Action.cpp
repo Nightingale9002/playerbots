@@ -94,5 +94,6 @@ Value<ObjectGuid>* Action::GetTargetValue()
 
 Unit* Action::GetTarget()
 {
-    return bot->GetPlayerbotAI()->GetUnit(GetTargetValue()->Get());
+    Value<ObjectGuid>* targetValue = GetTargetValue();
+    return targetValue ? bot->GetPlayerbotAI()->GetUnit(targetValue->Get()) : nullptr;
 }

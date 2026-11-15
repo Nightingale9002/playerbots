@@ -362,7 +362,7 @@ bool ReturnToPullPositionAction::isPossible()
         if (strategy && strategy->HasPullStarted())
         {
             Unit* target = strategy->GetTarget();
-            if (target)
+            if (target && partypos::EngagedByParty(bot, target))
             {
                 if (target->GetTarget() == bot)
                 {

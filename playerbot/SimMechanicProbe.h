@@ -4,8 +4,16 @@
 // Public-map probes isolate recognition/priority; they are not dungeon acceptance.
 #include "playerbot/strategy/values/HazardsValue.h"
 #include "playerbot/BotSpecialization.h"
+#include "playerbot/PullbackSafety.h"
+#include "playerbot/AuraHazardRules.h"
+#include "playerbot/CastAvoidance.h"
+#include <sstream>
+#include <limits>
 #include "Groups/Group.h"
 #include "Entities/Totem.h"
+#include "Entities/GameObject.h"
+#include "Server/WorldSession.h"
+#include "Server/Opcodes.h"
 #include "Movement/MoveSpline.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Grids/GridNotifiers.h"
@@ -17,6 +25,7 @@ namespace simmechanic
     struct Probe
     {
         ObjectGuid boss;
+        bool nativeSpawn = false;
         uint32 started = 0;
         float x = 0, y = 0, z = 0;
         uint64 taken = 0, dealt = 0, casts = 0;
@@ -52,6 +61,7 @@ namespace simmechanic
             static_cast<unsigned long long>(casts - p.casts), target ? target->GetEntry() : 0, uint32(bot->IsMoving()));
         Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         Spell* enemyCast = boss ? boss->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+        if (!enemyCast && boss) enemyCast = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         if (boss)
         {
             Totem* air = bot->GetTotem(TOTEM_SLOT_AIR);
@@ -79,6 +89,37 @@ namespace simmechanic
             static_cast<unsigned long long>(bot->botDamageTaken - p.taken), uint32(bot->IsInCombat()), cast ? cast->m_spellInfo->Id : 0,
             uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), uint32(hazards.size()), uint32(unsafe), boss ? boss->GetEntry() : 0,
             enemyCast ? enemyCast->m_spellInfo->Id : 0);
+        for (auto const& rule : aurahazard::Rules(bot->GetMapId()))
+            if (SpellAuraHolder const* holder = bot->GetSpellAuraHolder(rule.aura))
+            {
+                if (holder->GetCasterGuid().GetEntry() != rule.boss) continue;
+                float nearest = 9999.0f;
+                uint32 nearby = 0;
+                if (Group* group = bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* member = ref->getSource();
+                        if (!member || member == bot || !member->IsAlive() || !member->IsInMap(bot)) continue;
+                        float const distance = std::sqrt(bot->GetDistance(member, true, DIST_CALC_NONE));
+                        nearest = std::min(nearest, distance);
+                        if (distance <= rule.radius + member->GetCombatReach()) ++nearby;
+                    }
+                sLog.outError("[MECHCHECK-AURA] ms=%u guid=%u aura=%u remainingMs=%d radius=%.2f nearestAlly=%.2f exposedAllies=%u",
+                    WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), rule.aura,
+                    holder->GetAuraDuration(), rule.radius, nearest, nearby);
+            }
+        if (auto const* pullback = ai::pullback::Inspect(bot))
+        {
+            uint32 invalid = 0;
+            uint64 firstInvalid = 0;
+            for (auto const& patrol : pullback->patrols)
+                if (!patrol.second.valid) { ++invalid; if (!firstInvalid) firstInvalid = patrol.first; }
+            ai::pullback::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+            sLog.outError("[MECHCHECK-PULLBACK] ms=%u guid=%u routesKnown=%u geometryClear=%u obstacles=%u patrols=%u invalid=%u firstInvalid=" UI64FMTD,
+                WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(pullback->routesKnown),
+                uint32(ai::pullback::Clear(here, pullback->obstacles)), uint32(pullback->obstacles.size()),
+                uint32(pullback->patrols.size()), invalid, firstInvalid);
+        }
         for (uint32 entry : {17662u, 20481u})
         {
             std::list<Unit*> units;
@@ -109,7 +150,11 @@ namespace simmechanic
                     if (unit && unit->IsCreature() && static_cast<Creature*>(unit)->GetSpawnerGuid() == it->second.boss)
                         static_cast<Creature*>(unit)->ForcedDespawn();
             }
-            if (boss) boss->ForcedDespawn();
+            if (boss)
+            {
+                if (!it->second.nativeSpawn) boss->ForcedDespawn();
+                else if (boss->IsAlive() && boss->IsInCombat()) boss->AI()->EnterEvadeMode();
+            }
             Probes().erase(it);
         }
         bot->CombatStop(true);
@@ -122,8 +167,10 @@ namespace simmechanic
 
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z)
     {
-        if (members.size() != 5 || (map != 555 && map != 556) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-            return "mechanic stage requires exactly five members and map555/556";
+        MapEntry const* mapEntry = sMapStore.LookupEntry(map);
+        if (members.size() != 5 || !mapEntry || !mapEntry->IsNonRaidDungeon()
+            || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+            return "mechanic stage requires exactly five members and a non-raid dungeon";
         std::set<uint32> unique;
         for (Player* member : members)
         {
@@ -156,9 +203,416 @@ namespace simmechanic
         return "mechanic five-member stage pending real teleport acknowledgments";
     }
 
+    // Resolve the live native object, preserving DB spawn groups / instance GUIDs.
+    // Dynamic event children are found by their actual normal/heroic identity.
+    inline Creature* NativeCreature(Player* observer, uint32 entry)
+    {
+        uint32 heroic = 0;
+        if (auto t = WorldDatabase.PQuery("SELECT HeroicEntry FROM creature_template WHERE Entry=%u", entry))
+            heroic = t->Fetch()[0].GetUInt32();
+        std::list<Unit*> units;
+        MaNGOS::AnyUnitInObjectRangeCheck check(observer, 180.0f);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+        Cell::VisitAllObjects(observer, searcher, 180.0f);
+        Creature* nearest = nullptr;
+        for (Unit* unit : units)
+            if (unit && unit->IsCreature() && unit->IsAlive()
+                && (unit->GetEntry() == entry || (heroic && unit->GetEntry() == heroic)))
+                if (!nearest || observer->GetDistance(unit) < observer->GetDistance(nearest))
+                    nearest = static_cast<Creature*>(unit);
+        return nearest;
+    }
+
+    inline std::vector<Player*> NativeRoster(Player* observer)
+    {
+        std::vector<Player*> members;
+        if (!observer->GetMap()->IsDungeon() || observer->GetMap()->IsRaid()
+            || !observer->GetGroup() || observer->GetGroup()->GetMembersCount() != 5) return members;
+        uint32 mapPlayers = 0;
+        for (auto const& ref : observer->GetMap()->GetPlayers())
+            if (ref.getSource())
+            {
+                if (!ref.getSource()->GetPlayerbotAI()) return {};
+                ++mapPlayers;
+            }
+        if (mapPlayers != 5) return {};
+        for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(observer)
+                || member->IsBeingTeleported() || !member->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(member)
+                || member->GetPlayerbotAI()->HasRealPlayerMaster()) return {};
+            members.push_back(member);
+        }
+        return members;
+    }
+
+    inline bool NativeEngage(Player* leader, Creature* target, std::vector<Player*> const& members)
+    {
+        if (!target || target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER | UNIT_FLAG_UNTARGETABLE | UNIT_FLAG_UNINTERACTIBLE))
+            return false; // The original event/intro owns activation; never remove flags here.
+        target->SetInCombatWith(leader); leader->SetInCombatWith(target); target->AddThreat(leader, 1.0f);
+        target->AI()->AttackStart(leader);
+        for (Player* member : members)
+        {
+            target->SetInCombatWith(member); member->SetInCombatWith(target);
+            if (member != leader) target->AddThreat(member, 0.01f);
+            member->GetPlayerbotAI()->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+            member->SetSelectionGuid(target->GetObjectGuid());
+            member->Attack(target, member->GetPlayerbotAI()->IsMelee(member));
+        }
+        sLog.outError("[BOSS-SCENE-ENGAGE] leader=%u entry=%u dbguid=%u map=%u inst=%u members=5 nativeAI=1 forcedCast=0 forcedCooldown=0",
+            leader->GetGUIDLow(), target->GetEntry(), target->GetDbGuid(), leader->GetMapId(), leader->GetInstanceId());
+        return true;
+    }
+
+    inline std::string NativeScene(Player* bot, std::vector<std::string> const& args)
+    {
+        auto members = NativeRoster(bot);
+        if (members.size() != 5) return "native scene requires five real public living members in the same non-raid instance";
+        std::string const& mode = args[2];
+        if (args.size() < 4) return "native scene requires a positive creature or gameobject entry";
+        uint32 const entry = uint32(atoi(args[3].c_str()));
+        if (!entry) return "native scene entry must be positive";
+        if (mode == "nativetrigger")
+        {
+            AreaTriggerEntry const* trigger = sAreaTriggerStore.LookupEntry(entry);
+            if (!trigger || !IsPointInAreaTriggerZone(trigger, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 5.0f))
+                return "native scene actor is not inside the original area trigger";
+            WorldPacket packet(CMSG_AREATRIGGER, 4); packet << entry;
+            bot->GetSession()->HandleAreaTriggerOpcode(packet);
+            sLog.outError("[BOSS-SCENE-TRIGGER] leader=%u trigger=%u map=%u inst=%u coreDistanceChecked=1", bot->GetGUIDLow(), entry, bot->GetMapId(), bot->GetInstanceId());
+            return "native scene original area trigger request processed";
+        }
+        if (mode == "nativeuse")
+        {
+            // Use the real object at normal interaction distance. No SetData DONE,
+            // fabricated wave deaths or ability injections are allowed here.
+            GameObject* object = nullptr;
+            MaNGOS::NearestGameObjectEntryInObjectRangeCheck check(*bot, entry, INTERACTION_DISTANCE);
+            MaNGOS::GameObjectLastSearcher<MaNGOS::NearestGameObjectEntryInObjectRangeCheck> searcher(object, check);
+            Cell::VisitGridObjects(bot, searcher, INTERACTION_DISTANCE);
+            if (!object) return "native scene gameobject not in normal interaction range";
+            object->Use(bot);
+            sLog.outError("[BOSS-SCENE-USE] leader=%u entry=%u map=%u inst=%u", bot->GetGUIDLow(), entry, bot->GetMapId(), bot->GetInstanceId());
+            return "native scene used original gameobject";
+        }
+        Creature* creature = NativeCreature(bot, entry);
+        if (!creature) return "native scene creature is not actually present alive in this room";
+        if (mode == "nativeengage")
+        {
+            auto root = Probes().find(bot->GetGUIDLow());
+            if (root == Probes().end() || !root->second.nativeSpawn) return "native engage requires a tracked native scene";
+            return NativeEngage(bot, creature, members) ? "native scene engagement requested" : "native scene activation is still owned by the original event";
+        }
+        if (mode != "nativeboss" && mode != "nativewatch") return "unknown native scene operation";
+        if (mode == "nativeboss")
+            for (Player* member : members)
+                if (member->IsInCombat() || Probes().count(member->GetGUIDLow())) return "native scene start requires idle untracked members";
+        for (Player* member : members)
+        {
+            Probe p; p.boss = creature->GetObjectGuid(); p.nativeSpawn = true;
+            p.started = WorldTimer::getMSTime(); p.x = member->GetPositionX(); p.y = member->GetPositionY(); p.z = member->GetPositionZ();
+            p.taken = member->botDamageTaken; p.dealt = member->botDamageDealt;
+            for (auto const& count : member->botSpellCounts) p.casts += count.second;
+            Probes()[member->GetGUIDLow()] = p;
+        }
+        sLog.outError("[BOSS-SCENE-START] leader=%u entry=%u map=%u inst=%u regular=%u members=5 nativeAI=1 nativeDbGuid=%u forcedCast=0 forcedCooldown=0 hp=%.1f xyz=%.2f,%.2f,%.2f",
+            bot->GetGUIDLow(), creature->GetEntry(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->GetMap()->IsRegularDifficulty()),
+            creature->GetDbGuid(), creature->GetHealthPercent(), creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+        if (mode == "nativeboss")
+        {
+            uint32 const firstTarget = args.size() > 4 ? uint32(atoi(args[4].c_str())) : entry;
+            if (firstTarget) NativeEngage(bot, NativeCreature(bot, firstTarget), members);
+        }
+        for (Player* member : members) Snapshot(member);
+        return "native scene tracked without replacing original actors or changing resources";
+    }
+
+// Insert INSIDE namespace simmechanic. Host includes CastAvoidance.h,
+// PullbackSafety.h, <sstream> at file scope. Explicit SIM command ONLY.
+inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
+{
+    std::ostringstream out;
+    out.setf(std::ios::fixed); out.precision(3);
+    if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap()
+        || !bot->GetPlayerbotAI() || !source || !source->IsInWorld()
+        || !source->IsAlive() || !source->IsInMap(bot)) return "[AVOIDPROBE] invalid bot/source";
+    PlayerbotAI* const botAI = bot->GetPlayerbotAI();
+    auto const* const state = ai::pullback::Inspect(bot);
+    float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
+    float const infinity = std::numeric_limits<float>::max();
+    Spell* cast = source->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!cast) cast = source->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    bool const actualCast = cast && cast->m_spellInfo->Id == spell;
+    out << "[AVOIDPROBE] ms=" << WorldTimer::getMSTime() << " bot=" << bot->GetGUIDLow()
+        << " map=" << bot->GetMapId() << " inst=" << bot->GetInstanceId()
+        << " sourceRaw=" << source->GetObjectGuid().GetRawValue()
+        << " sourceDbGuid=" << source->GetDbGuid() << " entry=" << source->GetEntry()
+        << " requestedSpell=" << spell << " currentSpell=" << (cast ? cast->m_spellInfo->Id : 0)
+        << " matchingRealCast=" << actualCast << " xyz=" << bx << ',' << by << ',' << bz
+        << " state=" << (state != nullptr);
+    if (state) out << " active=" << state->active << " scanned=" << state->scanned
+        << " stateMap=" << state->map << " stateInst=" << state->instance
+        << " routesKnown=" << state->routesKnown << " obstacles=" << state->obstacles.size()
+        << " patrols=" << state->patrols.size();
+    out << '\n';
+    std::vector<castavoid::Threat> threats;
+    for (auto const& rule : castavoid::Rules(bot->GetMapId()))
+        if (rule.spell == spell)
+        {
+            threats.push_back({source, rule});
+            out << "[AVOIDPROBE-RULE] radius=" << rule.radius << " break_los=" << rule.cover
+                << " losProofEligible=" << (rule.cover && actualCast) << '\n';
+        }
+    // Resolve raw GUID to the real object: counter is NOT DBguid.
+    if (state) for (auto const& item : state->patrols)
+    {
+        auto const& patrol = item.second;
+        if (patrol.valid) continue;
+        ObjectGuid const guid(item.first);
+        Unit* const unit = botAI->GetUnit(guid);
+        Creature* const creature = unit && unit->GetTypeId() == TYPEID_UNIT
+            ? static_cast<Creature*>(unit) : nullptr;
+        out << "[AVOIDPROBE-INVALID] raw=" << item.first << " counter=" << guid.GetCounter()
+            << " resolved=" << (unit != nullptr) << " creature=" << (creature != nullptr);
+        if (creature)
+        {
+            float const dx = bx - creature->GetPositionX(), dy = by - creature->GetPositionY();
+            float const dz = bz - creature->GetPositionZ();
+            out << " dbGuid=" << creature->GetDbGuid() << " entry=" << creature->GetEntry()
+                << " alive=" << creature->IsAlive() << " inWorld=" << creature->IsInWorld()
+                << " combat=" << creature->IsInCombat()
+                << " center2d=" << std::sqrt(dx * dx + dy * dy)
+                << " center3d=" << std::sqrt(dx * dx + dy * dy + dz * dz)
+                << " serverDistance=" << bot->GetDistance(creature)
+                << " xyz=" << creature->GetPositionX() << ',' << creature->GetPositionY() << ',' << creature->GetPositionZ();
+        }
+        out << " initialized=" << patrol.initialized << " closed=" << patrol.closed
+            << " nodes=" << patrol.nodes.size() << " route=" << patrol.route.size() << '\n';
+        auto geometry = [&](char const* label, std::vector<ai::pullback::Point> const& points)
+        {
+            if (points.empty())
+            { out << "[AVOIDPROBE-GEOMETRY] raw=" << item.first << " kind=" << label << " empty=1\n"; return; }
+            auto low = points.front(), high = points.front();
+            float nearest = infinity;
+            ai::pullback::Point const p{bx, by, bz};
+            for (size_t j = 0; j < points.size(); ++j)
+            {
+                auto const& n = points[j];
+                low.x = std::min(low.x, n.x); low.y = std::min(low.y, n.y); low.z = std::min(low.z, n.z);
+                high.x = std::max(high.x, n.x); high.y = std::max(high.y, n.y); high.z = std::max(high.z, n.z);
+                nearest = std::min(nearest, ai::pullback::SegmentDistance(p, n, j ? points[j - 1] : n));
+                out << "[AVOIDPROBE-NODE] raw=" << item.first << " kind=" << label << " i=" << j
+                    << " xyz=" << n.x << ',' << n.y << ',' << n.z << '\n';
+            }
+            if (patrol.closed && points.size() > 1)
+                nearest = std::min(nearest, ai::pullback::SegmentDistance(p, points.back(), points.front()));
+            float const dx = std::max(0.0f, std::max(low.x - bx, bx - high.x));
+            float const dy = std::max(0.0f, std::max(low.y - by, by - high.y));
+            float const dz = std::max(0.0f, std::max(low.z - bz, bz - high.z));
+            float const radius = ai::pullback::CLEARANCE + (creature ? creature->GetCombatReach() : 0.0f);
+            out << "[AVOIDPROBE-GEOMETRY] raw=" << item.first << " kind=" << label
+                << " low=" << low.x << ',' << low.y << ',' << low.z
+                << " high=" << high.x << ',' << high.y << ',' << high.z
+                << " botToAabb3d=" << std::sqrt(dx * dx + dy * dy + dz * dz)
+                << " botToPolyline3d=" << nearest << " clearanceRadius=" << radius
+                << " bodyRadiusKnown=" << (creature != nullptr)
+                << " botToPolylineClearanceBoundary=" << nearest - radius
+                << " geometryIsDiagnosticOnly=1 validRoute=0\n";
+        };
+        geometry("nodes", patrol.nodes);
+        geometry("partialRoute", patrol.route);
+    }
+    if (threats.empty()) { out << "[AVOIDPROBE] result=no-configured-rule\n"; return out.str(); }
+    if (state && (state->map != bot->GetMapId() || state->instance != bot->GetInstanceId()))
+    { out << "[AVOIDPROBE] result=state-context-mismatch\n"; return out.str(); }
+    // Same real-unit scan and distance policy as production. Single requested
+    // source/spell, not Tick's multi-caster discovery/remembered-caster state.
+    std::list<Unit*> const idle = partypos::ScanHostiles(bot, 80.0f);
+    auto realIdleSafe = [&](float x, float y)
+    {
+        for (Unit* unit : idle)
+        {
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()) continue;
+            if (partypos::Dist2d(x, y, unit->GetPositionX(), unit->GetPositionY())
+                < unit->GetCombatReach() + partypos::IDLE_MOB_MARGIN) return false;
+        }
+        return true;
+    };
+    auto clear = [&](float x, float y)
+    { return !state || ai::pullback::Clear({x, y, bz}, state->obstacles); };
+    auto emitPath = [&](char const* mode, Movement::PointsArray const& path)
+    {
+        for (size_t j = 0; j < path.size(); ++j)
+            out << "[AVOIDPROBE-PATH] mode=" << mode << " i=" << j
+                << " xyz=" << path[j].x << ',' << path[j].y << ',' << path[j].z << '\n';
+    };
+    Movement::PointsArray normal;
+    float normalLength;
+    bool const normalFound = castavoid::FindPath(bot, threats, normal, normalLength, &idle);
+    out << "[AVOIDPROBE-NORMAL] found=" << normalFound << " points=" << normal.size()
+        << " length=" << (normalFound ? normalLength : -1.0f)
+        << " currentSafeAt=" << castavoid::SafeAt(bot, threats, bx, by, bz)
+        << " currentGeometryClear=" << clear(bx, by) << " currentRealIdleSafe=" << realIdleSafe(bx, by)
+        << " scope=requested-source-spell\n";
+    if (normalFound) emitPath("normal", normal);
+    // Same ring order until first winner; production bestLength is infinity
+    // before that winner. This intentionally returns first feasible evidence.
+    float maxRadius = 0;
+    for (auto const& t : threats) maxRadius = std::max(maxRadius, t.rule.radius + 2.0f);
+    maxRadius = std::min(60.0f, maxRadius);
+    float const away = std::atan2(by - source->GetPositionY(), bx - source->GetPositionX());
+    std::map<std::string, uint32> rejected;
+    uint32 tested = 0;
+    Movement::PointsArray shadow;
+    for (float r = 0.75f; r <= maxRadius && shadow.empty(); r += 0.75f)
+        for (uint32 i = 0; i < 32 && shadow.empty(); ++i)
+        {
+            ++tested;
+            float const angle = away + float(i) * float(2.0 * M_PI / 32.0);
+            float const x = bx + r * std::cos(angle), y = by + r * std::sin(angle);
+            float z;
+            if (!partypos::TerrainOK(bot->GetMap(), bz, x, y, z)) { ++rejected["candidate-terrain"]; continue; }
+            if (!castavoid::SafeAt(bot, threats, x, y, z)) { ++rejected["candidate-spell"]; continue; }
+            if (!partypos::SafeFromHazards(bot, x, y)) { ++rejected["candidate-hazard"]; continue; }
+            // ONLY routesKnown omitted from original endpoint gate.
+            if (!clear(x, y)) { ++rejected["candidate-pullback-geometry"]; continue; }
+            if (!realIdleSafe(x, y)) { ++rejected["candidate-idle-distance"]; continue; }
+            PathFinder pf(bot);
+            if (!pf.calculate(x, y, z)) { ++rejected["calculate"]; continue; }
+            if (pf.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)) { ++rejected["path-type"]; continue; }
+            auto const& path = pf.getPath();
+            if (path.size() < 2) { ++rejected["path-size"]; continue; }
+            if ((path.back() - G3D::Vector3(x, y, z)).squaredLength() > 1.0f)
+            { ++rejected["path-endpoint-tolerance"]; continue; }
+            char const* reason = "unknown";
+            if (!castavoid::RemainingPathSafe(bot, path, &reason, &idle))
+            { ++rejected[std::string("remaining-") + reason]; continue; }
+            auto const& end = path.back();
+            if (!castavoid::SafeAt(bot, threats, end.x, end.y, end.z)) { ++rejected["end-spell"]; continue; }
+            if (!partypos::SafeFromHazards(bot, end.x, end.y)) { ++rejected["end-hazard"]; continue; }
+            if (!clear(end.x, end.y)) { ++rejected["end-pullback-geometry"]; continue; }
+            if (!realIdleSafe(end.x, end.y)) { ++rejected["end-idle-distance"]; continue; }
+            shadow = path;
+            float length = 0;
+            for (size_t j = 1; j < path.size(); ++j) length += (path[j] - path[j - 1]).length();
+            out << "[AVOIDPROBE-SHADOW-FIRST] ring=" << r << " direction=" << i << " tested=" << tested
+                << " candidate=" << x << ',' << y << ',' << z << " points=" << path.size()
+                << " length=" << length << " pathType=" << uint32(pf.getPathType())
+                << " candidateTerrain=1 candidateSafeAt=1 candidateHazard=1 candidateClearAtBotZ=1 candidateRealIdle=1"
+                << " calculate=1 pathComplete=1 pathSize=1 endpointTolerance=1 remainingPathSafe=1"
+                << " endSafeAt=1 endHazard=1 endClearAtBotZ=1 endRealIdle=1"
+                << " normalCandidateIdleGate=" << partypos::SafeFromIdleHostiles(bot, x, y, idle)
+                << " normalEndIdleGate=" << partypos::SafeFromIdleHostiles(bot, end.x, end.y, idle) << '\n';
+            for (auto const& t : threats)
+            {
+                float const dx = end.x - source->GetPositionX(), dy = end.y - source->GetPositionY();
+                float const dz = end.z - source->GetPositionZ();
+                bool const eligible = t.rule.cover && actualCast;
+                out << "[AVOIDPROBE-COVER] radius=" << t.rule.radius << " break_los=" << t.rule.cover
+                    << " realCast=" << actualCast << " tested=" << eligible
+                    << " covered=" << (eligible && castavoid::SpellCovered(bot, t, end.x, end.y, end.z))
+                    << " endpointCenter3d=" << std::sqrt(dx * dx + dy * dy + dz * dz)
+                    << " radiusPlusOne=" << t.rule.radius + 1.0f << '\n';
+            }
+            emitPath("shadow-first", shadow);
+        }
+    out << "[AVOIDPROBE-RESULT] normalFound=" << normalFound << " shadowFound=" << !shadow.empty()
+        << " tested=" << tested << " maxRadius=" << maxRadius
+        << " routesKnownBypassed=" << (state && !state->routesKnown)
+        << " castScope=" << (actualCast ? "live-matching-cast" : "configured-radius-only-no-LOS-proof")
+        << " unknownPatrolGeometryStillUnproven=" << (state && !state->routesKnown)
+        << " selectedPathExecuted=0\n";
+    for (auto const& gate : rejected)
+        out << "[AVOIDPROBE-REJECT] firstFailGate=" << gate.first << " count=" << gate.second << '\n';
+    return out.str();
+}
+
+    // SIM combat slices only: source-owned script coordinates, never arbitrary
+    // user coordinates or fabricated event completion. Native spawn lifecycle owns
+    // AI, immunities, helpers, cooldowns and scripted activation.
+    inline std::string ScriptSlice(Player* bot, uint32 entry)
+    {
+        struct Anchor { uint32 map, entry; float x,y,z,o; bool heroicOnly; };
+        static Anchor const anchors[] = {
+            {269,17879,-2030.832f,7024.944f,23.07182f,3.141593f,false},
+            {269,17880,-2030.832f,7024.944f,23.07182f,3.141593f,false},
+            {269,17881,-2030.832f,7024.944f,23.07182f,3.141593f,false},
+            {554,19220,139.5425f,149.3192f,25.65904f,4.63f,false},
+            {556,23035,-89.20406f,287.9736f,26.5665f,3.001966f,true}
+        };
+        Anchor const* anchor = nullptr;
+        for (auto const& candidate : anchors)
+            if (candidate.entry == entry && candidate.map == bot->GetMapId()) anchor=&candidate;
+        if (!anchor || (anchor->heroicOnly && bot->GetMap()->IsRegularDifficulty()))
+            return "script slice refuses unsupported map/entry/difficulty";
+        auto members=NativeRoster(bot);
+        if (members.size()!=5) return "script slice requires five actual public living members";
+        for (Player* member : members)
+            if (member->IsInCombat()) return "script slice refuses an active encounter";
+        if (std::hypot(bot->GetPositionX()-anchor->x,bot->GetPositionY()-anchor->y)>65
+            || std::fabs(bot->GetPositionZ()-anchor->z)>5) return "script slice requires actual original boss room staging";
+        if (NativeCreature(bot,entry)) return "script slice refuses duplicate original actor";
+        Creature* boss=bot->SummonCreature(entry,anchor->x,anchor->y,anchor->z,anchor->o,TEMPSPAWN_TIMED_DESPAWN,900000);
+        if (!boss) return "script slice native summon failed";
+        sLog.outError("[BOSS-SCENE-SLICE] leader=%u entry=%u map=%u inst=%u regular=%u nativeAI=1 forcedCast=0 forcedCooldown=0 originalPreEventCovered=0 xyz=%.5f,%.5f,%.5f",
+            bot->GetGUIDLow(),entry,bot->GetMapId(),bot->GetInstanceId(),uint32(bot->GetMap()->IsRegularDifficulty()),anchor->x,anchor->y,anchor->z);
+        return "script-defined native combat slice spawned; wait original activation then nativewatch";
+    }
+
     inline std::string Handle(Player* bot, std::vector<std::string> const& args)
     {
         std::string const mode = args[2];
+        if (mode == "scriptspawn")
+            return args.size() == 4 ? ScriptSlice(bot, uint32(atoi(args[3].c_str()))) : "scriptspawn requires a supported original script entry";
+        if (mode == "avoidprobe")
+        {
+            if (args.size() != 4) return "avoidprobe requires the configured spell ID";
+            auto root = Probes().find(bot->GetGUIDLow());
+            Creature* source = root == Probes().end() ? nullptr : bot->GetMap()->GetCreature(root->second.boss);
+            return AvoidanceProbe(bot, source, uint32(atoi(args[3].c_str())));
+        }
+        if (mode == "pretrialsetup")
+        {
+            if (bot->IsInCombat() || bot->IsBeingTeleported()) return "pretrial setup refuses active combat or teleport";
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (ref->getSource() && !ref->getSource()->GetPlayerbotAI()) return "pretrial setup refuses human party";
+            bool const resurrected = !bot->IsAlive();
+            Cleanup(bot);
+            bot->RemoveFromGroup();
+            if (resurrected)
+            {
+                bot->ResurrectPlayer(1.0f, false);
+                bot->SpawnCorpseBones();
+            }
+            bot->GetPlayerbotAI()->Unmount();
+            bot->SetHealth(bot->GetMaxHealth());
+            bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
+            bool const teleported = bot->TeleportTo(1, 16222.3f, 16266.8f, 12.6f, 0);
+            sLog.outError("[BOSS-SCENE-PRETRIAL] guid=%u resurrected=%u teleportAccepted=%u inCombat=0 countsAsKill=0", bot->GetGUIDLow(), uint32(resurrected), uint32(teleported));
+            return teleported ? "pretrial scene initialization pending outside teleport" : "pretrial scene outside teleport refused";
+        }
+        if (mode == "fresh")
+        {
+            if (bot->GetMap()->IsDungeon() || bot->GetGroup() || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
+                return "fresh scene requires an ungrouped live idle public actor outside instances";
+            uint32 count = 0;
+            for (uint8 difficulty = 0; difficulty < MAX_DIFFICULTY; ++difficulty)
+            {
+                auto& binds = bot->GetBoundInstances(Difficulty(difficulty));
+                for (auto it = binds.begin(); it != binds.end();)
+                {
+                    bot->UnbindInstance(it, Difficulty(difficulty));
+                    ++count;
+                }
+            }
+            sLog.outError("[BOSS-SCENE-FRESH] guid=%u unbound=%u inCombat=0 outside=1", bot->GetGUIDLow(), count);
+            return "fresh scene core instance bindings released";
+        }
+        if (mode == "nativeboss" || mode == "nativewatch" || mode == "nativeengage" || mode == "nativeuse" || mode == "nativetrigger")
+            return NativeScene(bot, args);
         if (mode == "motionstage" && args.size() == 7)
         {
             uint32 const map = uint32(std::stoul(args[3]));
@@ -252,10 +706,10 @@ namespace simmechanic
             sLog.outError("[BOSS-SCENE-RESET] leader=%u members=5 reset=%u resurrected=0", bot->GetGUIDLow(), uint32(mode == "resetgroup"));
             return mode == "resetgroup" ? "boss scene reset ready after teleport acknowledgments" : "boss scene party stopped";
         }
-        if (mode == "room" || mode == "gather")
+        if (mode == "room" || mode == "gather" || mode == "roomkeep")
         {
-            if ((bot->GetMapId() != 555 && bot->GetMapId() != 556) || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != 5)
-                return "mechanic room requires a real five-member group in555/556";
+            if (!bot->GetMap()->IsDungeon() || bot->GetMap()->IsRaid() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != 5)
+                return "mechanic room requires a real five-member non-raid dungeon group";
             std::vector<Player*> members;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -268,17 +722,40 @@ namespace simmechanic
             if (members.size() != 5) return "mechanic room needs all five actual members in the instance";
             for (auto const& ref : bot->GetMap()->GetPlayers())
                 if (ref.getSource() && !ref.getSource()->GetPlayerbotAI()) return "mechanic room refuses instance with a human";
-            if (mode == "room")
+            if (mode != "gather")
             {
-                // Controlled single-mechanic geometry scene, NOT the full encounter:
-                // remove unrelated DB spawns temporarily, never award kill credit.
+                std::set<uint32> keep;
+                if (mode == "roomkeep")
+                {
+                    if (args.size() < 4) return "roomkeep requires native creature entries to preserve";
+                    std::string entries;
+                    for (size_t i = 3; i < args.size(); ++i)
+                    {
+                        uint32 const entry = uint32(atoi(args[i].c_str()));
+                        if (!entry) return "roomkeep requires positive native entries";
+                        if (!entries.empty()) entries += ',';
+                        entries += std::to_string(entry);
+                    }
+                    auto result = WorldDatabase.PQuery("SELECT guid FROM creature WHERE map=%u AND id IN (%s)", bot->GetMapId(), entries.c_str());
+                    if (!result) return "roomkeep found no native DB spawns; no objects were removed";
+                    do { keep.insert(result->Fetch()[0].GetUInt32()); } while (result->NextRow());
+                    std::string guids;
+                    for (uint32 guid : keep) { if (!guids.empty()) guids += ','; guids += std::to_string(guid); }
+                    auto pack = WorldDatabase.PQuery(
+                        "SELECT DISTINCT member.Guid FROM spawn_group_spawn member JOIN spawn_group_spawn seed ON member.Id=seed.Id "
+                        "JOIN spawn_group g ON g.Id=seed.Id WHERE g.Type=0 AND seed.Guid IN (%s)", guids.c_str());
+                    if (pack) do { keep.insert(pack->Fetch()[0].GetUInt32()); } while (pack->NextRow());
+                }
+                // Isolate only unrelated DB populations. Preserved native objects
+                // retain instance GUIDs, spawn groups and their original AI state.
                 std::list<Unit*> units;
                 MaNGOS::AnyUnitInObjectRangeCheck check(bot, 100.0f);
                 MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
                 Cell::VisitAllObjects(bot, searcher, 100.0f);
                 uint32 count = 0;
                 for (Unit* unit : units)
-                    if (unit && unit->IsCreature() && static_cast<Creature*>(unit)->GetDbGuid())
+                    if (unit && unit->IsCreature() && static_cast<Creature*>(unit)->GetDbGuid()
+                        && !keep.count(static_cast<Creature*>(unit)->GetDbGuid()))
                     { static_cast<Creature*>(unit)->ForcedDespawn(); ++count; }
                 sLog.outError("[MECHCHECK-ROOM] map=%u inst=%u members=5 isolatedDbSpawns=%u", bot->GetMapId(), bot->GetInstanceId(), count);
             }
@@ -346,7 +823,7 @@ namespace simmechanic
         float const offset = mode == "boom" || mode == "explosion" ? 10.0f : 1.0f;
         Creature* boss = bot->SummonCreature(entry, fullBoss ? sx : bot->GetPositionX() + offset,
             fullBoss ? sy : bot->GetPositionY(), fullBoss ? sz : bot->GetPositionZ(), fullBoss ? so : 0,
-            TEMPSPAWN_TIMED_DESPAWN, fullBoss ? 180000 : 45000);
+            TEMPSPAWN_TIMED_DESPAWN, fullBoss ? 900000 : 45000);
         if (!boss) return "native boss summon failed";
         Probe p; p.boss = boss->GetObjectGuid(); p.started = WorldTimer::getMSTime(); p.x = bot->GetPositionX(); p.y = bot->GetPositionY(); p.z = bot->GetPositionZ(); p.taken = bot->botDamageTaken;
         p.dealt = bot->botDamageDealt;

@@ -15,9 +15,12 @@ namespace ai { namespace pullback
         State& OwnState(Player* bot) { return dungeonroute::StateOf(bot).combatPullback; }
         bool Valid(Player* bot, State const& state)
         {
-            return bot && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
-                && state.active && bot->GetMapId() == state.map && bot->GetInstanceId() == state.instance
-                && bot->GetGroup() && bot->GetGroup()->GetId() == state.group;
+            if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
+                || !state.active || bot->GetMapId() != state.map || bot->GetInstanceId() != state.instance
+                || !bot->GetGroup() || bot->GetGroup()->GetId() != state.group) return false;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            Unit* target = ai ? ai->GetUnit(ObjectGuid(state.target)) : nullptr;
+            return partypos::EngagedByParty(bot, target);
         }
         Player* Owner(Player* member)
         {
@@ -131,19 +134,21 @@ namespace ai { namespace pullback
                             cached.initialized = true; cached.closed = closed;
                             cached.nodes = nodes; cached.route.clear(); cached.valid = !nodes.empty();
                             size_t const legs = nodes.size() > 1 ? nodes.size() - (closed ? 0 : 1) : 0;
-                            if (nodes.size() == 1) cached.route = nodes;
+                            if (!nodes.empty()) cached.route.push_back(nodes.front());
                             for (size_t i = 0; i < legs && cached.valid; ++i)
                             {
-                                Point const a = nodes[i], b = nodes[(i + 1) % nodes.size()];
-                                PathFinder leg(c);
-                                if (!leg.calculate(G3D::Vector3(a.x, a.y, a.z), G3D::Vector3(b.x, b.y, b.z))
-                                    || (leg.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-                                    || leg.getPath().empty())
-                                { cached.valid = false; break; }
-                                auto const& end = leg.getPath().back();
-                                if (Distance({end.x, end.y, end.z}, b) > 1.0f)
-                                { cached.valid = false; break; }
-                                for (auto const& p : leg.getPath()) cached.route.push_back({p.x, p.y, p.z});
+                                // BuildIntPath starts each leg at the last point it
+                                // actually appended, not the requested previous node.
+                                Point const a = cached.route.back(), b = nodes[(i + 1) % nodes.size()];
+                                PathFinder leg(c, true);
+                                leg.calculate(G3D::Vector3(a.x, a.y, a.z), G3D::Vector3(b.x, b.y, b.z), true);
+                                // The native executor skips the first generated point.
+                                // Empty/single-point output adds no movement; a partial
+                                // endpoint is where the NPC really stops. Reserve that
+                                // exact geometry without authorizing a bot shortcut.
+                                auto const& generated = leg.getPath();
+                                for (size_t point = 1; point < generated.size(); ++point)
+                                    cached.route.push_back({generated[point].x, generated[point].y, generated[point].z});
                             }
                             std::lock_guard<std::mutex> lock(patrolMutex);
                             patrolGeometry[cacheKey] = cached;
@@ -259,7 +264,7 @@ namespace ai { namespace pullback
     void Started(Player* bot, Unit* target)
     {
         if (!bot || !target || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
-            || !PlayerbotAI::IsTank(bot)) return;
+            || !PlayerbotAI::IsTank(bot) || !partypos::EngagedByParty(bot, target)) return;
         State& state = OwnState(bot);
         if (Valid(bot, state)) return;
         state = State();
@@ -276,6 +281,11 @@ namespace ai { namespace pullback
     {
         Player* owner = Owner(bot);
         return owner && OwnState(owner).returning;
+    }
+    State const* Inspect(Player* bot)
+    {
+        Player* owner = Owner(bot);
+        return owner ? &OwnState(owner) : nullptr;
     }
     bool PositionSafe(Player* bot, float x, float y, float z)
     {
@@ -315,8 +325,16 @@ namespace ai { namespace pullback
         if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
         State& own = OwnState(bot);
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        if (own.active && (!Valid(bot, own) || (!bot->IsInCombat()
-            && WorldTimer::getMSTimeDiff(own.started, now) > 10000))) own = State();
+        auto releaseOwn = [&]()
+        {
+            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            {
+                ai->StopMoving();
+                bot->GetMotionMaster()->Clear(false);
+            }
+            own = State();
+        };
+        if (own.active && !Valid(bot, own)) releaseOwn();
         Player* owner = Owner(bot);
         if (!owner && bot->IsInCombat() && PlayerbotAI::IsTank(bot) && bot->GetGroup())
         {
@@ -328,7 +346,7 @@ namespace ai { namespace pullback
                 owner = Owner(bot);
             }
         }
-        if (!owner) return false;
+        if (!owner) { releaseOwn(); return false; }
         MovementGeneratorType const motion = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
         if (motion == FOLLOW_MOTION_TYPE || motion == CHASE_MOTION_TYPE)
         {

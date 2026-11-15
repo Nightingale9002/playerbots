@@ -55,6 +55,7 @@ namespace ai
     public:
         AttackNearestAddAction(PlayerbotAI* ai) : AttackAction(ai, "attack nearest add") {}
         std::string GetTargetName() override { return "nearest adds"; }
+        Unit* GetTarget() override;
     };
 
     class AttackEnemyPlayerAction : public AttackAction

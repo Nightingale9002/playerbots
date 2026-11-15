@@ -12,6 +12,7 @@
 #include "playerbot/strategy/values/AoeValues.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
+#include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
@@ -488,6 +489,7 @@ namespace
         uint32 prepRequestedAt = 0;
         uint32 prepReadyAt = 0;
         uint32 prepWaitLogAt = 0;
+        uint32 prepAdmissionLogAt = 0;
         bool prepWasReady = false;
         bool prepResourcesReady = false;
         bool prepRecovering = false;
@@ -2392,6 +2394,12 @@ namespace
             }
             // [2026-10-29 实测] 一律退 2 秒会把怒气/能量职业的 DPS 砍半：
             //   "蓝/怒/能量不够"是**等一下就够**，只退 0.4 秒；射程/视线/其它条件才退 2 秒。
+            // Immunity is a live target state; retry next tick when it ends.
+            if (res == SPELL_FAILED_IMMUNE)
+            {
+                m->failUntil.erase(id);
+                return false;
+            }
             bool const waitingResource = (res == SPELL_FAILED_NO_POWER
                 || res == SPELL_FAILED_OUT_OF_RANGE || res == SPELL_FAILED_LINE_OF_SIGHT
                 || res == SPELL_FAILED_NOT_READY);
@@ -3571,7 +3579,7 @@ namespace
     bool GetBehind(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
-            || partypos::QuagmirranEnemy(s.bot)
+            || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || !s.target || s.dist > 15.0f || !ai->IsMelee(s.bot)) return false;
         bool const skillRequiresBack = s.target->GetVictim() != s.bot
             && ((s.bot->getClass() == CLASS_ROGUE && m->spec == Spec::Assassination)
@@ -3623,9 +3631,9 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.bot->HasAura(29768)
-            || (partypos::QuagmirranEnemy(s.bot)
-                && (!PlayerbotAI::IsTank(s.bot) || partypos::QuagmirranChannel(partypos::QuagmirranEnemy(s.bot))))) return false;
+        if (s.bot->HasAura(29768) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+            || (partypos::TrackedConeEnemy(s.bot)
+                && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return false;
         if (!s.target || !s.bot->IsInWorld())
             return false;
 
@@ -4583,6 +4591,20 @@ namespace ai
             return it != s_mem.end() && it->second && (it->second->castThisTick || it->second->holdThisTick);
         }
 
+        bool IgnoreWarlockAoeThreat(PlayerbotAI* ai, Player* bot, Unit* target)
+        {
+            if (!ai || !bot || bot->getClass() != CLASS_WARLOCK
+                || !target || target->GetTypeId() != TYPEID_UNIT
+                || static_cast<Creature*>(target)->IsElite())
+                return false;
+            BotMem* m = Mem(bot->GetGUIDLow());
+            Spec const spec = DetectSpec(ai);
+            if (spec != Spec::Destruction && spec != Spec::Demonology)
+                return false;
+            return CountHostilesNear(ai, bot, 30.0f, nullptr,
+                TP(m, "aoe_require_engaged", 1.0) >= 1.0) >= AoEPack(m);
+        }
+
         bool SkipEngine(uint32 guid)
         {
             std::lock_guard<std::mutex> lock(s_disabledMutex);
@@ -5300,7 +5322,7 @@ namespace ai
     //   但"找背"不等于一直调位置：站到背后之后就尽量不动（走动会打断挥击，实测平砍 78→54）。
     bool NeedsBehind(Player* bot)
     {
-        if (!bot)
+        if (!bot || partypos::CastCoverActive(bot) || aurahazard::Active(bot))
             return false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         if (!ai || PlayerbotAI::IsHeal(bot) || ai->IsTank(bot) || !ai->IsMelee(bot))
@@ -6460,7 +6482,7 @@ namespace ai
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || bot->HasAura(29768)
-            || partypos::QuagmirranEnemy(bot)
+            || partypos::TrackedConeEnemy(bot) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
             || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -6516,7 +6538,7 @@ namespace ai
 
     bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
-        if (bot->HasAura(29768) || partypos::QuagmirranEnemy(bot)) return false;
+        if (bot->HasAura(29768) || partypos::TrackedConeEnemy(bot) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
@@ -7468,8 +7490,8 @@ namespace ai
     //
     // 判据（方向不能反）：`myThreat + Σ(爆炸伤害 × 倍率) <= tankThreat × ratio`。
     //   ratio 是**坦克威胁的安全系数**（0.95 = 预算最多用到坦克的 95%），不是乘在
-    //   自己威胁上的放大系数。任何一个被炸到的目标坦克还没有仇恨 ⇒ 不放（丢一颗种子
-    //   就是把整片怪从坦克身上拽走）。半径/法术读不到 ⇒ 不放，并留诊断（不虚构数值）。
+    //   自己威胁上的放大系数。任何一个被炸到的精英目标坦克还没有仇恨 ⇒ 不放；
+    //   非精英跳过预算，但其种子链爆仍计入对精英的伤害。半径/法术读不到 ⇒ 不放并留诊断。
     // ==========================================================================
     bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -7587,6 +7609,10 @@ namespace ai
 
         for (Unit* victim : blast)
         {
+            // Normal/rare non-elite mobs never reserve a tank threat budget for AoE.
+            // Keep them in seeded: their chain explosions still hit nearby elites.
+            if (victim->GetTypeId() == TYPEID_UNIT && !static_cast<Creature*>(victim)->IsElite())
+                continue;
             if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
             uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
@@ -9559,7 +9585,7 @@ namespace ai
 
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
-        if (slot == TOTEM_SLOT_WATER && partypos::QuagmirranEnemy(s.bot)
+        if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
             return "poison cleansing totem";
         if (slot == TOTEM_SLOT_EARTH && m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem"))
@@ -9674,7 +9700,7 @@ namespace ai
                         Player* member = ref->getSource();
                         if (!member || !member->IsAlive() || !member->IsInMap(s.bot) || !group->SameSubGroup(s.bot, member)) continue;
                         float const x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
-                        int const weight = member->HasAura(34780) || member->HasAura(39340) ? 4 : 1;
+                        int const weight = partypos::EncounterPoisoned(s.bot, member) ? 4 : 1;
                         if ((x-ox)*(x-ox)+(y-oy)*(y-oy)+(z-oz)*(z-oz) <= range*range) oldCoverage += weight;
                         if ((x-nx)*(x-nx)+(y-ny)*(y-ny)+(z-nz)*(z-nz) <= range*range) newCoverage += weight;
                     }
@@ -9733,14 +9759,14 @@ namespace ai
         return true;
     }
 
-    bool ShTickQuagmirranPoison(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    bool ShTickEncounterPoison(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
     {
-        if (!partypos::QuagmirranEnemy(s.bot)) return false;
+        if (!partypos::EncounterPoisonTotem(s.bot)) return false;
         uint32 const id = SpellId(ai, s.bot, m, "poison cleansing totem", false);
         if (!id || !ShTotemNeed(ai, m, s, TOTEM_SLOT_WATER, id, now)
             || !Ready(s.bot, id) || s.bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         bool const cast = ShCastTotem(ai, m, s, TOTEM_SLOT_WATER, "poison cleansing totem", now);
-        if (cast) sLog.outError("[QUAG-POISON] bot=%s map=%u inst=%u spell=%u", s.bot->GetName(), s.bot->GetMapId(), s.bot->GetInstanceId(), id);
+        if (cast) sLog.outError("[ENCOUNTER-POISON] bot=%s map=%u inst=%u spell=%u", s.bot->GetName(), s.bot->GetMapId(), s.bot->GetInstanceId(), id);
         return cast;
     }
 
@@ -13900,37 +13926,6 @@ namespace ai
                         return TickResult::Acted;
                     }
                 }
-                // [2026-11-01 站长口径] **治疗之道（奶萨）**：开怪前/高压期用**低等级治疗波**
-                //   快速叠满 3 层（`hw_stack_enabled` 默认 1）。只在坦克真的在掉血时叠
-                //   （满血坦克上叠层是纯过疗），叠满后下面的治疗波会吃到这个增益。
-                if (!emergencyPending && cfg->hwStack && TP(m, "hw_stack_enabled", 1.0) >= 1.0
-                    && !lowMana && (h.hpPct < 95.0f || h.rate > 0.5f))
-                {
-                    int const wantSt = int(TP(m, "hw_stack_max", 3.0));
-                    int const stacks = HealHealingWayStacks(h.u);
-                    if (stacks < wantSt)
-                    {
-                        uint32 const hwId = SpellIdAtRank(ai, m, cfg->bigHeal,
-                            uint32(TP(m, "hw_stack_rank", 1.0)), false);
-                        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
-                        if (hwId && HealCastId(ai, m, s, hwId, cfg->bigHeal, h.u))
-                        {
-                            HealPending& p = m->healPending;
-                            p.active = true;
-                            p.tgt = h.u->GetObjectGuid();
-                            p.spellId = hwId;
-                            snprintf(p.name, sizeof(p.name), "%s", cfg->bigHeal);
-                            p.theory = HealTheory(s.bot, h.u, hwId);
-                            p.startAt = now;
-                            p.castEndAt = now + uint32(castMs > 0 ? castMs : 0);
-                            p.preHp = h.hp;
-                            p.hp0Pct = h.hpPct;
-                            m->healTargetGuid = h.u->GetGUIDLow();
-                            m->state = State::Tank;
-                            return TickResult::Acted;
-                        }
-                    }
-                }
                 // [2026-11-05][DISC] **强效优先于 renew**：坦克正在掉血、且按大治疗读条外推
                 //   落地会低于 `heal_tank_target` ⇒ 先补血再谈续 HoT。共享骨架把 renew 排在
                 //   强效前面（对 HoT 模型合理），戒律牧没有 HoT 收益，压力期先续 HoT 会把
@@ -14017,6 +14012,42 @@ namespace ai
                     return TickResult::Acted;
             }
         }
+
+        // Healing Way stacks are optional maintenance. Real tank/party healing
+        // above owns every current deficit and naturally builds the same stacks.
+        if (role != 2)
+            for (HealTgt const& h : list)
+            {
+                if (!h.tank) continue;
+                if (!emergencyPending && cfg->hwStack && TP(m, "hw_stack_enabled", 1.0) >= 1.0
+                    && !lowMana && (h.hpPct < 95.0f || h.rate > 0.5f))
+                {
+                    int const wantSt = int(TP(m, "hw_stack_max", 3.0));
+                    int const stacks = HealHealingWayStacks(h.u);
+                    if (stacks < wantSt)
+                    {
+                        uint32 const hwId = SpellIdAtRank(ai, m, cfg->bigHeal,
+                            uint32(TP(m, "hw_stack_rank", 1.0)), false);
+                        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
+                        if (hwId && HealCastId(ai, m, s, hwId, cfg->bigHeal, h.u))
+                        {
+                            HealPending& p = m->healPending;
+                            p.active = true;
+                            p.tgt = h.u->GetObjectGuid();
+                            p.spellId = hwId;
+                            snprintf(p.name, sizeof(p.name), "%s", cfg->bigHeal);
+                            p.theory = HealTheory(s.bot, h.u, hwId);
+                            p.startAt = now;
+                            p.castEndAt = now + uint32(castMs > 0 ? castMs : 0);
+                            p.preHp = h.hp;
+                            p.hp0Pct = h.hpPct;
+                            m->healTargetGuid = h.u->GetGUIDLow();
+                            m->state = State::Tank;
+                            return TickResult::Acted;
+                        }
+                    }
+                }
+            }
 
         // ---- ⑤ 没人需要治疗：buff / 蓝 -----
         if (HealPrep(ai, m, s, cfg))
@@ -14734,7 +14765,7 @@ namespace ai
         Unit* target = ai->GetUnit(m->tankInterceptTarget);
         Unit* victim = target ? target->GetVictim() : nullptr;
         uint32 const now = WorldTimer::getMSTime();
-        bool const valid = bot && bot->IsAlive() && target && target->IsAlive()
+        bool const valid = bot && bot->IsAlive() && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && target && target->IsAlive()
             && target->IsInWorld() && target->IsInMap(bot) && target->IsInCombat()
             && victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)
             && !PlayerbotAI::IsTank(static_cast<Player*>(victim))
@@ -14747,38 +14778,46 @@ namespace ai
         return nullptr;
     }
 
-    // [2026-11-12 站长口径] 坦克远距离救场：熊 = **野性冲锋**（不换形态），战士 = 切
-    //   **战斗姿态**后拦截。两条共用一个限时意图（`tankIntercept*`），窗口内独占决策。
-    //   ⚠ 以前只做战士且切的是**狂暴姿态**：TBC 的 Intercept 只接受战斗姿态 ⇒ 每次都失败，
-    //   失败后维护循环又把姿态恢复成防御、5 秒后再切回狂暴 —— 这就是"救场和拉当前怪
-    //   冲突、来回切换"的直接原因（站长 2026-11-12 实测）。
+    // Ranged rescue uses a bounded stance/GCD intent. Warrior Intercept requires
+    // Berserker stance (verified from the actual spell masks); bear keeps bear form.
     static bool TankRescueCharge(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
     {
-        TankKind const kind = TankKindOf(ai, m);
-        if (!target || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
-            return false;
-        // 熊只有保持熊/巨熊形态才能冲锋；形态丢了就作废本窗口，交回常规流程（会先补形态）。
-        if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
+        auto release = [&]()
         {
             m->tankInterceptStartedAt = 0;
             m->tankInterceptTarget = ObjectGuid();
             return false;
-        }
+        };
+        TankKind const kind = TankKindOf(ai, m);
+        if (!target || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+            || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
+            return release();
+        if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
+            return release();
 
         char const* const spell = (kind == TankKind::Bear) ? "feral charge - bear" : "intercept";
         uint32 const spellId = SpellId(ai, s.bot, m, spell, false);
+        SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
+        Unit* victim = target->GetVictim();
+        // Recheck hard conditions across the stance transition. A simultaneous
+        // GCD cannot turn immunity, lost LOS or insufficient rage into a wait.
+        if (!target->IsAlive() || !target->IsInWorld() || !target->IsInMap(s.bot)
+            || !target->IsInCombat() || !victim || victim == s.bot
+            || victim->GetTypeId() != TYPEID_PLAYER || !s.bot->IsFriend(victim)
+            || PlayerbotAI::IsTank(static_cast<Player*>(victim))
+            || s.bot->GetDistance(target) < 8.0f || s.bot->GetDistance(target) > 25.0f
+            || !s.bot->IsWithinLOSInMap(target, true) || !spellInfo
+            || target->IsImmuneToSpell(spellInfo, false, 0, s.bot)
+            || s.rage < SpellCost(ai, m, spell))
+            return release();
+
         uint32 const raw = WorldTimer::getMSTime();
         uint32 const now = raw ? raw : 1;
-        bool const pending = TankInterceptPending(ai, m) != nullptr;
+        Unit* pending = TankInterceptPending(ai, m);
+        if (pending && pending != target) return release();
         if (!pending)
         {
-            Unit* victim = target->GetVictim();
-            if (!target->IsInCombat() || !victim || victim == s.bot
-                || victim->GetTypeId() != TYPEID_PLAYER || !s.bot->IsFriend(victim)
-                || PlayerbotAI::IsTank(static_cast<Player*>(victim))
-                || s.bot->GetDistance(target) < 8.0f || s.bot->GetDistance(target) > 25.0f
-                || !s.bot->IsWithinLOSInMap(target, true)
-                || !Ready(s.bot, spellId) || s.rage < SpellCost(ai, m, spell)
+            if (!Ready(s.bot, spellId)
                 || (m->tankInterceptAttemptAt && WorldTimer::getMSTimeDiff(m->tankInterceptAttemptAt, now) < 5000))
                 return false;
             m->tankInterceptTarget = target->GetObjectGuid();
@@ -14786,57 +14825,25 @@ namespace ai
             m->tankInterceptAttemptAt = now;
         }
 
-        TankFocusTarget(ai, m, s, target);
-
-        if (kind == TankKind::Bear)
-        {
-            if (TryCast(ai, m, s, spell, target))
-            {
-                m->tankInterceptStartedAt = 0;
-                m->tankInterceptTarget = ObjectGuid();
-                ++m->tankPickups;
-                return true;
-            }
-            if (s.bot->HasGCD(nullptr))
-            {
-                HoldWait(m, "rescue-charge-gcd");
-                return true;
-            }
-            m->tankInterceptStartedAt = 0;
-            m->tankInterceptTarget = ObjectGuid();
-            return false;
-        }
-
-        // 战士：拦截必须在**战斗姿态**下施放。姿态切换本身占一个 GCD，所以分两个 tick：
-        //   这一 tick 切姿态（意图保留，窗口不被维护循环打断），下一 tick 再真正拦截。
-        if (s.bot->GetShapeshiftForm() != FORM_BATTLESTANCE)
-        {
-            if (TryCastSelf(ai, m, s, "battle stance"))
-                return true;
-            if (s.bot->HasGCD(nullptr))
-            {
-                HoldWait(m, "rescue-intercept-stance");
-                return true;
-            }
-            m->tankInterceptStartedAt = 0;
-            m->tankInterceptTarget = ObjectGuid();
-            return false;
-        }
-        if (TryCast(ai, m, s, spell, target))
-        {
-            m->tankInterceptStartedAt = 0;
-            m->tankInterceptTarget = ObjectGuid();
-            ++m->tankPickups;
-            return true;
-        }
+        // Only a known GCD is a bounded wait. Once an actual cast attempt fails,
+        // release the intent and continue ordinary pickup/taunt in this same tick.
         if (s.bot->HasGCD(nullptr))
         {
-            HoldWait(m, "rescue-intercept");
+            HoldWait(m, "rescue-charge-gcd");
             return true;
         }
+        if (!Ready(s.bot, spellId)) return release();
+        if (kind == TankKind::WarriorProt && s.bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE)
+        {
+            if (TryCastSelf(ai, m, s, "berserker stance")) return true;
+            return release();
+        }
+        if (!TryCast(ai, m, s, spell, target)) return release();
+        TankFocusTarget(ai, m, s, target);
         m->tankInterceptStartedAt = 0;
         m->tankInterceptTarget = ObjectGuid();
-        return false;
+        ++m->tankPickups;
+        return true;
     }
 
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -14951,10 +14958,8 @@ namespace ai
         {
             if (TankRescueCharge(ai, m, s, pending))
                 return m->castThisTick ? TickResult::Acted : TickResult::Hold;
-            // [2026-11-12 站长口径] 救场意图有效期内**独占**这一 tick：不落回 Prep/Maintain，
-            //   否则 `TickUpkeep()` 立刻把姿态恢复成防御（熊则是别的形态维护），下一 tick 又
-            //   切回战斗姿态重试 ⇒ 表现为"救场和拉当前怪冲突、来回切换"。窗口最多 2.5s。
-            return HoldWait(m, "rescue-window");
+            // False means a hard failure already released the intent. Continue
+            // into ordinary pickup/taunt/mitigation instead of swallowing the tick.
         }
 
         State st = State::Maintain;
@@ -15066,6 +15071,9 @@ namespace ai
                     acted = true;
                     break;
                 }
+                // Intercept failed/released: Taunt requires defensive stance.
+                if (kind == TankKind::WarriorProt && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE
+                    && TryCastSelf(ai,m,s,"defensive stance")) { acted=true; break; }
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
                 if (pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
@@ -15126,6 +15134,8 @@ namespace ai
                     acted = true;
                     break;
                 }
+                if (kind == TankKind::WarriorProt && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE
+                    && TryCastSelf(ai,m,s,"defensive stance")) { acted=true; break; }
                 // **只对"确实在打别人"的目标嘲讽**（站点口径：对已经在自己身上的目标无效）
                 if (kind == TankKind::PaladinProt)
                 {
@@ -15274,17 +15284,18 @@ namespace ai
                         consider(enemy);
                     return need;
                 }();
-                // 熊：保持挫志 → 横扫（多目标）→ 裂伤(6s) → 割伤(叠 5) → 割伤/槌击填充
+                // Keep Mangle on cooldown on the focus target; Swipe fills the
+                // remaining AoE GCDs instead of starving every single-target hit.
                 if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                     && CastSelfCentered(ai, m, s, "demoralizing roar"))
-                    acted = true;
-                else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
                     acted = true;
                 // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
                 //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
                 //   `SpellId()` 的名字兜底一旦命中它，就变成每 tick 都放得出来
                 //   （实测熊坦 45 秒 mangle 373 次、casts=393）。绝不加 "mangle" 这个名字兜底。
                 else if (CastFirst(ai, m, s, { "mangle (bear)" }))
+                    acted = true;
+                else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
                     acted = true;
                 else
                 {
@@ -16501,10 +16512,10 @@ namespace ai
                 if (ref->getSource() != driver)
                     resourceGate(ref->getSource());
         BotMem* driverMem = Mem(driver->GetGUIDLow());
-        if (!ready && (!driverMem->prepWaitLogAt
-            || WorldTimer::getMSTimeDiff(driverMem->prepWaitLogAt, now) >= 10000))
+        if (!ready && (!driverMem->prepAdmissionLogAt
+            || WorldTimer::getMSTimeDiff(driverMem->prepAdmissionLogAt, now) >= 10000))
         {
-            driverMem->prepWaitLogAt = now;
+            driverMem->prepAdmissionLogAt = now;
             sLog.outError("[DPSFSM-PREP-WAIT] %s blocked_by=%s reason=%s map=%u inst=%u stage=%u target=" UI64FMTD,
                 driver->GetName(), blockedBy.c_str(), blockedReason, driver->GetMapId(), driver->GetInstanceId(),
                 uint32(stageOrd), target->GetObjectGuid().GetRawValue());
@@ -17105,7 +17116,7 @@ namespace ai
 
     static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat()) return false;
+        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat() || healingpause::Active(ai)) return false;
         // The outer survival hook is still an FSM decision. Keep its instant
         // protection on the same native cast/budget path without releasing movement.
         bool const previous = m->insideFsm;
@@ -17115,11 +17126,11 @@ namespace ai
         support.bot = bot;
         support.target = bot->GetVictim();
         uint32 const now = WorldTimer::getMSTime();
-        if (ShTickQuagmirranPoison(ai, m, support, now ? now : 1)) return true;
+        if (ShTickEncounterPoison(ai, m, support, now ? now : 1)) return true;
         return ShTickGroundingProtection(ai, m, support, now ? now : 1);
     }
 
-    static bool QuagmirranPathSafe(Player* bot, Unit* boss, Movement::PointsArray const& path)
+    static bool TrackedConePathSafe(Player* bot, Unit* boss, Movement::PointsArray const& path, encounterstrategy::Rule const& rule)
     {
         if (path.size() < 2) return false;
         G3D::Vector3 current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
@@ -17133,20 +17144,20 @@ namespace ai
             float const distance = (current-(path[i-1]+delta*t)).squaredLength();
             if (distance < nearest) { nearest = distance; next = i; }
         }
-        Spell* channel = partypos::QuagmirranChannel(boss);
+        Spell* channel = partypos::TrackedConeChannel(boss, rule);
         bool const selected = channel && channel->m_targets.getUnitTarget() == bot;
         float const bx = boss->GetPositionX(), by = boss->GetPositionY();
         float const bearing = atan2f(current.y-by,current.x-bx);
-        bool reachedSafe = !partypos::QuagmirranAcidUnsafe(bot,boss,current.x,current.y,current.z);
+        bool reachedSafe = !partypos::TrackedConeUnsafe(bot,boss,current.x,current.y,current.z,rule);
         for (size_t i = next; i < path.size(); ++i)
         {
             G3D::Vector3 const end = path[i];
-            if (selected && !quagmirran::RadialSegment(current.x-bx,current.y-by,end.x-bx,end.y-by,bearing)) return false;
+            if (selected && !quagmirran::RadialSegment(current.x-bx,current.y-by,end.x-bx,end.y-by,bearing,rule.radialDegrees * float(M_PI) / 180.0f)) return false;
             uint32 const samples = std::max(1u,uint32(ceilf((end-current).length()/0.5f)));
             for (uint32 sample = 1; sample <= samples; ++sample)
             {
                 G3D::Vector3 const point = current+(end-current)*(float(sample)/float(samples));
-                bool const unsafe = partypos::QuagmirranAcidUnsafe(bot,boss,point.x,point.y,point.z);
+                bool const unsafe = partypos::TrackedConeUnsafe(bot,boss,point.x,point.y,point.z,rule);
                 if (reachedSafe && unsafe) return false;
                 reachedSafe = reachedSafe || !unsafe;
             }
@@ -17156,7 +17167,7 @@ namespace ai
         return reachedSafe && castavoid::RemainingPathSafe(bot,path,nullptr,&idle);
     }
 
-    static bool TickQuagmirranPosition(PlayerbotAI* ai, Player* bot, Unit* boss)
+    static bool TickTrackedConePosition(PlayerbotAI* ai, Player* bot, Unit* boss, encounterstrategy::Rule const& rule, uint64 generation)
     {
         struct PathState { uint32 spline = 0; Movement::PointsArray path; };
         static thread_local std::map<uint32, PathState> paths;
@@ -17166,50 +17177,228 @@ namespace ai
             if (!bot->movespline->Finalized() || bot->IsMoving())
             {
                 ai->StopMoving();
-                bot->GetMotionMaster()->Clear(true,true);
+                bot->GetMotionMaster()->Clear(false);
             }
             state = PathState();
             return false;
         };
-        partypos::ComputeQuagmirran(bot, boss);
+        if (!boss)
+        {
+            // A removed/disabled binding releases only this executor's spline.
+            if (state.spline && state.spline == bot->movespline->GetId()) cancel();
+            paths.erase(bot->GetGUIDLow());
+            return false;
+        }
+        partypos::ComputeTrackedCone(bot, boss, rule, generation);
         partypos::Slot slot;
         if (!partypos::SlotFor(bot, slot)) return cancel();
         float const dx = slot.x - bot->GetPositionX(), dy = slot.y - bot->GetPositionY(), dz = slot.z - bot->GetPositionZ();
         if (dx*dx+dy*dy+dz*dz <= 0.0625f
-            && !partypos::QuagmirranAcidUnsafe(bot,boss,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()))
+            && !partypos::TrackedConeUnsafe(bot,boss,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),rule))
         {
             return cancel(); // Safe: normal healing/DPS must continue during the channel.
         }
-        if (partypos::QuagmirranAcidUnsafe(bot, boss, slot.x, slot.y, slot.z)) return cancel();
+        if (partypos::TrackedConeUnsafe(bot, boss, slot.x, slot.y, slot.z, rule)) return cancel();
         if (!bot->movespline->Finalized())
         {
             G3D::Vector3 const end = bot->movespline->FinalDestination();
             float const ex = end.x-slot.x, ey = end.y-slot.y, ez = end.z-slot.z;
             if (ex*ex+ey*ey+ez*ez <= 0.0625f && state.spline == bot->movespline->GetId()
-                && QuagmirranPathSafe(bot,boss,state.path)) return true;
+                && TrackedConePathSafe(bot,boss,state.path,rule)) return true;
             cancel();
         }
         PathFinder pf(bot);
         if (!pf.calculate(slot.x, slot.y, slot.z) || (pf.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return cancel();
         Movement::PointsArray path = pf.getPath();
         if (path.size() < 2 || (path.back()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() > 0.25f
-            || !QuagmirranPathSafe(bot,boss,path)) return cancel();
+            || !TrackedConePathSafe(bot,boss,path,rule)) return cancel();
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(true, true);
+        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         state.path = path; state.spline = bot->movespline->GetId();
-        sLog.outError("[QUAG-POSITION] bot=%s map=%u inst=%u channel=%u selected=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f radius=%.2f reach=%.2f",
-            bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),uint32(partypos::QuagmirranChannel(boss)!=nullptr),
-            uint32(partypos::QuagmirranChannel(boss) && partypos::QuagmirranChannel(boss)->m_targets.getUnitTarget()==bot),
+        sLog.outError("[TRACKED-CONE] bot=%s map=%u inst=%u channel=%u selected=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f radius=%.2f reach=%.2f",
+            bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),uint32(partypos::TrackedConeChannel(boss, rule)!=nullptr),
+            uint32(partypos::TrackedConeChannel(boss, rule) && partypos::TrackedConeChannel(boss, rule)->m_targets.getUnitTarget()==bot),
             bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),slot.x,slot.y,slot.z,
-            partypos::QuagmirranRadius(boss),bot->GetCombatReach());
+            partypos::TrackedConeRadius(boss, rule),bot->GetCombatReach());
         return true;
+    }
+
+    // The named player leaves the party. Unnamed members are constraints only.
+    static bool TickAuraSeparation(PlayerbotAI* ai, Player* bot)
+    {
+        struct Escape { uint32 spline = 0, aura = 0, lastLog = 0; Movement::PointsArray path; };
+        static std::mutex escapeMutex;
+        static std::map<uint32, std::shared_ptr<Escape>> escapes;
+        std::shared_ptr<Escape> shared;
+        {
+            std::lock_guard<std::mutex> lock(escapeMutex);
+            auto& entry = escapes[bot->GetGUIDLow()];
+            if (!entry) entry = std::make_shared<Escape>();
+            shared = entry;
+        }
+        // Map updates are serial for this bot, but successive updates may run on
+        // different workers. Lock only lookup/creation, never pathfinding/movement.
+        Escape& state = *shared;
+        auto stopOwn = [&]()
+        {
+            if (state.spline && state.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            {
+                ai->StopMoving();
+                bot->GetMotionMaster()->Clear(false);
+            }
+            state.spline = 0; state.path.clear();
+        };
+        aurahazard::Rule rule;
+        if (!aurahazard::Active(bot, &rule))
+        {
+            stopOwn();
+            std::lock_guard<std::mutex> lock(escapeMutex);
+            auto const it = escapes.find(bot->GetGUIDLow());
+            if (it != escapes.end() && it->second == shared) escapes.erase(it);
+            return false;
+        }
+        if (bot->IsFalling() || ai->IsJumping() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
+        if (state.aura && state.aura != rule.aura) stopOwn();
+        state.aura = rule.aura;
+        // A normal chase must not continue after the player becomes the bomb.
+        auto const motion = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+        if (motion == CHASE_MOTION_TYPE || motion == FOLLOW_MOTION_TYPE)
+        {
+            ai->StopMoving(); bot->GetMotionMaster()->Clear(false);
+        }
+        std::vector<Player*> peers;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* peer = ref->getSource();
+            if (peer && peer != bot && peer->IsAlive() && peer->IsInWorld() && peer->IsInMap(bot)) peers.push_back(peer);
+        }
+        auto separated = [&](float x, float y, float z)
+        {
+            for (Player* peer : peers)
+            {
+                float const limit = rule.radius + peer->GetCombatReach() + rule.margin;
+                float const dx = x - peer->GetPositionX(), dy = y - peer->GetPositionY(), dz = z - peer->GetPositionZ();
+                if (dx*dx + dy*dy + dz*dz <= limit*limit) return false;
+            }
+            return true;
+        };
+        std::vector<castavoid::Threat> casts;
+        auto const castRules = castavoid::Rules(bot->GetMapId());
+        std::set<ObjectGuid> seen;
+        auto addCaster = [&](Unit* enemy)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->IsInCombat()
+                || !seen.insert(enemy->GetObjectGuid()).second) return;
+            Spell* spell = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!spell) spell = enemy->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!spell) return;
+            for (auto const& r : castRules)
+                if (r.spell == spell->m_spellInfo->Id) casts.push_back({enemy,r});
+        };
+        addCaster(bot->GetVictim());
+        for (Unit* enemy : bot->getAttackers()) addCaster(enemy);
+        for (Player* peer : peers)
+        {
+            addCaster(peer->GetVictim());
+            for (Unit* enemy : peer->getAttackers()) addCaster(enemy);
+        }
+        auto const idle = partypos::ScanHostiles(bot,80.0f);
+        auto safeEnd = [&](float x, float y, float z)
+        {
+            return separated(x,y,z) && castavoid::SafeAt(bot,casts,x,y,z)
+                && partypos::SafeFromHazards(bot,x,y)
+                && partypos::SafeFromIdleHostiles(bot,x,y,idle);
+        };
+        float const cx=bot->GetPositionX(), cy=bot->GetPositionY(), cz=bot->GetPositionZ();
+        if (safeEnd(cx,cy,cz))
+        {
+            stopOwn();
+            return false; // Safely isolated: keep ordinary healing/DPS available.
+        }
+        auto pathSafe = [&](Movement::PointsArray const& path)
+        {
+            if (path.size()<2 || !castavoid::RemainingPathSafe(bot,path,nullptr,&idle)) return false;
+            auto const& end=path.back();
+            if (!safeEnd(end.x,end.y,end.z)) return false;
+            // Leaving an active source-area cast may start unsafe; do not re-enter
+            // after reaching safety. Party proximity itself is a delayed explosion,
+            // so crossing closer before it detonates is not continuous damage.
+            G3D::Vector3 from(cx,cy,cz);
+            bool outside=castavoid::SafeAt(bot,casts,cx,cy,cz);
+            size_t next=1;
+            float nearest=std::numeric_limits<float>::max();
+            for (size_t i=1;i<path.size();++i)
+            {
+                G3D::Vector3 const delta=path[i]-path[i-1];
+                float const length=delta.squaredLength();
+                float const t=length>0 ? std::max(0.0f,std::min(1.0f,(from-path[i-1]).dot(delta)/length)) : 0;
+                float const distance=(from-(path[i-1]+delta*t)).squaredLength();
+                if (distance<nearest) { nearest=distance; next=i; }
+            }
+            for (size_t i=next;i<path.size();++i)
+            {
+                auto const& to=path[i];
+                uint32 const samples=std::max(1u,uint32(ceilf((to-from).length()/0.5f)));
+                for (uint32 n=1;n<=samples;++n)
+                {
+                    G3D::Vector3 const p=from+(to-from)*(float(n)/float(samples));
+                    bool const safe=castavoid::SafeAt(bot,casts,p.x,p.y,p.z);
+                    if (outside && !safe) return false;
+                    outside=outside || safe;
+                }
+                from=to;
+            }
+            return true;
+        };
+        uint32 const expectedSpline = state.spline;
+        uint32 const actualSpline = bot->movespline->GetId();
+        bool const previousFinished = bot->movespline->Finalized();
+        if (state.spline && state.spline==actualSpline && !previousFinished
+            && pathSafe(state.path)) return true;
+        stopOwn();
+        Movement::PointsArray best;
+        float bestLength=std::numeric_limits<float>::max();
+        float const maxSearch=std::min(80.0f,rule.radius*2.0f+20.0f);
+        for (float distance=0.75f;distance<=maxSearch && distance<=bestLength+0.1f;distance+=0.75f)
+            for (uint32 direction=0;direction<48;++direction)
+            {
+                float const angle=float(direction)*2.0f*float(M_PI)/48.0f;
+                float const x=cx+distance*cosf(angle), y=cy+distance*sinf(angle);
+                float z;
+                if (!partypos::TerrainOK(bot->GetMap(),cz,x,y,z) || !safeEnd(x,y,z)) continue;
+                PathFinder finder(bot);
+                if (!finder.calculate(x,y,z) || (finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))) continue;
+                auto path=finder.getPath();
+                if (path.size()<2 || (path.back()-G3D::Vector3(x,y,z)).squaredLength()>0.25f || !pathSafe(path)) continue;
+                float length=0;
+                for (size_t i=1;i<path.size();++i) length+=(path[i]-path[i-1]).length();
+                if (length<bestLength) { bestLength=length; best=std::move(path); }
+            }
+        uint32 const now=WorldTimer::getMSTime();
+        if (!state.lastLog || WorldTimer::getMSTimeDiff(state.lastLog,now)>=1000)
+        {
+            state.lastLog=now ? now : 1;
+            SpellAuraHolder const* holder=bot->GetSpellAuraHolder(rule.aura);
+            sLog.outError("[AURA-SEPARATION] bot=%s map=%u inst=%u aura=%u remainingMs=%d peers=%u found=%u path=%.2f radius=%.2f state=%p expectedSpline=%u actualSpline=%u finished=%u motion=%u from=%.2f,%.2f,%.2f",
+                bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),rule.aura,holder ? holder->GetAuraDuration() : 0,
+                uint32(peers.size()),uint32(!best.empty()),best.empty()?0.0f:bestLength,rule.radius,
+                static_cast<void*>(&state),expectedSpline,actualSpline,uint32(previousFinished),uint32(motion),cx,cy,cz);
+        }
+        if (best.empty()) return false;
+        bot->InterruptNonMeleeSpells(false);
+        bot->GetMotionMaster()->Clear(false);
+        bot->GetMotionMaster()->MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        state.spline=bot->movespline->GetId(); state.path=std::move(best);
+        return !bot->movespline->Finalized();
     }
 
     bool TickSurvival(PlayerbotAI* ai)
     {
-        if (!OwnsMaintenance(ai) || !ai->CanMove()) return false;
+        if (!OwnsMaintenance(ai)) return false;
         Player* bot = ai->GetBot();
+        if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
+        if (!ai->CanMove()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a
@@ -17234,9 +17423,18 @@ namespace ai
             }
         }
 
-        if (Unit* quag = partypos::QuagmirranEnemy(bot))
+        if (TickAuraSeparation(ai, bot))
         {
-            bool const moving = TickQuagmirranPosition(ai, bot, quag);
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
+
+        encounterstrategy::Rule encounterRule;
+        uint64 encounterGeneration = 0;
+        if (Unit* enemy = partypos::TrackedConeEnemy(bot, &encounterRule, &encounterGeneration))
+        {
+            bool const moving = TickTrackedConePosition(ai, bot, enemy, encounterRule, encounterGeneration);
             bool const protection = TickSurvivalInstants(ai, m, bot);
             if (moving || protection)
             {
@@ -17244,6 +17442,8 @@ namespace ai
                 return true;
             }
         }
+        else
+            TickTrackedConePosition(ai, bot, nullptr, encounterRule, 0);
 
         // Configured source-area casts own movement until the cast ends:
         // escape a radius or reach genuine LOS cover, then stop without re-chasing.
@@ -17254,7 +17454,7 @@ namespace ai
             return true;
         }
 
-        if (ai::pullback::Tick(ai))
+        if (!aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -17369,6 +17569,13 @@ namespace ai
                 dpsfsm::SuspendOffense(bot);
 
             if (TickSurvival(ai)) return true;
+            if (healSpec && healingpause::Active(ai))
+            {
+                bot->InterruptNonMeleeSpells(false);
+                HoldWait(m, "heal-threat-reset");
+                m->holdThisTick = true;
+                return true;
+            }
 
             // Necessary strategy behavior precedes rotations, healing, offensive threat hold
             // and rotation throttling. The constrained engine executor admits mechanics and

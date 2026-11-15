@@ -1,7 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/DungeonRoute.h"
-#include "playerbot/CoverSpot.h"   // 离线预筛的卡视野点库
+#include "playerbot/CoverSpot.h"   // SIM-only legacy cover-point comparisons
 #include "DungeonRouteActions.h"
 #include "PullActions.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -2641,18 +2641,17 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
             phase = "pulling";
             gateExempt = true;
 
-            // [2026-11-08 站长口径] 远程波次：拉到后按**离线聚怪点**（卡视野退点）站位，
-            //   有数据就不再现场扫墙面找 cover；近战波次仍用现场 SPOT_LOS。
-            auto cornerIt = route->wavePoints.find(ptOrd);
-            bool const offlineCorner = cornerIt != route->wavePoints.end() && cornerIt->second.needsCorner;
+            // SIM may replay a legacy corner; production always samples current geometry.
+            auto const* simPoint = dungeonroute::SimWavePoint(*route, ptOrd);
+            bool const offlineCorner = simPoint && simPoint->needsCorner;
             TankSpot spot = offlineCorner ? TankSpot() :
                 PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
             if (offlineCorner)
             {
                 spot.ok = true;
-                spot.x = cornerIt->second.cx;
-                spot.y = cornerIt->second.cy;
-                spot.z = cornerIt->second.cz;
+                spot.x = simPoint->cx;
+                spot.y = simPoint->cy;
+                spot.z = simPoint->cz;
             }
             if (spot.ok)
             {
@@ -2674,14 +2673,13 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
     {
         // ② 找一个合法起手点（缓存 3 秒 / 同一目标）
         bool have = false;
-        // [2026-11-08 站长口径] **离线拉怪点优先**：`ai_playerbot_wave_anchor` 已按每波算好
-        //   坦克开怪位（navmesh 可走 + vmap 视线 + 不 ADD）。有数据就直接按数据走；
-        //   现场多圈搜点只作为缺数据时的兜底，避免每 tick 重算 39 个候选点。
+        // Legacy wave anchors are SIM comparisons only. Production uses the live
+        // candidate search below, with its short-lived same-target geometry cache.
         bool fromOffline = false;
-        auto pit = route->wavePoints.find(ptOrd);
-        if (pit != route->wavePoints.end() && (pit->second.px != 0.0f || pit->second.py != 0.0f))
+        auto const* simPoint = dungeonroute::SimWavePoint(*route, ptOrd);
+        if (simPoint && (simPoint->px != 0.0f || simPoint->py != 0.0f))
         {
-            bx = pit->second.px; by = pit->second.py; bz = pit->second.pz;
+            bx = simPoint->px; by = simPoint->py; bz = simPoint->pz;
             have = true;
             fromOffline = true;
         }
@@ -2998,7 +2996,8 @@ bool DungeonTankEngageAction::Execute(Event& event)
         if (d > dungeonroute::GATHER_RADIUS)
         {
             TankSpotStats stats;
-            // [2026-10-26 站长口径] 先查离线点库：取最近一个"本波怪看不见"的贴墙点，现场只做复核
+            // SIM comparison may consult the legacy database. Production goes
+            // directly to the live PickTankSpot search below.
             TankSpot spot;
             {
                 dungeonroute::MapRoute const* prt = dungeonroute::GetMapRoute(bot->GetMapId());
@@ -3010,7 +3009,7 @@ bool DungeonTankEngageAction::Execute(Event& event)
                         ord = git->second;
                 }
                 float px = 0.0f, py = 0.0f, pz = 0.0f;
-                if (coverspot::Find(bot->GetMapId(), ord, bot->GetPositionX(), bot->GetPositionY(),
+                if (sPlayerbotAIConfig.simMode && coverspot::Find(bot->GetMapId(), ord, bot->GetPositionX(), bot->GetPositionY(),
                                     35.0f, px, py, pz))
                 {
                     float nz = 0.0f;

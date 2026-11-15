@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "UseItemAction.h"
+#include "playerbot/HealingThreatPause.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "Database/DBCStore.h"
@@ -520,6 +521,9 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
         {
             continue;
         }
+
+        if (healingpause::RestoresHealth(spellInfo) && healingpause::Active(ai))
+            continue;
 
         if (IsNonCombatSpell(spellInfo) && bot->IsInCombat())
         {

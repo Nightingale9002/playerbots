@@ -3500,7 +3500,8 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
                 bots.push_back(member->GetObjectGuid());
                 protectedActivity |= simscenario::IsBotReserved(member->GetGUIDLow())
                     || member->IsBeingTeleported() || !member->IsInWorld();
-                inInstance |= member->GetMap() && member->GetMap()->IsDungeon();
+                Map* const map = member->FindMap();
+                inInstance |= map && map->IsDungeon();
             }
         }
         // Mode 2 also cleans never-human autonomous dungeon parties.

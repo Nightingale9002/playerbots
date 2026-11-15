@@ -86,6 +86,7 @@ namespace ai { namespace pullback
     void Started(Player* bot, Unit* target);
     bool Active(Player* bot);
     bool Returning(Player* bot);
+    State const* Inspect(Player* bot);
     bool PositionSafe(Player* bot, float x, float y, float z);
     // Optional output is populated only with the exact active-pullback path checked below.
     // Non-active callers retain the old allow/no-path behavior; failures clear stale output.

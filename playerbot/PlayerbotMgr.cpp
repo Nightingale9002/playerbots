@@ -10,6 +10,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "PlayerbotDbStore.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/RandomPlayerbotFactory.h"
 #include "playerbot/RandomPlayerbotMgr.h"
 #include "playerbot/ServerFacade.h"
@@ -2937,9 +2938,14 @@ std::string PlayerbotHolder::HandleBotGear(Player* bot, Player* master, const st
 
 std::string PlayerbotHolder::HandleBotTrainLearn(Player* bot, Player* master, const std::string param)
 {
-#ifndef MANGOSBOT_ONE
-    bot->learnClassLevelSpells();
-#endif
+    if (!bot || !bot->IsInWorld())
+        return "train requires an online bot";
+    if (!bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported()
+        || bot->IsNonMeleeSpellCasted(false))
+        return "train requires an alive idle bot";
+    PlayerbotFactory factory(bot, bot->GetLevel());
+    factory.InitSpells();
+    ai::dpsfsm::InvalidateSpecialization(bot->GetGUIDLow());
     return "class level spells learned";
 }
 

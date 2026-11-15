@@ -5,7 +5,7 @@
 //
 // 数据来自离线生成器（见 dev/tools/DESIGN_dungeon_route_gen.md，表结构见 dev/183_*.sql）：
 //   ai_playerbot_dungeon_route : guid + ord（同一遭遇组共享一个 ord，1 = 入口第一波）
-//   ai_playerbot_wave_anchor   : 每波的"拉怪位"（§4.7 离线算好的、不 ADD 的站位）
+//   ai_playerbot_wave_anchor   : SIM-only legacy pull/corner fixture coordinates
 //   ai_playerbot_boss_spawn    : 本图 boss 落点（静态 boss 用 creature 刷点 guid 判存活）
 //   ai_playerbot_patrol(_wave) : 类型B 巡逻（运行期"遇上就清"，这里只读来做日志）
 //
@@ -242,9 +242,8 @@ namespace dungeonroute
         uint32 checkedAt = 0;                    // 上次查 verified 的时间（未放行时用来限流重查）
         std::map<uint16, Wave> waves;            // ord -> 波（升序，1..N）
         std::map<uint32, uint16> guidOrd;        // 刷点 guid -> ord
-        // [2026-11-08 站长口径] 每波离线算好的「拉怪点」(坦克开怪位) 与「聚怪点」(远程波次卡视野退点)。
-        //   数据表 `ai_playerbot_wave_anchor`（离线用 vmap WMO 射线 + navmesh 求解）；
-        //   运行时**直接按数据走**，不再现场搜候选点。needsCorner=1 表示拉到后要退到 combat 点。
+        // Legacy precomputed pull/corner coordinates: SIM fixtures/comparisons only.
+        // Production must calculate positions from live geometry and live creatures.
         struct WavePoint
         {
             float px = 0, py = 0, pz = 0;   // 拉怪点
@@ -395,6 +394,13 @@ namespace dungeonroute
         std::map<uint32, uint32> guidGroup;
         uint16 maxOrd = 0;
     };
+
+    inline MapRoute::WavePoint const* SimWavePoint(MapRoute const& route, uint16 ord)
+    {
+        if (!sPlayerbotAIConfig.simMode) return nullptr;
+        auto const it = route.wavePoints.find(ord);
+        return it == route.wavePoints.end() ? nullptr : &it->second;
+    }
 
     struct Target
     {
@@ -951,10 +957,9 @@ namespace dungeonroute
             } while (rows->NextRow());
         }
 
-        // [2026-10-26 站长口径] `ai_playerbot_wave_anchor` 表**已废弃并删除**（只做统计用，运行时不再读）：
-        //   拉怪位一律由 `MakeApproachPoint()` 实时计算；下表留空 ⇒ `Wave::pull.has=false`，
-        //   所有用到 pull 点的地方都会走实时计算分支。
-        //   （历史：这里原本 SELECT ord,pull_x,pull_y,pull_z 覆盖实时点。）
+        // Wave::pull remains unset: production MakeApproachPoint computes live
+        // approach positions. The separate wavePoints legacy data loaded below
+        // is available only to explicit SIM execution.
 
         // [2026-10-22 站长口径] 按同类怪数量动态调整权重（540：Creeping Oozeling / Shattered Hand Zealot）
         std::unique_ptr<QueryResult> cwrules = CharacterDatabase.PQuery(
@@ -1103,7 +1108,9 @@ namespace dungeonroute
             } while (stageRows->NextRow());
         }
 
-        // [2026-11-08 站长口径] 每波离线三点坐标（拉怪点/聚怪点），运行时按数据推进。
+        // Legacy precomputed pull/corner positions are SIM fixture data only.
+        route.wavePoints.clear();
+        if (sPlayerbotAIConfig.simMode)
         {
             std::unique_ptr<QueryResult> ptRows = CharacterDatabase.PQuery(
                 "SELECT `ord`, `pull_x`, `pull_y`, `pull_z`, `combat_x`, `combat_y`, `combat_z`, "

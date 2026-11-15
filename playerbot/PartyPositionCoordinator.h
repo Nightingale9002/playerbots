@@ -28,6 +28,8 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/QuagmirranGeometry.h"
+#include "playerbot/EncounterStrategy.h"
+#include "playerbot/AuraHazardRules.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "Server/SQLStorages.h"
@@ -94,6 +96,7 @@ namespace partypos
         uint32 bossEntry;
         uint8 mode;
         uint32 computedAt;
+        uint64 strategyGeneration = 0;
         uint32 mechanicSpell = 0;
         uint64 mechanicTarget = 0;
         std::vector<Slot> slots;
@@ -526,7 +529,7 @@ namespace partypos
         std::map<uint32, std::set<uint32>> breakSpells;
         std::unique_ptr<QueryResult> bres = CharacterDatabase.Query(
             "SELECT `boss_entry`,`owner_entry`,`spell_id` FROM `ai_playerbot_boss_ability` "
-            "WHERE `category` = 'los_break' AND `spell_id` <> 0");
+            "WHERE `category` IN ('los','los_backline','los_break') AND `spell_id` <> 0");
         if (bres)
         {
             do
@@ -817,17 +820,82 @@ namespace partypos
         return false;
     }
 
+    inline bool EngagedByParty(Player* bot, Unit* source)
+    {
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !source
+            || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(bot)
+            || !source->IsInCombat()) return false;
+        auto involved = [&](Player* member)
+        {
+            if (!member || !member->IsAlive() || !member->IsInWorld()
+                || member->IsBeingTeleported() || !member->IsInMap(bot)) return false;
+            if (source->GetVictim() == member || source->getThreatManager().getThreat(member) > 0) return true;
+            if (Pet* pet = member->GetPet())
+                if (source->GetVictim() == pet || source->getThreatManager().getThreat(pet) > 0) return true;
+            return false;
+        };
+        if (involved(bot)) return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (involved(ref->getSource())) return true;
+        return false;
+    }
+
+    // Current-spell slots may retain a finished spell until the next core update.
+    // Inspect both slots so an unrelated generic spell cannot hide a live channel.
+    inline Spell* LiveMechanicCast(Unit* source, uint32 spell)
+    {
+        if (!source) return nullptr;
+        for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+        {
+            Spell* cast = source->GetCurrentSpell(type);
+            if (!cast || !cast->m_spellInfo || cast->m_spellInfo->Id != spell) continue;
+            uint32 const state = cast->getState();
+            if (state == SPELL_STATE_CASTING || state == SPELL_STATE_DELAYED || state == SPELL_STATE_CHANNELING)
+                return cast;
+        }
+        return nullptr;
+    }
+
+    struct CastCoverOwner { ObjectGuid source; uint32 spell = 0; };
+    inline std::mutex& CastCoverMutex() { static std::mutex m; return m; }
+    inline std::map<uint32, CastCoverOwner>& CastCoverOwners() { static std::map<uint32, CastCoverOwner> owners; return owners; }
+    inline void SetCastCover(Player* bot, Unit* source, uint32 spell)
+    {
+        std::lock_guard<std::mutex> lock(CastCoverMutex());
+        if (source) CastCoverOwners()[bot->GetGUIDLow()] = {source->GetObjectGuid(),spell};
+        else CastCoverOwners().erase(bot->GetGUIDLow());
+    }
+    inline bool CastCoverActive(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+        CastCoverOwner owner;
+        {
+            std::lock_guard<std::mutex> lock(CastCoverMutex());
+            auto const it=CastCoverOwners().find(bot->GetGUIDLow());
+            if(it==CastCoverOwners().end())return false;
+            owner=it->second;
+        }
+        PlayerbotAI* ai=bot->GetPlayerbotAI();
+        Unit* source=ai?ai->GetUnit(owner.source):nullptr;
+        if(!EngagedByParty(bot,source))return false;
+        return LiveMechanicCast(source, owner.spell) != nullptr;
+    }
+
     inline bool SlotFor(Player* bot, Slot& out)
     {
-        if (!bot)
+        if (!bot || aurahazard::PartyActive(bot) || CastCoverActive(bot))
             return false;
         Group* group = bot->GetGroup();
         if (!group)
             return false;
 
+        auto strategySnapshot = encounterstrategy::Acquire();
         std::scoped_lock lock(PlanMutex());
         auto it = Plans().find(group->GetId());
         if (it == Plans().end())
+            return false;
+        if (it->second.strategyGeneration && it->second.strategyGeneration != strategySnapshot->generation)
             return false;
 
         if (!bot->IsInWorld() || it->second.mapId != bot->GetMapId()
@@ -839,6 +907,31 @@ namespace partypos
             WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 3000)
             return false;
 
+        bool const combatLos = it->second.mode == MODE_LOS_ALL || it->second.mode == MODE_LOS_BACKLINE
+            || it->second.mode == MODE_LOS_BREAK;
+        auto liveLosSource = [&](Unit* source)
+        {
+            if (!source || source->GetEntry() != it->second.bossEntry || !EngagedByParty(bot, source)) return false;
+            auto const spells = BreakSpells().find(source->GetEntry());
+            if (spells == BreakSpells().end()) return false;
+            for (uint32 spell : spells->second)
+                if (LiveMechanicCast(source, spell)) return true;
+            return false;
+        };
+        if (combatLos)
+        {
+            bool engaged = false;
+            for (GroupReference* ref = group->GetFirstMember(); ref && !engaged; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                Unit* victim = member->GetVictim();
+                if (liveLosSource(victim)) engaged = true;
+                for (Unit* enemy : member->getAttackers())
+                    if (liveLosSource(enemy)) engaged = true;
+            }
+            if (!engaged) return false;
+        }
         for (std::vector<Slot>::const_iterator i = it->second.slots.begin(); i != it->second.slots.end(); ++i)
             if (i->guid == bot->GetGUIDLow()) { out = *i; return true; }
         return false;
@@ -909,23 +1002,23 @@ namespace partypos
                 return false;
             ids = it->second;
         }
-        CurrentSpellTypes const types[] = { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
-        for (CurrentSpellTypes t : types)
-        {
-            Spell* sp = c->GetCurrentSpell(t);
-            if (sp && sp->m_spellInfo && ids.count(sp->m_spellInfo->Id))
-                return true;
-        }
+        for (uint32 spell : ids)
+            if (LiveMechanicCast(c, spell)) return true;
         return false;
     }
 
-    inline Unit* QuagmirranEnemy(Player* bot)
+    inline Unit* TrackedConeEnemy(Player* bot, encounterstrategy::Rule* rule = nullptr, uint64* generation = nullptr)
     {
-        if (!bot || !bot->IsInWorld() || !bot->GetGroup() || bot->GetMapId() != 547) return nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->GetGroup()) return nullptr;
+        auto snapshot = encounterstrategy::Acquire();
         auto engaged = [&](Unit* enemy) -> bool
         {
-            return enemy && enemy->IsAlive() && enemy->IsInMap(bot)
-                && enemy->IsInCombat() && quagmirran::IsEntry(enemy->GetEntry());
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->IsInCombat()) return false;
+            auto configured = snapshot->Find(bot->GetMapId(), enemy->GetEntry());
+            if (!configured || configured->executor != encounterstrategy::Executor::TrackedCone) return false;
+            if (rule) *rule = *configured;
+            if (generation) *generation = snapshot->generation;
+            return true;
         };
         if (engaged(bot->GetVictim())) return bot->GetVictim();
         if (Group* group = bot->GetGroup())
@@ -939,36 +1032,57 @@ namespace partypos
         return nullptr;
     }
 
-    inline Spell* QuagmirranChannel(Unit* boss)
+    inline Spell* TrackedConeChannel(Unit* boss, encounterstrategy::Rule const& rule)
     {
         Spell* cast = boss ? boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
-        return cast && cast->m_spellInfo && cast->m_spellInfo->Id == 38153 ? cast : nullptr;
+        return cast && cast->m_spellInfo && cast->m_spellInfo->Id == rule.channelSpell ? cast : nullptr;
     }
 
-    inline float QuagmirranRadius(Unit* boss)
+    inline bool TrackedConeActive(Player* bot)
     {
-        SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(38163);
+        encounterstrategy::Rule rule;
+        Unit* enemy = TrackedConeEnemy(bot, &rule);
+        return enemy && TrackedConeChannel(enemy, rule);
+    }
+
+    inline bool EncounterPoisonTotem(Player* bot)
+    {
+        encounterstrategy::Rule rule;
+        return TrackedConeEnemy(bot, &rule) && rule.poisonTotem;
+    }
+
+    inline bool EncounterPoisoned(Player* bot, Player* member)
+    {
+        encounterstrategy::Rule rule;
+        return TrackedConeEnemy(bot, &rule) && rule.poisonTotem
+            && ((rule.poisonAura && member->HasAura(rule.poisonAura))
+                || (rule.heroicPoisonAura && member->HasAura(rule.heroicPoisonAura)));
+    }
+
+    inline float TrackedConeRadius(Unit* boss, encounterstrategy::Rule const& rule)
+    {
+        SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(rule.damageSpell);
         if (!damage) return 0.0f;
-        SpellRadiusEntry const* radius = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[EFFECT_INDEX_1]);
+        SpellRadiusEntry const* radius = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[rule.radiusEffect]);
         return radius ? GetSpellRadius(radius) + (boss->IsMoving() && !boss->IsWalking() ? AOE_LEEWAY : 0.0f) : 0.0f;
     }
 
-    inline float QuagmirranCone()
+    inline float TrackedConeAngle(encounterstrategy::Rule const& rule)
     {
-        SpellCone const* cone = sSpellCones.LookupEntry<SpellCone>(38163);
-        return cone ? fabsf(cone->coneAngle) * float(M_PI) / 180.0f : float(M_PI) / 3.0f;
+        SpellCone const* cone = sSpellCones.LookupEntry<SpellCone>(rule.damageSpell);
+        return cone ? fabsf(cone->coneAngle) * float(M_PI) / 180.0f : rule.coneDegrees * float(M_PI) / 180.0f;
     }
 
-    inline bool QuagmirranAcidUnsafe(Player* member, Unit* boss, float x, float y, float z)
+    inline bool TrackedConeUnsafe(Player* member, Unit* boss, float x, float y, float z, encounterstrategy::Rule const& rule)
     {
-        Spell* channel = QuagmirranChannel(boss);
+        Spell* channel = TrackedConeChannel(boss, rule);
         if (!channel) return false;
         Unit* selected = channel->m_targets.getUnitTarget();
         float const bearing = selected ? atan2f(selected->GetPositionY() - boss->GetPositionY(),
             selected->GetPositionX() - boss->GetPositionX()) : boss->GetOrientation();
         return quagmirran::Unsafe(x - boss->GetPositionX(), y - boss->GetPositionY(), z - boss->GetPositionZ(),
-            QuagmirranRadius(boss), member->GetCombatReach(), boss->GetOrientation(), bearing,
-            QuagmirranCone(), selected == member);
+            TrackedConeRadius(boss, rule), member->GetCombatReach(), boss->GetOrientation(), bearing,
+            TrackedConeAngle(rule), selected == member);
     }
 
     inline bool EpochBreathUnsafe(Unit* boss, float x, float y)
@@ -1070,7 +1184,7 @@ namespace partypos
     // including ticks where the member has already reached its slot.
     inline bool MechanicOwnsPosition(Player* member)
     {
-        if (QuagmirranEnemy(member)) return true;
+        if (CastCoverActive(member) || aurahazard::Active(member) || TrackedConeEnemy(member)) return true;
         Group* group = member ? member->GetGroup() : nullptr;
         if (!group) return false;
         Plan plan;
@@ -1086,10 +1200,11 @@ namespace partypos
         for (Slot const& slot : plan.slots)
             if (slot.guid == member->GetGUIDLow()) { assigned = true; break; }
         if (!assigned) return false;
+        // Tracked-cone ownership is decided from the live binding above.
+        if (plan.strategyGeneration) return false;
         bool const owns = plan.mode == MODE_LOS_ALL || plan.mode == MODE_LOS_PULL
             || plan.mode == MODE_LOS_BACKLINE || plan.mode == MODE_LOS_BREAK
-            || plan.mode == MODE_STACK || plan.mode == MODE_WALL
-            || quagmirran::IsEntry(plan.bossEntry);
+            || plan.mode == MODE_STACK || plan.mode == MODE_WALL;
         if (!owns) return false;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
@@ -1097,7 +1212,8 @@ namespace partypos
             if (!other || !other->IsAlive() || !other->IsInWorld() || !other->IsInMap(member)) continue;
             for (Unit* enemy : other->getAttackers())
                 if (enemy && enemy->IsAlive() && enemy->IsInMap(member) && enemy->GetEntry() == plan.bossEntry
-                    && (plan.mode != MODE_LOS_BREAK || IsCastingBreakSpell(enemy))) return true;
+                    && ((plan.mode != MODE_LOS_ALL && plan.mode != MODE_LOS_BACKLINE && plan.mode != MODE_LOS_BREAK)
+                        || (EngagedByParty(member, enemy) && IsCastingBreakSpell(enemy)))) return true;
         }
         return false;
     }
@@ -1161,10 +1277,10 @@ namespace partypos
         return maximum;
     }
 
-    // Quagmirran turns Acid Spray towards its selected unit. Establish angular
+    // Tracked cone executor: the channel follows its selected unit. Establish angular
     // separation on engagement, not on the first damage tick; never rotate the
     // whole formation with the channel's changing orientation.
-    inline bool ComputeQuagmirran(Player* leader, Unit* boss)
+    inline bool ComputeTrackedCone(Player* leader, Unit* boss, encounterstrategy::Rule const& rule, uint64 generation)
     {
         Group* group = leader->GetGroup();
         Map* map = leader->GetMap();
@@ -1184,7 +1300,7 @@ namespace partypos
             auto rank = [tank](Player* p) { return !p->GetPlayerbotAI() ? 0 : p == tank ? 1 : PlayerbotAI::IsHeal(p) ? 2 : 3; };
             return rank(a) < rank(b) || (rank(a) == rank(b) && a->GetGUIDLow() < b->GetGUIDLow());
         });
-        Spell* channel = QuagmirranChannel(boss);
+        Spell* channel = TrackedConeChannel(boss, rule);
         Unit* selected = channel ? channel->m_targets.getUnitTarget() : nullptr;
         uint64 const selectedGuid = selected ? selected->GetObjectGuid().GetRawValue() : 0;
         Plan previous;
@@ -1193,16 +1309,18 @@ namespace partypos
             auto it = Plans().find(group->GetId());
             if (it != Plans().end() && it->second.mapId == map->GetId()
                 && it->second.instanceId == map->GetInstanceId() && it->second.bossEntry == boss->GetEntry()) previous = it->second;
-            if (previous.computedAt && previous.mechanicSpell == (channel ? 38153u : 0u)
+            if (previous.computedAt && previous.strategyGeneration == generation
+                && previous.mechanicSpell == (channel ? rule.channelSpell : 0u)
                 && previous.mechanicTarget == selectedGuid
-                && WorldTimer::getMSTimeDiff(previous.computedAt, WorldTimer::getMSTime()) < 150) return true;
+                && WorldTimer::getMSTimeDiff(previous.computedAt, WorldTimer::getMSTime()) < rule.planMs) return true;
         }
         Plan plan;
         plan.groupId = group->GetId(); plan.mapId = map->GetId(); plan.instanceId = map->GetInstanceId();
         plan.bossEntry = boss->GetEntry(); plan.mode = MODE_SPREAD; plan.computedAt = WorldTimer::getMSTime();
         float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
-        float const radius = QuagmirranRadius(boss), separation = QuagmirranCone() * 0.5f + float(M_PI) / 45.0f;
-        plan.mechanicSpell = channel ? 38153u : 0u; plan.mechanicTarget = selectedGuid;
+        float const radius = TrackedConeRadius(boss, rule), separation = TrackedConeAngle(rule) * 0.5f + rule.separationDegrees * float(M_PI) / 180.0f;
+        plan.strategyGeneration = generation;
+        plan.mechanicSpell = channel ? rule.channelSpell : 0u; plan.mechanicTarget = selectedGuid;
         std::list<Unit*> const idle = ScanHostiles(leader, 80.0f);
         auto positionOf = [&](Player* member, float& x, float& y, float& z)
         {
@@ -1215,21 +1333,21 @@ namespace partypos
             Slot slot; slot.guid = member->GetGUIDLow(); slot.role = member == tank ? ROLE_TANK : RoleOf(member, boss);
             float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
             float x = cx, y = cy, z = cz;
-            bool const movable = member->GetPlayerbotAI() && (member != tank || QuagmirranAcidUnsafe(member, boss, cx, cy, cz));
+            bool const movable = member->GetPlayerbotAI() && (member != tank || TrackedConeUnsafe(member, boss, cx, cy, cz, rule));
             if (movable)
             {
                 auto valid = [&](float px, float py, float& pz) -> bool
                 {
                     float const dx = px - bx, dy = py - by;
                     if (!TerrainOK(map, cz, px, py, pz)
-                        || QuagmirranAcidUnsafe(member, boss, px, py, pz)
+                        || TrackedConeUnsafe(member, boss, px, py, pz, rule)
                         || !SafeFromIdleHostiles(member, px, py, idle) || !SafeFromHazards(member, px, py)) return false;
                     if (selected == member)
                     {
                         // A tracked beam still hits after a sideways dodge. Keep
                         // its bearing and escape radially, without sweeping allies.
                         float const bearing = atan2f(cy - by, cx - bx);
-                        if (quagmirran::AngleDifference(atan2f(dy, dx), bearing) > float(M_PI) / 90.0f) return false;
+                        if (quagmirran::AngleDifference(atan2f(dy, dx), bearing) > rule.radialDegrees * float(M_PI) / 180.0f) return false;
                     }
                     if (!channel)
                     {
@@ -1297,17 +1415,17 @@ namespace partypos
                 if (!found && selected == member)
                 {
                     float const bearing = atan2f(cy-by, cx-bx);
-                    for (float step = 0.75f; step <= 45.0f && !found; step += 0.75f)
+                    for (float step = rule.searchStep; step <= rule.searchDistance && !found; step += rule.searchStep)
                     {
                         x = cx + step*cosf(bearing); y = cy + step*sinf(bearing); z = cz;
                         found = valid(x, y, z);
                     }
                 }
                 else
-                    for (float step = 0.75f; step <= 45.0f && !found; step += 0.75f)
-                        for (int direction = 0; direction < 48 && !found; ++direction)
+                    for (float step = rule.searchStep; step <= rule.searchDistance && !found; step += rule.searchStep)
+                        for (uint32 direction = 0; direction < rule.directions && !found; ++direction)
                         {
-                            float const angle = float(direction)*float(M_PI)/24.0f;
+                            float const angle = float(direction)*2.0f*float(M_PI)/float(rule.directions);
                             x = cx+step*cosf(angle); y = cy+step*sinf(angle); z = cz;
                             found = valid(x,y,z);
                         }
@@ -1330,8 +1448,10 @@ namespace partypos
         if (!group || !map)
             return false;
 
-        if (Unit* quag = QuagmirranEnemy(leader))
-            return ComputeQuagmirran(leader, quag);
+        encounterstrategy::Rule rule;
+        uint64 generation = 0;
+        if (Unit* enemy = TrackedConeEnemy(leader, &rule, &generation))
+            return ComputeTrackedCone(leader, enemy, rule, generation);
 
         std::map<uint8, std::set<uint32>> const& modeEntries = ModeEntries();
         EnsureRegisteredBosses();
@@ -1373,8 +1493,11 @@ namespace partypos
                     auto it = modeEntries.find(want);
                     if (it == modeEntries.end() || !it->second.count(attacker->GetEntry()))
                         continue;
-                    // [2026-10-26 站长口径] los_break 是**读条触发**：boss 没在读那些技能就不进掩体
-                    if (want == MODE_LOS_BREAK && !IsCastingBreakSpell(attacker))
+                    if ((want == MODE_LOS_ALL || want == MODE_LOS_BACKLINE || want == MODE_LOS_BREAK)
+                        && !EngagedByParty(leader, attacker)) continue;
+                    // Combat cover owns movement only during a configured live cast.
+                    if ((want == MODE_LOS_ALL || want == MODE_LOS_BACKLINE || want == MODE_LOS_BREAK)
+                        && !IsCastingBreakSpell(attacker))
                         continue;
 
                     float score = dw::Get(std::string("position.mode.") + ModeName(want));

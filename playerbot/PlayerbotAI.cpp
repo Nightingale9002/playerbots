@@ -1,4 +1,6 @@
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/HealingThreatPause.h"
+#include "Util/CallerAddress.h"
 #include "playerbot/BotSummonRevive.h"
 #include "PlayerbotMgr.h"
 #include "BotSpecialization.h"
@@ -367,6 +369,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->IsInWorld())
         return;
 
+    // Also clear sickness restored from older saved bot state on login.
+    if (!bot->isRealPlayer() && bot->HasAura(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS))
+        bot->RemoveAurasDueToSpell(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS);
+
     // Commands must be drained on the bot's owning thread even while survival
     // or a long reaction owns the tick. Summon is dispatched by HandleCommands
     // directly rather than waiting for a second engine turn.
@@ -438,16 +444,26 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     // Shaman utility and elemental totems are owned by the shared FSM planner.
 
-    // Fixed production gear is maintained in/out of instances and after deferred login/teleport.
-    // Retry refusals without publishing a successful entry key or falling back to random gear.
+    // A new map/instance invalidates the maintenance timer immediately. While
+    // teleporting, casting or fighting, leave the check due for the first safe tick.
     if (playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL && bot->FindMap())
     {
-        time_t const now = time(nullptr);
-        if (now >= nextFixedGearCheck)
+        Map* gearMap = bot->FindMap();
+        uint64 const gearKey = (uint64(gearMap->GetId()) << 32) | (uint64(gearMap->GetInstanceId()) + 1);
+        if (lastGearEntryKey != gearKey)
         {
-            nextFixedGearCheck = now + 30;
+            lastGearEntryKey = gearKey;
+            nextFixedGearCheck = 0;
+        }
+        time_t const now = time(nullptr);
+        if (now >= nextFixedGearCheck && bot->IsAlive() && !bot->IsInCombat() &&
+            !bot->IsTaxiFlying() && !bot->IsBeingTeleported() && !bot->IsNonMeleeSpellCasted(false))
+        {
             std::string error;
             playerbot::UpdateFixedBotGear(bot,error);
+            // Actual transaction/data failures remain rate-limited; temporary
+            // unsafe states above never consume the pending maintenance check.
+            nextFixedGearCheck = now + 30;
             if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u deferred: %s",bot->GetGUIDLow(),error.c_str());
         }
     }
@@ -456,7 +472,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // [2026-10-22 站长口径] 进本换装：**进入副本/团本那一刻**换一次装备（不挂策略/触发器）。
     //   开了 AiPlayerbot.EquipBestGear ⇒ UpdateGearAction 会直接换最好装备并忽略装等限制；
     //   每个 (地图, 实例) 只做一次；离开副本后重置，下次进本再来。
-    if (sPlayerbotAIConfig.equipBestGear && bot->GetLevel() >= DEFAULT_MAX_LEVEL && bot->FindMap())
+    else if (sPlayerbotAIConfig.equipBestGear && bot->GetLevel() >= DEFAULT_MAX_LEVEL && bot->FindMap())
     {
         Map* gearMap = bot->FindMap();
         if (gearMap->IsDungeon() || gearMap->IsRaid())
@@ -5477,6 +5493,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
+    if (healingpause::RestoresHealth(spellInfo) && healingpause::Active(this))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_NOT_READY;
+        return false;
+    }
     if (BotSpellReflectionRisk(bot, target, spellInfo) || BotDispelBacklashRisk(bot, target, spellInfo))
     {
         if (checkResult) *checkResult = SPELL_FAILED_BAD_TARGETS;
@@ -10246,6 +10267,22 @@ bool PlayerbotAI::CanMove()
 
 void PlayerbotAI::StopMoving()
 {
+    if (sPlayerbotAIConfig.simMode && std::getenv("PB_COVER_STOP_TRACE") && bot->IsInWorld()
+        && !bot->IsBeingTeleported() && !bot->movespline->Finalized() && partypos::CastCoverActive(bot))
+    {
+        static std::mutex traceMutex;
+        static std::map<uint32,uint32> last;
+        uint32 const now=WorldTimer::getMSTime();
+        bool emit=false;
+        {
+            std::lock_guard<std::mutex> lock(traceMutex);
+            uint32& at=last[bot->GetGUIDLow()];
+            if(!at || WorldTimer::getMSTimeDiff(at,now)>=1000){at=now;emit=true;}
+        }
+        if(emit)sLog.outError("[COVER-STOP-TRACE] ms=%u bot=%u spline=%u motion=%u canMove=%u cast=%u stack=%s",
+            now,bot->GetGUIDLow(),bot->movespline->GetId(),uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+            uint32(CanMove()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),MaNGOS::FormatBacktrace().c_str());
+    }
     if (bot->IsAlive() && !bot->IsBeingTeleported() && bot->movespline->IsFalling() &&
         bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FALL_MOTION_TYPE)
         return;

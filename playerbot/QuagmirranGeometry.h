@@ -6,8 +6,6 @@
 // Shared by the live encounter planner and the geometry regression tests.
 namespace quagmirran
 {
-    inline bool IsEntry(unsigned entry) { return entry == 17942 || entry == 19894; }
-
     inline float AngleDifference(float a, float b)
     {
         return std::fabs(std::atan2(std::sin(a - b), std::cos(a - b)));
@@ -30,9 +28,8 @@ namespace quagmirran
             || AngleDifference(std::atan2(dy, dx), facing) <= std::fabs(cone) * 0.5f;
     }
 
-    inline bool RadialSegment(float ax, float ay, float bx, float by, float bearing)
+    inline bool RadialSegment(float ax, float ay, float bx, float by, float bearing, float tolerance = 3.14159265358979323846f / 90.0f)
     {
-        float const tolerance = 3.14159265358979323846f / 90.0f;
         if (AngleDifference(std::atan2(ay, ax), bearing) > tolerance
             || AngleDifference(std::atan2(by, bx), bearing) > tolerance) return false;
         // Squared radial distance must not decrease anywhere on the segment.

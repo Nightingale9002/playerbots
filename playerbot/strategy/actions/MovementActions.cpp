@@ -2904,6 +2904,7 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    if (partypos::CastCoverActive(bot)) return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
     if (!ai->CanMove())

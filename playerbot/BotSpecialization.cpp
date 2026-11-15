@@ -384,7 +384,7 @@ private:
                 continue;
             }
             ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry);
-            if (!proto || proto->Duration || proto->RequiredLevel > bot->GetLevel() ||
+            if (!proto || (proto->Flags & ITEM_FLAG_DEPRECATED) || proto->Duration || proto->RequiredLevel > bot->GetLevel() ||
                 ((proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) && !unique.insert(entry).second))
             { error = "固定装备数据非法，物品=" + std::to_string(entry); return false; }
             newGear[slot].reset(Item::CreateItem(entry,1,bot));

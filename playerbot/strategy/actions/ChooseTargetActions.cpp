@@ -7,6 +7,28 @@
 #include "playerbot/strategy/values/FreeMoveValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
+Unit* AttackNearestAddAction::GetTarget()
+{
+    // "nearest adds" is a GUID list, not a single-target Value<ObjectGuid>.
+    Unit* nearest = nullptr;
+    float nearestDistance = 0.0f;
+    for (ObjectGuid const& guid : AI_VALUE(std::list<ObjectGuid>, "nearest adds"))
+    {
+        Unit* target = ai->GetUnit(guid);
+        if (!target || !target->IsInWorld() || !target->IsAlive()
+            || target->GetMap() != bot->GetMap() || !bot->CanAttack(target))
+            continue;
+
+        float const distance = bot->GetDistance(target);
+        if (!nearest || distance < nearestDistance)
+        {
+            nearest = target;
+            nearestDistance = distance;
+        }
+    }
+    return nearest;
+}
+
 bool DpsAssistAction::isUseful()
 {
     // if carry flag, do not start fight

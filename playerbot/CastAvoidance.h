@@ -72,9 +72,8 @@ namespace castavoid
     // caster-to-unit LOS can claim cover that their damage ray does not have.
     inline bool SpellCovered(Player* bot, Threat const& threat, float x, float y, float z)
     {
-        Spell* cast = threat.source->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!cast) cast = threat.source->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        if (!cast || cast->m_spellInfo->Id != threat.rule.spell) return false;
+        Spell* cast = partypos::LiveMechanicCast(threat.source, threat.rule.spell);
+        if (!cast) return false;
         bool checked = false;
         for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
         {
@@ -242,7 +241,137 @@ namespace castavoid
         return !best.empty();
     }
 
-    // true reserves movement/rotation for this cast, even after reaching cover.
+    struct CoverPlan
+    {
+        uint32 map = 0, instance = 0, at = 0;
+        std::map<uint32, G3D::Vector3> destinations;
+    };
+
+    // All movable members use one actual safe patch. Human positions remain fixed
+    // constraints. Every bot endpoint must retain real healer range and mutual LOS.
+    inline bool SharedCoverDestination(Player* bot, std::vector<Threat> const& threats, G3D::Vector3& destination)
+    {
+        Group* group = bot->GetGroup();
+        if (!group) return false;
+        struct SharedPlan { std::mutex mutex; CoverPlan plan; };
+        static std::mutex registryMutex;
+        static std::map<uint32, std::shared_ptr<SharedPlan>> plans;
+        std::shared_ptr<SharedPlan> shared;
+        {
+            std::lock_guard<std::mutex> lock(registryMutex);
+            auto& entry=plans[group->GetId()];
+            if(!entry)entry=std::make_shared<SharedPlan>();
+            shared=entry;
+        }
+        std::lock_guard<std::mutex> planLock(shared->mutex);
+        CoverPlan& plan = shared->plan;
+        uint32 const now = WorldTimer::getMSTime();
+        std::vector<Player*> members, healers;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot) || member->IsBeingTeleported()) continue;
+            members.push_back(member);
+            if (PlayerbotAI::IsHeal(member)) healers.push_back(member);
+        }
+        auto pointFor = [&](Player* member, G3D::Vector3 const& patch)
+        { return member->GetPlayerbotAI() ? patch : G3D::Vector3(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ()); };
+        auto healingLinks = [&](G3D::Vector3 const& patch)
+        {
+            for (Player* healer : healers)
+            {
+                auto const h=pointFor(healer,patch);
+                for (Player* member : members)
+                {
+                    auto const p=pointFor(member,patch);
+                    float const range=partypos::UsableCombatRange(healer,member,partypos::ROLE_HEALER,false);
+                    if ((p-h).squaredLength()>range*range || !bot->GetMap()->IsInLineOfSight(
+                        h.x,h.y,h.z+healer->GetCollisionHeight(),p.x,p.y,p.z+member->GetCollisionHeight(),true)) return false;
+                }
+            }
+            return true;
+        };
+        auto endpointValid = [&](Player* member,G3D::Vector3 const& p)
+        {
+            float z;
+            return partypos::TerrainOK(member->GetMap(),member->GetPositionZ(),p.x,p.y,z)
+                && fabsf(z-p.z)<=0.75f && SafeAt(member,threats,p.x,p.y,p.z)
+                && partypos::SafeFromHazards(member,p.x,p.y)
+                && partypos::SafeFromIdleHostiles(member,p.x,p.y,partypos::ScanHostiles(member,80.0f));
+        };
+        if (plan.map==bot->GetMapId() && plan.instance==bot->GetInstanceId() && !plan.destinations.empty())
+        {
+            auto const patch=plan.destinations.begin()->second;
+            bool valid=healingLinks(patch);
+            for (Player* member:members)
+            {
+                auto const p=pointFor(member,patch);
+                valid=valid && endpointValid(member,p);
+                if(!valid)break;
+                G3D::Vector3 const current(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
+                if(member->GetPlayerbotAI() && (p-current).squaredLength()>0.0625f)
+                {
+                    PathFinder finder(member);
+                    auto const idle=partypos::ScanHostiles(member,80.0f);
+                    if(!finder.calculate(p.x,p.y,p.z)||(finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))) {valid=false;break;}
+                    auto const& path=finder.getPath();
+                    if(path.size()<2 || (path.back()-p).squaredLength()>0.25f || !RemainingPathSafe(member,path,nullptr,&idle)) {valid=false;break;}
+                }
+            }
+            auto const own=plan.destinations.find(bot->GetGUIDLow());
+            if (valid && own!=plan.destinations.end()) { destination=own->second;return true; }
+        }
+        if (plan.at && WorldTimer::getMSTimeDiff(plan.at,now)<200) return false;
+        plan=CoverPlan();plan.at=now;plan.map=bot->GetMapId();plan.instance=bot->GetInstanceId();
+        if (members.empty()) return false;
+        std::stable_sort(members.begin(),members.end(),[](Player* a,Player* b){return a->GetGUIDLow()<b->GetGUIDLow();});
+        Player* anchor=healers.empty()?members.front():healers.front();
+        float const ax=anchor->GetPositionX(),ay=anchor->GetPositionY(),az=anchor->GetPositionZ();
+        float maxRadius=0;
+        for(auto const& t:threats) maxRadius=std::max(maxRadius,t.rule.radius+2.0f);
+        maxRadius=std::min(60.0f,maxRadius);
+        G3D::Vector3 best;
+        float bestCost=std::numeric_limits<float>::max();bool found=false;
+        for(float radius=0;radius<=maxRadius;radius+=1.5f)
+            for(uint32 direction=0;direction<(radius==0?1u:32u);++direction)
+            {
+                float const angle=float(direction)*2.0f*float(M_PI)/32.0f;
+                float const x=ax+radius*cosf(angle),y=ay+radius*sinf(angle);float z;
+                if(!partypos::TerrainOK(bot->GetMap(),az,x,y,z))continue;
+                G3D::Vector3 patch(x,y,z);
+                if(!healingLinks(patch))continue;
+                bool valid=true;float cost=0,worst=0;
+                for(Player* member:members)
+                {
+                    auto const p=pointFor(member,patch);
+                    if(!endpointValid(member,p)){valid=false;break;}
+                    if(!member->GetPlayerbotAI())continue;
+                    G3D::Vector3 const current(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
+                    if((p-current).squaredLength()<=0.0625f)continue;
+                    PathFinder finder(member);
+                    if(!finder.calculate(p.x,p.y,p.z)||(finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))){valid=false;break;}
+                    auto const& path=finder.getPath();
+                    auto const idle=partypos::ScanHostiles(member,80.0f);
+                    if(path.size()<2||(path.back()-p).squaredLength()>0.25f||!RemainingPathSafe(member,path,nullptr,&idle)){valid=false;break;}
+                    float length=0;
+                    for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
+                    cost+=length;worst=std::max(worst,length);
+                }
+                float const score=worst+0.01f*cost;
+                if(valid && score<bestCost){bestCost=score;best=patch;found=true;}
+            }
+        if(!found)return false;
+        for(Player* member:members)if(member->GetPlayerbotAI())plan.destinations[member->GetGUIDLow()]=best;
+        auto const own=plan.destinations.find(bot->GetGUIDLow());
+        if(own==plan.destinations.end())return false;
+        destination=own->second;
+        sLog.outError("[CAST-COVER-PARTY] group=%u map=%u inst=%u members=%u healers=%u cost=%.2f patch=%.2f,%.2f,%.2f",
+            group->GetId(),bot->GetMapId(),bot->GetInstanceId(),uint32(members.size()),uint32(healers.size()),bestCost,best.x,best.y,best.z);
+        return true;
+    }
+
+    // Movement is reserved only while actually escaping. At safe cover the
+    // rotation/healing can run; CastCoverActive blocks ordinary chase separately.
     // This prevents ordinary chase/formation from bringing the bot straight back.
     inline bool Tick(PlayerbotAI* ai)
     {
@@ -260,12 +389,10 @@ namespace castavoid
                 {
                     if (!source || !source->IsInWorld() || !source->IsAlive() || !source->IsInMap(bot)
                         || !source->IsWithinDistInMap(bot, 80.0f) || !sServerFacade.IsHostileTo(bot, source)
+                        || !partypos::EngagedByParty(bot, source)
                         || !seen.insert(source->GetObjectGuid()).second) return;
-                    Spell* spell = source->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                    if (!spell) spell = source->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-                    if (!spell) return;
                     for (Rule const& rule : rules)
-                        if (spell->m_spellInfo->Id == rule.spell) threats.push_back({ source, rule });
+                        if (partypos::LiveMechanicCast(source, rule.spell)) threats.push_back({ source, rule });
                 };
                 // Keep an observed/engaged cast while behind its pillar; a fresh
                 // LOS-only scan would release cover and immediately chase back out.
@@ -289,18 +416,41 @@ namespace castavoid
             if (state->active && state->spline && !bot->movespline->Finalized() && bot->movespline->GetId() == state->spline)
                 ai->StopMoving();
             *state = State();
+            partypos::SetCastCover(bot,nullptr,0);
             return false;
         }
+        bool const groupCover = bot->GetGroup() && std::any_of(threats.begin(), threats.end(), [](Threat const& t){ return t.rule.cover; });
+        auto const coverThreat=std::find_if(threats.begin(),threats.end(),[](Threat const& t){return t.rule.cover;});
+        if (groupCover) partypos::SetCastCover(bot,coverThreat->source,coverThreat->rule.spell);
+        else partypos::SetCastCover(bot,nullptr,0);
+        G3D::Vector3 groupDestination;
+        bool const haveGroupDestination = groupCover && SharedCoverDestination(bot,threats,groupDestination);
         std::list<Unit*> const idle = partypos::ScanHostiles(bot, 80.0f);
         state->active = true;
         state->knownCasters.clear();
         for (Threat const& threat : threats) state->knownCasters.push_back(threat.source->GetObjectGuid());
-        if (SafeAt(bot, threats, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
-            && partypos::SafeFromIdleHostiles(bot, bot->GetPositionX(), bot->GetPositionY(), idle))
+        bool const safeHere = SafeAt(bot, threats, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
+            && partypos::SafeFromIdleHostiles(bot, bot->GetPositionX(), bot->GetPositionY(), idle);
+        bool const atGroupPatch = haveGroupDestination && (groupDestination-G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())).squaredLength()<=1.0f;
+        if (safeHere && (!groupCover || atGroupPatch))
         {
-            if (bot->IsMoving()) ai->StopMoving();
-            return true;
+            if (state->spline && state->spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            {
+                ai->StopMoving(); bot->GetMotionMaster()->Clear(false);
+            }
+            state->spline=0; state->path.clear();
+            return groupCover ? false : true;
         }
+        if (groupCover && !haveGroupDestination)
+        {
+            if(state->spline && state->spline==bot->movespline->GetId() && !bot->movespline->Finalized())
+            {
+                ai->StopMoving();bot->GetMotionMaster()->Clear(false);
+            }
+            state->spline=0;state->path.clear();
+            return false;
+        }
+        if (bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED) || ai->IsJumping()) return false;
         bot->InterruptNonMeleeSpells(false);
         uint32 const now = WorldTimer::getMSTime();
         uint32 const priorSpline = state->spline, actualSpline = bot->movespline->GetId();
@@ -314,20 +464,34 @@ namespace castavoid
             endSafe = SafeAt(bot, threats, end.x, end.y, end.z)
                 && partypos::SafeFromIdleHostiles(bot, end.x, end.y, idle);
             routeSafe = RemainingPathSafe(bot, state->path, &routeFailure, &idle);
-            if (endSafe && routeSafe) return true;
+            if (endSafe && routeSafe && (!groupCover || (end-groupDestination).squaredLength()<=0.0625f)) return true;
         }
         if (bot->IsMoving()) ai->StopMoving();
         if (state->lastSearch && WorldTimer::getMSTimeDiff(state->lastSearch, now) < 200) return true;
         state->lastSearch = now ? now : 1;
         Movement::PointsArray path;
         float length;
-        bool const found = FindPath(bot, threats, path, length, &idle);
+        bool found = false;
+        if (groupCover)
+        {
+            PathFinder finder(bot);
+            if (finder.calculate(groupDestination.x,groupDestination.y,groupDestination.z)
+                && !(finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE)))
+            {
+                path=finder.getPath();
+                found=path.size()>=2 && (path.back()-groupDestination).squaredLength()<=0.25f
+                    && RemainingPathSafe(bot,path,nullptr,&idle);
+                length=0;
+                for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
+            }
+        }
+        else found=FindPath(bot, threats, path, length, &idle);
         if (found)
         {
             // A spline is not a movement generator. Keep the core idle base and
             // install FixedPathMovementGenerator through MotionMaster::MovePath;
             // clearing every generator then launching a raw spline empties the stack.
-            bot->GetMotionMaster()->Clear(true, true);
+            bot->GetMotionMaster()->Clear(false);
             // Escape is one-shot; cyclic paths reconnect to the unsafe origin.
             bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
             state->path = path;
@@ -341,6 +505,6 @@ namespace castavoid
             sLog.outError("[CAST-AVOID] bot=%s spell=%u map=%u inst=%u cover=%u found=%u path=%.2f",
                 bot->GetName(), threats.front().rule.spell, bot->GetMapId(), bot->GetInstanceId(), uint32(threats.front().rule.cover), uint32(found), found ? length : 0.0f);
         }
-        return true;
+        return found;
     }
 }
