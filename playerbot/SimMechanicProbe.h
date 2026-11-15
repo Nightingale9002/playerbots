@@ -208,16 +208,23 @@ namespace simmechanic
                 for (GroupReference* r = member->GetGroup()->GetFirstMember(); r; r = r->next())
                     if (r->getSource() && !r->getSource()->GetPlayerbotAI()) return "mechanic stage refuses a group containing a human";
         }
-        for (Player* member : members) { Cleanup(member); member->RemoveFromGroup(); }
         Player* leader = members.front();
-        Group* group = new Group();
-        bool ok = group->AddLeaderInvite(leader);
-        if (ok) { group->RemoveInvite(leader); ok = group->Create(leader->GetObjectGuid(), leader->GetName()); }
-        if (!ok) { delete group; return "mechanic five-member group creation failed"; }
-        sObjectMgr.AddGroup(group);
-        for (size_t i = 1; i < members.size(); ++i)
-            if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
-        group->SetDifficulty(difficulty);
+        Group* group=leader->GetGroup();
+        bool reuse=onlyBoss && group && group->GetMembersCount()==5 && group->GetLeaderGuid()==leader->GetObjectGuid()
+            && group->GetDifficulty()==difficulty;
+        for (Player* member : members) if (member->GetGroup()!=group) reuse=false;
+        if (!reuse)
+        {
+            for (Player* member : members) { Cleanup(member); member->RemoveFromGroup(); }
+            group = new Group();
+            bool ok = group->AddLeaderInvite(leader);
+            if (ok) { group->RemoveInvite(leader); ok = group->Create(leader->GetObjectGuid(), leader->GetName()); }
+            if (!ok) { delete group; return "mechanic five-member group creation failed"; }
+            sObjectMgr.AddGroup(group);
+            for (size_t i = 1; i < members.size(); ++i)
+                if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
+            group->SetDifficulty(difficulty);
+        }
         if (onlyBoss)
         {
             static std::map<uint32,std::pair<uint32,uint32>> prepared;
