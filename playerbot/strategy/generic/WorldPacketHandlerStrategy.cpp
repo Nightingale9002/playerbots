@@ -63,6 +63,12 @@ void WorldPacketHandlerStrategy::InitNonCombatTriggers(std::list<TriggerNode*> &
             new NextAction("add loot", relevance),
             new NextAction("use meeting stone", relevance), NULL)));
 
+    // [meeting stone 2026-11-16] 队伍里有人点集合石开始召唤后，最近的机器人去点
+    // 生成的召唤门（179944），把仪式补成第二个参与者。
+    triggers.push_back(new TriggerNode(
+        "meeting stone portal",
+        NextAction::array(0, new NextAction("use meeting stone portal", relevance), NULL)));
+
     triggers.push_back(new TriggerNode(
         "gossip hello",
         NextAction::array(0,

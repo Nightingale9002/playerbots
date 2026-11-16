@@ -23,6 +23,7 @@
 #include "DungeonRouteTriggers.h"
 #include "GlyphTriggers.h"
 #include "WorldBuffTravelTriggers.h"
+#include "playerbot/strategy/actions/UseMeetingStoneAction.h"
 
 #ifdef GenerateBotTests
 #include "../tests/TestTriggers.h"
@@ -79,6 +80,7 @@ namespace ai
             creators["high energy available"] = [](PlayerbotAI* ai) { return new HighEnergyAvailableTrigger(ai); };
 
             creators["loot available"] = [](PlayerbotAI* ai) { return new LootAvailableTrigger(ai); };
+            creators["meeting stone portal"] = [](PlayerbotAI* ai) { return new MeetingStonePortalTrigger(ai); };
             creators["no attackers"] = [](PlayerbotAI* ai) { return new NoAttackersTrigger(ai); };
             creators["no target"] = [](PlayerbotAI* ai) { return new NoTargetTrigger(ai); };
             creators["target in sight"] = [](PlayerbotAI* ai) { return new TargetInSightTrigger(ai); };

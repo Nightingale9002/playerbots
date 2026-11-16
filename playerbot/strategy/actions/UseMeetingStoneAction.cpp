@@ -116,6 +116,172 @@ private:
     float i_range;
 };
 
+namespace
+{
+    // 集合石召唤门（客户端名称就是“集合石召唤门”），由集合石使用技能 23598 动态生成。
+    // 它不是普通可交互物：核心只接受“同一队伍、且发起者仍在引导”的第二个参与者。
+    uint32 const MEETING_STONE_PORTAL_ENTRY = 179944;
+    float const PORTAL_HELPER_DISTANCE_EPSILON = 0.05f;
+
+    Player* GetPortalOwnerPlayer(GameObject* go)
+    {
+        if (!go)
+            return nullptr;
+
+        Unit* owner = go->GetOwner();
+        return (owner && owner->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(owner) : nullptr;
+    }
+
+    bool IsUsableMeetingStonePortal(Player* bot, GameObject* go)
+    {
+        if (!bot || !go)
+            return false;
+
+        if (go->GetGoType() != GAMEOBJECT_TYPE_SUMMONING_RITUAL || go->GetEntry() != MEETING_STONE_PORTAL_ENTRY)
+            return false;
+
+        if (!sServerFacade.isSpawned(go) || go->GetLootState() == GO_JUST_DEACTIVATED)
+            return false;
+
+        Player* owner = GetPortalOwnerPlayer(go);
+        if (!owner || owner == bot || !bot->IsInGroup(owner))
+            return false;
+
+        // 与核心 GameObject::Use() 的 type 18 判定一致：发起者不再引导时点门无效。
+        return owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+    }
+
+    float PortalDistance(Player* bot, GameObject* go)
+    {
+        float x, y, z;
+        go->GetPosition(x, y, z);
+        return bot->GetDistance(x, y, z, DIST_CALC_NONE);
+    }
+
+    // 用已缓存的“最近游戏物体”值来搜，避免每只机器人每个 tick 都扫一遍格子。
+    GameObject* FindUsableMeetingStonePortal(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return nullptr;
+
+        std::list<ObjectGuid> portals = AiValue2Or<std::list<ObjectGuid>>(
+            ai->GetAiObjectContext(), "nearest game objects no los", std::to_string(MEETING_STONE_PORTAL_ENTRY));
+
+        GameObject* best = nullptr;
+        float bestDistance = 0.0f;
+        for (std::list<ObjectGuid>::const_iterator it = portals.begin(); it != portals.end(); ++it)
+        {
+            GameObject* go = bot->GetMap()->GetGameObject(*it);
+            if (!IsUsableMeetingStonePortal(bot, go))
+                continue;
+
+            float distance = PortalDistance(bot, go);
+            if (!best || distance < bestDistance)
+            {
+                best = go;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    // 站在 stay 点、又够不着门的机器人不算可用帮点者，否则会一直占着“最近”的位置
+    // 却永远不动，其它机器人只能看着。
+    bool CanActOnMeetingStonePortal(Player* player, GameObject* portal)
+    {
+        if (!player || !player->IsAlive() || player->IsInCombat() || player->IsBeingTeleported())
+            return false;
+
+        if (player->IsWithinDistInMap(portal, INTERACTION_DISTANCE))
+            return true;
+
+        PlayerbotAI* ai = player->GetPlayerbotAI();
+        return ai && !ai->HasStrategy("stay", ai->GetState());
+    }
+
+    // 同一个门只让最近的一只机器人去点，避免整队扑到门口；平局按 GUID 决定，
+    // 因为每只机器人用同一套判据，结果一致。
+    bool IsNearestPortalHelper(Player* bot, GameObject* portal)
+    {
+        Group* group = bot->GetGroup();
+        if (!group || !CanActOnMeetingStonePortal(bot, portal))
+            return false;
+
+        float const myDistance = PortalDistance(bot, portal);
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot)
+                continue;
+
+            // 真人自己会点，不需要机器人替他；只在本队机器人之间挑最近的。
+            if (!member->GetPlayerbotAI() || member->GetPlayerbotAI()->IsRealPlayer())
+                continue;
+
+            if (!member->IsInWorld() || member->GetMap() != bot->GetMap())
+                continue;
+
+            if (!CanActOnMeetingStonePortal(member, portal))
+                continue;
+
+            if (!member->IsWithinDistInMap(portal, sPlayerbotAIConfig.sightDistance))
+                continue;
+
+            float const distance = PortalDistance(member, portal);
+            if (distance < myDistance - PORTAL_HELPER_DISTANCE_EPSILON)
+                return false;
+
+            bool const sameDistance = distance <= myDistance + PORTAL_HELPER_DISTANCE_EPSILON &&
+                distance >= myDistance - PORTAL_HELPER_DISTANCE_EPSILON;
+            if (sameDistance && member->GetObjectGuid() < bot->GetObjectGuid())
+                return false;
+        }
+        return true;
+    }
+}
+
+bool MeetingStonePortalTrigger::IsActive()
+{
+    if (!bot || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
+        return false;
+
+    GameObject* portal = FindUsableMeetingStonePortal(ai);
+    return portal && IsNearestPortalHelper(bot, portal);
+}
+
+bool UseMeetingStonePortalAction::isUseful()
+{
+    return bot && bot->IsAlive() && !bot->IsInCombat() && !bot->IsBeingTeleported();
+}
+
+bool UseMeetingStonePortalAction::Execute(Event& /*event*/)
+{
+    GameObject* portal = FindUsableMeetingStonePortal(ai);
+    if (!portal)
+        return false;
+
+    if (!bot->IsWithinDistInMap(portal, INTERACTION_DISTANCE))
+    {
+        // stay 点的机器人不为了点门离开原位；够得着时仍然可以帮点。
+        if (ai->HasStrategy("stay", ai->GetState()))
+            return false;
+
+        return MoveNear(portal, 4.0f);
+    }
+
+    std::unique_ptr<WorldPacket> packet(new WorldPacket(CMSG_GAMEOBJ_USE));
+    *packet << portal->GetObjectGuid();
+    bot->GetSession()->QueuePacket(std::move(packet));
+
+    // 与其它召唤路径同一套诊断口径：日志里能看到“机器人确实把门点了”。
+    SummonDiag(bot, GetPortalOwnerPlayer(portal), "portal", "clicked");
+
+    // 门被点掉后 Trigger 会自然失效；这条 duration 防止同一 tick 重复排队。
+    SetDuration(2000);
+    return true;
+}
+
 bool SummonAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();

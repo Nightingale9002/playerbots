@@ -67,6 +67,7 @@ namespace ai
             creators["auto release"] = [](PlayerbotAI* ai) { return new AutoReleaseSpiritAction(ai); };
             creators["accept resurrect"] = [](PlayerbotAI* ai) { return new AcceptResurrectAction(ai); };
             creators["use meeting stone"] = [](PlayerbotAI* ai) { return new UseMeetingStoneAction(ai); };
+            creators["use meeting stone portal"] = [](PlayerbotAI* ai) { return new UseMeetingStonePortalAction(ai); };
             creators["accept summon"] = [](PlayerbotAI* ai) { return new AcceptSummonAction(ai); };
             creators["area trigger"] = [](PlayerbotAI* ai) { return new AreaTriggerAction(ai); };
             creators["reach area trigger"] = [](PlayerbotAI* ai) { return new ReachAreaTriggerAction(ai); };
