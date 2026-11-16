@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterTactics.h"
 #include <cstdlib>
 #include <functional>
@@ -903,6 +904,7 @@ namespace partypos
     {
         if (!bot || !bot->IsAlive() || bot->HasCharmer() || aurahazard::PartyActive(bot) || CastCoverActive(bot))
             return false;
+        if (encounteradds::PolicyBoss(bot)) return false;
         Group* group = bot->GetGroup();
         if (!group)
             return false;
@@ -1373,6 +1375,15 @@ namespace partypos
             Slot slot; slot.guid = member->GetGUIDLow(); slot.role = member == tank ? ROLE_TANK : RoleOf(member, boss);
             float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
             float x = cx, y = cy, z = cz;
+            // [2026-11-16] 坦克被引导点名时钉住：引导锥跟着被点名的目标走，坦克一动整条锥
+            //   就扫过队伍（实测两次点名各被改派约 11 / 10.6 码）。被点名期间不参与任何重排，
+            //   引导结束、selected 不再是它时自然回到下面的常规判定。
+            if (member == tank && selected == member)
+            {
+                slot.x = cx; slot.y = cy; slot.z = cz;
+                plan.slots.push_back(slot);
+                continue;
+            }
             bool const movable = member->GetPlayerbotAI() && (member != tank || TrackedConeUnsafe(member, boss, cx, cy, cz, rule));
             if (movable)
             {
@@ -1404,6 +1415,24 @@ namespace partypos
                                 && !quagmirran::InRadius(peer.x - bx, peer.y - by, peer.z - bz, radius, other->GetCombatReach())) continue;
                             if (quagmirran::AngleDifference(atan2f(dy, dx), atan2f(peer.y - by, peer.x - bx)) < separation) return false;
                         }
+                    }
+                    // [2026-11-16] 候选点同样要守角色下限：这张图原来只有"最远射程"上限，
+                    //   搜索步会往 boss 方向走 ⇒ 远程被摆到 2.65 码（实测）。下限用
+                    //   RoleMinDistance（默认 12 码），坦克/近战不受影响。
+                    //   [2026-11-17] 引导期间也要守：实测法师在 channel=0 时仍被摆到 6.23 码，
+                    //   引导时的径向逃离只会往外，卡下限不会妨碍躲锥。
+                    if (slot.role != ROLE_TANK && slot.role != ROLE_MELEE)
+                    {
+                        // [2026-11-17 站长口径] 远程不进近战的硬下限是 8 码（不是阵型的 12 码带），
+                        //   与 ChaseTo / CorrectOffensivePosition / HunterCorrectRange 同一口径。
+                        //   [2026-11-17 C] 特殊 boss 覆盖：encounter tactics 配了 ranged_boss_distance 时，
+                        //   远程/治疗/中距的槽位下限抬到该值（数据驱动，只有配了的 boss 生效）。
+                        float minRange = std::min(RoleMinDistance(slot.role, boss->GetEntry()), 8.0f);
+                        float const bossKeep = encountertactics::For(member->GetMapId(), boss->GetEntry()).rangedBossDistance;
+                        if (bossKeep > 0.0f
+                            && (slot.role == ROLE_RANGED || slot.role == ROLE_MID || slot.role == ROLE_HEALER))
+                            minRange = std::max(minRange, bossKeep);
+                        if (minRange > 0.0f && Dist2d(px, py, bx, by) < minRange) return false;
                     }
                     // Survival can temporarily leave offensive/healing range.
                     // Otherwise retain real spell reach rather than role-band radii.
@@ -1937,16 +1966,25 @@ namespace partypos
 
             if (member == tank && mode != MODE_LOS_PULL)
             {
-                float const tankDX = member->GetPositionX() - bx;
-                float const tankDY = member->GetPositionY() - by;
-                float const tankDistance = sqrtf(tankDX * tankDX + tankDY * tankDY);
-                bool const facingSafe = tankDistance > 0.1f
-                    && (tankDX * awayX + tankDY * awayY) / tankDistance >= 0.5f;
-                if (!member->CanReachWithMeleeAttack(danger) || !facingSafe)
+                // [2026-11-16] 坦克被点名（引导技能以它为目标，例如夸格米拉酸液喷射 38153）时不重排：
+                //   坦克一挪，怪跟着转，引导的正面锥就扫到远程；点名结束以后恢复原来的"能不能近战 +
+                //   是否站在远离队伍一侧"的回位判定。判据只看当前引导的目标 GUID，不引入新的距离阈值。
+                Spell* channel = danger->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                bool const tankPinned = channel
+                    && channel->m_targets.getUnitTargetGuid() == member->GetObjectGuid();
+                if (!tankPinned)
                 {
-                    x = bx + awayX * 3.2f;
-                    y = by + awayY * 3.2f;
-                    z = bz;
+                    float const tankDX = member->GetPositionX() - bx;
+                    float const tankDY = member->GetPositionY() - by;
+                    float const tankDistance = sqrtf(tankDX * tankDX + tankDY * tankDY);
+                    bool const facingSafe = tankDistance > 0.1f
+                        && (tankDX * awayX + tankDY * awayY) / tankDistance >= 0.5f;
+                    if (!member->CanReachWithMeleeAttack(danger) || !facingSafe)
+                    {
+                        x = bx + awayX * 3.2f;
+                        y = by + awayY * 3.2f;
+                        z = bz;
+                    }
                 }
             }
             else if (losMode && hasCover)
@@ -2147,7 +2185,10 @@ namespace partypos
                 EnforceSectors(bx, by, facing, avoidMask, x, y);
 
             // [跑位 2026-10-19] 通用分带阵型才夹距离带（stack/knockback 等特殊队形保持原样）
-            if (mode == MODE_SPREAD)
+            // [2026-11-16] 正面/分带阵型**也夹**：以前只有 spread 夹距离带，任何路径算出来的近点
+            //   （坦克重排、绕后扇区、阵型锚点）都会原样下发 ⇒ 远程被摆到 boss 脚下。
+            //   FitRoleBand 只动 MID/RANGED/HEALER，近战与坦克不受影响。
+            if (mode == MODE_SPREAD || mode == MODE_FRONTAL || mode == MODE_ROLE_BANDS)
                 FitRoleBand(role, danger->GetEntry(), bx, by, x, y);
 
             if (mode != MODE_ROLE_BANDS && mode != MODE_FRONTAL)

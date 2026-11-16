@@ -4,11 +4,50 @@
 #include "Util/Timer.h"
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace encounteradds
 {
     struct Rule { uint32 anchor = 0; float radius = 0.0f; };
     struct Match { bool configured = false; Unit* anchor = nullptr; float distance = 0.0f; bool urgent = false; };
+    inline Unit* PolicyBoss(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
+        static std::mutex mutex;
+        static std::set<std::pair<uint32,uint32>> entries;
+        static uint32 checked=0;
+        static bool loaded=false;
+        std::set<uint32> bosses;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            uint32 const now=WorldTimer::getMSTime();
+            if (!loaded || WorldTimer::getMSTimeDiff(checked,now)>=5000)
+            {
+                loaded=true; checked=now;
+                auto rows=CharacterDatabase.Query("SELECT map,boss_entry FROM ai_playerbot_boss_ability WHERE category='add_focus' AND generic_handling='adds_then_boss_ground_only' UNION ALL SELECT 0,0");
+                if (rows)
+                {
+                    entries.clear();
+                    do { Field* f=rows->Fetch(); if (f[1].GetUInt32()) entries.insert({f[0].GetUInt32(),f[1].GetUInt32()}); } while (rows->NextRow());
+                }
+            }
+            for (auto const& e : entries) if (e.first==bot->GetMapId()) bosses.insert(e.second);
+        }
+        if (bosses.empty()) return nullptr;
+        auto& store=bot->GetMap()->GetObjectsStore();
+        for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
+        {
+            Creature* boss=i->second;
+            if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat() || !bosses.count(boss->GetEntry())) continue;
+            for (GroupReference* r=bot->GetGroup()->GetFirstMember();r;r=r->next())
+            {
+                Player* member=r->getSource();
+                if (member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                    && (boss->GetVictim()==member || boss->getThreatManager().getThreat(member)>0)) return boss;
+            }
+        }
+        return nullptr;
+    }
     inline Match Inspect(Unit* add)
     {
         Match match;

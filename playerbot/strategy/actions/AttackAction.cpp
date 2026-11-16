@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BehaviorAudit.h"
 #include "AttackAction.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "AI/BaseAI/CreatureAI.h"
@@ -121,6 +122,7 @@ bool AttackAction::Attack(Player* requester, Unit* target)
             SET_AI_VALUE(ObjectGuid, "old target", oldTarget->GetObjectGuid());
         }
 
+        behavoraudit::Note(bot, behavoraudit::Kind::Target, "attack-action", "attack", "");
         SET_AI_VALUE(ObjectGuid, "current target", target->GetObjectGuid());
         AI_VALUE(LootObjectStack*, "available loot")->Add(guid);
 

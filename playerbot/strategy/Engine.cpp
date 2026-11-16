@@ -4,6 +4,8 @@
 #include <iomanip>
 #include <map>
 
+#include "playerbot/EncounterAddRange.h"
+#include "playerbot/BehaviorAudit.h"
 #include "Engine.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PerformanceMonitor.h"
@@ -1309,6 +1311,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
             Action* action = InitializeAction(node.get());
             if (!action)
                 return false;
+            if (encounteradds::PolicyBoss(ai->GetBot()) && !IsRestrictedSupportAction(action,candidate.relevance))
+                return false;
 
             // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify
             // semantically, or be a reach prerequisite for this exact approved parent target.
@@ -1401,6 +1405,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
             if (action->isPossible())
             {
                 bool realExecuted = false;
+                // [BEHAVIOR-AUDIT 阶段1] DB 机制规则也是"写目标"的 owner 之一，只记录不改变行为。
+                behavoraudit::Note(ai->GetBot(), behavoraudit::Kind::Target, "boss-rule", candidate.ruleName.c_str(), "");
                 ListenAndExecute(action, candidate.event, &realExecuted);
                 if (realExecuted)
                 {

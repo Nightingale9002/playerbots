@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/EncounterAddRange.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Movement/MoveSpline.h"
@@ -18,6 +19,7 @@ namespace ai { namespace pullback
             if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
                 || !state.active || bot->GetMapId() != state.map || bot->GetInstanceId() != state.instance
                 || !bot->GetGroup() || bot->GetGroup()->GetId() != state.group) return false;
+            if (encounteradds::PolicyBoss(bot)) return false;
             PlayerbotAI* ai = bot->GetPlayerbotAI();
             Unit* target = ai ? ai->GetUnit(ObjectGuid(state.target)) : nullptr;
             return partypos::EngagedByParty(bot, target);
@@ -276,6 +278,7 @@ namespace ai { namespace pullback
     {
         if (!bot || !target || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
             || !PlayerbotAI::IsTank(bot) || !partypos::EngagedByParty(bot, target)) return;
+        if (encounteradds::PolicyBoss(bot)) return;
         State& state = OwnState(bot);
         if (Valid(bot, state)) return;
         state = State();

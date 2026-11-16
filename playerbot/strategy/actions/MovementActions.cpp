@@ -1,5 +1,11 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterAddRange.h"
+#include "playerbot/BehaviorAudit.h"
+#include "Util/CallerAddress.h"
+#include <cstdlib>
+#include <cstdio>
+#include <string>
 #include "MovementActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "MotionGenerators/MotionMaster.h"
@@ -2506,6 +2512,33 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool idle, 
 }
 
 
+// [MOVETRACE 2026-11-17] 站长口径：不靠猜，移动时抓调用栈看是谁让 bot 跑的。
+//   `BOT_MOVE_TRACE=1` 时每次下发"朝某个单位移动"都打一行，带返回地址栈；
+//   地址用 `_agent_tmp/resolve_map_addr.py` 或 addr2line 对着 `/root/bin_history/mangosd_*_full`
+//   反解（Linux 二进制可能是 PIE，先减 load bias）。默认关闭；关闭时只有一次 getenv 的静态初始化开销。
+static void BotMoveTrace(Player* bot, char const* kind, WorldObject const* target, float distance)
+{
+    static int const enabled = getenv("BOT_MOVE_TRACE") ? 1 : 0;
+    if (!enabled || !bot || !bot->GetPlayerbotAI())
+        return;
+
+    void* frames[14];
+    size_t const n = MaNGOS::CaptureStack(frames, 14);
+    uintptr_t const base = MANGOS_IMAGE_BASE();
+    std::string bt;
+    for (size_t i = 2; i < n; ++i)
+    {
+        char buf[28];
+        snprintf(buf, sizeof(buf), "%s0x%llX", bt.empty() ? "" : ",",
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) - base));
+        bt += buf;
+    }
+    sLog.outError("[MOVETRACE] bot=%s guid=%u kind=%s target=%s entry=%u dist=%.2f pos=%.2f,%.2f,%.2f bt=%s",
+        bot->GetName(), bot->GetGUIDLow(), kind,
+        target ? target->GetGuidStr().c_str() : "-", target ? target->GetEntry() : 0, distance,
+        bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bt.c_str());
+}
+
 bool MovementAction::MoveTo(Unit* target, float distance)
 {
     if (!target || !target->IsInWorld())
@@ -2514,6 +2547,7 @@ bool MovementAction::MoveTo(Unit* target, float distance)
         return false;
     }
 
+    BotMoveTrace(bot, "unit", target, distance);
     float bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
     float tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
 
@@ -2913,6 +2947,18 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         return false;
     }
 
+    BotMoveTrace(bot, "chase", obj, distance);
+    behavoraudit::Note(bot, behavoraudit::Kind::Move, "chase", "chase-to", "");
+
+    // [2026-11-17 站长口径] 远程默认远离 boss：任何动作（reach spell / reach pull / 追击）
+    //   发起的对敌追击，偏移都不许小于 8 码 —— 远程不该停在近战范围里，除非是坦克/近战，
+    //   或目标不是敌对单位（治疗接近队友、跟随等不受影响）。
+    if (obj && (obj->GetTypeId() == TYPEID_UNIT || obj->GetTypeId() == TYPEID_PLAYER)
+        && ai->IsRanged(bot) && sServerFacade.IsHostileTo(bot, (Unit*)obj) && distance < 8.0f)
+    {
+        distance = 8.0f;
+    }
+
     if (!ai->IsSafe(obj))
         return false;
 
@@ -3180,6 +3226,7 @@ void MovementAction::WaitForReach(const Movement::PointsArray& path)
 bool MovementAction::Flee(Unit *target)
 {
     Player* master = GetMaster();
+    if (encounteradds::PolicyBoss(bot)) return false;
     if (!target)
         target = master;
 

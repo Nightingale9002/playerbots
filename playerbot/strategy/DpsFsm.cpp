@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/BehaviorAudit.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -6558,15 +6559,43 @@ namespace ai
         return false;
     }
 
+    // [2026-11-17 站长口径] 开战窗口：进战后前 10 秒，远程把"太近"阈值抬到 15 码，
+    //   先站位再输出 —— 拉怪/接敌阶段 boss 还压在队伍里（实测前 10~20 秒是 <12 码样本的唯一来源，
+    //   30 秒后为 0）。离开战斗即清零，下次拉怪重新计时。
+    static bool RangedOpeningWindow(Player* bot, uint32 now)
+    {
+        static std::mutex mutex;
+        static std::map<uint32, uint32> starts;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = starts.find(bot->GetGUIDLow());
+        if (!bot->IsInCombat())
+        {
+            if (it != starts.end())
+                starts.erase(it);
+            return false;
+        }
+        if (it == starts.end())
+        {
+            starts[bot->GetGUIDLow()] = now ? now : 1;
+            return true;
+        }
+        return WorldTimer::getMSTimeDiff(it->second, now ? now : 1) < 10000;
+    }
+
     bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || bot->HasAura(29768)
-            || partypos::TrackedConeEnemy(bot) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
+            || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
             || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        // [2026-11-17] tracked_cone 只接管"站位", 不接管"离 boss 太近就退": 以前这里整段
+        //   被 TrackedConeEnemy 挡掉 ⇒ 夸格米拉场上远程永远不做最小距离修正, 只能看着
+        //   boss 压进来(四轮实测最小 2.46~2.91 码)。现在只放行"太近后退"这一种修正,
+        //   出射程/换位仍交给 tracked_cone。
+        bool const coneOwns = partypos::TrackedConeEnemy(bot);
         bool const melee = ai->IsMelee(bot);
         if (melee)
         {
@@ -6598,9 +6627,22 @@ namespace ai
                 && TP(m, "aoe_blizzard", 1.0) >= 1.0
                 && CountEngagedHostilesNear(ai, bot, 30.0f) >= AoEPack(m))
                 minimum = std::min(maximum - 1.0f, 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius());
+            // [2026-11-17 站长口径] 远程默认远离 boss：除上面已经另有安排的 AoE 距离外，
+      //   任何远程专精的最小距离都是 8 码（含双方体积）；开战前 10 秒抬到 15 码，
+      //   先站位再输出。这条只影响"太近就后撤"，射程上限仍由 maximum 决定。
+      if (minimum <= 0.0f)
+      {
+          uint32 const nowMs = WorldTimer::getMSTime();
+          float const keep = RangedOpeningWindow(bot, nowMs) ? 15.0f : 8.0f;
+          minimum = keep + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+      }
+      if (minimum >= maximum)
+          minimum = 0.0f;   // 射程本身不足 12 码的职业不制造来回抖
         }
         bool const tooClose = minimum > 0.0f
             && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
+        // tracked_cone 在场时只允许"太近后退"，不参与出射程/绕位，避免和站位执行器抢所有权。
+        if (coneOwns && !tooClose) return false;
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
             : bot->getClass() == CLASS_WARLOCK
                 ? bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() <= maximum
@@ -6619,19 +6661,29 @@ namespace ai
         bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
+        behavoraudit::Note(bot, behavoraudit::Kind::Move, "offensive-position", "range-correction", "");
         bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
 
     bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
-        if (bot->HasAura(29768) || partypos::TrackedConeEnemy(bot) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
+        // [2026-11-17 站长口径] 远程最小距离在 tracked_cone 场次也必须生效：
+        //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
+        //   猎人最小 4.38/5.29 码（死区 8 码都没守住）。现在只让 tracked_cone 管站位，
+        //   "太近"仍然由这里把猎人拉出去；超距/换位继续交给执行器。
+        bool const coneOwns = partypos::TrackedConeEnemy(bot);
+        if (bot->HasAura(29768) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
         float const distance = bot->GetDistance(target);
-        float const minimum = 8.0f; // same dead-zone gate as HunterEnsureAutoShot
+        // [2026-11-17] 开战窗口同样适用猎人：前 10 秒先退到 15 码再输出，之后 8 码。
+        uint32 const nowWindow = WorldTimer::getMSTime();
+        float const minimum = RangedOpeningWindow(bot, nowWindow) ? 15.0f : 8.0f;
         float const maximum = float(TP(m, "hunter_range", 35.0));
+        // tracked_cone 在场时只处理"太近"，不参与超距后撤与换位。
+        if (coneOwns && distance >= minimum) return false;
         bot->MeleeAttackStop(target);
         if (distance >= minimum && distance <= maximum && bot->IsWithinLOSInMap(target, true))
         {
@@ -6684,6 +6736,7 @@ namespace ai
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->GetMotionMaster()->Clear(false);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
                 bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
                 return true;
             }
@@ -17007,6 +17060,68 @@ namespace ai
     //     这一 tick 的技能仍由后面的专精派发按原语义放（单 tick 一发不变）。
     //   · 抢占成功 ⇒ 按新目标重建快照（`BuildSnapshot`），后面的派发直接对新目标出手。
     // ==========================================================================
+    static bool TryEncounterAddFocus(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot=ai->GetBot();
+        Unit* boss=encounteradds::PolicyBoss(bot);
+        if (!boss || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+        static std::mutex mutex;
+        static std::map<std::tuple<uint32,uint32,uint32>,ObjectGuid> focuses;
+        Unit* pick=nullptr;
+        auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId());
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            Unit* old=bot->GetMap()->GetUnit(focuses[key]);
+            auto const oldRange=encounteradds::Inspect(old);
+            if (oldRange.urgent && oldRange.anchor==boss && bot->CanAttack(old)) pick=old;
+            if (!pick)
+            {
+                float nearest=0;
+                auto& store=bot->GetMap()->GetObjectsStore();
+                for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
+                {
+                    Unit* add=i->second;
+                    auto const range=encounteradds::Inspect(add);
+                    if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)) continue;
+                    if (!pick || range.distance<nearest || (range.distance==nearest && add->GetObjectGuid()<pick->GetObjectGuid()))
+                    { pick=add; nearest=range.distance; }
+                }
+                focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
+            }
+        }
+        if (!pick) pick=boss;
+        ObjectGuid const skull=bot->GetGroup()->GetTargetIcon(7);
+        if (Unit* marked=ai->GetUnit(skull))
+            if (marked->IsAlive() && marked->IsInMap(bot) && bot->CanAttack(marked)) pick=marked;
+        if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
+        Unit* previous=bot->GetVictim();
+        if (previous!=pick)
+        {
+            if (AttackAction::WaitingForTankThreat(ai,bot,pick)) return true;
+            // Preserve friendly support casts; only an offensive cast needs cancellation.
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL})
+                if (Spell* cast=bot->GetCurrentSpell(type))
+                    if (cast->m_spellInfo && !IsPositiveSpell(cast->m_spellInfo)) bot->InterruptSpell(type,false);
+            auto const movement=bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (movement==CHASE_MOTION_TYPE || movement==FOLLOW_MOTION_TYPE)
+            { bot->GetMotionMaster()->Clear(false); ai->StopMoving(); }
+            behavoraudit::Note(bot, behavoraudit::Kind::Target, "add-focus", "encounter-add", "");
+            if (!bot->Attack(pick,IsMeleeSpec(m->spec)))
+            {
+                bot->AttackStop();
+                if (!bot->Attack(pick,IsMeleeSpec(m->spec))) return true;
+            }
+            m->lastDecisionMs=0;
+            sLog.outError("[ENCOUNTER-FOCUS] bot=%s map=%u inst=%u guid=%u entry=%u boss=%u from=%u",
+                bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),pick->GetGUIDLow(),pick->GetEntry(),boss->GetGUIDLow(),previous?previous->GetGUIDLow():0);
+        }
+        bot->SetSelectionGuid(pick->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"current target",pick->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"attack target",pick->GetObjectGuid());
+        return true;
+    }
+
     static bool TryPriorityFivePreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m)
@@ -17136,6 +17251,7 @@ namespace ai
             bot->Unmount();
 
         bool const melee = IsMeleeSpec(m->spec);
+        behavoraudit::Note(bot, behavoraudit::Kind::Target, "prio5", "priority-five-preempt", "");
         bool ok = bot->Attack(pick, melee);
         if (!ok || bot->GetVictim() != pick)
         {
@@ -17424,6 +17540,7 @@ namespace ai
         Movement::PointsArray path = pf.getPath();
         if (path.size() < 2 || (path.back()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() > 0.25f
             || !TrackedConePathSafe(bot,boss,path,rule)) return cancel();
+        behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
         bot->InterruptNonMeleeSpells(false);
         bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
@@ -17814,7 +17931,7 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                (void)TryPriorityFivePreempt(ai, m, priority);
+                if (!encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
@@ -17839,6 +17956,7 @@ namespace ai
             }
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
+            if (!healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
             if (healSpec && healingpause::Active(ai))
             {
                 bot->InterruptNonMeleeSpells(false);
@@ -17870,7 +17988,7 @@ namespace ai
             if (TryBossMechanicDecision(ai, m))
                 return true;
 
-            if (PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            if (!encounteradds::PolicyBoss(bot) && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 m->holdThisTick = true;
                 return true;
@@ -18256,7 +18374,7 @@ namespace ai
             }
 
             // 被控�?被打断到不能自己行动时，交回引擎（解控、逃跑、驱散都更重要）
-            if (bot->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED | UNIT_STAT_ROOT))
+            if (bot->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED))
             {
                 NoteBail(bot, "stunned/rooted");
                 return false;
