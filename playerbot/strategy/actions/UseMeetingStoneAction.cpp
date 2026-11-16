@@ -121,6 +121,7 @@ namespace
     // 集合石召唤门（客户端名称就是“集合石召唤门”），由集合石使用技能 23598 动态生成。
     // 它不是普通可交互物：核心只接受“同一队伍、且发起者仍在引导”的第二个参与者。
     uint32 const MEETING_STONE_PORTAL_ENTRY = 179944;
+    uint32 const MEETING_STONE_SUMMON_SPELL = 23598;
     float const PORTAL_HELPER_DISTANCE_EPSILON = 0.05f;
 
     Player* GetPortalOwnerPlayer(GameObject* go)
@@ -156,6 +157,30 @@ namespace
         float x, y, z;
         go->GetPosition(x, y, z);
         return bot->GetDistance(x, y, z, DIST_CALC_NONE);
+    }
+
+    // 先找本队里正在引导 23598 的人：没有就说明当前没有任何集合石仪式，
+    // 不必去扫格子找门（这个 Trigger 对所有机器人的 default 策略都生效）。
+    Player* FindMeetingStoneChanneler(Player* bot)
+    {
+        Group* group = bot ? bot->GetGroup() : nullptr;
+        if (!group)
+            return nullptr;
+
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot)
+                continue;
+
+            if (!member->IsInWorld() || member->GetMap() != bot->GetMap())
+                continue;
+
+            Spell* channel = member->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (channel && channel->m_spellInfo && channel->m_spellInfo->Id == MEETING_STONE_SUMMON_SPELL)
+                return member;
+        }
+        return nullptr;
     }
 
     // 用已缓存的“最近游戏物体”值来搜，避免每只机器人每个 tick 都扫一遍格子。
@@ -244,6 +269,9 @@ namespace
 bool MeetingStonePortalTrigger::IsActive()
 {
     if (!bot || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
+        return false;
+
+    if (!FindMeetingStoneChanneler(bot))
         return false;
 
     GameObject* portal = FindUsableMeetingStonePortal(ai);
