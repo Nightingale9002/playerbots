@@ -460,6 +460,8 @@ namespace
         // [2026-11-17] 贞洁圣女忏悔：进圈时间戳 / 是否正在睡（醒来后放行出去）。
         uint32 maidenEnterAt = 0;
         bool maidenSleeping = false;
+        uint32 maidenFightAt = 0;       // 首次看到圣女进战斗（没有历史时的时间基准）
+        uint32 maidenLastCastAt = 0;    // 上一次忏悔落地（看到光环）的时刻
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -17816,6 +17818,7 @@ namespace ai
         if (bot->HasAura(29511))            // 已经在忏悔里：动不了，交给引擎
         {
             m->maidenSleeping = true;
+            m->maidenLastCastAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             return false;
         }
         if (m->maidenSleeping)              // 刚睡醒 ⇒ 清状态，放行常规站位（出去）
@@ -17842,6 +17845,21 @@ namespace ai
         if (!maiden)
             return false;
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        // [2026-11-17 站长口径] **从"最早 28 秒"那一刻起就该在圈里**，不要等读条：
+        //   忏悔 repeat 是 28~36 秒，读条只有 1.5~2 秒，读到条再跑 30 码根本来不及。
+        //   所以时间基准 = 上一次忏悔落地（看到光环）或首次进战；到点（28s）两个治疗一起进圈，
+        //   一直待到最后一次可能施放的窗口结束（36s + 余量），期间被打醒就出去。
+        if (!m->maidenFightAt)
+            m->maidenFightAt = now;
+        uint32 const interval = uint32(TP(m, "maiden_repentance_every", 28000.0));
+        // 首次忏悔是"开战后 42~44 秒"（creature_spell_list: InitialMin/Max），比 repeat 的 28 秒晚，
+        // 所以没有历史时用 28s + 14s 作为起点；有历史就从"上一次落地 + 28s"起。
+        uint32 const firstExtra = uint32(TP(m, "maiden_first_delay", 14000.0));
+        uint32 const windowLen = uint32(TP(m, "maiden_window", 18000.0));
+        uint32 const startAt = interval + (m->maidenLastCastAt ? 0 : firstExtra);
+        uint32 const base = m->maidenLastCastAt ? m->maidenLastCastAt : m->maidenFightAt;
+        uint32 const elapsed = WorldTimer::getMSTimeDiff(base, now);
+        bool const inWindow = elapsed >= startAt && elapsed <= startAt + windowLen;
         bool casting = false;
         for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
         {
@@ -17852,14 +17870,8 @@ namespace ai
                 break;
             }
         }
-        if (casting)
-            m->maidenEnterAt = now;
-        // 只有"正在读忏悔"这一小段窗口才进圈；读条结束还没被打醒就有 aura，上面已 return。
-        if (!m->maidenEnterAt || WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) >= 6000)
-        {
-            m->maidenEnterAt = 0;
+        if (!inWindow && !casting)
             return false;
-        }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
         float const want = float(TP(m, "maiden_circle_range", 5.0));
