@@ -16501,10 +16501,21 @@ namespace ai
             return false;
         }
         float const mana = bot->GetPowerPercent(POWER_MANA);
-        if (mana < float(sPlayerbotAIConfig.mediumMana)
-            || (!bot->IsStandState() && mana < 85.0f))
+        // [2026-11-17 站长口径] **熊坦不按法系口径喝水**：它的蓝只用于变身/应急，
+        //   原来统一按 `mediumMana`(40%) 进、固定 85% 出 ⇒ 每次脱战都喝一整壶；
+        //   而 `PrepareForPull()` 用的是同一个判据 ⇒ 整队还得等熊把蓝喝到 85%。
+        //   这里给德鲁伊坦克单独一套阈值（默认 15% 进 / 30% 出）。
+        float enterMana = float(sPlayerbotAIConfig.mediumMana);
+        float exitMana = 85.0f;
+        if (bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot))
+        {
+            enterMana = float(TP(m, "bear_mana_enter", 15.0));
+            exitMana = float(TP(m, "bear_mana_exit", 30.0));
+        }
+        if (mana < enterMana
+            || (!bot->IsStandState() && mana < exitMana))
             m->prepRecovering = true;
-        if (mana >= 85.0f)
+        if (mana >= exitMana)
             m->prepRecovering = false;
         return m->prepRecovering;
     }
