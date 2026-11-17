@@ -384,6 +384,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             return;
     }
 
+    if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
+        return;
+
     // Re-evaluate already-started casts when a reflection aura appears.
     for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
         if (Spell* cast = bot->GetCurrentSpell(slot))
@@ -921,7 +924,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     }
 
     // cheat options
-    if (bot->IsAlive() && ((uint32)GetCheat() > 0 || (uint32)sPlayerbotAIConfig.botCheatMask > 0))
+    if (bot->IsAlive())
     {
         if (HasCheat(BotCheatMask::health))
             bot->SetHealthPercent(100);
@@ -7851,8 +7854,22 @@ bool PlayerbotAI::AllowActivity(ActivityType activityType, bool checkNow)
     return allowed;
 }
 
+void PlayerbotAI::SetScenarioPreparationHold(bool hold)
+{
+    scenarioPreparationUntil = hold && sPlayerbotAIConfig.simMode ? time(nullptr) + 15 * MINUTE : 0;
+    if (scenarioPreparationUntil)
+        StopMoving();
+    else
+        ResetAIInternalUpdateDelay();
+}
+
 bool PlayerbotAI::HasCheat(BotCheatMask mask) const
 {
+    // Item conveniences are permanent for every bot, independent of configuration
+    // and runtime cheat commands. Other resource/tempo cheats remain opt-in.
+    if (((uint32)mask & (uint32)BotCheatMask::item) != 0)
+        return true;
+
     if (((uint32)mask & (uint32)cheatMask) != 0)
         return true;
 

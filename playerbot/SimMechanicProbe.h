@@ -178,6 +178,7 @@ namespace simmechanic
 
     inline void Cleanup(Player* bot)
     {
+        bot->GetPlayerbotAI()->SetScenarioPreparationHold(false);
         auto it = Probes().find(bot->GetGUIDLow());
         if (it != Probes().end())
         {
@@ -294,6 +295,11 @@ namespace simmechanic
             member->GetPlayerbotAI()->Unmount();
             member->SetHealth(member->GetMaxHealth());
             member->SetPower(POWER_MANA, member->GetMaxPower(POWER_MANA));
+            if (onlyBoss)
+            {
+                member->GetPlayerbotAI()->SetScenarioPreparationHold(true);
+                sLog.outError("[BOSS-STAGE-HOLD] guid=%u map=%u boss=%u untilPull=1", member->GetGUIDLow(), map, onlyBoss);
+            }
             if (!member->TeleportTo(map, x, y, z, 0)) return "mechanic stage teleport refused by core; no entry bypass";
         }
         sLog.outError("[MECHCHECK-PARTY] map=%u difficulty=%u members=5 xyz=%.2f,%.2f,%.2f", map, uint32(difficulty), x, y, z);
@@ -402,8 +408,8 @@ namespace simmechanic
             if (root == Probes().end() || !root->second.nativeSpawn) return "native engage requires a tracked native scene";
             return NativeEngage(bot, creature, members) ? "native scene engagement requested" : "native scene activation is still owned by the original event";
         }
-        if (mode != "nativeboss" && mode != "nativewatch") return "unknown native scene operation";
-        if (mode == "nativeboss")
+        if (mode != "nativeboss" && mode != "nativewatch" && mode != "nativepull") return "unknown native scene operation";
+        if (mode == "nativeboss" || mode == "nativepull")
             for (Player* member : members)
                 if (member->IsInCombat() || Probes().count(member->GetGUIDLow())) return "native scene start requires idle untracked members";
         for (Player* member : members)
@@ -417,8 +423,21 @@ namespace simmechanic
         sLog.outError("[BOSS-SCENE-START] leader=%u entry=%u map=%u inst=%u regular=%u members=5 nativeAI=1 nativeDbGuid=%u forcedCast=0 forcedCooldown=0 hp=%.1f xyz=%.2f,%.2f,%.2f",
             bot->GetGUIDLow(), creature->GetEntry(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->GetMap()->IsRegularDifficulty()),
             creature->GetDbGuid(), creature->GetHealthPercent(), creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
+        if (mode == "nativepull")
+        {
+            // Same request/admission/stance/reach/native cast chain as live pull.
+            // No SetInCombatWith, AddThreat, AttackStart or forced attack here.
+            for (Player* member : members) member->GetPlayerbotAI()->SetScenarioPreparationHold(false);
+            ai::Event pullEvent("attack anything", creature->GetObjectGuid());
+            bool const requested = bot->GetPlayerbotAI()->DoSpecificAction("pull my target", pullEvent, true);
+            sLog.outError("[BOSS-SCENE-PULL] leader=%u entry=%u map=%u inst=%u requested=%u members=%u productionPull=1 forcedThreat=0 forcedAttack=0",
+                bot->GetGUIDLow(), creature->GetEntry(), bot->GetMapId(), bot->GetInstanceId(), uint32(requested), uint32(members.size()));
+            for (Player* member : members) Snapshot(member);
+            return requested ? "native scene production pull requested; wait native spell and real combat" : "native scene production pull not admitted; inspect preparation";
+        }
         if (mode == "nativeboss")
         {
+            for (Player* member : members) member->GetPlayerbotAI()->SetScenarioPreparationHold(false);
             uint32 const firstTarget = args.size() > 4 ? uint32(atoi(args[4].c_str())) : entry;
             if (firstTarget) NativeEngage(bot, NativeCreature(bot, firstTarget), members);
         }
@@ -708,7 +727,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             sLog.outError("[BOSS-SCENE-FRESH] guid=%u unbound=%u inCombat=0 outside=1", bot->GetGUIDLow(), count);
             return "fresh scene core instance bindings released";
         }
-        if (mode == "nativeboss" || mode == "nativewatch" || mode == "nativeengage" || mode == "nativeuse" || mode == "nativetrigger")
+        if (mode == "nativeboss" || mode == "nativepull" || mode == "nativewatch" || mode == "nativeengage" || mode == "nativeuse" || mode == "nativetrigger")
             return NativeScene(bot, args);
         if (mode == "motionstage" && args.size() == 7)
         {

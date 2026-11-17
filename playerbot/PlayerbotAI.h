@@ -736,6 +736,8 @@ public:
     bool AllowActive(ActivityType activityType);
     bool AllowActivity(ActivityType activityType = ALL_ACTIVITY, bool checkNow = false);
 
+    void SetScenarioPreparationHold(bool hold);
+
     bool HasCheat(BotCheatMask mask) const;
     BotCheatMask GetCheat() { return cheatMask; }
     void SetCheat(BotCheatMask mask) { cheatMask = mask; }
@@ -889,6 +891,7 @@ protected:
     uint64 lastGearEntryKey = 0;
     time_t nextFixedGearCheck = 0;
 
+    time_t scenarioPreparationUntil = 0;
     BotCheatMask cheatMask = BotCheatMask::none;
     WorldPosition jumpDestination;
     uint32 jumpTime;
