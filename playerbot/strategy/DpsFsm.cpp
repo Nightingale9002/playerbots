@@ -457,6 +457,9 @@ namespace
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
+        // [2026-11-17] 贞洁圣女忏悔：进圈时间戳 / 是否正在睡（醒来后放行出去）。
+        uint32 maidenEnterAt = 0;
+        bool maidenSleeping = false;
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -17802,6 +17805,82 @@ namespace ai
         return HealAnyPatientHurt(ai, m, bot);
     }
 
+    // [2026-11-17 站长口径] 贞洁圣女（16457）忏悔：BOSS 一读出 29511，治疗就**走进神圣之地的圈里**。
+    //   原理：忏悔是 `MOD_CONFUSE`（可被伤害打断的睡眠），圈里每 2 秒一跳的伤害会把睡眠立刻打断；
+    //   睡醒之后本函数放行，恢复常规治疗站位（也就是"出去继续加血"）。
+    //   只在 map 532 且真的在打贞洁圣女时生效，其它场景零影响。
+    static bool MaidenRepentanceInCircle(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
+            return false;
+        if (bot->HasAura(29511))            // 已经在忏悔里：动不了，交给引擎
+        {
+            m->maidenSleeping = true;
+            return false;
+        }
+        if (m->maidenSleeping)              // 刚睡醒 ⇒ 清状态，放行常规站位（出去）
+        {
+            m->maidenSleeping = false;
+            m->maidenEnterAt = 0;
+            return false;
+        }
+        Map* map = bot->GetMap();
+        if (!map)
+            return false;
+        Creature* maiden = nullptr;
+        auto& store = map->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457)
+                continue;
+            if (bot->GetDistance(c) > 60.0f)
+                continue;
+            maiden = c;
+            break;
+        }
+        if (!maiden)
+            return false;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        bool casting = false;
+        for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+        {
+            Spell* cast = maiden->GetCurrentSpell(slot);
+            if (cast && cast->m_spellInfo && cast->m_spellInfo->Id == 29511)
+            {
+                casting = true;
+                break;
+            }
+        }
+        if (casting)
+            m->maidenEnterAt = now;
+        // 只有"正在读忏悔"这一小段窗口才进圈；读条结束还没被打醒就有 aura，上面已 return。
+        if (!m->maidenEnterAt || WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) >= 6000)
+        {
+            m->maidenEnterAt = 0;
+            return false;
+        }
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+        float const want = float(TP(m, "maiden_circle_range", 5.0));
+        if (bot->GetDistance(maiden) <= want)
+            return false;                    // 已经在圈内
+        float const dx = bot->GetPositionX() - maiden->GetPositionX();
+        float const dy = bot->GetPositionY() - maiden->GetPositionY();
+        float const len = sqrtf(dx * dx + dy * dy);
+        if (len < 0.1f)
+            return false;
+        float x = maiden->GetPositionX() + dx / len * want;
+        float y = maiden->GetPositionY() + dy / len * want;
+        float z = maiden->GetPositionZ();
+        bot->UpdateGroundPositionZ(x, y, z);
+        if (!partypos::SafeFromHazards(bot, x, y) || !ai::pullback::MoveAllowed(bot, x, y, z))
+            return false;
+        bot->GetMotionMaster()->Clear(false);
+        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        return true;
+    }
+
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
     static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
@@ -18700,6 +18779,13 @@ namespace ai
             {
                 healDispatched = DispatchHealFsm(ai, m, bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+            }
+            // [2026-11-17 站长口径] 贞洁圣女忏悔：读条开始 → 治疗走进神圣之地的圈里（靠伤害打断睡眠）；
+            //   醒了本函数放行，回到常规治疗站位（出去）。
+            if (healSpec && MaidenRepentanceInCircle(ai, m, bot))
+            {
+                m->holdThisTick = true;
+                return true;
             }
             if (healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
