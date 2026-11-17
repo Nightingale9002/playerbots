@@ -13592,8 +13592,64 @@ namespace ai
     }
 
     // Prep：没人需要治疗时补自身/团队 buff（低优先，绝不抢治疗的 GCD）。
+    // [2026-11-17 站长口径] **骑士祝福按职责重新分配**：给每个人一个对他真有用的祝福。
+    //   坦克 → 庇护（学会就优先）/ 王者；治疗 → 智慧；近战 → 力量；远程法系 → 智慧。
+    //   每人只补"缺的那一个"；一次 tick 只发一个（占一个 GCD）。
+    static char const* PalBlessingFor(PlayerbotAI* ai, Player* bot, BotMem* m, Player* member)
+    {
+        auto firstKnown = [&](std::initializer_list<char const*> names) -> char const*
+        {
+            for (char const* name : names)
+                if (SpellId(ai, bot, m, name, false))
+                    return name;
+            return nullptr;
+        };
+        if (PlayerbotAI::IsTank(member))
+            return firstKnown({ "blessing of sanctuary", "blessing of kings" });
+        if (PlayerbotAI::IsHeal(member))
+            return firstKnown({ "blessing of wisdom", "blessing of kings" });
+        if (ai->IsMelee(member))
+            return firstKnown({ "blessing of might", "blessing of kings" });
+        return firstKnown({ "blessing of wisdom", "blessing of kings" });
+    }
+
+    static bool PalAssignBlessing(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        if (!bot || bot->getClass() != CLASS_PALADIN || !bot->IsInWorld())
+            return false;
+        if (TP(m, "pal_blessings", 1.0) < 1.0)
+            return false;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                continue;
+            if (bot->GetDistance(member) > 30.0f)
+                continue;
+            char const* want = PalBlessingFor(ai, bot, m, member);
+            if (!want || ai->HasAura(want, member))
+                continue;
+            uint32 const id = SpellId(ai, bot, m, want, false);
+            if (!id || !Ready(bot, id))
+                continue;
+            if (TryCast(ai, m, s, want, member))
+                return true;
+        }
+        return false;
+    }
+
     static bool HealPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg)
     {
+        // [2026-11-17 站长口径] 骑士祝福重新分配（坦克庇护 / 治疗智慧 / 近战力量 / 法系智慧）。
+        if (s.bot->getClass() == CLASS_PALADIN && PalAssignBlessing(ai, m, s))
+        {
+            m->state = State::Prep;
+            return true;
+        }
         // [2026-11-01 站长口径] 形态维护（奶德：树形态是常态；自然迅捷+治疗之触后会临时切出去，
         //   治疗之触落地后的第一个 Prep 就把形态补回来）。非德鲁伊 cfg->form 为空 ⇒ 跳过。
         if (cfg->form && cfg->formId && s.bot->GetShapeshiftForm() != cfg->formId)
@@ -15081,6 +15137,9 @@ namespace ai
 
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool aoe)
     {
+        // [2026-11-17 站长口径] 防骑也按职责给队友补祝福（缺才补，一次一个 GCD）。
+        if (PalAssignBlessing(ai, m, s))
+            return true;
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
@@ -17860,9 +17919,6 @@ namespace ai
             return false;
         if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
             return false;
-        // [2026-11-17 站长口径] **近战不参与环位**：他们要贴身打 BOSS，拉到 12 码的环上只会断输出/断平砍。
-        if (ai->IsMelee(bot))
-            return false;
         if (bot->HasAura(29511))                            // 睡着：动不了
             return false;
         // 治疗正在"进圈躲忏悔"的窗口里：不要让环位把她拽回去。
@@ -17887,7 +17943,7 @@ namespace ai
         }
         if (!maiden || !maiden->IsInCombat())
             return false;
-        std::vector<uint32> roster;
+        std::vector<Player*> roster;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
@@ -17895,23 +17951,37 @@ namespace ai
                 continue;
             if (PlayerbotAI::IsTank(member))
                 continue;
-            // [2026-11-17 站长口径] 近战不进环位名单：环上只排远程/治疗，均分才不会被近战占角。
-            if (ai->IsMelee(member))
-                continue;
-            roster.push_back(member->GetGUIDLow());
+            roster.push_back(member);
         }
         if (roster.size() < 2)
             return false;
-        std::sort(roster.begin(), roster.end());
-        auto it = std::find(roster.begin(), roster.end(), bot->GetGUIDLow());
-        if (it == roster.end())
+        std::sort(roster.begin(), roster.end(), [](Player* a, Player* b)
+        {
+            return a->GetGUIDLow() < b->GetGUIDLow();
+        });
+        if (std::find(roster.begin(), roster.end(), bot) == roster.end())
             return false;
-        size_t const index = size_t(it - roster.begin());
-        size_t const count = roster.size();
-        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
-        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
-        // 让近战/远程都落在一个环上：角度均分后按 BOSS 朝向偏移，避开正前方扇形。
-        float const angle = float(M_PI) * 2.0f * float(index) / float(count);
+        // [2026-11-17 站长口径] **近战/远程各占一个环，都分散，但允许微调**：
+        //   近战贴 BOSS（`maiden_melee_radius` 默认 4 码）打输出，远程/治疗在外环（12 码）；
+        //   两者相差 8 码以上 ⇒ 链式技能在两组之间跳不过去；同组内按角度均分。
+        //   近战容差给 2 码（允许绕背/微调），远程 3 码。
+        bool const meleeSlot = ai->IsMelee(bot);
+        float const radius = meleeSlot ? float(TP(m, "maiden_melee_radius", 4.0))
+                                       : float(TP(m, "maiden_spread_radius", 12.0));
+        float const tol = meleeSlot ? float(TP(m, "maiden_melee_tol", 2.0))
+                                    : float(TP(m, "maiden_spread_tol", 3.0));
+        // 角度按**同组人数**均分（近战一组、远程一组各占 360°，避免近战被挤到远程角度上）。
+        size_t peersInRole = 0, roleIndex = 0;
+        uint32 const selfLow = bot->GetGUIDLow();
+        for (Player* member : roster)
+        {
+            if (!member) continue;
+            if (ai->IsMelee(member) != meleeSlot) continue;
+            if (member->GetGUIDLow() < selfLow) ++roleIndex;
+            ++peersInRole;
+        }
+        if (peersInRole == 0) peersInRole = 1;
+        float const angle = float(M_PI) * 2.0f * float(roleIndex) / float(peersInRole);
         float x = maiden->GetPositionX() + radius * cosf(angle);
         float y = maiden->GetPositionY() + radius * sinf(angle);
         float z = maiden->GetPositionZ();
