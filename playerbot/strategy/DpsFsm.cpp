@@ -17913,7 +17913,17 @@ namespace ai
     //   做法：非坦克成员按 guid 排序均分到一个环上（`maiden_spread_radius` 默认 12 码），
     //   均分 360° ⇒ 两两间距天然相等（链式技能跳不过来），槽位必须对 BOSS 有视线（不卡视野）。
     //   坦克不进这套（由 `ai_playerbot_boss_arena` 的 hold 点拉在中间）；偏离槽位 > tol 才移动。
-    static bool MaidenSpreadPositioning(PlayerbotAI* ai, BotMem* m, Player* bot)
+    // [2026-11-17 站长口径] **需要"分散站环"的 BOSS 表**：远程/治疗均分到一个环上，
+    //   两两间距天然相等（链式技能跳不过来），槽位必须对 BOSS 有视线（不卡视野）。
+    //   坦克/近战不参与（坦克由 boss_arena hold 点管，近战贴 BOSS 输出）。
+    struct SpreadRingSpec { uint32 mapId; uint32 entry; float radius; float tol; };
+    static SpreadRingSpec const kSpreadRings[] =
+    {
+        { 532, 16457, 12.0f, 3.0f },   // 贞洁圣女
+        { 532, 15691, 14.0f, 4.0f },   // 馆长：球（Astral Flare）的闪电会连锁，环要更大
+    };
+
+    static bool BossSpreadRing(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
             return false;
@@ -17934,18 +17944,27 @@ namespace ai
         if (!group || !map)
             return false;
         Creature* maiden = nullptr;
+        SpreadRingSpec const* spec = nullptr;
         auto& store = map->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        for (SpreadRingSpec const& s : kSpreadRings)
         {
-            Creature* c = it->second;
-            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457)
+            if (s.mapId != bot->GetMapId())
                 continue;
-            if (bot->GetDistance(c) > 60.0f)
-                continue;
-            maiden = c;
-            break;
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != s.entry)
+                    continue;
+                if (bot->GetDistance(c) > 60.0f)
+                    continue;
+                maiden = c;
+                spec = &s;
+                break;
+            }
+            if (maiden)
+                break;
         }
-        if (!maiden || !maiden->IsInCombat())
+        if (!maiden || !spec || !maiden->IsInCombat())
             return false;
         std::vector<Player*> roster;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -17967,10 +17986,11 @@ namespace ai
         });
         if (std::find(roster.begin(), roster.end(), bot) == roster.end())
             return false;
-        // [2026-11-17 站长口径] 环位只管**远程/治疗**：他们均分外环（12 码）、槽位对 BOSS 有视线；
-        //   近战不参与（贴 BOSS 打，4 码环给不出安全间距）。容差 3 码 = 允许微调。
-        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
-        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
+        // [2026-11-17 站长口径] 环位参数按 BOSS 表来（圣女 12 码 / 馆长 14 码）。
+        float const radius = float(TP(m, maiden->GetEntry() == 15691 ? "curator_spread_radius" : "maiden_spread_radius",
+            double(spec->radius)));
+        float const tol = float(TP(m, maiden->GetEntry() == 15691 ? "curator_spread_tol" : "maiden_spread_tol",
+            double(spec->tol)));
         size_t peersInRole = 0, roleIndex = 0;
         uint32 const selfLow = bot->GetGUIDLow();
         for (Player* member : roster)
@@ -19023,7 +19043,7 @@ namespace ai
             }
             // [2026-11-17 站长口径] 圣女：所有人围绕 BOSS 均分站位、槽位对 BOSS 有视线
             //   （= 分散 + 不卡视野）。坦克走 boss_arena hold，不参与这一套。
-            if (MaidenSpreadPositioning(ai, m, bot))
+            if (BossSpreadRing(ai, m, bot))
             {
                 m->holdThisTick = true;
                 return true;
