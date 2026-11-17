@@ -1619,6 +1619,62 @@ namespace partypos
         return false;
     }
 
+    // [2026-11-17 站长口径] 原地附近找不到站位时，**绕到目标周围换方向找**（360° × 多半径）。
+    //   为什么需要：`FindNearestCombatPosition()` 是在**自己**周围扩半径搜；拉怪位/柱子把视线挡住时，
+    //   自己附近可能整片都没有"有视线的射程点"，但目标另一侧通常是通的。
+    //   判据与 `FindNearestCombatPosition()` 同一条安全链（地形/LOS/仇恨圈/危险区/可走），
+    //   只把采样中心从"自己"换成"目标"，并按"离自己最近"挑第一个可用点。
+    inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
+        float maxCenterRange, float& x, float& y, float& z)
+    {
+        if (!member || !target || !member->IsInMap(target)) return false;
+        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+        std::list<Unit*> const hostiles = ScanHostiles(member, 40.0f);
+        float const tx = target->GetPositionX(), ty = target->GetPositionY();
+        float bestDist = 1.0e18f;
+        bool found = false;
+        for (float radius = minCenterRange; radius <= maxCenterRange; radius += 1.5f)
+        {
+            for (int direction = 0; direction < 24; ++direction)
+            {
+                float const angle = float(direction) * float(M_PI) / 12.0f;
+                float const px = tx + radius * cosf(angle);
+                float const py = ty + radius * sinf(angle);
+                float pz = cz;
+                if (!TerrainOK(member->GetMap(), cz, px, py, pz)
+                    || !SlotHasLosTo(target, member->GetMap(), px, py, pz)
+                    || !SafeFromIdleHostiles(member, px, py, hostiles)
+                    || !SafeFromHazards(member, px, py)
+                    || !ai::pullback::MoveAllowed(member, px, py, pz))
+                    continue;
+                if (!PlayerbotAI::IsTank(member))
+                {
+                    bool unsafe = EpochBreathUnsafe(target, px, py);
+                    for (Unit* enemy : hostiles)
+                        if (MeleeFrontUnsafe(member, enemy, px, py)) { unsafe = true; break; }
+                    if (unsafe) continue;
+                }
+                if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
+                    || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz))
+                    continue;
+                bool routeSafe = true;
+                for (int sample = 1; sample <= 8 && routeSafe; ++sample)
+                {
+                    float const fraction = float(sample) / 8.0f;
+                    routeSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
+                        cy + (py - cy) * fraction, hostiles);
+                }
+                if (!routeSafe) continue;
+                float const dx = px - cx, dy = py - cy;
+                float const d = dx * dx + dy * dy;
+                if (d < bestDist) { bestDist = d; x = px; y = py; z = pz; found = true; }
+            }
+            // 已经找到这一圈可用的点就不再往外扩（近的优先，少跑路）。
+            if (found) break;
+        }
+        return found;
+    }
+
     // Keep normal range correction out of an active encounter-owned position,
     // including ticks where the member has already reached its slot.
     inline bool MechanicOwnsPosition(Player* member)

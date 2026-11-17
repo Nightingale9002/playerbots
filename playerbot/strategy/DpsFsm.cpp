@@ -6712,6 +6712,13 @@ namespace ai
         }
         if (!found)
         {
+            // [2026-11-17 站长口径] **绕到目标周围换方向找**：拉怪位/柱子只挡住一个方向，
+            //   目标另一侧通常有视线。比直接贴脸上去更合适；绕不过去才走上去（下一级）。
+            found = partypos::FindCombatPositionAroundTarget(bot, target,
+                minimum > 0.0f ? minimum : 0.0f, maximum, x, y, z);
+        }
+        if (!found)
+        {
             // 第二级：连这样的点都没有 ⇒ 直接朝目标挪到"够得着"的内侧（近距离必然有视线）。
             float const reach = bot->GetCombinedCombatReach(target, true);
             float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
@@ -6822,6 +6829,22 @@ namespace ai
                 bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
                 return true;
             }
+        // [2026-11-17 站长口径] 本地 360° 没找到 ⇒ **绕到目标周围换方向找**有视线的射程点；
+        //   真的绕不过去才走上去（下一段）。
+        {
+            float ax = 0.0f, ay = 0.0f, az = 0.0f;
+            if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az)
+                && partypos::TcMayMoveTo(bot, ax, ay, az)
+                && ai::pullback::MoveAllowed(bot, ax, ay, az))
+            {
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-around-target", "");
+                bot->GetMotionMaster()->MovePoint(0, ax, ay, az, FORCED_MOVEMENT_RUN);
+                return true;
+            }
+        }
         // [2026-11-17 站长口径] 被拉怪位挡住视线、又找不到有视线的射程点 ⇒ **直接走上去**
         //   （近距离必然有视线），不要站在原地空拉弓。判据与上面同一条安全检查链。
         {
