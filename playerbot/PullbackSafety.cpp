@@ -444,14 +444,35 @@ namespace ai { namespace pullback
         };
         if (own.active && !Valid(bot, own)) releaseOwn();
         Player* owner = Owner(bot);
+        // [2026-11-17 站长口径] 两次"拉回"之间至少隔 `pullback_cooldown`(10s)：
+        //   原来只要状态还成立就每秒重新规划一次，撤退点每次差半个像素 ⇒ 坦克在两点间来回跑。
+        static std::mutex cooldownMutex;
+        static std::map<uint32, uint32> s_lastPullback;
         if (!owner && bot->IsInCombat() && PlayerbotAI::IsTank(bot) && bot->GetGroup())
         {
             Unit* victim = bot->GetVictim();
             if (victim && victim->GetTypeId() == TYPEID_UNIT && victim->IsInCombat()
-                && EngagedByParty(bot, static_cast<Creature*>(victim)))
+                && EngagedByParty(bot, static_cast<Creature*>(victim))
+                // [2026-11-17 站长口径] **已经贴脸开打就不再"拉回安全点"**：
+                //   拉回是为了"别把怪拉到别的怪仇恨圈里"，属于接战前的事；
+                //   进了近战还在拉回，等于和追击/接战抢同一只 bot 的移动权。
+                && !bot->CanReachWithMeleeAttack(victim)
+                // [2026-11-17 站长口径] **有人在 OT 时不拉回**：仇恨不在我身上（目标当前打的是别人），
+                //   我撤退只会和 OT 抢位、把 BOSS 在两人之间带得来回跑。拉回只对"我拉住的怪"有意义。
+                && victim->GetVictim() == bot)
             {
-                Started(bot, victim);
-                owner = Owner(bot);
+                bool cooling = false;
+                {
+                    std::lock_guard<std::mutex> lock(cooldownMutex);
+                    auto it = s_lastPullback.find(bot->GetGUIDLow());
+                    cooling = it != s_lastPullback.end()
+                        && WorldTimer::getMSTimeDiff(it->second, now) < 10000;
+                }
+                if (!cooling)
+                {
+                    Started(bot, victim);
+                    owner = Owner(bot);
+                }
             }
         }
         if (!owner) { releaseOwn(); return false; }
@@ -468,7 +489,12 @@ namespace ai { namespace pullback
                 ai->StopMoving();
             own.spline = 0;
             if (state.returning)
+            {
                 sLog.outError("[PULLBACK30] bot=%s phase=arrived clearance=%.1f", bot->GetName(), CLEARANCE);
+                // [2026-11-17] 记一次"刚拉回到位"：冷却期内不再重规划，避免两点间来回跑。
+                std::lock_guard<std::mutex> lock(cooldownMutex);
+                s_lastPullback[bot->GetGUIDLow()] = now;
+            }
             state.returning = false;
             state.anchor = At(bot); state.anchorSet = true;
             Publish(bot, state);
