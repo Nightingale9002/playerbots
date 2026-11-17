@@ -6703,23 +6703,12 @@ namespace ai
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
         bool const bounded = bot->getClass() == CLASS_WARLOCK;
+        // [2026-11-17 站长口径] 查找顺序由 `FindNearestCombatPosition()` 内部负责：
+        //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。仍然找不到才走上去（下一段）。
         bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, bounded);
         if (!found)
         {
-            // [2026-11-17 站长口径] **拉怪位/柱子挡住视线时，DPS 必须走上去**，不能原地站着不打。
-            //   第一级：放宽"最小距离"，在原射程上限内另找一个有视线的点（允许贴进近战带）。
-            found = partypos::FindNearestCombatPosition(bot, target, 0.0f, maximum, x, y, z, false, bounded);
-        }
-        if (!found)
-        {
-            // [2026-11-17 站长口径] **绕到目标周围换方向找**：拉怪位/柱子只挡住一个方向，
-            //   目标另一侧通常有视线。比直接贴脸上去更合适；绕不过去才走上去（下一级）。
-            found = partypos::FindCombatPositionAroundTarget(bot, target,
-                minimum > 0.0f ? minimum : 0.0f, maximum, x, y, z);
-        }
-        if (!found)
-        {
-            // 第二级：连这样的点都没有 ⇒ 直接朝目标挪到"够得着"的内侧（近距离必然有视线）。
+            // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
             float const reach = bot->GetCombinedCombatReach(target, true);
             float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
             float const tx = bot->GetPositionX() - target->GetPositionX();

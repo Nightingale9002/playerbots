@@ -1539,6 +1539,9 @@ namespace partypos
         return dx * cosf(enemy->GetOrientation()) + dy * sinf(enemy->GetOrientation()) > 0.0f;
     }
 
+    inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
+        float maxCenterRange, float& x, float& y, float& z);
+
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false)
     {
@@ -1608,14 +1611,29 @@ namespace partypos
         };
         float ground = cz;
         if (usable(cx, cy, ground)) { x = cx; y = cy; z = ground; return true; }
-        for (float radius = 0.75f; radius <= 40.0f; radius += 0.75f)
-            for (int direction = 0; direction < 24; ++direction)
+        // [2026-11-17 站长口径] 第二顺位：**用 mmap 寻路到目标，沿路径由近到远找可用点**。
+        //   路径点本身就是"真走得过去"的位置，比在自己周围瞎采样更贴近实际走位；
+        //   `usable()` 里仍然守"不能进最小距离 / 要有视线 / 不踩火不撞仇恨圈"。
+        {
+            PathFinder finder(member);
+            if (finder.calculate(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ())
+                && !(finder.getPathType() & PATHFIND_NOPATH))
             {
-                float const angle = float(direction) * float(M_PI) / 12.0f;
-                float const px = cx + radius * cosf(angle), py = cy + radius * sinf(angle);
-                ground = cz;
-                if (usable(px, py, ground)) { x = px; y = py; z = ground; return true; }
+                auto const& path = finder.getPath();
+                for (size_t i = 0; i < path.size(); ++i)
+                {
+                    float pz = path[i].z;
+                    if (usable(path[i].x, path[i].y, pz))
+                    {
+                        x = path[i].x; y = path[i].y; z = pz;
+                        return true;
+                    }
+                }
             }
+        }
+        // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
+        if (FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange, x, y, z))
+            return true;
         return false;
     }
 
