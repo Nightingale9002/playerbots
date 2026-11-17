@@ -17919,6 +17919,10 @@ namespace ai
             return false;
         if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
             return false;
+        // [2026-11-17 站长口径] **近战不参与环位**：4 码环给不出足够间距，链式技能照样跳；
+        //   近战照原样贴 BOSS 输出，环位只管远程/治疗。
+        if (ai->IsMelee(bot))
+            return false;
         if (bot->HasAura(29511))                            // 睡着：动不了
             return false;
         // 治疗正在"进圈躲忏悔"的窗口里：不要让环位把她拽回去。
@@ -17951,6 +17955,8 @@ namespace ai
                 continue;
             if (PlayerbotAI::IsTank(member))
                 continue;
+            if (ai->IsMelee(member))        // 近战不进环位名单（4 码环给不出安全间距）
+                continue;
             roster.push_back(member);
         }
         if (roster.size() < 2)
@@ -17961,22 +17967,15 @@ namespace ai
         });
         if (std::find(roster.begin(), roster.end(), bot) == roster.end())
             return false;
-        // [2026-11-17 站长口径] **近战/远程各占一个环，都分散，但允许微调**：
-        //   近战贴 BOSS（`maiden_melee_radius` 默认 4 码）打输出，远程/治疗在外环（12 码）；
-        //   两者相差 8 码以上 ⇒ 链式技能在两组之间跳不过去；同组内按角度均分。
-        //   近战容差给 2 码（允许绕背/微调），远程 3 码。
-        bool const meleeSlot = ai->IsMelee(bot);
-        float const radius = meleeSlot ? float(TP(m, "maiden_melee_radius", 4.0))
-                                       : float(TP(m, "maiden_spread_radius", 12.0));
-        float const tol = meleeSlot ? float(TP(m, "maiden_melee_tol", 2.0))
-                                    : float(TP(m, "maiden_spread_tol", 3.0));
-        // 角度按**同组人数**均分（近战一组、远程一组各占 360°，避免近战被挤到远程角度上）。
+        // [2026-11-17 站长口径] 环位只管**远程/治疗**：他们均分外环（12 码）、槽位对 BOSS 有视线；
+        //   近战不参与（贴 BOSS 打，4 码环给不出安全间距）。容差 3 码 = 允许微调。
+        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
+        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
         size_t peersInRole = 0, roleIndex = 0;
         uint32 const selfLow = bot->GetGUIDLow();
         for (Player* member : roster)
         {
             if (!member) continue;
-            if (ai->IsMelee(member) != meleeSlot) continue;
             if (member->GetGUIDLow() < selfLow) ++roleIndex;
             ++peersInRole;
         }
