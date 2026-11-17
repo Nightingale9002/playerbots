@@ -14932,6 +14932,19 @@ namespace ai
         return "seal of righteousness";
     }
 
+    // [2026-11-17 站长口径] 奉献是**脚下**的地面 AoE：脚边没怪就别放。
+    //   意外开怪时坦克还站在原地，旧逻辑照样放 ⇒ 烧空气、白占 GCD，
+    //   观感就是"防骑原地奉献、没有先走上去"。判据：当前目标在奉献半径内，或另有 ≥2 只交战怪在半径内。
+    bool PalConsecrationWorth(PlayerbotAI* ai, Player* bot, Unit* target, float radius)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return false;
+        if (target && target->IsAlive() && target->IsInMap(bot)
+            && bot->IsWithinDistInMap(target, radius))
+            return true;
+        return CountHostilesNear(ai, bot, radius, nullptr, true) >= 2;
+    }
+
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool aoe)
     {
         bool acted = false;
@@ -14951,14 +14964,17 @@ namespace ai
             return true;
 
         // ① 多目标：奉献（地面 AoE 由技能自身处理落点；`CastSelfCenteredId` 与惩戒/神圣骑同一条路）
-        if (aoe && !lowMana)
+        //   [2026-11-17] 先确认脚边确实有怪，否则先走上去（走位交给坦克图），别空放。
+        bool const consWorth = PalConsecrationWorth(ai, s.bot, s.target,
+            float(TP(m, "pal_cons_radius", 8.0)));
+        if (aoe && !lowMana && consWorth)
         {
             uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
             if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
                 acted = true;
         }
         // ①b 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害
-        if (!acted && aoe && lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))
+        if (!acted && aoe && lowMana && consWorth && s.power >= float(TP(m, "prot_mana_floor", 10.0)))
         {
             double const consRank = TP(m, "consecration_rank", 1.0);
             uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
