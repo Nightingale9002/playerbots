@@ -7,15 +7,17 @@
 //   出问题只能靠五轮复测人肉复盘。阶段 1 先只加观测：每次写入前登记 owner/reason，
 //   同一 bot 在同一个粗粒度 tick（100ms 桶）里出现两个不同 owner 时打冲突行。
 //
-// 开关：BOT_BEHAVIOR_AUDIT=1 才输出，默认零开销。冲突行不节流（要的就是全量），
-//   ATTEMPT 行按 (bot, kind, owner) 每 100ms 最多一条，避免刷爆日志。
+// 开关：**没有开关，常开**（站长口径：留开关等于没观测）。
+//   为了不把 Server.log 刷爆：只在副本/团本内记录；ATTEMPT 行按 (bot,kind,owner) 每 500ms 最多一条；
+//   CONFLICT 行不节流（冲突少，且是最关键的证据）。
 // 适用范围：仅 world thread 的玩家 bot；非 bot 玩家不记录。
+//
+// 注意：这里的"副本/团本 + 500ms"是**采样与范围限制**，不是开关 —— 不会出现"忘了开所以没数据"。
 
 #include "playerbot/playerbot.h"
 #include "Log/Log.h"
 #include "Util/Timer.h"
 
-#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -30,12 +32,6 @@ namespace behavoraudit
         Target = 1,
     };
 
-    inline bool Enabled()
-    {
-        static int const on = getenv("BOT_BEHAVIOR_AUDIT") ? 1 : 0;
-        return on != 0;
-    }
-
     inline uint32 TickBucket()
     {
         return WorldTimer::getMSTime() / 100;      // 100ms 桶，足够抓到同 tick 抢写
@@ -49,7 +45,10 @@ namespace behavoraudit
     // owner/reason 必须是稳定短字符串（字面量或静态串），不要传临时 std::string。
     inline void Note(Player* bot, Kind kind, char const* owner, char const* reason, char const* detail = "")
     {
-        if (!Enabled() || !bot || !bot->GetPlayerbotAI())
+        if (!bot || !bot->GetPlayerbotAI())
+            return;
+        Map* map = bot->GetMap();
+        if (!map || !map->IsDungeon())
             return;
 
         struct Slot
@@ -77,7 +76,7 @@ namespace behavoraudit
                 conflict = true;
                 prevOwner = slot.owner;             // 同 tick 的上一个 owner = winner
             }
-            if (slot.tick != tick || slot.attemptAt == 0 || WorldTimer::getMSTimeDiff(slot.attemptAt, now) >= 100)
+            if (slot.tick != tick || slot.attemptAt == 0 || WorldTimer::getMSTimeDiff(slot.attemptAt, now) >= 500)
             {
                 attempt = true;
                 slot.attemptAt = now;

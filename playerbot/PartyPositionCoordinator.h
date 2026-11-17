@@ -41,6 +41,8 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
 #include <cmath>
+#include <cstdio>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -106,6 +108,14 @@ namespace partypos
         uint32 mechanicSpell = 0;
         uint64 mechanicTarget = 0;
         bool tacticalSpread = false;
+        // [2026-11-17 锥容量/临时跑位] 诊断与关联键（不是判定输入）
+        uint32 capacity = 0;          // 本次计划生效的 N（0=旧分配）
+        uint32 windowMax = 0;         // 无裕量的预测窗口最大人数
+        uint32 planVersion = 0;
+        uint32 channelEpoch = 0;
+        uint32 targetRevision = 0;
+        uint64 targetGuid = 0;
+        uint8 reactPhase = 0;         // 0=常规/基础，1=引导中的临时跑位计划
         std::vector<Slot> slots;
 
         Plan() : groupId(0), mapId(0), instanceId(0), bossEntry(0), mode(MODE_NONE), computedAt(0) {}
@@ -121,7 +131,7 @@ namespace partypos
     std::map<uint32, Plan>& Plans();                      // groupId -> Plan
     std::map<uint8, std::set<uint32>>& ModeEntries();     // mode -> 触发 entry
     void SetModeEntries(std::map<uint8, std::set<uint32>> const& entries);
-    bool SlotFor(Player* bot, Slot& out);
+    bool SlotFor(Player* bot, Slot& out, char const** reason = nullptr);
     bool Compute(Player* leader);
     void ComputeIfLeader(Player* bot);
 
@@ -900,31 +910,35 @@ namespace partypos
         return LiveMechanicCast(source, owner.spell) != nullptr;
     }
 
-    inline bool SlotFor(Player* bot, Slot& out)
+    // 第 3 个参数是可选的失败原因（DESIGN §6.1：分配缺失 / lookup 拒绝 / 不可移动
+    // 必须分开计数，不能都算成"容量不足"）。默认值在文件顶部的声明里。
+    inline bool SlotFor(Player* bot, Slot& out, char const** reason)
     {
+        auto deny = [&](char const* why) { if (reason) *reason = why; return false; };
         if (!bot || !bot->IsAlive() || bot->HasCharmer() || aurahazard::PartyActive(bot) || CastCoverActive(bot))
-            return false;
-        if (encounteradds::PolicyBoss(bot)) return false;
+            return deny(!bot || !bot->IsAlive() ? "not_alive" : bot->HasCharmer() ? "controlled"
+                : aurahazard::PartyActive(bot) ? "hazard" : "cover");
+        if (encounteradds::PolicyBoss(bot)) return deny("boss_policy");
         Group* group = bot->GetGroup();
         if (!group)
-            return false;
+            return deny("no_group");
 
         auto strategySnapshot = encounterstrategy::Acquire();
         std::scoped_lock lock(PlanMutex());
         auto it = Plans().find(group->GetId());
         if (it == Plans().end())
-            return false;
+            return deny("no_plan");
         if (it->second.strategyGeneration && it->second.strategyGeneration != strategySnapshot->generation)
-            return false;
+            return deny("generation");
 
         if (!bot->IsInWorld() || it->second.mapId != bot->GetMapId()
             || it->second.instanceId != bot->GetInstanceId())
-            return false;
+            return deny("map");
 
         // 阵型过期（决策者没在刷新）⇒ 不再按旧点走，避免"追着已经作废的槽位跑"
         if (it->second.computedAt &&
             WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 3000)
-            return false;
+            return deny("stale");
 
         bool const combatLos = it->second.mode == MODE_LOS_ALL || it->second.mode == MODE_LOS_BACKLINE
             || it->second.mode == MODE_LOS_BREAK;
@@ -949,11 +963,11 @@ namespace partypos
                 for (Unit* enemy : member->getAttackers())
                     if (liveLosSource(enemy)) engaged = true;
             }
-            if (!engaged) return false;
+            if (!engaged) return deny("los_idle");
         }
         for (std::vector<Slot>::const_iterator i = it->second.slots.begin(); i != it->second.slots.end(); ++i)
-            if (i->guid == bot->GetGUIDLow()) { out = *i; return true; }
-        return false;
+            if (i->guid == bot->GetGUIDLow()) { if (reason) *reason = "ok"; out = *i; return true; }
+        return deny("missing");
     }
 
     // ---- 未登记阵型数据的 BOSS 兜底（2026-10-19 站长口径）------------------
@@ -1102,6 +1116,386 @@ namespace partypos
         return quagmirran::Unsafe(x - boss->GetPositionX(), y - boss->GetPositionY(), z - boss->GetPositionZ(),
             TrackedConeRadius(boss, rule), member->GetCombatReach(), boss->GetOrientation(), bearing,
             TrackedConeAngle(rule), selected == member);
+    }
+
+    // 安全裕量版：锥角两侧各加 angleMarginRad，半径加 radiusMargin。
+    // 只给"临时点位"与"离开危险后不许再入锥"的判定用；容量统计仍用精确几何。
+    inline bool TrackedConeUnsafeEx(Player* member, Unit* boss, float x, float y, float z,
+        encounterstrategy::Rule const& rule, float angleMarginRad, float radiusMargin)
+    {
+        Spell* channel = TrackedConeChannel(boss, rule);
+        if (!channel) return false;
+        Unit* selected = channel->m_targets.getUnitTarget();
+        float const bearing = selected ? atan2f(selected->GetPositionY() - boss->GetPositionY(),
+            selected->GetPositionX() - boss->GetPositionX()) : boss->GetOrientation();
+        return quagmirran::Unsafe(x - boss->GetPositionX(), y - boss->GetPositionY(), z - boss->GetPositionZ(),
+            TrackedConeRadius(boss, rule) + radiusMargin, member->GetCombatReach(),
+            boss->GetOrientation(), bearing, TrackedConeAngle(rule) + 2.0f * angleMarginRad, selected == member);
+    }
+
+    // =======================================================================
+    // [2026-11-17 锥容量 + 点名临时跑位] 共享组状态（DESIGN.md §5.1）
+    //
+    // 为什么必须共享：channelEpoch / targetRevision 是全队口径。如果每个 bot 各生成一份，
+    //   plan_ms=150 的节流会变成"每人一份"，临时点也会互相打架（A 已经冻结点位，
+    //   B 还在按旧 epoch 重算）。
+    //
+    // 状态键 = group + map + instance + boss 完整 GUID；combatEpoch 表示"这一场战斗"，
+    //   用于日志 pull_id 与 alpha0 基准角。通道有→无：channelEndMs 记录下来，
+    //   300ms 连续确认后才进 Recover（DESIGN §5.1/§5.3）。
+    // =======================================================================
+    enum TcPhase : uint8
+    {
+        TC_BASE = 0,            // 无有效引导：常规阵型
+        TC_AWAIT_TARGET = 1,    // 有 channel 但点名对象未解析：按 facing 单锥保守避险
+        TC_EVADE = 2,           // 点名已确定，正在跑临时点
+        TC_SELECTED_HOLD = 3,   // 被点名的坦克：钉住，不横移
+        TC_SAFE_HOLD = 4,       // 已到临时安全点：持位，允许施法/治疗
+        TC_RECOVER = 5,         // 引导结束后回位
+    };
+
+    inline char const* TcPhaseName(uint8 phase)
+    {
+        switch (phase)
+        {
+            case TC_AWAIT_TARGET: return "await_target";
+            case TC_EVADE: return "evade";
+            case TC_SELECTED_HOLD: return "selected_hold";
+            case TC_SAFE_HOLD: return "safe_hold";
+            case TC_RECOVER: return "recover";
+            default: return "base";
+        }
+    }
+
+    enum TcCounter : uint8
+    {
+        TC_CTR_EVALUATED = 0,
+        TC_CTR_NO_SLOT = 1,
+        TC_CTR_LOOKUP_DENIED = 2,
+        TC_CTR_PATH_FAIL = 3,
+        TC_CTR_BLOCKED = 4,
+        TC_CTR_CAPACITY_FAIL = 5,
+        TC_CTR_EVADE_ISSUED = 6,
+        TC_CTR_PREEMPT = 7,
+        TC_CTR_CANCEL = 8,
+        TC_CTR_MAX = 9,
+    };
+
+    struct TcBot
+    {
+        uint8 phase = TC_BASE;
+        bool hasSlot = false;
+        float x = 0.0f, y = 0.0f, z = 0.0f;              // 当前临时/回位目标
+        bool hasBase = false;
+        float baseX = 0.0f, baseY = 0.0f, baseZ = 0.0f;  // 引导前的基准点（Recover 首选）
+        uint32 issuedAt = 0;
+        uint32 arrivedAt = 0;
+        uint32 planVersion = 0;
+        uint32 spline = 0;                                // 本执行器记录的在途 spline
+        uint32 firstSeenAt = 0;                           // resolved 后首次可见
+        uint32 latencyMs = 0;                             // resolved -> 首次发令
+        float issueX = 0.0f, issueY = 0.0f, issueZ = 0.0f;
+        float lastX = 0.0f, lastY = 0.0f, lastZ = 0.0f;   // 位移追踪
+        uint32 lastSeenAt = 0;
+        bool alreadySafe = false;
+        bool capacityViolation = false;
+    };
+
+    struct TcGroup
+    {
+        bool used = false;
+        uint32 groupId = 0, mapId = 0, instanceId = 0;
+        uint64 bossGuid = 0;
+        uint32 generation = 0;
+        uint32 combatEpoch = 1;
+        uint32 channelEpoch = 0;
+        uint32 targetRevision = 0;
+        uint64 targetGuid = 0;
+        bool channelActive = false;
+        uint32 firstSeenMs = 0;       // 本次 channel 首次出现
+        uint32 resolvedMs = 0;        // 目标解析时刻（0=尚未解析）
+        uint32 channelEndMs = 0;      // 最近一次引导结束时刻
+        bool recoverDue = false;      // 结束已满 300ms
+        uint32 planVersion = 0;
+        uint32 lastPlanAt = 0;
+        uint32 lastPlanMs = 0;
+        bool forceNext = false;       // 目标确定/切换后首个决策绕过 plan_ms
+        float alpha0 = 0.0f;          // 本场战斗冻结的基准角（DESIGN §4.1）
+        bool alpha0Set = false;
+        uint32 capacity = 0;          // 最近一次计划生效的 N
+        uint32 windowMax = 0;         // 最近一次计划的无裕量预测窗口
+        // 观测计数（内部每次累计，1 秒差值与 pull 总量都由这里出，DESIGN §6.1）
+        uint64 counters[TC_CTR_MAX] = {};
+        uint32 slotMissingSince = 0;
+        uint32 slotMissingMaxMs = 0;
+        uint32 lastCountersLog = 0;
+        std::map<uint32, TcBot> bots;
+    };
+
+    inline std::mutex& TcMutex() { static std::mutex m; return m; }
+    inline std::map<uint32, TcGroup>& TcGroups() { static std::map<uint32, TcGroup> g; return g; }
+    // 进程里出现过 tracked_cone 战斗之前，追击热路径不碰 TcMutex（TcHoldsSlot 早退）。
+    inline std::atomic<bool>& TcActiveFlag() { static std::atomic<bool> flag(false); return flag; }
+
+    inline std::string TcKeys(TcGroup const& g)
+    {
+        char buf[320];
+        std::snprintf(buf, sizeof(buf),
+            "ms=%u map=%u inst=%u group=%u boss_guid=%llu pull_id=%u generation=%llu "
+            "channel_epoch=%u target_revision=%u plan_version=%u",
+            WorldTimer::getMSTime(), g.mapId, g.instanceId, g.groupId,
+            static_cast<unsigned long long>(g.bossGuid), g.combatEpoch,
+            static_cast<unsigned long long>(g.generation), g.channelEpoch,
+            g.targetRevision, g.planVersion);
+        return std::string(buf);
+    }
+
+    // 每个 bot 每次决策 tick 记一次，用于真值统计（不能用日志行数反推 tick）。
+    inline void TcCounterAdd(Player* bot, TcCounter counter, uint64 amount = 1)
+    {
+        if (!bot || !bot->GetGroup()) return;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return;
+        it->second.counters[counter] += amount;
+    }
+
+    // channel / target / generation 的状态迁移。返回迁移后的状态副本。
+    // 注意：只处理"组级"迁移；每名成员落在哪个 phase 由 ComputeTrackedCone 决定。
+    inline TcGroup TcReconcile(Player* leader, Unit* boss, encounterstrategy::Rule const& rule,
+        Spell* channel, uint64 generation)
+    {
+        std::scoped_lock lock(TcMutex());
+        uint32 const groupId = leader->GetGroup()->GetId();
+        TcGroup& g = TcGroups()[groupId];
+        TcActiveFlag().store(true, std::memory_order_relaxed);
+        uint32 const now = WorldTimer::getMSTime();
+        uint64 const bossGuid = boss->GetObjectGuid().GetRawValue();
+        bool const sameEncounter = g.used && g.mapId == leader->GetMapId()
+            && g.instanceId == leader->GetInstanceId() && g.bossGuid == bossGuid;
+        if (!sameEncounter)
+        {
+            uint32 const combatEpoch = g.used ? g.combatEpoch + 1 : 1;
+            g = TcGroup();
+            g.used = true;
+            g.groupId = groupId;
+            g.mapId = leader->GetMapId();
+            g.instanceId = leader->GetInstanceId();
+            g.bossGuid = bossGuid;
+            g.combatEpoch = combatEpoch;
+        }
+        if (g.generation != generation)
+        {
+            // 配置 generation 变化：作废旧分配，但保留每 bot 的 phase 让执行器
+            // 重新校验在途端点（DESIGN §5.1：generation 变化作废旧分配）。
+            g.generation = generation;
+            g.forceNext = true;
+            for (auto& pair : g.bots)
+                pair.second.planVersion = 0;
+        }
+        Unit* target = channel ? channel->m_targets.getUnitTarget() : nullptr;
+        bool const resolved = channel && target && target->IsAlive() && target->IsInMap(leader);
+        uint64 const targetGuid = resolved ? target->GetObjectGuid().GetRawValue() : 0;
+        if (!g.channelActive)
+        {
+            if (channel)
+            {
+                // 新的有效引导：新 epoch（同一目标的连续两次引导也必须是新 epoch）
+                ++g.channelEpoch;
+                g.channelActive = true;
+                g.firstSeenMs = now ? now : 1;
+                g.resolvedMs = resolved ? (now ? now : 1) : 0;
+                g.targetGuid = targetGuid;
+                g.targetRevision = 0;
+                g.channelEndMs = 0;
+                g.recoverDue = false;
+                g.forceNext = true;
+                for (auto& pair : g.bots)
+                    pair.second.phase = TC_AWAIT_TARGET;
+                sLog.outError("[TRACKED-CONE] event=channel begin %s target_pending=%u target_guid=%llu "
+                    "facing=%.3f actual_angle=%.1f radius=%.2f",
+                    TcKeys(g).c_str(), uint32(!resolved),
+                    static_cast<unsigned long long>(targetGuid), boss->GetOrientation(),
+                    TrackedConeAngle(rule) * 180.0f / float(M_PI), TrackedConeRadius(boss, rule));
+            }
+        }
+        else if (!channel)
+        {
+            g.channelActive = false;
+            g.channelEndMs = now ? now : 1;
+            g.forceNext = false;
+            g.recoverDue = false;
+            sLog.outError("[TRACKED-CONE] event=channel end %s target_guid=%llu resolved_ms=%u",
+                TcKeys(g).c_str(), static_cast<unsigned long long>(g.targetGuid), g.resolvedMs);
+        }
+        else if (resolved && targetGuid != g.targetGuid)
+        {
+            // 目标切换（同一 channel 内换人）：新 revision，冻结新 bearing，节流立即作废
+            g.targetGuid = targetGuid;
+            ++g.targetRevision;
+            g.resolvedMs = now ? now : 1;
+            g.forceNext = true;
+            sLog.outError("[TRACKED-CONE] event=channel target_changed %s target_guid=%llu facing=%.3f",
+                TcKeys(g).c_str(), static_cast<unsigned long long>(targetGuid), boss->GetOrientation());
+        }
+        else if (resolved && !g.resolvedMs)
+        {
+            g.resolvedMs = now ? now : 1;      // target 从无到有：首个决策不等 plan_ms
+            g.forceNext = true;
+            sLog.outError("[TRACKED-CONE] event=channel target_resolved %s target_guid=%llu resolved_ms=%u",
+                TcKeys(g).c_str(), static_cast<unsigned long long>(targetGuid), g.resolvedMs);
+        }
+        else if (!resolved && g.targetGuid)
+        {
+            // channel 还在但 target 对象失效（刚结束尚未清空一类）：退回保守 facing 判断
+            g.targetGuid = 0;
+            g.forceNext = true;
+            sLog.outError("[TRACKED-CONE] event=channel target_pending %s", TcKeys(g).c_str());
+        }
+        if (!g.channelActive && g.channelEndMs
+            && WorldTimer::getMSTimeDiff(g.channelEndMs, now) >= 300)
+        {
+            if (!g.recoverDue)
+                sLog.outError("[TRACKED-CONE] event=channel recover_due %s", TcKeys(g).c_str());
+            g.recoverDue = true;
+        }
+        // 1 秒一次 counters 差分（DESIGN §6.1：内部累计，不用日志行数估算 tick）
+        if (!g.lastCountersLog || WorldTimer::getMSTimeDiff(g.lastCountersLog, now) >= 1000)
+        {
+            if (g.lastCountersLog)
+                sLog.outError("[TRACKED-CONE] event=counters %s evaluated_bot_ticks=%llu "
+                    "no_slot_bot_ticks=%llu lookup_denied_ticks=%llu path_fail_ticks=%llu "
+                    "blocked_ticks=%llu capacity_fail_plans=%llu evade_issued=%llu preempt=%llu "
+                    "cancel=%llu slot_missing_max_ms=%u",
+                    TcKeys(g).c_str(),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_EVALUATED]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_NO_SLOT]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_LOOKUP_DENIED]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_PATH_FAIL]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_BLOCKED]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_CAPACITY_FAIL]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_EVADE_ISSUED]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_PREEMPT]),
+                    static_cast<unsigned long long>(g.counters[TC_CTR_CANCEL]),
+                    g.slotMissingMaxMs);
+            g.lastCountersLog = now ? now : 1;
+        }
+        return g;
+    }
+
+    inline TcBot TcBotState(Player* bot, TcGroup* groupOut = nullptr)
+    {
+        if (!bot || !bot->GetGroup()) return TcBot();
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return TcBot();
+        if (groupOut) *groupOut = it->second;
+        auto b = it->second.bots.find(bot->GetGUIDLow());
+        return b == it->second.bots.end() ? TcBot() : b->second;
+    }
+
+    // 计划侧写状态：phase + 临时/回位点 + already_safe 标记。
+    inline void TcBotStateSet(Player* bot, uint8 phase, bool hasSlot, float x, float y, float z,
+        bool alreadySafe)
+    {
+        if (!bot || !bot->GetGroup()) return;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return;
+        TcGroup& group = it->second;
+        TcBot& state = group.bots[bot->GetGUIDLow()];
+        state.phase = phase;
+        state.hasSlot = hasSlot;
+        state.alreadySafe = alreadySafe;
+        if (hasSlot) { state.x = x; state.y = y; state.z = z; }
+        uint32 const now = WorldTimer::getMSTime();
+        if (phase == TC_EVADE || phase == TC_SELECTED_HOLD || phase == TC_SAFE_HOLD)
+        {
+            if (!state.firstSeenAt) state.firstSeenAt = now ? now : 1;
+            if (group.resolvedMs && !state.latencyMs)
+                state.latencyMs = WorldTimer::getMSTimeDiff(group.resolvedMs, now ? now : 1);
+        }
+        state.lastSeenAt = now;
+    }
+
+    // slot_missing 的连续时长（DESIGN §6.1 counters）。missing=false 时清零计时。
+    inline void TcNoteSlotMissing(Player* bot, bool missing)
+    {
+        if (!bot || !bot->GetGroup()) return;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return;
+        uint32 const now = WorldTimer::getMSTime();
+        if (!missing) { it->second.slotMissingSince = 0; return; }
+        if (!it->second.slotMissingSince) it->second.slotMissingSince = now ? now : 1;
+        else it->second.slotMissingMaxMs = std::max(it->second.slotMissingMaxMs,
+            WorldTimer::getMSTimeDiff(it->second.slotMissingSince, now ? now : 1));
+    }
+
+    // "临时安全点是否仍然拥有我的移动" —— 追击/射程修正入口用它做局部持位。
+    // 只承认 SafeHold/Evade/SelectedHold 且当前引导仍在的短租约；不抢地面危险等更高优先级。
+    inline bool TcHoldsSlot(Player* bot, TcBot* out = nullptr)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetGroup()) return false;
+        if (!TcActiveFlag().load(std::memory_order_relaxed)) return false;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return false;
+        TcGroup const& g = it->second;
+        if (!g.used) return false;
+        // 只有"有效引导"期间，或引导结束后 300ms 的连续确认窗口内才算持位
+        //（DESIGN §5.1：结束连续确认 300ms 后进 Recover，期间仍按保守危险判断）。
+        bool const holding = g.channelActive
+            || (g.channelEndMs && WorldTimer::getMSTimeDiff(g.channelEndMs, WorldTimer::getMSTime()) < 300);
+        if (!holding) return false;
+        if (g.mapId != bot->GetMapId() || g.instanceId != bot->GetInstanceId()) return false;
+        auto b = g.bots.find(bot->GetGUIDLow());
+        if (b == g.bots.end() || !b->second.hasSlot) return false;
+        uint8 const phase = b->second.phase;
+        if (phase != TC_SAFE_HOLD && phase != TC_EVADE && phase != TC_SELECTED_HOLD) return false;
+        if (out) *out = b->second;
+        return true;
+    }
+
+    // 普通追击/射程修正想去 (x,y,z)：会离开当前安全临时槽或重新进锥 ⇒ 拒绝并记 owner guard。
+    // 返回 true = 允许（包括"在安全槽内的微调"）。
+    inline bool TcMayMoveTo(Player* bot, float x, float y, float z)
+    {
+        TcBot held;
+        if (!TcHoldsSlot(bot, &held)) return true;
+        // 追击入口是热路径：拒绝日志按 bot 每秒一条，计数器每次累计。
+        auto noteBlocked = [&](char const* reason, char const* detail)
+        {
+            TcCounterAdd(bot, TC_CTR_BLOCKED);
+            static std::mutex logMutex;
+            static std::map<uint32, uint32> lastLog;
+            uint32 const now = WorldTimer::getMSTime();
+            {
+                std::lock_guard<std::mutex> guard(logMutex);
+                uint32& at = lastLog[bot->GetGUIDLow()];
+                if (at && WorldTimer::getMSTimeDiff(at, now) < 1000) return;
+                at = now ? now : 1;
+            }
+            sLog.outError("[TRACKED-CONE] event=decision decision=blocked_owner_guard bot=%s guid=%u "
+                "reason=%s detail=%s phase=%s from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f slot=%.2f,%.2f,%.2f",
+                bot->GetName(), bot->GetGUIDLow(), reason, detail, TcPhaseName(held.phase),
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z,
+                held.x, held.y, held.z);
+        };
+        float const dx = x - held.x, dy = y - held.y, dz = z - held.z;
+        if (dx*dx + dy*dy + dz*dz > 4.0f)   // 2 码以外算"离开临时槽"
+        {
+            noteBlocked("leave_slot", "owner_guard");
+            return false;
+        }
+        encounterstrategy::Rule rule;
+        if (Unit* boss = TrackedConeEnemy(bot, &rule))
+            if (TrackedConeUnsafeEx(bot, boss, x, y, z, rule, 2.0f * float(M_PI) / 180.0f, 0.0f))
+            {
+                noteBlocked("cone_reentry", "owner_guard");
+                return false;
+            }
+        return true;
     }
 
     inline bool EpochBreathUnsafe(Unit* boss, float x, float y)
@@ -1319,6 +1713,678 @@ namespace partypos
         return maximum;
     }
 
+    // =======================================================================
+    // [2026-11-17 锥容量] 有界 beam 分配（DESIGN.md §4）
+    //
+    // 语义：**任一完整锥角窗口内最多 N 人**（ExposureWindow），不是"每个坐标槽 <= N"。
+    //   两个相距 30° 的槽各自 2 人，一个 82° 锥照样能同时打 4 个；旧算法（半角 + separation
+    //   的 peer 比较）对这种情形是**漏判**的。
+    //
+    // 搜索：cap 从 1 开始（先尝试全员真正单独暴露），逐级放宽到 N；每级内部有界 beam
+    //   搜索（每人 <=96 个候选，beam <=64），评分按 §4.3 字典序：
+    //     ① 最大化（升序）两两角间距向量 ⇒ 首项即最小间距
+    //     ② 达到期望间距（全锥半角 + separation）的对数
+    //     ③ 最少改变仍可行的旧槽
+    //     ④ 最小总走位   ⑤ 最小总径向偏移   ⑥ 稳定 ID
+    //   1° / 0.25 码量化只用于**评分**；容量与危险判定用精确值。
+    //
+    // 没有全局最优保证：无解时打 heuristic_exhausted，而不是 geometry_impossible。
+    // =======================================================================
+    struct TcCandidate
+    {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        float walk = 0.0f;      // 直线走位估算
+        float radial = 0.0f;    // |r - r_cur|
+        bool reused = false;    // 仍是可行的旧槽/基准点
+        bool changed = false;   // 与旧槽不同（>0.5 码）
+    };
+
+    struct TcScore
+    {
+        std::vector<float> gaps;   // 升序、1° 量化
+        uint32 expectedPairs = 0;
+        uint32 changed = 0;
+        float walk = 0.0f;         // 0.25 码量化
+        float radial = 0.0f;       // 0.25 码量化
+        uint32 id = 0;
+    };
+
+    inline bool TcScoreBetter(TcScore const& a, TcScore const& b)
+    {
+        size_t const n = std::min(a.gaps.size(), b.gaps.size());
+        for (size_t i = 0; i < n; ++i)
+            if (std::fabs(a.gaps[i] - b.gaps[i]) > 0.001f)
+                return a.gaps[i] > b.gaps[i];
+        // 出半径的成员不参与角间距：更短的 gaps 向量说明更多人真正出圈，更好。
+        if (a.gaps.size() != b.gaps.size())
+            return a.gaps.size() < b.gaps.size();
+        if (a.expectedPairs != b.expectedPairs) return a.expectedPairs > b.expectedPairs;
+        if (a.changed != b.changed) return a.changed < b.changed;
+        if (std::fabs(a.walk - b.walk) > 0.001f) return a.walk < b.walk;
+        if (std::fabs(a.radial - b.radial) > 0.001f) return a.radial < b.radial;
+        return a.id < b.id;
+    }
+
+    // 点名后的临时安全点（DESIGN.md §5.2）。
+    //   selected 非坦克：只沿冻结 bearing 径向**向外**，直到 InRadius 为假且有 0.5 码余量；
+    //   其余成员：在两个预测锥（当前 facing + target bearing，各加 2°）之外找最近可达点；
+    //   指针只接受"离开危险后不再入锥"的直线路线，真实 navmesh 路线由执行器再验一次。
+    inline bool TcFindEvadePoint(Player* member, Unit* boss, encounterstrategy::Rule const& rule,
+        std::list<Unit*> const& idle, bool selected, float frozenBearing,
+        float& outX, float& outY, float& outZ)
+    {
+        Map* map = member->GetMap();
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
+        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+        float const curR = Dist2d(cx, cy, bx, by);
+        float const marginAngle = 2.0f * float(M_PI) / 180.0f;
+        float const marginRadius = 0.5f;
+        auto safe = [&](float px, float py, float& pz) -> bool
+        {
+            if (!TerrainOK(map, cz, px, py, pz)) return false;
+            if (TrackedConeUnsafeEx(member, boss, px, py, pz, rule, marginAngle, marginRadius)) return false;
+            if (!SafeFromIdleHostiles(member, px, py, idle) || !SafeFromHazards(member, px, py)) return false;
+            if (!PathLooksWalkable(map, cx, cy, cz, px, py, pz)
+                || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)) return false;
+            for (int sample = 1; sample <= 16; ++sample)
+                if (!SafeFromIdleHostiles(member, cx + (px - cx) * float(sample) / 16.0f,
+                    cy + (py - cy) * float(sample) / 16.0f, idle)) return false;
+            return true;
+        };
+        float const step = std::max(rule.searchStep, 0.5f);
+        struct Shortlist { float x, y; };
+        std::vector<Shortlist> shortlist;
+        auto add = [&](float px, float py) -> bool
+        {
+            if (Dist2d(cx, cy, px, py) > rule.searchDistance) return false;
+            float pz = cz;
+            // 先用"最便宜的判定"筛：地形 + 带裕量的锥外（DESIGN §4.1 的候选过滤）。
+            if (!TerrainOK(map, cz, px, py, pz)) return false;
+            if (TrackedConeUnsafeEx(member, boss, px, py, pz, rule, marginAngle, marginRadius)) return false;
+            shortlist.push_back({px, py});
+            return true;
+        };
+        if (selected)
+        {
+            // 被点名的非坦克：径向逃离（每段不内缩），禁止切向扫队伍。
+            float const radialLimit = rule.radialDegrees * float(M_PI) / 180.0f;
+            for (float distance = curR + step; distance <= curR + rule.searchDistance && distance <= 80.0f;
+                distance += step)
+            {
+                float const px = bx + distance * cosf(frozenBearing);
+                float const py = by + distance * sinf(frozenBearing);
+                float const angle = atan2f(py - by, px - bx);
+                if (quagmirran::AngleDifference(angle, frozenBearing) > radialLimit) continue;
+                if (add(px, py) && shortlist.size() >= 6) break;
+            }
+        }
+        else
+        {
+            // 非点名成员：按"离自己最近的角，再最近的半径"枚举（两侧对称，先左后右由 GUID 决定）。
+            float const angle0 = atan2f(cy - by, cx - bx);
+            float const escapeR = TrackedConeRadius(boss, rule) + member->GetCombatReach() + marginRadius;
+            std::vector<float> bands;
+            bands.push_back(curR);
+            if (std::fabs(escapeR - curR) > 0.5f) bands.push_back(escapeR);
+            bands.push_back(0.5f * (curR + escapeR));
+            bool const preferLeft = (member->GetGUIDLow() & 1u) != 0;
+            for (uint32 offset = 0; offset <= rule.directions / 2 && shortlist.size() < 8; ++offset)
+                for (int side = 0; side < (offset ? 2 : 1) && shortlist.size() < 8; ++side)
+                {
+                    float const sign = (side == 0) == preferLeft ? 1.0f : -1.0f;
+                    float const angle = angle0 + sign * float(offset) * quagmirran::GEO_TWO_PI / float(rule.directions);
+                    for (float band : bands)
+                    {
+                        float const distance = std::max(0.0f, std::min(band, rule.searchDistance));
+                        if (distance < 0.5f) continue;
+                        add(bx + distance * cosf(angle), by + distance * sinf(angle));
+                    }
+                }
+        }
+        // 只对短名单做昂贵的路径/引怪/地面危险检查，命中即返回（保持枚举顺序不变）。
+        for (Shortlist const& point : shortlist)
+        {
+            float pz = cz;
+            if (!safe(point.x, point.y, pz)) continue;
+            outX = point.x; outY = point.y; outZ = pz;
+            return true;
+        }
+        return false;
+    }
+
+    // 容量模式分配（DESIGN.md §4）。返回 true 表示拿到"全员合格 + 任一路径/射程/治疗
+    // 联合复核通过"的整表；false 时 plan.slots 仍是可用的部分计划（每人保留旧点或原地），
+    // 由调用方决定是否复用旧计划，并如实记录失败原因。
+    inline bool AllocateTrackedConeCapacity(Player* leader, Unit* boss,
+        encounterstrategy::Rule const& rule, std::vector<Player*> const& members, Player* tank,
+        Spell* channel, Unit* selected, float alpha0,
+        std::function<bool(uint32, float&, float&, float&)> const& reuseOf, Plan& plan,
+        uint32& outCap, uint32& outWindow, uint32& outCandidates, uint32& outBeam,
+        char const*& outReason, std::vector<uint32>& outFailed)
+    {
+        Map* map = leader->GetMap();
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
+        float const radius = TrackedConeRadius(boss, rule);
+        float const cone = TrackedConeAngle(rule);
+        float const marginAngle = 2.0f * float(M_PI) / 180.0f;
+        float const marginRadius = 0.5f;
+        // 搜索用安全裕量锥（两侧各 2°）；日志里的 window 仍用无裕量的实际锥角。
+        float const windowCone = cone + 2.0f * marginAngle;
+        float const expectedGap = cone * 0.5f + rule.separationDegrees * float(M_PI) / 180.0f;
+        std::list<Unit*> const idle = ScanHostiles(leader, 80.0f);
+        uint32 const cap = std::min<uint32>(rule.coneMaxTargets, 5u);
+
+        std::map<uint32, uint8> roles;
+        std::map<uint32, bool> pinned;
+        std::map<uint32, float> reach;
+        for (Player* member : members)
+        {
+            uint32 const guid = member->GetGUIDLow();
+            roles[guid] = member == tank ? ROLE_TANK : RoleOf(member, boss);
+            reach[guid] = member->GetCombatReach();
+            // 真人 / 被控制 / 点名坦克 / 当前安全的坦克 都是固定约束（DESIGN §4.3）。
+            bool isPinned = !member->GetPlayerbotAI() || member->HasCharmer();
+            if (member == selected && member == tank) isPinned = true;
+            else if (member == tank && !TrackedConeUnsafe(member, boss, member->GetPositionX(),
+                member->GetPositionY(), member->GetPositionZ(), rule)) isPinned = true;
+            pinned[guid] = isPinned;
+        }
+
+        struct TcNode
+        {
+            std::vector<Slot> slots;
+            std::vector<float> angles;      // 只在伤害半径内的成员角度
+            float walk = 0.0f, radial = 0.0f;
+            uint32 changed = 0;
+            TcScore score;
+        };
+
+        auto append = [&](TcNode const& node, Player* member, TcCandidate const& cand) -> TcNode
+        {
+            TcNode child = node;
+            Slot slot;
+            slot.guid = member->GetGUIDLow();
+            slot.role = roles[slot.guid];
+            slot.x = cand.x; slot.y = cand.y; slot.z = cand.z;
+            child.slots.push_back(slot);
+            if (quagmirran::InRadius(cand.x - bx, cand.y - by, cand.z - bz, radius, reach[slot.guid]))
+                child.angles.push_back(std::atan2(cand.y - by, cand.x - bx));
+            child.walk += cand.walk;
+            child.radial += cand.radial;
+            if (cand.changed) ++child.changed;
+            return child;
+        };
+
+        auto scoreOf = [&](TcNode const& node) -> TcScore
+        {
+            TcScore score;
+            float const deg1 = float(M_PI) / 180.0f;
+            std::vector<float> const gaps = quagmirran::PairwiseGaps(node.angles);
+            for (float gap : gaps)
+            {
+                score.gaps.push_back(std::floor(gap / deg1 + 0.5f));
+                if (gap >= expectedGap - 1e-3f) ++score.expectedPairs;
+            }
+            score.changed = node.changed;
+            score.walk = std::floor(node.walk / 0.25f + 0.5f) * 0.25f;
+            score.radial = std::floor(node.radial / 0.25f + 0.5f) * 0.25f;
+            uint32 id = 0;
+            for (Slot const& slot : node.slots)
+                id = id * 131u + slot.guid * 7u + uint32(std::lround(slot.x * 4.0f)) * 13u
+                    + uint32(std::lround(slot.y * 4.0f)) * 17u;
+            score.id = id;
+            return score;
+        };
+        auto byScore = [](TcNode const& a, TcNode const& b)
+        {
+            return TcScoreBetter(a.score, b.score);
+        };
+
+        // ---- 候选生成：角度网格 ∩ 半径带，复用点优先 -------------------------
+        std::map<uint32, std::vector<TcCandidate>> candidates;
+        uint32 totalCandidates = 0;
+        for (Player* member : members)
+        {
+            uint32 const guid = member->GetGUIDLow();
+            if (pinned[guid]) continue;
+            uint8 const role = roles[guid];
+            float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+            float const curR = Dist2d(cx, cy, bx, by);
+            float minRange = 0.0f;
+            if (role == ROLE_RANGED || role == ROLE_MID || role == ROLE_HEALER)
+            {
+                minRange = std::min(RoleMinDistance(role, boss->GetEntry()), 8.0f);
+                float const bossKeep = encountertactics::For(member->GetMapId(), boss->GetEntry()).rangedBossDistance;
+                if (bossKeep > 0.0f) minRange = std::max(minRange, bossKeep);
+            }
+            Unit* anchor = role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
+            float const ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
+            float maximum = 0.0f;
+            if (!channel)
+            {
+                maximum = UsableCombatRange(member, anchor, role, false);
+                if (role != ROLE_HEALER && role != ROLE_TANK && role != ROLE_MELEE)
+                    maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
+            }
+            auto validate = [&](float px, float py, float zRef, TcCandidate& out) -> bool
+            {
+                float pz = zRef;
+                if (!TerrainOK(map, cz, px, py, pz)) return false;
+                // 规划点必须带安全裕量（锥外 + 2°、半径外 + 0.5 码），而不是"刚好在边界上"。
+                if (TrackedConeUnsafeEx(member, boss, px, py, pz, rule, marginAngle, marginRadius)) return false;
+                // 被点名的非坦克：只许沿冻结 bearing 径向**向外**，禁止切向扫队伍
+                // （与旧分支 ComputeTrackedCone 的 selected 规则一致；react=0/2-0 组合也走这里）。
+                if (selected == member && channel)
+                {
+                    float const bearing = std::atan2(cy - by, cx - bx);
+                    if (quagmirran::AngleDifference(std::atan2(py - by, px - bx), bearing)
+                        > rule.radialDegrees * float(M_PI) / 180.0f) return false;
+                    if (Dist2d(px, py, bx, by) < curR - 0.01f) return false;
+                }
+                if (!SafeFromIdleHostiles(member, px, py, idle) || !SafeFromHazards(member, px, py)) return false;
+                if (!channel && MeleeFrontUnsafe(member, boss, px, py)) return false;
+                if (minRange > 0.0f && Dist2d(px, py, bx, by) < minRange) return false;
+                if (!channel)
+                {
+                    if ((px-ax)*(px-ax) + (py-ay)*(py-ay) + (pz-az)*(pz-az) > maximum * maximum) return false;
+                    if (member->getClass() == CLASS_HUNTER && Dist2d(px, py, bx, by) < 8.0f) return false;
+                    if (!map->IsInLineOfSight(px, py, pz + member->GetCollisionHeight(),
+                        ax, ay, az + anchor->GetCollisionHeight(), true)) return false;
+                }
+                if (!PathLooksWalkable(map, cx, cy, cz, px, py, pz)
+                    || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)) return false;
+                for (int sample = 1; sample <= 16; ++sample)
+                    if (!SafeFromIdleHostiles(member, cx + (px - cx) * float(sample) / 16.0f,
+                        cy + (py - cy) * float(sample) / 16.0f, idle)) return false;
+                out.x = px; out.y = py; out.z = pz;
+                out.walk = Dist2d(cx, cy, px, py);
+                out.radial = std::fabs(Dist2d(px, py, bx, by) - curR);
+                return true;
+            };
+            auto clampRadius = [&](float r)
+            {
+                return std::max(minRange, std::min(r, rule.searchDistance));
+            };
+            std::vector<float> bands;
+            bands.push_back(clampRadius(curR));
+            float const escape = clampRadius(radius + reach[guid] + marginRadius);
+            if (std::fabs(escape - bands[0]) > 0.5f) bands.push_back(escape);
+            float const mid = clampRadius(0.5f * (curR + escape));
+            if (std::fabs(mid - bands[0]) > 0.5f
+                && (bands.size() < 2 || std::fabs(mid - bands[1]) > 0.5f)) bands.push_back(mid);
+
+            std::vector<TcCandidate> list;
+            // ① 当前位置（保持不动的优先级最高）
+            TcCandidate cur;
+            if (validate(cx, cy, cz, cur))
+            {
+                cur.reused = true;
+                cur.changed = false;
+                list.push_back(cur);
+            }
+            // ② 仍可行的旧槽 / 引导前基准点
+            float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+            if (reuseOf(guid, ox, oy, oz))
+            {
+                TcCandidate old;
+                if (validate(ox, oy, oz, old))
+                {
+                    bool duplicate = false;
+                    for (TcCandidate const& have : list)
+                        if (Dist2d(have.x, have.y, old.x, old.y) <= 0.05f) { duplicate = true; break; }
+                    if (!duplicate)
+                    {
+                        old.reused = true;
+                        old.changed = Dist2d(cx, cy, ox, oy) > 0.5f || std::fabs(oz - cz) > 0.5f;
+                        list.push_back(old);
+                    }
+                }
+            }
+            // ③ 角度网格 × 半径带；每方向最多留 2 个（48×2 + 复用 ≈ 96 上限）
+            std::vector<std::vector<TcCandidate>> sectors(rule.directions);
+            for (uint32 j = 0; j < rule.directions; ++j)
+            {
+                float const angle = alpha0 + float(j) * quagmirran::GEO_TWO_PI / float(rule.directions);
+                for (float band : bands)
+                {
+                    float const px = bx + band * cosf(angle);
+                    float const py = by + band * sinf(angle);
+                    if (Dist2d(cx, cy, px, py) > rule.searchDistance) continue;
+                    TcCandidate cand;
+                    if (!validate(px, py, cz, cand)) continue;
+                    cand.changed = cand.walk > 0.5f;
+                    sectors[j].push_back(cand);
+                }
+                std::stable_sort(sectors[j].begin(), sectors[j].end(),
+                    [](TcCandidate const& a, TcCandidate const& b)
+                    {
+                        if (std::fabs(a.walk - b.walk) > 0.01f) return a.walk < b.walk;
+                        if (std::fabs(a.radial - b.radial) > 0.01f) return a.radial < b.radial;
+                        return a.x < b.x;
+                    });
+                if (sectors[j].size() > 2) sectors[j].resize(2);
+                for (TcCandidate const& cand : sectors[j])
+                    list.push_back(cand);
+            }
+            if (list.size() > 96) list.resize(96);
+            totalCandidates += uint32(list.size());
+            candidates[guid] = std::move(list);
+        }
+
+        std::vector<Slot> fixedSlots;
+        std::vector<float> fixedAngles;
+        for (Player* member : members)
+        {
+            uint32 const guid = member->GetGUIDLow();
+            if (!pinned[guid]) continue;
+            Slot slot;
+            slot.guid = guid;
+            slot.role = roles[guid];
+            slot.x = member->GetPositionX();
+            slot.y = member->GetPositionY();
+            slot.z = member->GetPositionZ();
+            fixedSlots.push_back(slot);
+            if (quagmirran::InRadius(slot.x - bx, slot.y - by, slot.z - bz, radius, reach[guid]))
+                fixedAngles.push_back(std::atan2(slot.y - by, slot.x - bx));
+        }
+
+        auto positionIn = [&](TcNode const& node, uint32 guid, float& x, float& y, float& z) -> bool
+        {
+            for (Slot const& slot : node.slots)
+                if (slot.guid == guid) { x = slot.x; y = slot.y; z = slot.z; return true; }
+            return false;
+        };
+        auto jointOk = [&](TcNode const& node) -> bool
+        {
+            if (channel) return true;    // 引导期间允许临时脱离输出/治疗射程
+            for (Player* member : members)
+            {
+                uint32 const guid = member->GetGUIDLow();
+                float px = member->GetPositionX(), py = member->GetPositionY(), pz = member->GetPositionZ();
+                positionIn(node, guid, px, py, pz);
+                uint8 const role = roles[guid];
+                Unit* anchor = role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
+                float ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
+                if (anchor == tank) positionIn(node, tank->GetGUIDLow(), ax, ay, az);
+                float maximum = UsableCombatRange(member, anchor, role, false);
+                if (role != ROLE_HEALER && role != ROLE_TANK && role != ROLE_MELEE)
+                    maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
+                if ((px-ax)*(px-ax) + (py-ay)*(py-ay) + (pz-az)*(pz-az) > maximum * maximum) return false;
+                if (member->getClass() == CLASS_HUNTER && Dist2d(px, py, bx, by) < 8.0f) return false;
+                if (!map->IsInLineOfSight(px, py, pz + member->GetCollisionHeight(),
+                    ax, ay, az + anchor->GetCollisionHeight(), true)) return false;
+                if (role == ROLE_HEALER) continue;
+                bool hasHealer = false, covered = false;
+                for (Player* healer : members)
+                {
+                    if (!PlayerbotAI::IsHeal(healer) || !healer->GetPlayerbotAI()) continue;
+                    hasHealer = true;
+                    float hx = healer->GetPositionX(), hy = healer->GetPositionY(), hz = healer->GetPositionZ();
+                    positionIn(node, healer->GetGUIDLow(), hx, hy, hz);
+                    char const* heal = healer->getClass() == CLASS_PRIEST ? "flash heal"
+                        : healer->getClass() == CLASS_PALADIN ? "flash of light"
+                        : healer->getClass() == CLASS_SHAMAN ? "healing wave" : "healing touch";
+                    float range = 0.0f;
+                    if (healer->GetPlayerbotAI() && healer->GetPlayerbotAI()->GetSpellRange(heal, &range)
+                        && (px-hx)*(px-hx) + (py-hy)*(py-hy) + (pz-hz)*(pz-hz) <= range * range
+                        && map->IsInLineOfSight(px, py, pz+1.0f, hx, hy, hz+1.0f, true)) covered = true;
+                }
+                if (hasHealer && !covered) return false;
+            }
+            return true;
+        };
+
+        TcNode init;
+        init.slots = fixedSlots;
+        init.angles = fixedAngles;
+        init.score = scoreOf(init);
+        outBeam = 0;
+        // 固定约束（真人/坦克/不可移动者）本身已经超 N：这是 fixed_overcapacity，
+        // 不是"搜索没找到"（DESIGN §4.4/§6.2）。
+        if (quagmirran::ExposureWindow(fixedAngles, cone) > cap)
+            sLog.outError("[TRACKED-CONE] event=plan kind=capacity_fixed fixed_overcapacity "
+                "window=%u cap=%u fixed=%u", quagmirran::ExposureWindow(fixedAngles, cone), cap,
+                uint32(fixedSlots.size()));
+
+        // ---- cap 1..N 逐级放宽 ------------------------------------------------
+        for (uint32 tryCap = 1; tryCap <= cap; ++tryCap)
+        {
+            if (quagmirran::ExposureWindow(fixedAngles, windowCone) > tryCap) continue;
+            std::vector<TcNode> beam;
+            beam.push_back(init);
+            bool exhausted = false;
+            for (Player* member : members)
+            {
+                uint32 const guid = member->GetGUIDLow();
+                if (pinned[guid]) continue;
+                std::vector<TcNode> next;
+                for (TcNode const& node : beam)
+                    for (TcCandidate const& cand : candidates[guid])
+                    {
+                        TcNode child = append(node, member, cand);
+                        if (quagmirran::ExposureWindow(child.angles, windowCone) > tryCap) continue;
+                        child.score = scoreOf(child);
+                        next.push_back(std::move(child));
+                    }
+                if (next.empty()) { exhausted = true; break; }
+                std::stable_sort(next.begin(), next.end(), byScore);
+                if (next.size() > 64) next.resize(64);
+                beam = std::move(next);
+                outBeam = uint32(beam.size());
+            }
+            if (exhausted) continue;
+            std::stable_sort(beam.begin(), beam.end(), byScore);
+            for (TcNode const& node : beam)
+            {
+                // 全员（含固定成员）都在节点里才算完整
+                if (node.slots.size() != members.size()) continue;                if (!jointOk(node)) continue;
+                // 成功：按成员顺序重排后发布
+                plan.slots.clear();
+                for (Player* member : members)
+                {
+                    float mx, my, mz;
+                    if (!positionIn(node, member->GetGUIDLow(), mx, my, mz)) continue;
+                    Slot slot;
+                    slot.guid = member->GetGUIDLow();
+                    slot.role = roles[member->GetGUIDLow()];
+                    slot.x = mx; slot.y = my; slot.z = mz;
+                    plan.slots.push_back(slot);
+                }
+                outCap = tryCap;
+                outWindow = quagmirran::ExposureWindow(node.angles, cone);
+                outCandidates = totalCandidates;
+                outReason = "ok";
+                return true;
+            }
+            sLog.outError("[TRACKED-CONE] event=plan cap=%u rejected=joint_recheck nodes=%u",
+                tryCap, uint32(beam.size()));
+        }
+
+        // ---- 无解降级：每人保留仍可行旧点，否则原地 hold ---------------------
+        TcNode degrade = init;
+        for (Player* member : members)
+        {
+            uint32 const guid = member->GetGUIDLow();
+            if (pinned[guid]) continue;
+            bool placed = false;
+            for (TcCandidate const& cand : candidates[guid])
+            {
+                TcNode child = append(degrade, member, cand);
+                if (quagmirran::ExposureWindow(child.angles, windowCone) > cap) continue;
+                child.score = scoreOf(child);
+                degrade = std::move(child);
+                placed = true;
+                break;
+            }
+            if (!placed)
+            {
+                outFailed.push_back(guid);
+                Slot slot;
+                slot.guid = guid;
+                slot.role = roles[guid];
+                slot.x = member->GetPositionX();
+                slot.y = member->GetPositionY();
+                slot.z = member->GetPositionZ();
+                degrade.slots.push_back(slot);
+                if (quagmirran::InRadius(slot.x - bx, slot.y - by, slot.z - bz, radius, reach[guid]))
+                    degrade.angles.push_back(std::atan2(slot.y - by, slot.x - bx));
+            }
+        }
+        plan.slots.clear();
+        for (Player* member : members)
+        {
+            float mx, my, mz;
+            if (!positionIn(degrade, member->GetGUIDLow(), mx, my, mz)) continue;
+            Slot slot;
+            slot.guid = member->GetGUIDLow();
+            slot.role = roles[member->GetGUIDLow()];
+            slot.x = mx; slot.y = my; slot.z = mz;
+            plan.slots.push_back(slot);
+        }
+        outCap = cap;
+        outWindow = quagmirran::ExposureWindow(degrade.angles, cone);
+        outCandidates = totalCandidates;
+        outReason = outFailed.empty() ? "capacity_search_exhausted" : "no_candidate";
+        return false;
+    }
+
+    // 引导前基准点：Recover 的首选（DESIGN §5.3）。只在该场战斗第一次收敛时记录，
+    // 之后不再被临时点覆盖 —— 否则"回位"会回到上一次的临时安全点。
+    inline void TcCaptureBase(std::vector<Player*> const& members, Plan const& previous)
+    {
+        std::scoped_lock lock(TcMutex());
+        for (Player* member : members)
+        {
+            if (!member || !member->GetGroup()) continue;
+            auto it = TcGroups().find(member->GetGroup()->GetId());
+            if (it == TcGroups().end()) continue;
+            TcBot& state = it->second.bots[member->GetGUIDLow()];
+            if (state.hasBase) continue;
+            float x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
+            for (Slot const& slot : previous.slots)
+                if (slot.guid == member->GetGUIDLow()) { x = slot.x; y = slot.y; z = slot.z; break; }
+            state.baseX = x; state.baseY = y; state.baseZ = z;
+            state.hasBase = true;
+        }
+    }
+
+    inline bool TcBaseOf(Player* member, float& x, float& y, float& z)
+    {
+        if (!member || !member->GetGroup()) return false;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(member->GetGroup()->GetId());
+        if (it == TcGroups().end()) return false;
+        auto found = it->second.bots.find(member->GetGUIDLow());
+        if (found == it->second.bots.end() || !found->second.hasBase) return false;
+        x = found->second.baseX; y = found->second.baseY; z = found->second.baseZ;
+        return true;
+    }
+
+    // 绑定关闭 / bot 离队 / 失战：释放该 bot 的临时槽记录（不清组级 epoch）。
+    inline void TcReleaseBot(Player* bot)
+    {
+        if (!bot || !bot->GetGroup()) return;
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(bot->GetGroup()->GetId());
+        if (it == TcGroups().end()) return;
+        it->second.bots.erase(bot->GetGUIDLow());
+    }
+
+    // 本场战斗冻结的角度基准（DESIGN §4.1）：只在 combatEpoch 首次生成，之后不随 boss
+    // 微转转动整圈；新一场战斗（TcReconcile 重建状态）重新取朝向。
+    inline float TcAlpha0(Player* leader, Unit* boss)
+    {
+        if (!leader || !leader->GetGroup()) return boss->GetOrientation();
+        std::scoped_lock lock(TcMutex());
+        auto it = TcGroups().find(leader->GetGroup()->GetId());
+        if (it == TcGroups().end()) return boss->GetOrientation();
+        if (!it->second.alpha0Set)
+        {
+            it->second.alpha0 = boss->GetOrientation();
+            it->second.alpha0Set = true;
+        }
+        return it->second.alpha0;
+    }
+
+    // 点名确定后的临时跑位计划（DESIGN.md §5.2）。
+    // 与容量分配分开实现：目标已定时"救出实际锥"优先于"抽象预分散"；
+    // 被点名的非坦克只许径向向外，被点名的坦克钉住，已安全者不强制位移。
+    inline void ComputeTrackedConeEvade(Player* leader, Unit* boss, encounterstrategy::Rule const& rule,
+        std::vector<Player*> const& members, Player* tank, Spell* channel, Unit* selected,
+        std::list<Unit*> const& idle, Plan& plan)
+    {
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
+        float const marginAngle = 2.0f * float(M_PI) / 180.0f;
+        float const radius = TrackedConeRadius(boss, rule);
+        std::vector<float> angles;
+        for (Player* member : members)
+        {
+            uint32 const guid = member->GetGUIDLow();
+            uint8 const role = member == tank ? ROLE_TANK : RoleOf(member, boss);
+            Slot slot; slot.guid = guid; slot.role = role;
+            float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+            slot.x = cx; slot.y = cy; slot.z = cz;
+            uint8 phase = TC_BASE;
+            bool alreadySafe = false;
+            if (!member->GetPlayerbotAI() || member->HasCharmer())
+            {
+                // 真人与被控者只作为固定约束：不下发移动，也不宣称能保证 N。
+                phase = TC_SAFE_HOLD;
+                alreadySafe = true;
+            }
+            else if (selected == member && member == tank)
+            {
+                // 点名坦克钉住：一动整条锥就扫队伍（2026-11-16 实测 11 / 10.6 码）。
+                phase = TC_SELECTED_HOLD;
+            }
+            else
+            {
+                bool const selectedMember = selected == member;
+                float const bearing = atan2f(cy - by, cx - bx);
+                bool const safeNow = !TrackedConeUnsafeEx(member, boss, cx, cy, cz, rule, marginAngle, 0.0f);
+                if (safeNow)
+                {
+                    // 已经安全：不为"必须有点位移"强迫绕圈
+                    phase = TC_SAFE_HOLD;
+                    alreadySafe = true;
+                }
+                else
+                {
+                    float ex = cx, ey = cy, ez = cz;
+                    if (TcFindEvadePoint(member, boss, rule, idle, selectedMember, bearing, ex, ey, ez))
+                    {
+                        slot.x = ex; slot.y = ey; slot.z = ez;
+                        phase = TC_EVADE;
+                    }
+                    else
+                    {
+                        // 无路可逃：原地 hold（执行器只停自己的 spline），如实记录
+                        phase = TC_AWAIT_TARGET;
+                        sLog.outError("[TRACKED-CONE] event=decision decision=no_safe_route bot=%s guid=%u "
+                            "reason=%s pos=%.2f,%.2f,%.2f", member->GetName(), guid,
+                            selectedMember ? "selected_radial_blocked" : "no_candidate", cx, cy, cz);
+                    }
+                }
+            }
+            plan.slots.push_back(slot);
+            if (quagmirran::InRadius(slot.x - bx, slot.y - by, slot.z - bz, radius, member->GetCombatReach()))
+                angles.push_back(std::atan2(slot.y - by, slot.x - bx));
+            TcBotStateSet(member, phase, true, slot.x, slot.y, slot.z, alreadySafe);
+        }
+        // 容量：先救出实际锥；仍然超 N 时如实记 capacity_violation，不留在抽象分散上。
+        if (rule.coneMaxTargets)
+        {
+            uint32 const window = quagmirran::ExposureWindow(angles, TrackedConeAngle(rule));
+            if (window > rule.coneMaxTargets)
+            {
+                sLog.outError("[TRACKED-CONE] event=plan kind=evade capacity_violation window=%u cap=%u "
+                    "over=%u assigned=%u eligible=%u", window, rule.coneMaxTargets, window - rule.coneMaxTargets,
+                    uint32(plan.slots.size()), uint32(members.size()));
+            }
+        }
+    }
+
+
     // Tracked cone executor: the channel follows its selected unit. Establish angular
     // separation on engagement, not on the first damage tick; never rotate the
     // whole formation with the channel's changing orientation.
@@ -1345,6 +2411,16 @@ namespace partypos
         Spell* channel = TrackedConeChannel(boss, rule);
         Unit* selected = channel ? channel->m_targets.getUnitTarget() : nullptr;
         uint64 const selectedGuid = selected ? selected->GetObjectGuid().GetRawValue() : 0;
+        uint32 const planStartedAt = WorldTimer::getMSTime();
+        // [2026-11-17] 点名临时跑位：共享组状态（epoch/revision/TTL）必须先于节流判断，
+        // 否则"目标刚解析"的那一 tick 会被 plan_ms 吞掉（DESIGN §5.3 的首要要求）。
+        TcGroup tc;
+        bool reactForce = false;
+        if (rule.coneReactOnTarget)
+        {
+            tc = TcReconcile(leader, boss, rule, channel, generation);
+            reactForce = tc.forceNext;
+        }
         Plan previous;
         {
             std::scoped_lock lock(PlanMutex());
@@ -1354,16 +2430,187 @@ namespace partypos
             if (previous.computedAt && previous.strategyGeneration == generation
                 && previous.mechanicSpell == (channel ? rule.channelSpell : 0u)
                 && previous.mechanicTarget == selectedGuid
-                && WorldTimer::getMSTimeDiff(previous.computedAt, WorldTimer::getMSTime()) < rule.planMs) return true;
+                && WorldTimer::getMSTimeDiff(previous.computedAt, WorldTimer::getMSTime()) < rule.planMs
+                && !reactForce) return true;
         }
         Plan plan;
         plan.groupId = group->GetId(); plan.mapId = map->GetId(); plan.instanceId = map->GetInstanceId();
         plan.bossEntry = boss->GetEntry(); plan.mode = MODE_SPREAD; plan.computedAt = WorldTimer::getMSTime();
+        // [2026-11-17] 引导刚结束的 300ms 连续确认窗口内不改计划：否则"结束"瞬间就会
+        //   把临时安全点收回基准点，和回位抢同一份 slots（DESIGN §5.1/§5.3）。
+        if (rule.coneReactOnTarget && !channel && tc.channelEndMs && !tc.recoverDue)
+            return true;
         float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
         float const radius = TrackedConeRadius(boss, rule), separation = TrackedConeAngle(rule) * 0.5f + rule.separationDegrees * float(M_PI) / 180.0f;
         plan.strategyGeneration = generation;
         plan.mechanicSpell = channel ? rule.channelSpell : 0u; plan.mechanicTarget = selectedGuid;
         std::list<Unit*> const idle = ScanHostiles(leader, 80.0f);
+        // 非 react 模式下也把基础键填进 tc，只用于日志（epoch/revision 恒为 0）。
+        if (!rule.coneReactOnTarget)
+        {
+            tc.used = false;
+            tc.groupId = plan.groupId;
+            tc.mapId = plan.mapId;
+            tc.instanceId = plan.instanceId;
+            tc.bossGuid = boss->GetObjectGuid().GetRawValue();
+            tc.generation = generation;
+        }
+        auto geometryOf = [&](std::vector<Slot> const& slots, uint32& windowOut, float& minGapOut)
+        {
+            std::vector<float> angles;
+            for (Slot const& slot : slots)
+            {
+                float reach = 1.5f;
+                for (Player* member : members)
+                    if (member->GetGUIDLow() == slot.guid) { reach = member->GetCombatReach(); break; }
+                if (quagmirran::InRadius(slot.x - bx, slot.y - by, slot.z - bz, radius, reach))
+                    angles.push_back(std::atan2(slot.y - by, slot.x - bx));
+            }
+            windowOut = quagmirran::ExposureWindow(angles, TrackedConeAngle(rule));
+            std::vector<float> const gaps = quagmirran::PairwiseGaps(angles);
+            minGapOut = gaps.empty() ? 0.0f : gaps.front() * 180.0f / float(M_PI);
+        };
+        auto publishPlan = [&](char const* kind, uint32 cap, uint32 candidates, uint32 beam,
+            uint32 elapsedMs)
+        {
+            uint32 window = 0;
+            float minGap = 0.0f;
+            geometryOf(plan.slots, window, minGap);
+            uint32 planVersion = 0;
+            {
+                std::scoped_lock lock(PlanMutex());
+                Plan& stored = Plans()[plan.groupId];
+                planVersion = stored.planVersion + 1;
+                plan.planVersion = planVersion;
+                plan.capacity = cap;
+                plan.windowMax = window;
+                plan.channelEpoch = rule.coneReactOnTarget ? tc.channelEpoch : 0;
+                plan.targetRevision = rule.coneReactOnTarget ? tc.targetRevision : 0;
+                plan.targetGuid = rule.coneReactOnTarget ? tc.targetGuid : 0;
+                plan.reactPhase = (rule.coneReactOnTarget && channel) ? uint8(1) : uint8(0);
+                stored = plan;
+            }
+            if (rule.coneReactOnTarget)
+            {
+                std::scoped_lock lock(TcMutex());
+                auto it = TcGroups().find(plan.groupId);
+                if (it != TcGroups().end())
+                {
+                    it->second.planVersion = planVersion;
+                    it->second.lastPlanAt = WorldTimer::getMSTime();
+                    it->second.lastPlanMs = elapsedMs;
+                    it->second.capacity = cap;
+                    it->second.windowMax = window;
+                    it->second.forceNext = false;
+                }
+            }
+            // DESIGN §6.1 event=plan：assigned/eligible/fixed 数、window_max、cap、min_gap、
+            // 计划耗时、候选数、beam 截断、reuse/fallback 原因都要能从这一行判定。
+            // 节流：内容有实质变化立即报，否则同一份计划 1 秒一条摘要（plan_ms=150 会产生
+            // 每秒约 7 个新版本，逐条打会把 Server.log 刷爆）。
+            uint32 const assigned = uint32(plan.slots.size());
+            static std::mutex logMutex;
+            static std::map<uint32, std::pair<uint32, uint64>> lastLogged;
+            uint64 sig = 1469598103934665603ull;
+            for (char const* c = kind; *c; ++c) { sig ^= uint64(uint8(*c)); sig *= 1099511628211ull; }
+            sig = sig * 131u + assigned;
+            sig = sig * 131u + cap;
+            sig = sig * 131u + window;
+            sig = sig * 131u + uint32(rule.coneReactOnTarget) * 3u + uint32(tc.recoverDue);
+            {
+                std::lock_guard<std::mutex> guard(logMutex);
+                auto& slot = lastLogged[plan.groupId];
+                uint32 const now = WorldTimer::getMSTime();
+                bool const same = slot.second == sig;
+                if (same && WorldTimer::getMSTimeDiff(slot.first, now) < 1000) return;
+                slot.first = now ? now : 1;
+                slot.second = sig;
+            }
+            sLog.outError("[TRACKED-CONE] event=plan kind=%s %s assigned=%u eligible=%u cap=%u "
+                "window_max=%u min_gap=%.1f elapsed_ms=%u candidates=%u beam=%u react=%u recover=%u",
+                kind, TcKeys(tc).c_str(), assigned, uint32(members.size()), cap,
+                window, minGap, elapsedMs, candidates, beam, uint32(rule.coneReactOnTarget),
+                uint32(tc.recoverDue));
+        };
+
+        // ===== [2026-11-17] 点名确定后的临时跑位（react=1 且通道有效）=============
+        //   放在容量分配之前：引导期间"救出实际锥"优先于抽象预分散（DESIGN §5.2）。
+        if (rule.coneReactOnTarget && channel)
+        {
+            TcCaptureBase(members, previous);
+            ComputeTrackedConeEvade(leader, boss, rule, members, tank, channel, selected, idle, plan);
+            publishPlan("evade", rule.coneMaxTargets, 0, 0,
+                uint32(WorldTimer::getMSTimeDiff(planStartedAt, WorldTimer::getMSTime())));
+            return !plan.slots.empty();
+        }
+
+        // ===== [2026-11-17] 锥容量分配（cone_max_targets>=1，默认 0 不走这里）=====
+        if (rule.coneMaxTargets >= 1)
+        {
+            std::vector<uint32> failed;
+            uint32 cap = 0, window = 0, candidates = 0, beam = 0;
+            char const* reason = "ok";
+            auto reuseOf = [&](uint32 guid, float& x, float& y, float& z) -> bool
+            {
+                // Recover：引导前基准点优先；平时：上一次的可行槽。
+                if (rule.coneReactOnTarget && tc.recoverDue)
+                    for (Player* member : members)
+                        if (member->GetGUIDLow() == guid) { if (TcBaseOf(member, x, y, z)) return true; break; }
+                for (Slot const& old : previous.slots)
+                    if (old.guid == guid) { x = old.x; y = old.y; z = old.z; return true; }
+                return false;
+            };
+            bool const complete = AllocateTrackedConeCapacity(leader, boss, rule, members, tank,
+                channel, selected, TcAlpha0(leader, boss), reuseOf, plan, cap, window, candidates,
+                beam, reason, failed);
+            uint32 exactWindow = 0;
+            float minGap = 0.0f;
+            geometryOf(plan.slots, exactWindow, minGap);
+            if (complete && exactWindow > rule.coneMaxTargets)
+            {
+                // 安全裕量锥通过、精确窗口仍超 N：不伪报满员合格（DESIGN §3 末段）。
+                TcCounterAdd(leader, TC_CTR_CAPACITY_FAIL);
+                sLog.outError("[TRACKED-CONE] event=plan kind=capacity capacity_violation window=%u cap=%u",
+                    exactWindow, rule.coneMaxTargets);
+            }
+            if (!complete)
+            {
+                // 降级 1：旧计划整体重新校验（几何/容量/角色/路径），通过则保留。
+                uint32 previousWindow = 0;
+                float previousGap = 0.0f;
+                geometryOf(previous.slots, previousWindow, previousGap);
+                bool reusable = !previous.slots.empty() && previousWindow <= rule.coneMaxTargets;
+                for (Slot const& old : previous.slots)
+                {
+                    if (!reusable) break;
+                    Player* member = nullptr;
+                    for (Player* p : members) if (p->GetGUIDLow() == old.guid) { member = p; break; }
+                    if (!member) { reusable = false; break; }
+                    reusable = !TrackedConeUnsafeEx(member, boss, old.x, old.y, old.z, rule,
+                            2.0f * float(M_PI) / 180.0f, 0.5f)
+                        && PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(),
+                            member->GetPositionZ(), old.x, old.y, old.z)
+                        && PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(),
+                            member->GetPositionZ(), old.x, old.y, old.z)
+                        && SafeFromHazards(member, old.x, old.y)
+                        && SafeFromIdleHostiles(member, old.x, old.y, idle);
+                }
+                if (reusable)
+                {
+                    plan.slots = previous.slots;
+                    reason = "reuse_previous";
+                }
+                else
+                    TcCounterAdd(leader, TC_CTR_CAPACITY_FAIL);
+                sLog.outError("[TRACKED-CONE] event=plan kind=degrade %s reason=%s failed=%u "
+                    "window=%u cap=%u", TcKeys(tc).c_str(), reason, uint32(failed.size()),
+                    exactWindow, rule.coneMaxTargets);
+            }
+            publishPlan(complete ? "capacity" : "degrade", rule.coneMaxTargets, candidates, beam,
+                uint32(WorldTimer::getMSTimeDiff(planStartedAt, WorldTimer::getMSTime())));
+            return !plan.slots.empty();
+        }
+
         auto positionOf = [&](Player* member, float& x, float& y, float& z)
         {
             x = member->GetPositionX(); y = member->GetPositionY(); z = member->GetPositionZ();
@@ -1472,6 +2719,17 @@ namespace partypos
                     return true;
                 };
                 bool found = valid(x, y, z);
+                // [2026-11-17] Recover（react=1，引导结束满 300ms）：引导前基准点优先于
+                //   上一次的临时点，避免"回位回到上一次的临时安全点"（DESIGN §5.3）。
+                if (!found && rule.coneReactOnTarget && tc.recoverDue)
+                {
+                    float ux = 0.0f, uy = 0.0f, uz = 0.0f;
+                    if (TcBaseOf(member, ux, uy, uz))
+                    {
+                        float oz = uz;
+                        if (valid(ux, uy, oz)) { x = ux; y = uy; z = oz; found = true; }
+                    }
+                }
                 // Keep a feasible in-flight endpoint stable while allies disperse.
                 if (!found)
                     for (Slot const& old : previous.slots)
@@ -1502,10 +2760,10 @@ namespace partypos
             }
             slot.x = x; slot.y = y; slot.z = z; plan.slots.push_back(slot);
         }
-        {
-            std::scoped_lock lock(PlanMutex());
-            Plans()[plan.groupId] = plan;
-        }
+        // 旧分支（cap=0）的行为逐字未变，只把发布统一成 publishPlan 以便带
+        // plan_version/geometry 日志；判定输入仍是同一份 plan.slots。
+        publishPlan("base", 0, 0, 0,
+            uint32(WorldTimer::getMSTimeDiff(planStartedAt, WorldTimer::getMSTime())));
         return !plan.slots.empty();
     }
 

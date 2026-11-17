@@ -6661,6 +6661,9 @@ namespace ai
         bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
+        // [2026-11-17] 临时安全点持位：射程修正不得把 bot 拉出安全临时槽、也不得拉回危险锥
+        //   （DESIGN §5.3 "只阻止会离开当前安全临时槽/重新进入危险锥的移动写入"）。
+        if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "offensive-position", "range-correction", "");
         bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
@@ -6733,6 +6736,8 @@ namespace ai
                     { routeSafe = false; break; }
                 }
                 if (!routeSafe || !ai::pullback::MoveAllowed(bot, x, y, z)) continue;
+                // [2026-11-17] 临时安全点持位：猎人距离修正同样不得拉离安全临时槽
+                if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->GetMotionMaster()->Clear(false);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
@@ -17495,8 +17500,222 @@ namespace ai
         return reachedSafe && castavoid::RemainingPathSafe(bot,path,nullptr,&idle);
     }
 
+    // [2026-11-17] 新模式（锥容量 / 点名临时跑位）的执行器：局部持位 + spline 所有权。
+    //
+    // 背景（DESIGN.md §7 最高风险）：临时安全点到达后，日常追击/射程修正把它夺走，
+    //   随后 tracked_cone 的无条件 cancel（StopMoving + Clear，不验所有权）又抢回来，
+    //   于是一个 channel 里反复 cancel/重建。这里把"停"和"换"拆开：
+    //     · 只有记录的 spline == 当前 spline 才允许 StopMoving/Clear；
+    //     · 别人的 spline 只清自己的记录，绝不越权停止；
+    //     · 替换路线先算完再原子替换，算不出来就保留现有逃跑路线；
+    //     · 主动接管（preempt）只在"逃命"阶段显式记录，不靠 cancel 暗中接管。
+    static bool TickTrackedConePositionOwned(PlayerbotAI* ai, Player* bot, Unit* boss,
+        encounterstrategy::Rule const& rule, uint64 generation)
+    {
+        struct Owned
+        {
+            uint32 spline = 0;
+            bool hasPath = false;
+            uint32 issuedAt = 0;
+            uint32 lastDecisionLog = 0;
+            uint32 lastDecision = 0;
+            uint32 lastIssuedLog = 0;
+            float issuedX = 0.0f, issuedY = 0.0f, issuedZ = 0.0f;
+            Movement::PointsArray path;
+        };
+        static thread_local std::map<uint32, Owned> owned;
+        Owned& state = owned[bot->GetGUIDLow()];
+        uint32 const splineNow = bot->movespline ? bot->movespline->GetId() : 0;
+        bool const moving = bot->movespline && !bot->movespline->Finalized();
+        bool const ownsNow = state.spline && state.spline == splineNow && moving;
+        auto release = [&](char const* reason) -> bool
+        {
+            if (ownsNow)
+            {
+                behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", reason, "release-owned");
+                partypos::TcCounterAdd(bot, partypos::TC_CTR_CANCEL);
+                ai->StopMoving();
+                bot->GetMotionMaster()->Clear(false);
+                sLog.outError("[TRACKED-CONE] event=motion cancel bot=%s guid=%u reason=%s owned=1 spline=%u",
+                    bot->GetName(), bot->GetGUIDLow(), reason, splineNow);
+            }
+            else if (state.spline)
+            {
+                // spline 已被别的 owner 接管：只清自己的记录，不再 StopMoving
+                behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "release-foreign", reason);
+                sLog.outError("[TRACKED-CONE] event=motion cancel bot=%s guid=%u reason=%s owned=0 "
+                    "recorded=%u current=%u", bot->GetName(), bot->GetGUIDLow(), reason,
+                    state.spline, splineNow);
+            }
+            state.spline = 0;
+            state.hasPath = false;
+            state.path.clear();
+            return false;
+        };
+        auto decision = [&](char const* name, char const* detail = "")
+        {
+            uint32 hash = 1469598103u;
+            for (char const* c = name; *c; ++c) hash = (hash ^ uint32(uint8(*c))) * 16777619u;
+            uint32 const now = WorldTimer::getMSTime();
+            // 决策变化立即报；同样的决策按 bot 每秒汇总一次（DESIGN §6.1）。
+            bool const changed = hash != state.lastDecision;
+            if (!changed && state.lastDecisionLog
+                && WorldTimer::getMSTimeDiff(state.lastDecisionLog, now) < 1000) return;
+            state.lastDecision = hash;
+            state.lastDecisionLog = now ? now : 1;
+            sLog.outError("[TRACKED-CONE] event=decision decision=%s bot=%s guid=%u detail=%s "
+                "pos=%.2f,%.2f,%.2f spline=%u", name, bot->GetName(), bot->GetGUIDLow(), detail,
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), splineNow);
+        };
+        if (!boss)
+        {
+            // 绑定关闭/目标消失：只释放自己的 spline，清掉本 bot 的临时槽记录
+            if (state.spline) release("binding-closed");
+            owned.erase(bot->GetGUIDLow());
+            partypos::TcReleaseBot(bot);
+            return false;
+        }
+        Spell* channel = partypos::TrackedConeChannel(boss, rule);
+        partypos::TcReconcile(bot, boss, rule, channel, generation);
+        partypos::ComputeTrackedCone(bot, boss, rule, generation);
+        partypos::TcCounterAdd(bot, partypos::TC_CTR_EVALUATED);
+        partypos::TcGroup group;
+        partypos::TcBot snapshot = partypos::TcBotState(bot, &group);
+        bool const react = rule.coneReactOnTarget;
+        partypos::Slot slot;
+        char const* slotReason = "ok";
+        if (!partypos::SlotFor(bot, slot, &slotReason))
+        {
+            partypos::TcNoteSlotMissing(bot, true);
+            // DESIGN §6.1：分配缺失 / lookup 拒绝 / 不可移动必须分开计数，不能都算容量不足。
+            if (!std::strcmp(slotReason, "generation") || !std::strcmp(slotReason, "map")
+                || !std::strcmp(slotReason, "stale") || !std::strcmp(slotReason, "no_plan"))
+                partypos::TcCounterAdd(bot, partypos::TC_CTR_LOOKUP_DENIED);
+            else if (!std::strcmp(slotReason, "missing"))
+                partypos::TcCounterAdd(bot, partypos::TC_CTR_NO_SLOT);
+            else
+                partypos::TcCounterAdd(bot, partypos::TC_CTR_BLOCKED);
+            decision("no_slot", slotReason);
+            // 逃命阶段：分配短暂缺失（lookup 拒绝/计划未发布）时，只要自己的在途路线
+            // 仍安全就继续跑 —— 不要因为"这一 tick 没拿到槽"把已经跑了一半的逃生路线停掉。
+            if (react && ownsNow && TrackedConePathSafe(bot, boss, state.path, rule))
+                return true;
+            return release("no-slot");
+        }
+        partypos::TcNoteSlotMissing(bot, false);
+        float const dx = slot.x - bot->GetPositionX();
+        float const dy = slot.y - bot->GetPositionY();
+        float const dz = slot.z - bot->GetPositionZ();
+        bool const atSlot = dx*dx + dy*dy + dz*dz <= 0.0625f;
+        bool const slotSafe = !partypos::TrackedConeUnsafe(bot, boss, slot.x, slot.y, slot.z, rule);
+        // 在途路线将穿锥：不能只看"当前位置安全"（DESIGN §5.1/§5.2）。先停自己的路线，
+        // 再由下一版计划按当前位置给出跨锥侧向外的临时点。
+        if (react && ownsNow && state.hasPath && !TrackedConePathSafe(bot, boss, state.path, rule))
+        {
+            decision("path_will_cross");
+            release("path-will-cross");
+        }
+        // 已在安全临时点：释放自己的在途记录就够，绝不为"本执行器已安全"去 cancel 别人的移动
+        if (atSlot && slotSafe)
+        {
+            if (react && snapshot.phase != partypos::TC_SAFE_HOLD)
+                partypos::TcBotStateSet(bot, partypos::TC_SAFE_HOLD, true, slot.x, slot.y, slot.z, true);
+            if (state.hasPath) release("arrived");
+            decision(snapshot.alreadySafe ? "already_safe" : "safe_hold");
+            return false;   // 治疗/输出照常继续
+        }
+        if (!slotSafe)
+        {
+            // 槽位本身变危险（boss 移动/转向）：自己的在途路线仍安全就继续跑完，
+            // 否则释放，等下一次分配（DESIGN §5.3 "每 tick 仍可验证已有路线"）。
+            if (react && ownsNow && TrackedConePathSafe(bot, boss, state.path, rule))
+                return true;
+            return release("slot-unsafe");
+        }
+        // 在途且终点一致、剩余路线仍安全 ⇒ 继续，不重建
+        if (moving && state.hasPath && state.spline == splineNow)
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            float const ex = end.x - slot.x, ey = end.y - slot.y, ez = end.z - slot.z;
+            if (ex*ex + ey*ey + ez*ez <= 0.0625f && TrackedConePathSafe(bot, boss, state.path, rule))
+            {
+                decision("continue");
+                return true;
+            }
+        }
+        // 先算新路线，成功才替换 —— 失败时保留现有逃跑路线（DESIGN §5.4）
+        PathFinder pf(bot);
+        if (!pf.calculate(slot.x, slot.y, slot.z) || (pf.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+        {
+            partypos::TcCounterAdd(bot, partypos::TC_CTR_PATH_FAIL);
+            decision("path_reject", "pathfind");
+            return state.hasPath && moving && state.spline == splineNow;
+        }
+        Movement::PointsArray path = pf.getPath();
+        if (path.size() < 2 || (path.back() - G3D::Vector3(slot.x, slot.y, slot.z)).squaredLength() > 0.25f
+            || !TrackedConePathSafe(bot, boss, path, rule))
+        {
+            partypos::TcCounterAdd(bot, partypos::TC_CTR_PATH_FAIL);
+            decision("path_reject", "unsafe");
+            return state.hasPath && moving && state.spline == splineNow;
+        }
+        bool const foreign = moving && state.spline != splineNow;
+        if (foreign)
+        {
+            // 逃命（引导中）才允许主动接管；其它情形只等自己的 spline 结束
+            if (!(rule.coneReactOnTarget && channel)) return false;
+            behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "preempt-escape", "evade");
+            partypos::TcCounterAdd(bot, partypos::TC_CTR_PREEMPT);
+            sLog.outError("[TRACKED-CONE] event=motion preempt bot=%s guid=%u recorded=%u current=%u "
+                "to=%.2f,%.2f,%.2f", bot->GetName(), bot->GetGUIDLow(), state.spline, splineNow,
+                slot.x, slot.y, slot.z);
+        }
+        behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
+        bot->InterruptNonMeleeSpells(false);
+        bot->GetMotionMaster()->Clear(false);
+        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        state.path = path;
+        state.spline = bot->movespline->GetId();
+        state.hasPath = true;
+        state.issuedAt = WorldTimer::getMSTime();
+        if (channel)
+        {
+            partypos::TcCounterAdd(bot, partypos::TC_CTR_EVADE_ISSUED);
+            if (react)
+                partypos::TcBotStateSet(bot, snapshot.phase == partypos::TC_SELECTED_HOLD
+                    ? partypos::TC_SELECTED_HOLD : partypos::TC_EVADE, true, slot.x, slot.y, slot.z,
+                    snapshot.alreadySafe);
+        }
+        // 关联键齐全：mode/cap/epoch/revision/plan_version 都能对回 plan 行
+        // 同一终点 0.5 码内且 1 秒内的重复发令只打一次（生命周期事件本身不采样，
+        // 但"plan_ms 重算导致终点微动"不应把同一件事刷成每秒 7 条）。
+        {
+            float const mx = slot.x - state.issuedX, my = slot.y - state.issuedY, mz = slot.z - state.issuedZ;
+            bool const sameEndpoint = mx*mx + my*my + mz*mz <= 0.25f;
+            uint32 const now = WorldTimer::getMSTime();
+            bool const logNow = !sameEndpoint || !state.lastIssuedLog
+                || WorldTimer::getMSTimeDiff(state.lastIssuedLog, now) >= 1000;
+            state.issuedX = slot.x; state.issuedY = slot.y; state.issuedZ = slot.z;
+            if (logNow)
+            {
+                state.lastIssuedLog = now ? now : 1;
+                sLog.outError("[TRACKED-CONE] event=motion issued bot=%s guid=%u react=%u cap=%u "
+                    "channel_epoch=%u target_revision=%u plan_version=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f "
+                    "spline=%u latency_ms=%u", bot->GetName(), bot->GetGUIDLow(), uint32(react), group.capacity,
+                    group.channelEpoch, group.targetRevision, group.planVersion,
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), slot.x, slot.y, slot.z,
+                    state.spline, snapshot.latencyMs);
+            }
+        }
+        return true;
+    }
+
     static bool TickTrackedConePosition(PlayerbotAI* ai, Player* bot, Unit* boss, encounterstrategy::Rule const& rule, uint64 generation)
     {
+        // 新模式（任一字段非默认）走带所有权保护的分支；0/0 保持下面逐字不变的旧行为。
+        if (rule.coneReactOnTarget || rule.coneMaxTargets)
+            return TickTrackedConePositionOwned(ai, bot, boss, rule, generation);
+
         struct PathState { uint32 spline = 0; Movement::PointsArray path; };
         static thread_local std::map<uint32, PathState> paths;
         PathState& state = paths[bot->GetGUIDLow()];

@@ -2512,15 +2512,30 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool idle, 
 }
 
 
-// [MOVETRACE 2026-11-17] 站长口径：不靠猜，移动时抓调用栈看是谁让 bot 跑的。
-//   `BOT_MOVE_TRACE=1` 时每次下发"朝某个单位移动"都打一行，带返回地址栈；
-//   地址用 `_agent_tmp/resolve_map_addr.py` 或 addr2line 对着 `/root/bin_history/mangosd_*_full`
-//   反解（Linux 二进制可能是 PIE，先减 load bias）。默认关闭；关闭时只有一次 getenv 的静态初始化开销。
+// [MOVETRACE 2026-11-17] 常开，无开关（站长口径：留开关等于没观测）。
+//   作用：在副本/团本里，bot 每次"朝某个单位追/移动"都记一行，带返回地址栈，
+//   出问题直接反解线上日志，不用再造本地复现。
+//   为了不把 Server.log 刷爆，只在副本/团本内记录，且每 bot 500ms 最多一条；
+//   这两条是采样/范围限制，不是开关（不会出现"忘了开所以没数据"）。
 static void BotMoveTrace(Player* bot, char const* kind, WorldObject const* target, float distance)
 {
-    static int const enabled = getenv("BOT_MOVE_TRACE") ? 1 : 0;
-    if (!enabled || !bot || !bot->GetPlayerbotAI())
+    if (!bot || !bot->GetPlayerbotAI())
         return;
+    Map* map = bot->GetMap();
+    if (!map || !map->IsDungeon())
+        return;
+
+    struct Slot { uint32 at = 0; };
+    static std::mutex mutex;
+    static std::map<uint32, Slot> last;
+    uint32 const now = WorldTimer::getMSTime();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        Slot& slot = last[bot->GetGUIDLow()];
+        if (slot.at && WorldTimer::getMSTimeDiff(slot.at, now) < 500)
+            return;
+        slot.at = now;
+    }
 
     void* frames[14];
     size_t const n = MaNGOS::CaptureStack(frames, 14);
@@ -2533,8 +2548,8 @@ static void BotMoveTrace(Player* bot, char const* kind, WorldObject const* targe
                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) - base));
         bt += buf;
     }
-    sLog.outError("[MOVETRACE] bot=%s guid=%u kind=%s target=%s entry=%u dist=%.2f pos=%.2f,%.2f,%.2f bt=%s",
-        bot->GetName(), bot->GetGUIDLow(), kind,
+    sLog.outError("[MOVETRACE] bot=%s guid=%u map=%u kind=%s target=%s entry=%u dist=%.2f pos=%.2f,%.2f,%.2f bt=%s",
+        bot->GetName(), bot->GetGUIDLow(), bot->GetMapId(), kind,
         target ? target->GetGuidStr().c_str() : "-", target ? target->GetEntry() : 0, distance,
         bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bt.c_str());
 }
@@ -2946,6 +2961,12 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
     {
         return false;
     }
+
+    // [2026-11-17] tracked_cone 临时安全点持位：channel 点名确定后，普通追击不得把
+    //   bot 拉离安全临时槽、也不得把它拉回危险锥里（DESIGN §5.3）。
+    //   只约束"会因为追击而离开安全点"的写入；地面危险等更高优先级走别的入口。
+    if (obj && !partypos::TcMayMoveTo(bot, obj->GetPositionX(), obj->GetPositionY(), obj->GetPositionZ()))
+        return false;
 
     BotMoveTrace(bot, "chase", obj, distance);
     behavoraudit::Note(bot, behavoraudit::Kind::Move, "chase", "chase-to", "");

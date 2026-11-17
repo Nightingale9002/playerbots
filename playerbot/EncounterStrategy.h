@@ -27,6 +27,11 @@ namespace encounterstrategy
         uint32 directions = 48, planMs = 150;
         bool poisonTotem = false;
         uint32 poisonAura = 0, heroicPoisonAura = 0;
+        // [2026-11-17 锥容量] 新字段，默认 0/0 必须等于旧的分配与反应行为。
+        //   coneMaxTargets: 0=旧分配；1..5=任一完整伤害锥窗口内最多 N 人（见 partypos 容量分配）。
+        //   coneReactOnTarget: 0=旧反应路径；1=点名确定后的临时跑位状态机。
+        uint32 coneMaxTargets = 0;
+        bool coneReactOnTarget = false;
     };
 
     using Rules = std::map<std::pair<uint32, uint32>, Rule>;
@@ -41,6 +46,21 @@ namespace encounterstrategy
         }
     };
 
+    // [2026-11-17 锥容量] 旧库兼容探测（只读，不写库）。返回值：
+    //   0 = 两列都不存在（旧 schema，走旧 SELECT + 0/0）；3 = 两列齐备；
+    //   1/2 = 只有一列（迁移不完整，调用方保留上一快照）。
+    inline uint8 ProbeReactionColumns()
+    {
+        auto has = [](char const* column)
+        {
+            std::string const sql = std::string(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
+                "AND table_name = 'ai_playerbot_strategy_profile' AND column_name = '") + column + "'";
+            return CharacterDatabase.Query(sql.c_str()) != nullptr;
+        };
+        return uint8((has("cone_max_targets") ? 1 : 0) | (has("cone_react_on_target") ? 2 : 0));
+    }
+
     inline std::shared_ptr<Snapshot const> Acquire()
     {
         struct Cache
@@ -48,6 +68,8 @@ namespace encounterstrategy
             std::mutex mutex;
             bool checked = false;
             uint32 checkedAt = 0;
+            // 0xFF = 未探测；0 = 旧 schema（两列都没有）；3 = 两列齐备；1/2 = 迁移不完整。
+            uint8 reactionColumns = 0xFF;
             std::shared_ptr<Snapshot const> snapshot = std::make_shared<Snapshot>();
         };
         static Cache cache;
@@ -57,15 +79,35 @@ namespace encounterstrategy
             return cache.snapshot;
         cache.checked = true;
         cache.checkedAt = now;
+        // [2026-11-17 锥容量] 旧库兼容：只读探测两列是否存在（information_schema，不写库）。
+        //   两列都没有 ⇒ 用旧 SELECT 并显式映射 0/0（默认行为不变）；
+        //   只缺一列 ⇒ 迁移不完整，保留上一快照而不是悄悄降级成空配置。
+        //   探到齐备后不再探，避免每 5 秒多一次查询；日志里保留 generation 便于排查。
+        if (cache.reactionColumns != 3)
+            cache.reactionColumns = ProbeReactionColumns();
+        if (cache.reactionColumns == 1 || cache.reactionColumns == 2)
+        {
+            sLog.outError("[ENCOUNTER-STRATEGY] ai_playerbot_strategy_profile has only one of "
+                "cone_max_targets/cone_react_on_target (migration incomplete, see dev/260); "
+                "retaining generation=%llu",
+                static_cast<unsigned long long>(cache.snapshot->generation));
+            return cache.snapshot;
+        }
+        bool const twoColumns = cache.reactionColumns == 3;
         // One statement gives a consistent binding/profile view. LEFT JOIN detects
         // broken bindings; sentinel distinguishes an empty configuration from failure.
-        auto result = CharacterDatabase.Query(
+        std::string sql =
             "SELECT b.map,b.entry,p.id,p.executor,p.channel_spell,p.damage_spell,p.radius_effect,"
             "p.cone_degrees,p.separation_degrees,p.radial_degrees,p.search_step,p.search_distance,"
-            "p.directions,p.plan_ms,p.poison_totem,p.poison_aura,p.heroic_poison_aura "
-            "FROM ai_playerbot_encounter_binding b LEFT JOIN ai_playerbot_strategy_profile p "
+            "p.directions,p.plan_ms,p.poison_totem,p.poison_aura,p.heroic_poison_aura";
+        if (twoColumns)
+            sql += ",p.cone_max_targets,p.cone_react_on_target";
+        sql += " FROM ai_playerbot_encounter_binding b LEFT JOIN ai_playerbot_strategy_profile p "
             "ON p.id=b.profile_id WHERE b.enabled=1 "
-            "UNION ALL SELECT 0,0,0,'',0,0,0,0,0,0,0,0,0,0,0,0,0");
+            "UNION ALL SELECT 0,0,0,'',0,0,0,0,0,0,0,0,0,0,0,0,0";
+        if (twoColumns)
+            sql += ",0,0";
+        auto result = CharacterDatabase.Query(sql.c_str());
         auto next = std::make_shared<Snapshot>();
         bool valid = bool(result);
         if (result)
@@ -86,7 +128,16 @@ namespace encounterstrategy
                 r.planMs = f[13].GetUInt32();
                 uint32 const poison = f[14].GetUInt32(); r.poisonTotem = poison != 0;
                 r.poisonAura = f[15].GetUInt32(); r.heroicPoisonAura = f[16].GetUInt32();
+                // 旧 schema 没有这两列 ⇒ 保持 0/0，等价于旧行为。
+                uint32 react = 0;
+                if (twoColumns)
+                {
+                    r.coneMaxTargets = f[17].GetUInt32();
+                    react = f[18].GetUInt32();
+                    r.coneReactOnTarget = react != 0;
+                }
                 // Positive, bounded comparisons reject NaN and infinities as well.
+                // 锥容量只接受 0..5（0=旧分支）；越界不静默夹取，整份配置不发布。
                 if (!entry || !r.profile || executor != "tracked_cone"
                     || !r.channelSpell || !r.damageSpell || r.radiusEffect >= 3
                     || !(r.coneDegrees > 0 && r.coneDegrees <= 360)
@@ -94,11 +145,13 @@ namespace encounterstrategy
                     || !(r.radialDegrees > 0 && r.radialDegrees <= 45)
                     || !(r.searchStep >= 0.25f && r.searchStep <= 5)
                     || !(r.searchDistance >= r.searchStep && r.searchDistance <= 80)
-                    || r.directions < 8 || r.directions > 128 || !r.planMs || r.planMs > 5000 || poison > 1)
+                    || r.directions < 8 || r.directions > 128 || !r.planMs || r.planMs > 5000 || poison > 1
+                    || r.coneMaxTargets > 5 || react > 1)
                 {
                     valid = false;
-                    sLog.outError("[ENCOUNTER-STRATEGY] invalid binding map=%u entry=%u profile=%u executor=%s; retaining snapshot",
-                        map, entry, r.profile, executor.c_str());
+                    sLog.outError("[ENCOUNTER-STRATEGY] invalid binding map=%u entry=%u profile=%u executor=%s "
+                        "cone_max_targets=%u cone_react_on_target=%u; retaining snapshot",
+                        map, entry, r.profile, executor.c_str(), r.coneMaxTargets, react);
                     break;
                 }
                 SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(r.damageSpell);
@@ -130,7 +183,8 @@ namespace encounterstrategy
                 && a.coneDegrees == b.coneDegrees && a.separationDegrees == b.separationDegrees
                 && a.radialDegrees == b.radialDegrees && a.searchStep == b.searchStep
                 && a.searchDistance == b.searchDistance && a.directions == b.directions && a.planMs == b.planMs
-                && a.poisonTotem == b.poisonTotem && a.poisonAura == b.poisonAura && a.heroicPoisonAura == b.heroicPoisonAura;
+                && a.poisonTotem == b.poisonTotem && a.poisonAura == b.poisonAura && a.heroicPoisonAura == b.heroicPoisonAura
+                && a.coneMaxTargets == b.coneMaxTargets && a.coneReactOnTarget == b.coneReactOnTarget;
         };
         bool changed = next->rules.size() != cache.snapshot->rules.size();
         if (!changed)
@@ -143,8 +197,15 @@ namespace encounterstrategy
         {
             next->generation = cache.snapshot->generation + 1;
             cache.snapshot = next;
-            sLog.outString("[ENCOUNTER-STRATEGY] generation=%llu loaded %u bindings",
+            sLog.outError("[ENCOUNTER-STRATEGY] generation=%llu loaded %u bindings",
                 static_cast<unsigned long long>(next->generation), uint32(next->rules.size()));
+            // 新字段的生效值必须能从日志判定（N 生效与否、反应模式是否开启）。
+            for (auto const& pair : next->rules)
+                sLog.outError("[ENCOUNTER-STRATEGY] binding map=%u entry=%u profile=%u "
+                    "cone_max_targets=%u cone_react_on_target=%u schema=%s",
+                    pair.first.first, pair.first.second, pair.second.profile,
+                    pair.second.coneMaxTargets, uint32(pair.second.coneReactOnTarget),
+                    twoColumns ? "new" : "legacy");
         }
         return cache.snapshot;
     }
