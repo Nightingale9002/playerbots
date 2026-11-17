@@ -2652,7 +2652,9 @@ static bool DungeonPullStance(PlayerbotAI* ai, Player* bot, Map* map,
             // SIM may replay a legacy corner; production always samples current geometry.
             auto const* simPoint = dungeonroute::SimWavePoint(*route, ptOrd);
             bool const offlineCorner = simPoint && simPoint->needsCorner;
-            TankSpot spot = offlineCorner ? TankSpot() :
+            // [2026-11-17 站长口径] 卡视野只对已经进战斗的怪有用：拉怪时目标还没进战，
+            //   先退到掩体后只会把整组钉在原地干等（怪不过来）⇒ 未进战就地起手，不设撤退掩体。
+            TankSpot spot = (offlineCorner || !pullTarget->IsInCombat()) ? TankSpot() :
                 PickTankSpot(bot, pullTarget, SPOT_LOS, 0.0f, 0.0f, 0.0f, &stats);
             if (offlineCorner)
             {
@@ -3037,21 +3039,27 @@ bool DungeonTankEngageAction::Execute(Event& event)
                     }
                 }
             }
-            if (!spot.ok)
-                spot = PickTankSpot(bot, best, SPOT_LOS,
-                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), &stats);
-            if (spot.ok)
+            // [2026-11-17 站长口径] 卡视野只对"已经进战斗、且打的是我"的目标有用。
+            //   这里走到的是 `best->GetVictim() != bot`（还没打我 / 还没进战斗）⇒ 它会自己走上来，
+            //   直接上去接战。旧逻辑在这里找"断视线 + 环境掩护"点，找不到就原地干等：
+            //   开阔场地（269 的召唤群就是）必然找不到 ⇒ 表现成坦克避让 add。
+            if (!bot->CanReachWithMeleeAttack(best))
+                dungeonroute::PathMoveTo(bot, best->GetPositionX(), best->GetPositionY(),
+                    best->GetPositionZ(), 45.0f, "tank-engage");
+            if (bot->GetVictim() != best)
+                bot->Attack(best, true);
             {
-                dungeonroute::PathMoveTo(bot, spot.x, spot.y, spot.z, 45.0f, "tank-aoe-spot");
-                sLog.outError("[ENGAGE2] %s 卡视野：%s(entry=%u) 距 %.0f 码不跟过来 => 退到 (%.0f,%.0f) 断视线",
-                    bot->GetName(), best->GetName(), best->GetEntry(), d, spot.x, spot.y);
-                return true;
+                static std::map<ObjectGuid, uint32> s_lastDirect;
+                uint32& lastDirect = s_lastDirect[bot->GetObjectGuid()];
+                uint32 const nowDirect = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                if (!lastDirect || WorldTimer::getMSTimeDiff(lastDirect, nowDirect) >= 5000)
+                {
+                    lastDirect = nowDirect;
+                    sLog.outError("[ENGAGE2] %s 直接接战：%s(entry=%u) 未被选中/未进战斗，距 %.0f 码 => 主动上去打",
+                        bot->GetName(), best->GetName(), best->GetEntry(), d);
+                }
             }
-            sLog.outError("[ENGAGE2] %s 卡视野失败：%s(entry=%u) 距 %.0f 码 => 先原地等（候选拒绝：网格 %u / 仇恨圈 %u / 还看得见 %u / 掩护不足 %u / 通过 %u；网格细分 空查询 %u / 无多边形 %u / 离面太远 %u）",
-                bot->GetName(), best->GetName(), best->GetEntry(), d,
-                stats.navmesh, stats.unsafe, stats.los, stats.cover, stats.ok,
-                stats.nmNull, stats.nmNoRef, stats.nmFar);
-            return false;
+            return true;
         }
     }
 
