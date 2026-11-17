@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -91,6 +92,7 @@ namespace ai
                 case State::Survival:  return "Survival";
                 case State::Pickup:    return "Pickup";
                 case State::Taunt:     return "Taunt";
+                case State::ThreatRelief: return "ThreatRelief";
             }
             return "?";
         }
@@ -324,14 +326,18 @@ namespace
         //   lastWarlockLog —— [DPSFSM-WARLOCK] 的 10 秒节流（WorldTimer 毫秒）。
         //   lastCastId     —— 上一次**成功**施放的法术 id（日志里的 last=；CastChecked 成功路径统一记，
         //                      对所有职业只是多写一个字段，不改变任何决策）。
-        //   engagedAt      —— 本次交战开始的毫秒时刻：灵魂碎裂的 shatter_min_engage_ms 用它判断战斗时长
-        //                      （没有目标就清零 ⇒ 下一场重新计，碎裂每场只能交一次）。
-        //   shatterUsed    —— 本场战斗已经交过灵魂碎裂（长 CD：开局就交等于把牌打空）。
+        //   engagedAt      —— 本次交战开始时刻；预测性碎裂使用 shatter_min_engage_ms。
+        //   shatterUsed    —— 本场已交过碎裂，避免重复预防性交牌；紧急施放只受原生冷却约束。
         //   dot*           —— "目标预期存活"的采样（同一目标的血量斜率，见 WarlockDotLifetimeSec）。
         uint32 lastWarlockLog = 0;
         uint32 lastCastId = 0;
         uint32 engagedAt = 0;
         bool shatterUsed = false;
+        // Only a successful FSM cast creates a recovery obligation. Never cancel
+        // a player's/manual aura merely because the bot happens to have it.
+        uint32 emergencyFeignSpell = 0;
+        bool emergencyVanished = false;
+        ObjectGuid emergencyBlindTarget;
         ObjectGuid dotTarget;
         float dotPrevHp = 100.0f;
         uint32 dotPrevAt = 0;
@@ -8426,35 +8432,7 @@ namespace ai
                 CommandPetAttack(s);
                 bool const threatOk = WarlockThreatOk(m, s);
 
-                // [2026-11-01 站长口径] **爆发前预判**：myThreat + 预计爆发仇恨 > 坦克 ⇒
-                //   先交灵魂碎裂再爆发（不然爆发一落地就 OT，坦克要把怪追回来）。
-                //   两个硬门：① 每场只交一次（长 CD，开局就交等于把牌打空）；
-                //            ② 战斗时长 ≥ shatter_min_engage_ms（默认 20 秒）：短战斗不值这张牌。
-                uint32 const engageMs = m->engagedAt
-                    ? WorldTimer::getMSTimeDiff(m->engagedAt, safeNow) : 0;
-                int const shatterMinMs = int(TP(m, "shatter_min_engage_ms", 20000.0));
-                float const burstThreatEst = float(TP(m, "burst_threat_est", 3000.0));
-                bool const tankUp = s.tankAlive && s.tankThreat > 0.0f;
-                // ① 真判据：预判会顶到坦克（>100%）
-                bool const predictOver = tankUp
-                    && (s.myThreat + burstThreatEst) > s.tankThreat * 1.0f;
-                // ② 验收钩子（默认 0）：假人场景没有坦克 ⇒ predictOver 恒为假，这条分支永远摸不到。
-                //    打开 `destro:shatter_force=1` 就把"越线"当成成立，用来在假人里**真实走一遍**
-                //    "20 秒后交一次、每场只交一次"这条路（不是假日志：仍然要真的放出来才算数）。
-                bool const forceShatter = TP(m, "shatter_force", 0.0) >= 1.0;
-                if (!m->shatterUsed && engageMs >= uint32(shatterMinMs)
-                    && (predictOver || forceShatter))
-                {
-                    if (TryCastSelf(ai, m, s, "soul shatter"))
-                    {
-                        m->shatterUsed = true;
-                        // [2026-11-01 站长口径] 单独一条，便于脚本直接验收
-                        sLog.outError("[DPSFSM-SHATTER] %s my=%.0f tank=%.0f",
-                            s.bot->GetName(), s.myThreat, s.tankThreat);
-                        result = TickResult::Acted;
-                        break;
-                    }
-                }
+                // TickEmergencySkills owns both urgent and predictive Soulshatter.
 
                 // 饰品 → 恶魔牺牲（恶魔，宠物不是刚召唤的）→ 暗影灼烧（毁灭）→ 暗影箭
                 if (TP(m, "burst_trinket", 1.0) >= 1.0 && UseTrinket(ai, m, s))
@@ -10886,13 +10864,7 @@ namespace ai
                 s.bot->GetName(), w.deferSwp ? "swp" : "vt");
         }
 
-        // ① 仇恨：Throttle/Wait ⇒ 渐隐占这一拍（暗牧是仇恨大户；省下的仇恨 = 后面能多打的 GCD）
-        if (TP(m, "fade_throttle", 1.0) >= 1.0 && threat != ThreatLevel::Open
-            && SpellId(ai, s.bot, m, "fade", false) && TryCastSelf(ai, m, s, "fade"))
-        {
-            m->spBeatAct = "fade";
-            return TickResult::Acted;
-        }
+        // Threat relief is planned by TickEmergencySkills before offensive holds.
 
         // ② 心爆优先（mb_first=1）：这一拍排给心爆，同拍的 DoT 已在前视里让开
         if (mbFirst && w.mbDue && TryCast(ai, m, s, "mind blast", nullptr))
@@ -17040,6 +17012,224 @@ namespace ai
         return TickPrepCore(ai, m, s, true);
     }
 
+    // Emergency skills formerly lived in unrelated legacy trigger queues or inside
+    // rotations after the threat hold. The FSM now owns eligibility, ordering and
+    // recovery; existing self actions retain native checks and vanish side effects.
+    static bool EmergencyRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (m->emergencyFeignSpell)
+        {
+            uint32 const spell = m->emergencyFeignSpell;
+            m->emergencyFeignSpell = 0;
+            bool const present = bot->HasAura(spell);
+            if (present) bot->RemoveAurasDueToSpell(spell);
+            m->scanCacheValid = false;
+            if (present)
+            {
+                m->state = State::Recover;
+                m->holdThisTick = true;
+                sLog.outError("[DPSFSM-EMERGENCY] bot=%s action=remove-feign-death spell=%u", bot->GetName(), spell);
+                return true;
+            }
+        }
+        bool protectedRecovery = false;
+        if (m->emergencyVanished)
+        {
+            protectedRecovery = bot->HasStealthAura() && bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
+            if (!protectedRecovery) m->emergencyVanished = false;
+        }
+        if (!m->emergencyBlindTarget.IsEmpty())
+        {
+            Unit* target = bot->GetMap()->GetUnit(m->emergencyBlindTarget);
+            bool const blindRecovery = target && target->IsAlive() && target->GetSpellAuraHolder(SpellId(ai, bot, m, "blind", false))
+                && bot->GetVictim() == target && bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
+            protectedRecovery = protectedRecovery || blindRecovery;
+            if (!blindRecovery) m->emergencyBlindTarget.Clear();
+        }
+        if (!protectedRecovery) return false;
+        SuspendOffense(bot);
+        m->state = State::Recover;
+        HoldWait(m, "emergency-recovery");
+        m->holdThisTick = true;
+        return true;
+    }
+
+    static bool EmergencyBlindSafe(Player* bot, Unit* target)
+    {
+        if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetVictim() != bot
+            || !target->IsAlive() || !target->IsInMap(bot)
+            || static_cast<Creature*>(target)->IsWorldBoss()
+            || sObjectMgr.IsEncounter(target->GetEntry(), target->GetMapId()) || target->HasBreakableByDamageCrowdControlAura()
+            || target->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) || target->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+            || target->HasAuraType(SPELL_AURA_PERIODIC_LEECH)) return false;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInMap(bot)) continue;
+                if (member != bot && member->GetVictim() == target) return false;
+                if (Pet* pet = member->GetPet())
+                    if (pet->GetVictim() == target) return false;
+            }
+        return true;
+    }
+
+    static bool ExecuteEmergencySelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
+    {
+        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        if (ai->SkillIssuedThisTick() || !Ready(s.bot, id)) return false;
+        Action* action = ai->GetAiObjectContext()->GetAction(name);
+        if (!action || action->GetTarget() != s.bot || !action->isUseful() || !action->isPossible()) return false;
+        Event event;
+        if (!action->Execute(event) || !ai->SkillIssuedThisTick()) return false;
+        ++m->castCount;
+        m->lastCastId = id;
+        m->lastOk[id] = time(nullptr);
+        m->castThisTick = true;
+        return true;
+    }
+
+    static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        using namespace ai::dpsfsm::policy;
+        EmergencyInput in;
+        switch (bot->getClass())
+        {
+            case CLASS_PRIEST:
+                if (m->spec != Spec::Shadow) return false;
+                in.role = EmergencyClass::Priest; break;
+            case CLASS_WARLOCK: in.role = EmergencyClass::Warlock; break;
+            case CLASS_HUNTER: in.role = EmergencyClass::Hunter; break;
+            case CLASS_ROGUE: in.role = EmergencyClass::Rogue; break;
+            default: return false;
+        }
+        if (in.role == EmergencyClass::Warlock && !bot->IsInCombat())
+        {
+            m->engagedAt = 0;
+            m->shatterUsed = false;
+        }
+        if (PlayerbotAI::IsTank(bot) || !bot->IsInCombat() || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        in.inCombat = true;
+        in.lowHealth = bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
+        in.criticalHealth = bot->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth;
+        in.evasionActive = in.role == EmergencyClass::Rogue && ai->HasAura("evasion", bot);
+
+        // Fresh emergency inputs: no 300ms rotation snapshot cache and no
+        // assumption that the chosen DPS target is the enemy actually attacking us.
+        std::vector<Player*> tanks;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member != bot && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(bot) && !member->IsBeingTeleported() && PlayerbotAI::IsTank(member))
+                    tanks.push_back(member);
+            }
+        in.vanishAllowed = !tanks.empty();
+        Unit* reliefTarget = nullptr;
+        Unit* blindTarget = nullptr;
+        float reliefRatio = 0.0f;
+        bool reliefHigh = false;
+        float reliefMine = 0.0f, reliefTank = 0.0f;
+        auto observe = [&](Unit* enemy)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)) return;
+            if (enemy->GetVictim() == bot)
+            {
+                in.underAttack = true;
+                in.meleePressure = in.meleePressure || enemy->CanReachWithMeleeAttack(bot);
+                if (in.role == EmergencyClass::Rogue && in.lowHealth && !blindTarget && EmergencyBlindSafe(bot, enemy)) blindTarget = enemy;
+            }
+            if (!AttackAction::ShouldControlThreat(ai, bot, enemy)) return;
+            float tankThreat = 0.0f;
+            for (Player* tank : tanks) tankThreat = std::max(tankThreat, enemy->getThreatManager().getThreat(tank));
+            float const mine = enemy->getThreatManager().getThreat(bot);
+            // Do not dump an unopened pack onto the healer before a tank has threat.
+            if (tankThreat <= 0.0f || mine <= 0.0f) return;
+            float const ratio = mine / tankThreat;
+            bool const high = AttackAction::WaitingForTankThreat(ai, bot, enemy)
+                || enemy->GetVictim() == bot || ratio >= float(TP(m, "threat_danger", 0.95));
+            in.threatHigh = in.threatHigh || high;
+            if (!reliefTarget || (high && !reliefHigh) || (high == reliefHigh && ratio > reliefRatio))
+            {
+                reliefTarget = enemy; reliefRatio = ratio; reliefHigh = high; reliefMine = mine; reliefTank = tankThreat;
+            }
+        };
+        observe(bot->GetVictim());
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy != bot->GetVictim()) observe(enemy);
+        in.blindSafe = blindTarget != nullptr;
+        in.threatRising = in.threatHigh || (reliefTarget && reliefRatio >= float(TP(m, "threat_throttle", 0.80)));
+        if (in.role == EmergencyClass::Priest && TP(m, "fade_throttle", 1.0) < 1.0) in.threatRising = false;
+
+        if (in.role == EmergencyClass::Warlock)
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            if (!m->engagedAt) m->engagedAt = now ? now : 1;
+            uint32 const elapsed = WorldTimer::getMSTimeDiff(m->engagedAt, now ? now : 1);
+            time_t const nowT = time(nullptr);
+            bool const burstDue = nowT < m->burstUntil || nowT - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0));
+            in.predictiveShatter = !m->shatterUsed && burstDue
+                && elapsed >= uint32(TP(m, "shatter_min_engage_ms", 20000.0))
+                && ((reliefTarget && reliefMine + float(TP(m, "burst_threat_est", 3000.0)) > reliefTank)
+                    || TP(m, "shatter_force", 0.0) >= 1.0);
+            if (in.predictiveShatter)
+            {
+                Snapshot burst;
+                BuildSnapshot(ai, m, burst);
+                ThreatLevel const threat = EvalThreat(m, burst);
+                State const next = (m->spec == Spec::Destruction)
+                    ? EvalWarlock(ai, m, burst, threat) : EvalWarlockDots(ai, m, burst, threat);
+                in.predictiveShatter = next == State::Burst;
+            }
+        }
+        EmergencyPlan const plan = PlanEmergency(in);
+        Snapshot s;
+        s.bot = bot; s.target = reliefTarget ? reliefTarget : bot->GetVictim();
+        s.selfHp = bot->GetHealthPercent();
+        for (std::size_t i = 0; i < plan.count; ++i)
+        {
+            EmergencySkill const skill = plan.skills[i];
+            char const* name = nullptr;
+            bool acted = false;
+            switch (skill)
+            {
+                case EmergencySkill::Evasion: name = "evasion"; break;
+                case EmergencySkill::Vanish: name = "vanish"; break;
+                case EmergencySkill::Fade: name = "fade"; break;
+                case EmergencySkill::Soulshatter: name = "soulshatter"; break;
+                case EmergencySkill::FeignDeath: name = "feign death"; break;
+                // Feint's legacy buff action targets self; native TBC Feint must
+                // instead receive the enemy whose threat is being reduced.
+                case EmergencySkill::Feint:
+                    name = "feint";
+                    acted = reliefTarget && CastChecked(ai, m, s, name, reliefTarget);
+                    break;
+                case EmergencySkill::Blind:
+                    name = "blind";
+                    acted = blindTarget && CastChecked(ai, m, s, name, blindTarget);
+                    break;
+            }
+            if (skill != EmergencySkill::Feint && skill != EmergencySkill::Blind)
+                acted = ExecuteEmergencySelf(ai, m, s, name);
+            if (!acted) continue;
+            m->state = (skill == EmergencySkill::Evasion || skill == EmergencySkill::Vanish || skill == EmergencySkill::Blind)
+                ? State::Survival : State::ThreatRelief;
+            if (skill == EmergencySkill::Soulshatter) m->shatterUsed = true;
+            if (skill == EmergencySkill::FeignDeath) m->emergencyFeignSpell = m->lastCastId;
+            if (skill == EmergencySkill::Vanish) m->emergencyVanished = true;
+            if (skill == EmergencySkill::Blind) m->emergencyBlindTarget = blindTarget->GetObjectGuid();
+            if (skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath
+                || (skill == EmergencySkill::Blind && bot->GetVictim() == blindTarget)) SuspendOffense(bot);
+            m->scanCacheValid = false;
+            sLog.outError("[DPSFSM-EMERGENCY] bot=%s state=%s action=%s spell=%u hp=%.0f threat=%.3f",
+                bot->GetName(), StateName(m->state), name, m->lastCastId, s.selfHp, reliefRatio);
+            return true;
+        }
+        return false;
+    }
+
     // ==========================================================================
     // Necessary strategy behavior is arbitrated inside the FSM, before its rotation.
     // The engine admits mounted Boss rules and semantic support/interrupt candidates,
@@ -18187,7 +18377,8 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
-            if (!healSpec && !PlayerbotAI::IsTank(bot))
+            bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
+            if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
@@ -18217,6 +18408,7 @@ namespace ai
             }
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
+            if (emergencyRecovering) return true;
             if (!healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
             if (healSpec && healingpause::Active(ai))
             {
@@ -18245,6 +18437,9 @@ namespace ai
                 if (ShTickFearProtection(ai, m, support, totemNow ? totemNow : 1)
                     || ShTickGroundingProtection(ai, m, support, totemNow ? totemNow : 1)) return true;
             }
+
+            if (TickEmergencySkills(ai, m, bot))
+                return true;
 
             if (TryBossMechanicDecision(ai, m))
                 return true;
@@ -18943,7 +19138,8 @@ namespace ai
         {
             // 死/不在世界/被关掉的 bot：状态机自己都不跑，闸门必须放开（否则引擎也动不了）
             bool const eligible = bot->IsInWorld() && bot->IsAlive();
-            if (eligible && inCombat)
+            if (eligible && (inCombat || m->emergencyVanished || m->emergencyFeignSpell
+                || !m->emergencyBlindTarget.IsEmpty()))
                 owns = true;
             else
                 owns = handled && scenario;

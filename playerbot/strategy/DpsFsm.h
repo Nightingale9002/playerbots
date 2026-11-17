@@ -44,7 +44,8 @@ namespace ai
             //   Taunt    —— 已经有我仇恨、但 victim **确实在打别人**（丢仇恨）：只这时才嘲讽；
             //               对已经在自己身上的目标嘲讽是白交 CD（绝不预防性嘲讽）。
             //   仇恨循环本身复用 Maintain（"其余"那一档）。
-            Survival, Pickup, Taunt
+            Survival, Pickup, Taunt,
+            ThreatRelief // Shared emergency planner: threat reduction before offensive holds.
         };
 
         enum class Spec
