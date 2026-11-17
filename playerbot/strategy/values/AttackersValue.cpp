@@ -3,6 +3,7 @@
 #include "AttackersValue.h"
 #include "PossibleTargetsValue.h"
 #include "EnemyPlayerValue.h"
+#include "playerbot/PartyEscort.h"
 
 using namespace ai;
 using namespace MaNGOS;
@@ -335,6 +336,10 @@ bool AttackersValue::InCombat(Unit* target, Player* player, bool checkPullTarget
                        (target->GetVictim() && (target->GetVictim() == pet));
         }
     }
+
+    if (!inCombat && IsPartyEscort(player, target->GetVictim())
+        && player->IsWithinDistInMap(target->GetVictim(), sPlayerbotAIConfig.sightDistance))
+        inCombat = true;
 
     if(!inCombat && checkPullTargets && player->GetPlayerbotAI())
     {

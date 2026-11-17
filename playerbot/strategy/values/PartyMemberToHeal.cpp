@@ -3,6 +3,7 @@
 #include "PartyMemberToHeal.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/DecisionWeights.h"
+#include "playerbot/PartyEscort.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/LootObjectStack.h"
 #include "playerbot/strategy/generic/KarazhanDungeonStrategies.h"
@@ -72,6 +73,16 @@ ObjectGuid PartyMemberToHeal::Calculate()
                 needHeals.push_back(target);
             }
         }
+    }
+
+    for (ObjectGuid guid : AI_VALUE(std::list<ObjectGuid>, "nearest npcs"))
+    {
+        Unit* escort = ai->GetUnit(guid);
+        if (IsPartyEscort(bot, escort) && Check(escort)
+            && escort->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth
+            && escort->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100
+            && std::find(needHeals.begin(), needHeals.end(), escort) == needHeals.end())
+            needHeals.push_back(escort);
     }
 
     const std::vector<Player*> partyMembers = GetPartyMembers();
@@ -290,7 +301,7 @@ ObjectGuid PartyMemberToProtect::Calculate()
         }
 
         Unit* pVictim = unit->GetVictim();
-        if (!pVictim || !pVictim->IsPlayer())
+        if (!pVictim || (!pVictim->IsPlayer() && !IsPartyEscort(bot, pVictim)))
             continue;
 
         if (pVictim == bot)
@@ -303,10 +314,15 @@ ObjectGuid PartyMemberToProtect::Calculate()
         if (sServerFacade.GetDistance2d(pVictim, unit) > attackDistance)
             continue;
 
-        if (ai->IsTank((Player*)pVictim) && pVictim->GetHealthPercent() > 25)
-            continue;
-        else if ((ai->IsMelee((Player*)pVictim) || pVictim->getClass() != CLASS_HUNTER) && pVictim->GetHealthPercent() > 50)
-            continue;
+        if (pVictim->IsPlayer())
+        {
+            Player* playerVictim = static_cast<Player*>(pVictim);
+            if (ai->IsTank(playerVictim) && pVictim->GetHealthPercent() > 25)
+                continue;
+            if ((ai->IsMelee(playerVictim) || playerVictim->getClass() != CLASS_HUNTER)
+                && pVictim->GetHealthPercent() > 50)
+                continue;
+        }
 
         if (find(needProtect.begin(), needProtect.end(), pVictim) == needProtect.end())
             needProtect.push_back(pVictim);

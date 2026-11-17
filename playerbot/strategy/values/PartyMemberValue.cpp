@@ -5,6 +5,7 @@
 #include "playerbot/ServerFacade.h"
 #include "FreeMoveValues.h"
 #include "LastMovementValue.h"
+#include "playerbot/PartyEscort.h"
 
 using namespace ai;
 
@@ -124,6 +125,13 @@ Unit* PartyMemberValue::FindPartyMember(FindPlayerPredicate &predicate, bool ign
         Unit* target = FindPartyMember(party, predicate, ignoreTanks);
         if (target)
             return target;
+    }
+
+    for (ObjectGuid guid : AI_VALUE(std::list<ObjectGuid>, "nearest npcs"))
+    {
+        Unit* escort = ai->GetUnit(guid);
+        if (IsPartyEscort(bot, escort) && Check(escort) && predicate.Check(escort))
+            return escort;
     }
 
     if (allowBufOutOfGroupPlayers)

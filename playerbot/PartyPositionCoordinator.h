@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/PartyEscort.h"
 #include <cstdlib>
 #include <functional>
 
@@ -862,6 +863,8 @@ namespace partypos
                 if (source->GetVictim() == pet || source->getThreatManager().getThreat(pet) > 0) return true;
             return false;
         };
+        if (ai::IsPartyEscort(bot, source->GetVictim())
+            && bot->IsWithinDistInMap(source->GetVictim(), sPlayerbotAIConfig.sightDistance)) return true;
         if (involved(bot)) return true;
         if (Group* group = bot->GetGroup())
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())

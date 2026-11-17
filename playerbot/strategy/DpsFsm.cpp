@@ -12840,6 +12840,17 @@ namespace ai
             }
         }
 
+        if (ids.empty())
+        {
+            for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest npcs")->Get())
+            {
+                Unit* escort = ai->GetUnit(guid);
+                if (ai::IsPartyEscort(bot, escort)
+                    && escort->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100)
+                    units.push_back(escort);
+            }
+        }
+
         // [2026-11-05][DISC] **治疗者自己也是病人**：共享骨架有两处明确排除自己
         //   （场景名单 `p != bot`、队伍名单 `member != bot`），于是治疗者自己被精英贴脸
         //   打到 20% 也不会进 triage —— 联结治疗/治疗祷言/自救全部失效。
@@ -15176,7 +15187,7 @@ namespace ai
             {
                 Unit* const v = u->GetVictim();
                 Player* const pv = (v && v->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(v) : nullptr;
-                if (pv && pv != bot && bot->IsFriend(pv)
+                if (((pv && pv != bot && bot->IsFriend(pv)) || ai::IsPartyEscort(bot, v))
                     && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
                 {
                     rescueTier = tier;
@@ -17550,7 +17561,7 @@ namespace ai
             return false;
         float const range = float(TP(m, "heal_range", 35.0));
         float const threshold = float(TP(m, "heal_target", 80.0));
-        auto hurt = [&](Player* p) -> bool
+        auto hurt = [&](Unit* p) -> bool
         {
             if (!p || !p->IsAlive() || !p->IsInWorld() || p->GetMap() != bot->GetMap())
                 return false;
@@ -17568,6 +17579,13 @@ namespace ai
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (hurt(ref->getSource()))
                     return true;
+        }
+        for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest npcs")->Get())
+        {
+            Unit* escort = ai->GetUnit(guid);
+            if (ai::IsPartyEscort(bot, escort) && hurt(escort)
+                && escort->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100)
+                return true;
         }
         return false;
     }
