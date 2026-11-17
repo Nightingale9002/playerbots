@@ -47,6 +47,17 @@ static bool IsAvoidMob(Player* bot, Creature* c)
     return route && route->avoidEntries.count(c->GetEntry()) > 0;
 }
 
+// [2026-11-17 站长口径] **另一名坦克已经拉住的怪不抢**：双坦时两个 bot 会同时给同一只建仇恨、
+//   来回换目标（云端实测：熊 Elyndria 与防骑 Bhamdind 同时接 Spectral Charger，双方"缺口"一起涨）。
+//   判据只看"它现在的 victim 是不是另一名活着的坦克"：那名坦克死了 ⇒ 不拦（救场照旧）。
+static bool HeldByOtherTank(Player* bot, Unit* victim)
+{
+    if (!bot || !victim || victim == bot || victim->GetTypeId() != TYPEID_PLAYER)
+        return false;
+    Player* holder = static_cast<Player*>(victim);
+    return holder->IsAlive() && holder->IsInWorld() && PlayerbotAI::IsTank(holder);
+}
+
 namespace dungeonroute
 {
     // [2026-10-26 站长口径] 巡逻怪的位置预测**按巡逻路径**走，不按当前朝向直线外推：
@@ -1816,6 +1827,9 @@ bool DungeonTankTauntAction::Execute(Event& event)
                 continue;
             if (bot->GetDistance(a) > 30.0f)
                 continue;
+            // [2026-11-17 站长口径] 另一名坦克拉住的不算"被抓 OT"：否则双坦互算缺口、互相嘲讽。
+            if (HeldByOtherTank(bot, a->GetVictim()))
+                continue;
             float tankTh = a->getThreatManager().getThreat(bot);
             float bestOther = 0.0f;
             for (GroupReference* r2 = grp->GetFirstMember(); r2; r2 = r2->next())
@@ -2938,6 +2952,10 @@ bool DungeonTankEngageAction::Execute(Event& event)
             if (bot->GetDistance(c) > engageRadius)
                 continue;
             if (IsAvoidMob(bot, c))
+                continue;
+            // [2026-11-17 站长口径] 另一名坦克已经拉住的怪不接手：双坦互抢会让两边仇恨互相盖、
+            //   目标来回跳（云端 [TANKOT] 实证）。交给拉住它的那名坦克。
+            if (HeldByOtherTank(bot, c->GetVictim()))
                 continue;
             // [2026-10-26 站长口径] 不再因为"坦克已经把它设为目标"就跳过 —— 实测那种情况坦克站在
             //   23 码外不动（有目标但不近战），怪照样在砍队友。改成：只要它在砍队友就得接手，

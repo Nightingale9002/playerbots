@@ -59,6 +59,13 @@ public:
         Unit* victim = creature->GetVictim();
         bool const otherTank = victim && victim->GetTypeId() == TYPEID_PLAYER
             && PlayerbotAI::IsTank(static_cast<Player*>(victim));
+        // [2026-11-17 站长口径] **另一名活着的坦克拉住的怪，直接不当自己的目标**。
+        //   原来只把 duty 降一档（=0），但 when 其它候选也都是 0 级时，仍然会挑到
+        //   "tier 最高的那只" —— 也就是主坦正在拉的那只 ⇒ 熊 T 一直绕着别的坦克的怪转。
+        //   那名坦克死了/不在世界 ⇒ 不拦（救场）。
+        if (otherTank && victim != bot && static_cast<Player*>(victim)->IsAlive()
+            && static_cast<Player*>(victim)->IsInWorld())
+            return;
         bool const attackingFriend = victim && victim != bot && bot->IsFriend(victim) && !otherTank;
         bool const engaged = PossibleAttackTargetsValue::IsEngagedAttacker(creature, bot);
         int const duty = attackingFriend ? 2 : (engaged && !otherTank && threat <= 0.0f ? 1 : 0);
