@@ -17860,6 +17860,9 @@ namespace ai
             return false;
         if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
             return false;
+        // [2026-11-17 站长口径] **近战不参与环位**：他们要贴身打 BOSS，拉到 12 码的环上只会断输出/断平砍。
+        if (ai->IsMelee(bot))
+            return false;
         if (bot->HasAura(29511))                            // 睡着：动不了
             return false;
         // 治疗正在"进圈躲忏悔"的窗口里：不要让环位把她拽回去。
@@ -17891,6 +17894,9 @@ namespace ai
             if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
                 continue;
             if (PlayerbotAI::IsTank(member))
+                continue;
+            // [2026-11-17 站长口径] 近战不进环位名单：环上只排远程/治疗，均分才不会被近战占角。
+            if (ai->IsMelee(member))
                 continue;
             roster.push_back(member->GetGUIDLow());
         }
