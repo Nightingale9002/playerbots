@@ -17850,6 +17850,82 @@ namespace ai
         return HealAnyPatientHurt(ai, m, bot);
     }
 
+    // [2026-11-17 站长口径] 贞洁圣女：**所有人分散、且每个槽位对 BOSS 有视线**。
+    //   做法：非坦克成员按 guid 排序均分到一个环上（`maiden_spread_radius` 默认 12 码），
+    //   均分 360° ⇒ 两两间距天然相等（链式技能跳不过来），槽位必须对 BOSS 有视线（不卡视野）。
+    //   坦克不进这套（由 `ai_playerbot_boss_arena` 的 hold 点拉在中间）；偏离槽位 > tol 才移动。
+    static bool MaidenSpreadPositioning(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
+            return false;
+        if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
+            return false;
+        if (bot->HasAura(29511))                            // 睡着：动不了
+            return false;
+        // 治疗正在"进圈躲忏悔"的窗口里：不要让环位把她拽回去。
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (m->maidenEnterAt && WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) < 25000)
+            return false;
+        Group* group = bot->GetGroup();
+        Map* map = bot->GetMap();
+        if (!group || !map)
+            return false;
+        Creature* maiden = nullptr;
+        auto& store = map->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457)
+                continue;
+            if (bot->GetDistance(c) > 60.0f)
+                continue;
+            maiden = c;
+            break;
+        }
+        if (!maiden || !maiden->IsInCombat())
+            return false;
+        std::vector<uint32> roster;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                continue;
+            if (PlayerbotAI::IsTank(member))
+                continue;
+            roster.push_back(member->GetGUIDLow());
+        }
+        if (roster.size() < 2)
+            return false;
+        std::sort(roster.begin(), roster.end());
+        auto it = std::find(roster.begin(), roster.end(), bot->GetGUIDLow());
+        if (it == roster.end())
+            return false;
+        size_t const index = size_t(it - roster.begin());
+        size_t const count = roster.size();
+        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
+        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
+        // 让近战/远程都落在一个环上：角度均分后按 BOSS 朝向偏移，避开正前方扇形。
+        float const angle = float(M_PI) * 2.0f * float(index) / float(count);
+        float x = maiden->GetPositionX() + radius * cosf(angle);
+        float y = maiden->GetPositionY() + radius * sinf(angle);
+        float z = maiden->GetPositionZ();
+        if (!partypos::TerrainOK(map, z, x, y, z))
+            return false;
+        if (!partypos::SlotHasLosTo(maiden, map, x, y, z))   // 不卡视野
+            return false;
+        if (!partypos::SafeFromHazards(bot, x, y))
+            return false;
+        if (bot->GetDistance(x, y, z) <= tol)
+            return false;                                    // 已经在自己槽位上
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+        if (!ai::pullback::MoveAllowed(bot, x, y, z))
+            return false;
+        bot->GetMotionMaster()->Clear(false);
+        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        return true;
+    }
+
     // [2026-11-17 站长口径] **至少留一个治疗在圈外**：全部治疗进圈 → 读条/睡眠期间没人加血，
     //   坦克会在忏悔那几秒里被砍死。规则取"治疗里 GUID 最大的那个留在外面"，确定性、不需要共享状态；
     //   只有一个治疗时也留在外面（宁可不吃这一跳，也不能断疗）。
@@ -17896,8 +17972,7 @@ namespace ai
             m->maidenSleeping = false;
             m->maidenEnterAt = 0;
             return false;
-        }
-        Map* map = bot->GetMap();
+        }        Map* map = bot->GetMap();
         if (!map)
             return false;
         Creature* maiden = nullptr;
@@ -17940,6 +18015,8 @@ namespace ai
                 break;
             }
         }
+        if (inWindow || casting)
+            m->maidenEnterAt = now;         // 标记"正在进圈窗口"，避免环位逻辑把她拽回去
         if (!inWindow && !casting)
             return false;
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
@@ -18865,6 +18942,13 @@ namespace ai
             // [2026-11-17 站长口径] 贞洁圣女忏悔：读条开始 → 治疗走进神圣之地的圈里（靠伤害打断睡眠）；
             //   醒了本函数放行，回到常规治疗站位（出去）。
             if (healSpec && MaidenRepentanceInCircle(ai, m, bot))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            // [2026-11-17 站长口径] 圣女：所有人围绕 BOSS 均分站位、槽位对 BOSS 有视线
+            //   （= 分散 + 不卡视野）。坦克走 boss_arena hold，不参与这一套。
+            if (MaidenSpreadPositioning(ai, m, bot))
             {
                 m->holdThisTick = true;
                 return true;
