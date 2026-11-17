@@ -6703,7 +6703,36 @@ namespace ai
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
         bool const bounded = bot->getClass() == CLASS_WARLOCK;
-        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, bounded)) return false;
+        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, bounded);
+        if (!found)
+        {
+            // [2026-11-17 站长口径] **拉怪位/柱子挡住视线时，DPS 必须走上去**，不能原地站着不打。
+            //   第一级：放宽"最小距离"，在原射程上限内另找一个有视线的点（允许贴进近战带）。
+            found = partypos::FindNearestCombatPosition(bot, target, 0.0f, maximum, x, y, z, false, bounded);
+        }
+        if (!found)
+        {
+            // 第二级：连这样的点都没有 ⇒ 直接朝目标挪到"够得着"的内侧（近距离必然有视线）。
+            float const reach = bot->GetCombinedCombatReach(target, true);
+            float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
+            float const tx = bot->GetPositionX() - target->GetPositionX();
+            float const ty = bot->GetPositionY() - target->GetPositionY();
+            float const len = sqrtf(tx * tx + ty * ty);
+            if (len < 0.05f)
+                return false;
+            x = target->GetPositionX() + tx / len * want;
+            y = target->GetPositionY() + ty / len * want;
+            z = target->GetPositionZ();
+            bot->UpdateGroundPositionZ(x, y, z);
+            if (partypos::EpochBreathUnsafe(target, x, y)
+                || !partypos::SafeFromHazards(bot, x, y)
+                || !partypos::PathSafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z)
+                || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
+                return false;
+            found = true;
+        }
+        if (!found)
+            return false;
         float const dx = x-bot->GetPositionX(), dy = y-bot->GetPositionY(), dz = z-bot->GetPositionZ();
         if (bounded ? dx*dx + dy*dy + dz*dz <= 0.0001f : bot->GetDistance(x, y, z) <= 0.5f) return false;
         bot->GetMotionMaster()->Clear(false);
@@ -6793,6 +6822,36 @@ namespace ai
                 bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
                 return true;
             }
+        // [2026-11-17 站长口径] 被拉怪位挡住视线、又找不到有视线的射程点 ⇒ **直接走上去**
+        //   （近距离必然有视线），不要站在原地空拉弓。判据与上面同一条安全检查链。
+        {
+            float const reach = bot->GetCombinedCombatReach(target, true);
+            float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
+            float const dx = cx - target->GetPositionX(), dy = cy - target->GetPositionY();
+            float const len = sqrtf(dx * dx + dy * dy);
+            if (len >= 0.05f)
+            {
+                float const x = target->GetPositionX() + dx / len * want;
+                float const y = target->GetPositionY() + dy / len * want;
+                float z = target->GetPositionZ();
+                bot->UpdateGroundPositionZ(x, y, z);
+                if (!partypos::EpochBreathUnsafe(target, x, y)
+                    && partypos::SafeFromHazards(bot, x, y)
+                    && partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
+                    && MovementAction::IsCombatMovePointSafe(ai, hostiles,
+                        WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target)
+                    && partypos::TcMayMoveTo(bot, x, y, z)
+                    && ai::pullback::MoveAllowed(bot, x, y, z))
+                {
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    bot->GetMotionMaster()->Clear(false);
+                    bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                    behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-walkup", "");
+                    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
