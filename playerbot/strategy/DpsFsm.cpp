@@ -462,6 +462,7 @@ namespace
         bool maidenSleeping = false;
         uint32 maidenFightAt = 0;       // 首次看到圣女进战斗（没有历史时的时间基准）
         uint32 maidenLastCastAt = 0;    // 上一次忏悔落地（看到光环）的时刻
+        uint32 spreadAdjustAt = 0;      // 上一次"就近分散"挪位（节流 1.5 秒）
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -17909,33 +17910,17 @@ namespace ai
         return HealAnyPatientHurt(ai, m, bot);
     }
 
-    // [2026-11-17 站长口径] 贞洁圣女：**所有人分散、且每个槽位对 BOSS 有视线**。
-    //   做法：非坦克成员按 guid 排序均分到一个环上（`maiden_spread_radius` 默认 12 码），
-    //   均分 360° ⇒ 两两间距天然相等（链式技能跳不过来），槽位必须对 BOSS 有视线（不卡视野）。
-    //   坦克不进这套（由 `ai_playerbot_boss_arena` 的 hold 点拉在中间）；偏离槽位 > tol 才移动。
-    // [2026-11-17 站长口径] **需要"分散站环"的 BOSS 表**：远程/治疗均分到一个环上，
-    //   两两间距天然相等（链式技能跳不过来），槽位必须对 BOSS 有视线（不卡视野）。
-    //   坦克/近战不参与（坦克由 boss_arena hold 点管，近战贴 BOSS 输出）。
-    struct SpreadRingSpec { uint32 mapId; uint32 entry; float radius; float tol; };
-    static SpreadRingSpec const kSpreadRings[] =
-    {
-        { 532, 16457, 12.0f, 3.0f },   // 贞洁圣女
-        { 532, 15691, 14.0f, 4.0f },   // 馆长：球（Astral Flare）的闪电会连锁，环要更大
-    };
-
-    static bool BossSpreadRing(PlayerbotAI* ai, BotMem* m, Player* bot)
+    // [2026-11-17 站长口径] **贞洁圣女：环位**（站长确认之前这版是对的）：
+    //   远程/治疗按 guid 排序均分到 BOSS 周围一个环（`maiden_spread_radius` 12 码），
+    //   两两间距天然相等、槽位对 BOSS 有视线（不卡视野）。坦克/近战不参与。
+    static bool MaidenRingSpread(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
             return false;
-        if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
+        if (PlayerbotAI::IsTank(bot) || ai->IsMelee(bot))
             return false;
-        // [2026-11-17 站长口径] **近战不参与环位**：4 码环给不出足够间距，链式技能照样跳；
-        //   近战照原样贴 BOSS 输出，环位只管远程/治疗。
-        if (ai->IsMelee(bot))
+        if (bot->HasAura(29511))
             return false;
-        if (bot->HasAura(29511))                            // 睡着：动不了
-            return false;
-        // 治疗正在"进圈躲忏悔"的窗口里：不要让环位把她拽回去。
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
         if (m->maidenEnterAt && WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) < 25000)
             return false;
@@ -17944,27 +17929,18 @@ namespace ai
         if (!group || !map)
             return false;
         Creature* maiden = nullptr;
-        SpreadRingSpec const* spec = nullptr;
         auto& store = map->GetObjectsStore();
-        for (SpreadRingSpec const& s : kSpreadRings)
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
-            if (s.mapId != bot->GetMapId())
+            Creature* c = it->second;
+            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457 || !c->IsInCombat())
                 continue;
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            {
-                Creature* c = it->second;
-                if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != s.entry)
-                    continue;
-                if (bot->GetDistance(c) > 60.0f)
-                    continue;
-                maiden = c;
-                spec = &s;
-                break;
-            }
-            if (maiden)
-                break;
+            if (bot->GetDistance(c) > 60.0f)
+                continue;
+            maiden = c;
+            break;
         }
-        if (!maiden || !spec || !maiden->IsInCombat())
+        if (!maiden)
             return false;
         std::vector<Player*> roster;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -17972,9 +17948,7 @@ namespace ai
             Player* member = ref->getSource();
             if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
                 continue;
-            if (PlayerbotAI::IsTank(member))
-                continue;
-            if (ai->IsMelee(member))        // 近战不进环位名单（4 码环给不出安全间距）
+            if (PlayerbotAI::IsTank(member) || ai->IsMelee(member))
                 continue;
             roster.push_back(member);
         }
@@ -17984,34 +17958,25 @@ namespace ai
         {
             return a->GetGUIDLow() < b->GetGUIDLow();
         });
-        if (std::find(roster.begin(), roster.end(), bot) == roster.end())
+        auto self = std::find(roster.begin(), roster.end(), bot);
+        if (self == roster.end())
             return false;
-        // [2026-11-17 站长口径] 环位参数按 BOSS 表来（圣女 12 码 / 馆长 14 码）。
-        float const radius = float(TP(m, maiden->GetEntry() == 15691 ? "curator_spread_radius" : "maiden_spread_radius",
-            double(spec->radius)));
-        float const tol = float(TP(m, maiden->GetEntry() == 15691 ? "curator_spread_tol" : "maiden_spread_tol",
-            double(spec->tol)));
-        size_t peersInRole = 0, roleIndex = 0;
-        uint32 const selfLow = bot->GetGUIDLow();
-        for (Player* member : roster)
-        {
-            if (!member) continue;
-            if (member->GetGUIDLow() < selfLow) ++roleIndex;
-            ++peersInRole;
-        }
-        if (peersInRole == 0) peersInRole = 1;
-        float const angle = float(M_PI) * 2.0f * float(roleIndex) / float(peersInRole);
+        size_t const index = size_t(self - roster.begin());
+        size_t const count = roster.size();
+        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
+        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
+        float const angle = float(M_PI) * 2.0f * float(index) / float(count);
         float x = maiden->GetPositionX() + radius * cosf(angle);
         float y = maiden->GetPositionY() + radius * sinf(angle);
         float z = maiden->GetPositionZ();
         if (!partypos::TerrainOK(map, z, x, y, z))
             return false;
-        if (!partypos::SlotHasLosTo(maiden, map, x, y, z))   // 不卡视野
+        if (!partypos::SlotHasLosTo(maiden, map, x, y, z))
             return false;
         if (!partypos::SafeFromHazards(bot, x, y))
             return false;
         if (bot->GetDistance(x, y, z) <= tol)
-            return false;                                    // 已经在自己槽位上
+            return false;
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
         if (!ai::pullback::MoveAllowed(bot, x, y, z))
@@ -18019,6 +17984,109 @@ namespace ai
         bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
+    }
+
+    // [2026-11-17 站长口径] **就近分散**（不是绕 BOSS 站环）：只看"和最近队友的距离"，
+    //   太近就往远离那名队友的方向挪一小步，其余时候保持自己当前位置 —— 不为了到"理想环位"跑远路。
+    //   适用 BOSS 见 `kLocalSpread`：圣女/馆长的链式技能会跳到贴身的人身上。
+    //   坦克不参与（hold 点拉中间）；近战不参与（贴 BOSS 输出）；睡着/进圈窗口内不动。
+    struct LocalSpreadSpec { uint32 mapId; uint32 entry; float minSep; };
+    static LocalSpreadSpec const kLocalSpread[] =
+    {
+        { 532, 15691, 10.0f },   // 馆长：球（Astral Flare）的闪电会连锁，按"最近队友"就近拉开
+    };
+
+    static bool BossLocalSpread(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat())
+            return false;
+        if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
+            return false;
+        if (ai->IsMelee(bot))                               // 近战：贴 BOSS 输出，不参与
+            return false;
+        if (bot->HasAura(29511))                            // 睡着：动不了
+            return false;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        // 治疗正在"进圈躲忏悔"的窗口里：不要让分散逻辑把她拽回去。
+        if (m->maidenEnterAt && WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) < 25000)
+            return false;
+        // 挪位节流：1.5 秒最多一次，避免来回抖。
+        if (m->spreadAdjustAt && WorldTimer::getMSTimeDiff(m->spreadAdjustAt, now) < 1500)
+            return false;
+        Group* group = bot->GetGroup();
+        Map* map = bot->GetMap();
+        if (!group || !map)
+            return false;
+        // 本图是否有需要分散的 BOSS 在场（活着 + 已进战）。
+        LocalSpreadSpec const* spec = nullptr;
+        auto& store = map->GetObjectsStore();
+        for (LocalSpreadSpec const& s : kLocalSpread)
+        {
+            if (s.mapId != bot->GetMapId())
+                continue;
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != s.entry || !c->IsInCombat())
+                    continue;
+                if (bot->GetDistance(c) > 60.0f)
+                    continue;
+                spec = &s;
+                break;
+            }
+            if (spec)
+                break;
+        }
+        if (!spec)
+            return false;
+        float const minSep = float(TP(m, spec->entry == 15691 ? "curator_spread_min" : "maiden_spread_min",
+            double(spec->minSep)));
+        // 最近的同组（非坦克/非近战）队友
+        Player* nearest = nullptr;
+        float nearestDist = 1.0e9f;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                continue;
+            if (PlayerbotAI::IsTank(member) || ai->IsMelee(member)) continue;
+            float const d = bot->GetDistance(member);
+            if (d < nearestDist) { nearestDist = d; nearest = member; }
+        }
+        if (!nearest || nearestDist >= minSep)
+            return false;                                   // 已经够远：什么都不做
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+        float dx = bot->GetPositionX() - nearest->GetPositionX();
+        float dy = bot->GetPositionY() - nearest->GetPositionY();
+        float const len = sqrtf(dx * dx + dy * dy);
+        if (len < 0.1f) { dx = 1.0f; dy = 0.0f; }
+        else { dx /= len; dy /= len; }
+        float const push = std::min(6.0f, (minSep - nearestDist) + 1.0f);   // 只挪最小步长
+        // 远离最近队友，±45°/±90° 各试一个点，取第一个安全可走的。
+        static float const offsets[] = { 0.0f, 0.7853982f, -0.7853982f, 1.5707963f, -1.5707963f };
+        for (float off : offsets)
+        {
+            float const ca = cosf(off), sa = sinf(off);
+            float const ux = dx * ca - dy * sa;
+            float const uy = dx * sa + dy * ca;
+            float x = bot->GetPositionX() + ux * push;
+            float y = bot->GetPositionY() + uy * push;
+            float z = bot->GetPositionZ();
+            if (!partypos::TerrainOK(map, z, x, y, z))
+                continue;
+            if (!partypos::SafeFromHazards(bot, x, y))
+                continue;
+            if (!partypos::PathLooksWalkable(map, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z))
+                continue;
+            if (!ai::pullback::MoveAllowed(bot, x, y, z))
+                continue;
+            m->spreadAdjustAt = now;
+            bot->GetMotionMaster()->Clear(false);
+            bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+            return true;
+        }
+        return false;
     }
 
     // [2026-11-17 站长口径] **至少留一个治疗在圈外**：全部治疗进圈 → 读条/睡眠期间没人加血，
@@ -19043,7 +19111,8 @@ namespace ai
             }
             // [2026-11-17 站长口径] 圣女：所有人围绕 BOSS 均分站位、槽位对 BOSS 有视线
             //   （= 分散 + 不卡视野）。坦克走 boss_arena hold，不参与这一套。
-            if (BossSpreadRing(ai, m, bot))
+            // 圣女：环位；馆长：就近分散。两套互不重叠（各自按 BOSS entry 生效）。
+            if (MaidenRingSpread(ai, m, bot) || BossLocalSpread(ai, m, bot))
             {
                 m->holdThisTick = true;
                 return true;
