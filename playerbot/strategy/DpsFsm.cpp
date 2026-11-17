@@ -12139,6 +12139,9 @@ namespace ai
         bool disc = false;
         bool totems = false;                   // 维护图腾（复用萨满 DPS 侧的 ShTotemNeed 子系统）
         bool hwStack = false;                  // 治疗之道叠层（奶萨：低等级治疗波快速叠满 3 层）
+        // [2026-11-17 站长口径] 奶骑专属：给**坦克**挂的减伤祝福（牺牲祝福）。
+        //   空 = 不做（其它四个治疗职业保持原行为）。
+        char const* sacrifice = nullptr;
     };
 
     // [2026-11-01 站长口径] 神圣牧配置表（**原样不动**，C++20 指代初始化只是为了加字段不再动它）。
@@ -12224,6 +12227,8 @@ namespace ai
         .instantHeal = "holy shock",
         .graceAura = "light's grace",
         .graceRefreshRank = 4,               // 缺口小时用 4 级圣光术刷新光之优雅
+        // [2026-11-17 站长口径] 有人 OT / 换坦时，把坦克承受的伤害分一部分给自己。
+        .sacrifice = "blessing of sacrifice",
     };
 
     // [2026-11-01 站长口径] **恢复萨（Restoration Shaman）：治疗链为核心**
@@ -13617,6 +13622,26 @@ namespace ai
             {
                 m->state = State::Prep;
                 return true;
+            }
+        }
+        // [2026-11-17 站长口径] **奶骑给坦克上牺牲祝福**：有人 OT / 换坦时，坦克挨的伤害
+        //   会有一部分转到圣骑士身上，避免主坦在仇恨没坐稳的那几秒被瞬秒。
+        //   只挂坦克（不铺全队）；坦克不在战斗、没这个法术、自己蓝太低就跳过。
+        if (cfg->sacrifice && s.bot->IsInCombat())
+        {
+            Player* sacrificeTank = HealOpeningTank(ai, s.bot);
+            uint32 const sacrificeId = SpellId(ai, s.bot, m, cfg->sacrifice, false);
+            if (sacrificeTank && sacrificeTank != s.bot && sacrificeTank->IsInCombat()
+                && sacrificeTank->IsInMap(s.bot) && s.bot->GetDistance(sacrificeTank) <= 30.0f
+                && sacrificeId && Ready(s.bot, sacrificeId)
+                && !ai->HasAura(cfg->sacrifice, sacrificeTank)
+                && s.power >= float(TP(m, "pal_sacrifice_mana", 20.0)))
+            {
+                if (CastFirst(ai, m, s, { cfg->sacrifice }, sacrificeTank))
+                {
+                    m->state = State::Prep;
+                    return true;
+                }
             }
         }
         return false;
@@ -15217,6 +15242,36 @@ namespace ai
 
     // Rescue movement keeps the combat focus until a safe path is admitted.
     // A failed taunt must not fall back to attacking the old, already-held mob.
+    // [2026-11-17 站长口径] **冲锋开怪**：接战距离够时先冲锋（熊＝野性冲锋，战士＝拦截），
+    //   比走过去快，而且冲锋本身带定身/伤害，顺手把仇恨立起来。
+    //   只在"还没贴脸、目标当前也没在打我（仇恨没坐稳）"的接战阶段用；已经是我拉的就不冲。
+    bool TankChargeOpener(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    {
+        if (!ai || !m || !target || !s.bot || !s.bot->IsInWorld())
+            return false;
+        TankKind const kind = TankKindOf(ai, m);
+        if (kind != TankKind::Bear && kind != TankKind::WarriorProt)
+            return false;
+        if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
+            return false;
+        if (!target->IsAlive() || !target->IsInWorld() || !target->IsInMap(s.bot))
+            return false;
+        if (target->GetVictim() == s.bot)                       // 已经在打我：正常贴身，不需要冲
+            return false;
+        float const d = s.bot->GetDistance(target);
+        if (d < 8.0f || d > 25.0f)                              // 冲锋的有效距离
+            return false;
+        if (!s.bot->IsWithinLOSInMap(target, true))
+            return false;
+        char const* const spell = (kind == TankKind::Bear) ? "feral charge - bear" : "intercept";
+        uint32 const id = SpellId(ai, s.bot, m, spell, false);
+        if (!id || !Ready(s.bot, id))
+            return false;
+        if (s.rage < SpellCost(ai, m, spell))
+            return false;
+        return TryCast(ai, m, s, spell, target);
+    }
+
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
@@ -15754,6 +15809,9 @@ namespace ai
             (void)minMine;      // 只做诊断预留（"最少的那只怪有多少仇恨"），不进日志格式
         }
 
+        // [2026-11-17 站长口径] 接战先用冲锋（熊/防战），冲到再进正常循环。
+        if (st == State::Maintain && !rescue && TankChargeOpener(ai, m, s, s.target))
+            return TickResult::Acted;
         if (st == State::Maintain && !rescue && TankApproach(ai, m, s, s.target, false))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 
