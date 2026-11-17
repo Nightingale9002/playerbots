@@ -11,6 +11,7 @@
 #include "Movement/MoveSpline.h"
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/EscapePathSafety.h"
+#include "playerbot/PullbackSafety.h"
 
 using namespace ai;
 
@@ -77,7 +78,9 @@ namespace
                     return false;
             }
         }
-        return true;
+        std::vector<ai::pullback::Point> addPath;
+        for (auto const& point : path) addPath.push_back({point.x, point.y, point.z});
+        return ai::pullback::PathAllowed(bot, addPath);
     }
 
     Movement::PointsArray RemainingEscapePath(Player* bot)
@@ -132,32 +135,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
             }
             lastMove.hazardEscapeSpline = 0;
 
-            // [感知层 2026-10-19] 落点要避开怪堆：躲地板躲进另一堆怪等于没躲。
-            //   做法：先把地板周围可能挡路的敌对单位收一次（一次格子遍历，不是每个落点扫一遍），
-            //   再对每个候选落点数一下 8 码内有几只怪。
-            //   两遍式：第一遍要求"落点附近 <= 1 只"，一个都找不到再走第二遍（放宽）。
-            //   宁可躲进怪堆，也不能站着让地板打死 —— 所以第二遍必须存在，而且是无条件放宽。
-            float const packScanRange = maxEscapeDistance + 8.0f;
-            std::list<Unit*> packHostiles;
-            MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck packCheck(bot, packScanRange);
-            MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> packSearcher(packHostiles, packCheck);
-            Cell::VisitAllObjects(bot, packSearcher, packScanRange);
-
-            auto countHostilesAt = [&packHostiles](WorldPosition const& point) -> uint8
+            // Every direction must leave the floor hazard without entering an idle
+            // hostile's aggro radius. A rejected path advances to the next direction.
             {
-                uint8 count = 0;
-                for (Unit* hostile : packHostiles)
-                {
-                    if (hostile && hostile->GetDistance(point.getX(), point.getY(), point.getZ()) <= 8.0f)
-                        ++count;
-                }
-
-                return count;
-            };
-
-            for (uint8 pass = 0; pass < 2; ++pass)
-            {
-                const bool avoidPacks = (pass == 0);
                 // Start with the outward direction, then test the full circle.
                 float angle = initialPosition.getAngleTo(origin);
                 const uint8 attempts = 24;
@@ -176,11 +156,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         && partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
                             point.getX(), point.getY(), point.getZ()))
                     {
-                        if (avoidPacks && countHostilesAt(point) > 1)
-                        {
-                            // 这个方向落地就贴着一堆怪：先看下一个方向（第二遍会放宽）
-                        }
-                        else if (bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight()))
+                        if (bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight()))
                         {
                             PathFinder finder(bot);
                             if (finder.calculate(point.getX(), point.getY(), point.getZ())

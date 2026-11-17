@@ -91,8 +91,10 @@ namespace ai { namespace pullback
     bool Returning(Player* bot);
     State const* Inspect(Player* bot);
     bool PositionSafe(Player* bot, float x, float y, float z);
-    // Optional output is populated only with the exact active-pullback path checked below.
-    // Non-active callers retain the old allow/no-path behavior; failures clear stale output.
+    // In live combat, validate the requested endpoint and its navigation path against
+    // nearby idle hostiles. Only dungeon simulations use the offline 31-yard planner.
+    // A nonempty output is the exact checked path and must be executed without rewriting.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr);
+    bool PathAllowed(Player* bot, std::vector<Point> const& path);
     bool Tick(PlayerbotAI* ai);
 } }

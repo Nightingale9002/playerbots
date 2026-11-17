@@ -1,5 +1,8 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/EscapePathSafety.h"
+#include "playerbot/SimScenario.h"
+#include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -8,6 +11,9 @@
 #include "MotionGenerators/WaypointManager.h"
 #include "MotionGenerators/WaypointMovementGenerator.h"
 #include "playerbot/strategy/values/PositionValue.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "Grids/CellImpl.h"
 
 namespace ai { namespace pullback
 {
@@ -16,7 +22,7 @@ namespace ai { namespace pullback
         State& OwnState(Player* bot) { return dungeonroute::StateOf(bot).combatPullback; }
         bool Valid(Player* bot, State const& state)
         {
-            if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
+            if (!simscenario::IsDungeonRunBot(bot) || !bot->IsAlive() || bot->IsBeingTeleported()
                 || !state.active || bot->GetMapId() != state.map || bot->GetInstanceId() != state.instance
                 || !bot->GetGroup() || bot->GetGroup()->GetId() != state.group) return false;
             if (encounteradds::PolicyBoss(bot)) return false;
@@ -183,7 +189,8 @@ namespace ai { namespace pullback
             }
             state.scanned = now;
         }
-        bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles)
+        bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
+            bool checkHazards = true)
         {
             if (path.size() < 2) return false;
             Point const start = At(bot);
@@ -216,10 +223,77 @@ namespace ai { namespace pullback
                     }
                 }
             }
-            for (size_t i = 1; i < path.size(); ++i)
-                if (!partypos::PathSafeFromHazards(bot, path[i - 1].x, path[i - 1].y, path[i - 1].z,
-                    path[i].x, path[i].y, path[i].z)) return false;
+            if (checkHazards)
+                for (size_t i = 1; i < path.size(); ++i)
+                    if (!partypos::PathSafeFromHazards(bot, path[i - 1].x, path[i - 1].y, path[i - 1].z,
+                        path[i].x, path[i].y, path[i].z)) return false;
             return true;
+        }
+        bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path)
+        {
+            if (path.empty() || !partypos::SafeFromHazards(bot, path.back().x, path.back().y)) return false;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            if (!ai) return true;
+            auto const hazards = ai->GetAiObjectContext()->GetValue<std::list<HazardPosition>>("hazards")->Get();
+            for (auto const& hazard : hazards)
+            {
+                if (hazard.first.getMapId() != bot->GetMapId()) continue;
+                for (size_t i = 1; i < path.size(); ++i)
+                    if (!pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y, path[i].x, path[i].y,
+                        hazard.first.getX(), hazard.first.getY(), partypos::HazardAvoidanceRadius(bot, hazard.second)))
+                        return false;
+            }
+            return true;
+        }
+        std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr)
+        {
+            std::vector<Obstacle> obstacles;
+            PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+            if (!ai || !bot->IsInWorld() || !bot->IsInCombat()
+                || !sPlayerbotAIConfig.combatMoveSafetyEnabled) return obstacles;
+            struct Nearby
+            {
+                Player* bot;
+                Point center;
+                WorldObject const& GetFocusObject() const { return *bot; }
+                bool operator()(Unit* unit) const
+                {
+                    return unit && unit->IsCreature() && unit->IsInWorld() && unit->IsAlive()
+                        && !unit->IsInCombat() && unit->IsInMap(bot) && bot->CanAttack(unit)
+                        && unit->IsWithinDist3d(center.x, center.y, center.z, 45.0f)
+                        && NeedsAggroClearance(unit) && !partypos::EngagedByParty(bot, unit);
+                }
+            };
+            std::set<ObjectGuid> seen;
+            auto scan = [&](Point center)
+            {
+                std::list<Unit*> units;
+                Nearby check{bot, center};
+                MaNGOS::UnitListSearcher<Nearby> searcher(units, check);
+                Cell::VisitAllObjects(center.x, center.y, bot->GetMap(), searcher, 45.0f);
+                for (Unit* unit : units)
+                {
+                    if (!seen.insert(unit->GetObjectGuid()).second) continue;
+                    Obstacle obstacle;
+                    obstacle.points.push_back(At(unit));
+                    obstacle.radius = unit->GetAttackDistance(bot) + sPlayerbotAIConfig.combatMoveSafetyMargin;
+                    Bound(obstacle);
+                    obstacles.push_back(std::move(obstacle));
+                }
+            };
+            scan(At(bot));
+            if (path)
+                for (size_t i = 1; i < path->size(); ++i)
+                {
+                    auto const& a = (*path)[i - 1]; auto const& b = (*path)[i];
+                    uint32 const steps = std::max(1u, uint32(std::ceil(Distance({a.x,a.y,a.z}, {b.x,b.y,b.z}) / 20.0f)));
+                    for (uint32 n = 1; n <= steps; ++n)
+                    {
+                        float const t = float(n) / steps;
+                        scan({a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t, a.z + (b.z-a.z)*t});
+                    }
+                }
+            return obstacles;
         }
         bool Plan(Player* bot, State& state, Point center, Movement::PointsArray& best)
         {
@@ -276,7 +350,7 @@ namespace ai { namespace pullback
 
     void Started(Player* bot, Unit* target)
     {
-        if (!bot || !target || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
+        if (!simscenario::IsDungeonRunBot(bot) || !target || !bot->GetGroup()
             || !PlayerbotAI::IsTank(bot) || !partypos::EngagedByParty(bot, target)) return;
         if (encounteradds::PolicyBoss(bot)) return;
         State& state = OwnState(bot);
@@ -304,22 +378,26 @@ namespace ai { namespace pullback
     bool PositionSafe(Player* bot, float x, float y, float z)
     {
         Player* owner = Owner(bot);
-        return !owner || (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles));
+        return owner ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
+            : Clear({x, y, z}, LiveObstacles(bot));
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath)
     {
         if (checkedPath) checkedPath->clear();
         Player* owner = Owner(bot);
-        if (!owner) return true;
-        State const& state = OwnState(owner);
-        if (!state.scanned || !state.routesKnown || !Clear({x, y, z}, state.obstacles)) return false;
+        if (!owner && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
+            || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
             return false;
         auto path = finder.getPath();
         if (path.empty()) return false;
+        std::vector<Obstacle> const live = owner ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
+        State const* state = owner ? &OwnState(owner) : nullptr;
+        auto const& obstacles = state ? state->obstacles : live;
+        if ((state && (!state->scanned || !state->routesKnown)) || !Clear({x, y, z}, obstacles)) return false;
         auto const& end = path.back();
-        if (!Clear({end.x, end.y, end.z}, state.obstacles)) return false;
+        if (!Clear({end.x, end.y, end.z}, obstacles)) return false;
         if (path.size() == 1)
         {
             if (Distance(At(bot), {end.x, end.y, end.z}) > 0.5f) return false;
@@ -327,16 +405,32 @@ namespace ai { namespace pullback
         else
         {
             path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            if (!RouteSafe(bot, path, state.obstacles)) return false;
+            if (!RouteSafe(bot, path, obstacles, owner != nullptr)) return false;
         }
+        if (!owner && !LiveHazardRouteSafe(bot, path)) return false;
         if (checkedPath)
             for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
         return true;
     }
+    bool PathAllowed(Player* bot, std::vector<Point> const& points)
+    {
+        if (!bot || points.size() < 2) return false;
+        Player* owner = Owner(bot);
+        if (!owner && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
+        Movement::PointsArray path;
+        for (Point const& p : points) path.emplace_back(p.x, p.y, p.z);
+        path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        std::vector<Obstacle> const live = owner ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
+        State const* state = owner ? &OwnState(owner) : nullptr;
+        auto const& obstacles = state ? state->obstacles : live;
+        auto const& end = path.back();
+        return (!state || (state->scanned && state->routesKnown))
+            && Clear({end.x, end.y, end.z}, obstacles) && RouteSafe(bot, path, obstacles, false);
+    }
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+        if (!simscenario::IsDungeonRunBot(bot) || bot->IsBeingTeleported()) return false;
         State& own = OwnState(bot);
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
         auto releaseOwn = [&]()

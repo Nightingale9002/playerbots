@@ -17,6 +17,7 @@
 #include "Combat/CombatLogRecorder.h"
 #include "MotionGenerators/MoveMap.h"   // [2026-10-25] 击飞/掉出网格兜底：用导航网格判"人在不在图上"
 
+#include <mutex>
 #include <set>
 #include <fstream>
 #include <random>
@@ -245,6 +246,19 @@ uint32 stuckFightCleared = 0;
         };
 
         std::vector<GroupRun> s_runs;
+        struct DungeonRunMember { uint32 map, instance, group; };
+        std::mutex s_dungeonRunMutex;
+        std::map<uint32, DungeonRunMember> s_dungeonRunMembers;
+        void PublishDungeonRunMembers()
+        {
+            std::map<uint32, DungeonRunMember> members;
+            for (auto const& run : s_runs)
+                if (run.phase == PHASE_RUN && run.group)
+                    for (uint32 guid : run.guids)
+                        members.emplace(guid, DungeonRunMember{run.mapId, run.instanceId, run.group->GetId()});
+            std::lock_guard<std::mutex> lock(s_dungeonRunMutex);
+            s_dungeonRunMembers.swap(members);
+        }
         std::vector<RunReport> s_reports;
         uint32 s_runSeq = 0;
 
@@ -3575,6 +3589,7 @@ uint32 stuckFightCleared = 0;
                     messages->push_back("run=" + std::to_string(run.runId) + " g=" + std::to_string(run.index) + " 已停止");
             }
             s_runs.clear();
+            PublishDungeonRunMembers();
             RestoreRouteSwitchIfIdle();
         }
 
@@ -7074,7 +7089,10 @@ uint32 stuckFightCleared = 0;
         TickDummies(Now());
 
         if (s_runs.empty())
+        {
+            PublishDungeonRunMembers();
             return;
+        }
 
         uint32 now = Now();
         for (auto it = s_runs.begin(); it != s_runs.end();)
@@ -7086,6 +7104,7 @@ uint32 stuckFightCleared = 0;
         }
 
         RestoreRouteSwitchIfIdle();
+        PublishDungeonRunMembers();
     }
 
     void Shutdown()
@@ -7117,6 +7136,17 @@ uint32 stuckFightCleared = 0;
         }
 
         return false;
+    }
+
+    bool IsDungeonRunBot(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap()->IsDungeon())
+            return false;
+        std::lock_guard<std::mutex> lock(s_dungeonRunMutex);
+        auto const it = s_dungeonRunMembers.find(bot->GetGUIDLow());
+        return it != s_dungeonRunMembers.end() && it->second.map == bot->GetMapId()
+            && it->second.instance == bot->GetInstanceId() && bot->GetGroup()
+            && it->second.group == bot->GetGroup()->GetId();
     }
 
     bool Running()

@@ -199,10 +199,9 @@ bool MovementAction::IsCombatMovePointSafe(PlayerbotAI* ai, const std::vector<Co
         return true;
 
     // 跨图/无坐标的候选点不做判定（例如跨图传送），交给原有的路径检查
-    if (!point.getMapId() || point.getMapId() != bot->GetMapId())
+    if (point.getMapId() != bot->GetMapId())
         return true;
 
-    const float aggroFloor = sPlayerbotAIConfig.aggroDistance;
     const WorldPosition pointPosition(point);
 
     for (const CombatHostileUnit& hostile : hostiles)
@@ -211,20 +210,16 @@ bool MovementAction::IsCombatMovePointSafe(PlayerbotAI* ai, const std::vector<Co
         if (!unit || unit == bot || unit == ignoreUnit)
             continue;
 
+        // Cached GUIDs may have died, entered combat or changed faction since the scan.
+        // This gate prevents proximity adds; engaged enemies are handled by hazards/cones.
+        if (!unit->IsInWorld() || !unit->IsAlive() || !unit->IsCreature()
+            || unit->IsInCombat() || IsHostileEngagedWithGroup(ai, unit)
+            || !bot->CanAttack(unit) || !ai::pullback::NeedsAggroClearance(unit))
+            continue;
         if (unit->GetMapId() != bot->GetMapId() || unit->GetInstanceId() != bot->GetInstanceId())
             continue;
 
-        float radius;
-        if (IsHostileEngagedWithGroup(ai, unit))
-        {
-            // 已经在打我们/我们队伍的怪：仇恨半径已无意义，只需不撞进它的近战范围
-            radius = ATTACK_DISTANCE + margin;
-        }
-        else
-        {
-            // 还没被引到的怪：仇恨半径（GetAttackDistance）与配置兜底值取大，再加余量
-            radius = std::max(hostile.aggroRadius, aggroFloor) + margin;
-        }
+        float const radius = unit->GetAttackDistance(bot) + margin;
 
         if (WorldPosition(unit).sqDistance(pointPosition) <= radius * radius)
         {
@@ -1235,30 +1230,35 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
 {
     MotionMaster& mm = *bot->GetMotionMaster();
 
-    if (ai::pullback::Active(bot))
+    if (movePath.empty()) return false;
+    if (ai::pullback::Active(bot) || (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled))
     {
-        // Resolve/shortcut/clip/water correction may all change the requested endpoint.
-        // Validate that final endpoint and execute precisely the returned navigation path:
-        // no hazard rewrite, Z normalization or MovePoint's second pathfinding pass.
-        if (movePath.empty() || bot->GetTransport()) return false;
+        if (bot->GetTransport()) return false;
         for (auto const& point : movePath.getPointPath())
             if (point.getMapId() != bot->GetMapId()) return false;
         WorldPosition const end = movePath.getBack();
         std::vector<ai::pullback::Point> checkedPath;
-        if (!ai::pullback::MoveAllowed(bot, end.getX(), end.getY(), end.getZ(), &checkedPath)
-            || checkedPath.size() < 2) return false;
-        std::vector<G3D::Vector3> points;
-        for (auto const& point : checkedPath) points.emplace_back(point.x, point.y, point.z);
-        mm.Clear();
+        if (!ai::pullback::MoveAllowed(bot, end.getX(), end.getY(), end.getZ(), &checkedPath))
+            return false;
+        if (!checkedPath.empty())
+        {
+            if (checkedPath.size() < 2) return false;
+            std::vector<G3D::Vector3> points;
+            std::vector<WorldPosition> path;
+            for (auto const& point : checkedPath)
+            {
+                points.emplace_back(point.x, point.y, point.z);
+                path.emplace_back(bot->GetMapId(), point.x, point.y, point.z);
+            }
+            mm.Clear();
 #ifndef MANGOSBOT_TWO
-        mm.MovePath(points, FORCED_MOVEMENT_RUN, false, false);
+            mm.MovePath(points, FORCED_MOVEMENT_RUN, false, false);
 #else
-        mm.MovePath(points, FORCED_MOVEMENT_RUN, false);
+            mm.MovePath(points, FORCED_MOVEMENT_RUN, false);
 #endif
-        std::vector<WorldPosition> path;
-        for (auto const& point : checkedPath) path.emplace_back(bot->GetMapId(), point.x, point.y, point.z);
-        WaitForReach(WorldPosition().getPathLength(path));
-        return true;
+            WaitForReach(WorldPosition().getPathLength(path));
+            return true;
+        }
     }
 
     mm.Clear();
@@ -2923,6 +2923,16 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         }
     }
 
+    if (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled && target->IsInMap(bot))
+    {
+        float const heading = target->GetOrientation() + angle;
+        float x = target->GetPositionX() + cosf(heading) * distance;
+        float y = target->GetPositionY() + sinf(heading) * distance;
+        float z = target->GetPositionZ();
+        bot->UpdateGroundPositionZ(x, y, z);
+        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
+        return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+    }
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
     {
         Unit* currentTarget = sServerFacade.GetChaseTarget(bot);

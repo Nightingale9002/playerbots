@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/DungeonRoute.h"
+#include "playerbot/SimScenario.h"
 #include "playerbot/CoverSpot.h"   // SIM-only legacy cover-point comparisons
 #include "DungeonRouteActions.h"
 #include "PullActions.h"
@@ -1948,6 +1949,13 @@ bool DungeonTankRepositionAction::Execute(Event& event)
         return false;
 
     dungeonroute::BotState& rst = dungeonroute::StateOf(bot);
+    if (bot->IsInCombat() && !simscenario::IsDungeonRunBot(bot))
+    {
+        rst.pullBackPending = 0;
+        rst.standOverrideUntil = 0;
+        if (MovementAction::IsCombatMovePointSafe(ai, WorldPosition(bot)))
+            return false;
+    }
     bool const pending = (rst.pullBackPending != 0);
     float const margin = bot->IsInCombat() ? 2.0f : 5.0f;
     uint32 const nowMs = WorldTimer::getMSTime();

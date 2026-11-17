@@ -1,4 +1,5 @@
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/HealingThreatPause.h"
 #include "Util/CallerAddress.h"
 #include "playerbot/BotSummonRevive.h"
@@ -2187,7 +2188,23 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             {
                 float z = tz;
                 bot->UpdateGroundPositionZ(tx, ty, z);
-                bot->GetMotionMaster()->MovePoint(0, tx, ty, z, FORCED_MOVEMENT_RUN);
+                std::vector<ai::pullback::Point> checkedPath;
+                if (ai::pullback::MoveAllowed(bot, tx, ty, z, &checkedPath))
+                {
+                    if (!checkedPath.empty())
+                    {
+                        std::vector<G3D::Vector3> points;
+                        for (auto const& point : checkedPath)
+                            points.emplace_back(point.x, point.y, point.z);
+#ifndef MANGOSBOT_TWO
+                        bot->GetMotionMaster()->MovePath(points, FORCED_MOVEMENT_RUN, false, false);
+#else
+                        bot->GetMotionMaster()->MovePath(points, FORCED_MOVEMENT_RUN, false);
+#endif
+                    }
+                    else
+                        bot->GetMotionMaster()->MovePoint(0, tx, ty, z, FORCED_MOVEMENT_RUN);
+                }
             }
         }
     }

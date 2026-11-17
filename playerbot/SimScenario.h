@@ -42,6 +42,9 @@ namespace simscenario
     //   run 的 guids 在 FORM 阶段会从候选收缩成最终队伍，不能用历史名单永久封人。
     bool IsBotReserved(unsigned int guid);
 
+    // Only a member of a running dungeon route simulation, never a live party or dummy test.
+    bool IsDungeonRunBot(Player* bot);
+
     // `[SIM]` 关键字：是否正在跑（后续采集脚本用）
     bool Running();
 }

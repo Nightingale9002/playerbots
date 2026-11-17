@@ -316,6 +316,7 @@ namespace
         // [2026-11-01 站长口径] [DPSFSM-FILL] 填充筛选日志的节流（WorldTimer 毫秒，10 秒一条）：
         //   要回答的是"这一手填充为什么是它"——窗口 W / 实际挑中 / 通过过滤的候选数。
         uint32 lastFillLog = 0;
+        uint32 lastFillDiag = 0;
         // [2026-11-01 站长口径] `fill_dbg=1` 时候选读条日志的节流（1 秒一条，默认关）：
         //   验收要看的是"寒冰箭 cast≈2500"（旧口径 3000，丢了 SPELLMOD_CASTING_TIME）。
         uint32 lastFillDbg = 0;
@@ -5889,8 +5890,7 @@ namespace ai
         {
             int32 modded = castMs;
             s.bot->ApplySpellMod(id, SPELLMOD_CASTING_TIME, modded, false);
-            if (modded > 0)
-                castMs = modded;
+            castMs = std::max<int32>(0, modded);
         }
         if (castMs > 0
             && !entry->HasAttribute(SPELL_ATTR_IS_ABILITY)
@@ -5901,7 +5901,7 @@ namespace ai
             if (mod > 0.2f && mod < 2.0f)
                 castMs = int(float(castMs) * mod + 0.5f);
         }
-        if (castMs < 300 || castMs > 6000)                  // 异常值 ⇒ 当没有急速，别把窗口算翻
+        if (castMs < 0 || castMs > 6000)
             return fallback;
         return castMs;
     }
@@ -5955,58 +5955,85 @@ namespace ai
     //   旧的 `c.castMs` 只当"表里的基准值/兜底值"用，不再直接参与窗口判定。
     int CandCastMs(PlayerbotAI* ai, BotMem* m, Snapshot& s, FillCand const& c)
     {
-        if (c.castMs <= 0)
-            return 0;                        // 瞬发：没有读条
-        if (!SpellId(ai, s.bot, m, c.name, false))
-            return -1;                       // 没学会 / 本体没有这个法术
+        uint32 const id = SpellId(ai, s.bot, m, c.name, false);
+        SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        if (!entry) return -1;
+        if (IsChanneledSpell(entry))
+        {
+            int32 duration = GetSpellDuration(entry);
+            if (duration <= 0) return -1;
+            if (!entry->HasAttribute(SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS))
+            {
+                s.bot->ApplySpellMod(id, SPELLMOD_DURATION, duration, false);
+                if (entry->HasAttribute(SPELL_ATTR_EX5_SPELL_HASTE_AFFECTS_PERIODIC))
+                    duration = int32(duration * s.bot->GetFloatValue(UNIT_MOD_CAST_SPEED));
+            }
+            return std::max<int32>(0, duration);
+        }
+        if (c.castMs <= 0) return 0;
         return CastMsWithMod(ai, m, s, c.name, c.castMs);
     }
 
-    // 这个候选现在能不能用：通用过滤 + 额外门槛 + 窗口。返回实际读条毫秒；不能放返回 -1。
-    int FillCastMs(PlayerbotAI* ai, BotMem* m, Snapshot& s, FillCand const& c, int windowMs, FillGateCtx const& g)
+    struct FillEvaluation
     {
-        uint32 const id = SpellId(ai, s.bot, m, c.name, false);
-        if (!id)
-            return -1;                       // 没学会 / 本体没有这个法术
-        if (!Ready(s.bot, id))
-            return -1;                       // 冷却 / GCD / 沉默
+        uint32 id = 0;
+        char const* reason = "unknown";
+        float rawRange = 0, range = 0, distance = 0;
+        int cost = 0, budget = -1;
+    };
 
-        // 射程：用核心的 `SpellEntry::rangeIndex` → `SpellRangeEntry.maxRange`，
-        //   留 1 码余量（`Snapshot::dist` 是 `GetDistance`，贴着边线会判 OUT_OF_RANGE）。
-        //   ⇒ 火焰冲击（20 码）在 25~30 码自动出局，不会再"放失败白丢 GCD"。
-        if (SpellEntry const* entry = sServerFacade.LookupSpellInfo(id))
+    // Mirror the core mana-cost order without consuming Clearcasting or other charges.
+    int FillManaCost(Player* bot, SpellEntry const* entry)
+    {
+        int32 cost = entry->manaCost + entry->manaCostPerlevel
+            * (int32(bot->GetSpellRank(entry)) / 5 - entry->baseLevel);
+        cost += entry->ManaCostPercentage * bot->GetCreateMana() / 100;
+        SpellSchools const school = GetFirstSchoolInMask(GetSpellSchoolMask(entry));
+        cost += bot->GetInt32Value(UNIT_FIELD_POWER_COST_MODIFIER + school);
+        bot->ApplySpellMod(entry->Id, SPELLMOD_COST, cost, false);
+        cost = int32(cost * (1.0f + bot->GetFloatValue(UNIT_FIELD_POWER_COST_MULTIPLIER + school)));
+        return std::max<int32>(0, cost);
+    }
+
+    int FillCastMs(PlayerbotAI* ai, BotMem* m, Snapshot& s, FillCand const& c,
+        int windowMs, FillGateCtx const& g, FillEvaluation* evaluation = nullptr)
+    {
+        FillEvaluation e;
+        e.id = SpellId(ai, s.bot, m, c.name, false);
+        SpellEntry const* entry = e.id ? sServerFacade.LookupSpellInfo(e.id) : nullptr;
+        auto reject = [&](char const* reason) { e.reason = reason; if (evaluation) *evaluation = e; return -1; };
+        if (!entry || !s.bot->HasSpell(e.id)) return reject("unlearned");
+        e.rawRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(entry->rangeIndex));
+        e.range = e.rawRange;
+        s.bot->ApplySpellMod(e.id, SPELLMOD_RANGE, e.range, false);
+        if (s.target)
         {
-            float const maxRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(entry->rangeIndex));
-            if (maxRange > 0.0f && s.dist > maxRange - 1.0f)
-                return -1;
+            // Core CheckRange compares center distance with modified range + combat reaches.
+            float const dx = s.bot->GetPositionX() - s.target->GetPositionX();
+            float const dy = s.bot->GetPositionY() - s.target->GetPositionY();
+            float const dz = s.bot->GetPositionZ() - s.target->GetPositionZ();
+            e.distance = sqrtf(dx * dx + dy * dy + dz * dz);
+            e.range += s.bot->GetCombatReach() + s.target->GetCombatReach();
         }
-
-        if (!AffordSpell(ai, m, s, c.name))
-            return -1;                       // 蓝不够（`SpellEntry->manaCost` vs 当前法力绝对值）
-
+        e.cost = FillManaCost(s.bot, entry);
+        e.budget = CandCastMs(ai, m, s, c);
+        if (!Ready(s.bot, e.id)) return reject("cooldown-or-school-lock");
+        if (GcdActive(s.bot, e.id)) return reject("gcd");
+        if (s.silenced && entry->PreventionType == SPELL_PREVENTION_TYPE_SILENCE) return reject("silenced");
+        if (e.range > 0 && e.distance > e.range - 1.0f) return reject("range");
+        if (int(s.bot->GetPower(POWER_MANA)) < e.cost) return reject("mana");
         if (c.gate & kFillTailBand)
         {
-            // 卡秒相位：**现在起手，读条正好落在 debuff 尾巴上**（起手吃 3 层，落地已回落）。
-            //   remain < 0 是异常兜底（模板在、holder 却读不到时长）⇒ 直接起手奥冲，绝不空等。
-            bool ok = (g.remain < 0);
-            if (!ok && g.remain >= g.tailCastMs)
-                ok = ((g.remain - g.tailCastMs) < g.tailMarginMs);
-            if (!ok)
-                return -1;
+            bool const tail = g.remain < 0 || (g.remain >= g.tailCastMs
+                && g.remain - g.tailCastMs < g.tailMarginMs);
+            if (!tail) return reject("tail-band");
         }
-        if (c.gate & kFillFrozen)
-        {
-            if (g.frozenOnly && !g.frozen)
-                return -1;                   // 普通目标打冰枪 = 极低伤害 + 白占 GCD
-        }
-
-        // 瞬发恒过窗口；读条技能按**当前急速 + 天赋修**的实际读条判"这一发塞不塞得进 W"。
-        int const castMs = CandCastMs(ai, m, s, c);
-        if (castMs < 0)
-            return -1;
-        if (castMs > windowMs)
-            return -1;
-        return castMs;
+        if ((c.gate & kFillFrozen) && g.frozenOnly && !g.frozen) return reject("not-frozen");
+        if (e.budget < 0) return reject("duration");
+        if (e.budget > windowMs) return reject("window");
+        e.reason = "accepted";
+        if (evaluation) *evaluation = e;
+        return e.budget;
     }
 
     // 按权重从高到低，把"能放"的候选填进 out[]（最多 maxOut 个），返回个数。
@@ -6016,6 +6043,9 @@ namespace ai
                  int windowMs, FillGateCtx const& g, char const* out[], int maxOut)
     {
         float weights[8] = { 0.0f };
+        uint32 const now = WorldTimer::getMSTime();
+        bool const diagnose = !m->lastFillDiag || WorldTimer::getMSTimeDiff(m->lastFillDiag, now) >= 10000;
+        if (diagnose) m->lastFillDiag = now ? now : 1;
         int n = 0;
         if (maxOut > 8)
             maxOut = 8;
@@ -6024,8 +6054,15 @@ namespace ai
             if (n >= maxOut)
                 break;
             FillCand const& c = cands[i];
-            if (FillCastMs(ai, m, s, c, windowMs, g) < 0)
-                continue;
+            FillEvaluation evaluation;
+            int const budget = FillCastMs(ai, m, s, c, windowMs, g, &evaluation);
+            if (diagnose)
+                sLog.outError("[DPSFSM-FILL-CAND] %s spell=%s id=%u reason=%s W=%d budget=%d rawRange=%.2f range=%.2f centerDist=%.2f mana=%u cost=%d ready=%u gcd=%u silenced=%u frozen=%u remain=%d tail=%d",
+                    s.bot->GetName(), c.name, evaluation.id, evaluation.reason, windowMs, evaluation.budget,
+                    evaluation.rawRange, evaluation.range, evaluation.distance, s.bot->GetPower(POWER_MANA), evaluation.cost,
+                    uint32(Ready(s.bot, evaluation.id)), uint32(GcdActive(s.bot, evaluation.id)),
+                    uint32(s.silenced), uint32(g.frozen), g.remain, g.tailCastMs);
+            if (budget < 0) continue;
             // 插入排序（候选最多 6 个，没必要为它上 std::sort 的 lambda）
             int k = n;
             while (k > 0 && weights[k - 1] < c.weight)
@@ -6329,19 +6366,24 @@ namespace ai
             return TickResult::Acted;
         }
 
-        // ⑤ 蓝不足放任何技能 ⇒ 交回引擎（下一 tick 的 recover_enter 会把它送进 Recover）
-        if (!AffordSpell(ai, m, s, "arcane blast") && !AffordSpell(ai, m, s, "frostbolt"))
-        {
-            m->arcBranch = 'M';
-            return TickResult::Decline;
-        }
-
-        // ④ 候选一个都不剩（真的一手都放不进 / 放不出）⇒ 有意空着；但**自己转向**，别让朝向冻住
-        //    （Hold 时引擎整 tick 都不跑，而转向本来是引擎在 tick 里做的；见战士那套的注释）
         if (s.target && s.target != s.bot)
             ai::dpsfsm::FaceForCombat(s.bot, s.target);
-        m->arcBranch = 'H';
-        return TickResult::Hold;
+        if (GcdActive(s.bot, SpellId(ai, s.bot, m, "arcane blast", false)))
+        {
+            m->arcBranch = 'G';
+            return TickResult::Hold;
+        }
+        bool tacticalWait = true;
+        for (int i = 0; i < candCount; ++i)
+        {
+            FillEvaluation evaluation;
+            FillCastMs(ai, m, s, cands[i], windowMs, g, &evaluation);
+            if (strcmp(evaluation.reason, "tail-band") != 0 && strcmp(evaluation.reason, "window") != 0
+                && strcmp(evaluation.reason, "not-frozen") != 0 && strcmp(evaluation.reason, "unlearned") != 0)
+                tacticalWait = false;
+        }
+        m->arcBranch = tacticalWait ? 'H' : 'D';
+        return tacticalWait ? TickResult::Hold : TickResult::Decline;
     }
 
     ai::dpsfsm::TickResult TickArcaneFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
