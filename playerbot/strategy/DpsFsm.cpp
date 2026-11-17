@@ -15046,6 +15046,39 @@ namespace ai
         return CountHostilesNear(ai, bot, radius, nullptr, true) >= 2;
     }
 
+    // [2026-11-17 站长口径] 防骑圣疗**可以救别人**：队友（坦克/治疗优先）将死时先救人。
+    //   条件：目标血 < `loh_save_hp`(25%)、30 码内、有视线；自己血量由调用方把关（别把自己献掉）。
+    bool PalLoHSave(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        Group* group = bot ? bot->GetGroup() : nullptr;
+        if (!bot || !group)
+            return false;
+        Player* best = nullptr;
+        float bestHp = 100.0f;
+        float const threshold = float(TP(m, "loh_save_hp", 25.0));
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                continue;
+            if (!PlayerbotAI::IsTank(member) && !PlayerbotAI::IsHeal(member))
+                continue;
+            if (member->GetHealthPercent() >= threshold)
+                continue;
+            if (bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member, true))
+                continue;
+            if (member->GetHealthPercent() < bestHp)
+            {
+                bestHp = member->GetHealthPercent();
+                best = member;
+            }
+        }
+        if (!best)
+            return false;
+        return TryCast(ai, m, s, "lay on hands", best);
+    }
+
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool aoe)
     {
         bool acted = false;
@@ -15451,6 +15484,16 @@ namespace ai
 
         char const* tauntName = (kind == TankKind::WarriorProt) ? "taunt" : "growl";
         bool acted = false;
+
+        // [2026-11-17 站长口径] **防骑圣疗允许救急**：队友（坦克/治疗优先）将死时，先救人再说仇恨。
+        //   自己血量还在安全线以上才用；圣疗耗光蓝，所以只在"真的要死"时出手一次。
+        if (kind == TankKind::PaladinProt
+            && bot->GetHealthPercent() > float(TP(m, "loh_self_floor", 25.0))
+            && TP(m, "tank_loh", 1.0) >= 1.0 && PalLoHSave(ai, m, s))
+        {
+            ++m->tankSurvivals;
+            acted = true;
+        }
 
         switch (st)
         {
@@ -17807,6 +17850,26 @@ namespace ai
         return HealAnyPatientHurt(ai, m, bot);
     }
 
+    // [2026-11-17 站长口径] **至少留一个治疗在圈外**：全部治疗进圈 → 读条/睡眠期间没人加血，
+    //   坦克会在忏悔那几秒里被砍死。规则取"治疗里 GUID 最大的那个留在外面"，确定性、不需要共享状态；
+    //   只有一个治疗时也留在外面（宁可不吃这一跳，也不能断疗）。
+    static bool MaidenStayOutHealer(Player* bot)
+    {
+        if (!bot) return true;
+        Group* group = bot->GetGroup();
+        if (!group) return true;
+        uint32 self = bot->GetGUIDLow();
+        uint32 last = 0;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+            if (!PlayerbotAI::IsHeal(member)) continue;
+            last = std::max(last, member->GetGUIDLow());
+        }
+        return last == 0 || last == self;
+    }
+
     // [2026-11-17 站长口径] 贞洁圣女（16457）忏悔：BOSS 一读出 29511，治疗就**走进神圣之地的圈里**。
     //   原理：忏悔是 `MOD_CONFUSE`（可被伤害打断的睡眠），圈里每 2 秒一跳的伤害会把睡眠立刻打断；
     //   睡醒之后本函数放行，恢复常规治疗站位（也就是"出去继续加血"）。
@@ -17814,6 +17877,13 @@ namespace ai
     static bool MaidenRepentanceInCircle(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
+            return false;
+        // [2026-11-17 站长口径] **奶骑不进圈**：她要留在外面给坦克挂牺牲祝福、并持续治疗；
+        //   进圈挨打只会把她推离坦克、顺便丢掉施法。
+        if (bot->getClass() == CLASS_PALADIN)
+            return false;
+        // [2026-11-17 站长口径] 至少留一个治疗在外面（避免全进圈 → 断疗 → 倒 T）。
+        if (MaidenStayOutHealer(bot))
             return false;
         if (bot->HasAura(29511))            // 已经在忏悔里：动不了，交给引擎
         {
