@@ -9748,11 +9748,50 @@ namespace ai
         return id && m->totemEntry[slot] == id && m->totemCastAt[slot] && m->totemExpireAt[slot] > now;
     }
 
+    // [2026-11-17 站长口径] 法力之潮图腾（水槽 5 分钟大 CD）：队伍里够多人缺蓝才放。
+    //   `mana_tide_mana`(40%)=低于该比例算缺蓝；`mana_tide_count`(2)=至少几个人缺（含自己）。
+    //   没人缺蓝就不占水槽 —— 否则顶掉法力之泉/治疗之泉，反而更亏。
+    static bool ShManaTideWanted(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        (void)ai;
+        if (!bot || !bot->IsInWorld())
+            return false;
+        float const low = float(TP(m, "mana_tide_mana", 40.0));
+        int const need = std::max(1, int(TP(m, "mana_tide_count", 2.0)));
+        int lowCount = 0;
+        auto check = [&](Player* p)
+        {
+            if (!p || !p->IsAlive() || !p->IsInWorld() || p->GetMapId() != bot->GetMapId())
+                return;
+            if (!p->GetMaxPower(POWER_MANA))
+                return;
+            if (p->GetPowerPercent(POWER_MANA) < low)
+                ++lowCount;
+        };
+        check(bot);
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (ref->getSource() != bot)
+                    check(ref->getSource());
+        return lowCount >= need;
+    }
+
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
             return "poison cleansing totem";
+        // [2026-11-17 站长口径] 法力之潮：旧策略图里有、FSM 表里漏了 ⇒ 线上萨满从来不放。
+        //   放在水槽最前面（清毒优先），放下去就保持到它自己消失，别被泉图腾顶掉。
+        if (slot == TOTEM_SLOT_WATER && ShHasTotem(ai, m, s, "mana tide totem"))
+        {
+            if (ShElementalTotemActive(ai, m, s, slot, "mana tide totem"))
+                return "mana tide totem";
+            uint32 const manaTideId = SpellId(ai, s.bot, m, "mana tide totem", false);
+            // 只在战斗中放（5 分钟 CD，不值得脱战空放）；已经放着的一直保留到消失。
+            if (s.bot->IsInCombat() && manaTideId && Ready(s.bot, manaTideId) && ShManaTideWanted(ai, m, s.bot))
+                return "mana tide totem";
+        }
         if (slot == TOTEM_SLOT_EARTH && m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem"))
             return "tremor totem";
         if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
@@ -9873,7 +9912,9 @@ namespace ai
             }
         }
         bool const elemental = wantId == SpellId(ai, s.bot, m, "earth elemental totem", false)
-            || wantId == SpellId(ai, s.bot, m, "fire elemental totem", false);
+            || wantId == SpellId(ai, s.bot, m, "fire elemental totem", false)
+            // [2026-11-17] 法力之潮是 5 分钟大 CD：放下后同样"活着就不重放"。
+            || wantId == SpellId(ai, s.bot, m, "mana tide totem", false);
         if (elemental && m->totemEntry[slot] == wantId && m->totemExpireAt[slot] > now)
             return false;
         int const refreshMs = int(TP(m, "totem_refresh_ms", 3000.0));
