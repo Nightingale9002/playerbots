@@ -1,3 +1,6 @@
+#include "playerbot/BossOpening.h"
+#include "playerbot/strategy/actions/PullActions.h"
+#include "Movement/MoveSplineInit.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
@@ -14,6 +17,8 @@
 #include "playerbot/strategy/values/AoeValues.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterPositioning.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
@@ -457,11 +462,11 @@ namespace
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
-        // [2026-11-17] 贞洁圣女忏悔：进圈时间戳 / 是否正在睡（醒来后放行出去）。
-        uint32 maidenEnterAt = 0;
-        bool maidenSleeping = false;
-        uint32 maidenFightAt = 0;       // 首次看到圣女进战斗（没有历史时的时间基准）
-        uint32 maidenLastCastAt = 0;    // 上一次忏悔落地（看到光环）的时刻
+        uint32 bossPullPumpLogAt = 0;
+        bool openingHoldThisTick = false;
+        ObjectGuid bossPullAdmitted;
+        time_t bossPullAdmittedRequest = 0;
+        uint32 spreadLogAt = 0;
         uint32 spreadAdjustAt = 0;      // 上一次"就近分散"挪位（节流 1.5 秒）
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
@@ -12929,7 +12934,7 @@ namespace ai
                                    bool includeSelf = true)
     {
         Player* bot = s.bot;
-        float const range = float(TP(m, "heal_range", 35.0));
+        float const range = ai::dpsfsm::HealingTargetRange(bot);
 
         std::set<ObjectGuid> ids;
         uint32 tankGuid = 0;
@@ -15380,6 +15385,7 @@ namespace ai
             return false;
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || ai::spread::Profiles().count({bot->GetMapId(),target->GetEntry()})
             || partypos::TankWallAssigned(bot) || partypos::TrackedConeEnemy(bot)
             || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || bot->HasAura(29768)) return false;
         uint32 const now = WorldTimer::getMSTime();
@@ -16903,9 +16909,10 @@ namespace ai
             || (bot->GetVictim() && (bot != driver || bot->GetVictim() != target)))
             return false;
         ai::PullStrategy* pull = ai::PullStrategy::Get(driver->GetPlayerbotAI());
-        if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target
-            || !dungeonroute::RouteEnabled())
+        if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return false;
+        if (pull->IsCloseBossPull(target)) return true;
+        if (!dungeonroute::RouteEnabled()) return false;
         std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
         auto const it = dungeonroute::States().find(driver);
         return it != dungeonroute::States().end() && it->second.stageOrd == m->prepStage;
@@ -16934,8 +16941,8 @@ namespace ai
             && driver && driver->IsAlive() && driver->IsInWorld()
             && (driver == bot || (bot->GetGroup() && driver->GetGroup() == bot->GetGroup()))
             && !driver->IsInCombat() && driverVictimOk
-            && (routeEnabled = int(dungeonroute::RouteEnabled()))
-            && (driverStage = int(dungeonroute::StateOf(driver).stageOrd)) == m->prepStage
+            && (reservation || ((routeEnabled = int(dungeonroute::RouteEnabled()))
+                && (driverStage = int(dungeonroute::StateOf(driver).stageOrd)) == m->prepStage))
             && target && target->IsAlive() && target->IsInWorld() && !target->IsInCombat();
         if (!valid)
         {
@@ -16965,6 +16972,10 @@ namespace ai
 
     static bool RouteAdmissionGate(Player* bot, BotMem* m)
     {
+        if (bot && bot->GetPlayerbotAI())
+            if (ai::PullStrategy* pull=ai::PullStrategy::Get(bot->GetPlayerbotAI()))
+                if (pull->IsPullPendingToStart() && pull->IsCloseBossPull()
+                    && FsmAdmissionEligible(bot,m)) return true;
         if (!bot || !bot->GetMap() || !bot->GetMap()->IsDungeon() || !dungeonroute::RouteEnabled())
             return false;
         dungeonroute::MapRoute const* route = dungeonroute::GetMapRoute(bot->GetMapId());
@@ -17200,16 +17211,46 @@ namespace ai
         if (PartyInCombat(bot, false))
             return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
         uint32 const now = WorldTimer::getMSTime();
+        ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
+        if (!CombatPrepActive(bot,m,now ? now : 1) && pull && pull->IsCloseBossPull(target))
+        {
+            // Only the preparation of a pull that has not started begins a new plan;
+            // a live fight keeps its plan even after the preparation window lapses.
+            if (!bot->IsInCombat() && pull->IsPullPendingToStart())
+                ai::spread::ResetPlan(bot);
+            (void)PrepareForPull(ai,target,0);
+        }
         if (!CombatPrepActive(bot, m, now ? now : 1))
             return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
         if (m->prepDriver != bot->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "execute-driver-mismatch", false, 1, 0, 1);
         if (m->prepTarget != target->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "execute-target-mismatch", false, 1, 0, 1);
-        ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return TraceAdmissionDecision(ai, target, "execute-pending-mismatch", false, 1, 0, 1);
-        bool const ready = PrepareForPull(ai, target, m->prepStage);
+        bool const closeBoss = pull->IsCloseBossPull(target);
+        // Wall entry completes before the plan is solved: prepared routes must start
+        // from the positions the party will actually hold. BeginPull stays idempotent
+        // for this pull (only a new request retries a failed solve) and is called
+        // before the admitted fast path, so no tick is admitted without a live plan.
+        bool const entryReady = !closeBoss || bossopening::EntryReady(ai,target);
+        bool plannedReady = !closeBoss;
+        if (closeBoss && entryReady && bot->GetGroup())
+        {
+            auto const profiles=ai::spread::Profiles();
+            if(profiles.find({bot->GetMapId(),target->GetEntry()})!=profiles.end())
+                plannedReady=ai::spread::BeginPull(bot,target,uint32(pull->GetPullStartTime()));
+            else plannedReady=true; // No configured spread: nothing to prepare.
+        }
+        if (closeBoss && m->bossPullAdmitted == target->GetObjectGuid()
+            && m->bossPullAdmittedRequest == pull->GetPullStartTime())
+            return TraceAdmissionDecision(ai, target, "execute-close-prepared", true, 1, 0, 1);
+        bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady;
+        if (ready && closeBoss)
+        {
+            m->bossPullAdmitted=target->GetObjectGuid();
+            m->bossPullAdmittedRequest=pull->GetPullStartTime();
+        }
         return TraceAdmissionDecision(ai, target, ready ? "execute-prepared" : "execute-prep-pending", ready, 1, 0, 1);
     }
 
@@ -17913,299 +17954,6 @@ namespace ai
         if (HealOpeningActive(ai, m, bot))
             return true;
         return HealAnyPatientHurt(ai, m, bot);
-    }
-
-    // [2026-11-17 站长口径] **贞洁圣女：环位**（站长确认之前这版是对的）：
-    //   远程/治疗按 guid 排序均分到 BOSS 周围一个环（`maiden_spread_radius` 12 码），
-    //   两两间距天然相等、槽位对 BOSS 有视线（不卡视野）。坦克/近战不参与。
-    static bool MaidenRingSpread(PlayerbotAI* ai, BotMem* m, Player* bot)
-    {
-        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
-            return false;
-        if (PlayerbotAI::IsTank(bot) || ai->IsMelee(bot))
-            return false;
-        if (bot->HasAura(29511))
-            return false;
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        if (m->maidenEnterAt && WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) < 25000)
-            return false;
-        Group* group = bot->GetGroup();
-        Map* map = bot->GetMap();
-        if (!group || !map)
-            return false;
-        Creature* maiden = nullptr;
-        auto& store = map->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* c = it->second;
-            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457 || !c->IsInCombat())
-                continue;
-            if (bot->GetDistance(c) > 60.0f)
-                continue;
-            maiden = c;
-            break;
-        }
-        if (!maiden)
-            return false;
-        std::vector<Player*> roster;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
-                continue;
-            if (PlayerbotAI::IsTank(member) || ai->IsMelee(member))
-                continue;
-            roster.push_back(member);
-        }
-        if (roster.size() < 2)
-            return false;
-        std::sort(roster.begin(), roster.end(), [](Player* a, Player* b)
-        {
-            return a->GetGUIDLow() < b->GetGUIDLow();
-        });
-        auto self = std::find(roster.begin(), roster.end(), bot);
-        if (self == roster.end())
-            return false;
-        size_t const index = size_t(self - roster.begin());
-        size_t const count = roster.size();
-        float const radius = float(TP(m, "maiden_spread_radius", 12.0));
-        float const tol = float(TP(m, "maiden_spread_tol", 3.0));
-        float const angle = float(M_PI) * 2.0f * float(index) / float(count);
-        float x = maiden->GetPositionX() + radius * cosf(angle);
-        float y = maiden->GetPositionY() + radius * sinf(angle);
-        float z = maiden->GetPositionZ();
-        if (!partypos::TerrainOK(map, z, x, y, z))
-            return false;
-        if (!partypos::SlotHasLosTo(maiden, map, x, y, z))
-            return false;
-        if (!partypos::SafeFromHazards(bot, x, y))
-            return false;
-        if (bot->GetDistance(x, y, z) <= tol)
-            return false;
-        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
-            return false;
-        if (!ai::pullback::MoveAllowed(bot, x, y, z))
-            return false;
-        bot->GetMotionMaster()->Clear(false);
-        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
-        return true;
-    }
-
-    // [2026-11-17 站长口径] **就近分散**（不是绕 BOSS 站环）：只看"和最近队友的距离"，
-    //   太近就往远离那名队友的方向挪一小步，其余时候保持自己当前位置 —— 不为了到"理想环位"跑远路。
-    //   适用 BOSS 见 `kLocalSpread`：圣女/馆长的链式技能会跳到贴身的人身上。
-    //   坦克不参与（hold 点拉中间）；近战不参与（贴 BOSS 输出）；睡着/进圈窗口内不动。
-    struct LocalSpreadSpec { uint32 mapId; uint32 entry; float minSep; };
-    static LocalSpreadSpec const kLocalSpread[] =
-    {
-        { 532, 15691, 10.0f },   // 馆长：球（Astral Flare）的闪电会连锁，按"最近队友"就近拉开
-    };
-
-    static bool BossLocalSpread(PlayerbotAI* ai, BotMem* m, Player* bot)
-    {
-        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat())
-            return false;
-        if (PlayerbotAI::IsTank(bot))                       // 坦克：hold 点（拉中间）
-            return false;
-        if (ai->IsMelee(bot))                               // 近战：贴 BOSS 输出，不参与
-            return false;
-        if (bot->HasAura(29511))                            // 睡着：动不了
-            return false;
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        // 治疗正在"进圈躲忏悔"的窗口里：不要让分散逻辑把她拽回去。
-        if (m->maidenEnterAt && WorldTimer::getMSTimeDiff(m->maidenEnterAt, now) < 25000)
-            return false;
-        // 挪位节流：1.5 秒最多一次，避免来回抖。
-        if (m->spreadAdjustAt && WorldTimer::getMSTimeDiff(m->spreadAdjustAt, now) < 1500)
-            return false;
-        Group* group = bot->GetGroup();
-        Map* map = bot->GetMap();
-        if (!group || !map)
-            return false;
-        // 本图是否有需要分散的 BOSS 在场（活着 + 已进战）。
-        LocalSpreadSpec const* spec = nullptr;
-        auto& store = map->GetObjectsStore();
-        for (LocalSpreadSpec const& s : kLocalSpread)
-        {
-            if (s.mapId != bot->GetMapId())
-                continue;
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            {
-                Creature* c = it->second;
-                if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != s.entry || !c->IsInCombat())
-                    continue;
-                if (bot->GetDistance(c) > 60.0f)
-                    continue;
-                spec = &s;
-                break;
-            }
-            if (spec)
-                break;
-        }
-        if (!spec)
-            return false;
-        float const minSep = float(TP(m, spec->entry == 15691 ? "curator_spread_min" : "maiden_spread_min",
-            double(spec->minSep)));
-        // 最近的同组（非坦克/非近战）队友
-        Player* nearest = nullptr;
-        float nearestDist = 1.0e9f;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
-                continue;
-            if (PlayerbotAI::IsTank(member) || ai->IsMelee(member)) continue;
-            float const d = bot->GetDistance(member);
-            if (d < nearestDist) { nearestDist = d; nearest = member; }
-        }
-        if (!nearest || nearestDist >= minSep)
-            return false;                                   // 已经够远：什么都不做
-        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
-            return false;
-        float dx = bot->GetPositionX() - nearest->GetPositionX();
-        float dy = bot->GetPositionY() - nearest->GetPositionY();
-        float const len = sqrtf(dx * dx + dy * dy);
-        if (len < 0.1f) { dx = 1.0f; dy = 0.0f; }
-        else { dx /= len; dy /= len; }
-        float const push = std::min(6.0f, (minSep - nearestDist) + 1.0f);   // 只挪最小步长
-        // 远离最近队友，±45°/±90° 各试一个点，取第一个安全可走的。
-        static float const offsets[] = { 0.0f, 0.7853982f, -0.7853982f, 1.5707963f, -1.5707963f };
-        for (float off : offsets)
-        {
-            float const ca = cosf(off), sa = sinf(off);
-            float const ux = dx * ca - dy * sa;
-            float const uy = dx * sa + dy * ca;
-            float x = bot->GetPositionX() + ux * push;
-            float y = bot->GetPositionY() + uy * push;
-            float z = bot->GetPositionZ();
-            if (!partypos::TerrainOK(map, z, x, y, z))
-                continue;
-            if (!partypos::SafeFromHazards(bot, x, y))
-                continue;
-            if (!partypos::PathLooksWalkable(map, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z))
-                continue;
-            if (!ai::pullback::MoveAllowed(bot, x, y, z))
-                continue;
-            m->spreadAdjustAt = now;
-            bot->GetMotionMaster()->Clear(false);
-            bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
-            return true;
-        }
-        return false;
-    }
-
-    // [2026-11-17 站长口径] **至少留一个治疗在圈外**：全部治疗进圈 → 读条/睡眠期间没人加血，
-    //   坦克会在忏悔那几秒里被砍死。规则取"治疗里 GUID 最大的那个留在外面"，确定性、不需要共享状态；
-    //   只有一个治疗时也留在外面（宁可不吃这一跳，也不能断疗）。
-    static bool MaidenStayOutHealer(Player* bot)
-    {
-        if (!bot) return true;
-        Group* group = bot->GetGroup();
-        if (!group) return true;
-        uint32 self = bot->GetGUIDLow();
-        uint32 last = 0;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
-            if (!PlayerbotAI::IsHeal(member)) continue;
-            last = std::max(last, member->GetGUIDLow());
-        }
-        return last == 0 || last == self;
-    }
-
-    // [2026-11-17 站长口径] 贞洁圣女（16457）忏悔：BOSS 一读出 29511，治疗就**走进神圣之地的圈里**。
-    //   原理：忏悔是 `MOD_CONFUSE`（可被伤害打断的睡眠），圈里每 2 秒一跳的伤害会把睡眠立刻打断；
-    //   睡醒之后本函数放行，恢复常规治疗站位（也就是"出去继续加血"）。
-    //   只在 map 532 且真的在打贞洁圣女时生效，其它场景零影响。
-    static bool MaidenRepentanceInCircle(PlayerbotAI* ai, BotMem* m, Player* bot)
-    {
-        if (!ai || !m || !bot || !bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532)
-            return false;
-        // [2026-11-17 站长口径] **奶骑不进圈**：她要留在外面给坦克挂牺牲祝福、并持续治疗；
-        //   进圈挨打只会把她推离坦克、顺便丢掉施法。
-        if (bot->getClass() == CLASS_PALADIN)
-            return false;
-        // [2026-11-17 站长口径] 至少留一个治疗在外面（避免全进圈 → 断疗 → 倒 T）。
-        if (MaidenStayOutHealer(bot))
-            return false;
-        if (bot->HasAura(29511))            // 已经在忏悔里：动不了，交给引擎
-        {
-            m->maidenSleeping = true;
-            m->maidenLastCastAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-            return false;
-        }
-        if (m->maidenSleeping)              // 刚睡醒 ⇒ 清状态，放行常规站位（出去）
-        {
-            m->maidenSleeping = false;
-            m->maidenEnterAt = 0;
-            return false;
-        }        Map* map = bot->GetMap();
-        if (!map)
-            return false;
-        Creature* maiden = nullptr;
-        auto& store = map->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* c = it->second;
-            if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != 16457)
-                continue;
-            if (bot->GetDistance(c) > 60.0f)
-                continue;
-            maiden = c;
-            break;
-        }
-        if (!maiden)
-            return false;
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        // [2026-11-17 站长口径] **从"最早 28 秒"那一刻起就该在圈里**，不要等读条：
-        //   忏悔 repeat 是 28~36 秒，读条只有 1.5~2 秒，读到条再跑 30 码根本来不及。
-        //   所以时间基准 = 上一次忏悔落地（看到光环）或首次进战；到点（28s）两个治疗一起进圈，
-        //   一直待到最后一次可能施放的窗口结束（36s + 余量），期间被打醒就出去。
-        if (!m->maidenFightAt)
-            m->maidenFightAt = now;
-        uint32 const interval = uint32(TP(m, "maiden_repentance_every", 28000.0));
-        // 首次忏悔是"开战后 42~44 秒"（creature_spell_list: InitialMin/Max），比 repeat 的 28 秒晚，
-        // 所以没有历史时用 28s + 14s 作为起点；有历史就从"上一次落地 + 28s"起。
-        uint32 const firstExtra = uint32(TP(m, "maiden_first_delay", 14000.0));
-        uint32 const windowLen = uint32(TP(m, "maiden_window", 18000.0));
-        uint32 const startAt = interval + (m->maidenLastCastAt ? 0 : firstExtra);
-        uint32 const base = m->maidenLastCastAt ? m->maidenLastCastAt : m->maidenFightAt;
-        uint32 const elapsed = WorldTimer::getMSTimeDiff(base, now);
-        bool const inWindow = elapsed >= startAt && elapsed <= startAt + windowLen;
-        bool casting = false;
-        for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
-        {
-            Spell* cast = maiden->GetCurrentSpell(slot);
-            if (cast && cast->m_spellInfo && cast->m_spellInfo->Id == 29511)
-            {
-                casting = true;
-                break;
-            }
-        }
-        if (inWindow || casting)
-            m->maidenEnterAt = now;         // 标记"正在进圈窗口"，避免环位逻辑把她拽回去
-        if (!inWindow && !casting)
-            return false;
-        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))
-            return false;
-        float const want = float(TP(m, "maiden_circle_range", 5.0));
-        if (bot->GetDistance(maiden) <= want)
-            return false;                    // 已经在圈内
-        float const dx = bot->GetPositionX() - maiden->GetPositionX();
-        float const dy = bot->GetPositionY() - maiden->GetPositionY();
-        float const len = sqrtf(dx * dx + dy * dy);
-        if (len < 0.1f)
-            return false;
-        float x = maiden->GetPositionX() + dx / len * want;
-        float y = maiden->GetPositionY() + dy / len * want;
-        float z = maiden->GetPositionZ();
-        bot->UpdateGroundPositionZ(x, y, z);
-        if (!partypos::SafeFromHazards(bot, x, y) || !ai::pullback::MoveAllowed(bot, x, y, z))
-            return false;
-        bot->GetMotionMaster()->Clear(false);
-        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
-        return true;
     }
 
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
@@ -18961,6 +18709,7 @@ namespace ai
             // [2026-10-31 站长口径] Hold 只活一个 tick：本 tick 重新决定。
             //   上一 tick 的标记要一直留到引擎读（引擎的让位判断发生在 Tick 返回之后），所以在这里清、不在返回前清。
             m->holdThisTick = false;
+            m->openingHoldThisTick = false;
             // [2026-11-01 站长口径] "有意空着"的登记也每 tick 重来：`HoldWait()` 只对本 tick 有效，
             //   Tick() 的兜底读它（见派发处"Hold 的通用兜底"）。
             m->holdIntent = nullptr;
@@ -19027,17 +18776,52 @@ namespace ai
                         bot->InterruptSpell(type, false);
                 }
             }
+            bool entryReserved=false;
+            if (bossopening::MoveEntry(ai,entryReserved))
+            { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
+            if (entryReserved) {m->holdThisTick=true;m->openingHoldThisTick=true;}
+            if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
+            {
+                Unit* target=opening->GetTarget();
+                if (opening->IsPullPendingToStart() && opening->IsCloseBossPull(target))
+                {
+                    if (ai::IsTankCombatPickup(ai))
+                        (void)ai::ExecuteTankCombatPickup(ai,target);
+                    else
+                    {
+                        // Preparation and wall entry may exceed the old ranged-pull
+                        // timeout. No combat has started; keep this exact reservation live.
+                        if (m->bossPullAdmitted!=target->GetObjectGuid()
+                            && time(nullptr)-opening->GetPullStartTime()>1)
+                            opening->RequestPull(target,true);
+                        m->holdThisTick=true;
+                        m->openingHoldThisTick=true;
+                        if (CanExecutePreparedPull(ai,target))
+                        {
+                            std::string const pre=opening->GetPreActionName();
+                            Event event("boss opening");
+                            Action* prerequisite=pre.empty()?nullptr:ai->GetAiObjectContext()->GetAction(pre);
+                            bool const preUseful=prerequisite && prerequisite->isUseful();
+                            std::string const action=preUseful?pre:"pull action";
+                            bool const acted=ai->DoSpecificAction(action,event,true);
+                            uint32 const pumpNow=WorldTimer::getMSTime();
+                            if (!m->bossPullPumpLogAt || WorldTimer::getMSTimeDiff(m->bossPullPumpLogAt,pumpNow)>=1000)
+                            {
+                                m->bossPullPumpLogAt=pumpNow?pumpNow:1;
+                                sLog.outError("[BOSS-OPEN-PUMP] bot=%u inst=%u pre=%s preUseful=%u aura=%u action=%s result=%u distance=%.2f moving=%u",bot->GetGUIDLow(),bot->GetInstanceId(),pre.c_str(),uint32(preUseful),uint32(!pre.empty()&&ai->HasAura(pre,bot)),action.c_str(),uint32(acted),bot->GetDistance(target),uint32(bot->IsMoving()));
+                            }
+                            return true;
+                        }
+                    }
+                }
+                else {m->bossPullAdmitted.Clear();m->bossPullAdmittedRequest=0;}
+            }
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
             if (!healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
-            if (healSpec && healingpause::Active(ai))
-            {
-                bot->InterruptNonMeleeSpells(false);
-                HoldWait(m, "heal-threat-reset");
-                m->holdThisTick = true;
-                return true;
-            }
+            bool const healingThreatHold = healSpec && healingpause::Active(ai);
+            if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
 
             // Necessary strategy behavior precedes rotations, healing, offensive threat hold
             // and rotation throttling. The constrained engine executor admits mechanics and
@@ -19062,16 +18846,50 @@ namespace ai
             if (TickEmergencySkills(ai, m, bot))
                 return true;
 
-            if (TryBossMechanicDecision(ai, m))
+            // Encounter positioning goes through the generic execute layer only. A
+            // temporary mechanic may own the member's position without spending the
+            // tick, or report that it consumed this tick's movement/rotation; either
+            // way the FSM must not run a second positioning decision. The current
+            // Maiden wake mechanic owns the slot but never consumes the tick.
+            ai::encounterposition::Result const mechanic = ai::encounterposition::TickMechanic(ai);
+            if (mechanic.consumesTick)
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            if (!mechanic.ownsPosition && TryBossMechanicDecision(ai, m))
                 return true;
 
-            if (!encounteradds::PolicyBoss(bot) && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            // Ordinary spread correction must not starve a reachable emergency heal.
+            // Immediate mechanism escape has already had priority. A declined heal
+            // does not suppress movement; only an actual cast reserves this tick.
+            if (!mechanic.ownsPosition && healSpec && !healingThreatHold
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
+                && HasPendingEmergencyHeal(ai))
+            {
+                (void)DispatchHealFsm(ai,m,bot);
+                if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
+            }
+            bool spreadAssigned = mechanic.ownsPosition;
+            if (!mechanic.ownsPosition)
+            {
+                ai::encounterposition::Result const base =
+                    ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
+                spreadAssigned = base.ownsPosition;
+                if (base.consumesTick)
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+            }
+
+            if (!spreadAssigned && !encounteradds::PolicyBoss(bot) && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 m->holdThisTick = true;
                 return true;
             }
 
-            if (bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+            if (!spreadAssigned && bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
             {
                 Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
                 if (!target) target = bot->GetVictim();
@@ -19082,7 +18900,7 @@ namespace ai
                 }
             }
 
-            if (bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
+            if (!spreadAssigned && bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
             {
                 Unit* rangedTarget = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
                 if (!rangedTarget) rangedTarget = bot->GetVictim();
@@ -19101,28 +18919,19 @@ namespace ai
             // ==================================================================
             // Give reachable emergency patients a real HealCore attempt first.
             // Dispatch's Decline also returns true, so only actual work may preempt movement.
+            if (healingThreatHold)
+            {
+                HoldWait(m, "heal-boss-threat");
+                m->holdThisTick = true;
+                return true;
+            }
             bool healDispatched = false;
             if (healSpec && HasPendingEmergencyHeal(ai))
             {
                 healDispatched = DispatchHealFsm(ai, m, bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
             }
-            // [2026-11-17 站长口径] 贞洁圣女忏悔：读条开始 → 治疗走进神圣之地的圈里（靠伤害打断睡眠）；
-            //   醒了本函数放行，回到常规治疗站位（出去）。
-            if (healSpec && MaidenRepentanceInCircle(ai, m, bot))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
-            // [2026-11-17 站长口径] 圣女：所有人围绕 BOSS 均分站位、槽位对 BOSS 有视线
-            //   （= 分散 + 不卡视野）。坦克走 boss_arena hold，不参与这一套。
-            // 圣女：环位；馆长：就近分散。两套互不重叠（各自按 BOSS entry 生效）。
-            if (MaidenRingSpread(ai, m, bot) || BossLocalSpread(ai, m, bot))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
-            if (healSpec && CorrectHealerWorkingPosition(ai, m, bot))
+            if (!spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
                 m->holdThisTick = true;
                 return true;
@@ -19778,7 +19587,7 @@ namespace ai
                 || !m->emergencyBlindTarget.IsEmpty()))
                 owns = true;
             else
-                owns = handled && scenario;
+                owns = (handled && scenario) || (eligible && m->openingHoldThisTick);
         }
         else
         {

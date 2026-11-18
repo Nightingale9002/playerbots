@@ -48,10 +48,9 @@ bool ReachPullAction::isUseful()
 
 bool ReachPullAction::Execute(Event& event)
 {
-    if (!isUseful() || !ai->CanMove())
-        return false;
     PullStrategy* pull = PullStrategy::Get(ai);
-    Unit* target = pull->GetTarget();
+    Unit* target = pull ? pull->GetTarget() : nullptr;
+    if (!target) return false;
     float maximum = pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
     ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum);
@@ -59,11 +58,28 @@ bool ReachPullAction::Execute(Event& event)
     // Pull with the ranged opening, even when the puller is a melee tank. In
     // particular, never hand this to ChaseTo's melee-only range calculation.
     float x, y, z;
+    auto trace = [&](char const* reason, bool result)
+    {
+        static std::map<uint32,uint32> last;
+        uint32 const now=WorldTimer::getMSTime();
+        uint32& at=last[bot->GetGUIDLow()];
+        if (pull->IsCloseBossPull() && (!at || WorldTimer::getMSTimeDiff(at,now)>=1000))
+        {
+            at=now?now:1;
+            sLog.outError("[BOSS-REACH] bot=%u reason=%s result=%u useful=%u canMove=%u stay=%u casting=%u distance=%.2f range=%.2f idleClearance=%.2f",bot->GetGUIDLow(),reason,uint32(result),uint32(isUseful()),uint32(ai->CanMove()),uint32(ai->HasStrategy("stay",ai->GetState())),uint32(bot->IsNonMeleeSpellCasted(true,false,true)),bot->GetDistance(target),maximum,target->GetCombatReach()+partypos::IDLE_MOB_MARGIN);
+        }
+        return result;
+    };
+    bool const closeBoss=pull->IsCloseBossPull();
+    bool const admittedClose=closeBoss && PlayerbotAI::IsTank(bot)
+        && ai::dpsfsm::CanExecutePreparedPull(ai,target);
+    if (closeBoss && !admittedClose) return trace("prep-pending",false);
+    if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
-        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z))
-        return false;
-    return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false, false, admittedClose))
+        return trace("position-rejected",false);
+    return trace("move-result",MoveTo(bot->GetMapId(), x, y, z, false, IsReaction()));
 }
 
 bool ai::IsTankCombatPickup(PlayerbotAI* ai)
@@ -305,6 +321,48 @@ bool PullAction::Execute(Event& event)
     InitPullAction();
 
     PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->IsCloseBossPull())
+    {
+        Unit* target = strategy->GetTarget();
+        if (!target || !ai::dpsfsm::CanExecutePreparedPull(ai, target)) return false;
+        if (bot->GetDistance(target) > strategy->GetRange() || !bot->IsWithinLOSInMap(target, true))
+        {
+            ReachPullAction reach(ai);
+            return reach.Execute(event);
+        }
+        SET_AI_VALUE(ObjectGuid, "current target", target->GetObjectGuid());
+        std::string const action = strategy->GetPullActionName();
+        bool pulled = false;
+        if (action != "melee")
+        {
+            // Charge is instant and may start while approaching; cast-time skills stop near the boss.
+            if (action != "charge") ai->StopMoving();
+            pulled = ai->DoSpecificAction(action, event, true);
+        }
+        if (!pulled && bot->CanReachWithMeleeAttack(target))
+        {
+            class CloseAttack : public AttackAction
+            {
+            public: CloseAttack(PlayerbotAI* ai, Unit* target) : AttackAction(ai, "boss close pull"), target(target) {}
+            protected: Unit* GetTarget() override { return target; }
+            private: Unit* target;
+            } attack(ai, target);
+            pulled = attack.Execute(event);
+        }
+        strategy->TracePull(PullStrategy::TRACE_ACTION, target, pulled);
+        if (pulled)
+        {
+            // The next combat tick owns threat and short backsteps, never a return to the ranged origin.
+            strategy->OnPullStarted();
+            PositionMap& positions = AI_VALUE(PositionMap&, "position");
+            positions.erase("pull");
+            sLog.outError("[BOSS-CLOSE-PULL] bot=%u entry=%u action=%s range=%.2f",
+                bot->GetGUIDLow(), target->GetEntry(), action.c_str(), bot->GetDistance(target));
+            return true;
+        }
+        // A currently unusable ranged skill must not strand the tank at its minimum range.
+        return ai->DoSpecificAction("reach melee", event, true);
+    }
     if (strategy)
     {
         Unit* target = strategy->GetTarget();
@@ -383,8 +441,26 @@ namespace
     };
 }
 
+bool PullAction::isUseful()
+{
+    PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->IsCloseBossPull())
+    {
+        Unit* target = strategy->GetTarget();
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && strategy->IsPullPendingToStart();
+    }
+    return CastSpellAction::isUseful();
+}
+
 bool PullAction::isPossible()
 {
+    PullStrategy* close = PullStrategy::Get(ai);
+    if (close && close->IsCloseBossPull())
+    {
+        Unit* target = close->GetTarget();
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
+    }
     if (IsTankCombatPickup(ai))
     {
         PullStrategy* pull = PullStrategy::Get(ai);

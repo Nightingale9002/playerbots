@@ -2061,6 +2061,17 @@ bool DungeonTankRepositionAction::Execute(Event& event)
     if (need < 4.0f || len < 1.0f)
         return false;                       // 已经在外（判定竞态），或怪就贴在身上、方向无从谈起
 
+    // [2026-11-17 站长口径] **挪位冷却**：刚挪过一次就不再挪。
+    //   病根：这里每 tick 都按"当前最近的档路怪"重算方向，避完 A 之后 B 又变近 ⇒
+    //   反方向再挪一次，坦克在两个安全点之间来回跑（"拉到仇恨后不就位"）。
+    //   做法：2.5 秒内不再发起第二次挪位；已经在 standOverride 点上也不再挪。
+    uint32 const reposNow = nowMs ? nowMs : (WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1);
+    if (rst.reposAt && WorldTimer::getMSTimeDiff(rst.reposAt, reposNow) < 2500)
+        return false;
+    if (rst.standOverrideUntil && reposNow < rst.standOverrideUntil
+        && bot->GetDistance(rst.standOverrideX, rst.standOverrideY, rst.standOverrideZ) <= 2.0f)
+        return false;
+
     float const awayAng = std::atan2(dy, dx);
     // 先试正对"背离方向"，被别的怪挡住再向两侧张：±15° / ±30° / ±45° / ±60° / ±75° / ±90°
     static float const spread[] = {0.0f, 0.2618f, -0.2618f, 0.5236f, -0.5236f, 0.7854f, -0.7854f,
@@ -2108,6 +2119,7 @@ bool DungeonTankRepositionAction::Execute(Event& event)
     rst.standOverrideY = bestY;
     rst.standOverrideZ = bot->GetPositionZ();
     rst.standOverrideUntil = nowMs + 120000;
+    rst.reposAt = reposNow;                 // 冷却起点（见上面 2.5 秒闸）
 
     dungeonroute::PathMoveTo(bot, bestX, bestY, bot->GetPositionZ(), 45.0f, "tank-reposition");
     if (Unit* tgt = bot->GetVictim())

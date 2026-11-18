@@ -288,11 +288,12 @@ public:
     bool randomBotSayWithoutMaster;
     bool randomBotInvitePlayer;
     bool randomBotGroupNearby;
-    // [threat 2026-10-16 站长口径] 自己仇恨达到坦克仇恨的这个百分比就压着不出手（0 = 关）
+    // Self-threat multiplier: self*pct/100 must be strictly below tank threat.
     uint8 waitForAttackThreatPercent;
-    // [threat 2026-10-24 站长口径] 除了百分比，还要有**固定仇恨差**：坦克仇恨领先自己不足这个值就继续压着
+    uint8 waitForAttackThreatMeleePercent;
+    // Required tank lead: self+lead must be strictly below tank threat.
     uint32 waitForAttackThreatLead;
-    // [2026-10-24 站长口径] 分档固定仇恨：起手 500；boss 级 1000；不吃嘲讽 1500
+    // Boss and taunt-immune overrides default to the same 3000 lead.
     uint32 waitForAttackThreatLeadBoss;
     uint32 waitForAttackThreatLeadImmune;
     // [threat 2026-10-16 站长口径] 开场"等坦克 pull back"的秒数上限（默认值，游戏内可单 bot 覆盖）

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include <map>
 #include <memory>
 #include <mutex>
@@ -99,7 +100,7 @@ namespace healingpause
         if (!bot) return false;
         auto state = GetState(bot->GetGUIDLow());
         if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
-            || !bot->IsInCombat() || !bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
+            || !bot->GetGroup() || !PlayerbotAI::IsHeal(bot))
         {
             *state = State();
             return false;
@@ -122,9 +123,12 @@ namespace healingpause
             candidates.insert(member->GetVictim());
             for (Unit* enemy : member->getAttackers()) candidates.insert(enemy);
         }
+        bool bossThreatHold = false;
         for (Unit* source : candidates)
         {
             if (!partypos::EngagedByParty(bot, source)) continue;
+            if (partypos::IsBossLike(source)
+                && ai::AttackAction::WaitingForTankThreat(ai, bot, source)) bossThreatHold = true;
             for (Rule const& rule : rules)
                 if (rule.map == bot->GetMapId() && rule.entry == source->GetEntry() && source->HasAura(rule.aura))
                     state->observed[source->GetObjectGuid()] = rule;
@@ -144,7 +148,7 @@ namespace healingpause
                 it = state->observed.erase(it);
             else ++it;
         }
-        bool const paused = !state->observed.empty();
+        bool const paused = bossThreatHold || !state->observed.empty();
         if (paused != state->paused)
             sLog.outError("[HEAL-THREAT-PAUSE] bot=%s map=%u inst=%u paused=%u sources=%u",
                 bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(paused), uint32(state->observed.size()));

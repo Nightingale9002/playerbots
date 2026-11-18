@@ -1,18 +1,22 @@
 #pragma once
 #include "playerbot/EncounterSpreadRules.h"
+#include "playerbot/EncounterSpreadLifecycle.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "MotionGenerators/PathFinder.h"
 #include <cstdlib>
+#include <memory>
 #include <set>
 
 namespace ai { namespace spread {
     inline Point At(Unit* u) { return {u->GetPositionX(),u->GetPositionY(),u->GetPositionZ(),u->GetObjectBoundingRadius(),u->GetGUIDLow()}; }
     struct Plan
     {
-        uint32 map=0,instance=0,entry=0,builtAt=0;
-        ObjectGuid boss;
+        // Pull identity plus latching. A plan created by BeginPull() is frozen for
+        // the whole pull: Slot() only fills it once and never regenerates it.
+        PlanGate gate;
+        uint32 entry=0,builtAt=0;
         Profile profile;
         Point anchor;
         std::vector<uint32> roster;
@@ -21,20 +25,82 @@ namespace ai { namespace spread {
         std::vector<Point> rejectedRoutes;
         Status status=Status::NoSolution;
     };
+    // Non-unified profiles keep an independent tank anchor. It belongs to the same
+    // pull, so it is reset by ResetPlan() and never drifts with the boss. The
+    // anchor owns the tank only after Slot() actually admitted its endpoint
+    // (terrain, body, line of sight and hazard checks all passed).
+    struct PullAnchor
+    {
+        ObjectGuid boss;
+        uint32 map=0,instance=0;
+        Point center;
+        float bearing=0;
+        bool initialized=false;
+        bool admitted=false;
+    };
+    struct Team
+    {
+        std::mutex mutex;
+        Plan plan;
+        PullAnchor anchor;
+    };
+    // The registry lock only hands out the per-group state; solving and pathfinding
+    // run under the team's own mutex, so different groups never serialise on each
+    // other. Queries (OwnsPosition) only read, they never solve.
+    inline std::mutex& RegistryMutex() { static std::mutex mutex;return mutex; }
+    inline std::map<uint32,std::shared_ptr<Team>>& Teams() { static std::map<uint32,std::shared_ptr<Team>> teams;return teams; }
+    inline std::shared_ptr<Team> TeamFor(uint32 groupId)
+    {
+        std::lock_guard<std::mutex> lock(RegistryMutex());
+        auto& team=Teams()[groupId];
+        if(!team)team=std::make_shared<Team>();
+        return team;
+    }
+    inline std::shared_ptr<Team> TeamFor(Player* bot) { return bot && bot->GetGroup() ? TeamFor(bot->GetGroup()->GetId()) : nullptr; }
+    // Read-only lookup for queries. Unlike TeamFor(), this never creates a
+    // permanent registry entry for a group that has no spread plan.
+    inline std::shared_ptr<Team> FindTeam(uint32 groupId)
+    {
+        std::lock_guard<std::mutex> lock(RegistryMutex());
+        auto const it=Teams().find(groupId);
+        return it==Teams().end()?nullptr:it->second;
+    }
+    inline std::shared_ptr<Team> FindTeam(Player* bot) { return bot && bot->GetGroup() ? FindTeam(bot->GetGroup()->GetId()) : nullptr; }
+    // Legacy lock kept for the independent wall-entry registry in BossOpening.h.
+    // Encounter spread state no longer lives under this global mutex.
     inline std::mutex& Mutex() { static std::mutex mutex;return mutex; }
-    inline std::map<uint32,Plan>& Plans() { static std::map<uint32,Plan> plans;return plans; }
     inline bool OwnsPosition(Player* bot)
     {
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetGroup()) return false;
+        // Query only: no Team may be created just to answer whether a member owns
+        // a position. An unconfigured group has no plan and owns nothing.
+        auto team=FindTeam(bot);
+        if(!team)return false;
         ObjectGuid boss;
+        bool owned=false;
         {
-            std::lock_guard<std::mutex> lock(Mutex());
-            auto const it=Plans().find(bot->GetGroup()->GetId());
-            if (it==Plans().end() || it->second.map!=bot->GetMapId() || it->second.instance!=bot->GetInstanceId()
-                || it->second.status!=Status::Solved) return false;
-            if (!PlayerbotAI::IsTank(bot) && !it->second.slots.count(bot->GetGUIDLow())) return false;
-            boss=it->second.boss;
+            std::lock_guard<std::mutex> lock(team->mutex);
+            Plan const& plan=team->plan;
+            PullAnchor const& anchor=team->anchor;
+            // The independent tank anchor owns the tank only after Slot() admitted
+            // its endpoint for this map/instance. Merely initialized is not enough.
+            bool const anchorOwns=PlayerbotAI::IsTank(bot) && !plan.profile.layout.unified
+                && anchor.initialized && anchor.admitted
+                && anchor.map==bot->GetMapId() && anchor.instance==bot->GetInstanceId();
+            bool const live=plan.gate.scope.map==bot->GetMapId() && plan.gate.scope.instance==bot->GetInstanceId();
+            if(live && plan.status==Status::Solved)
+            {
+                if(plan.slots.count(bot->GetGUIDLow())) {owned=true;boss=ObjectGuid(plan.gate.scope.boss);}
+                // The non-unified layout anchors its tank outside the shared
+                // assignment; a solved group plan must not clear that ownership.
+                else if(anchorOwns) {owned=true;boss=ObjectGuid(plan.gate.scope.boss);}
+            }
+            // A prepared pull can fail to assign every member; the independent tank
+            // anchor still owns the tank, but only after its endpoint was admitted.
+            // A unified plan never owns a member it failed to assign.
+            if(!owned && anchorOwns) {owned=true;boss=anchor.boss;}
         }
+        if(!owned)return false;
         Unit* enemy=bot->GetMap()->GetCreature(boss);
         return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy);
     }
@@ -97,7 +163,7 @@ namespace ai { namespace spread {
         Map* map=member->GetMap();
         if(!partypos::TerrainOK(map,member->GetPositionZ(),p.x,p.y,p.z)) return 1;
         uint8 const role=partypos::RoleOf(member,boss);
-        bool const inner=boss->GetEntry()==16457 && (role==partypos::ROLE_TANK || role==partypos::ROLE_MELEE);
+        bool const inner=profile.layout.IsInner(role);
         Rule radial=profile.geometry;
         if(inner)
         {
@@ -133,7 +199,7 @@ namespace ai { namespace spread {
                 && !patient->GetPlayerbotAI()->HasRealPlayerMaster();
             if(planned)continue; // The pair predicate checks the assigned future slot.
             Point target=At(patient);
-            if(boss->GetEntry()!=16457 && (patientRole==partypos::ROLE_TANK || patientRole==partypos::ROLE_MELEE))
+            if(!profile.layout.unified && (patientRole==partypos::ROLE_TANK || patientRole==partypos::ROLE_MELEE))
             {
                 target=profile.center;
                 float const reach=std::max(1.0f,boss->GetCombinedCombatReach(patient));
@@ -193,13 +259,12 @@ namespace ai { namespace spread {
             result.push_back({p,cost});
         };
         uint8 const memberRole=partypos::RoleOf(member,boss);
-        if(boss->GetEntry()==16457 && (memberRole==partypos::ROLE_TANK || memberRole==partypos::ROLE_MELEE))
+        if(profile.layout.IsInner(memberRole))
         {
             std::vector<Player*> inner;
             for(Player* p:patients)
             {
-                uint8 const role=partypos::RoleOf(p,boss);
-                if(role==partypos::ROLE_TANK || role==partypos::ROLE_MELEE)inner.push_back(p);
+                if(profile.layout.IsInner(partypos::RoleOf(p,boss)))inner.push_back(p);
             }
             std::sort(inner.begin(),inner.end(),[boss](Player* a,Player* b)
             {
@@ -207,9 +272,10 @@ namespace ai { namespace spread {
                 bool const bt=partypos::RoleOf(b,boss)==partypos::ROLE_TANK;
                 return at!=bt ? at : a->GetGUIDLow()<b->GetGUIDLow();
             });
-            // This layout is admitted for at most one tank plus two melee.
-            // A larger inner roster must not silently reuse overlapping anchors.
-            if(inner.empty() || inner.size()>3)return result;
+            // The policy bounds the inner roster (tank plus melee). A larger
+            // roster must not silently reuse overlapping anchors.
+            unsigned const capacity=profile.layout.innerCapacity;
+            if(inner.empty() || !capacity || inner.size()>capacity)return result;
             auto const found=std::find(inner.begin(),inner.end(),member);
             if(found==inner.end())return result;
             float const radius=memberRole==partypos::ROLE_TANK
@@ -235,51 +301,12 @@ namespace ai { namespace spread {
         }
         return result;
     }
-    // Produces one shared assignment. Movement is deliberately separate so hazard,
-    // control and phase ownership can suspend a member without replanning everyone.
-    inline bool Slot(Player* bot,Point& destination,Profile& profile,Unit* preparedBoss=nullptr)
+    // Groups the current party into movable members, fixed constraints and the
+    // full roster. No locks and no plan mutation.
+    inline void Gather(Player* bot,Unit* boss,Profile const& profile,Unit* preparedBoss,
+        std::vector<Player*>& all,std::vector<Player*>& movable,std::vector<Point>& fixed,std::vector<uint32>& roster)
     {
-        if(!bot || !bot->IsAlive() || !bot->IsInWorld() || (!bot->IsInCombat() && !preparedBoss) || !bot->GetGroup())return false;
-        auto const rules=Profiles();
-        Unit* boss=nullptr;
-        auto& store=bot->GetMap()->GetObjectsStore();
-        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
-        {
-            Creature* c=it->second;
-            auto rule=rules.find({bot->GetMapId(),c->GetEntry()});
-            if(rule==rules.end() || (c!=preparedBoss && !partypos::EngagedByParty(bot,c)))continue;
-            if(preparedBoss && c!=preparedBoss)continue;
-            if(!boss || c->GetObjectGuid()<boss->GetObjectGuid()){boss=c;profile=rule->second;}
-        }
-        if(!boss)return false;
-        bool const unified=boss->GetEntry()==16457;
-        // Other encounter profiles retain their existing tank anchor behavior.
-        if(PlayerbotAI::IsTank(bot) && !unified)
-        {
-            struct Pull { ObjectGuid boss;uint32 instance=0;Point center;float bearing=0;bool initialized=false; };
-            static std::map<uint32,Pull> pulls;
-            {
-                std::lock_guard<std::mutex> lock(Mutex());
-                Pull& pull=pulls[bot->GetGroup()->GetId()];
-                if(!pull.initialized || pull.boss!=boss->GetObjectGuid() || pull.instance!=bot->GetInstanceId()
-                    || Distance(pull.center,profile.center)>0.01f)
-                {
-                    pull.boss=boss->GetObjectGuid();pull.instance=bot->GetInstanceId();pull.center=profile.center;
-                    pull.bearing=profile.tankBearing;pull.initialized=true;
-                }
-                destination=profile.center;destination.footprint=bot->GetObjectBoundingRadius();
-                float const reach=std::max(1.0f,boss->GetCombinedCombatReach(bot));
-                destination.x+=reach*std::cos(pull.bearing);destination.y+=reach*std::sin(pull.bearing);
-            }
-            float ground=destination.z;
-            if(!partypos::TerrainOK(bot->GetMap(),destination.z,destination.x,destination.y,ground))return false;
-            destination.z=ground;
-            return ClearBody(bot->GetMap(),destination) && partypos::SafeFromHazards(bot,destination.x,destination.y);
-        }
-        if(!(profile.moveMask&(1u<<partypos::RoleOf(bot,boss))))return false;
-        std::vector<Player*> all,movable;
-        std::vector<Point> fixed;
-        std::vector<uint32> roster;
+        bool const unified=profile.layout.unified;
         for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
         {
             Player* p=ref->getSource();
@@ -304,183 +331,430 @@ namespace ai { namespace spread {
         std::sort(movable.begin(),movable.end(),[](Player* a,Player* b){return a->GetGUIDLow()<b->GetGUIDLow();});
         for(Player* p:all)roster.push_back(p->GetGUIDLow());
         std::sort(roster.begin(),roster.end());
-        uint32 const now=WorldTimer::getMSTime();
-        std::lock_guard<std::mutex> lock(Mutex());
-        Plan& plan=Plans()[bot->GetGroup()->GetId()];
-        bool const changed=plan.map!=bot->GetMapId() || plan.instance!=bot->GetInstanceId()
-            || plan.boss!=boss->GetObjectGuid() || !(plan.profile==profile)
-            || Distance(plan.anchor,profile.center)>0.01f;
-        if(changed || (plan.slots.empty() && WorldTimer::getMSTimeDiff(plan.builtAt,now)>=2000))
+    }
+    // The non-unified tank anchor belongs to one pull: it is placed once and is not
+    // moved by boss movement, damage or LOS changes.
+    inline void AnchorLocked(Team& team,Player* bot,Unit* boss,Profile const& profile)
+    {
+        PullAnchor& anchor=team.anchor;
+        if(!anchor.initialized || anchor.boss!=boss->GetObjectGuid() || anchor.map!=bot->GetMapId()
+            || anchor.instance!=bot->GetInstanceId() || Distance(anchor.center,profile.center)>0.01f)
         {
-            std::vector<Point> rejected=changed?std::vector<Point>{}:std::move(plan.rejectedRoutes);
-            plan=Plan();plan.rejectedRoutes=std::move(rejected);
-            plan.map=bot->GetMapId();plan.instance=bot->GetInstanceId();plan.boss=boss->GetObjectGuid();
-            plan.entry=boss->GetEntry();plan.anchor=profile.center;plan.profile=profile;plan.roster=roster;plan.builtAt=now;
-            std::vector<std::vector<Candidate>> candidates;
-            std::vector<Reject> rejects(movable.size());
-            auto rejectedRoute=[&](Point const& point)
+            anchor.boss=boss->GetObjectGuid();anchor.map=bot->GetMapId();anchor.instance=bot->GetInstanceId();
+            anchor.center=profile.center;anchor.bearing=profile.tankBearing;anchor.initialized=true;
+            anchor.admitted=false; // Slot() must validate the endpoint again.
+        }
+    }
+    // Produces one shared assignment. Movement is deliberately separate so hazard,
+    // control and phase ownership can suspend a member without replanning everyone.
+    // Caller holds team.mutex.
+    inline void BuildPlanLocked(Team& team,Player* bot,Unit* boss,Profile const& profile,
+        std::vector<Player*> const& all,std::vector<Player*> const& movable,
+        std::vector<Point> const& fixed,std::vector<uint32> const& roster,bool preserveRejected)
+    {
+        Plan& plan=team.plan;
+        PlanGate const gate=plan.gate;
+        std::vector<Point> rejected=preserveRejected?std::move(plan.rejectedRoutes):std::vector<Point>{};
+        plan=Plan();plan.gate=gate;plan.rejectedRoutes=std::move(rejected);
+        plan.entry=boss->GetEntry();plan.anchor=profile.center;plan.profile=profile;plan.roster=roster;plan.builtAt=WorldTimer::getMSTime();
+        std::vector<std::vector<Candidate>> candidates;
+        std::vector<Reject> rejects(movable.size());
+        auto rejectedRoute=[&](Point const& point)
+        {
+            for(Point const& rejected:plan.rejectedRoutes)
+                if(rejected.tag==point.tag && Distance(rejected,point)<0.001f)return true;
+            return false;
+        };
+        for(std::size_t i=0;i<movable.size();++i)
+        {
+            auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
+            domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
+            candidates.push_back(std::move(domain));
+        }
+        std::map<unsigned,bool> healer;
+        std::map<unsigned,Player*> players;
+        for(Player* member:all)
+        {
+            healer[member->GetGUIDLow()]=partypos::RoleOf(member,boss)==partypos::ROLE_HEALER;
+            players[member->GetGUIDLow()]=member;
+        }
+        std::map<std::pair<unsigned,unsigned>,float> supportRanges;
+        std::map<unsigned,float> magicRanges;
+        for(auto const& h:players)
+        {
+            if(healer[h.first])
+                for(auto const& patient:players)
+                    if(patient.first!=h.first)supportRanges[{h.first,patient.first}]=std::min(partypos::UsableCombatRange(h.second,patient.second,partypos::ROLE_HEALER),ai::dpsfsm::HealingTargetRange(h.second));
+            // Magic coverage has its own explicit provider mask. A healing edge
+            // never implies that its healer supplies dispel coverage.
+            if(profile.layout.magicProviderMask&(1u<<partypos::RoleOf(h.second,boss)))
             {
-                for(Point const& rejected:plan.rejectedRoutes)
-                    if(rejected.tag==point.tag && Distance(rejected,point)<0.001f)return true;
-                return false;
-            };
+                float const range=MagicDispelRange(h.second);
+                if(range>0)magicRanges[h.first]=range;
+            }
+        }
+        auto pairAllowed=[&](Point const& a,Point const& b)
+        {
+            if(rejectedRoute(a) || rejectedRoute(b))return false;
+            bool const healEdge=healer[a.tag] || healer[b.tag];
+            if(healEdge)
+            {
+                float range=profile.healerMemberRangeMax>0?profile.healerMemberRangeMax:100.0f;
+                if(healer[a.tag])range=std::min(range,supportRanges.at({a.tag,b.tag}));
+                if(healer[b.tag])range=std::min(range,supportRanges.at({b.tag,a.tag}));
+                if(Distance(a,b)+2*profile.geometry.arrivalTolerance>=range)return false;
+            }
+            return !(profile.pairLos || healEdge)
+                || bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false);
+        };
+        std::map<std::pair<unsigned,std::size_t>,bool> routeResults;
+        std::map<std::pair<unsigned,std::size_t>,Movement::PointsArray> validatedRoutes;
+        std::map<uint32,Movement::PointsArray> selectedRoutes;
+        auto covered=[&](std::vector<Point> const& assignment)
+        {
+            for(std::size_t i=0;i<assignment.size();++i)
+            {
+                Point const& p=assignment[i];
+                // Cache by exact candidate, not only by member/assignment index.
+                std::size_t candidateIndex=0;
+                for(;candidateIndex<candidates[i].size();++candidateIndex)
+                {
+                    Point const& c=candidates[i][candidateIndex].point;
+                    if(c.x==p.x && c.y==p.y && c.z==p.z)break;
+                }
+                auto const cacheKey=std::make_pair(p.tag,candidateIndex);
+                auto found=routeResults.find(cacheKey);
+                if(found==routeResults.end())
+                {
+                    Movement::PointsArray path;float cost=0;
+                    bool const valid=Route(players.at(p.tag),p,path,cost,profile.geometry.arrivalTolerance);
+                    found=routeResults.emplace(cacheKey,valid).first;
+                    if(valid)validatedRoutes[cacheKey]=std::move(path);
+                    if(!valid && !rejectedRoute(p))plan.rejectedRoutes.push_back(p);
+                    if(!valid && std::getenv("BOT_KARA_AUDIT"))
+                        sLog.outError("[SPREAD-PREP-ROUTE] inst=%u guid=%u accepted=0 x=%.3f y=%.3f z=%.3f",bot->GetInstanceId(),p.tag,p.x,p.y,p.z);
+                }
+                if(!found->second)return false;
+                selectedRoutes[p.tag]=validatedRoutes.at(cacheKey);
+            }
+            if(!profile.layout.RequiresMagicCoverage())return true;
+            std::map<unsigned,Point> positions;
+            for(auto const& player:players)positions[player.first]=At(player.second);
+            for(auto const& p:assignment)positions[p.tag]=p;
+            for(auto const& patient:positions)
+            {
+                bool magic=false;
+                for(auto const& h:magicRanges)
+                {
+                    if(h.second<=0)continue;
+                    Point const& a=positions.at(h.first);Point const& b=patient.second;
+                    if(Distance(a,b)+2*profile.geometry.arrivalTolerance>=h.second)continue;
+                    if(!bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false))continue;
+                    magic=true;break;
+                }
+                if(!magic)return false;
+            }
+            return true;
+        };
+        Rule solveRule=profile.geometry;
+        if(profile.layout.unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
+        Result const result=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,profile.budget,covered);
+        plan.status=result.status;
+        if(result.status!=Status::Solved && std::getenv("BOT_KARA_AUDIT"))
+        {
+            static std::set<std::pair<uint32,uint32>> diagnosed;
+            if(diagnosed.insert({bot->GetInstanceId(),boss->GetGUIDLow()}).second)
+            {
+                Rule noPairMax=solveRule;noPairMax.pairDistanceMax=0;
+                Rule smallGap=solveRule;smallGap.separation=1.01f;smallGap.bounceDistance=0;
+                auto allow=[](Point const&,Point const&){return true;};
+                auto noLos=Solve(candidates,plan.anchor,solveRule,fixed,allow,profile.budget);
+                auto noMax=Solve(candidates,plan.anchor,noPairMax,fixed,pairAllowed,profile.budget);
+                auto noGap=Solve(candidates,plan.anchor,smallGap,fixed,pairAllowed,profile.budget);
+                auto noFixed=Solve(candidates,plan.anchor,solveRule,{},pairAllowed,profile.budget);
+                sLog.outError("[SPREAD-DIAG] inst=%u entry=%u fixed=%u members=%u normal=%u noLOS=%u noPairMax=%u smallGap=%u noFixed=%u center=%.3f,%.3f,%.3f tolerance=%.3f",
+                    bot->GetInstanceId(),boss->GetEntry(),uint32(fixed.size()),uint32(movable.size()),uint32(result.status),
+                    uint32(noLos.status),uint32(noMax.status),uint32(noGap.status),uint32(noFixed.status),
+                    plan.anchor.x,plan.anchor.y,plan.anchor.z,profile.geometry.arrivalTolerance);
+                for(std::size_t i=0;i<movable.size();++i)
+                {
+                    sLog.outError("[SPREAD-DOMAIN] inst=%u guid=%u role=%u candidates=%u footprint=%.3f",
+                        bot->GetInstanceId(),movable[i]->GetGUIDLow(),partypos::RoleOf(movable[i],boss),uint32(candidates[i].size()),movable[i]->GetObjectBoundingRadius());
+                    for(auto const& c:candidates[i])sLog.outError("[SPREAD-CANDIDATE] inst=%u guid=%u x=%.3f y=%.3f z=%.3f footprint=%.3f cost=%.3f",
+                        bot->GetInstanceId(),movable[i]->GetGUIDLow(),c.point.x,c.point.y,c.point.z,c.point.footprint,c.cost);
+                }
+                for(auto const& p:fixed)sLog.outError("[SPREAD-FIXED] inst=%u x=%.3f y=%.3f z=%.3f footprint=%.3f",bot->GetInstanceId(),p.x,p.y,p.z,p.footprint);
+            }
+        }
+        if(result.status==Status::Solved)
             for(std::size_t i=0;i<movable.size();++i)
             {
-                auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
-                domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
-                candidates.push_back(std::move(domain));
+                Point const& slot=result.slots[i];
+                uint32 const guid=movable[i]->GetGUIDLow();
+                plan.slots[guid]=slot;
+                plan.routes[guid]=std::move(selectedRoutes.at(guid));
+                sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
+                    plan.gate.scope.map,plan.gate.scope.instance,plan.entry,movable[i]->GetGUIDLow(),slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
             }
-            std::map<unsigned,bool> healer;
-            std::map<unsigned,Player*> players;
-            for(Player* member:all)
+        if(std::getenv("BOT_KARA_AUDIT"))
+            for(std::size_t i=0;i<movable.size();++i)
             {
-                healer[member->GetGUIDLow()]=partypos::RoleOf(member,boss)==partypos::ROLE_HEALER;
-                players[member->GetGUIDLow()]=member;
+                Reject const& r=rejects[i];
+                sLog.outError("[SPREAD-ADMIT] inst=%u guid=%u accepted=%u sampled=%u terrain=%u radius=%u body=%u los_center=%u spell_range=%u healer_coverage=%u route=%u",
+                    bot->GetInstanceId(),movable[i]->GetGUIDLow(),uint32(candidates[i].size()),r.total,
+                    r.stage[1],r.stage[2],r.stage[3],r.stage[4],r.stage[5],r.stage[6],r.stage[7]);
             }
-            std::map<std::pair<unsigned,unsigned>,float> supportRanges;
-            std::map<unsigned,float> magicRanges;
-            for(auto const& h:players)
-                if(healer[h.first])
-                {
-                    magicRanges[h.first]=MagicDispelRange(h.second);
-                    for(auto const& patient:players)
-                        if(patient.first!=h.first)supportRanges[{h.first,patient.first}]=std::min(partypos::UsableCombatRange(h.second,patient.second,partypos::ROLE_HEALER),ai::dpsfsm::HealingTargetRange(h.second));
-                }
-            auto pairAllowed=[&](Point const& a,Point const& b)
+        sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u visited=%u R=%.2f l=%.2f n=%u",
+            plan.gate.scope.map,plan.gate.scope.instance,plan.entry,bot->GetGroup()->GetId(),uint32(result.status),uint32(plan.slots.size()),uint32(result.visited),
+            profile.geometry.radiusMax,profile.geometry.separation,profile.geometry.maxAffected);
+        MarkBuilt(plan.gate);
+    }
+    // The configured encounter actually live for this group. Read-only: picks the
+    // lowest-GUID engaged/prepared boss and the rule row that describes it.
+    inline Creature* EngagedBoss(Player* bot,std::map<std::pair<uint32,uint32>,Profile> const& rules,
+        Unit* preparedBoss,Profile& profile)
+    {
+        Creature* boss=nullptr;
+        auto& store=bot->GetMap()->GetObjectsStore();
+        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        {
+            Creature* c=it->second;
+            auto rule=rules.find({bot->GetMapId(),c->GetEntry()});
+            if(rule==rules.end() || (c!=preparedBoss && !partypos::EngagedByParty(bot,c)))continue;
+            if(preparedBoss && c!=preparedBoss)continue;
+            if(!boss || c->GetObjectGuid()<boss->GetObjectGuid()){boss=c;profile=rule->second;}
+        }
+        return boss;
+    }
+    inline bool Slot(Player* bot,Point& destination,Profile& profile,Unit* preparedBoss=nullptr)
+    {
+        if(!bot || !bot->IsAlive() || !bot->IsInWorld() || (!bot->IsInCombat() && !preparedBoss) || !bot->GetGroup())return false;
+        auto const rules=Profiles();
+        auto team=FindTeam(bot);
+        Unit* boss=nullptr;
+        if(team)
+        {
+            std::lock_guard<std::mutex> lock(team->mutex);
+            Plan& plan=team->plan;
+            bool const live=plan.gate.scope.map==bot->GetMapId() && plan.gate.scope.instance==bot->GetInstanceId();
+            Creature* owner=live && plan.gate.scope.boss
+                ? bot->GetMap()->GetCreature(ObjectGuid(plan.gate.scope.boss)) : nullptr;
+            // Every successful plan for this scope owns its boss and its profile
+            // snapshot, latched (BeginPull) or not (Slot built it during combat).
+            // Only a gone/dead owner or a different map/instance releases it here;
+            // leaving combat is the next-pull lifecycle's job (ResetPlan).
+            PlanOwnerDecision const use=PlanOwnerUse(plan.gate,plan.status==Status::Solved,live,
+                owner && owner->IsAlive(),
+                owner && (owner==preparedBoss || partypos::EngagedByParty(bot,owner)));
+            if(use.owner==PlanOwner::Reset)
             {
-                if(rejectedRoute(a) || rejectedRoute(b))return false;
-                bool const healEdge=healer[a.tag] || healer[b.tag];
-                if(healEdge)
-                {
-                    float range=profile.healerMemberRangeMax>0?profile.healerMemberRangeMax:100.0f;
-                    if(healer[a.tag])range=std::min(range,supportRanges.at({a.tag,b.tag}));
-                    if(healer[b.tag])range=std::min(range,supportRanges.at({b.tag,a.tag}));
-                    if(Distance(a,b)+2*profile.geometry.arrivalTolerance>=range)return false;
-                }
-                return !(profile.pairLos || healEdge)
-                    || bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false);
-            };
-            std::map<std::pair<unsigned,std::size_t>,bool> routeResults;
-            std::map<std::pair<unsigned,std::size_t>,Movement::PointsArray> validatedRoutes;
-            std::map<uint32,Movement::PointsArray> selectedRoutes;
-            auto covered=[&](std::vector<Point> const& assignment)
+                // The pull is over: the boss is gone or dead, or the party left this
+                // map/instance. A solved plan is never regenerated for the same pull,
+                // but the next engagement must start from a clean context.
+                plan=Plan();team->anchor=PullAnchor();
+            }
+            else if(use.owner==PlanOwner::Adopt)
             {
-                for(std::size_t i=0;i<assignment.size();++i)
+                // Never re-count a successful solve after a configuration refresh;
+                // an unfinished plan may still follow the current configuration.
+                boss=owner;
+                if(use.snapshot)profile=plan.profile;
+                else
                 {
-                    Point const& p=assignment[i];
-                    // Cache by exact candidate, not only by member/assignment index.
-                    std::size_t candidateIndex=0;
-                    for(;candidateIndex<candidates[i].size();++candidateIndex)
-                    {
-                        Point const& c=candidates[i][candidateIndex].point;
-                        if(c.x==p.x && c.y==p.y && c.z==p.z)break;
-                    }
-                    auto const cacheKey=std::make_pair(p.tag,candidateIndex);
-                    auto found=routeResults.find(cacheKey);
-                    if(found==routeResults.end())
-                    {
-                        Movement::PointsArray path;float cost=0;
-                        bool const valid=Route(players.at(p.tag),p,path,cost,profile.geometry.arrivalTolerance);
-                        found=routeResults.emplace(cacheKey,valid).first;
-                        if(valid)validatedRoutes[cacheKey]=std::move(path);
-                        if(!valid && !rejectedRoute(p))plan.rejectedRoutes.push_back(p);
-                        if(!valid && std::getenv("BOT_KARA_AUDIT"))
-                            sLog.outError("[SPREAD-PREP-ROUTE] inst=%u guid=%u accepted=0 x=%.3f y=%.3f z=%.3f",bot->GetInstanceId(),p.tag,p.x,p.y,p.z);
-                    }
-                    if(!found->second)return false;
-                    selectedRoutes[p.tag]=validatedRoutes.at(cacheKey);
-                }
-                if(boss->GetEntry()!=16457)return true;
-                std::map<unsigned,Point> positions;
-                for(auto const& player:players)positions[player.first]=At(player.second);
-                for(auto const& p:assignment)positions[p.tag]=p;
-                for(auto const& patient:positions)
-                {
-                    bool magic=false;
-                    for(auto const& h:magicRanges)
-                    {
-                        if(h.second<=0)continue;
-                        Point const& a=positions.at(h.first);Point const& b=patient.second;
-                        if(Distance(a,b)+2*profile.geometry.arrivalTolerance>=h.second)continue;
-                        if(!bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false))continue;
-                        magic=true;break;
-                    }
-                    if(!magic)return false;
-                }
-                return true;
-            };
-            Rule solveRule=profile.geometry;
-            if(unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
-            Result const result=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,profile.budget,covered);
-            plan.status=result.status;
-            if(result.status!=Status::Solved && std::getenv("BOT_KARA_AUDIT"))
-            {
-                static std::set<std::pair<uint32,uint32>> diagnosed;
-                if(diagnosed.insert({bot->GetInstanceId(),boss->GetGUIDLow()}).second)
-                {
-                    Rule noPairMax=solveRule;noPairMax.pairDistanceMax=0;
-                    Rule smallGap=solveRule;smallGap.separation=1.01f;smallGap.bounceDistance=0;
-                    auto allow=[](Point const&,Point const&){return true;};
-                    auto noLos=Solve(candidates,plan.anchor,solveRule,fixed,allow,profile.budget);
-                    auto noMax=Solve(candidates,plan.anchor,noPairMax,fixed,pairAllowed,profile.budget);
-                    auto noGap=Solve(candidates,plan.anchor,smallGap,fixed,pairAllowed,profile.budget);
-                    auto noFixed=Solve(candidates,plan.anchor,solveRule,{},pairAllowed,profile.budget);
-                    sLog.outError("[SPREAD-DIAG] inst=%u entry=%u fixed=%u members=%u normal=%u noLOS=%u noPairMax=%u smallGap=%u noFixed=%u center=%.3f,%.3f,%.3f tolerance=%.3f",
-                        bot->GetInstanceId(),boss->GetEntry(),uint32(fixed.size()),uint32(movable.size()),uint32(result.status),
-                        uint32(noLos.status),uint32(noMax.status),uint32(noGap.status),uint32(noFixed.status),
-                        plan.anchor.x,plan.anchor.y,plan.anchor.z,profile.geometry.arrivalTolerance);
-                    for(std::size_t i=0;i<movable.size();++i)
-                    {
-                        sLog.outError("[SPREAD-DOMAIN] inst=%u guid=%u role=%u candidates=%u footprint=%.3f",
-                            bot->GetInstanceId(),movable[i]->GetGUIDLow(),partypos::RoleOf(movable[i],boss),uint32(candidates[i].size()),movable[i]->GetObjectBoundingRadius());
-                        for(auto const& c:candidates[i])sLog.outError("[SPREAD-CANDIDATE] inst=%u guid=%u x=%.3f y=%.3f z=%.3f footprint=%.3f cost=%.3f",
-                            bot->GetInstanceId(),movable[i]->GetGUIDLow(),c.point.x,c.point.y,c.point.z,c.point.footprint,c.cost);
-                    }
-                    for(auto const& p:fixed)sLog.outError("[SPREAD-FIXED] inst=%u x=%.3f y=%.3f z=%.3f footprint=%.3f",bot->GetInstanceId(),p.x,p.y,p.z,p.footprint);
+                    auto rule=rules.find({bot->GetMapId(),owner->GetEntry()});
+                    if(rule!=rules.end())profile=rule->second;
+                    else if(plan.gate.built)profile=plan.profile;
+                    else return false;
                 }
             }
-            if(result.status==Status::Solved)
-                for(std::size_t i=0;i<movable.size();++i)
-                {
-                    Point const& slot=result.slots[i];
-                    uint32 const guid=movable[i]->GetGUIDLow();
-                    plan.slots[guid]=slot;
-                    plan.routes[guid]=std::move(selectedRoutes.at(guid));
-                    sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
-                        plan.map,plan.instance,plan.entry,movable[i]->GetGUIDLow(),slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
-                }
-            if(std::getenv("BOT_KARA_AUDIT"))
-                for(std::size_t i=0;i<movable.size();++i)
-                {
-                    Reject const& r=rejects[i];
-                    sLog.outError("[SPREAD-ADMIT] inst=%u guid=%u accepted=%u sampled=%u terrain=%u radius=%u body=%u los_center=%u spell_range=%u healer_coverage=%u route=%u",
-                        bot->GetInstanceId(),movable[i]->GetGUIDLow(),uint32(candidates[i].size()),r.total,
-                        r.stage[1],r.stage[2],r.stage[3],r.stage[4],r.stage[5],r.stage[6],r.stage[7]);
-                }
-            sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u visited=%u R=%.2f l=%.2f n=%u",
-                plan.map,plan.instance,plan.entry,bot->GetGroup()->GetId(),uint32(result.status),uint32(plan.slots.size()),uint32(result.visited),
-                profile.geometry.radiusMax,profile.geometry.separation,profile.geometry.maxAffected);
+            else if(use.owner==PlanOwner::Hold)
+            {
+                // Boss alive but this pull has not engaged yet: preparation keeps a
+                // latched plan instead of clearing it. A plan that is not latched may
+                // belong to a pull that already ended, so look for a different live
+                // engagement before refusing to plan.
+                if(plan.gate.latched)return false;
+                boss=EngagedBoss(bot,rules,preparedBoss,profile);
+                if(!boss)return false; // preparation: keep the plan untouched
+                if(boss->GetObjectGuid().GetRawValue()==plan.gate.scope.boss)
+                    profile=plan.profile; // same pull, engaged in the meantime
+            }
+        }
+        if(!boss)boss=EngagedBoss(bot,rules,preparedBoss,profile);
+        if(!boss)return false;
+        // Only a configured encounter reaches this point; create the registry entry
+        // after the rule/boss lookup so an unconfigured combat group never gains one.
+        if(!team)team=TeamFor(bot);
+        // Other encounter profiles retain their existing tank anchor behavior.
+        if(PlayerbotAI::IsTank(bot) && !profile.layout.unified)
+        {
+            Point center;float bearing=0;
+            {
+                std::lock_guard<std::mutex> lock(team->mutex);
+                AnchorLocked(*team,bot,boss,profile);
+                center=team->anchor.center;bearing=team->anchor.bearing;
+            }
+            destination=center;destination.footprint=bot->GetObjectBoundingRadius();
+            float const reach=std::max(1.0f,boss->GetCombinedCombatReach(bot));
+            destination.x+=reach*std::cos(bearing);destination.y+=reach*std::sin(bearing);
+            float ground=destination.z;
+            bool admitted=partypos::TerrainOK(bot->GetMap(),destination.z,destination.x,destination.y,ground);
+            if(admitted)
+            {
+                destination.z=ground;
+                admitted=ClearBody(bot->GetMap(),destination) && partypos::SafeFromHazards(bot,destination.x,destination.y);
+            }
+            {
+                std::lock_guard<std::mutex> lock(team->mutex);
+                // Ownership requires a successfully admitted endpoint, not merely a
+                // computed anchor. A blocked endpoint must not suppress movement.
+                team->anchor.admitted=admitted;
+            }
+            return admitted;
+        }
+        if(!(profile.moveMask&(1u<<partypos::RoleOf(bot,boss))))return false;
+        std::vector<Player*> all,movable;std::vector<Point> fixed;std::vector<uint32> roster;
+        Gather(bot,boss,profile,preparedBoss,all,movable,fixed,roster);
+        uint32 const now=WorldTimer::getMSTime();
+        std::lock_guard<std::mutex> lock(team->mutex);
+        Plan& plan=team->plan;
+        PlanScope scope;
+        scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
+        scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=plan.gate.scope.request;
+        bool const sameScope=plan.gate.scope.SamePull(scope);
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now);
+        if(step==PlanStep::Build || step==PlanStep::Retry)
+        {
+            // Retrying one scope keeps its rejected-route pruning; a new pull starts
+            // clean. The profile search budget is never raised for a retry.
+            bool const preserve=plan.builtAt!=0 && plan.gate.scope.SamePull(scope);
+            if(step==PlanStep::Build && plan.gate.latched && !plan.gate.scope.SamePull(scope))
+            {
+                // A latched plan for another boss/instance must not leak into this one.
+                PlanGate gate;gate.scope=scope;
+                plan=Plan();plan.gate=gate;team->anchor=PullAnchor();
+            }
+            else if(!plan.gate.latched)plan.gate.scope=scope;
+            BuildPlanLocked(*team,bot,boss,profile,all,movable,fixed,roster,preserve);
         }
         auto found=plan.slots.find(bot->GetGUIDLow());
         if(found==plan.slots.end())return false;
-        Point p=found->second;
         // The solved destinations are immutable for this pull. Current position,
         // wounds and temporary LOS changes must never regenerate the group plan.
         // Mechanism movement temporarily leaves this slot and returns to it.
-        destination=p;return true;
+        destination=found->second;return true;
+    }
+    // Starts (or reuses) the single spread plan for a pull. A solved plan is
+    // frozen for the rest of the pull; a changed preparation token never re-counts
+    // it. A failed solve is retried on the same scope after PlanRetryMs with the
+    // same budget and rejected-route pruning. Damage, position, LOS, boss movement
+    // and death never trigger a retry; ResetPlan() begins the next pull.
+    inline bool BeginPull(Player* bot,Unit* boss,uint32 request)
+    {
+        if(!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap() || !bot->GetGroup())return false;
+        if(!boss || !boss->IsAlive() || boss->GetMap()!=bot->GetMap())return false;
+        PlanScope scope;
+        scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
+        scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=request;
+        // A solved pull needs no configuration lookup: it executes the profile
+        // snapshot it was solved with for the rest of the pull. A successful
+        // Slot-owned plan for the same scope is adopted instead of re-solved.
+        auto existing=FindTeam(bot);
+        if(existing)
+        {
+            std::lock_guard<std::mutex> lock(existing->mutex);
+            Plan& plan=existing->plan;
+            if(plan.gate.scope.SamePull(scope) && plan.status==Status::Solved)
+            {
+                plan.gate.latched=true;
+                plan.gate.scope.request=request;
+                return true;
+            }
+        }
+        auto const rules=Profiles();
+        auto const rule=rules.find({bot->GetMapId(),boss->GetEntry()});
+        if(rule==rules.end())return false;
+        Profile const profile=rule->second;
+        auto team=existing?existing:TeamFor(bot);
+        {
+            std::lock_guard<std::mutex> lock(team->mutex);
+            Plan& plan=team->plan;
+            bool const sameScope=plan.gate.scope.SamePull(scope);
+            PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime());
+            if(step==PlanStep::Frozen)
+            {
+                plan.gate.latched=true;
+                plan.gate.scope.request=request;
+                return true;
+            }
+            if(step==PlanStep::Wait)
+            {
+                // The pull now owns this failed plan, but its 2000 ms retry
+                // throttle is still open; do not admit a pull without a solution.
+                plan.gate.latched=true;
+                plan.gate.scope.request=request;
+                return false;
+            }
+        }
+        std::vector<Player*> all,movable;std::vector<Point> fixed;std::vector<uint32> roster;
+        Gather(bot,boss,profile,boss,all,movable,fixed,roster);
+        std::lock_guard<std::mutex> lock(team->mutex);
+        Plan& plan=team->plan;
+        bool const sameScope=plan.gate.scope.SamePull(scope);
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime());
+        if(step==PlanStep::Frozen)
+        {
+            plan.gate.latched=true;
+            plan.gate.scope.request=request;
+            return true; // solved while this caller was gathering
+        }
+        if(step==PlanStep::Wait)
+        {
+            plan.gate.latched=true;
+            plan.gate.scope.request=request;
+            return false;
+        }
+        if(step==PlanStep::Build)
+        {
+            // A new pull discards the previous assignment and its rejected routes.
+            PlanGate gate;gate.scope=scope;gate.latched=true;
+            plan=Plan();plan.gate=gate;team->anchor=PullAnchor();
+            if(!profile.layout.unified)AnchorLocked(*team,bot,boss,profile);
+        }
+        else
+        {
+            // Retry keeps the current pull scope and its rejected-route pruning.
+            plan.gate.latched=true;
+            plan.gate.scope.request=request;
+        }
+        BuildPlanLocked(*team,bot,boss,profile,all,movable,fixed,roster,step==PlanStep::Retry);
+        return plan.status==Status::Solved;
+    }
+    inline void ResetPlan(Player* bot)
+    {
+        if(!bot || !bot->GetGroup())return;
+        // Resetting a group without a plan must not create a registry entry.
+        auto team=FindTeam(bot);
+        if(!team)return;
+        std::lock_guard<std::mutex> lock(team->mutex);
+        team->plan=Plan();
+        team->anchor=PullAnchor();
     }
     inline bool PreparedRoute(Player* bot,Point const& destination,Movement::PointsArray& path,float& cost,char const** failure=nullptr)
     {
         if(!bot || !bot->GetGroup())return false;
+        // Read-only: route lookup must not create a Team for an unplanned group.
+        auto team=FindTeam(bot);
+        if(!team)return false;
         Movement::PointsArray cached;
         {
-            std::lock_guard<std::mutex> lock(Mutex());
-            auto const plan=Plans().find(bot->GetGroup()->GetId());
-            if(plan==Plans().end() || plan->second.map!=bot->GetMapId() || plan->second.instance!=bot->GetInstanceId())return false;
-            auto const slot=plan->second.slots.find(bot->GetGUIDLow());
-            auto const route=plan->second.routes.find(bot->GetGUIDLow());
-            if(slot==plan->second.slots.end() || Distance(slot->second,destination)>0.001f
-                || route==plan->second.routes.end() || route->second.size()<2)return false;
+            std::lock_guard<std::mutex> lock(team->mutex);
+            Plan const& plan=team->plan;
+            if(plan.gate.scope.map!=bot->GetMapId() || plan.gate.scope.instance!=bot->GetInstanceId())return false;
+            auto const slot=plan.slots.find(bot->GetGUIDLow());
+            auto const route=plan.routes.find(bot->GetGUIDLow());
+            if(slot==plan.slots.end() || Distance(slot->second,destination)>0.001f
+                || route==plan.routes.end() || route->second.size()<2)return false;
             cached=route->second;
         }
         G3D::Vector3 const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());

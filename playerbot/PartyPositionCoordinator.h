@@ -1540,14 +1540,16 @@ namespace partypos
     }
 
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z);
+        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false);
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false)
+        float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
+        bool admittedPullTarget = false)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
-        std::list<Unit*> const hostiles = ScanHostiles(member, 40.0f);
+        std::list<Unit*> hostiles = ScanHostiles(member, 40.0f);
+        if (admittedPullTarget) hostiles.remove(target);
         unsigned detourChecks = 0;
         auto usable = [&](float px, float py, float& pz) -> bool
         {
@@ -1632,7 +1634,7 @@ namespace partypos
             }
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
-        if (FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange, x, y, z))
+        if (FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange, x, y, z, admittedPullTarget))
             return true;
         return false;
     }
@@ -1643,11 +1645,12 @@ namespace partypos
     //   判据与 `FindNearestCombatPosition()` 同一条安全链（地形/LOS/仇恨圈/危险区/可走），
     //   只把采样中心从"自己"换成"目标"，并按"离自己最近"挑第一个可用点。
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z)
+        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
-        std::list<Unit*> const hostiles = ScanHostiles(member, 40.0f);
+        std::list<Unit*> hostiles = ScanHostiles(member, 40.0f);
+        if (admittedPullTarget) hostiles.remove(target);
         float const tx = target->GetPositionX(), ty = target->GetPositionY();
         float bestDist = 1.0e18f;
         bool found = false;

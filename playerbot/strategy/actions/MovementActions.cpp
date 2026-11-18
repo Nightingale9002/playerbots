@@ -8,6 +8,8 @@
 #include <string>
 #include "MovementActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpreadRules.h"
+#include "playerbot/EncounterSpread.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/FleeManager.h"
@@ -2963,6 +2965,12 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    // Position ownership follows the solved plan, not the presence of a rule row:
+    // a configured encounter whose plan is not available must not freeze movement.
+    // This is the same gate PartyPositionActions uses for slot movement.
+    if (obj && bot->IsInCombat() && obj->IsUnit()
+        && partypos::EngagedByParty(bot,static_cast<Unit*>(obj))
+        && ai::spread::OwnsPosition(bot)) return false;
     if (partypos::TankWallAssigned(bot)) return false;
     if (partypos::CastCoverActive(bot)) return false;
     if (!ai->CanMoveDuringFsmCast())

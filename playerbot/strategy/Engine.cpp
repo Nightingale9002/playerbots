@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <map>
 
+#include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/BehaviorAudit.h"
 #include "Engine.h"
@@ -1317,6 +1318,16 @@ bool Engine::TryBossMechanicAction(bool minimal)
             // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify
             // semantically, or be a reach prerequisite for this exact approved parent target.
             // In particular an interrupt -> damage alternative cannot inherit Boss permission.
+            if (name == "move to party slot" && ai->IsTank(ai->GetBot()))
+            {
+                Unit* target=ai->GetBot()->GetVictim();
+                if (target)
+                {
+                    auto profiles=ai::spread::Profiles();
+                    if (profiles.find({target->GetMapId(),target->GetEntry()})!=profiles.end())
+                        return false; // ApplyEncounterSpread owns tank steps without consuming rotation.
+                }
+            }
             const bool reach = parent && dynamic_cast<ReachTargetAction*>(action)
                 && parent->GetTarget() && action->GetTarget() == parent->GetTarget();
             if (!(root && candidate.bossRule) && !reach

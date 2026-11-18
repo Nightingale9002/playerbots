@@ -4,6 +4,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
 
@@ -40,8 +41,24 @@ PullStrategy::PullStrategy(PlayerbotAI* ai, std::string pullAction, std::string 
         return;
 }
 
+bool PullStrategy::IsCloseBossPull(Unit* target) const
+{
+    Player* bot = ai->GetBot();
+    if (!target) target = GetTarget();
+    return bot && ai->IsTank(bot) && bot->GetMap() && bot->GetMap()->IsDungeon()
+        && target && partypos::IsBossLike(target);
+}
+
 std::string PullStrategy::GetPullActionName() const
 {
+    if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = GetTarget();
+        if (!bot->IsInCombat() && target && bot->GetDistance(target) >= 8.0f && ai->HasSpell("charge")
+            && (!bot->HasAura(2457) || ai->CanCastSpell("charge", target, 1, nullptr, true))) return "charge";
+        return "melee";
+    }
     std::string modPullActionName = pullActionName;
 
     // Select the faerie fire based on druid strategy
@@ -127,6 +144,13 @@ std::string PullStrategy::GetSpellName() const
 
 float PullStrategy::GetRange() const
 {
+    if (IsCloseBossPull())
+    {
+        std::string const action = GetPullActionName();
+        if (action == "charge") return 12.0f;
+        if (action == "melee") return 1.5f;
+        return 8.0f;
+    }
     float range;
 
     // Try to get the pull action range
@@ -145,6 +169,8 @@ float PullStrategy::GetRange() const
 
 std::string PullStrategy::GetPreActionName() const
 {
+    if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
+        return GetPullActionName() == "charge" ? "battle stance" : "defensive stance";
     std::string modPullActionName = preActionName;
 
     // Select the faerie fire based on druid strategy
@@ -206,6 +232,7 @@ void PullStrategy::SetTarget(Unit* target)
 
 bool PullStrategy::CanDoPullAction(Unit* target)
 {
+    if (IsCloseBossPull(target)) return target->IsAlive() && target->IsInWorld() && target->IsInMap(ai->GetBot());
     // Check whether this pull path is applicable; callers may still move into range or LOS.
     bool const hasRangedWeapon =
         ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
@@ -229,6 +256,9 @@ bool PullStrategy::CanDoPullAction(Unit* target)
 
 bool PullStrategy::CanCastPullAction(Unit* target)
 {
+    if (IsCloseBossPull(target)) return target->IsAlive() && target->IsInWorld()
+        && target->IsInMap(ai->GetBot()) && ai->GetBot()->IsWithinLOSInMap(target, true)
+        && ai->GetBot()->CanReachWithMeleeAttack(target);
     bool const hasRangedWeapon =
         ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
     if (ai->GetBot()->getClass() != CLASS_DRUID && ai->GetBot()->getClass() != CLASS_PALADIN &&

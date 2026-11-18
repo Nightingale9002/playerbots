@@ -54,9 +54,13 @@ namespace ai
                 return entry == 17096 || entry == 19781 || entry == 19782 || entry == 19783;
             }
 
-            inline bool TankThreatHolds(bool configured, float tankThreat, float selfThreat, float pct)
+            // Both strict inequalities must hold: self*pct/100 < tank,
+            // and self+lead < tank. Equality must hold fire as well.
+            inline bool TankThreatHolds(bool configured, float tankThreat, float selfThreat, float pct, float lead = 0.0f)
             {
-                return configured && (tankThreat <= 0.0f || selfThreat >= tankThreat * pct / 100.0f);
+                return configured && (tankThreat <= 0.0f
+                    || selfThreat*pct/100.0f >= tankThreat
+                    || selfThreat+lead >= tankThreat);
             }
 
             struct OpeningInput

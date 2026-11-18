@@ -11,6 +11,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CreatureThreatRules.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
 
@@ -319,7 +320,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
     if (dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
-    if (ai->IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    if (ai->IsTank(bot)) return false;
+    if (PlayerbotAI::IsHeal(bot)) return false;
     Group* group = bot->GetGroup();
     if (!group) return false;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -345,9 +347,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (ai->IsTank(bot))
         return false;
 
-    // [2026-10-24 站长口径] 治疗不能被仇恨门卡住：治疗要先保证奶得住，仇恨问题交给坦克/输出
-    if (PlayerbotAI::IsHeal(bot))
-        return false;
+    // The production hold-fire gate governs DPS, never healing.
+    if (PlayerbotAI::IsHeal(bot)) return false;
 
     Group* group = bot->GetGroup();
     if (!group)
@@ -399,16 +400,13 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     //   原来这里只在"坦克仇恨 > 0"时才审判，坦克完全不在仇恨表上（tankThreat == 0）反而放行 ——
     //   正好违反这条。现在无条件审判：坦克仇恨 < lead（含 0）就不许开打。
     {
-        // [2026-10-24 站长口径·修正] "DPS 从一开始就不应该 OT，而不是 OT 了之后再停手"。
-        //   所以门槛放在**起手**：坦克还没把仇恨建立到固定值(absLead)之前，DPS 一律不许开打；
-        //   起手之后再用百分比保证坦克始终领先（坦克仇恨 ≥ 自己 × pct%）。
-        //   治疗不受这道门限制（奶要先保证奶得住）。
+        // DPS-only strict lead constraints; healers and tanks return above.
         float const selfThreat = target->getThreatManager().getThreat(bot);
         float const tankThreat = ThreatValue::GetTankThreat(ai, target);
-        if (dpsfsm::policy::TankThreatHolds(hasThreatRule, tankThreat, selfThreat, threatRule.dpsPct))
-            return true;
-        uint32 const pct = sPlayerbotAIConfig.waitForAttackThreatPercent
-            ? sPlayerbotAIConfig.waitForAttackThreatPercent : 90;
+        bool const melee=partypos::RoleOf(bot,target)==partypos::ROLE_MELEE;
+        uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
+        uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
+        float const pct = hasThreatRule ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
         // [2026-10-24 站长口径] 分档：起手 500 / boss 级 1000 / 不吃嘲讽 1500
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
         if (target->GetTypeId() == TYPEID_UNIT)
@@ -420,39 +418,21 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
         }
 
-        // ① 起手门槛：坦克仇恨没到固定值 ⇒ 不开打（selfThreat 此时通常为 0，以前这里直接放行 = OT 根因）
-        if (tankThreat <= 0.0f || (absLead != 0 && tankThreat < float(absLead)))
+        // Ranged: self*1.2 < tank; melee: self < tank.
+        // Both also require self+absLead < tank, with equality held.
+        bool const hold=dpsfsm::policy::TankThreatHolds(true,tankThreat,selfThreat,pct,float(absLead));
+        dungeonroute::BotState& state=dungeonroute::StateOf(bot);
+        if(hold)++state.threatHolds;
+        uint32 const now=WorldTimer::getMSTime();
+        bool const audit=std::getenv("BOT_KARA_AUDIT")!=nullptr;
+        if((hold || audit) && (!state.threatLogAt
+            || WorldTimer::getMSTimeDiff(state.threatLogAt,now?now:1)>=(audit?1000u:30000u)))
         {
-            // [2026-10-24] 门禁必须可观测：每 30 秒打一条（outDetail 在服务端日志级别下不显示）
-            {
-                dungeonroute::BotState& tst = dungeonroute::StateOf(bot);
-                ++tst.threatHolds;
-                uint32 const nowT = WorldTimer::getMSTime();
-                if (!tst.threatLogAt || WorldTimer::getMSTimeDiff(tst.threatLogAt, nowT ? nowT : 1) >= 30000)
-                {
-                    tst.threatLogAt = nowT ? nowT : 1;
-                    sLog.outError("[THREAT] %s 起手等待：tank=%.0f < lead=%u（累计 %u 次）",
-                        bot->GetName(), tankThreat, absLead, tst.threatHolds);
-                }
-            }
-            return true;
+            state.threatLogAt=now?now:1;
+            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u formula=self_pct_and_self_plus_lead_lt_tank",
+                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee));
         }
-        // Opening lead is an admission threshold, not a permanent absolute gap.
-        // Once established, cap DPS threat at pct% of tank threat (not its inverse).
-        if (dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, float(pct)))
-        {
-            // [2026-10-27 整合] 这条原来**每 tick 一条**（r93 实测一场 8573 条）：改为每 bot 30 秒最多一条。
-            dungeonroute::BotState& hst = dungeonroute::StateOf(bot);
-            uint32 const nowH = WorldTimer::getMSTime();
-            if (!hst.holdFireLogAt || WorldTimer::getMSTimeDiff(hst.holdFireLogAt, nowH ? nowH : 1) >= 30000)
-            {
-                hst.holdFireLogAt = nowH ? nowH : 1;
-                sLog.outError("[THREAT] %s hold fire on %s (tank %.0f vs self %.0f, pct %u%%, lead %u)",
-                    bot->GetName(), target->GetName(), tankThreat, selfThreat, pct, absLead);
-            }
-            return true;
-        }
-        return false;
+        return hold;
     }
 
     // [2026-10-25 站长口径] 下面这段"受害者是队友 ⇒ 允许还手 / 坦克没仇恨 ⇒ 也允许"的旁路已删除：

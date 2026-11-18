@@ -22,6 +22,7 @@ namespace ai
         Unit* GetTarget() const;
         bool HasTarget() const { return GetTarget() != nullptr; }
 
+        bool IsCloseBossPull(Unit* target = nullptr) const;
         std::string GetPullActionName() const;
         std::string GetSpellName() const;
         float GetRange() const;

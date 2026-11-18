@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterSpreadRules.h"
 
 // ---------------------------------------------------------------------------
 // [2026-10-21 站长口径] BOSS 场地数据化行为（表：ai_playerbot_boss_arena）
@@ -126,6 +127,8 @@ namespace bossarena
             }
         }
 
+        auto const spreadRules = ai::spread::Profiles();
+        if (spreadRules.count({map->GetId(), victim->GetEntry()})) return;
         if (!a->hasHold || !ai->IsTank(bot))
             return;
 

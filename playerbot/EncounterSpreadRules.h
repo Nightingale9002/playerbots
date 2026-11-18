@@ -1,6 +1,6 @@
 #pragma once
 #include "playerbot/playerbot.h"
-#include "playerbot/SpreadGeometry.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
 #include <map>
@@ -11,6 +11,7 @@ namespace ai { namespace spread {
     struct Profile
     {
         Rule geometry;
+        LayoutPolicy layout;
         Point center;
         bool centerSet=false;
         float tankBearing=0, bossTolerance=2;
@@ -21,7 +22,7 @@ namespace ai { namespace spread {
         bool operator==(Profile const& b) const
         {
             Rule const& a=geometry; Rule const& c=b.geometry;
-            return centerSet==b.centerSet && center.x==b.center.x && center.y==b.center.y && center.z==b.center.z
+            return layout==b.layout && centerSet==b.centerSet && center.x==b.center.x && center.y==b.center.y && center.z==b.center.z
                 && dpsBossRangeMax==b.dpsBossRangeMax && healerMemberRangeMax==b.healerMemberRangeMax
                 && tankBearing==b.tankBearing && bossTolerance==b.bossTolerance && local==b.local && pairLos==b.pairLos && preferredRadius==b.preferredRadius
                 && replanDistance==b.replanDistance && sampleStep==b.sampleStep
@@ -89,9 +90,8 @@ namespace ai { namespace spread {
             p.tankBearing=f[25].GetFloat()*Pi/180;p.bossTolerance=f[26].GetFloat();
             p.dpsBossRangeMax=f[27].GetFloat();p.healerMemberRangeMax=f[28].GetFloat();
             if (!ValidProfile(p)) { sLog.outError("[SPREAD-CONFIG] invalid parameters map=%u entry=%u",map,entry);return snapshot; }
-            // Maiden's single formation owns tank, melee, healers and ranged alike.
-            // Keep the same effective mask visible to planning and chase admission.
-            if(map==532 && entry==16457)p.moveMask=p.countMask=31u;
+            p.layout=EncounterLayout(map,entry);
+            if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
             next[{map,entry}]=p;
         } while(rows->NextRow());
         snapshot.swap(next);return snapshot;
