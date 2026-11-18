@@ -6,6 +6,7 @@
 #include "PlayerbotMgr.h"
 #include "BotSpecialization.h"
 #include "SimScenario.h"
+#include "playerbot/BotActionTrace.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/GearScoreLite.h"
 #include <stdarg.h>
@@ -1100,6 +1101,8 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned)
 
             if (reaction->ShouldInterruptMovement())
             {
+                if (bottrace::Enabled(bot))
+                    sLog.outError("[BOT-REACTION-STOP] tick=%u guid=%u inst=%u action=%s spline=%u done=%u",WorldTimer::getMSTime(),bot->GetGUIDLow(),bot->GetInstanceId(),reaction->GetAction()->getName().c_str(),bot->movespline->GetId(),uint32(bot->movespline->Finalized()));
                 StopMoving();
             }
         }
@@ -2756,6 +2759,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
 
 void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 {
+    bottrace::Packet(bot, packet);
     //if (packet.empty())
     //    return;
 
@@ -6231,7 +6235,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     }
 
 
-    SpellCastResult spellSuccess = spell->SpellStart(&targets);
+    SpellCastResult spellSuccess = bottrace::Start(spell, &targets);
 
     if (pSpellInfo->Effect[0] == SPELL_EFFECT_OPEN_LOCK ||
         pSpellInfo->Effect[0] == SPELL_EFFECT_SKINNING)
@@ -6408,7 +6412,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
         }
     }
 
-    SpellCastResult spellSuccess = spell->SpellStart(&targets);
+    SpellCastResult spellSuccess = bottrace::Start(spell, &targets);
     if (spellSuccess != SPELL_CAST_OK)
         return false;
 
@@ -6553,7 +6557,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         }
     }
 
-    if (spell->SpellStart(&targets) != SPELL_CAST_OK) return false;
+    if (bottrace::Start(spell, &targets) != SPELL_CAST_OK) return false;
     if (pSpellInfo->Effect[0] == SPELL_EFFECT_OPEN_LOCK ||
         pSpellInfo->Effect[0] == SPELL_EFFECT_SKINNING)
     {
@@ -6860,7 +6864,7 @@ bool PlayerbotAI::CastVehicleSpell(uint32 spellId, Unit* target, float projectil
     spell->prepare(&targets);
 #endif
 #ifdef CMANGOS
-    if (spell->SpellStart(&targets) != SPELL_CAST_OK) return false;
+    if (bottrace::Start(spell, &targets) != SPELL_CAST_OK) return false;
 #endif
 
     if (canControl && !vehicle->IsStopped() && spell->GetCastTime())
