@@ -17213,6 +17213,11 @@ namespace ai
         return TraceAdmissionDecision(ai, target, ready ? "execute-prepared" : "execute-prep-pending", ready, 1, 0, 1);
     }
 
+    float HealingTargetRange(Player* bot)
+    {
+        return bot ? float(TP(Mem(bot->GetGUIDLow()), "heal_range", 35.0)) : 0.0f;
+    }
+
     bool HasPendingEmergencyHeal(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;

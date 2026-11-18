@@ -1,12 +1,14 @@
 #include "playerbot/playerbot.h"
 #include "PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
 #include "Movement/MoveSpline.h"
 
 using namespace ai;
 
 bool MoveToPartySlotAction::isPossible()
 {
+    if (spread::OwnsPosition(bot)) return false;
     partypos::Slot slot;
     return partypos::SlotFor(bot, slot)
         && ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
@@ -16,7 +18,7 @@ bool MoveToPartySlotAction::isPossible()
 
 bool MoveToPartySlotAction::Execute(Event& event)
 {
-    if (bot->HasAura(29768)) return false;
+    if (spread::OwnsPosition(bot) || bot->HasAura(29768)) return false;
     partypos::Slot slot;
     if (!partypos::SlotFor(bot, slot))
         return false;

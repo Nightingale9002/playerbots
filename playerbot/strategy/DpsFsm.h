@@ -417,6 +417,7 @@ namespace ai
     //   而 bot AI 的更新间隔默认是 1 秒（`RandomBotUpdateInterval`）—— 打副本时反应太慢。
     //   这里只回答"最近有没有 bot 在战斗"，由管理器据此把更新间隔切到更短的值。
     // Uses the current healer patient set and the same projected-health triage.
+    float HealingTargetRange(Player* bot);
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
     bool RecentCombatBot();
     bool Tick(PlayerbotAI* ai);
