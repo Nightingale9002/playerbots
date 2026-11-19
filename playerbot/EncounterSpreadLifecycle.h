@@ -48,14 +48,15 @@ namespace ai { namespace spread {
     // preparation request-token change, a configuration refresh, a moved anchor
     // or a changed party are not new scopes. solved reports whether the last
     // attempt produced Status::Solved; builtAt is when that attempt finished.
-    // Only a solved plan is frozen. A failed plan waits PlanRetryMs from its last
-    // attempt before the same scope may be solved again.
+    // Other profiles retry a failed plan after PlanRetryMs. An explicit
+    // singleAttempt policy keeps a failed result until a new pull/reset.
     inline PlanStep NextStep(PlanGate const& gate, bool sameScope, bool solved,
-        uint32_t builtAt, uint32_t now)
+        uint32_t builtAt, uint32_t now,bool singleAttempt=false)
     {
         if (!sameScope) return PlanStep::Build;
         if (solved) return PlanStep::Frozen;
         if (!gate.built) return PlanStep::Build;
+        if (singleAttempt) return PlanStep::Wait;
         return uint32_t(now - builtAt) >= PlanRetryMs ? PlanStep::Retry : PlanStep::Wait;
     }
     // How a cached plan relates to the current world context. Pure so the ownership

@@ -2,6 +2,7 @@
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpreadLifecycle.h"
 #include "playerbot/GroundPacking.h"
+#include "playerbot/SlotDistribution.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -432,8 +433,9 @@ namespace ai { namespace spread {
         // by MaxLatticeLayouts), hex rows, <=2048 points per layout before any map
         // check. 0.5 spacing / 0.5 row-step translations put rows and columns into
         // narrow corridors and wall pockets that centre rotations leave empty.
-        cfg.spacing=PackSpacing(rule);cfg.phases=3;cfg.phaseStepDeg=20;
-        cfg.translations=4;cfg.maxPoints=2048;
+        cfg.spacing=PackSpacing(rule);
+        cfg.phases=profile.layout.slotFirst?1u:3u;cfg.phaseStepDeg=20;
+        cfg.translations=profile.layout.slotFirst?1u:4u;cfg.maxPoints=2048;
         audit.spacing=cfg.spacing;audit.phaseStepDeg=cfg.phaseStepDeg;
         auto admit=[&](Point& p)->bool
         {
@@ -472,7 +474,7 @@ namespace ai { namespace spread {
         cfg.radiusMax=rule.radiusMax-rule.arrivalTolerance;
         cfg.preferredRadius=profile.preferredRadius;
         cfg.spacing=PackSpacing(rule);
-        cfg.phases=3;cfg.maxPoints=256;
+        cfg.phases=profile.layout.slotFirst?1u:3u;cfg.maxPoints=256;
         auto admit=[&](Point& p)->bool
         {
             p.footprint=footprint;
@@ -698,7 +700,7 @@ namespace ai { namespace spread {
         };
         Rule solveRule=profile.geometry;
         if(profile.layout.unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
-        unsigned const attempts=(groundPacked||splitOuterPacked)?unsigned(trialPools.size()):1u;
+        unsigned const attempts=profile.layout.slotFirst?1u:(groundPacked||splitOuterPacked)?unsigned(trialPools.size()):1u;
         // Routes one pool, builds its per-member domains, then runs the unchanged
         // Solve()/covered() pair. SolveTrials() invokes this in order with a share
         // of the single configured budget; the total is never multiplied by the
@@ -755,23 +757,94 @@ namespace ai { namespace spread {
                 }
             }
             selectedRoutes.clear();
-            std::vector<std::vector<Candidate>> innerDomains,outerDomains;
-            if(profile.layout.overflowOnly)
-                for(std::size_t i=0;i<candidates.size();++i)
-                    (profile.layout.IsInner(partypos::RoleOf(movable[i],boss))?innerDomains:outerDomains).push_back(candidates[i]);
-            SlotDemand const innerDemand=BuildSlotDemand(innerDomains,profile.geometry.maxAffected);
-            SlotDemand const outerDemand=BuildSlotDemand(outerDomains,profile.geometry.maxAffected);
-            auto slotAllowed=[&](std::vector<Point> const& chosen,Point const& point)
+            Result r;
+            if(!profile.layout.slotFirst)
+                r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered);
+            else
             {
-                return !profile.layout.overflowOnly || (innerDemand.Allows(chosen,point) && outerDemand.Allows(chosen,point));
-            };
-            if(profile.layout.overflowOnly)
-                sLog.outError("[SPREAD-SLOT-DEMAND] inst=%u entry=%u pool=%u n=%u inner_members=%u inner_slots=%u inner_overflow=%u outer_members=%u outer_slots=%u outer_overflow=%u",
-                    bot->GetInstanceId(),plan.entry,pool,profile.geometry.maxAffected,
-                    unsigned(innerDemand.tags.size()),unsigned(innerDemand.seats.size()),innerDemand.overflow,
-                    unsigned(outerDemand.tags.size()),unsigned(outerDemand.seats.size()),outerDemand.overflow);
-            Result r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered,slotAllowed);
-            if(r.status==Status::Solved && (groundPacked||splitOuterPacked))
+                // Construct a normal, mutually supportable set once. Every seat
+                // may receive a healer later, so coverage is a property of the
+                // frozen formation rather than a full-roster search condition.
+                float supportRange=profile.healerMemberRangeMax>0?profile.healerMemberRangeMax:100.0f;
+                for(auto const& edge:supportRanges)supportRange=std::min(supportRange,edge.second);
+                if(!magicRanges.empty())
+                {
+                    float magicRange=0;
+                    for(auto const& provider:magicRanges)magicRange=std::max(magicRange,provider.second);
+                    supportRange=std::min(supportRange,magicRange);
+                }
+                auto normalPair=[&](Point const& a,Point const& b)
+                {
+                    return Distance(a,b)+2*solveRule.arrivalTolerance<supportRange
+                        && bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false);
+                };
+                std::vector<Point> innerPool,outerPool;
+                std::vector<std::vector<Candidate>> innerDomains,outerDomains;
+                std::vector<std::size_t> innerIds,outerIds;
+                for(std::size_t i=0;i<candidates.size();++i)
+                {
+                    bool const inner=profile.layout.IsInner(partypos::RoleOf(movable[i],boss));
+                    (inner?innerDomains:outerDomains).push_back(candidates[i]);
+                    (inner?innerIds:outerIds).push_back(i);
+                    auto& points=inner?innerPool:outerPool;
+                    for(auto const& candidate:candidates[i])
+                        if(std::none_of(points.begin(),points.end(),[&](Point const& p){return Distance(p,candidate.point)<=0.01f;}))points.push_back(candidate.point);
+                }
+                auto innerSeats=NormalSlots(innerPool,plan.anchor,solveRule,fixed,normalPair);
+                auto outerFixed=fixed;outerFixed.insert(outerFixed.end(),innerSeats.begin(),innerSeats.end());
+                auto outerSeats=NormalSlots(outerPool,plan.anchor,solveRule,outerFixed,normalPair);
+                // Both sets are now frozen. Per-member route checks cannot add,
+                // remove or rebuild a normal seat, and matching is run once.
+                auto assign=[&](std::vector<std::vector<Candidate>> const& domains,std::vector<Point> const& seats,std::vector<std::size_t> const& ids)
+                {
+                    return DistributeSlots(domains,seats,solveRule.maxCoincident,[&](std::size_t member,Point const& p)
+                    {
+                        std::size_t const i=ids[member];
+                        std::size_t index=0;
+                        for(;index<candidates[i].size();++index)if(Distance(candidates[i][index].point,p)<=0.01f)break;
+                        auto const key=std::make_tuple(attempt,p.tag,index);
+                        auto found=routeResults.find(key);
+                        if(found==routeResults.end())
+                        {
+                            Movement::PointsArray path;float cost=0;
+                            bool const ok=Route(players.at(p.tag),p,path,cost,solveRule.arrivalTolerance);
+                            found=routeResults.emplace(key,ok).first;
+                            if(ok)validatedRoutes[key]=std::move(path);
+                        }
+                        return found->second;
+                    });
+                };
+                std::size_t const edges=innerDomains.size()*innerSeats.size()+outerDomains.size()*outerSeats.size();
+                if(edges>budget)
+                {
+                    Result limited;limited.status=Status::BudgetExceeded;
+                    sLog.outError("[SPREAD-SLOT-FIRST] inst=%u entry=%u generation_runs=1 allocation_runs=0 required_edges=%u budget=%u status=%u",
+                        bot->GetInstanceId(),plan.entry,unsigned(edges),unsigned(budget),unsigned(limited.status));
+                    return limited;
+                }
+                Result const inner=assign(innerDomains,innerSeats,innerIds);
+                Result const outer=assign(outerDomains,outerSeats,outerIds);
+                r.visited=inner.visited+outer.visited;
+                r.status=inner.status!=Status::Solved?inner.status:outer.status;
+                if(r.status==Status::Solved)
+                {
+                    r.slots.resize(candidates.size());
+                    for(std::size_t i=0;i<innerIds.size();++i)r.slots[innerIds[i]]=inner.slots[i];
+                    for(std::size_t i=0;i<outerIds.size();++i)r.slots[outerIds[i]]=outer.slots[i];
+                    bool valid=Compatible(r.slots,plan.anchor,solveRule);
+                    for(std::size_t i=0;i<r.slots.size() && valid;++i)
+                    {
+                        for(Point const& p:fixed)if(!pairAllowed(r.slots[i],p))valid=false;
+                        for(std::size_t j=0;j<i;++j)if(!pairAllowed(r.slots[i],r.slots[j]))valid=false;
+                    }
+                    if(!valid || !covered(r.slots)){r.status=Status::NoSolution;r.slots.clear();}
+                }
+                pack.constructed=outerSeats.size();pack.usable=outerSeats.size();pack.pool=outerSeats;pack.chosenPool=pool;
+                sLog.outError("[SPREAD-SLOT-FIRST] inst=%u entry=%u generation_runs=1 allocation_runs=1 n=%u inner_members=%u inner_slots=%u outer_members=%u outer_slots=%u max_occupants=%u assignment_edges=%u status=%u",
+                    bot->GetInstanceId(),plan.entry,profile.geometry.maxAffected,unsigned(innerIds.size()),unsigned(innerSeats.size()),
+                    unsigned(outerIds.size()),unsigned(outerSeats.size()),solveRule.maxCoincident,unsigned(r.visited),unsigned(r.status));
+            }
+            if(r.status==Status::Solved && (groundPacked||splitOuterPacked) && !profile.layout.slotFirst)
             {
                 // Audit the layout that actually produced the assignment; on a
                 // solved plan capacity/usable describe that construction so
@@ -1040,7 +1113,7 @@ namespace ai { namespace spread {
         scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
         scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=plan.gate.scope.request;
         bool const sameScope=plan.gate.scope.SamePull(scope);
-        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now);
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now,plan.profile.layout.slotFirst);
         if(step==PlanStep::Build || step==PlanStep::Retry)
         {
             // Retrying one scope keeps its rejected-route pruning; a new pull starts
@@ -1098,7 +1171,7 @@ namespace ai { namespace spread {
             std::lock_guard<std::mutex> lock(team->mutex);
             Plan& plan=team->plan;
             bool const sameScope=plan.gate.scope.SamePull(scope);
-            PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime());
+            PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst);
             if(step==PlanStep::Frozen)
             {
                 plan.gate.latched=true;
@@ -1119,7 +1192,7 @@ namespace ai { namespace spread {
         std::lock_guard<std::mutex> lock(team->mutex);
         Plan& plan=team->plan;
         bool const sameScope=plan.gate.scope.SamePull(scope);
-        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime());
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst);
         if(step==PlanStep::Frozen)
         {
             plan.gate.latched=true;
