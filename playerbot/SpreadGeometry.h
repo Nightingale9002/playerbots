@@ -115,10 +115,15 @@ namespace ai { namespace spread {
     };
     // Candidate order encodes movement preference. Backtracking avoids greedy
     // assignment failures; budget exhaustion is explicitly distinct from no solution.
+    // Default budget: the earlier 20000 exhausted on 8-9 member Karazhan rosters
+    // (first leaf alone required 21015-30011 visited), so the default is raised to
+    // 200000. A larger budget never turns BudgetExceeded into NoSolution: visited
+    // still counts every surviving-domain probe.
+    constexpr std::size_t DefaultBudget = 200000;
     struct AcceptComplete { bool operator()(std::vector<Point> const&) const { return true; } };
     template<class PairAllowed,class CompleteAllowed=AcceptComplete>
     Result Solve(std::vector<std::vector<Candidate>> candidates, Point center, Rule const& rule,
-        std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=20000,
+        std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=DefaultBudget,
         CompleteAllowed completeAllowed=CompleteAllowed())
     {
         Result result;

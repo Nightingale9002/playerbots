@@ -18,7 +18,9 @@ namespace ai { namespace spread {
         float dpsBossRangeMax=0, healerMemberRangeMax=0;
         bool local=false, pairLos=false;
         float preferredRadius=20, replanDistance=3, sampleStep=2;
-        uint32 moveMask=28, countMask=28, budget=20000;
+        // 200000 is the raised default for shared ground packing. Operator rows
+        // keep their own value; ValidProfile only bounds it.
+        uint32 moveMask=28, countMask=28, budget=200000;
         bool operator==(Profile const& b) const
         {
             Rule const& a=geometry; Rule const& c=b.geometry;
@@ -44,7 +46,7 @@ namespace ai { namespace spread {
             && std::isfinite(p.sampleStep) && p.sampleStep>=0.5f && p.sampleStep<=5
             && p.geometry.radiusMax<=100 && p.moveMask && !(p.moveMask & ~31u)
             && !(p.countMask & ~31u) && (p.countMask&p.moveMask)==p.moveMask
-            && p.budget>=1 && p.budget<=100000
+            && p.budget>=1 && p.budget<=1000000
             && std::isfinite(p.dpsBossRangeMax) && p.dpsBossRangeMax>=0 && p.dpsBossRangeMax<=100
             && std::isfinite(p.healerMemberRangeMax) && p.healerMemberRangeMax>=0 && p.healerMemberRangeMax<=100
             && (!p.local || (p.geometry.pairDistanceMax>0 && p.pairLos) || p.healerMemberRangeMax>0);
@@ -68,7 +70,7 @@ namespace ai { namespace spread {
             "min_separation,bounce_distance,cone_angle_deg,cone_range,max_affected,pair_distance_max,"
             "move_role_mask,count_role_mask,pair_los,arrival_tolerance,replan_distance,sample_step,search_budget,center_set,center_x,center_y,center_z,tank_bearing_deg,boss_tolerance,dps_boss_range_max,healer_member_range_max "
             "FROM ai_playerbot_spread_rule WHERE enabled=1 "
-            "UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,20000,1,0,0,0,0,2,0,0");
+            "UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,200000,1,0,0,0,0,2,0,0");
         if (!rows) return snapshot;
         std::map<std::pair<uint32,uint32>,Profile> next;
         do

@@ -1,11 +1,13 @@
 #pragma once
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpreadLifecycle.h"
+#include "playerbot/GroundPacking.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "MotionGenerators/PathFinder.h"
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <set>
 
@@ -158,10 +160,19 @@ namespace ai { namespace spread {
     // Endpoint geometry, personal spell reach, and healer coverage are hard filters.
     // Returns 0 when accepted, otherwise the index of the filter that rejected the
     // point so candidate generation can be diagnosed instead of guessed at.
-    inline unsigned Endpoint(Player* member,Unit* boss,Point& p,Profile const& profile,std::vector<Player*> const& patients)
+    // worldValidated skips the map checks a shared ground-packing pool already
+    // proved for this exact point (terrain height, body clearance, centre LOS and
+    // hazards); role radial/shape, spell reach and healer coverage always run.
+    inline unsigned Endpoint(Player* member,Unit* boss,Point& p,Profile const& profile,std::vector<Player*> const& patients,bool worldValidated=false)
     {
         Map* map=member->GetMap();
-        if(!partypos::TerrainOK(map,member->GetPositionZ(),p.x,p.y,p.z)) return 1;
+        if(!worldValidated)
+        {
+            if(!partypos::TerrainOK(map,member->GetPositionZ(),p.x,p.y,p.z)) return 1;
+            if(!ClearBody(map,p)) return 3;
+            if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,profile.center.x,profile.center.y,profile.center.z+1.5f,false)) return 4;
+            if(!partypos::SafeFromHazards(member,p.x,p.y)) return 5;
+        }
         uint8 const role=partypos::RoleOf(member,boss);
         bool const inner=profile.layout.IsInner(role);
         Rule radial=profile.geometry;
@@ -171,9 +182,6 @@ namespace ai { namespace spread {
             radial.radiusMax=member->GetCombinedCombatReach(boss,true)-0.1f;
         }
         if(!InRange(p,profile.center,radial)) return 2;
-        if(!ClearBody(map,p)) return 3;
-        if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,profile.center.x,profile.center.y,profile.center.z+1.5f,false)) return 4;
-        if(!partypos::SafeFromHazards(member,p.x,p.y)) return 5;
         auto reachable=[&](Unit* target,uint8 role)
         {
             Point position=profile.center;
@@ -301,6 +309,31 @@ namespace ai { namespace spread {
         }
         return result;
     }
+    // Turns the shared ground-packing pool into one member's ordered domain.
+    // Hard admission is the same Endpoint() as Candidates(), but the points are
+    // already map-proved (terrain/body/centre-LOS/hazard) and shared by the group,
+    // so the solver sees a small pool of real slots instead of ~700 samples.
+    inline std::vector<Candidate> CandidatesFromPool(Player* member,Unit* boss,Profile const& profile,
+        std::vector<Player*> const& all,std::vector<Point> const& pool,Reject& stats,
+        std::function<bool(Point const&)> const& rejectedRoute,std::vector<unsigned>* support=nullptr)
+    {
+        Point const current=At(member);
+        std::vector<Candidate> domain;
+        for(std::size_t s=0;s<pool.size();++s)
+        {
+            Point p=pool[s];
+            p.footprint=current.footprint;p.tag=current.tag;
+            ++stats.total;
+            if(rejectedRoute(p)){++stats.stage[7];continue;}
+            unsigned const stage=Endpoint(member,boss,p,profile,all,true);
+            if(stage){++stats.stage[stage];continue;}
+            float cost=Distance(p,current);
+            if(partypos::RoleOf(member,boss)==partypos::ROLE_HEALER)cost+=50*Distance(p,profile.center);
+            domain.push_back({p,cost});
+            if(support)++(*support)[s];
+        }
+        return domain;
+    }
     // Groups the current party into movable members, fixed constraints and the
     // full roster. No locks and no plan mutation.
     inline void Gather(Player* bot,Unit* boss,Profile const& profile,Unit* preparedBoss,
@@ -345,6 +378,106 @@ namespace ai { namespace spread {
             anchor.admitted=false; // Slot() must validate the endpoint again.
         }
     }
+    // Audit for the shared ground-packing path. Every value is a real count:
+    // constructed capacity is the number of slots that survived ground, body,
+    // LOS, hazard and full-route admission and clear the fixed members' seats.
+    // It is not an area estimate and not the number of sampled points.
+    struct PackAudit
+    {
+        std::size_t generated=0,admitted=0,routed=0,routeRejected=0,fixedBlocked=0;
+        std::size_t constructed=0,usable=0; // best pool actually tried (constructed)
+        std::size_t terrain=0,radius=0,body=0,losCenter=0,hazard=0;
+        unsigned phases=0,translations=0,layouts=0;
+        unsigned chosenPhase=0,chosenTranslation=0; // best generated layout (audit)
+        unsigned chosenPool=0,pools=0,attempts=0;   // solver trial bookkeeping
+        float chosenAngleDeg=0,spacing=0,phaseStepDeg=0;
+        std::vector<std::size_t> phaseAdmitted,layoutAdmitted;
+        std::vector<std::size_t> poolCapacity,poolUsable;
+        std::vector<Point> pool;
+        std::vector<unsigned> support;
+    };
+    // Generates the bounded rotation × translation layouts for the shared
+    // ground-packing path and records the generation/admission audit. Routing is
+    // deliberately not done here: a layout is only routed when the solver tries
+    // its pool, so extra phases cost bounded generation, not extra pathfinding.
+    inline PackResult BuildGroundLayouts(Player* bot,Unit* boss,Profile const& profile,
+        std::vector<Player*> const& movable,PackAudit& audit)
+    {
+        Map* map=bot->GetMap();
+        Point const center=profile.center;
+        Rule const& rule=profile.geometry;
+        // Body clearance is proved once with the largest movable footprint, so a
+        // smaller member disk at the same slot is already covered.
+        float footprint=0;
+        for(Player* member:movable)footprint=std::max(footprint,member->GetObjectBoundingRadius());
+        LatticeConfig cfg;
+        // LatticeConfig carries the valid band: InRange needs d-tol >= radiusMin
+        // and d+tol <= radiusMax, so shrink by the arrival tolerance up front.
+        cfg.radiusMin=rule.radiusMin+rule.arrivalTolerance;
+        cfg.radiusMax=rule.radiusMax-rule.arrivalTolerance;
+        // Bounded generation: 3 rotations × 4 sub-cell translations (product capped
+        // by MaxLatticeLayouts), hex rows, <=2048 points per layout before any map
+        // check. 0.5 spacing / 0.5 row-step translations put rows and columns into
+        // narrow corridors and wall pockets that centre rotations leave empty.
+        cfg.spacing=PackSpacing(rule);cfg.phases=3;cfg.phaseStepDeg=20;
+        cfg.translations=4;cfg.maxPoints=2048;
+        audit.spacing=cfg.spacing;audit.phaseStepDeg=cfg.phaseStepDeg;
+        auto admit=[&](Point& p)->bool
+        {
+            p.footprint=footprint;
+            float ground=0;
+            if(!partypos::TerrainOK(map,center.z,p.x,p.y,ground)){++audit.terrain;return false;}
+            p.z=ground;
+            if(!InRange(p,center,rule)){++audit.radius;return false;}
+            if(!ClearBody(map,p)){++audit.body;return false;}
+            if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,center.x,center.y,center.z+1.5f,false)){++audit.losCenter;return false;}
+            if(!partypos::SafeFromHazards(bot,p.x,p.y)){++audit.hazard;return false;}
+            return true;
+        };
+        PackResult packed=BuildPackedSlots(center,cfg,admit);
+        audit.generated=packed.generated;audit.admitted=packed.admitted;
+        audit.phases=packed.phases;audit.translations=packed.translations;audit.layouts=packed.layouts;
+        audit.chosenPhase=packed.chosenPhase;audit.chosenTranslation=packed.chosenTranslation;
+        audit.chosenAngleDeg=packed.chosenAngleDeg;
+        audit.phaseAdmitted=packed.phaseAdmitted;audit.layoutAdmitted=packed.layoutAdmitted;
+        return packed;
+    }
+    // Routes each admitted slot once from its nearest movable member and drops
+    // slots that collide with a fixed member's real seat. This is only the pool
+    // prefilter: the original covered() predicate still re-routes the slot from
+    // the member actually assigned to it. A route from the nearest member is not
+    // treated as proof that every member can reach the slot.
+    inline std::vector<Point> RouteGroundPool(Player* bot,Unit* boss,Profile const& profile,
+        std::vector<Player*> const& movable,std::vector<Point> const& fixed,
+        std::vector<Point> const& admitted,PackAudit& audit)
+    {
+        Rule const& rule=profile.geometry;
+        std::vector<Point> routed;
+        routed.reserve(admitted.size());
+        for(Point const& slot:admitted)
+        {
+            Player* nearest=nullptr;float best=0;
+            for(Player* member:movable)
+            {
+                float const d=Distance(At(member),slot);
+                if(!nearest || d<best){nearest=member;best=d;}
+            }
+            if(!nearest)continue;
+            Movement::PointsArray path;float cost=0;char const* failure=nullptr;
+            if(!Route(nearest,slot,path,cost,rule.arrivalTolerance,&failure))
+            {
+                ++audit.routeRejected;
+                if(std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[SPREAD-PACK-ROUTE] inst=%u guid=%u x=%.3f y=%.3f z=%.3f reason=%s",
+                        bot->GetInstanceId(),nearest->GetGUIDLow(),slot.x,slot.y,slot.z,failure?failure:"route");
+                continue;
+            }
+            ++audit.routed;
+            if(!SeparatedFromFixed(slot,fixed,rule)){++audit.fixedBlocked;continue;}
+            routed.push_back(slot);
+        }
+        return routed;
+    }
     // Produces one shared assignment. Movement is deliberately separate so hazard,
     // control and phase ownership can suspend a member without replanning everyone.
     // Caller holds team.mutex.
@@ -365,12 +498,30 @@ namespace ai { namespace spread {
                 if(rejected.tag==point.tag && Distance(rejected,point)<0.001f)return true;
             return false;
         };
-        for(std::size_t i=0;i<movable.size();++i)
+        // Local/distance profiles (Curator) use bounded ground-packed layouts.
+        // The ring/split layouts (Maiden 3+7) keep their per-member candidates.
+        bool const groundPacked=profile.local && !profile.layout.unified;
+        PackAudit pack;
+        std::vector<std::vector<Point>> trialPools; // generated once, routed per attempt
+        if(groundPacked)
         {
-            auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
-            domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
-            candidates.push_back(std::move(domain));
+            PackResult const packed=BuildGroundLayouts(bot,boss,profile,movable,pack);
+            // The greedy union first keeps the previous single-pool behaviour and
+            // its maximum constructed capacity; individual generated layouts
+            // follow. The union can drop a legal slot because it conflicts with a
+            // point from an earlier layout, so it is not a superset of every
+            // layout and a match failure on it says nothing about the others.
+            // Bounded pool count; SolveTrials() shares the one configured budget.
+            trialPools=PackTrialPools(packed,4);
+            pack.pools=unsigned(trialPools.size());
         }
+        else
+            for(std::size_t i=0;i<movable.size();++i)
+            {
+                auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
+                domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
+                candidates.push_back(std::move(domain));
+            }
         std::map<unsigned,bool> healer;
         std::map<unsigned,Player*> players;
         for(Player* member:all)
@@ -407,8 +558,9 @@ namespace ai { namespace spread {
             return !(profile.pairLos || healEdge)
                 || bot->GetMap()->IsInLineOfSight(a.x,a.y,a.z+1.5f,b.x,b.y,b.z+1.5f,false);
         };
-        std::map<std::pair<unsigned,std::size_t>,bool> routeResults;
-        std::map<std::pair<unsigned,std::size_t>,Movement::PointsArray> validatedRoutes;
+        unsigned attempt=0; // trial pool currently being solved (route cache key)
+        std::map<std::tuple<unsigned,unsigned,std::size_t>,bool> routeResults;
+        std::map<std::tuple<unsigned,unsigned,std::size_t>,Movement::PointsArray> validatedRoutes;
         std::map<uint32,Movement::PointsArray> selectedRoutes;
         auto covered=[&](std::vector<Point> const& assignment)
         {
@@ -416,13 +568,15 @@ namespace ai { namespace spread {
             {
                 Point const& p=assignment[i];
                 // Cache by exact candidate, not only by member/assignment index.
+                // The attempt is part of the key: a later pool may reuse the same
+                // index for a different point.
                 std::size_t candidateIndex=0;
                 for(;candidateIndex<candidates[i].size();++candidateIndex)
                 {
                     Point const& c=candidates[i][candidateIndex].point;
                     if(c.x==p.x && c.y==p.y && c.z==p.z)break;
                 }
-                auto const cacheKey=std::make_pair(p.tag,candidateIndex);
+                auto const cacheKey=std::make_tuple(attempt,p.tag,candidateIndex);
                 auto found=routeResults.find(cacheKey);
                 if(found==routeResults.end())
                 {
@@ -458,8 +612,90 @@ namespace ai { namespace spread {
         };
         Rule solveRule=profile.geometry;
         if(profile.layout.unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
-        Result const result=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,profile.budget,covered);
+        unsigned const attempts=groundPacked?unsigned(trialPools.size()):1u;
+        // Routes one pool, builds its per-member domains, then runs the unchanged
+        // Solve()/covered() pair. SolveTrials() invokes this in order with a share
+        // of the single configured budget; the total is never multiplied by the
+        // number of layouts.
+        auto solvePool=[&](unsigned pool,std::size_t budget)->Result
+        {
+            attempt=pool;
+            std::vector<Point> routed;
+            std::vector<unsigned> support;
+            std::size_t usable=0; // slots with at least one member domain (audit)
+            if(groundPacked)
+            {
+                routed=RouteGroundPool(bot,boss,profile,movable,fixed,trialPools[pool],pack);
+                support.assign(routed.size(),0);
+                // Per-attempt admission histogram: only this pool's domain build
+                // is reported, not a sum over layouts that were never solved.
+                rejects.assign(movable.size(),Reject());
+                candidates.assign(movable.size(),{});
+                for(std::size_t i=0;i<movable.size();++i)
+                    candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
+                usable=0;
+                for(unsigned count:support)if(count)++usable;
+                pack.poolCapacity.push_back(routed.size());
+                pack.poolUsable.push_back(usable);
+                // Capacity evidence is the best pool actually tried, not the raw
+                // lattice point count and not a union of overlapping phases.
+                if(routed.size()>pack.constructed || (routed.size()==pack.constructed && usable>pack.usable))
+                {
+                    pack.constructed=routed.size();pack.usable=usable;
+                    pack.pool=routed;pack.support=support;pack.chosenPool=pool;
+                }
+            }
+            selectedRoutes.clear();
+            Result r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered);
+            if(r.status==Status::Solved && groundPacked)
+            {
+                // Audit the layout that actually produced the assignment; on a
+                // solved plan capacity/usable describe that construction so
+                // matched is never compared against a different pool's capacity.
+                pack.constructed=routed.size();pack.usable=usable;
+                pack.pool=routed;pack.support=support;pack.chosenPool=pool;
+            }
+            return r;
+        };
+        TrialOutcome const trial=SolveTrials(attempts,profile.budget,solvePool);
+        Result const& result=trial.result;
         plan.status=result.status;
+        if(groundPacked)
+        {
+            // Distinguish a genuinely short ground pack from role/coverage matching
+            // failure: capacity/usable are constructed slot counts, not area math.
+            // A match failure on every tried construction is reported as such; it
+            // is not a global NoSolution claim. An attempt cut off by the shared
+            // budget stays BudgetExceeded instead of being flattened into NoSolution.
+            char const* reason="solved";
+            if(result.status!=Status::Solved)
+            {
+                if(pack.constructed<movable.size())reason="capacity_short";
+                else if(pack.usable<movable.size())reason="usable_short";
+                else if(trial.budgetExhausted)reason="match_unresolved_budget";
+                else reason="constructed_unmatched";
+            }
+            if(trial.attempts>1)
+                for(unsigned a=0;a<trial.attempts;++a)
+                    sLog.outError("[SPREAD-PACK-POOL] inst=%u entry=%u pool=%u points=%u usable=%u status=%u visited=%u budget=%u",
+                        bot->GetInstanceId(),plan.entry,a,
+                        a<pack.poolCapacity.size()?uint32(pack.poolCapacity[a]):0u,
+                        a<pack.poolUsable.size()?uint32(pack.poolUsable[a]):0u,
+                        uint32(trial.status[a]),uint32(trial.visitedPerPool[a]),uint32(trial.budgetPerPool[a]));
+            sLog.outError("[SPREAD-PACK] map=%u inst=%u entry=%u layout=local required=%u fixed=%u generated=%u phases=%u translations=%u layouts=%u phaseStepDeg=%.1f chosenPhase=%u chosenTranslation=%u chosenAngleDeg=%.1f spacing=%.2f admitted=%u terrain=%u radius=%u body=%u los_center=%u hazard=%u routed=%u route_rejected=%u fixed_blocked=%u capacity=%u capacity_kind=constructed usable=%u matched=%u status=%u visited=%u budget=%u pools=%u attempts=%u chosenPool=%u reason=%s",
+                plan.gate.scope.map,plan.gate.scope.instance,plan.entry,uint32(movable.size()),uint32(fixed.size()),
+                uint32(pack.generated),pack.phases,pack.translations,pack.layouts,pack.phaseStepDeg,
+                pack.chosenPhase,pack.chosenTranslation,pack.chosenAngleDeg,pack.spacing,
+                uint32(pack.admitted),uint32(pack.terrain),uint32(pack.radius),uint32(pack.body),uint32(pack.losCenter),
+                uint32(pack.hazard),uint32(pack.routed),uint32(pack.routeRejected),uint32(pack.fixedBlocked),
+                uint32(pack.constructed),uint32(pack.usable),uint32(result.status==Status::Solved?result.slots.size():0),
+                uint32(result.status),uint32(result.visited),profile.budget,pack.pools,trial.attempts,pack.chosenPool,reason);
+            if(std::getenv("BOT_KARA_AUDIT"))
+                for(std::size_t s=0;s<pack.pool.size();++s)
+                    sLog.outError("[SPREAD-PACK-SLOT] inst=%u index=%u x=%.3f y=%.3f z=%.3f support=%u",
+                        bot->GetInstanceId(),uint32(s),pack.pool[s].x,pack.pool[s].y,pack.pool[s].z,
+                        s<pack.support.size()?pack.support[s]:0u);
+        }
         if(result.status!=Status::Solved && std::getenv("BOT_KARA_AUDIT"))
         {
             static std::set<std::pair<uint32,uint32>> diagnosed;
