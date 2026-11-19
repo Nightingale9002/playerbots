@@ -347,6 +347,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         // 过期时间给足：动态对象本身消失时 Hazard::IsValid() 会失败并被自动清掉，
         //   Hazard 构造里的 expirationTime 参数是**相对秒数**（内部会 + time(0)）。
         Hazard hazard(circle.center, 15, circle.radius, true);
+        hazard.SetKind(hazard::HazardKind::GroundAoe);
 
         // 这里是 static 成员函数，SET_AI_VALUE 宏依赖类内的 `context` 成员 ⇒ 必须显式取 context。
         ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
@@ -399,7 +400,10 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     radius = std::max(radius, GetSpellRadius(r));
             }
             if (radius <= 0.0f) continue;
-            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", Hazard(guid, 2, radius));
+            // [统一危险模型 2026-11-20] 炸弹 GO = 地面 AOE，半径取爆炸半径（不是更小的触发半径）。
+            Hazard bombHazard(guid, 2, radius);
+            bombHazard.SetKind(hazard::HazardKind::GroundAoe);
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", bombHazard);
             ++registered;
         }
     }
@@ -419,6 +423,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                 continue;
 
             Hazard hazard(WorldPosition(u), 15, h.radius);
+            hazard.SetKind(hazard::HazardKind::GroundAoe);
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
             break;
@@ -473,7 +478,11 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                 }
             }
             if (radius <= 0.0f) continue;
+            // [统一危险模型 2026-11-20] 这是"怪身上的自光环 AoE"（Disease Cloud/Whirlwind 这类）：
+            //   kind=SelfAuraAoe 且 spell=光环 id —— 坦克 soak 规则只对这一条生效。
             Hazard hazard(enemy->GetObjectGuid(), 2, radius, aura->Id);
+            hazard.SetKind(hazard::HazardKind::SelfAuraAoe);
+            hazard.SetSpell(aura->Id);
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
         }

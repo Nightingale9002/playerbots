@@ -245,7 +245,10 @@ public:
     GlyphPrioritySpecMap glyphPriorityMap[MAX_CLASSES];
     bool gearProgressionSystemEnabled;
     uint32 gearProgressionSystemItemLevels[MAX_GEAR_PROGRESSION_LEVEL][2];
-    int32 gearProgressionSystemItems[MAX_GEAR_PROGRESSION_LEVEL][MAX_CLASSES][4][SLOT_EMPTY];
+    // [FIXED-GEAR 2026-11-19 站长口径] 原 gearProgressionSystemItems[phase][class][spec][slot]
+    //   已删除：逐槽位的固定装备 id 改成单一数据源 characters.ai_playerbot_fixed_gear，
+    //   由 playerbot::FindFixedGearLoadout() 读（见 FixedGearLoadouts.h / BotSpecialization.cpp）。
+    //   AiPlayerbot.GearProgressionSystem.{phase}.{class}.{spec}.{slot} 这些键从此不再被读取。
     std::string commandPrefix, commandSeparator;
 
     // [.bot 命令闸门 2026-10-17 站长口径] 非 GM（gmlevel < SEC_GAMEMASTER）玩家的 bot 命令黑/白名单。

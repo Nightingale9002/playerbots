@@ -3,6 +3,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/HazardModel.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -67,6 +68,21 @@ namespace castavoid
         return state;
     }
 
+    // [统一危险模型 2026-11-20] "一个候选源是否构成 CastAoe 危险"的唯一定义。
+    //   castavoid::Tick 与 hazard::BuildHazards() 共用，避免两份判据漂移。
+    inline bool AddCastSource(Player* bot, Unit* source, std::vector<Rule> const& rules,
+        std::set<ObjectGuid>& seen, std::vector<Threat>& threats)
+    {
+        if (!bot || !source || !source->IsInWorld() || !source->IsAlive() || !source->IsInMap(bot)
+            || !source->IsWithinDistInMap(bot, 80.0f) || !sServerFacade.IsHostileTo(bot, source)
+            || !partypos::EngagedByParty(bot, source)
+            || !seen.insert(source->GetObjectGuid()).second) return false;
+        bool added = false;
+        for (Rule const& rule : rules)
+            if (partypos::LiveMechanicCast(source, rule.spell)) { threats.push_back({ source, rule }); added = true; }
+        return added;
+    }
+
     // Match Spell::CheckTarget's LOS origin/height and ignore-M2 policy.
     // Source-area spells use the victim's collision height at BOTH ends;
     // caster-to-unit LOS can claim cover that their damage ray does not have.
@@ -123,19 +139,25 @@ namespace castavoid
         return checked;
     }
 
+    // 半径口径统一在 hazard 模型里（CastHazard 建半径 + Reach 补 2 码余量），
+    //   与原 HazardAvoidanceRadius(bot, rule.radius + leeway + bot 身位) 逐值相等。
     inline float AvoidanceRadius(Player* bot, Threat const& threat)
     {
-        float const leeway = threat.source->IsMoving() && !threat.source->IsWalking() ? AOE_LEEWAY : 0.0f;
-        return partypos::HazardAvoidanceRadius(bot, threat.rule.radius + leeway + bot->GetObjectBoundingRadius());
+        hazard::Hazard model;
+        if (!hazard::CastHazard(bot, threat.source, threat.rule.spell, threat.rule.radius, model))
+            return threat.rule.radius;
+        return hazard::Reach(model);
     }
 
     inline bool SafeAt(Player* bot, std::vector<Threat> const& threats, float x, float y, float z)
     {
         for (Threat const& t : threats)
         {
-            float const dx = x - t.source->GetPositionX(), dy = y - t.source->GetPositionY(), dz = z - t.source->GetPositionZ();
-            float const radius = AvoidanceRadius(bot, t);
-            if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+            hazard::Hazard model;
+            if (!hazard::CastHazard(bot, t.source, t.rule.spell, t.rule.radius, model)) continue;
+            if (!hazard::HazardBlocks(bot, model, x, y, z)) continue;
+            // 断视线（break_los）豁免需要活的 Spell 目标解析，只能留在 castavoid 内；
+            //   它是"覆盖 = 安全"的负向豁免，与几何/角色判定正交。
             if (t.rule.cover && SpellCovered(bot, t, x, y, z)) continue;
             return false;
         }
@@ -396,12 +418,7 @@ namespace castavoid
                 std::set<ObjectGuid> seen;
                 auto addSource = [&](Unit* source)
                 {
-                    if (!source || !source->IsInWorld() || !source->IsAlive() || !source->IsInMap(bot)
-                        || !source->IsWithinDistInMap(bot, 80.0f) || !sServerFacade.IsHostileTo(bot, source)
-                        || !partypos::EngagedByParty(bot, source)
-                        || !seen.insert(source->GetObjectGuid()).second) return;
-                    for (Rule const& rule : rules)
-                        if (partypos::LiveMechanicCast(source, rule.spell)) threats.push_back({ source, rule });
+                    AddCastSource(bot, source, rules, seen, threats);
                 };
                 // Keep an observed/engaged cast while behind its pillar; a fresh
                 // LOS-only scan would release cover and immediately chase back out.

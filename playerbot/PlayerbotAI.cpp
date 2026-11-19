@@ -1121,6 +1121,24 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned)
     return reactionInProgress;
 }
 
+// [2026-11-19 站长口径·S2] 坦克朝向锚点节流日志（每只 bot 每 5 秒一条，便于下一轮验证）：
+//   anchor=victim|target 说明这次朝向修正朝的是谁；victim/current 是两者的 GUID low；
+//   indist=1 表示 victim 在近战距离内（或它正在打我）。
+static void NoteTankFacing(Player* bot, bool anchorVictim, Unit* victim, Unit* current)
+{
+    if (!bot || !PlayerbotAI::IsTank(bot)) return;
+    static thread_local std::map<uint32, uint32> s_faceLogAt;   // guid → 上次打印 ms（按地图线程隔离）
+    uint32 const rawNow = WorldTimer::getMSTime();
+    uint32 const now = rawNow ? rawNow : 1;
+    uint32& last = s_faceLogAt[bot->GetGUIDLow()];
+    if (last && WorldTimer::getMSTimeDiff(last, now) < 5000) return;
+    last = now;
+    sLog.outError("[TANK-FACE] bot=%u anchor=%s victim=%u current=%u indist=%u",
+        bot->GetGUIDLow(), anchorVictim ? "victim" : "target",
+        victim ? victim->GetGUIDLow() : 0u, current ? current->GetGUIDLow() : 0u,
+        victim && bot->CanReachWithMeleeAttack(victim) ? 1 : 0);
+}
+
 void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
 {
     faceTargetUpdateDelay = faceTargetUpdateDelay > elapsed ? faceTargetUpdateDelay - elapsed : 0U;
@@ -1134,13 +1152,23 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
             {
                 AiObjectContext* context = GetAiObjectContext();
                 Unit* target = bot->GetPlayerbotAI()->GetUnit(AI_VALUE(ObjectGuid, "current target"));
-                if(target)
+                // [2026-11-19 站长口径·S2] 朝向锚点优先 victim：以前只朝 `current target`，
+                //   坦克一切目标/被点名就转向新目标，正在打它的 boss 就落到背后（露背）。
+                //   可用 victim = 活着 + （在我近战距离内 或 正在攻击我）；没有可用 victim 才退回 current target。
+                Unit* victim = bot->GetVictim();
+                bool const victimUsable = victim && victim->IsAlive() && victim->IsInWorld()
+                    && (bot->CanReachWithMeleeAttack(victim) || victim->GetVictim() == bot);
+                Unit* anchor = victimUsable ? victim : target;
+                if(anchor)
                 {
                     // Do not update the facing while pulling
                     Unit* pullTarget = bot->GetPlayerbotAI()->GetUnit(AI_VALUE(ObjectGuid, "pull target"));
                     if (pullTarget == nullptr)
                     {
-                        if (!AI_VALUE2(bool, "facing", "current target"))
+                        bool const facing = victimUsable
+                            ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
+                            : AI_VALUE2(bool, "facing", "current target");
+                        if (!facing)
                         {
                             if (!sServerFacade.UnitIsDead(bot) &&
                                 !sServerFacade.IsFrozen(bot) &&
@@ -1153,12 +1181,13 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                                 !bot->IsTaxiFlying() &&
                                 !bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
                             {
-                                sServerFacade.SetFacingTo(bot, target);
-                                bot->SetInFront(target);
+                                sServerFacade.SetFacingTo(bot, anchor);
+                                bot->SetInFront(anchor);
                                 WorldPacket data(MSG_MOVE_SET_FACING);
                                 data << bot->GetPackGUID();
                                 data << bot->m_movementInfo;
                                 bot->GetMover()->SendMessageToSetExcept(data, bot);
+                                NoteTankFacing(bot, victimUsable, victim, target);
                             }
                         }
                     }

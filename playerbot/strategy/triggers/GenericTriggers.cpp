@@ -11,6 +11,7 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 
+#include <cstring>
 #include <regex>
 
 using namespace ai;
@@ -67,8 +68,22 @@ bool PartyPositionTrigger::IsActive()
     partypos::ComputeIfLeader(bot);
 
     partypos::Slot slot;
-    return partypos::SlotFor(bot, slot)
-        && bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f;
+    char const* reason = nullptr;
+    if (!partypos::SlotFor(bot, slot, &reason))
+        return false;
+
+    // [2026-11-19] **座位 / 机制槽位不是反应动作**：它们由 DpsFsm::TickInner() 的
+    //   座位块 / 机制块独占执行（单一发起者）。原先这里也返回 true，于是同一槽位有
+    //   两个发起者（反应引擎 + FSM），而反应动作是 MovementAction ⇒
+    //   PlayerbotAI::UpdateAIReaction() 每 tick 都会 StopMoving() 砍掉刚下发的样条：
+    //   少女实测 [BOT-REACTION-STOP] action=move to party slot 2448 次 / 134 s，
+    //   单 bot 45 次 [SPREAD-MOVE] launch、0 次 arrived。
+    //   **通用阵型（formation）保持原语义不变**：仍由反应层驱动，非 FSM 路径的
+    //   副本跑位（跟随/护送等）不受影响；tank_wall / tactical 走 TickSurvival 自有块。
+    if (reason && (std::strcmp(reason, "seats") == 0 || std::strcmp(reason, "mechanic") == 0))
+        return false;
+
+    return bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f;
 }
 
 bool LoseAggroTrigger::IsActive()

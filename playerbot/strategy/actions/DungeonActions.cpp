@@ -23,7 +23,10 @@ namespace
         for (HazardPosition const& hazard : hazards)
         {
             if (hazard.first.getMapId() != from.getMapId()) continue;
-            float const radius = partypos::HazardAvoidanceRadius(bot, hazard.second);
+            // [统一危险模型 2026-11-20] 角色豁免（含坦克 soak）先过闸；
+            //   半径 = 模型 Reach（= 有效半径 + 2.0 余量，与旧 HazardAvoidanceRadius 同值）。
+            if (!hazard::Dodges(bot, hazard.info)) continue;
+            float const radius = hazard::Reach(hazard.info);
             float previous = partypos::Dist2d(from.getX(), from.getY(), hazard.first.getX(), hazard.first.getY());
             bool outside = previous >= radius;
             for (int step = 1; step <= 12; ++step)
@@ -47,19 +50,25 @@ namespace
         if (path.size() < 2) return false;
         G3D::Vector3 const& end = path.back();
         for (HazardPosition const& hazard : hazards)
-            if (hazard.first.getMapId() == bot->GetMapId()
-                && partypos::Dist2d(end.x, end.y, hazard.first.getX(), hazard.first.getY()) < partypos::HazardAvoidanceRadius(bot, hazard.second))
+        {
+            if (hazard.first.getMapId() != bot->GetMapId()) continue;
+            if (!hazard::Dodges(bot, hazard.info)) continue;
+            if (hazard::HazardBlocks(bot, hazard.info, end.x, end.y, end.z))
                 return false;
+        }
 
         for (size_t i = 1; i < path.size(); ++i)
         {
             G3D::Vector3 const& a = path[i - 1];
             G3D::Vector3 const& b = path[i];
             for (HazardPosition const& hazard : hazards)
-                if (hazard.first.getMapId() == bot->GetMapId()
-                    && !pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
-                        hazard.first.getX(), hazard.first.getY(), partypos::HazardAvoidanceRadius(bot, hazard.second)))
+            {
+                if (hazard.first.getMapId() != bot->GetMapId()) continue;
+                if (!hazard::Dodges(bot, hazard.info)) continue;
+                if (!pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
+                        hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
                     return false;
+            }
 
             // Check both feet and body: head-height LOS alone can pass over a
             // low wall. The spline's actual Z must stay on the sampled floor,
@@ -107,8 +116,13 @@ bool MoveAwayFromHazard::Execute(Event& event)
     {
         const WorldPosition& hazardPosition = hazard.first;
         if (hazardPosition.getMapId() != bot->GetMapId()) continue;
+        // [统一危险模型 2026-11-20] "我是否站在这个危险里"改由模型判定：
+        //   几何（2D 距离 <= 有效半径 + 余量）等价于旧 HazardAvoidanceRadius 比较，
+        //   另外套用角色豁免（坦克 soak 之后这里就不会再把它当成要躲的地板）。
+        if (!hazard::HazardBlocks(bot, hazard.info, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
+            continue;
         const float distance = partypos::Dist2d(bot->GetPositionX(), bot->GetPositionY(), hazardPosition.getX(), hazardPosition.getY());
-        if (distance <= partypos::HazardAvoidanceRadius(bot, hazard.second) && distance < closestHazardDistance)
+        if (distance < closestHazardDistance)
         {
             closestHazardDistance = distance;
             closestHazard = &hazard;
@@ -118,7 +132,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
     if (closestHazard)
     {
         // Check if the bot is inside the closest hazard
-        const float hazardRadius = partypos::HazardAvoidanceRadius(bot, closestHazard->second);
+        const float hazardRadius = hazard::Reach(closestHazard->info);
         if (closestHazardDistance <= hazardRadius)
         {
             // [BOT-METRICS 2026-10-17] 记一次"被地面技覆盖"（= 需要躲），用于量化躲地板能力。
@@ -215,10 +229,8 @@ bool MoveAwayFromHazard::IsHazardNearby(const WorldPosition& point, const std::l
     for (const HazardPosition& hazard : hazards)
     {
         if (hazard.first.getMapId() != point.getMapId()) continue;
-        const float hazardRange = partypos::HazardAvoidanceRadius(bot, hazard.second);
-        const WorldPosition& hazardPosition = hazard.first;
-        const float distance = partypos::Dist2d(point.getX(), point.getY(), hazardPosition.getX(), hazardPosition.getY());
-        if (distance <= hazardRange)
+        // [统一危险模型 2026-11-20] 单点判定统一走 HazardBlocks（含角色豁免）。
+        if (hazard::HazardBlocks(bot, hazard.info, point.getX(), point.getY(), point.getZ()))
         {
             return true;
         }
@@ -437,10 +449,8 @@ bool MoveAwayFromCreature::IsHazardNearby(const WorldPosition& point, const std:
     for (const HazardPosition& hazard : hazards)
     {
         if (hazard.first.getMapId() != point.getMapId()) continue;
-        const float hazardRange = partypos::HazardAvoidanceRadius(bot, hazard.second);
-        const WorldPosition& hazardPosition = hazard.first;
-        const float distance = partypos::Dist2d(point.getX(), point.getY(), hazardPosition.getX(), hazardPosition.getY());
-        if (distance <= hazardRange)
+        // [统一危险模型 2026-11-20] 单点判定统一走 HazardBlocks（含角色豁免）。
+        if (hazard::HazardBlocks(bot, hazard.info, point.getX(), point.getY(), point.getZ()))
         {
             return true;
         }

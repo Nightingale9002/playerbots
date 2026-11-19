@@ -15609,8 +15609,31 @@ namespace ai
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
         float const reach = bot->GetCombinedCombatReach(target, true) * 0.9f;
-        if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z)
-            || !ai::pullback::MoveAllowed(bot, x, y, z))
+        // [2026-11-19 站长口径·S1] 目标自己不是 idle 禁区：以前默认 false ⇒ 正在打/要打的这只
+        //   也按 `GetCombatReach() + IDLE_MOB_MARGIN(8.0)` 算包络，而近战点必然落在它自己的包络里
+        //   ⇒ `phase=no-safe-position` 自锁（只转身不走）。只放宽目标本身，其余检查全保留。
+        bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
+        bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
+            false, false, admittedTarget);
+        bool const moveOk = solverOk && ai::pullback::MoveAllowed(bot, x, y, z);
+        {
+            // 下一轮 A/B 用：admitted=1 是否真的发生、求解/`MoveAllowed` 哪一段在拦。
+            static thread_local std::map<uint32, uint32> s_approachLogAt;   // guid → 上次打印 ms（按地图线程隔离）
+            uint32 const rawNow = WorldTimer::getMSTime();
+            uint32 const logNow = rawNow ? rawNow : 1;
+            uint32& lastLog = s_approachLogAt[bot->GetGUIDLow()];
+            if ((admittedTarget || !solverOk || !moveOk)
+                && (!lastLog || WorldTimer::getMSTimeDiff(lastLog, logNow) >= 5000))
+            {
+                lastLog = logNow;
+                sLog.outError("[TANK-APPROACH] bot=%u target=%u admitted=%d dist=%.1f reason=%s solver=%d move=%d tcombat=%d bcombat=%d",
+                    bot->GetGUIDLow(), target->GetGUIDLow(), admittedTarget ? 1 : 0, bot->GetDistance(target),
+                    admittedTarget ? (bot->GetVictim() == target ? "victim" : "current-target") : "-",
+                    solverOk ? 1 : 0, moveOk ? 1 : 0,
+                    target->IsInCombat() ? 1 : 0, bot->IsInCombat() ? 1 : 0);
+            }
+        }
+        if (!solverOk || !moveOk)
         {
             time_t const stamp = time(nullptr);
             if (!m->lastCloseTry || stamp - m->lastCloseTry >= 5)
@@ -18757,15 +18780,11 @@ namespace ai
             Player* peer = ref->getSource();
             if (peer && peer != bot && peer->IsAlive() && peer->IsInWorld() && peer->IsInMap(bot)) peers.push_back(peer);
         }
+        // [统一危险模型 2026-11-20] 点名光环 = kind.PlayerAura：每个队友是一个"危险圆"，
+        //   半径 = rule.radius + 队友 combat reach + rule.margin，3D 距离 —— 逐条等价于原实现。
         auto separated = [&](float x, float y, float z)
         {
-            for (Player* peer : peers)
-            {
-                float const limit = rule.radius + peer->GetCombatReach() + rule.margin;
-                float const dx = x - peer->GetPositionX(), dy = y - peer->GetPositionY(), dz = z - peer->GetPositionZ();
-                if (dx*dx + dy*dy + dz*dz <= limit*limit) return false;
-            }
-            return true;
+            return hazard::AuraSeparationSafe(bot, rule.aura, rule.radius, rule.margin, x, y, z);
         };
         std::vector<castavoid::Threat> casts;
         auto const castRules = castavoid::Rules(bot->GetMapId());
@@ -19211,20 +19230,9 @@ namespace ai
                     return true;
                 }
             }
-            // 座位槽位（Maiden/Curator 等）也统一走 MoveToPartySlotAction；
-            // 执行语义在 encounterposition::ExecuteSeatMove()（原 Spread 移动段）。
-            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
-                && partypos::SeatActiveProvider()(bot))
-            {
-                MoveToPartySlotAction seatPosition(ai);
-                Event seatPositionEvent;
-                if (seatPosition.isPossible() && seatPosition.Execute(seatPositionEvent))
-                {
-                    TickSurvivalInstants(ai, m, bot);
-                    m->holdThisTick = true;
-                    return true;
-                }
-            }
+            // [2026-11-19] 座位槽位（Maiden/Curator 等）**不在这段执行**：它统一走
+            //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
+            //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
             if (!mechanic.ownsPosition && TryBossMechanicDecision(ai, m))
                 return true;
 
@@ -19237,6 +19245,27 @@ namespace ai
             {
                 (void)DispatchHealFsm(ai,m,bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
+            }
+            // ==============================================================
+            // [2026-11-19] **座位执行块回到老版位置**：
+            //   老版座位移动在 ApplyEncounterSpread()，位于 TryBossMechanicDecision()
+            //   与紧急治疗抢占**之后**、TickBase() 的基础分散之前。上一版把它放在两者
+            //   之前，于是治疗的每个 tick 都先去站位并 holdThisTick ⇒ 不给救人
+            //   （少女 kara01 333 s → 134 s 的主要怀疑项）。
+            //   计算/容差/读条门都不在这里，仍由 encounterposition::ExecuteSeatMove()
+            //   判定（与老 Spread() 逐条等价）；holdThisTick 语义不变。
+            // ==============================================================
+            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
+                && partypos::SeatActiveProvider()(bot))
+            {
+                MoveToPartySlotAction seatPosition(ai);
+                Event seatPositionEvent;
+                if (seatPosition.isPossible() && seatPosition.Execute(seatPositionEvent))
+                {
+                    TickSurvivalInstants(ai, m, bot);
+                    m->holdThisTick = true;
+                    return true;
+                }
             }
             bool spreadAssigned = mechanic.ownsPosition;
             if (!mechanic.ownsPosition)

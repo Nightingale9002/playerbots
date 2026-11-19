@@ -104,7 +104,9 @@ bool CloseToHazardTrigger::IsActive()
             }
 
             // Cache the hazards
+            // [统一危险模型 2026-11-20] 脚本预置危险物 = kind.ScriptPoint（半径/时长/判据不变）。
             Hazard hazard(possibleHazardGuid, hazardDuration, hazardRadius);
+            hazard.SetKind(hazard::HazardKind::ScriptPoint);
             SET_AI_VALUE(Hazard, "add hazard", std::move(hazard));
         }
     }

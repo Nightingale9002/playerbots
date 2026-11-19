@@ -3051,7 +3051,11 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
             : bot->GetCombinedCombatReach(target, true) * 0.9f;
         float const minimum = bot->getClass() == CLASS_HUNTER ? 8.75f + bounds : 0.0f;
         float x, y, z;
-        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z))
+        // [2026-11-19 站长口径·S1] 目标自己不是 idle 禁区（只放宽这一只，其它未参战怪照旧）；
+        //   求解器内部仍然逐点过地形/LOS/hazard/`pullback::MoveAllowed`。
+        bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
+        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
+            false, false, admittedTarget))
             return false;
         if (bot->GetDistance(x, y, z) <= 0.5f) return false;
 

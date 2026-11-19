@@ -253,9 +253,31 @@ bool AttackAction::Attack(Player* requester, Unit* target)
                 PetAttack(requester, target);
         }
 
-        if (ai->CanMove() && !sServerFacade.IsInFront(bot, target, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT))
+        // [2026-11-19 站长口径·S2] 朝向锚点与 `PlayerbotAI::UpdateFaceTarget()` 一致：
+        //   优先 victim（活着 + 在近战距离内 或 正在攻击我），没有可用 victim 才退回本次要打的目标。
+        //   以前这里无条件朝 `target`（`current target`），坦克切目标就把背后的 boss 露出来。
+        Unit* const faceVictim = bot->GetVictim();
+        bool const victimUsable = faceVictim && faceVictim->IsAlive() && faceVictim->IsInWorld()
+            && (bot->CanReachWithMeleeAttack(faceVictim) || faceVictim->GetVictim() == bot);
+        Unit* const faceAnchor = victimUsable ? faceVictim : target;
+        if (ai->CanMove() && !sServerFacade.IsInFront(bot, faceAnchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT))
         {
-            sServerFacade.SetFacingTo(bot, target);
+            sServerFacade.SetFacingTo(bot, faceAnchor);
+            if (victimUsable && faceAnchor != target && ai->IsTank(bot))
+            {
+                // 只有"要打的目标 ≠ 正在打我的 victim"这一种才是旧的露背现场；每只 bot 每 5 秒一条。
+                static thread_local std::map<uint32, uint32> s_attackFaceLogAt;   // 按地图线程隔离
+                uint32 const rawNow = WorldTimer::getMSTime();
+                uint32 const now = rawNow ? rawNow : 1;
+                uint32& last = s_attackFaceLogAt[bot->GetGUIDLow()];
+                if (!last || WorldTimer::getMSTimeDiff(last, now) >= 5000)
+                {
+                    last = now;
+                    sLog.outError("[TANK-FACE] bot=%u anchor=victim victim=%u current=%u indist=%u src=attack",
+                        bot->GetGUIDLow(), faceVictim->GetGUIDLow(), target->GetGUIDLow(),
+                        bot->CanReachWithMeleeAttack(faceVictim) ? 1 : 0);
+                }
+            }
         }
 
         bool result = true;

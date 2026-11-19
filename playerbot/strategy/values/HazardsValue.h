@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/strategy/Value.h"
 #include "playerbot/WorldPosition.h"
+#include "playerbot/HazardModel.h"
 
 namespace ai
 {
@@ -23,6 +24,14 @@ namespace ai
         uint32 GetNavmeshArea() const { return hazardNavmeshArea; }
         uint32 GetPreviousNavmeshArea() const { return previousNavmeshArea; }
 
+        // [统一危险模型 2026-11-20] 注册时打上 kind 标签，`hazards` 值据此产出
+        //   hazard::Hazard（同一个危险源，只是补上"它属于哪条来源"）。
+        hazard::HazardKind GetKind() const { return kind; }
+        uint32 GetSpell() const { return spell; }
+        ObjectGuid GetGuid() const { return guid; }
+        void SetKind(hazard::HazardKind value) { kind = value; }
+        void SetSpell(uint32 value) { spell = value; }
+
     private:
         const WorldObject* GetObject(PlayerbotAI* ai) const;
 
@@ -33,6 +42,8 @@ namespace ai
         float radius;
         bool bodyIncluded = false;
         uint32 requiredAura = 0;
+        hazard::HazardKind kind = hazard::HazardKind::GroundAoe;
+        uint32 spell = 0;
 
         uint32 hazardNavmeshArea;
         uint32 previousNavmeshArea;
@@ -40,7 +51,15 @@ namespace ai
 
     // Hazard position and effective bot-centre radius; body is included once,
     // movement policy adds its exit margin separately.
-    typedef std::pair<WorldPosition, float> HazardPosition;
+    // [统一危险模型 2026-11-20] 用结构体取代 std::pair：额外带一份统一模型的 Hazard，
+    //   成员名保持 first/second，既有消费者（DungeonActions / TravelNode / PullbackSafety /
+    //   SimMechanicProbe）不用改。info.radius 恒等于 second。
+    struct HazardPosition
+    {
+        WorldPosition first;
+        float second = 0.0f;
+        hazard::Hazard info;
+    };
 
     // DO NOT USE. Value to store hazards which the bot must avoid when moving around
     class StoredHazardsValue : public ManualSetValue<std::list<Hazard>>

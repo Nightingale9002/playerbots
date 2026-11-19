@@ -59,6 +59,7 @@
 #include "playerbot/AiFactory.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/values/HazardsValue.h"
+#include "playerbot/HazardModel.h"
 #include "Database/DatabaseEnv.h"
 
 namespace partypos
@@ -154,8 +155,10 @@ namespace partypos
     // 硬约束参数（后续可用配置/数据调）
     const float LEASH_DIST = 40.0f;       // 距 BOSS 最远（不脱战）
     const float MIN_BOSS_DIST = 3.0f;     // 距 BOSS 最近（不贴脸）
-    const float HAZARD_MARGIN = 2.0f;     // 槽位/路径离地面 AOE 的余量（码）
-    const float IDLE_MOB_MARGIN = 8.0f;   // 与"未参战怪"的额外安全余量
+    // [统一危险模型 2026-11-20] 两个余量参数的唯一定义搬到了 hazard 模型里，
+    //   这里保留同名常量给既有消费者用（值不变，避免两处漂移）。
+    const float HAZARD_MARGIN = hazard::HAZARD_MARGIN;   // 槽位/路径离地面 AOE 的余量（码）
+    const float IDLE_MOB_MARGIN = hazard::IDLE_MOB_MARGIN; // 与"未参战怪"的额外安全余量
 
     std::mutex& PlanMutex();
     std::map<uint32, Plan>& Plans();                      // groupId -> Plan
@@ -646,18 +649,9 @@ namespace partypos
     // 硬约束④：与"还没参战的敌对怪"保持距离
     inline bool SafeFromIdleHostiles(Player* leader, float x, float y, std::list<Unit*> const& idle)
     {
-        if (leader && !ai::pullback::PositionSafe(leader, x, y, leader->GetPositionZ()))
-            return false;
-        for (Unit* unit : idle)
-        {
-            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
-                || !ai::pullback::NeedsAggroClearance(unit))
-                continue;
-            float safe = unit->GetCombatReach() + IDLE_MOB_MARGIN;
-            if (Dist2d(x, y, unit->GetPositionX(), unit->GetPositionY()) < safe)
-                return false;
-        }
-        return true;
+        // [统一危险模型 2026-11-20] 改调 hazard::SafeFromIdleHostiles()（kind=IdleMobCircle）：
+        //   包络仍是 combat reach + IDLE_MOB_MARGIN，pullback 过滤口径不变。
+        return hazard::SafeFromIdleHostiles(leader, x, y, idle);
     }
 
     // 附近敌对单位扫描（只取"未参战"的用于安全距离；参战的由触发链路处理）
@@ -670,25 +664,12 @@ namespace partypos
         return radius + HAZARD_MARGIN;
     }
 
+    // [统一危险模型 2026-11-20] 判定改调 hazard::SafeFromStoredHazards()：
+    //   `hazards` 值里的每一条现在都自带 hazard::Hazard（kind/source/spell），
+    //   几何口径仍是 "2D 距离 <= 有效半径 + HAZARD_MARGIN"，逐条等价于旧实现。
     inline bool SafeFromHazards(Player* bot, float x, float y)
     {
-        if (!bot)
-            return true;
-        PlayerbotAI* ai = bot->GetPlayerbotAI();
-        if (!ai)
-            return true;
-        Value<std::list<HazardPosition>>* value =
-            ai->GetAiObjectContext()->GetValue<std::list<HazardPosition>>("hazards");
-        if (!value)
-            return true;
-        for (HazardPosition const& hp : value->Get())
-        {
-            if (hp.first.mapid != bot->GetMapId())
-                continue;
-            if (Dist2d(x, y, hp.first.coord_x, hp.first.coord_y) <= HazardAvoidanceRadius(bot, hp.second))
-                return false;
-        }
-        return true;
+        return hazard::SafeFromStoredHazards(bot, x, y);
     }
 
     // 槽位被 hazard 覆盖时就近找安全点（3/5/8 码，8 方向）
@@ -1579,17 +1560,33 @@ namespace partypos
         return projection / distance >= cosf(halfAngle);
     }
 
+    // [统一危险模型 2026-11-20] 几何改由 hazard::MeleeFrontUnsafe() 判定（kind=FrontCone，
+    //   dodgeRoles 只含近战/远程/治疗）；包络仍是 combinedCombatReach + 1.0、正面半平面。
     inline bool MeleeFrontUnsafe(Player* member, Unit* enemy, float x, float y)
     {
-        if (!member || !enemy || PlayerbotAI::IsTank(member) || !enemy->IsAlive()
-            || !enemy->IsInCombat() || enemy->GetVictim() == member
-            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy)) return false;
-        float const dx = x - enemy->GetPositionX(), dy = y - enemy->GetPositionY();
-        float const distance = sqrtf(dx * dx + dy * dy);
-        if (distance > member->GetCombinedCombatReach(enemy, true) + 1.0f) return false;
-        if (distance < 0.1f) return true;
-        // Use the frontal half-plane; either side or the back is acceptable.
-        return dx * cosf(enemy->GetOrientation()) + dy * sinf(enemy->GetOrientation()) > 0.0f;
+        return hazard::MeleeFrontUnsafe(member, enemy, x, y);
+    }
+
+    // [2026-11-19 站长口径·S1] 「目标自己不是 idle 禁区」的唯一判据。
+    //   `FindNearestCombatPosition(..., admittedPullTarget)` 的真实语义就是
+    //   `hostiles.remove(target)`：**只把这一只目标**从 `ScanHostiles()` 的未参战敌对怪名单里摘掉
+    //   （因此 `SafeFromIdleHostiles()` 的 `GetCombatReach() + IDLE_MOB_MARGIN` 包络、
+    //   非坦克的 `MeleeFrontUnsafe`、以及直线/寻路沿线的包络采样都只对它放行）。
+    //   其它 idle 怪一个都不摘；地形/LOS/hazard/`pullback::MoveAllowed` 一个都不省。
+    //   只对**坦克**、且目标就是它正在打的 victim、或 AI 选中的当前目标（且可攻击）时放宽，
+    //   不改远程/近战 DPS 的站位口径。
+    inline bool AdmitApproachTarget(Player* bot, Unit* target)
+    {
+        if (!bot || !target || !target->IsInWorld() || !target->IsAlive() || !bot->CanAttack(target))
+            return false;
+        if (!PlayerbotAI::IsTank(bot))
+            return false;
+        if (bot->GetVictim() == target)
+            return true;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai) return false;
+        Unit* current = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        return current == target;
     }
 
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,

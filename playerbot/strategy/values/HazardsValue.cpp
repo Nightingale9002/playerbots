@@ -4,6 +4,22 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
 
+// [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
+//   收集器需要 PartyPositionCoordinator / CastAvoidance / AuraHazardRules 的既有实现，
+//   放在 .cpp 才不会引出"头文件互相包含"的环。
+#include "playerbot/HazardModel.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/CastAvoidance.h"
+#include "playerbot/AuraHazardRules.h"
+#include "playerbot/PullbackSafety.h"
+#include "playerbot/ServerFacade.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "Grids/CellImpl.h"
+#include <set>
+#include <ctime>
+
 using namespace ai;
 
 Hazard::Hazard()
@@ -154,7 +170,22 @@ std::list<HazardPosition> HazardsValue::Calculate()
             WorldPosition hazardPosition;
             if (hazard.GetPosition(ai, hazardPosition))
             {
-                hazards.emplace_back(std::make_pair(hazardPosition, hazard.GetCenterRadius(bot)));
+                // [统一危险模型 2026-11-20] 同一份半径同时进 .second 与 info.radius；
+                //   kind / source / spell 由注册方（AoeValues / DungeonTriggers）打标签。
+                float const centerRadius = hazard.GetCenterRadius(bot);
+                HazardPosition entry;
+                entry.first = hazardPosition;
+                entry.second = centerRadius;
+                entry.info.kind = hazard.GetKind();
+                entry.info.source = hazard.GetGuid();
+                entry.info.spell = hazard.GetSpell();
+                entry.info.x = hazardPosition.getX();
+                entry.info.y = hazardPosition.getY();
+                entry.info.z = hazardPosition.getZ();
+                entry.info.radius = centerRadius;
+                entry.info.expiresAt = 0;
+                entry.info.dodgeRoles = 0;
+                hazards.push_back(entry);
                 validHazard = true;
             }
         }
@@ -177,4 +208,400 @@ std::list<HazardPosition> HazardsValue::Calculate()
     }
 
     return hazards;
+}
+
+// ============================================================================
+// [统一危险模型 2026-11-20] playerbot/HazardModel.h 的唯一实现处。
+//
+// 口径（逐条等价于原实现，"半径"一律是**已含 bot 身位**的有效中心半径）：
+//   1 CastAoe      <- castavoid::Threat        : rule.radius + 移动余量(AOE_LEEWAY) + bot 身位，3D
+//   2 PlayerAura   <- aurahazard::Active()+队友 : rule.radius + 队友 combat reach + rule.margin，3D
+//   3 GroundAoe    <- stored hazards 注册(带 kind): radius + bot 身位，2D
+//   3b 召唤/炸弹   <- 同上（注册时同样打 GroundAoe）: radius + bot 身位，2D
+//   4 SelfAuraAoe  <- 同上（kind=SelfAuraAoe，spell=光环）: radius + bot 身位，2D
+//   5 ScriptPoint  <- 同上（kind=ScriptPoint）  : radius + bot 身位，2D
+//   6 FrontCone    <- MeleeFrontUnsafe          : combinedCombatReach + 1.0，2D + 正面半平面
+//   7 IdleMobCircle<- SafeFromIdleHostiles      : combat reach + IDLE_MOB_MARGIN(8.0)，2D
+//
+// 固定余量：3/4/5/1 走 Reach() 里的 +HAZARD_MARGIN(2.0)（等价于旧 HazardAvoidanceRadius）；
+//   2/6/7 的半径本身已经含余量，Reach() 不再叠加。
+// ============================================================================
+namespace hazard
+{
+    namespace
+    {
+        Unit* SourceUnit(Player* bot, Hazard const& value)
+        {
+            if (!bot || value.source.IsEmpty())
+                return nullptr;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            return ai ? ai->GetUnit(value.source) : nullptr;
+        }
+
+        bool FrontConeBlocks(Player* bot, Hazard const& value, Unit* source, float x, float y)
+        {
+            (void)bot;
+            float const dx = x - value.x;
+            float const dy = y - value.y;
+            float const reach = Reach(value);
+            float const distanceSq = dx * dx + dy * dy;
+            if (distanceSq > reach * reach)
+                return false;
+            if (distanceSq < 0.01f)   // 0.1 码：原实现直接判"不安全"
+                return true;
+            if (!source)
+                return false;
+            // 正面半平面（左右两侧与背后都算安全）——与原 MeleeFrontUnsafe 一致。
+            return dx * cosf(source->GetOrientation()) + dy * sinf(source->GetOrientation()) > 0.0f;
+        }
+    }
+
+    uint8 RoleMask(Player* bot)
+    {
+        if (!bot)
+            return DODGE_ALL;
+        if (PlayerbotAI::IsTank(bot))
+            return DODGE_TANK;
+        if (PlayerbotAI::IsHeal(bot))
+            return DODGE_HEALER;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (ai && ai->IsMelee(bot))
+            return DODGE_MELEE;
+        return DODGE_RANGED;
+    }
+
+    uint8 EffectiveDodgeRoles(Player* bot, Hazard const& value)
+    {
+        // [step 1] 行为等价：可见角色 == 注册时声明；任何来源都不做额外豁免。
+        (void)bot;
+        return value.dodgeRoles;
+    }
+
+    bool Dodges(Player* bot, Hazard const& value)
+    {
+        uint8 const roles = EffectiveDodgeRoles(bot, value);
+        if (!roles)                       // 未设 = 全部角色都要躲（保持现状）
+            return true;
+        return (roles & RoleMask(bot)) != 0;
+    }
+
+    float Reach(Hazard const& value)
+    {
+        switch (value.kind)
+        {
+            // 这三个来源的 radius 已经含 combat reach / 余量（与原实现一致），不再叠加。
+            case HazardKind::IdleMobCircle:
+            case HazardKind::FrontCone:
+            case HazardKind::PlayerAura:
+                return value.radius;
+            default:
+                return value.radius + HAZARD_MARGIN;
+        }
+    }
+
+    bool HazardBlocks(Player* bot, Hazard const& value, float x, float y, float z)
+    {
+        if (!bot || !bot->IsInWorld())
+            return false;
+        if (!Dodges(bot, value))
+            return false;
+        if (value.expiresAt && time(nullptr) > time_t(value.expiresAt))
+            return false;
+
+        float const reach = Reach(value);
+        float const dx = x - value.x;
+        float const dy = y - value.y;
+        float const dz = z - value.z;
+        switch (value.kind)
+        {
+            case HazardKind::CastAoe:
+                // 原 castavoid::SafeAt：3D 平方距离 <= (rule.radius + leeway + bot 身位 + 2.0)
+                return dx * dx + dy * dy + dz * dz <= reach * reach;
+            case HazardKind::PlayerAura:
+                // 原 TickAuraSeparation::separated()：与队友的 3D 距离
+                return dx * dx + dy * dy + dz * dz <= reach * reach;
+            case HazardKind::IdleMobCircle:
+                // 原 SafeFromIdleHostiles：`Dist2d < safe`（严格小于）
+                return dx * dx + dy * dy < reach * reach;
+            case HazardKind::FrontCone:
+                return FrontConeBlocks(bot, value, SourceUnit(bot, value), x, y);
+            case HazardKind::GroundAoe:
+            case HazardKind::SelfAuraAoe:
+            case HazardKind::ScriptPoint:
+            default:
+                // 原 partypos::SafeFromHazards：2D 平方距离 <= HazardAvoidanceRadius
+                return dx * dx + dy * dy <= reach * reach;
+        }
+    }
+
+    bool CastHazard(Player* bot, Unit* source, uint32 spell, float radius, Hazard& out)
+    {
+        if (!bot || !source)
+            return false;
+        // 原 castavoid::AvoidanceRadius()：rule.radius + 移动余量 + bot 身位（+2.0 由 Reach 补）
+        float const leeway = source->IsMoving() && !source->IsWalking() ? AOE_LEEWAY : 0.0f;
+        out = Hazard();
+        out.kind = HazardKind::CastAoe;
+        out.source = source->GetObjectGuid();
+        out.spell = spell;
+        out.x = source->GetPositionX();
+        out.y = source->GetPositionY();
+        out.z = source->GetPositionZ();
+        out.radius = radius + leeway + bot->GetObjectBoundingRadius();
+        return true;
+    }
+
+    bool PeerHazard(Player* bot, Player* peer, uint32 aura, float radius, float margin, Hazard& out)
+    {
+        if (!bot || !peer || peer == bot)
+            return false;
+        if (!peer->IsAlive() || !peer->IsInWorld() || !peer->IsInMap(bot))
+            return false;
+        out = Hazard();
+        out.kind = HazardKind::PlayerAura;
+        out.source = peer->GetObjectGuid();
+        out.spell = aura;
+        out.x = peer->GetPositionX();
+        out.y = peer->GetPositionY();
+        out.z = peer->GetPositionZ();
+        out.radius = radius + peer->GetCombatReach() + margin;
+        return true;
+    }
+
+    bool IdleMobHazard(Player* bot, Unit* unit, Hazard& out)
+    {
+        (void)bot;
+        if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
+            || !ai::pullback::NeedsAggroClearance(unit))
+            return false;
+        out = Hazard();
+        out.kind = HazardKind::IdleMobCircle;
+        out.source = unit->GetObjectGuid();
+        out.x = unit->GetPositionX();
+        out.y = unit->GetPositionY();
+        out.z = unit->GetPositionZ();
+        out.radius = unit->GetCombatReach() + IDLE_MOB_MARGIN;
+        return true;
+    }
+
+    bool FrontConeHazard(Player* bot, Unit* enemy, Hazard& out)
+    {
+        if (!bot || !enemy || PlayerbotAI::IsTank(bot) || !enemy->IsAlive()
+            || !enemy->IsInCombat() || enemy->GetVictim() == bot
+            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy))
+            return false;
+        out = Hazard();
+        out.kind = HazardKind::FrontCone;
+        out.source = enemy->GetObjectGuid();
+        out.x = enemy->GetPositionX();
+        out.y = enemy->GetPositionY();
+        out.z = enemy->GetPositionZ();
+        out.radius = bot->GetCombinedCombatReach(enemy, true) + 1.0f;
+        // 只有非坦克角色受这条约束（原实现里坦克根本不进 MeleeFrontUnsafe）。
+        out.dodgeRoles = uint8(DODGE_MELEE | DODGE_RANGED | DODGE_HEALER);
+        return true;
+    }
+
+    uint32 BuildStoredHazards(Player* bot, std::list<Hazard>& out)
+    {
+        if (!bot)
+            return 0;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai)
+            return 0;
+        AiObjectContext* ctx = ai->GetAiObjectContext();
+        if (!ctx)
+            return 0;
+        Value<std::list<HazardPosition>>* value = ctx->GetValue<std::list<HazardPosition>>("hazards");
+        if (!value)
+            return 0;
+
+        uint32 count = 0;
+        for (HazardPosition const& entry : value->Get())
+        {
+            if (entry.first.getMapId() != bot->GetMapId())
+                continue;
+            out.push_back(entry.info);
+            ++count;
+        }
+        return count;
+    }
+
+    uint32 BuildHazards(Player* bot, std::list<Hazard>& out, uint8 kinds)
+    {
+        uint32 count = 0;
+        if (!bot || !bot->IsInWorld())
+            return 0;
+
+        // ---- 3 / 3b / 4 / 5：注册型来源。注册方已经按 kind 打了标签
+        //      （AoeValues: GroundAoe/SelfAuraAoe；DungeonTriggers: ScriptPoint），
+        //      这里只做 "ai::Hazard -> hazard::Hazard" 的一次转换。
+        if (kinds & (KindBit(HazardKind::GroundAoe) | KindBit(HazardKind::SelfAuraAoe)
+            | KindBit(HazardKind::ScriptPoint)))
+            count += BuildStoredHazards(bot, out);
+
+        // ---- 2：点名光环（只有光环持有者自己把队友当危险源）----
+        if (kinds & KindBit(HazardKind::PlayerAura))
+        {
+            aurahazard::Rule rule;
+            if (aurahazard::Active(bot, &rule) && bot->GetGroup())
+            {
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Hazard h;
+                    if (!PeerHazard(bot, ref->getSource(), rule.aura, rule.radius, rule.margin, h))
+                        continue;
+                    out.push_back(h);
+                    ++count;
+                }
+            }
+        }
+
+        // ---- 6：近战正面锥（原 MeleeFrontUnsafe 的候选集：40 码内敌对单位）----
+        if (kinds & KindBit(HazardKind::FrontCone))
+        {
+            std::list<Unit*> hostiles;
+            MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(bot, 40.0f);
+            MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(hostiles, check);
+            Cell::VisitAllObjects(bot, searcher, 40.0f);
+            for (Unit* enemy : hostiles)
+            {
+                Hazard h;
+                if (!FrontConeHazard(bot, enemy, h))
+                    continue;
+                out.push_back(h);
+                ++count;
+            }
+        }
+
+        // ---- 7：未参战怪仇恨圈（原 ScanHostiles(bot, 80)）----
+        if (kinds & KindBit(HazardKind::IdleMobCircle))
+        {
+            std::list<Unit*> hostiles;
+            MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(bot, 80.0f);
+            MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(hostiles, check);
+            Cell::VisitAllObjects(bot, searcher, 80.0f);
+            for (Unit* unit : hostiles)
+            {
+                Hazard h;
+                if (!IdleMobHazard(bot, unit, h))
+                    continue;
+                out.push_back(h);
+                ++count;
+            }
+        }
+
+        // ---- 1：castavoid 的活读条（候选集与 castavoid::Tick 一致：victim / 队友 victim / 80 码扫描）----
+        if ((kinds & KindBit(HazardKind::CastAoe)) && bot->IsInCombat())
+        {
+            std::vector<castavoid::Rule> const rules = castavoid::Rules(bot->GetMapId());
+            if (!rules.empty())
+            {
+                std::vector<castavoid::Threat> threats;
+                std::set<ObjectGuid> seen;
+                auto consider = [&](Unit* source)
+                {
+                    castavoid::AddCastSource(bot, source, rules, seen, threats);
+                };
+                consider(bot->GetVictim());
+                if (Group* group = bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* member = ref->getSource();
+                        if (member && member->IsAlive() && member->IsInMap(bot))
+                            consider(member->GetVictim());
+                    }
+                std::list<Unit*> hostiles;
+                MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(bot, 80.0f);
+                MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(hostiles, check);
+                Cell::VisitAllObjects(bot, searcher, 80.0f);
+                for (Unit* source : hostiles)
+                    consider(source);
+
+                for (castavoid::Threat const& threat : threats)
+                {
+                    Hazard h;
+                    if (!CastHazard(bot, threat.source, threat.rule.spell, threat.rule.radius, h))
+                        continue;
+                    out.push_back(h);
+                    ++count;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    bool IsHazardSafe(Player* bot, float x, float y, float z)
+    {
+        std::list<Hazard> hazards;
+        BuildHazards(bot, hazards);
+        for (Hazard const& h : hazards)
+            if (HazardBlocks(bot, h, x, y, z))
+                return false;
+        return true;
+    }
+
+    bool SafeFromStoredHazards(Player* bot, float x, float y)
+    {
+        if (!bot)
+            return true;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai)
+            return true;
+        AiObjectContext* ctx = ai->GetAiObjectContext();
+        if (!ctx)
+            return true;
+        Value<std::list<HazardPosition>>* value = ctx->GetValue<std::list<HazardPosition>>("hazards");
+        if (!value)
+            return true;
+        for (HazardPosition const& entry : value->Get())
+        {
+            if (entry.first.getMapId() != bot->GetMapId())
+                continue;
+            if (HazardBlocks(bot, entry.info, x, y, bot->GetPositionZ()))
+                return false;
+        }
+        return true;
+    }
+
+    bool SafeFromIdleHostiles(Player* bot, float x, float y, std::list<Unit*> const& idle)
+    {
+        if (bot && !ai::pullback::PositionSafe(bot, x, y, bot->GetPositionZ()))
+            return false;
+        float const z = bot ? bot->GetPositionZ() : 0.0f;
+        for (Unit* unit : idle)
+        {
+            Hazard h;
+            if (!IdleMobHazard(bot, unit, h))
+                continue;
+            if (HazardBlocks(bot, h, x, y, z))
+                return false;
+        }
+        return true;
+    }
+
+    bool MeleeFrontUnsafe(Player* bot, Unit* enemy, float x, float y)
+    {
+        Hazard h;
+        if (!FrontConeHazard(bot, enemy, h))
+            return false;
+        return FrontConeBlocks(bot, h, enemy, x, y);
+    }
+
+    bool AuraSeparationSafe(Player* bot, uint32 aura, float radius, float margin,
+                            float x, float y, float z)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetGroup())
+            return true;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Hazard h;
+            if (!PeerHazard(bot, ref->getSource(), aura, radius, margin, h))
+                continue;
+            if (HazardBlocks(bot, h, x, y, z))
+                return false;
+        }
+        return true;
+    }
 }

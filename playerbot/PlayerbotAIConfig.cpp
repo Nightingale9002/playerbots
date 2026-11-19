@@ -935,21 +935,11 @@ bool PlayerbotAIConfig::Initialize()
         gearProgressionSystemItemLevels[phase][0] = config.GetIntDefault(os.str().c_str(), 9999999);
         os.str(""); os << "AiPlayerbot.GearProgressionSystem." << std::to_string(phase) << ".MaxItemLevel";
         gearProgressionSystemItemLevels[phase][1] = config.GetIntDefault(os.str().c_str(), 9999999);
-
-        // Gear progression class
-        for (uint8 cls = 1; cls < MAX_CLASSES; cls++)
-        {
-            // Gear progression spec
-            for (uint8 spec = 0; spec < 4; spec++)
-            {
-                // Gear progression slot
-                for (uint8 slot = 0; slot < SLOT_EMPTY; slot++)
-                {
-                    std::ostringstream os; os << "AiPlayerbot.GearProgressionSystem." << std::to_string(phase) << "." << std::to_string(cls) << "." << std::to_string(spec) << "." << std::to_string(slot);
-                    gearProgressionSystemItems[phase][cls][spec][slot] = config.GetIntDefault(os.str().c_str(), -1);
-                }
-            }
-        }
+        // [FIXED-GEAR 2026-11-19 站长口径] 逐槽位装备 id（AiPlayerbot.GearProgressionSystem.
+        //   {phase}.{class}.{spec}.{slot}）的解析已经删除：那 3191 个键与
+        //   FixedGearLoadouts.h / ai_playerbot_bis_gear 三处漂移，且只被 UpdateGearAction 的
+        //   进本换装路径读。现在唯一数据源 = characters.ai_playerbot_fixed_gear。
+        //   配置里的这些键保留也无害（不再被读取），新模板已删除它们。
     }
 
     // [按副本换阶段 2026-10-14] AiPlayerbot.GearProgressionSystem.InstancePhases = "mapId:phase,mapId:phase,..."
