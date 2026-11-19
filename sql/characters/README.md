@@ -1,0 +1,68 @@
+# PlayerBots 角色库 SQL 索引
+
+本服自定义 bot SQL 统一放在本目录；核心的 NPC、法术、物品、世界/角色机制 SQL 留在主仓库 `dev/`。按代码归属分类，不按文件名是否包含 boss/bot 分类。新 bot SQL 不再进入核心 dev 编号队列，也不沿用核心的最大编号 marker。现有编号只保留历史身份。
+
+本目录是增量补丁和明确的建表入口，**不是可以递归执行的整库安装包**。基础数据仍从主仓库 [独立数据包](<../../../../../contrib/playerbot-data/README.md>) 导入；导入旧基线后须按需要重放后续补丁，不能用旧包覆盖当前手调值。上游 `sql/world/classic`、`sql/world/wotlk`、`sql/other` 不是本服当前角色库升级入口，不因本次整理而重放。
+
+- 根目录：当前角色库的结构/数据补丁，逐份按下表选择。除另有说明，目标均为 `tbccharacters`。
+- [manual/](<manual/ai_playerbot_ahbot.sql>)：仅手动建库使用，不能作为升级或重放链。
+- `deprecated/`：禁用归档，全部保持 `.sql.disabled`。文件里的旧路径、旧生效说明是历史原文，以本索引为准。
+- core 侧原 bot 归档中的三份纯核心脚本（测试假人、自动门重生清理）留在主仓库 `dev/deprecated/core-sql/`，仍禁用。
+
+## 当前有效性核查（2026-11-20）
+
+“语法/结构可执行”“当前代码会读取”“可以保留配置地重跑”是不同结论。迁移前的28份启用 SQL 已在独立临时角色库逐份执行两次，均无 SQL 错误、第二次内容一致；其中仍存在覆盖当前手调值和删除表的脚本，不能由这个结果推断全部适合重放。临时库来自本地 MySQL 9.3.0 当前19张相关表的独立复制，业务表前后哈希一致，临时库已删除。本轮没有执行云端 SQL，也没有新增战斗实测。
+
+### 保留的增量与建表脚本
+
+| 文件 | 当前结论、前提与重跑影响 |
+|---|---|
+| [break_los结构升级](<20261112_avoid_spell_break_los.sql>) | 从contrib迁入。旧版无条件ADD COLUMN在当前schema实测1060；现改为缺列才加。缺列时首次/复跑、已有列且手调值为1时复跑均通过，缺基础表仍报错。 |
+| [240 沙法尔](<240_20261114_shaffar_position_and_rotation.sql>) | **部分有效**。删除 `custom_strategy` 的两条冲突攻击规则仍有效；更新 `boss_ability` 部分已不再被运行时代码读取。需先有基础策略表。 |
+| [241 策略配置基础表](<241_20261115_encounter_strategy_profiles.sql>) | 当前仍读 profile/binding，但会 DELETE/INSERT id=1 和两条绑定，恢复早期60°/4°与容量0/0。只在初始化或明确重置时使用，之后依次应用255、258、260、261；不要当普通无副作用重跑脚本。 |
+| [242 光环避让](<242_20261115_aura_owned_hazard_rules.sql>) | `AuraHazardRules.h → Rules()` 仍读，重置指定两条音爆光环规则。 |
+| [244 旅者优先级](<244_20261115_vorpil_traveler_priority.sql>) | 当前目标优先级仍读；覆盖19226/20664两行，需基础优先级表。 |
+| [245 删除冲突转火](<245_20261115_vorpil_remove_conflicting_add_switch.sql>) | 有效的精确删除；252也包含同一条清理，245保留为独立历史补丁。 |
+| [247 站位/冷却参数](<247_20261115_blackheart_continuous_spread.sql>) | `EncounterTactics.h → For()` 仍读两张表；会重置布莱卡特参数及开场冷却列表，不能保留这些行的手调。 |
+| [248 删除无界逃跑](<248_20261115_vorpil_remove_unbounded_tank_flee.sql>) | 当前策略引擎仍会读，精确删除仍有效。 |
+| [249 遭遇add半径](<249_20261116_vorpil_add_boss_range.sql>) | `PossibleAttackTargetsValue.cpp → ThreatTier()` 的实时范围过滤仍使用；覆盖沃匹尔两行，先于252。 |
+| [252 退役nearest-add规则](<252_20261116_retire_nearest_adds_rules.sql>) | add半径和自定义策略清理仍有效；保留核心 dev/253 的治疗图腾修复依赖。脚本末尾“22行”是当时基线，不是未来数据库总行数约束。 |
+| [255 锥角修正](<255_20261117_quagmirran_acid_cone_82.sql>) | **部分有效**。DB更新受60°旧值守卫；实际伤害优先用DBC锥角。普通547/17942还受代码 AbilityRules 覆盖，英雄547/19894等DB绑定仍可受此值影响。 |
+| [256 远程距离](<256_20261117_quagmirran_ranged_distance.sql>) | 当前tactics仍读。UPSERT会把两行 `separation` 写回4；完成初始化后必须再应用257，不能单独重跑后就认为保留了当前20码配置。 |
+| [257 距离间隔](<257_20261117_quagmirran_separation.sql>) | 只把4改成20；通用站位路径的距离参数，不等于tracked_cone的角度参数。 |
+| [258 角度间隔](<258_20261117_quagmirran_angular_separation.sql>) | 只把profile角度增量4改成20；与255一样，普通boss有代码覆盖，英雄DB绑定保留用途。 |
+| [260 锥容量结构](<260_20261117_quagmirran_cone_capacity_react_on_target.sql>) | 缺列才加、已有参数不重置。应在241之后、261之前；末尾验收SELECT依赖 `encounter_binding`，因此不能在空库中单独当完整建库脚本。 |
+| [261 启用容量/反应](<261_20261117_quagmirran_enable_cone_capacity.sql>) | 依赖260两列；无条件写profile1为2/1，会覆盖手调。普通boss代码已固定相同参数，英雄DB绑定仍保留用途；旧注释里的549/19894有误，241实际绑定是547/19894。 |
+| [262 鬼灵战马恐惧](<262_20261117_532_spectral_charger_fear.sql>) | `DpsFsm.cpp → ShUpdateFoeFlags()` 仍读；覆盖532/15547的恐惧/施法标志。 |
+| [263 圣女场地](<263_20261117_532_maiden_hold_center.sql>) | **部分有效**。BossArena场地边界仍读；启用spread profile时hold移动会让位于统一站位，实际战斗中心来自boss_point。重跑会覆盖这两行坐标/容差。 |
+| [spread_rule_schema](<spread_rule_schema.sql>) | 当前加载器仍读；IF NOT EXISTS只保证缺表时建表，不会给已有旧表补列。几何字段中已有部分由代码布局策略决定，不能把所有列当作实时站位旋钮。 |
+| [spread_rule_bindings](<spread_rule_bindings.sql>) | 当前两条启用绑定仍有用途；已存在行完全保留。需先建schema。圣女环形及馆长密铺的实际布局已由代码控制。 |
+| [音爆避让清理](<ai_playerbot_avoid_spell_cleanup_555.sql>) | 当前代码规则接管对应音爆跑位；删除两条castavoid重复来源仍有效，精确删除可复跑。 |
+| [boss_point](<ai_playerbot_boss_point.sql>) | 当前加载器与 `SimScenario.cpp` 的pullhere命令读写；INSERT IGNORE保留已有坐标。 |
+| [encounter_group](<ai_playerbot_encounter_group.sql>) | **仅缓存/草案**。加载器会缓存，尚无战斗逻辑按该表拆组；不能用这份SQL证明莫加尔议会已支持。重跑会覆盖四条草案。 |
+| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取；2128行/112套，UPSERT会恢复种子值并覆盖同键手调。运行时对每套合法性检查，失败回退编译表。 |
+
+### 手动建库及禁用归档
+
+[manual/ai_playerbot_ahbot.sql](<manual/ai_playerbot_ahbot.sql>) 对应模块内AhBot实现，但开头先DROP三张ahbot表；本地审计确认会改变当前三张表的内容/结构。仅在明确创建全新AhBot库时手工使用，不用于当前角色库升级。核心市场AHBot的 SQL 继续在dev，不混用这份脚本。
+
+下列四份虽能执行，已不再控制其声明的当前行为，原字节保留并禁用：
+
+| 禁用文件 | 原因/现行来源 |
+|---|---|
+| [243 治疗停手](<deprecated/code-owned/243_20261115_ikiss_heal_threat_pause.sql.disabled>) | `HealingThreatPause.h → Rules()` 已从 `EncounterSpreadPolicy.h → AbilityRules()` 取规则，不读取boss_ability。 |
+| [246 坦克背墙](<deprecated/code-owned/246_20261115_blackheart_tank_wall.sql.disabled>) | `PartyPositionCoordinator.h → EnsureModeEntries()` 改用代码 AbilityRules，boss_ability更新不生效。 |
+| [250 稳定旅者焦点](<deprecated/code-owned/250_20261116_vorpil_stable_focus_no_pullback.sql.disabled>) | 当前 `EncounterAddRange.h` /站位策略使用代码 AbilityRules；该SQL只改已无消费者的boss_ability。 |
+| [旧200000预算补丁](<deprecated/code-owned/spread_rule_budget_200000.sql.disabled>) | 仅改532/16457与15691；`EncounterSpreadPolicy.h → EncounterBudget()` 已把这两只的实际预算限制为20000，写DB为200000不能再提高实际预算。 |
+
+旧22份bot归档仍在 `deprecated/`，已由独立数据包、后续补丁或当前代码替代；不得因搬家而去掉.disabled。反向“策略表迁到世界库”与当前角色库读取契约冲突；旧BIS种子不能替代fixed_gear；旧路线/清怪/台词整库种子不能覆盖现状。完整文件清单由目录保留。
+
+四份旧回滚件在 `deprecated/rollback/` 并统一追加.disabled：179会DROP当前仍使用的priority_target整表；235恢复已退役的固定清怪阶段；236恢复TBC不存在的种族动作；237恢复当前已删除的三条skip规则。它们是历史逆操作，不是现行升级补丁。
+
+## 执行顺序与验证边界
+
+本轮另外从独立数据包的六张相关基础表开始，在空临时库应用迁移后的24份根目录补丁并完整复跑：逐表内容哈希一致，profile最终为82°/20°/2/1，普通/英雄tactics距离与间距均为20。数据包本身65表离线哈希校验通过。这里只证明本目录涉及的扩展表与补丁链，不是全部65表或整个角色库恢复认证；业务表哈希未变，临时库已清理。
+
+只在明确需要恢复这批静态配置时使用经过核对的顺序：基础数据包 → 数字补丁升序（跳过全部禁用文件）→ spread_rule_schema → spread_rule_bindings → boss_point及其他所需独立脚本。241必须在260/261之前，256必须在257之前；fixed_gear和encounter_group会覆盖各自种子行，不能对现有手调环境默认重放。
+
+本目录归属整理不修改线上数据库或线上进程。语法回放不等于战斗验收；当前数据包也不是当前整库的逐行快照，独立导入可能恢复旧公共策略，必须复核差异。长期记录统一见主仓库 `dev/KNOWN_ISSUES.md` 的PlayerBots阶段C“(27) SQL整合”。

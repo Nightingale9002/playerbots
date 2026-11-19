@@ -89,7 +89,8 @@ namespace encounterstrategy
         if (cache.reactionColumns == 1 || cache.reactionColumns == 2)
         {
             sLog.outError("[ENCOUNTER-STRATEGY] ai_playerbot_strategy_profile has only one of "
-                "cone_max_targets/cone_react_on_target (migration incomplete, see dev/260); "
+                "cone_max_targets/cone_react_on_target (migration incomplete, see "
+                "src/modules/PlayerBots/sql/characters/260_20261117_quagmirran_cone_capacity_react_on_target.sql); "
                 "retaining generation=%llu",
                 static_cast<unsigned long long>(cache.snapshot->generation));
             return cache.snapshot;
