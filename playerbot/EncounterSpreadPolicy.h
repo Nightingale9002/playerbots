@@ -15,13 +15,14 @@ namespace ai { namespace spread {
         unsigned controlledRoleMask=0; // roles the shared assignment controls
         unsigned magicProviderMask=0;  // roles that must supply dispel coverage
         bool unified=false;            // one solve covers inner and outer members
+        bool overflowOnly=false;       // normal n seats first; surplus may share
         bool IsInner(unsigned role) const { return innerRoleMask&(1u<<role); }
         bool RequiresMagicCoverage() const { return magicProviderMask!=0; }
         bool operator==(LayoutPolicy const& p) const
         {
             return innerRoleMask==p.innerRoleMask && innerCapacity==p.innerCapacity
                 && controlledRoleMask==p.controlledRoleMask && magicProviderMask==p.magicProviderMask
-                && unified==p.unified;
+                && unified==p.unified && overflowOnly==p.overflowOnly;
         }
     };
     inline LayoutPolicy SplitMeleeRing(unsigned capacity, unsigned providers)
@@ -29,7 +30,7 @@ namespace ai { namespace spread {
         LayoutPolicy p;
         p.innerRoleMask=3u; // tank and melee
         p.innerCapacity=capacity;p.controlledRoleMask=31u;
-        p.magicProviderMask=providers;p.unified=true;
+        p.magicProviderMask=providers;p.unified=true;p.overflowOnly=true;
         return p;
     }
     // Roster predicates are pure: roles only, no map, player or configuration
@@ -59,9 +60,9 @@ namespace ai { namespace spread {
     {
         return !p.RequiresMagicCoverage() || CountRoleMask(roles,p.magicProviderMask)>0;
     }
-    inline unsigned EncounterBudget(unsigned map,unsigned configured)
+    inline unsigned EncounterBudget(unsigned map,unsigned entry,unsigned configured)
     {
-        return map==532?std::min(configured,20000u):configured;
+        return map==532 && (entry==16457 || entry==15691)?std::min(configured,20000u):configured;
     }
     inline LayoutPolicy EncounterLayout(unsigned map,unsigned entry)
     {
@@ -70,6 +71,7 @@ namespace ai { namespace spread {
         // edges; 16u (healer) is the only magic provider today, and a future
         // binding may add roles without touching the solver or movement gates.
         if(map==532 && entry==16457)return SplitMeleeRing(3,16u);
+        if(map==532 && entry==15691){LayoutPolicy p;p.overflowOnly=true;return p;}
         return {};
     }
 } }

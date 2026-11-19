@@ -125,11 +125,47 @@ namespace ai { namespace spread {
     // 200000. A larger budget never turns BudgetExceeded into NoSolution: visited
     // still counts every surviving-domain probe.
     constexpr std::size_t DefaultBudget = 200000;
+    // Sharing is restricted to the roster surplus over normal seat capacity.
+    struct SlotDemand
+    {
+        std::vector<unsigned> tags;
+        std::vector<Point> seats;
+        unsigned normal=1, overflow=0;
+        bool Contains(unsigned tag) const { return std::find(tags.begin(),tags.end(),tag)!=tags.end(); }
+        bool Allows(std::vector<Point> const& chosen,Point const& point) const
+        {
+            if(!Contains(point.tag))return true;
+            unsigned excess=0;
+            for(Point const& seat:seats)
+            {
+                unsigned load=Distance(point,seat)<=0.01f?1u:0u;
+                for(Point const& p:chosen)if(Contains(p.tag) && Distance(p,seat)<=0.01f)++load;
+                if(load>normal)excess+=load-normal;
+            }
+            return excess<=overflow;
+        }
+    };
+    inline SlotDemand BuildSlotDemand(std::vector<std::vector<Candidate>> const& domains,unsigned normal)
+    {
+        SlotDemand demand;demand.normal=std::max(1u,normal);
+        for(auto const& domain:domains)
+        {
+            if(domain.empty())continue;
+            demand.tags.push_back(domain.front().point.tag);
+            for(auto const& candidate:domain)
+                if(std::none_of(demand.seats.begin(),demand.seats.end(),[&](Point const& p){return Distance(p,candidate.point)<=0.01f;}))
+                    demand.seats.push_back(candidate.point);
+        }
+        unsigned const capacity=unsigned(demand.seats.size())*demand.normal;
+        demand.overflow=demand.tags.size()>capacity?unsigned(demand.tags.size())-capacity:0;
+        return demand;
+    }
     struct AcceptComplete { bool operator()(std::vector<Point> const&) const { return true; } };
-    template<class PairAllowed,class CompleteAllowed=AcceptComplete>
+    struct AcceptPlacement { bool operator()(std::vector<Point> const&,Point const&) const { return true; } };
+    template<class PairAllowed,class CompleteAllowed=AcceptComplete,class PlacementAllowed=AcceptPlacement>
     Result Solve(std::vector<std::vector<Candidate>> candidates, Point center, Rule const& rule,
         std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=DefaultBudget,
-        CompleteAllowed completeAllowed=CompleteAllowed())
+        CompleteAllowed completeAllowed=CompleteAllowed(),PlacementAllowed placementAllowed=PlacementAllowed())
     {
         Result result;
         if (!ValidRule(rule)) { result.status=Status::InvalidRule; return result; }
@@ -138,7 +174,7 @@ namespace ai { namespace spread {
         // their radial/compactness constraints are owned by their position rule.
         auto compatible=[&](Point const& p)
         {
-            if (!InRange(p,center,rule)) return false;
+            if (!InRange(p,center,rule) || !placementAllowed(chosen,p)) return false;
             unsigned coincident=1;
             for (Point const& q:chosen)
             {

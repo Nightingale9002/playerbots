@@ -93,8 +93,8 @@ namespace ai { namespace spread {
             p.dpsBossRangeMax=f[27].GetFloat();p.healerMemberRangeMax=f[28].GetFloat();
             if (!ValidProfile(p)) { sLog.outError("[SPREAD-CONFIG] invalid parameters map=%u entry=%u",map,entry);return snapshot; }
             p.layout=EncounterLayout(map,entry);
-            g.allowCoincident=map==532;g.maxCoincident=2;
-            p.budget=EncounterBudget(map,p.budget);
+            g.allowCoincident=p.layout.overflowOnly;g.maxCoincident=std::max(2u,g.maxAffected);
+            p.budget=EncounterBudget(map,entry,p.budget);
             if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
             next[{map,entry}]=p;
         } while(rows->NextRow());

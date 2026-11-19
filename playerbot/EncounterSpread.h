@@ -755,7 +755,22 @@ namespace ai { namespace spread {
                 }
             }
             selectedRoutes.clear();
-            Result r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered);
+            std::vector<std::vector<Candidate>> innerDomains,outerDomains;
+            if(profile.layout.overflowOnly)
+                for(std::size_t i=0;i<candidates.size();++i)
+                    (profile.layout.IsInner(partypos::RoleOf(movable[i],boss))?innerDomains:outerDomains).push_back(candidates[i]);
+            SlotDemand const innerDemand=BuildSlotDemand(innerDomains,profile.geometry.maxAffected);
+            SlotDemand const outerDemand=BuildSlotDemand(outerDomains,profile.geometry.maxAffected);
+            auto slotAllowed=[&](std::vector<Point> const& chosen,Point const& point)
+            {
+                return !profile.layout.overflowOnly || (innerDemand.Allows(chosen,point) && outerDemand.Allows(chosen,point));
+            };
+            if(profile.layout.overflowOnly)
+                sLog.outError("[SPREAD-SLOT-DEMAND] inst=%u entry=%u pool=%u n=%u inner_members=%u inner_slots=%u inner_overflow=%u outer_members=%u outer_slots=%u outer_overflow=%u",
+                    bot->GetInstanceId(),plan.entry,pool,profile.geometry.maxAffected,
+                    unsigned(innerDemand.tags.size()),unsigned(innerDemand.seats.size()),innerDemand.overflow,
+                    unsigned(outerDemand.tags.size()),unsigned(outerDemand.seats.size()),outerDemand.overflow);
+            Result r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered,slotAllowed);
             if(r.status==Status::Solved && (groundPacked||splitOuterPacked))
             {
                 // Audit the layout that actually produced the assignment; on a
