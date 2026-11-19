@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/SkillTickBudget.h"
+#include "playerbot/BotMovementState.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotAIBase.h"
 #include "strategy/AiObjectContext.h"
@@ -758,6 +759,8 @@ public:
     void SetFallAfterJump() { fallAfterJump = true; }
     void SetJumpTime(uint32 time) { jumpTime = time; }
     bool CanMove();
+    BotTrackedMovement& TrackedMovement(bool legacy = false) { return trackedMovement[legacy ? 1 : 0]; }
+    void ResetTrackedMovement() { trackedMovement[0] = {}; trackedMovement[1] = {}; }
     void StopMoving();
     bool IsInRealGuild();
     void SetPlayerFriend(bool isFriend) {isPlayerFriend = isFriend;}
@@ -841,6 +844,7 @@ private:
     bool ShouldTankWaitForGroup();
 
 protected:
+    BotTrackedMovement trackedMovement[2];
 	Player* bot;
 	Player* master;
 	uint32 accountId;

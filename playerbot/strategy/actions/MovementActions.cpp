@@ -1234,36 +1234,7 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
 
     if (movePath.empty()) return false;
 
-    // [2026-11-18] bot 层移动的唯一出口上的幂等守卫（站长口径：所有移动复用同一个
-    //   入口，永远不能每 tick 重试）。
-    //   本函数是 bot 侧所有点/路径移动的唯一下发点，而它开头无条件 `mm.Clear()`。
-    //   只要动作每 tick 重算同一个目的地（追击、离 BOSS 太近、分散槽位……），
-    //   当前这一步就会被清掉重下 ⇒ "走一步停一下"、被点名逃跑卡住。
-    //   判断标准只用**路径点完全相等**且角色仍在移动，没有时间窗口、没有距离容差。
-    //   不碰 src/game：这里只影响 bot，生物移动保持原样。
-    {
-        std::vector<G3D::Vector3> requested;
-        for (auto const& point : movePath.getPointPath())
-            requested.emplace_back(point.getX(), point.getY(), point.getZ());
-
-        static std::map<uint32, std::vector<G3D::Vector3>> s_inflight;
-        auto inflight = s_inflight.find(bot->GetGUIDLow());
-        if (inflight != s_inflight.end() && bot->IsMoving()
-            && inflight->second.size() == requested.size())
-        {
-            bool same = true;
-            for (std::size_t i = 0; i < requested.size(); ++i)
-                if (inflight->second[i].x != requested[i].x
-                    || inflight->second[i].y != requested[i].y
-                    || inflight->second[i].z != requested[i].z)
-                {
-                    same = false;
-                    break;
-                }
-            if (same) return true;               // 同一条路还在走：别打断
-        }
-        s_inflight[bot->GetGUIDLow()] = requested;
-    }
+    if (!mm.CanChangeMovement()) return false;
     if (ai::pullback::Active(bot) || (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled))
     {
         if (bot->GetTransport()) return false;
@@ -1283,7 +1254,6 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
                 points.emplace_back(point.x, point.y, point.z);
                 path.emplace_back(bot->GetMapId(), point.x, point.y, point.z);
             }
-            mm.Clear();
 #ifndef MANGOSBOT_TWO
             mm.MovePath(points, FORCED_MOVEMENT_RUN, false, false);
 #else
@@ -1294,7 +1264,6 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
         }
     }
 
-    mm.Clear();
 
     std::vector<WorldPosition> path = movePath.getPointPath();
     WorldPosition movePosition = path.back();
@@ -1426,6 +1395,8 @@ Unit* MovementAction::GetMover(Player* bot)
 
 bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react, bool noPath, bool ignoreEnemyTargets)
 {
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary, true);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (endPos.getMapId() == bot->GetMapId()
         && !ai::pullback::MoveAllowed(bot, endPos.getX(), endPos.getY(), endPos.getZ()))
         return false;
@@ -2685,6 +2656,8 @@ bool MovementAction::IsMovingAllowed(uint32 mapId, float x, float y, float z)
 
 bool MovementAction::Follow(Unit* target, float distance)
 {
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Follow, true);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (!distance)
         distance = ai->GetRange("follow");
     return Follow(target, distance, GetFollowAngle());
@@ -2711,6 +2684,8 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Follow, true);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (ai::pullback::Active(bot)) return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
@@ -2996,6 +2971,8 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     // Position ownership follows the solved plan, not the presence of a rule row:
     // a configured encounter whose plan is not available must not freeze movement.
     // This is the same gate PartyPositionActions uses for slot movement.
@@ -3078,28 +3055,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
             return false;
         if (bot->GetDistance(x, y, z) <= 0.5f) return false;
 
-        // [2026-11-18] 实时修正但不打断移动：
-        //   这条分支原来每 tick 用 FindNearestCombatPosition 算一个点再 MoveTo，
-        //   而 DispatchMovement() 开头是无条件 `mm.Clear()` ⇒ 每一步都被清掉重来，
-        //   表现就是"走一步停一下"。
-        //   改成用 chase 发生器跟随目标：它每 tick 自己朝目标修正，MoveChase 在已经
-        //   处于 chase 时只更新偏移/角度（不 Clear），因此不会打断当前这一步。
-        //   追击点仍由 FindNearestCombatPosition 决定，只是折算成"相对目标的偏移距离
-        //   + 方位角"交给 chase 持续维持。
-        if (partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
-        {
-            float const offset = target->GetDistance(x, y, z);
-            float const angle = std::atan2(y - target->GetPositionY(), x - target->GetPositionX());
-            MotionMaster* mm = bot->GetMotionMaster();
-            if (mm->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
-                && sServerFacade.GetChaseTarget(bot) == target
-                && std::fabs(sServerFacade.GetChaseOffset(bot) - offset) < 0.01f
-                && std::fabs(sServerFacade.GetChaseAngle(bot) - angle) < 0.01f)
-                return true;                 // 已经按同一偏移在追：让它自己继续修正
-            mm->MoveChase(target, offset, angle, true, false, true);
-            return true;
-        }
-        // 站在危险地面上时不能只跟目标，必须真正挪走
+        // Execute the admitted position, never convert it into an autonomous chase offset.
         return MoveTo(target->GetMapId(), x, y, z, false, IsReaction());
     }
 
@@ -3628,8 +3584,10 @@ bool MovementAction::GeneratePathAvoidingHazards(std::vector<WorldPosition>& mov
     {
         bool pointInserted = false;
         WorldPosition pathPoint = movePath[i];
-        for (auto& [hazardPosition, hazardRange] : hazards)
+        for (auto const& hazard : hazards)
         {
+            auto const& hazardPosition = hazard.first;
+            float const hazardRange = hazard.second;
             const float hazardRangeOffset = hazardRange * 1.5f;
 
             // Check if the path point is inside a hazard

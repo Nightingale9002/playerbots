@@ -139,9 +139,12 @@ namespace bossopening
         std::lock_guard<std::mutex> lock(ai::spread::Mutex());
         auto e=Entries().find(bot->GetGroup()->GetId());
         if (e==Entries().end() || e->second.boss!=target->GetObjectGuid()) return false;
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Opening);
+        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Opening)) return false;
         reserved=true;
         auto point=e->second.points.find(bot->GetGUIDLow());
-        if (point==e->second.points.end()) return true; // no safe route: hold, never follow across boss
+        if (point==e->second.points.end())
+        { bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening); return true; } // no safe route: hold
         if (ai::spread::Distance(ai::spread::At(bot),point->second)<=1.5f)
         { if(bot->IsMoving())ai->StopMoving();return false; }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
@@ -150,7 +153,6 @@ namespace bossopening
         Movement::PointsArray path;float cost;
         if (!SafeRoute(bot,static_cast<Creature*>(target),point->second,path,cost)) return true;
         moved=now ? now : 1;
-        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
         return true;
     }

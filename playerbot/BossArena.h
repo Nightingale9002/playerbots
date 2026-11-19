@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadRules.h"
+#include "playerbot/PullbackSafety.h"
 
 // ---------------------------------------------------------------------------
 // [2026-10-21 站长口径] BOSS 场地数据化行为（表：ai_playerbot_boss_arena）
@@ -98,6 +99,17 @@ namespace bossarena
         Map* map = bot->GetMap();
         if (!map || (!map->IsDungeon() && !map->IsRaid()))
             return;
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Arena);
+        if (!ai->CanMove() || !ai->CanMoveDuringFsmCast() || !bot->GetMotionMaster()->CanChangeMovement()) return;
+        auto move = [&](float x, float y, float z)
+        {
+            std::vector<ai::pullback::Point> checked;
+            if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return;
+            Movement::PointsArray path;
+            for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+            if (path.size() >= 2) bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+            else bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        };
         Unit* victim = bot->GetVictim();
         if (!victim)
             return;
@@ -122,7 +134,7 @@ namespace bossarena
                 float const tx = a->hasHold ? a->hx : a->bx;
                 float const ty = a->hasHold ? a->hy : a->by;
                 float const tz = a->hasHold ? a->hz : a->bz;
-                bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
+                move(tx, ty, tz);
                 return;
             }
         }
@@ -134,6 +146,6 @@ namespace bossarena
 
         // 坦克：偏离 hold 点就回去（允许朝向/微调：只在超容忍且未在移动时触发）
         if (Dist2d(px, py, a->hx, a->hy) > a->holdTol && !bot->IsMoving())
-            bot->GetMotionMaster()->MovePoint(0, a->hx, a->hy, a->hz, FORCED_MOVEMENT_RUN);
+            move(a->hx, a->hy, a->hz);
     }
 }

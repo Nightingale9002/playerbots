@@ -36,6 +36,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/strategy/DpsFsm.h"   // [2026-10-29] DPS 技能释放状态机
 #include "playerbot/BossStrategyHook.h"   // [BOSS 战策略 2026-10-16] 按 BOSS 自动挂载自定义策略
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/BossArena.h"          // [2026-10-21] BOSS 场地 hold/bounds（数据化）
 #include "PlayerbotAI.h"
 #include "playerbot/PlayerbotFactory.h"
@@ -371,6 +372,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->IsInWorld())
         return;
 
+    bot->GetMotionMaster()->BeginBotMovementUpdate();
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary);
+
     // Also clear sickness restored from older saved bot state on login.
     if (!bot->isRealPlayer() && bot->HasAura(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS))
         bot->RemoveAurasDueToSpell(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS);
@@ -384,6 +388,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (bot->IsBeingTeleported() || !bot->IsInWorld())
             return;
     }
+
+    // Stay is renewed each update, so removing the strategy releases the hold.
+    // Survival and encounter movement can still preempt this ordinary command.
+    if (HasStrategy("stay", GetState()))
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Stay);
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
@@ -1081,6 +1090,7 @@ bool PlayerbotAI::CanMoveDuringFsmCast()
 
 bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned)
 {
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Reaction);
     bool reactionFound;
     std::string mapString = WorldPosition(bot).isInstance() ? "I" : std::to_string(bot->GetMapId());
     auto pmo = sPerformanceMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIReaction " + mapString, nullptr, bot->GetMapId(), bot->GetInstanceId());
@@ -1552,6 +1562,9 @@ void PlayerbotAI::OnCombatEnded()
 
 void PlayerbotAI::OnDeath()
 {
+    MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
+    bot->GetMotionMaster()->ResetBotMovement();
+    ResetTrackedMovement();
     if (!IsStateActive(BotState::BOT_STATE_DEAD) && !sServerFacade.IsAlive(bot))
     {
         StopMoving();
@@ -2148,7 +2161,9 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     //   两个容差很关键，否则会陷入"一直微调位置"（走动打断挥击，实测平砍 78→54、dps 824→518）：
     //     ① 角度容差：已经在目标后半球（dot < -0.3）就算站好了，不再调整；
     //     ② 距离容差：离"理想落脚点" 2 码以内就不动。
-    if (bot->IsInCombat() && bot->GetVictim() && dpsfsm::NeedsBehind(bot))
+    if (bot->IsInCombat() && bot->GetVictim() && dpsfsm::NeedsBehind(bot)
+        && !partypos::MechanicOwnsPosition(bot) && !partypos::TrackedConeEnemy(bot)
+        && !ai::spread::OwnsPosition(bot))
     {
         Unit* v = bot->GetVictim();
         float const dx = bot->GetPositionX() - v->GetPositionX();
@@ -2279,6 +2294,9 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 
 void PlayerbotAI::HandleTeleportAck()
 {
+    MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
+    bot->GetMotionMaster()->ResetBotMovement();
+    ResetTrackedMovement();
     if (IsRealPlayer() && bot->IsBeingTeleportedFar())
         return;
 
@@ -2339,6 +2357,9 @@ void PlayerbotAI::HandleTeleportAck()
 
 void PlayerbotAI::Reset(bool full)
 {
+    MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
+    bot->GetMotionMaster()->ResetBotMovement();
+    ResetTrackedMovement();
     AiObjectContext* context = aiObjectContext;
 
     if (bot->IsTaxiFlying())
@@ -6016,6 +6037,7 @@ bool EngineCastGuardListener::Before(Action* action, const Event& event)
 
 bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     bool result = CastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, itemTarget, waitForSpell, outSpellDuration);
     if (result)
     {
@@ -6030,6 +6052,7 @@ bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bo
 //   现在拆成两层：CastSpell 只在**真正成功**时记账，实际逻辑在 CastSpellBody 里。
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (m_skillTick.Issued()) return false;
     // [2026-10-31 站长口径] 假人场景里状态机独占施法 ⇒ 引擎这一 tick 的施法在这里被拒（第二层闸门，
     //   见 NoteEngineCastDenied 上面的说明；第一层是 EngineCastGuardListener 的动作入口拦截）。
@@ -6293,6 +6316,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
 bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (m_skillTick.Issued()) return false;
     if (!spellId)
         return false;
@@ -6445,6 +6469,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (m_skillTick.Issued()) return false;
     if (!spellId)
         return false;
@@ -10312,6 +10337,7 @@ bool PlayerbotAI::CanMove()
 
 void PlayerbotAI::StopMoving()
 {
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return;
     if (sPlayerbotAIConfig.simMode && std::getenv("PB_COVER_STOP_TRACE") && bot->IsInWorld()
         && !bot->IsBeingTeleported() && !bot->movespline->Finalized() && partypos::CastCoverActive(bot))
     {

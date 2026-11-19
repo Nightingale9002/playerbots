@@ -36,6 +36,12 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (!partypos::SlotFor(bot, slot, &reason))
         return false;
 
+    bool const mechanicOwner = partypos::MechanicOwnsPosition(bot);
+    MovementOwner const owner = reason && std::strcmp(reason, "seats") == 0 ? MovementOwner::Seat
+        : mechanicOwner ? MovementOwner::Mechanic : MovementOwner::Formation;
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
+    if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+
     // 座位：单一执行入口，语义与旧 EncounterPositioning::Spread() 逐条一致
     // （到达容差/读条门/PreparedRoute/坦克步进/Route/MoveAllowed/[SPREAD-MOVE]）。
     if (reason && std::strcmp(reason, "seats") == 0)
@@ -47,7 +53,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
     {
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);
-        if ((destination - G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())).squaredLength() <= 0.0625f) return false;
+        if ((destination - G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())).squaredLength() <= 0.0625f)
+        { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!bot->movespline->Finalized() && (bot->movespline->FinalDestination() - destination).squaredLength() <= 0.0625f) return true;
         PathFinder finder(bot);
         if (!finder.calculate(slot.x, slot.y, slot.z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
@@ -64,7 +71,6 @@ bool MoveToPartySlotAction::Execute(Event& event)
                 if (!partypos::SafeFromIdleHostiles(bot, point.x, point.y, hostiles)) return false;
             }
         }
-        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         return !bot->movespline->Finalized();
     }
@@ -74,7 +80,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
     {
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        if (std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) <= 0.5f) return false;
+        if (std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) <= 0.5f)
+        { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
     }
     else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;

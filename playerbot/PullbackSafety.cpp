@@ -437,11 +437,14 @@ namespace ai { namespace pullback
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!simscenario::IsDungeonRunBot(bot) || bot->IsBeingTeleported()) return false;
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Pullback);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         State& own = OwnState(bot);
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
         auto releaseOwn = [&]()
         {
-            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback))
             {
                 ai->StopMoving();
                 bot->GetMotionMaster()->Clear(false);
@@ -491,7 +494,8 @@ namespace ai { namespace pullback
         bool const safeHere = state.routesKnown && Clear(At(bot), state.obstacles);
         if (bot == owner && safeHere)
         {
-            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            if (own.spline && own.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback))
                 ai->StopMoving();
             own.spline = 0;
             if (state.returning)
@@ -542,8 +546,7 @@ namespace ai { namespace pullback
         Point const center = bot == owner || !state.anchorSet ? At(bot) : state.anchor;
         if (!Plan(bot, state, center, path))
         {
-            bot->GetMotionMaster()->Clear(false);
-            ai->StopMoving();
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Pullback);
             if (!own.logged || WorldTimer::getMSTimeDiff(own.logged, now) >= 5000)
             {
                 own.logged = now;
@@ -559,11 +562,10 @@ namespace ai { namespace pullback
             Publish(bot, state);
         }
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(true, true);
         own.escapePath.clear();
         for (auto const& point : path) own.escapePath.push_back({point.x, point.y, point.z});
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-        if (bot->movespline->Finalized()) return false;
+        if (bot->movespline->Finalized() || !bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback)) return false;
         own.spline = bot->movespline->GetId();
         own.checked = state.scanned;
         sLog.outError("[PULLBACK30] bot=%s map=%u inst=%u phase=move target=(%.2f,%.2f,%.2f) threats=%u clearance=%.1f",

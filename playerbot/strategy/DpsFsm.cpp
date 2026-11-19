@@ -3859,6 +3859,8 @@ namespace
     //   用引擎的 MovePoint 走过去；已经在背后就不动。
     bool GetBehind(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
+        if (!s.bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
         if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
             || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
@@ -3913,6 +3915,8 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
+        if (!s.bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
         if (s.bot->HasAura(29768) || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
@@ -6812,9 +6816,9 @@ namespace ai
                     || !partypos::SafeFromIdleHostiles(bot,x,y,hostiles) || !partypos::SafeFromHazards(bot,x,y)
                     || !partypos::PathLooksWalkable(bot->GetMap(),bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)
                     || !partypos::PathSafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)) continue;
+                if (!ai::pullback::MoveAllowed(bot, x, y, z)
+                    || !bot->GetMotionMaster()->CanChangeMovement()) continue;
                 bot->InterruptNonMeleeSpells(false);
-                bot->GetMotionMaster()->Clear(false);
-                if (!ai::pullback::MoveAllowed(bot, x, y, z)) continue;
                 bot->GetMotionMaster()->MovePoint(0,x,y,z, FORCED_MOVEMENT_RUN);
                 return true;
             }
@@ -6846,6 +6850,8 @@ namespace ai
 
     bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
@@ -6946,8 +6952,7 @@ namespace ai
             return false;
         float const dx = x-bot->GetPositionX(), dy = y-bot->GetPositionY(), dz = z-bot->GetPositionZ();
         if (bounded ? dx*dx + dy*dy + dz*dz <= 0.0001f : bot->GetDistance(x, y, z) <= 0.5f) return false;
-        bot->GetMotionMaster()->Clear(false);
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
         // [2026-11-17] 临时安全点持位：射程修正不得把 bot 拉出安全临时槽、也不得拉回危险锥
         //   （DESIGN §5.3 "只阻止会离开当前安全临时槽/重新进入危险锥的移动写入"）。
@@ -6959,6 +6964,8 @@ namespace ai
 
     bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
         // [2026-11-17 站长口径] 远程最小距离在 tracked_cone 场次也必须生效：
         //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
@@ -6982,9 +6989,7 @@ namespace ai
             MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == CHASE_MOTION_TYPE || movement == FOLLOW_MOTION_TYPE)
             {
-                bot->GetMotionMaster()->Clear(false);
-                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                bot->StopMoving();
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Combat);
             }
             return false;
         }
@@ -7028,7 +7033,6 @@ namespace ai
                 // [2026-11-17] 临时安全点持位：猎人距离修正同样不得拉离安全临时槽
                 if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                bot->GetMotionMaster()->Clear(false);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                 behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
                 bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
@@ -7043,7 +7047,6 @@ namespace ai
                 && ai::pullback::MoveAllowed(bot, ax, ay, az))
             {
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                bot->GetMotionMaster()->Clear(false);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                 behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-around-target", "");
                 bot->GetMotionMaster()->MovePoint(0, ax, ay, az, FORCED_MOVEMENT_RUN);
@@ -7072,7 +7075,6 @@ namespace ai
                     && ai::pullback::MoveAllowed(bot, x, y, z))
                 {
                     bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                    bot->GetMotionMaster()->Clear(false);
                     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                     behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-walkup", "");
                     bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
@@ -15623,8 +15625,7 @@ namespace ai
             }
             return false;
         }
-        bot->GetMotionMaster()->Clear(false);
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+
         bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
@@ -18172,7 +18173,6 @@ namespace ai
         }
 
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(false);
         bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
         ai->StopMoving();
         m->lastDecisionMs = 0;
@@ -18291,6 +18291,8 @@ namespace ai
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
     static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (!bot->GetGroup() || !ai->CanMove() || bot->HasAura(29768)
             || partypos::MechanicOwnsPosition(bot)
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -18321,8 +18323,7 @@ namespace ai
         if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
         float const tx = x - tank->GetPositionX(), ty = y - tank->GetPositionY(), tz = z - tank->GetPositionZ();
         if (tx * tx + ty * ty + tz * tz > range * range) return false;
-        bot->GetMotionMaster()->Clear(false);
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
         bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
@@ -18445,22 +18446,13 @@ namespace ai
     static bool TickTrackedConePositionOwned(PlayerbotAI* ai, Player* bot, Unit* boss,
         encounterstrategy::Rule const& rule, uint64 generation)
     {
-        struct Owned
-        {
-            uint32 spline = 0;
-            bool hasPath = false;
-            uint32 issuedAt = 0;
-            uint32 lastDecisionLog = 0;
-            uint32 lastDecision = 0;
-            uint32 lastIssuedLog = 0;
-            float issuedX = 0.0f, issuedY = 0.0f, issuedZ = 0.0f;
-            Movement::PointsArray path;
-        };
-        static thread_local std::map<uint32, Owned> owned;
-        Owned& state = owned[bot->GetGUIDLow()];
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::TrackedCone);
+        using Owned = BotTrackedMovement;
+        Owned& state = ai->TrackedMovement();
         uint32 const splineNow = bot->movespline ? bot->movespline->GetId() : 0;
         bool const moving = bot->movespline && !bot->movespline->Finalized();
-        bool const ownsNow = state.spline && state.spline == splineNow && moving;
+        bool const ownsNow = state.spline && state.spline == splineNow && moving
+            && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone);
         auto release = [&](char const* reason) -> bool
         {
             if (ownsNow)
@@ -18504,7 +18496,7 @@ namespace ai
         {
             // 绑定关闭/目标消失：只释放自己的 spline，清掉本 bot 的临时槽记录
             if (state.spline) release("binding-closed");
-            owned.erase(bot->GetGUIDLow());
+            state = Owned();
             partypos::TcReleaseBot(bot);
             return false;
         }
@@ -18548,9 +18540,11 @@ namespace ai
             decision("path_will_cross");
             release("path-will-cross");
         }
-        // 已在安全临时点：释放自己的在途记录就够，绝不为"本执行器已安全"去 cancel 别人的移动
+        // At a safe slot, explicitly hold through admission. Higher-priority
+        // escape motion is preserved; obsolete lower-priority motion cannot leave it.
         if (atSlot && slotSafe)
         {
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::TrackedCone);
             if (react && snapshot.phase != partypos::TC_SAFE_HOLD)
                 partypos::TcBotStateSet(bot, partypos::TC_SAFE_HOLD, true, slot.x, slot.y, slot.z, true);
             if (state.hasPath) release("arrived");
@@ -18592,11 +18586,12 @@ namespace ai
             decision("path_reject", "unsafe");
             return state.hasPath && moving && state.spline == splineNow;
         }
+        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::TrackedCone)) return false;
         bool const foreign = moving && state.spline != splineNow;
         if (foreign)
         {
             // 逃命（引导中）才允许主动接管；其它情形只等自己的 spline 结束
-            if (!(rule.coneReactOnTarget && channel)) return false;
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "preempt-escape", "evade");
             partypos::TcCounterAdd(bot, partypos::TC_CTR_PREEMPT);
             sLog.outError("[TRACKED-CONE] event=motion preempt bot=%s guid=%u recorded=%u current=%u "
@@ -18604,9 +18599,10 @@ namespace ai
                 slot.x, slot.y, slot.z);
         }
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone)) return false;
         state.path = path;
         state.spline = bot->movespline->GetId();
         state.hasPath = true;
@@ -18645,16 +18641,17 @@ namespace ai
 
     static bool TickTrackedConePosition(PlayerbotAI* ai, Player* bot, Unit* boss, encounterstrategy::Rule const& rule, uint64 generation)
     {
-        // 新模式（任一字段非默认）走带所有权保护的分支；0/0 保持下面逐字不变的旧行为。
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::TrackedCone);
+        // Both rule branches use bot-local path state and the same movement arbiter.
         if (rule.coneReactOnTarget || rule.coneMaxTargets)
             return TickTrackedConePositionOwned(ai, bot, boss, rule, generation);
 
-        struct PathState { uint32 spline = 0; Movement::PointsArray path; };
-        static thread_local std::map<uint32, PathState> paths;
-        PathState& state = paths[bot->GetGUIDLow()];
+        using PathState = BotTrackedMovement;
+        PathState& state = ai->TrackedMovement(true);
         auto cancel = [&]() -> bool
         {
-            if (!bot->movespline->Finalized() || bot->IsMoving())
+            if (state.spline && state.spline == bot->movespline->GetId()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone))
             {
                 ai->StopMoving();
                 bot->GetMotionMaster()->Clear(false);
@@ -18666,7 +18663,7 @@ namespace ai
         {
             // A removed/disabled binding releases only this executor's spline.
             if (state.spline && state.spline == bot->movespline->GetId()) cancel();
-            paths.erase(bot->GetGUIDLow());
+            state = PathState();
             return false;
         }
         partypos::ComputeTrackedCone(bot, boss, rule, generation);
@@ -18676,7 +18673,9 @@ namespace ai
         if (dx*dx+dy*dy+dz*dz <= 0.0625f
             && !partypos::TrackedConeUnsafe(bot,boss,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),rule))
         {
-            return cancel(); // Safe: normal healing/DPS must continue during the channel.
+            cancel();
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::TrackedCone);
+            return false; // Hold position while healing/DPS continues.
         }
         if (partypos::TrackedConeUnsafe(bot, boss, slot.x, slot.y, slot.z, rule)) return cancel();
         if (!bot->movespline->Finalized())
@@ -18693,9 +18692,10 @@ namespace ai
         if (path.size() < 2 || (path.back()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() > 0.25f
             || !TrackedConePathSafe(bot,boss,path,rule)) return cancel();
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone)) return false;
         state.path = path; state.spline = bot->movespline->GetId();
         sLog.outError("[TRACKED-CONE] bot=%s map=%u inst=%u channel=%u selected=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f radius=%.2f reach=%.2f",
             bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),uint32(partypos::TrackedConeChannel(boss, rule)!=nullptr),
@@ -18708,6 +18708,7 @@ namespace ai
     // The named player leaves the party. Unnamed members are constraints only.
     static bool TickAuraSeparation(PlayerbotAI* ai, Player* bot)
     {
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::AuraSeparation);
         struct Escape { uint32 spline = 0, aura = 0, lastLog = 0; Movement::PointsArray path; };
         static std::mutex escapeMutex;
         static std::map<uint32, std::shared_ptr<Escape>> escapes;
@@ -18723,7 +18724,8 @@ namespace ai
         Escape& state = *shared;
         auto stopOwn = [&]()
         {
-            if (state.spline && state.spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            if (state.spline && state.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::AuraSeparation))
             {
                 ai->StopMoving();
                 bot->GetMotionMaster()->Clear(false);
@@ -18739,7 +18741,8 @@ namespace ai
             if (it != escapes.end() && it->second == shared) escapes.erase(it);
             return false;
         }
-        if (bot->IsFalling() || ai->IsJumping() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
+        if (!bot->GetMotionMaster()->CanChangeMovement()
+            || bot->IsFalling() || ai->IsJumping() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
         if (state.aura && state.aura != rule.aura) stopOwn();
         state.aura = rule.aura;
         // A normal chase must not continue after the player becomes the bomb.
@@ -18795,6 +18798,7 @@ namespace ai
         if (safeEnd(cx,cy,cz))
         {
             stopOwn();
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::AuraSeparation);
             return false; // Safely isolated: keep ordinary healing/DPS available.
         }
         auto pathSafe = [&](Movement::PointsArray const& path)
@@ -18868,8 +18872,8 @@ namespace ai
         }
         if (best.empty()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->Clear(false);
         bot->GetMotionMaster()->MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::AuraSeparation)) return false;
         state.spline=bot->movespline->GetId(); state.path=std::move(best);
         return !bot->movespline->Finalized();
     }
@@ -18942,6 +18946,7 @@ namespace ai
         if (preserveHealing && bot->IsMoving() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
             && !bot->movespline->IsFalling() && !ai->IsJumping())
         {
+            MotionMaster::MovementScope formationOwner(*bot->GetMotionMaster(), MovementOwner::Formation);
             partypos::Slot slot;
             if (partypos::SlotFor(bot,slot)
                 && (bot->movespline->FinalDestination()-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength() <= 0.0625f)
@@ -18949,6 +18954,8 @@ namespace ai
         }
         if (partypos::TankWallAssigned(bot) || (tacticalSpread && !preserveHealing))
         {
+            MotionMaster::MovementScope formationOwner(*bot->GetMotionMaster(), MovementOwner::Formation);
+            bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Formation);
             partypos::Slot wall;
             if (partypos::SlotFor(bot, wall))
             {
@@ -19027,6 +19034,7 @@ namespace ai
                 return false;
 
             Player* bot = ai->GetBot();
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
             // [2026-11-08] 按身份撤销超过1.5秒未刷新的宠物动作限制，反应状态不变。
             RefreshOffenseSuspension(bot);
             if (!bot->IsInWorld() || !bot->IsAlive())

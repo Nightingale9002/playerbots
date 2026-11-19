@@ -106,13 +106,16 @@ namespace ai
                     return false;
                 if (!ai::pullback::MoveAllowed(bot, goal.x, goal.y, goal.z))
                     return false;
-                bot->GetMotionMaster()->Clear(false);
+                if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+                bot->GetMotionMaster()->Clear(false, true);
+                bot->GetMotionMaster()->MoveIdle();
                 bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 Movement::MoveSplineInit movement(*bot);
                 movement.MovebyPath(path);
                 if (face) movement.SetFacing(face);
                 movement.SetWalk(false);
                 movement.Launch();
+                bot->GetMotionMaster()->AdoptBotSpline();
                 return true;
             }
 
@@ -516,12 +519,15 @@ namespace ai
         inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot)
         {
             if (!bot || !ai || !ai->CanMove() || mechanics::MaidenBlocksBaseMovement(bot)) return false;
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Seat);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             uint32& adjustAt = SeatAdjustAt()[bot->GetGUIDLow()];
             uint32& logAt = SeatLogAt()[bot->GetGUIDLow()];
             uint32 const now = WorldTimer::getMSTime();
             ai::spread::Point destination;
             ai::spread::Profile profile;
             if (!ai::spread::Slot(bot,destination,profile)) return false;
+            if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Seat)) return false;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
             auto trace=[&](char const* reason)
             {
@@ -537,7 +543,8 @@ namespace ai
             if (distance <= profile.geometry.arrivalTolerance)
             {
                 trace("arrived");
-                if (bot->IsMoving()) ai->StopMoving();
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Seat);
                 return false;
             }
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return false;}
@@ -567,15 +574,18 @@ namespace ai
             if (!ai::pullback::MoveAllowed(bot,destination.x,destination.y,destination.z)) {trace("pullback-denied");return false;}
             trace("launch");
             adjustAt = now ? now : 1;
-            bot->GetMotionMaster()->Clear(false);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             if (tank)
             {
+                bot->GetMotionMaster()->Clear(false, true);
+                bot->GetMotionMaster()->MoveIdle();
                 Movement::MoveSplineInit movement(*bot);
                 movement.MovebyPath(path);
                 movement.SetFacing(tankTarget);
                 movement.SetWalk(true);
                 movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
                 movement.Launch();
+                bot->GetMotionMaster()->AdoptBotSpline();
             }
             else bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
             return !tank;
@@ -721,6 +731,8 @@ namespace ai
             if (!ai) return false;
             Player* bot = ai->GetBot();
             if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap()) return false;
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             uint32 const guid = bot->GetGUIDLow();
             // Instances only; world behaviour is unchanged. A running fight keeps
             // full ownership of movement. A maiden body freeze also wins.
@@ -901,6 +913,8 @@ namespace ai
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || !bot->GetMap())
                 return result;
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
             size_t count = 0;
             ai::spread::PositionRule const* rules = ai::spread::PositionRules(count);
@@ -926,6 +940,8 @@ namespace ai
                 if (owns)
                     result.ownsPosition = true;
             }
+            if (result.ownsPosition || partypos::MechanicOwnsPosition(bot))
+                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
             result.consumesTick = false;
             return result;
         }

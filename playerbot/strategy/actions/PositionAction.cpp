@@ -51,7 +51,7 @@ bool PositionAction::Execute(Event& event)
         {
             st.manualPullbackUntil = 0;
             st.manualPullbackSet = false;
-            bot->StopMoving();
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             ai->TellPlayer(requester, "Pullback cancelled.");
             return true;
         }
@@ -167,6 +167,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
 {
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::ManualPullback);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     auto& st = dungeonroute::StateOf(bot);
     if (!st.manualPullbackUntil) return false;
     uint32 const now = WorldTimer::getMSTime();
@@ -174,7 +176,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     auto finish = [&](char const* reason)
     {
         st.manualPullbackUntil = 0;
-        bot->StopMoving();
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=%s",
             bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), reason);
         if (owner) ai->TellPlayer(owner, std::string("Pullback: ") + reason);
@@ -200,7 +202,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)
     {
-        if (bot->IsMoving()) bot->StopMoving();
+        if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         Unit* victim = bot->GetVictim();
         if (victim && victim->GetVictim() == bot && bot->CanReachWithMeleeAttack(victim))
         {

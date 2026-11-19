@@ -384,6 +384,8 @@ namespace castavoid
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInWorld() || !bot->IsAlive()) return false;
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::CastAvoidance);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         std::shared_ptr<State> state = GetState(bot->GetGUIDLow());
         std::vector<Threat> threats;
         if (bot->IsInCombat())
@@ -441,7 +443,9 @@ namespace castavoid
         bool const atGroupPatch = haveGroupDestination && (groupDestination-G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())).squaredLength()<=1.0f;
         if (safeHere && (!groupCover || atGroupPatch))
         {
-            if (state->spline && state->spline == bot->movespline->GetId() && !bot->movespline->Finalized())
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::CastAvoidance);
+            if (state->spline && state->spline == bot->movespline->GetId() && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::CastAvoidance))
             {
                 ai->StopMoving(); bot->GetMotionMaster()->Clear(false);
             }
@@ -473,7 +477,7 @@ namespace castavoid
             routeSafe = RemainingPathSafe(bot, state->path, &routeFailure, &idle);
             if (endSafe && routeSafe && (!groupCover || (end-groupDestination).squaredLength()<=0.0625f)) return true;
         }
-        if (bot->IsMoving()) ai->StopMoving();
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::CastAvoidance);
         if (state->lastSearch && WorldTimer::getMSTimeDiff(state->lastSearch, now) < 200) return true;
         state->lastSearch = now ? now : 1;
         Movement::PointsArray path;
@@ -500,9 +504,9 @@ namespace castavoid
             // A spline is not a movement generator. Keep the core idle base and
             // install FixedPathMovementGenerator through MotionMaster::MovePath;
             // clearing every generator then launching a raw spline empties the stack.
-            bot->GetMotionMaster()->Clear(false);
             // Escape is one-shot; cyclic paths reconnect to the unsafe origin.
             bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+            if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::CastAvoidance)) return false;
             state->path = path;
             state->spline = bot->movespline->GetId();
         }

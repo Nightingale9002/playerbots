@@ -96,6 +96,8 @@ namespace
 
 bool MoveAwayFromHazard::Execute(Event& event)
 {
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
+        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     const std::list<HazardPosition>& hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
 
     // Get the closest hazard to move away from
@@ -174,7 +176,6 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     if (IsReaction()) bot->InterruptNonMeleeSpells(false);
                                     if (!ai->CanMoveDuringFsmCast() || !ai->CanMove() || bot->GetTransport())
                                         return false;
-                                    bot->GetMotionMaster()->Clear(true, true);
                                     bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                                     if (bot->movespline->Finalized()) return false;
                                     lastMove.hazardEscapeSpline = bot->movespline->GetId();
