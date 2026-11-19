@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/strategy/triggers/GenericTriggers.h"
+#include "playerbot/strategy/actions/OffensiveDispelActions.h"
 
 namespace ai
 {
@@ -140,6 +141,16 @@ namespace ai
     {
     public:
         SpellstealTrigger(PlayerbotAI* ai) : TargetAuraDispelTrigger(ai, "spellsteal", DISPEL_MAGIC) {}
+
+        // 站长要求（2026-11-19）：带"野兽之形"（33499/33949）的目标整体跳过。
+        // spellsteal 是在目标的可偷列表里随机取一个正面魔法增益，无法只排除单个 aura，
+        // 因此目标身上只要有它就不施放法术窃取。
+        virtual bool IsActive() override
+        {
+            if (ai::mage::HasExcludedStealableMagicBuff(GetTarget()))
+                return false;
+            return TargetAuraDispelTrigger::IsActive();
+        }
     };
 
     class CounterspellEnemyHealerTrigger : public InterruptEnemyHealerTrigger

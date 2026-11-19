@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include "playerbot/SpreadGeometry.h"
 
 // Formation and support requirements belong to an encounter policy. The solver,
@@ -8,6 +9,10 @@
 // 2 mid, 3 ranged, 4 healer. A mask of 0 means "no such requirement", so the
 // default LayoutPolicy leaves every existing encounter rule unchanged.
 namespace ai { namespace spread {
+    // Distance two boss-fight slots must keep so the boss's chain ability cannot
+    // jump between them. This is a standing rule, so it lives here rather than in
+    // the per-encounter rule row.
+    constexpr float BossSlotSeparation = 10.0f;
     struct LayoutPolicy
     {
         unsigned innerRoleMask=0;      // roles placed on the inner ring
@@ -15,14 +20,20 @@ namespace ai { namespace spread {
         unsigned controlledRoleMask=0; // roles the shared assignment controls
         unsigned magicProviderMask=0;  // roles that must supply dispel coverage
         bool unified=false;            // one solve covers inner and outer members
-        bool slotFirst=false;          // build normal seats once, then distribute members
+        bool slotFirst=false;          // fixed formation around the boss fight point
+        // Standing rules live in code. The fight point comes from the database;
+        // radius, slot count and the anchor bearing do not.
+        unsigned outerSlots=0;         // ranged points on the ring
+        float outerRadius=0;           // ring radius around the fight point
+        float outerAnchorRad=0;        // bearing of the first point
         bool IsInner(unsigned role) const { return innerRoleMask&(1u<<role); }
         bool RequiresMagicCoverage() const { return magicProviderMask!=0; }
         bool operator==(LayoutPolicy const& p) const
         {
             return innerRoleMask==p.innerRoleMask && innerCapacity==p.innerCapacity
                 && controlledRoleMask==p.controlledRoleMask && magicProviderMask==p.magicProviderMask
-                && unified==p.unified && slotFirst==p.slotFirst;
+                && unified==p.unified && slotFirst==p.slotFirst
+                && outerSlots==p.outerSlots && outerRadius==p.outerRadius && outerAnchorRad==p.outerAnchorRad;
         }
     };
     inline LayoutPolicy SplitMeleeRing(unsigned capacity, unsigned providers)
@@ -70,8 +81,146 @@ namespace ai { namespace spread {
         // 16457 keeps the original tank+2 melee inner ring and all-healer healing
         // edges; 16u (healer) is the only magic provider today, and a future
         // binding may add roles without touching the solver or movement gates.
-        if(map==532 && entry==16457)return SplitMeleeRing(3,16u);
-        if(map==532 && entry==15691){LayoutPolicy p;p.slotFirst=true;return p;}
+        // Maiden of Virtue: eight ranged points on an 18 yd circle, three
+        // tank/melee points inside. Only the circle's centre comes from the
+        // database (ai_playerbot_boss_point); the rule itself is fixed here.
+        if(map==532 && entry==16457)
+        {
+            LayoutPolicy p=SplitMeleeRing(3,16u);
+            p.outerSlots=8;p.outerRadius=18.0f;p.outerAnchorRad=0.0f;
+            return p;
+        }
+        // Curator has no fixed formation: everyone is packed in place around the
+        // boss and the tank drags it onto the fight point.
         return {};
     }
+
+    // -----------------------------------------------------------------------
+    // Boss position mechanics（位置机制的参数表）。
+    // 行为函数在 EncounterPositioning.h 的 mechanics:: 里按 mechanic 分派；
+    // 以后加一个 boss = 本表加一行 + 一个行为函数，**不新增 per-boss 文件**。
+    // 所有距离都是"中心距"（Object::GetDistance(..., DIST_CALC_NONE)）语义。
+    // -----------------------------------------------------------------------
+    enum class PositionMechanic : uint8
+    {
+        None = 0,
+        MaidenWake = 1,   // Karazhan：忏悔期间坦克去唤醒沉睡治疗
+        MurmurBand = 2,   // Shadow Labyrinth：雷暴内圈 / 音爆读条外跑 两状态
+    };
+
+    struct PositionRule
+    {
+        uint32 mapId = 0;
+        uint32 entry = 0;
+        PositionMechanic mechanic = PositionMechanic::None;
+        // Murmur（中心距）：
+        float innerRadius = 0.0f;   // 雷暴安全内边界（脚本常量 25）
+        float innerMargin = 0.0f;   // 内圈目标 = innerRadius - innerMargin
+        float boomMargin = 0.0f;    // 音爆逃跑目标 = DBC 半径 + boomMargin
+        float hysteresis = 0.0f;    // 距离带死区
+        uint32 stateHoldMs = 0;     // 状态滞回（读条结束后保持）
+    };
+
+    inline PositionRule const* PositionRules(size_t& count)
+    {
+        static PositionRule const rules[] =
+        {
+            // Karazhan · Maiden of Virtue：唤醒机制无距离参数，entry 即身份。
+            { 532u, 16457u, PositionMechanic::MaidenWake, 0.0f, 0.0f, 0.0f, 0.0f, 0u },
+            // Shadow Labyrinth · Murmur：25 是 ThunderingStorm::OnCheckTarget 的
+            // DIST_CALC_NONE 常量；34 是 33666/38795 的 DBC 半径（运行时读）。
+            { 555u, 18708u, PositionMechanic::MurmurBand, 25.0f, 1.0f, 3.0f, 2.0f, 1500u },
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
+    // =======================================================================
+    // Boss 站位/能力规则（代码唯一数据源；原 characters 规则表已全量迁入，C++ 不再读库）。
+    // 一个 boss 一条；多 kind 位掩码；坐标不在这里（ai_playerbot_boss_point 为唯一坐标源）。
+    // TrackedCone 参数原值来自 ai_playerbot_strategy_profile id=1（17942）。
+    // =======================================================================
+    enum AbilityKind : uint32
+    {
+        AB_SPREAD = 1u << 0, AB_KNOCKBACK = 1u << 1, AB_FRONTAL = 1u << 2, AB_LOS = 1u << 3,
+        AB_LOS_BREAK = 1u << 4, AB_WALL = 1u << 5, AB_STACK = 1u << 6, AB_ADD_FOCUS = 1u << 7,
+        AB_TANK_WALL = 1u << 8, AB_HEAL_THREAT_PAUSE = 1u << 9, AB_ROLE_BANDS = 1u << 10,
+        AB_MELEE_AOE = 1u << 11, AB_LOS_PULL = 1u << 12, AB_LOS_BACKLINE = 1u << 13,
+        AB_TRACKED_CONE = 1u << 14,
+    };
+
+    // 一个技能必须带它所服务的 kind：同一个 boss 的 los/los_break 断视线技能与
+    // heal_threat_pause 的免疫/清仇恨光环不能混成一个 id 列表 —— 9438 只属于后者，
+    // 混用会让"读条才进掩体"在停手阶段被误触发。
+    struct AbilitySpell { uint32 kind; uint32 spell; };
+
+    struct AbilityRule
+    {
+        uint32 mapId, bossEntry, ownerEntry;   // ownerEntry=0 表示与 bossEntry 相同
+        uint32 kinds;
+        AbilitySpell const* spells;            // 按 kind 标注的 spell（los/los_break + heal_threat_pause）
+        size_t spellCount;
+        char const* avoidSectors;              // "" / "front" / "back,front"
+        char const* facingMode;                // away_group / fixed / open / wall
+        float facingDeg;
+        char const* genericHandling;           // add_focus / heal_threat_pause 语义
+        // TrackedCone（仅 547/17942 使用）
+        uint32 channelSpell, damageSpell, radiusEffect;
+        float coneDegrees, separationDegrees, radialDegrees, searchStep, searchDistance;
+        uint32 directions, planMs;
+        bool poisonTotem;
+        uint32 poisonAura, heroicPoisonAura, coneMaxTargets;
+        bool coneReactOnTarget;
+    };
+
+    inline AbilityRule const* AbilityRules(size_t& count)
+    {
+        // spell 按 kind 拆分（原表是两套行）：los/los_break 只喂 BreakSpells()，
+        // heal_threat_pause 只喂 HealingThreatPause.h → Rules()。9438 属后者。
+        static AbilitySpell const s18473[] =
+        {
+            { AB_HEAL_THREAT_PAUSE, 9438u },
+            { AB_LOS_BREAK, 38197u }, { AB_LOS_BREAK, 38245u },
+            { AB_LOS_BREAK, 40425u }, { AB_LOS_BREAK, 43309u },
+        };
+        static AbilitySpell const s20706[] = { { AB_HEAL_THREAT_PAUSE, 9438u } };
+        static AbilityRule const rules[] =
+        {
+            { 540u, 16808u, 0u, AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 540u, 16809u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 540u, 20923u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 542u, 17381u, 0u, AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 543u, 17306u, 0u, AB_FRONTAL|AB_KNOCKBACK, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 543u, 17308u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 545u, 17796u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 546u, 17770u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 546u, 17826u, 0u, AB_SPREAD|AB_WALL, nullptr, 0, "", "away_group", 0, nullptr },
+            { 546u, 17882u, 0u, AB_FRONTAL|AB_SPREAD, nullptr, 0, "back,front", "away_group", 0, nullptr },
+            { 546u, 18105u, 0u, AB_KNOCKBACK|AB_WALL, nullptr, 0, "back", "away_group", 0, nullptr },
+            { 547u, 17942u, 0u, AB_TRACKED_CONE|AB_FRONTAL|AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr,
+              38153u, 38163u, 1u, 82.0f, 20.0f, 2.0f, 0.75f, 45.0f, 48u, 150u, true, 34780u, 39340u, 2u, true },
+            { 552u, 20870u, 0u, AB_KNOCKBACK|AB_LOS|AB_SPREAD|AB_WALL, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 552u, 20886u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 552u, 20912u, 0u, AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 553u, 17977u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 553u, 17980u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 554u, 19219u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 554u, 19220u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+            { 554u, 19221u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 555u, 18667u, 0u, AB_TANK_WALL, nullptr, 0, "", "away_group", 0, nullptr },
+            { 555u, 18708u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 555u, 18732u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "away_group", 0, "adds_then_boss_ground_only" },
+            { 556u, 18473u, 0u, AB_HEAL_THREAT_PAUSE|AB_LOS|AB_LOS_BREAK, s18473, 5, "", "away_group", 0, nullptr },
+            { 556u, 20706u, 0u, AB_HEAL_THREAT_PAUSE, s20706, 1, "", "away_group", 0, nullptr },
+            { 557u, 18341u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 557u, 18343u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
+            { 557u, 18344u, 0u, AB_ROLE_BANDS, nullptr, 0, "", "away_group", 0, nullptr },
+            { 557u, 22930u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
+            { 558u, 18371u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
+    inline bool HasAbilityKind(AbilityRule const& r, uint32 kind) { return (r.kinds & kind) != 0; }
 } }

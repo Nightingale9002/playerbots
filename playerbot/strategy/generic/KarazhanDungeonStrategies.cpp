@@ -184,6 +184,10 @@ void ShadeOfAranFightStrategy::OnStrategyAdded(BotState state)
 void BigBadWolfFightStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
 	triggers.push_back(new TriggerNode(
+		"big bad wolf marked",
+		NextAction::array(0, new NextAction("kite big bad wolf", 120.0f), NULL)));
+
+	triggers.push_back(new TriggerNode(
 		"big bad wolf too close",
 		NextAction::array(0, new NextAction("move away from big bad wolf", 100.0f), NULL)));
 }

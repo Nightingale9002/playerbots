@@ -145,6 +145,19 @@ namespace ai
 		}
 	};
 
+	// Marked by Little Red Riding Hood (30756): the member kites the wolf for the
+	// whole 20 s debuff, not only once the wolf is already within 20 yd.
+	class BigBadWolfMarkedTrigger : public Trigger
+	{
+	public:
+		BigBadWolfMarkedTrigger(PlayerbotAI* ai) : Trigger(ai, "big bad wolf marked", 1) {}
+
+		bool IsActive() override
+		{
+			return ai->HasAura(30756, bot) && bot->IsInCombat();
+		}
+	};
+
 	class PrinceMalchezaarStartFightTrigger : public StartBossFightTrigger
 	{
 	public:

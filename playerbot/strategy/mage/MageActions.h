@@ -3,6 +3,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/actions/UseItemAction.h"
+#include "playerbot/strategy/actions/OffensiveDispelActions.h"
 
 namespace ai
 {
@@ -271,6 +272,14 @@ namespace ai
 	{
 	public:
 		CastSpellstealAction(PlayerbotAI* ai) : CastSpellAction(ai, "spellsteal") {}
+
+		// 站长要求（2026-11-19）：目标带"野兽之形"（33499/33949）时不再施放法术窃取。
+		virtual bool isUseful() override
+		{
+			if (ai::mage::HasExcludedStealableMagicBuff(GetTarget()))
+				return false;
+			return CastSpellAction::isUseful();
+		}
 	};
 
 	class CastInvisibilityAction : public CastBuffSpellAction

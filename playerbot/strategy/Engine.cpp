@@ -6,6 +6,7 @@
 
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterAddRange.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/BehaviorAudit.h"
 #include "Engine.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -1312,7 +1313,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
             Action* action = InitializeAction(node.get());
             if (!action)
                 return false;
-            if (encounteradds::PolicyBoss(ai->GetBot()) && !IsRestrictedSupportAction(action,candidate.relevance))
+            if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::dpsfsm::CuratorFocusTarget(ai->GetBot()))
+                && !IsRestrictedSupportAction(action,candidate.relevance))
                 return false;
 
             // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify

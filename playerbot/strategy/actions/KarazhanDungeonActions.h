@@ -173,6 +173,40 @@ namespace ai
         BigBadWolfMoveAwayAction(PlayerbotAI* ai) : MoveAwayFromCreature(ai, "move away from big bad wolf", 17521, 28.0f, true) {}
     };
 
+    // Orbit constants for the Big Bad Wolf fixate kite (Karazhan Opera, 17521).
+    // A group is not a formation: this is a temporary movement, it never touches
+    // plan.routes / PreparedRoute / AssignSeats.
+    namespace bigbadwolfkite
+    {
+        uint32 constexpr WOLF_ENTRY = 17521;            // The Big Bad Wolf
+        uint32 constexpr MARKED_AURA = 30756;           // Little Red Riding Hood (player debuff)
+        float constexpr KITE_RADIUS = 10.0f;            // inner edge of the orbit band
+        float constexpr KITE_RADIUS_OUTER = 11.5f;      // outer edge: clear the 10 yd Terrifying Howl
+        float constexpr KITE_RADIUS_TOLERANCE = 1.5f;   // band slack before a radial correction
+        float constexpr KITE_ANGLE_STEP = 0.40f;        // rad per sample (~23 deg; ~4.6 yd at 11.5 yd)
+        uint32 constexpr KITE_REPATH_MS = 500;          // recompute cadence
+        float constexpr KITE_TARGET_DRIFT = 1.5f;       // re-issue only when the target moved this much
+        unsigned constexpr KITE_ARC_POINTS = 3;         // arc samples for the rounded corner fold
+        float constexpr KITE_EMERGENCY_DIST = 6.5f;     // closer than this: pull straight out first
+        int constexpr KITE_ROTATE_DIR = +1;             // orbit direction; a single sign to flip if needed
+        float constexpr KITE_ARENA_CENTER_X = -10892.0f; // Opera stage centre (wolf spawn)
+        float constexpr KITE_ARENA_CENTER_Y = -1758.0f;
+        float constexpr KITE_ARENA_RADIUS = 28.0f;      // waypoints are clamped inside this circle
+    }
+
+    // Kites the Big Bad Wolf: orbits the wolf's live position inside the
+    // 10.0-11.5 yd band, clockwise, with 3-point arc waypoints for rounded
+    // corners. Re-issues at most every KITE_REPATH_MS.
+    class BigBadWolfKiteAction : public MovementAction
+    {
+    public:
+        BigBadWolfKiteAction(PlayerbotAI* ai) : MovementAction(ai, "kite big bad wolf") {}
+        bool Execute(Event& event) override;
+        bool isPossible() override;
+        // The marked member must move even when the "stay" strategy is loaded.
+        bool isUseful() override { return true; }
+    };
+
     class PrinceMalchezaarEnableFightStrategyAction : public ChangeAllStrategyAction
     {
     public:

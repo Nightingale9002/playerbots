@@ -1,89 +1,62 @@
 #pragma once
 #include "playerbot/SpreadGeometry.h"
-#include <limits>
+#include <map>
+#include <utility>
 
+// Fixed formation for a positioned encounter. The seats are computed straight
+// from the boss fight point and the standing rule: no candidate pool, no route
+// prefilter, no per-member domain and no final sweep.
+//
+// People are then put on those seats: empty seats first, nearest as the tie
+// breaker, at most maxOccupants per seat.
 namespace ai { namespace spread {
-    // One scan of the normal construction. Never search for another layout or
-    // reduce the requested roster to make a full-roster solve succeed.
-    template<class PairAllowed>
-    inline std::vector<Point> NormalSlots(std::vector<Point> const& pool,Point center,
-        Rule rule,std::vector<Point> const& fixed,PairAllowed pairAllowed)
+    // `count` equal angles on `radius` around `center`, starting at `anchorRad`.
+    inline std::vector<Point> RingSeats(Point const& center,float radius,unsigned count,float anchorRad)
     {
-        rule.allowCoincident=false;
-        std::vector<Point> seats,chosen=fixed;
-        for(Point const& point:pool)
+        std::vector<Point> seats;
+        if(!count || !(radius>0))return seats;
+        for(unsigned k=0;k<count;++k)
         {
-            if(!InRange(point,center,rule))continue;
-            bool ok=true;
-            for(Point const& p:chosen)
-                if((rule.distanceMode && Distance(point,p)-2*rule.arrivalTolerance<rule.separation)
-                    || (rule.pairDistanceMax>0 && Distance(point,p)+2*rule.arrivalTolerance>=rule.pairDistanceMax)
-                    || !pairAllowed(point,p)){ok=false;break;}
-            if(!ok)continue;
-            chosen.push_back(point);
-            if(rule.angularMode && MaxConeHits(chosen,center,rule)>rule.maxAffected){chosen.pop_back();continue;}
-            seats.push_back(point);
+            float const angle=anchorRad+2*Pi*float(k)/float(count);
+            Point p;
+            p.x=center.x+radius*std::cos(angle);
+            p.y=center.y+radius*std::sin(angle);
+            p.z=center.z;
+            seats.push_back(p);
         }
         return seats;
     }
-    // Slots are frozen before this function runs. Rectangular min-cost matching
-    // fills first seats before second seats; movement is only a tie breaker.
-    // It never calls the geometric solver or regenerates slots.
-    template<class Admitted>
-    inline Result DistributeSlots(std::vector<std::vector<Candidate>> const& domains,
-        std::vector<Point> const& seats,unsigned maxOccupants,Admitted admitted)
+    struct SeatAssignment
     {
-        Result out;
-        std::size_t const n=domains.size(),k=seats.size(),m=k*maxOccupants;
-        if(!n){out.status=Status::Solved;return out;}
-        if(!k || m<n){out.status=Status::NoCandidate;return out;}
-        double const inf=1e18;
-        std::vector<std::vector<double>> cost(n,std::vector<double>(m,inf));
-        std::vector<std::vector<Point>> points(n,std::vector<Point>(k));
-        for(std::size_t i=0;i<n;++i)
-            for(std::size_t s=0;s<k;++s)
-            {
-                ++out.visited;
-                auto candidate=std::find_if(domains[i].begin(),domains[i].end(),[&](Candidate const& c){return Distance(c.point,seats[s])<=0.01f;});
-                if(candidate==domains[i].end() || !std::isfinite(candidate->cost) || !admitted(i,candidate->point))continue;
-                points[i][s]=candidate->point;
-                for(unsigned level=0;level<maxOccupants;++level)
-                    cost[i][s+level*k]=double(level)*1000000.0+double(candidate->cost)/(1.0+std::fabs(double(candidate->cost)));
-            }
-        std::vector<double> u(n+1),v(m+1);
-        std::vector<std::size_t> owner(m+1),way(m+1);
-        for(std::size_t i=1;i<=n;++i)
+        std::map<unsigned,Point> seats;   // guid -> seat
+        unsigned overflow=0;              // members that found no seat
+    };
+    // members: guid and current position. Loading is balanced by always taking an
+    // empty seat before a second occupant, then the closest one.
+    inline SeatAssignment AssignSeats(std::vector<std::pair<unsigned,Point>> const& members,
+        std::vector<Point> const& seats,unsigned maxOccupants)
+    {
+        SeatAssignment out;
+        if(members.empty())return out;
+        std::vector<unsigned> load(seats.size(),0);
+        for(auto const& member:members)
         {
-            owner[0]=i;
-            std::size_t column=0;
-            std::vector<double> best(m+1,inf);
-            std::vector<bool> used(m+1,false);
-            do
+            std::size_t best=seats.size();
+            unsigned bestLoad=maxOccupants;
+            float bestDistance=0;
+            for(std::size_t s=0;s<seats.size();++s)
             {
-                used[column]=true;
-                std::size_t const row=owner[column];
-                double delta=inf;std::size_t next=0;
-                for(std::size_t j=1;j<=m;++j)
+                if(load[s]>=maxOccupants)continue;
+                float const d=Distance(member.second,seats[s]);
+                if(load[s]<bestLoad || (load[s]==bestLoad && d<bestDistance))
                 {
-                    if(used[j])continue;
-                    double const current=cost[row-1][j-1]-u[row]-v[j];
-                    if(current<best[j]){best[j]=current;way[j]=column;}
-                    if(best[j]<delta){delta=best[j];next=j;}
+                    best=s;bestLoad=load[s];bestDistance=d;
                 }
-                if(delta>=inf/2)return out;
-                for(std::size_t j=0;j<=m;++j)
-                    if(used[j]){u[owner[j]]+=delta;v[j]-=delta;}else best[j]-=delta;
-                column=next;
-            }while(owner[column]);
-            do{std::size_t const previous=way[column];owner[column]=owner[previous];column=previous;}while(column);
+            }
+            if(best==seats.size()){++out.overflow;continue;}
+            ++load[best];
+            out.seats[member.first]=seats[best];
         }
-        out.slots.resize(n);
-        std::vector<unsigned> load(k,0);
-        for(std::size_t j=1;j<=m;++j)
-            if(owner[j]){std::size_t const s=(j-1)%k;out.slots[owner[j]-1]=points[owner[j]-1][s];++load[s];}
-        auto const limits=std::minmax_element(load.begin(),load.end());
-        if(*limits.second-*limits.first>1){out.slots.clear();return out;}
-        out.status=Status::Solved;
         return out;
     }
 } }

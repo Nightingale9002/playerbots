@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PartyEscort.h"
 #include <cstdlib>
 #include <functional>
@@ -17,7 +18,7 @@
 //   ④ **不能引到未进入战斗的怪**：槽位到"还没参战的敌对怪"必须 ≥ 它的战斗半径 + 8 码，
 //      不满足就在周围找安全点，找不到就不下发（宁可不动，也不引怪）。
 //
-// 模式（数据来自 ai_playerbot_boss_ability.category，优先级从高到低）：
+// 模式（数据来自代码规则表 EncounterSpreadPolicy.h → AbilityRules() 的 kinds，优先级从高到低）：
 //   los_all   卡视野（采样掩体点，全队非坦克进掩体）
 //   frontal   避开怪物正面（非坦克绕到背后/侧面，坦克正面拉住让 BOSS 背对队伍）
 //   knockback 击退/冲锋（最远者当沙包占最远点，其余横向错开）
@@ -43,6 +44,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -85,7 +87,7 @@ namespace partypos
         MODE_LOS_BACKLINE = 8,// 只有远程/治疗卡视野
         MODE_LOS_BREAK = 9,   // 断读条卡视野
         MODE_TANK_WALL = 11,  // tank backs against terrain; teammates keep working positions
-        MODE_ROLE_BANDS = 10, // 分带阵型（独立策略；未登记 BOSS 的兜底）（未登记 ai_playerbot_boss_ability 的 BOSS）
+        MODE_ROLE_BANDS = 10, // 分带阵型（独立策略；未登记 BOSS 的兜底）（未登记本规则表的 BOSS）
     };
 
     struct Slot
@@ -96,6 +98,33 @@ namespace partypos
 
         Slot() : guid(0), role(ROLE_NONE), x(0), y(0), z(0) {}
     };
+
+    // ---- 机制槽位提供方（EncounterPositioning 在首个 Tick 注册）-------------
+    // SlotFor 的固定优先级：指名/危险拒因 > 机制槽位 > 座位(EncounterSpread)
+    // > 通用阵型(Plans)。提供方为空时自动退回下一层，保证无机制地图行为不变。
+    using MechanicActiveFn = bool (*)(Player*);
+    using MechanicSlotFn = bool (*)(Player*, Slot&);
+    using MechanicInterruptFn = bool (*)(Player*);
+    inline MechanicActiveFn& MechanicActiveProvider() { static MechanicActiveFn f = nullptr; return f; }
+    inline MechanicSlotFn& MechanicSlotProvider() { static MechanicSlotFn f = nullptr; return f; }
+    inline MechanicInterruptFn& MechanicInterruptProvider() { static MechanicInterruptFn f = nullptr; return f; }
+    inline void SetMechanicProviders(MechanicActiveFn active, MechanicSlotFn slot, MechanicInterruptFn mayCast)
+    {
+        MechanicActiveProvider() = active;
+        MechanicSlotProvider() = slot;
+        MechanicInterruptProvider() = mayCast;
+    }
+
+    // ---- 座位槽位提供方（EncounterSpread 注册；优先级 3）---------------------
+    using SeatActiveFn = bool (*)(Player*);
+    using SeatSlotFn = bool (*)(Player*, Slot&);
+    inline SeatActiveFn& SeatActiveProvider() { static SeatActiveFn f = nullptr; return f; }
+    inline SeatSlotFn& SeatSlotProvider() { static SeatSlotFn f = nullptr; return f; }
+    inline void SetSeatProviders(SeatActiveFn active, SeatSlotFn slot)
+    {
+        SeatActiveProvider() = active;
+        SeatSlotProvider() = slot;
+    }
 
     struct Plan
     {
@@ -296,7 +325,7 @@ namespace partypos
 
     // ---- 朝向规则（2026-10-18 站长口径）-----------------------------------------
     //   away_group 默认：背对队伍；fixed：固定世界角度；open：面向最空旷方向；wall：面向最近的墙。
-    //   数据列：ai_playerbot_boss_ability.facing_mode / facing_deg
+    //   数据：代码规则表 facingMode / facingDeg（EncounterSpreadPolicy.h）
     enum FacingMode : uint8
     {
         FACING_AWAY_GROUP = 0,
@@ -445,7 +474,7 @@ namespace partypos
         }
     }
 
-    // ---- 有近战 AOE 的 BOSS（数据：ai_playerbot_boss_ability.category='melee_aoe'）----
+    // ---- 有近战 AOE 的 BOSS（数据：代码规则表 kind=AB_MELEE_AOE）----
     inline std::set<uint32>& MeleeAoeBosses() { static std::set<uint32> s; return s; }
 
     inline void SetMeleeAoeBosses(std::set<uint32> const& s)
@@ -494,6 +523,9 @@ namespace partypos
         }
     }
 
+    // 从**代码规则表**加载"按模式分类的触发 entry"，每 300s 重扫一次（加载的是静态表，
+    // 因此幂等、可重复调用）；数据源：EncounterSpreadPolicy.h → AbilityRules()。
+    // 坐标仍来自 ai_playerbot_boss_point；这里只装模式/断视线技能/禁站扇区/朝向/近战 AOE。
     inline void EnsureModeEntries()
     {
         static std::mutex m;
@@ -507,116 +539,100 @@ namespace partypos
         tried = true;
         loadedAt = now;
 
-        std::unique_ptr<QueryResult> table = CharacterDatabase.Query(
-            "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
-            "AND table_name = 'ai_playerbot_boss_ability'");
-        if (!table)
-            return;
+        struct KindMode { uint32 kind; uint8 mode; };
+        // kind → 跑位模式。与原表的 category 集合一一对应（default 也走 role_bands）。
+        static KindMode const kindModes[] =
+        {
+            { ai::spread::AB_SPREAD,       MODE_SPREAD },
+            { ai::spread::AB_STACK,        MODE_STACK },
+            { ai::spread::AB_FRONTAL,      MODE_FRONTAL },
+            { ai::spread::AB_KNOCKBACK,    MODE_KNOCKBACK },
+            { ai::spread::AB_WALL,         MODE_WALL },
+            { ai::spread::AB_TANK_WALL,    MODE_TANK_WALL },
+            { ai::spread::AB_LOS,          MODE_LOS_ALL },
+            { ai::spread::AB_LOS_PULL,     MODE_LOS_PULL },
+            { ai::spread::AB_LOS_BACKLINE, MODE_LOS_BACKLINE },
+            { ai::spread::AB_LOS_BREAK,    MODE_LOS_BREAK },
+            { ai::spread::AB_ROLE_BANDS,   MODE_ROLE_BANDS },
+        };
+
+        size_t ruleCount = 0;
+        ai::spread::AbilityRule const* rules = ai::spread::AbilityRules(ruleCount);
 
         std::map<uint8, std::set<uint32>> entries;
-        std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
-            "SELECT DISTINCT `category`, `boss_entry`, `owner_entry` FROM `ai_playerbot_boss_ability` "
-            "WHERE `category` IN ('los','frontal','knockback','stack','spread','wall','tank_wall','los_pull','los_backline','los_break','role_bands','default')");
-        if (res)
-        {
-            do
-            {
-                Field* fields = res->Fetch();
-                std::string category = fields[0].GetString();
-                uint8 mode = MODE_NONE;
-                if (category == "los") mode = MODE_LOS_ALL;
-                else if (category == "frontal") mode = MODE_FRONTAL;
-                else if (category == "knockback") mode = MODE_KNOCKBACK;
-                else if (category == "stack") mode = MODE_STACK;
-                else if (category == "spread") mode = MODE_SPREAD;
-                else if (category == "tank_wall") mode = MODE_TANK_WALL;
-                else if (category == "wall") mode = MODE_WALL;
-                else if (category == "los_pull") mode = MODE_LOS_PULL;
-                else if (category == "los_backline") mode = MODE_LOS_BACKLINE;
-                else if (category == "los_break") mode = MODE_LOS_BREAK;
-                else if (category == "role_bands" || category == "default") mode = MODE_ROLE_BANDS;
-                if (!mode)
-                    continue;
-                if (uint32 boss = fields[1].GetUInt32())
-                    entries[mode].insert(boss);
-                if (uint32 owner = fields[2].GetUInt32())
-                    entries[mode].insert(owner);
-            } while (res->NextRow());
-        }
-
-        // [2026-10-26 站长口径] los_break 改为**读条触发**：记下每个 boss/owner 的"断视线技能 id"，
-        //   只有它正在读这些技能时才进掩体；读条结束就回正常阵型。
         std::map<uint32, std::set<uint32>> breakSpells;
-        std::unique_ptr<QueryResult> bres = CharacterDatabase.Query(
-            "SELECT `boss_entry`,`owner_entry`,`spell_id` FROM `ai_playerbot_boss_ability` "
-            "WHERE `category` IN ('los','los_backline','los_break') AND `spell_id` <> 0");
-        if (bres)
-        {
-            do
-            {
-                Field* fields = bres->Fetch();
-                uint32 const sid = fields[2].GetUInt32();
-                if (uint32 boss = fields[0].GetUInt32())
-                    breakSpells[boss].insert(sid);
-                if (uint32 owner = fields[1].GetUInt32())
-                    breakSpells[owner].insert(sid);
-            } while (bres->NextRow());
-        }
-        SetBreakSpells(breakSpells);
-
         std::map<uint32, uint8> masks;
-        std::unique_ptr<QueryResult> mres = CharacterDatabase.Query(
-            "SELECT DISTINCT `boss_entry`,`owner_entry`,`avoid_sectors` FROM `ai_playerbot_boss_ability` "
-            "WHERE `avoid_sectors` <> ''");        if (mres)
-        {
-            do
-            {
-                Field* fields = mres->Fetch();
-                uint8 mask = ParseAvoidMask(fields[2].GetString());
-                if (!mask)
-                    continue;
-                if (uint32 boss = fields[0].GetUInt32())
-                    masks[boss] |= mask;
-                if (uint32 owner = fields[1].GetUInt32())
-                    masks[owner] |= mask;
-            } while (mres->NextRow());
-        }
-        SetAvoidMasks(masks);
-
         std::map<uint32, FacingRule> facingRules;
-        std::unique_ptr<QueryResult> fres = CharacterDatabase.Query(
-            "SELECT DISTINCT `boss_entry`,`owner_entry`,`facing_mode`,`facing_deg` FROM `ai_playerbot_boss_ability` "
-            "WHERE `facing_mode` <> 'away_group'");
-        if (fres)
-        {
-            do
-            {
-                Field* fields = fres->Fetch();
-                FacingRule rule;
-                std::string mode = fields[2].GetString();
-                if (mode == "fixed") rule.mode = FACING_FIXED;
-                else if (mode == "open") rule.mode = FACING_OPEN;
-                else if (mode == "wall") rule.mode = FACING_WALL;
-                else continue;
-                rule.deg = float(fields[3].GetUInt32());
-                if (uint32 boss = fields[0].GetUInt32()) facingRules[boss] = rule;
-                if (uint32 owner = fields[1].GetUInt32()) facingRules[owner] = rule;
-            } while (fres->NextRow());
-        }
-        SetFacingRules(facingRules);
-
         std::set<uint32> meleeAoe;
-        std::unique_ptr<QueryResult> ares = CharacterDatabase.Query(
-            "SELECT DISTINCT `boss_entry`,`owner_entry` FROM `ai_playerbot_boss_ability` WHERE `category` = 'melee_aoe'");
-        if (ares)
+
+        for (size_t i = 0; i < ruleCount; ++i)
         {
-            do
+            ai::spread::AbilityRule const& rule = rules[i];
+            if (!rule.bossEntry)
+                continue;
+            // owner_entry=0 表示施法单位就是 boss 本体；非 0 时两者都登记（与原表行一致）。
+            uint32 const boss = rule.bossEntry;
+            uint32 const owner = rule.ownerEntry ? rule.ownerEntry : rule.bossEntry;
+
+            for (KindMode const& km : kindModes)
+                if (ai::spread::HasAbilityKind(rule, km.kind))
+                {
+                    entries[km.mode].insert(boss);
+                    entries[km.mode].insert(owner);
+                }
+
+            // [2026-10-26 站长口径] los_break 改为**读条触发**：记下每个 boss/owner 的"断视线技能 id"，
+            //   只有它正在读这些技能时才进掩体；读条结束就回正常阵型。
+            //   只取 los/los_backline/los_break 标注的 spell（heal_threat_pause 的光环不进来）。
+            for (size_t s = 0; s < rule.spellCount; ++s)
             {
-                Field* fields = ares->Fetch();
-                if (uint32 boss = fields[0].GetUInt32()) meleeAoe.insert(boss);
-                if (uint32 owner = fields[1].GetUInt32()) meleeAoe.insert(owner);
-            } while (ares->NextRow());
+                uint32 const kind = rule.spells[s].kind;
+                uint32 const spell = rule.spells[s].spell;
+                if (!spell)
+                    continue;
+                if (kind != ai::spread::AB_LOS && kind != ai::spread::AB_LOS_BACKLINE
+                    && kind != ai::spread::AB_LOS_BREAK)
+                    continue;
+                breakSpells[boss].insert(spell);
+                breakSpells[owner].insert(spell);
+            }
+
+            if (rule.avoidSectors && *rule.avoidSectors)
+            {
+                uint8 const mask = ParseAvoidMask(rule.avoidSectors);
+                if (mask)
+                {
+                    masks[boss] |= mask;
+                    masks[owner] |= mask;
+                }
+            }
+
+            if (rule.facingMode && strcmp(rule.facingMode, "away_group") != 0)
+            {
+                FacingRule facing;
+                if (strcmp(rule.facingMode, "fixed") == 0) facing.mode = FACING_FIXED;
+                else if (strcmp(rule.facingMode, "open") == 0) facing.mode = FACING_OPEN;
+                else if (strcmp(rule.facingMode, "wall") == 0) facing.mode = FACING_WALL;
+                // 未知模式按 away_group 处理（= 原查询的 continue，不写这条规则）。
+                if (facing.mode != FACING_AWAY_GROUP)
+                {
+                    facing.deg = rule.facingDeg;
+                    facingRules[boss] = facing;
+                    facingRules[owner] = facing;
+                }
+            }
+
+            // ---- 有近战 AOE 的 BOSS ----
+            if (ai::spread::HasAbilityKind(rule, ai::spread::AB_MELEE_AOE))
+            {
+                meleeAoe.insert(boss);
+                meleeAoe.insert(owner);
+            }
         }
+
+        SetBreakSpells(breakSpells);
+        SetAvoidMasks(masks);
+        SetFacingRules(facingRules);
         SetMeleeAoeBosses(meleeAoe);
 
         SetModeEntries(entries);
@@ -926,6 +942,43 @@ namespace partypos
         if (!group)
             return deny("no_group");
 
+        // 优先级 2：机制槽位（Murmur 两状态等）。命中即返回，通用阵型不再参与。
+        if (MechanicActiveFn active = MechanicActiveProvider())
+        {
+            if (active(bot))
+            {
+                if (MechanicSlotFn slot = MechanicSlotProvider())
+                {
+                    Slot mechanic;
+                    if (slot(bot, mechanic))
+                    {
+                        if (reason) *reason = "mechanic";
+                        out = mechanic;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 优先级 3：座位（EncounterSpread 的 Maiden/Curator 等），只提供槽位，
+        // 移动由 MoveToPartySlotAction 统一执行。
+        if (SeatActiveFn seatActive = SeatActiveProvider())
+        {
+            if (seatActive(bot))
+            {
+                if (SeatSlotFn seatSlot = SeatSlotProvider())
+                {
+                    Slot seat;
+                    if (seatSlot(bot, seat))
+                    {
+                        if (reason) *reason = "seats";
+                        out = seat;
+                        return true;
+                    }
+                }
+            }
+        }
+
         auto strategySnapshot = encounterstrategy::Acquire();
         std::scoped_lock lock(PlanMutex());
         auto it = Plans().find(group->GetId());
@@ -969,7 +1022,7 @@ namespace partypos
             if (!engaged) return deny("los_idle");
         }
         for (std::vector<Slot>::const_iterator i = it->second.slots.begin(); i != it->second.slots.end(); ++i)
-            if (i->guid == bot->GetGUIDLow()) { if (reason) *reason = "ok"; out = *i; return true; }
+            if (i->guid == bot->GetGUIDLow()) { if (reason) *reason = "formation"; out = *i; return true; }
         return deny("missing");
     }
 
@@ -3803,6 +3856,10 @@ namespace partypos
         Group* group = bot->GetGroup();
         if (!group)
             return;
+        // 已登记机制/座位的 boss 不再算通用阵型（数据行因此自动失效，不删数据）。
+        if (MechanicActiveFn active = MechanicActiveProvider())
+            if (active(bot))
+                return;
 
         // 队内最小 guid 的 bot = 决策者（真人玩家不当决策者）
         uint32 leaderGuid = 0;

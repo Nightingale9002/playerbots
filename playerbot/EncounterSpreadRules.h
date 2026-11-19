@@ -1,6 +1,8 @@
 #pragma once
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/EncounterGroups.h"
+#include "playerbot/PullHere.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
 #include <map>
@@ -33,7 +35,7 @@ namespace ai { namespace spread {
                 && a.bounceDistance==c.bounceDistance && a.distanceMode==c.distanceMode
                 && a.angularMode==c.angularMode && a.coneAngle==c.coneAngle && a.coneRange==c.coneRange
                 && a.maxAffected==c.maxAffected && a.pairDistanceMax==c.pairDistanceMax
-                && a.arrivalTolerance==c.arrivalTolerance && a.allowCoincident==c.allowCoincident && a.maxCoincident==c.maxCoincident;
+                && a.arrivalTolerance==c.arrivalTolerance && a.maxOccupants==c.maxOccupants;
         }
     };
     inline bool ValidProfile(Profile const& p)
@@ -72,6 +74,72 @@ namespace ai { namespace spread {
             "FROM ai_playerbot_spread_rule WHERE enabled=1 "
             "UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,200000,1,0,0,0,0,2,0,0");
         if (!rows) return snapshot;
+        // Boss fight points come from ai_playerbot_boss_point and are written by
+        // the `pullhere` command. A boss without a row is simply not a positioned
+        // encounter: it keeps normal fighting and hexagonal in-place spread.
+        std::map<BossPointKey,Point> bossPoints;
+        if (auto pointRows=CharacterDatabase.Query("SELECT map,boss_entry,x,y,z FROM ai_playerbot_boss_point"))
+        {
+            do
+            {
+                Field* s=pointRows->Fetch();
+                Point p;
+                p.x=s[2].GetFloat();p.y=s[3].GetFloat();p.z=s[4].GetFloat();
+                bossPoints[BossPointKey{s[0].GetUInt32(),s[1].GetUInt32()}]=p;
+            } while(pointRows->NextRow());
+        }
+        ReplaceBossPoints(bossPoints);
+        // Encounter groups: the pure data layer for multi-target encounters. Rows
+        // are cached per encounter and nothing consults the cache yet, so a missing
+        // table or an invalid row cannot change how any boss fight runs. A missing
+        // table is an empty set (normal fighting), not a configuration failure; an
+        // invalid or duplicated row is skipped with one error each while the valid
+        // rows of the same refresh are kept.
+        std::map<EncounterGroupKey,std::vector<EncounterGroupSpec>> encounterGroups;
+        if (auto groupRows=CharacterDatabase.Query(
+            "SELECT map,encounter_entry,group_index,name,point_x,point_y,point_z,targets,composition,healers "
+            "FROM ai_playerbot_encounter_group ORDER BY map,encounter_entry,group_index"))
+        {
+            do
+            {
+                Field* f=groupRows->Fetch();
+                EncounterGroupSpec spec;
+                spec.map=f[0].GetUInt32();spec.encounterEntry=f[1].GetUInt32();
+                spec.index=f[2].GetUInt32();spec.name=f[3].GetCppString();
+                spec.point={f[4].GetFloat(),f[5].GetFloat(),f[6].GetFloat(),0};
+                std::string const targetText=f[7].GetCppString();
+                std::string const compositionText=f[8].GetCppString();
+                spec.healers=f[9].GetUInt32();
+                if (!ParseTargets(targetText,spec.targets) || !ParseComposition(compositionText,spec.composition)
+                    || !ValidGroupSpec(spec))
+                {
+                    sLog.outError("[ENCOUNTER-GROUP] invalid row map=%u encounter=%u index=%u name=%s targets=%s composition=%s healers=%u",
+                        spec.map,spec.encounterEntry,spec.index,spec.name.c_str(),targetText.c_str(),compositionText.c_str(),spec.healers);
+                    continue;
+                }
+                std::vector<EncounterGroupSpec>& groups=encounterGroups[EncounterGroupKey{spec.map,spec.encounterEntry}];
+                bool duplicate=false;
+                for(EncounterGroupSpec const& existing:groups)
+                    if(existing.index==spec.index){duplicate=true;break;}
+                if (duplicate)
+                {
+                    sLog.outError("[ENCOUNTER-GROUP] duplicate group index map=%u encounter=%u index=%u",
+                        spec.map,spec.encounterEntry,spec.index);
+                    continue;
+                }
+                groups.push_back(std::move(spec));
+            } while(groupRows->NextRow());
+        }
+        // Deterministic order even if the query's ordering is ever changed.
+        for (auto& entry:encounterGroups)
+            std::stable_sort(entry.second.begin(),entry.second.end(),
+                [](EncounterGroupSpec const& a,EncounterGroupSpec const& b){return a.index<b.index;});
+        bool const groupsChanged=EncounterGroupSnapshot()!=encounterGroups;
+        ReplaceEncounterGroups(encounterGroups);
+        if (groupsChanged)
+            for (auto const& entry:encounterGroups)
+                sLog.outError("[ENCOUNTER-GROUP] map=%u encounter=%u groups=%u",
+                    entry.first.first,entry.first.second,unsigned(entry.second.size()));
         std::map<std::pair<uint32,uint32>,Profile> next;
         do
         {
@@ -91,9 +159,23 @@ namespace ai { namespace spread {
             p.centerSet=f[21].GetBool();p.center={f[22].GetFloat(),f[23].GetFloat(),f[24].GetFloat(),0};
             p.tankBearing=f[25].GetFloat()*Pi/180;p.bossTolerance=f[26].GetFloat();
             p.dpsBossRangeMax=f[27].GetFloat();p.healerMemberRangeMax=f[28].GetFloat();
+            // The fight point, when present, is the formation centre.
+            auto const point=bossPoints.find(BossPointKey{map,entry});
+            if (point!=bossPoints.end()) { p.centerSet=true;p.center=point->second; }
             if (!ValidProfile(p)) { sLog.outError("[SPREAD-CONFIG] invalid parameters map=%u entry=%u",map,entry);return snapshot; }
             p.layout=EncounterLayout(map,entry);
-            g.allowCoincident=p.layout.slotFirst;g.maxCoincident=2;
+            if (p.layout.slotFirst)
+            {
+                if (point==bossPoints.end())
+                {
+                    // No fight point: no forced formation, normal fighting.
+                    p.layout=LayoutPolicy();
+                    sLog.outDetail("[SPREAD-CONFIG] boss point missing, normal fighting map=%u entry=%u",map,entry);
+                }
+                else
+                    g.separation=BossSlotSeparation;
+            }
+            g.maxOccupants=p.layout.slotFirst?2u:1u;
             p.budget=EncounterBudget(map,entry,p.budget);
             if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
             next[{map,entry}]=p;

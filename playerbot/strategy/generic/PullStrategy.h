@@ -4,6 +4,41 @@
 
 namespace ai
 {
+    // A real fight needs an enemy: a victim or at least one attacker. A stale
+    // UNIT_FLAG_IN_COMBAT with neither must never be treated as combat - that is the
+    // "combat=1 victim=0" state which diverted pending pulls into the pickup path.
+    inline bool HasCombatEnemy(Unit* unit)
+    {
+        if (!unit)
+            return false;
+        if (unit->GetVictim())
+            return true;
+        return !unit->getAttackers().empty();
+    }
+
+    // Clears only stale combat flags (in combat, no victim, no attacker) for the bot
+    // and its group; real combat is never touched. Called while a pull is pending so a
+    // leftover flag cannot keep every attempt in "waiting-existing-party-combat".
+    inline void ClearStalePartyCombat(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return;
+        auto clearOne = [](Player* member)
+        {
+            if (!member || !member->IsAlive() || !member->IsInWorld())
+                return;
+            if (!member->IsInCombat() || HasCombatEnemy(member))
+                return;
+            member->ClearInCombat();
+        };
+        clearOne(bot);
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member->IsInMap(bot))
+                        clearOne(member);
+    }
+
     class PullStrategy : public Strategy
     {
     public:

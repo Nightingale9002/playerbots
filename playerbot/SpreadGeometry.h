@@ -19,8 +19,7 @@ namespace ai { namespace spread {
         unsigned maxAffected = 1;
         float pairDistanceMax = 0;
         float arrivalTolerance = 0.5f;
-        bool allowCoincident = false; // explicit permission to share an identical slot
-        unsigned maxCoincident = 2;
+        unsigned maxOccupants = 1;  // people allowed on one slot; >1 only for fixed formations
     };
     inline float Distance(Point const& a, Point const& b)
     {
@@ -36,7 +35,6 @@ namespace ai { namespace spread {
             && r.radiusMin >= 0 && r.radiusMax > r.radiusMin
             && r.arrivalTolerance >= 0 && r.separation >= 0 && r.bounceDistance >= 0
             && r.pairDistanceMax >= 0
-            && (!r.allowCoincident || r.maxCoincident>0)
             && (r.distanceMode || r.angularMode)
             && (!r.distanceMode || r.separation > r.bounceDistance + 1.0f)
             && (!r.angularMode || (r.coneAngle > 0 && r.coneAngle <= 2*Pi
@@ -82,25 +80,6 @@ namespace ai { namespace spread {
         }
         return maximum;
     }
-    inline bool Compatible(std::vector<Point> const& points, Point const& center, Rule const& r)
-    {
-        if (!ValidRule(r)) return false;
-        for (std::size_t i=0;i<points.size();++i)
-        {
-            if (!InRange(points[i],center,r)) return false;
-            unsigned coincident=1;
-            for (std::size_t j=0;j<i;++j)
-            {
-                float const d=Distance(points[i],points[j]);
-                if(r.allowCoincident && d<=0.01f && ++coincident>r.maxCoincident)return false;
-                // Chain jumps use center distance; arrival margins cover both movers.
-                float const clearance=d-2*r.arrivalTolerance;
-                if (r.distanceMode && clearance < r.separation && !(r.allowCoincident && d<=0.01f)) return false;
-                if (r.pairDistanceMax > 0 && d+2*r.arrivalTolerance >= r.pairDistanceMax) return false;
-            }
-        }
-        return !r.angularMode || MaxConeHits(points,center,r) <= r.maxAffected;
-    }
     // Frozen inner-ring anchors: index zero faces the tank bearing; the other
     // members occupy distinct directions around the same planned boss center.
     inline Point InnerRingPoint(Point center, float radius, float bearing, unsigned index, unsigned count)
@@ -125,47 +104,11 @@ namespace ai { namespace spread {
     // 200000. A larger budget never turns BudgetExceeded into NoSolution: visited
     // still counts every surviving-domain probe.
     constexpr std::size_t DefaultBudget = 200000;
-    // Sharing is restricted to the roster surplus over normal seat capacity.
-    struct SlotDemand
-    {
-        std::vector<unsigned> tags;
-        std::vector<Point> seats;
-        unsigned normal=1, overflow=0;
-        bool Contains(unsigned tag) const { return std::find(tags.begin(),tags.end(),tag)!=tags.end(); }
-        bool Allows(std::vector<Point> const& chosen,Point const& point) const
-        {
-            if(!Contains(point.tag))return true;
-            unsigned excess=0;
-            for(Point const& seat:seats)
-            {
-                unsigned load=Distance(point,seat)<=0.01f?1u:0u;
-                for(Point const& p:chosen)if(Contains(p.tag) && Distance(p,seat)<=0.01f)++load;
-                if(load>normal)excess+=load-normal;
-            }
-            return excess<=overflow;
-        }
-    };
-    inline SlotDemand BuildSlotDemand(std::vector<std::vector<Candidate>> const& domains,unsigned normal)
-    {
-        SlotDemand demand;demand.normal=std::max(1u,normal);
-        for(auto const& domain:domains)
-        {
-            if(domain.empty())continue;
-            demand.tags.push_back(domain.front().point.tag);
-            for(auto const& candidate:domain)
-                if(std::none_of(demand.seats.begin(),demand.seats.end(),[&](Point const& p){return Distance(p,candidate.point)<=0.01f;}))
-                    demand.seats.push_back(candidate.point);
-        }
-        unsigned const capacity=unsigned(demand.seats.size())*demand.normal;
-        demand.overflow=demand.tags.size()>capacity?unsigned(demand.tags.size())-capacity:0;
-        return demand;
-    }
     struct AcceptComplete { bool operator()(std::vector<Point> const&) const { return true; } };
-    struct AcceptPlacement { bool operator()(std::vector<Point> const&,Point const&) const { return true; } };
-    template<class PairAllowed,class CompleteAllowed=AcceptComplete,class PlacementAllowed=AcceptPlacement>
+    template<class PairAllowed,class CompleteAllowed=AcceptComplete>
     Result Solve(std::vector<std::vector<Candidate>> candidates, Point center, Rule const& rule,
         std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=DefaultBudget,
-        CompleteAllowed completeAllowed=CompleteAllowed(),PlacementAllowed placementAllowed=PlacementAllowed())
+        CompleteAllowed completeAllowed=CompleteAllowed())
     {
         Result result;
         if (!ValidRule(rule)) { result.status=Status::InvalidRule; return result; }
@@ -174,14 +117,11 @@ namespace ai { namespace spread {
         // their radial/compactness constraints are owned by their position rule.
         auto compatible=[&](Point const& p)
         {
-            if (!InRange(p,center,rule) || !placementAllowed(chosen,p)) return false;
-            unsigned coincident=1;
+            if (!InRange(p,center,rule)) return false;
             for (Point const& q:chosen)
             {
                 float const d=Distance(p,q);
-                if(rule.allowCoincident && d<=0.01f && ++coincident>rule.maxCoincident)return false;
-                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation
-                    && !(rule.allowCoincident && d<=0.01f)) return false;
+                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation) return false;
                 if (rule.pairDistanceMax > 0 && d+2*rule.arrivalTolerance >= rule.pairDistanceMax) return false;
                 if (!pairAllowed(p,q)) return false;
             }
@@ -219,17 +159,6 @@ namespace ai { namespace spread {
                     if(compatible(candidates[member][i].point))viable.push_back(i);
                 }
                 if(viable.empty())return false;
-                if(rule.allowCoincident)
-                {
-                    auto load=[&](std::size_t slot)
-                    {
-                        unsigned count=0;
-                        for(Point const& q:chosen)
-                            if(Distance(candidates[member][slot].point,q)<=0.01f)++count;
-                        return count;
-                    };
-                    std::stable_sort(viable.begin(),viable.end(),[&](std::size_t a,std::size_t b){return load(a)<load(b);});
-                }
                 if(next==candidates.size() || viable.size()<domain.size())
                 {next=member;domain.swap(viable);}
             }

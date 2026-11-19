@@ -270,6 +270,23 @@ bool MoveAwayFromCreature::CreatureSearchHelperFunction(Event& event, uint32 cre
     // Remove the closest creature from the list to prevent checking it twice
     creatures.erase(it);
 
+    // [2026-11-18] 逃跑不许每 tick 重新下发：
+    //   MoveTo() → DispatchMovement() 开头是无条件 `mm.Clear()`，而"离 BOSS 太近"这种
+    //   触发器每 tick 都会叫一次 ⇒ 每一步刚起步就被清掉重来，被点名的人会原地卡住。
+    //   判据只用既有的有效性校验：上一次下发的落点**仍然通过 IsValidPoint**
+    //   （不在怪堆、不在危险地面、有视线、可达），且角色还在朝它走，就让它走完。
+    struct Escape { WorldPosition point; uint32 creature; };
+    static std::map<uint32, Escape> s_escape;
+    auto previous = s_escape.find(bot->GetGUIDLow());
+    if (previous != s_escape.end() && previous->second.creature == closestCreature->GetGUIDLow()
+        && previous->second.point.getMapId() == bot->GetMapId()
+        && bot->IsMoving()
+        && previous->second.point.distance(WorldPosition(bot)) > 0.5f
+        && IsValidPoint(previous->second.point, creatures, hazards))
+    {
+        return true;
+    }
+
     // Generate the initial angle directly behind the bot looking at the closest creature
     WorldPosition botPosition(bot);
     WorldPosition targetPosition(closestCreature);
@@ -302,6 +319,7 @@ bool MoveAwayFromCreature::CreatureSearchHelperFunction(Event& event, uint32 cre
             {
                 if (MoveTo(bot->GetMapId(), validPoint->getX(), validPoint->getY(), validPoint->getZ(), false, IsReaction(), false, false))
                 {
+                    s_escape[bot->GetGUIDLow()] = {*validPoint, closestCreature->GetGUIDLow()};
                     if (!IsReaction())
                         WaitForReach(validPoint->distance(botPosition));
                     return true;
@@ -344,15 +362,16 @@ bool MoveAwayFromCreature::CreatureSearchHelperFunction(Event& event, uint32 cre
                 bot->SummonCreature(15631, validPoint->getX(), validPoint->getY(), validPoint->getZ(), 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
             }
 
-            if (MoveTo(bot->GetMapId(), validPoint->getX(), validPoint->getY(), validPoint->getZ(), false, IsReaction(), false, true))
-            {
-                if (!IsReaction())
+                if (MoveTo(bot->GetMapId(), validPoint->getX(), validPoint->getY(), validPoint->getZ(), false, IsReaction(), false, true))
                 {
-                    WaitForReach(validPoint->distance(botPosition));
-                }
+                    s_escape[bot->GetGUIDLow()] = {*validPoint, closestCreature->GetGUIDLow()};
+                    if (!IsReaction())
+                    {
+                        WaitForReach(validPoint->distance(botPosition));
+                    }
 
-                return true;
-            }
+                    return true;
+                }
         }
 
         if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))

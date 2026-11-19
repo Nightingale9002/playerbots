@@ -21,6 +21,7 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
+#include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 #include "playerbot/CuratorBurstPolicy.h"
 #include "playerbot/strategy/generic/BurstStrategy.h"
@@ -470,6 +471,9 @@ namespace
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
         uint32 spreadAdjustAt = 0;      // 上一次"就近分散"挪位（节流 1.5 秒）
+        // Throttle for [DPSFSM-HEAL-EXCLUDE]: patients silently dropped by range/LOS.
+        // 被距离/视野丢弃的病人此前完全无记录，导致"没奶"查不到原因。
+        uint32 healExcludeAt = 0;
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
         uint32 curatorPickAt = 0;
         ObjectGuid curatorPick;
@@ -525,6 +529,16 @@ namespace
         bool prepWasReady = false;
         bool prepResourcesReady = false;
         bool prepRecovering = false;
+        // Prep soft-barrier bookkeeping (driver side): first time a member blocked the
+        // current prep window, the throttle for the timeout line, and the re-arm throttle
+        // used when the 30 s window has lapsed.
+        std::map<uint32, uint32> prepBlockedAt;
+        uint32 prepTimeoutLogAt = 0;
+        uint32 prepRearmAt = 0;
+        uint32 prepRearmCount = 0;
+        bool prepTimedOut = false;
+        bool prepManaSkipLogged = false;
+        std::set<uint32> prepResetLogged;
         // [2026-11-05 修复·德鲁伊准备形态死锁] **稳定原形态意图**（两字节，只在准备/恢复路径用）：
         //   prepRole     —— 1=猫 2=熊（0=还没有证据）。只由正面证据写入（见 `DrResolveRole()`）；
         //                   **FORM_NONE / 脱形态 / 死亡 / 窗口过期都不是证据**，不能把熊降级成猫。
@@ -2645,7 +2659,7 @@ namespace
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
             {
-                SpellCastResult const res2 = s.bot->CastSpell(s.bot, id, uint32(TRIGGERED_NONE));
+                SpellCastResult const res2 = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
                 if (res2 == SPELL_CAST_OK)
                 {
                     ++m->castCount;
@@ -2690,7 +2704,7 @@ namespace
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
                 if (s.bot->IsMoving() || ai->IsJumping() || s.bot->IsFalling()) return false;
             }
-            SpellCastResult const r2 = s.bot->CastSpell(tgt, id, uint32(TRIGGERED_NONE));
+            SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
@@ -3985,7 +3999,7 @@ namespace
         //   SPELL_FAILED_OUT_OF_RANGE(0x5C=92)（实测）。核心不像 bot 的 CanCastSpell 那样做正负法术
         //   启发式，所以"对自己放一个带伤害的自身 AoE"是合法的（客户端点奉献就是这个效果）。
         Unit* const tgt = s.bot;
-        SpellCastResult const res = s.bot->CastSpell(tgt, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             time_t const now = time(nullptr);
@@ -4873,6 +4887,17 @@ namespace ai
                 return false;
             return CountHostilesNear(ai, bot, 30.0f, nullptr,
                 TP(m, "aoe_require_engaged", 1.0) >= 1.0) >= AoEPack(m);
+        }
+
+        Unit* CuratorFocusTarget(Player* bot)
+        {
+            if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
+                || PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()) return nullptr;
+            BotMem* m = Mem(bot->GetGUIDLow());
+            uint32 const now = WorldTimer::getMSTime();
+            if (!m->curatorPickAt || WorldTimer::getMSTimeDiff(m->curatorPickAt, now) > 1000) return nullptr;
+            Unit* target = bot->GetPlayerbotAI()->GetUnit(m->curatorPick);
+            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target) ? target : nullptr;
         }
 
         bool SkipEngine(uint32 guid)
@@ -7189,7 +7214,7 @@ namespace ai
         if (!id)
             return false;
 
-        SpellCastResult res = bot->CastSpell(s.target, id, uint32(TRIGGERED_NONE));
+        SpellCastResult res = bottrace::Cast(bot, __func__, s.target, id, uint32(TRIGGERED_NONE));
         bool on = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) != nullptr;
 
         if (!on)
@@ -9415,7 +9440,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;    // 别顶掉正在转的 GCD
 
-        SpellCastResult const res = s.bot->CastSpell(s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             time_t const now = time(nullptr);
@@ -9500,7 +9525,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;    // GCD 没转好：这一 tick 切不了，等下一 tick
 
-        SpellCastResult const res = s.bot->CastSpell(s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
             return false;
         ++m->castCount;
@@ -11622,7 +11647,7 @@ namespace ai
         }
 
         s.bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
-        SpellCastResult const res = s.bot->CastSpell(s.bot, catId, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, catId, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             // `dr_diag=1`：取证"摘了形态却变不回来"的结果码（不该再出现，出现就是回归）
@@ -12743,7 +12768,7 @@ namespace ai
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
             {
-                SpellCastResult const r2 = s.bot->CastSpell(s.bot, id, uint32(TRIGGERED_NONE));
+                SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
                 if (r2 == SPELL_CAST_OK)
                 {
                     ++m->castCount;
@@ -12765,7 +12790,7 @@ namespace ai
         if (tgt != s.bot)
         {
             ai::dpsfsm::FaceForCombat(s.bot, tgt);
-            SpellCastResult const r2 = s.bot->CastSpell(tgt, id, uint32(TRIGGERED_NONE));
+            SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
@@ -13198,9 +13223,25 @@ namespace ai
                     //   进表：奶德的三花预铺只对 h.tank 生效。
                     || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient);
             }
-            bool const reachable = bot->IsWithinDistInMap(u, range) && bot->IsWithinLOSInMap(u, true);
-            if (!reachable)
+            bool const inRange = bot->IsWithinDistInMap(u, range);
+            bool const inLos = inRange && bot->IsWithinLOSInMap(u, true);
+            if (!inRange || !inLos)
+            {
+                // A patient dropped here is invisible to every later step: no heal,
+                // no dispel, no repositioning. Log it so "no heal" has a cause.
+                if (std::getenv("BOT_KARA_AUDIT") && h.hpPct < 95.0f)
+                {
+                    uint32 const nowMs = WorldTimer::getMSTime();
+                    if (!m->healExcludeAt || WorldTimer::getMSTimeDiff(m->healExcludeAt, nowMs) >= 1000)
+                    {
+                        m->healExcludeAt = nowMs ? nowMs : 1;
+                        sLog.outError("[DPSFSM-HEAL-EXCLUDE] healer=%s tgt=%s reason=%s dist=%.1f range=%.0f hp=%.0f%%",
+                            bot->GetName(), u->GetName(), inRange ? "los" : "range",
+                            bot->GetDistance(u), range, h.hpPct);
+                    }
+                }
                 continue;
+            }
             out.push_back(h);
         }
     }
@@ -14386,36 +14427,30 @@ namespace ai
         //   奶德的三花预铺依赖 `HealCollectTargets()` 把该坦克标成 h.tank。
         bool const opening = HealOpeningActive(ai, m, s.bot);
 
-        // [2026-11-05][DISC] 戒律牧的生存层（TickHealDiscLead）必须排在"战斗维护 buff"之前：
-        //   心灵之火/韧这类**非必要 buff** 不该先占掉一个 GCD 再谈救急；而共享骨架的
-        //   `TickUpkeep` 正是治疗前的第一手。这里先把病人拍下来（含自己），跑 Disc 生存层；
-        //   只有它 Decline（没人需要救）才继续走 TickUpkeep + 共享流程。
-        //   ⚠️ 其它四张表的 `disc` 恒 false ⇒ 下面这段一次都不执行，顺序与原来逐字节一致。
+        // Collect once, then give dispels the first available cast before any
+        // encounter top-up, emergency heal, HoT maintenance or role-specific work.
         bool const disc = cfg->disc;
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
-        if (disc)
-        {
-            HealCollectTargets(ai, m, s, list, true);
-            HealFlushPending(ai, m, s, now);
-            HealLogHps(m, s, now);
-            if (role != 3 && !s.casting)
-            {
-                if (HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
-                ai::dpsfsm::TickResult const dr = TickHealDiscLead(ai, m, s, cfg, list, now);
-                if (dr != TickResult::Decline)
-                    return dr;
-            }
-        }
+        HealCollectTargets(ai, m, s, list, true);
+        HealFlushPending(ai, m, s, now);
+        HealLogHps(m, s, now);
+        if (cfg->hotModel)
+            HealLogHot(ai, m, s, cfg, list, now);
 
-        // Collect all live patients before any maintenance action can consume this tick.
-        if (!disc)
+        // Finish an existing cast; on the next available cast, dispel first.
+        // Native silence, stun, range and GCD checks remain in CastChecked.
+        if (!s.casting && HealTryDispel(ai, m, s, cfg, list))
+            return TickResult::Acted;
+        if (role == 3 && !s.casting)
+            return TickResult::Decline;
+
+        if (disc && role != 3 && !s.casting)
         {
-            HealCollectTargets(ai, m, s, list, true);
-            HealFlushPending(ai, m, s, now);
-            HealLogHps(m, s, now);
-            if (cfg->hotModel)
-                HealLogHot(ai, m, s, cfg, list, now);
+            if (HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
+            ai::dpsfsm::TickResult const dr = TickHealDiscLead(ai, m, s, cfg, list, now);
+            if (dr != TickResult::Decline)
+                return dr;
         }
 
         if (role != 3 && !disc && HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
@@ -14496,14 +14531,7 @@ namespace ai
             && HealOpeningPrecast(ai, m, s, cfg, now))
             return TickResult::Acted;
 
-        if (role == 3)
-        {
-            if (HealTryDispel(ai, m, s, cfg, list))
-                return TickResult::Acted;
-            return TickResult::Decline;
-        }
-
-        // HoT model handles its own emergency tools before optional dispel/upkeep.
+        // HoT work follows the shared high-priority dispel check.
         if (cfg->hotModel)
         {
             TickResult const hotResult = TickHealHot(ai, m, s, cfg, list, now);
@@ -14511,15 +14539,10 @@ namespace ai
                 return hotResult;
             if (emergencyPending)
                 return HoldWait(m, "heal emergency");
-            if (role != 2 && HealTryDispel(ai, m, s, cfg, list))
-                return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted)
                 return TickResult::Acted;
             return TickResult::Decline;
         }
-
-        if (role != 2 && !emergencyPending && HealTryDispel(ai, m, s, cfg, list))
-            return TickResult::Acted;
 
         if (!emergencyPending && TickUpkeep(ai, m, s) == TickResult::Acted)
             return TickResult::Acted;
@@ -15086,7 +15109,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;                     // GCD 没转完：这一手放不出，等下一 tick
         s.bot->SetFacingToObject(enemy);
-        SpellCastResult const res = s.bot->CastSpell(enemy, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, enemy, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             uint32 const nowMs = WorldTimer::getMSTime();
@@ -15182,11 +15205,8 @@ namespace ai
         if (!m || !s.bot)
             return false;
 #ifndef MANGOSBOT_TWO
-        // TBC Divine Protection (498/5573) is immunity, not Wrath's damage
-        // reduction. Do not drop dungeon-tank aggro at the projected 35% floor.
-        if (std::string(name) == "divine protection" && s.bot->IsInWorld() &&
-            s.bot->GetMap()->IsDungeon() && s.bot->GetGroup() && s.bot->IsInCombat() &&
-            PlayerbotAI::IsTank(s.bot) && s.bot->GetHealthPercent() > 5.0f)
+        // TBC Divine Protection is immunity and abandons tanking at any HP.
+        if (std::string(name) == "divine protection" && PlayerbotAI::IsTank(s.bot))
             return false;
 #endif
         uint32 const id = SpellId(ai, s.bot, m, name, false);
@@ -15216,7 +15236,7 @@ namespace ai
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
         if (entry && s.bot->HasGCD(entry))
             return false;                   // GCD 没转完：这一手放不出，等下一 tick（不算失败）
-        SpellCastResult const res = s.bot->CastSpell(s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
             return noteFail("核心拒绝", int(res));
         ++m->castCount;
@@ -15546,13 +15566,26 @@ namespace ai
             return false;
         if (!s.bot->IsWithinLOSInMap(target, true))
             return false;
-        char const* const spell = (kind == TankKind::Bear) ? "feral charge - bear" : "intercept";
+        // Out of combat warriors use Charge in Battle Stance; in-combat
+        // engagement uses Intercept in Berserker Stance. Costs, cooldowns and
+        // the core spell/path checks remain authoritative.
+        char const* const spell = kind == TankKind::Bear ? "feral charge - bear"
+            : (s.bot->IsInCombat() ? "intercept" : "charge");
         uint32 const id = SpellId(ai, s.bot, m, spell, false);
         if (!id || !Ready(s.bot, id))
             return false;
         if (s.rage < SpellCost(ai, m, spell))
             return false;
-        return TryCast(ai, m, s, spell, target);
+        if (kind == TankKind::WarriorProt)
+        {
+            ShapeshiftForm const required = s.bot->IsInCombat() ? FORM_BERSERKERSTANCE : FORM_BATTLESTANCE;
+            if (s.bot->GetShapeshiftForm() != required)
+                return TryCastSelf(ai, m, s, s.bot->IsInCombat() ? "berserker stance" : "battle stance");
+        }
+        bool const issued = TryCast(ai, m, s, spell, target);
+        if (issued)
+            sLog.outError("[TANK-OPENER] guid=%u target=%u spell=%u combat=%u",s.bot->GetGUIDLow(),target->GetEntry(),id,uint32(s.bot->IsInCombat()));
+        return issued;
     }
 
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
@@ -15711,6 +15744,11 @@ namespace ai
             // False means a hard failure already released the intent. Continue
             // into ordinary pickup/taunt/mitigation instead of swallowing the tick.
         }
+
+        // Admit the opener before defensive-stance upkeep, otherwise each
+        // preparation tick undoes the stance required by Charge/Intercept.
+        if (!survivalNeeded && !rescue && TankChargeOpener(ai,m,s,s.target))
+            return m->castThisTick ? TickResult::Acted : TickResult::Hold;
 
         State st = State::Maintain;
         if (survivalNeeded)
@@ -17185,6 +17223,13 @@ namespace ai
         return false;
     }
 
+    // A member that cannot acknowledge (fsm-pending / regrouping / casting / dead / low
+    // mana) may not hold the whole party. After this long the driver pulls without that
+    // member and logs it; low mana is skipped immediately (only recorded).
+    static constexpr uint32 PrepAckTimeoutMs = 10000;
+    // Re-arm throttle: an expired prep window is re-requested at most once per this gap.
+    static constexpr uint32 PrepRearmMs = 2000;
+
     bool PrepareForPull(PlayerbotAI* driverAi, Unit* target, uint16 stageOrd)
     {
         Player* driver = driverAi ? driverAi->GetBot() : nullptr;
@@ -17197,6 +17242,17 @@ namespace ai
         bool resourcesReady = true;
         std::string blockedBy;
         char const* blockedReason = "";
+        BotMem* const prepMem = Mem(driver->GetGUIDLow());
+        if (prepMem && prepMem->prepTarget != target->GetObjectGuid())
+        {
+            prepMem->prepBlockedAt.clear();
+            prepMem->prepResetLogged.clear();
+            prepMem->prepTimedOut = false;
+        }
+        uint32 prepSkipped = 0;
+        char const* prepSkipReason = "";
+        uint32 prepSkipWaited = 0;
+        std::string prepSkippedList;
         auto waitFor = [&](Player* member, char const* reason)
         {
             ready = false;
@@ -17211,6 +17267,37 @@ namespace ai
                 blockedReason = reason;
             }
         };
+        // Soft barriers wait at most PrepAckTimeoutMs, then the member is skipped and
+        // recorded. `combat` stays hard: a real fight is handled by the pickup path.
+        auto softWait = [&](Player* member, char const* reason)
+        {
+            if (!prepMem)
+            {
+                waitFor(member, reason);
+                return;
+            }
+            uint32& since = prepMem->prepBlockedAt[member ? member->GetGUIDLow() : 0];
+            if (!since)
+                since = now;
+            uint32 const waited = WorldTimer::getMSTimeDiff(since, now);
+            if (waited < PrepAckTimeoutMs)
+            {
+                waitFor(member, reason);
+                return;
+            }
+            if (!prepSkipped)
+            {
+                prepSkipReason = reason;
+                prepSkipWaited = waited;
+            }
+            if (member)
+            {
+                if (!prepSkippedList.empty())
+                    prepSkippedList += ',';
+                prepSkippedList += std::to_string(member->GetGUIDLow());
+            }
+            ++prepSkipped;
+        };
         auto request = [&](Player* member)
         {
             // Only the current instance party can take part in this preparation.
@@ -17218,7 +17305,7 @@ namespace ai
                 return;
             if (!member->IsAlive())
             {
-                waitFor(member, "dead"); // Allow resurrection; do not pull undermanned.
+                softWait(member, "dead"); // Allow resurrection up to the timeout.
                 return;
             }
             float const regroupRange = PlayerbotAI::IsHeal(member)
@@ -17229,12 +17316,21 @@ namespace ai
             if (PlayerbotAI::IsHeal(member)
                 ? regroupDx * regroupDx + regroupDy * regroupDy + regroupDz * regroupDz > regroupRange * regroupRange
                 : member->GetDistance(driver) > 45.0f)
-                waitFor(member, "regroup");
+                softWait(member, "regroup");
             BotMem* m = Mem(member->GetGUIDLow());
             if (PreparationNeedsRecovery(member, m))
-                waitFor(member, "mana");
+            {
+                // Low mana is recorded, never waited for: one OOM member must not stop
+                // the pull (mana recovers between pulls).
+                if (!m->prepManaSkipLogged)
+                {
+                    m->prepManaSkipLogged = true;
+                    sLog.outError("[PB-PREP-SKIP] driver=%u member=%u reason=mana waited_ms=0",
+                        driver->GetGUIDLow(), member->GetGUIDLow());
+                }
+            }
             if (member->IsNonMeleeSpellCasted(false, false, true))
-                waitFor(member, "casting");
+                softWait(member, "casting");
             if (member->IsInCombat() || (member->GetVictim()
                 && !(member == driver && m->prepTarget == target->GetObjectGuid()
                     && m->prepStage == stageOrd && NativePullReservation(member, m, now))))
@@ -17242,6 +17338,21 @@ namespace ai
                 ClearCombatPrep(m);
                 waitFor(member, "combat");
                 return;
+            }
+            // Pre-pull preparation may refill resources: the member is out of combat
+            // (the combat branch above returned) and the pull has not started yet, so a
+            // direct mana top-up and cooldown clear is preparation, not combat injection.
+            {
+                uint32 const manaMax = member->GetMaxPower(POWER_MANA);
+                uint32 const manaBefore = member->GetPower(POWER_MANA);
+                bool const manaChanged = manaMax && manaBefore < manaMax;
+                member->RemoveAllCooldowns();
+                if (manaMax)
+                    member->SetPower(POWER_MANA, manaMax);
+                bool const firstReset = prepMem && prepMem->prepResetLogged.insert(member->GetGUIDLow()).second;
+                if (manaChanged || firstReset)
+                    sLog.outError("[PB-PREP-RESET] guid=%u mana_before=%u mana_after=%u cd_cleared=1",
+                        member->GetGUIDLow(), manaBefore, member->GetPower(POWER_MANA));
             }
             // All members share resource/busy/combat barriers; only managed bots owe an FSM ack.
             PlayerbotAI* ai = member->GetPlayerbotAI();
@@ -17257,6 +17368,7 @@ namespace ai
             {
                 m->prepReadyAt = 0;
                 m->prepWasReady = false;
+                m->prepManaSkipLogged = false;
                 sLog.outError("[DPSFSM-PREP-WINDOW] %s phase=request driver=%u map=%u inst=%u stage=%u target=" UI64FMTD,
                     member->GetName(), driver->GetGUIDLow(), driver->GetMapId(), driver->GetInstanceId(),
                     uint32(stageOrd), target->GetObjectGuid().GetRawValue());
@@ -17269,7 +17381,9 @@ namespace ai
             m->prepRequestedAt = now;
             if (!m->prepReadyAt || WorldTimer::getMSTimeDiff(m->prepReadyAt, now) >= 1000
                 || member->HasGCD(nullptr))
-                waitFor(member, "fsm-pending");
+                softWait(member, "fsm-pending");
+            else if (prepMem)
+                prepMem->prepBlockedAt.erase(member->GetGUIDLow());
         };
         request(driver);
         if (Group* group = driver->GetGroup())
@@ -17297,6 +17411,16 @@ namespace ai
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (ref->getSource() != driver)
                     resourceGate(ref->getSource());
+        // A skipped member is reported so "who held the pull" is never invisible.
+        if (prepSkipped && prepMem
+            && (!prepMem->prepTimeoutLogAt
+                || WorldTimer::getMSTimeDiff(prepMem->prepTimeoutLogAt, now) >= 10000))
+        {
+            prepMem->prepTimeoutLogAt = now;
+            sLog.outError("[PB-PREP-TIMEOUT] driver=%u skipped=%u waited_ms=%u reason=%s members=%s",
+                driver->GetGUIDLow(), prepSkipped, prepSkipWaited,
+                prepSkipReason ? prepSkipReason : "", prepSkippedList.c_str());
+        }
         BotMem* driverMem = Mem(driver->GetGUIDLow());
         if (!ready && (!driverMem->prepAdmissionLogAt
             || WorldTimer::getMSTimeDiff(driverMem->prepAdmissionLogAt, now) >= 10000))
@@ -17328,15 +17452,35 @@ namespace ai
         // An existing fight takes precedence over admission for a fresh opening.
         if (PartyInCombat(bot))
             return TraceAdmissionDecision(ai, target, "waiting-existing-party-combat", false, -1, 1, -1, 1);
-        if (!CombatPrepActive(bot, m, now ? now : 1))
+        Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
+        PlayerbotAI* driverAi = driver ? driver->GetPlayerbotAI() : nullptr;
+        bool prepActive = CombatPrepActive(bot, m, now ? now : 1);
+        if (!prepActive)
+        {
+            // The 30 s window may have lapsed (or another path cleared it): re-arm
+            // through the driver instead of parking this member forever, then re-check.
+            uint32 const rearmNow = now ? now : 1;
+            if (driverAi && m->prepTarget
+                && (!m->prepRearmAt || WorldTimer::getMSTimeDiff(m->prepRearmAt, rearmNow) >= PrepRearmMs))
+            {
+                m->prepRearmAt = rearmNow;
+                ++m->prepRearmCount;
+                sLog.outError("[PB-PREP-REARM] driver=%u attempt=%u reason=waiting-window-expired",
+                    driver ? driver->GetGUIDLow() : 0, m->prepRearmCount);
+                if (Creature* rearmTarget = bot->GetMap()->GetCreature(m->prepTarget))
+                {
+                    PrepareForPull(driverAi, rearmTarget, m->prepStage);
+                    prepActive = CombatPrepActive(bot, m, rearmNow);
+                }
+            }
+        }
+        if (!prepActive)
         {
             bool const gate = RouteAdmissionGate(bot, m);
             return TraceAdmissionDecision(ai, target, "waiting-no-active-prep", gate, int(gate), 0, 0, 1);
         }
         if (!target || target->GetObjectGuid() != m->prepTarget)
             return TraceAdmissionDecision(ai, target, "waiting-target-mismatch", true, -1, 0, 1, 1);
-        Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
-        PlayerbotAI* driverAi = driver ? driver->GetPlayerbotAI() : nullptr;
         if (!driverAi)
             return TraceAdmissionDecision(ai, target, "waiting-no-driver-ai", true, -1, 0, 1, 1);
         if (!PrepareForPull(driverAi, target, m->prepStage))
@@ -17398,7 +17542,15 @@ namespace ai
             // a live fight keeps its plan even after the preparation window lapses.
             if (!bot->IsInCombat() && pull->IsPullPendingToStart())
                 ai::spread::ResetPlan(bot);
-            (void)PrepareForPull(ai,target,0);
+            uint32 const rearmAt = now ? now : 1;
+            if (!m->prepRearmAt || WorldTimer::getMSTimeDiff(m->prepRearmAt, rearmAt) >= PrepRearmMs)
+            {
+                m->prepRearmAt = rearmAt;
+                ++m->prepRearmCount;
+                sLog.outError("[PB-PREP-REARM] driver=%u attempt=%u reason=execute-window-expired",
+                    bot->GetGUIDLow(), m->prepRearmCount);
+                (void)PrepareForPull(ai,target,0);
+            }
         }
         if (!CombatPrepActive(bot, m, now ? now : 1))
             return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
@@ -17957,7 +18109,7 @@ namespace ai
                 continue;
 
             bool const mandatory = PossibleAttackTargetsValue::PriorityRankOf(u) >= 5
-                || policy::IsCuratorFlare(u->GetEntry());
+                || ai::dpsfsm::policy::IsCuratorFlare(u->GetEntry());
             bool const engaged = IsEngagedHostile(u)
                 || (mandatory && u->IsNonMeleeSpellCasted(false, false, true));
             auto const addRange=encounteradds::Inspect(u);
@@ -18997,10 +19149,11 @@ namespace ai
                 }
                 else {m->bossPullAdmitted.Clear();m->bossPullAdmittedRequest=0;}
             }
+            ai::encounterposition::EnsureMechanicProviders();
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
-            if (!healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
+            if (!curatorFight && !healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
 
@@ -19037,6 +19190,32 @@ namespace ai
             {
                 m->holdThisTick = true;
                 return true;
+            }
+            // 机制槽位统一走 MoveToPartySlotAction（单一执行器）；Maiden 带路仍由机制自己移动。
+            if (!mechanic.ownsPosition && partypos::MechanicActiveProvider()
+                && partypos::MechanicActiveProvider()(bot))
+            {
+                MoveToPartySlotAction mechanicPosition(ai);
+                Event mechanicPositionEvent;
+                if (mechanicPosition.isPossible() && mechanicPosition.Execute(mechanicPositionEvent))
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+            }
+            // 座位槽位（Maiden/Curator 等）也统一走 MoveToPartySlotAction；
+            // 执行语义在 encounterposition::ExecuteSeatMove()（原 Spread 移动段）。
+            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
+                && partypos::SeatActiveProvider()(bot))
+            {
+                MoveToPartySlotAction seatPosition(ai);
+                Event seatPositionEvent;
+                if (seatPosition.isPossible() && seatPosition.Execute(seatPositionEvent))
+                {
+                    TickSurvivalInstants(ai, m, bot);
+                    m->holdThisTick = true;
+                    return true;
+                }
             }
             if (!mechanic.ownsPosition && TryBossMechanicDecision(ai, m))
                 return true;

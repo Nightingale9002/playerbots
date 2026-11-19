@@ -120,6 +120,10 @@ public:
     bool enabled;
     bool allowGuildBots;
     bool allowMultiAccountAltBots;
+    // Instance loot gate: when true (default) bots produce no autonomous loot
+    // intent inside dungeon/raid maps. World looting and quest-item looting are
+    // unaffected. See LootTriggers.cpp.
+    bool disableInstanceLoot;
     uint32 globalCoolDown, reactDelay, maxWaitForMove, expireActionTime, dispelAuraDuration, passiveDelay, repeatDelay,
         errorDelay, rpgDelay, sitDelay, returnDelay, lootDelay;
     float sightDistance, spellDistance, reactDistance, grindDistance, lootDistance, groupMemberLootDistance, groupMemberLootDistanceWithActiveMaster,

@@ -28,7 +28,13 @@ namespace ai { namespace pullback
             if (encounteradds::PolicyBoss(bot)) return false;
             PlayerbotAI* ai = bot->GetPlayerbotAI();
             Unit* target = ai ? ai->GetUnit(ObjectGuid(state.target)) : nullptr;
-            return partypos::EngagedByParty(bot, target);
+            if (!partypos::EngagedByParty(bot, target)) return false;
+            // [2026-11-17 站长口径] **拉回只在"我确实拉着它、还没进近战"时有效**：
+            //   仇恨被别人（OT/换坦）拿走，或已经贴身开打，就该立刻结束拉回 ——
+            //   否则拉回会一直和我自己的追击/接战抢移动权，表现就是坦克在两个点之间来回跑。
+            if (!target || target->GetVictim() != bot) return false;
+            if (bot->CanReachWithMeleeAttack(target)) return false;
+            return true;
         }
         Player* Owner(Player* member)
         {

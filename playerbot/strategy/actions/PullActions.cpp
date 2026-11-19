@@ -87,14 +87,16 @@ bool ai::IsTankCombatPickup(PlayerbotAI* ai)
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !ai->IsTank(bot))
         return false;
-    if (bot->IsInCombat())
+    // Only a real enemy counts. A stale UNIT_FLAG_IN_COMBAT with no victim and no
+    // attacker is not combat and must not divert a pending pull into the pickup path.
+    if (HasCombatEnemy(bot))
         return true;
     if (Group* group = bot->GetGroup())
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (member && member->IsAlive() && member->IsInWorld()
-                && member->IsInMap(bot) && member->IsInCombat())
+                && member->IsInMap(bot) && HasCombatEnemy(member))
                 return true;
         }
     return false;
@@ -102,6 +104,9 @@ bool ai::IsTankCombatPickup(PlayerbotAI* ai)
 
 bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester)
 {
+    // IsTankCombatPickup now requires a victim or an attacker on the tank or a group
+    // member, so a stale combat flag alone is rejected here and never ends the
+    // pending pull: the prepared path keeps running on the following ticks.
     if (!IsTankCombatPickup(ai) || !target || !target->IsAlive()
         || !target->IsInWorld() || !target->IsInMap(ai->GetBot()))
         return false;
@@ -157,6 +162,11 @@ bool PullRequestAction::Execute(Event& event)
     PullStrategy* strategy = PullStrategy::Get(ai);
     if (!strategy)
         return false;
+
+    // A new pull request clears only stale combat flags (in combat, no victim, no
+    // attacker) so a leftover flag cannot force the pickup path or keep the party in
+    // "waiting-existing-party-combat" for the rest of the instance.
+    ClearStalePartyCombat(bot);
 
     const float maxPullDistance = sPlayerbotAIConfig.reactDistance * 3;
     const float distanceToPullTarget = target->GetDistance(ai->GetBot());

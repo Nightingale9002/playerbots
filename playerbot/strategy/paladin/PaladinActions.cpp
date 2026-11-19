@@ -8,11 +8,9 @@ namespace
 {
     bool AllowTankImmunity(Player* bot)
     {
-        // Do not turn the generic critical-health/LoH fallback into a routine
-        // aggro drop. Keep immunity as a last resort at <=5% HP for a grouped
-        // dungeon tank; solo, PvP and non-tank use retain their existing rules.
-        return !bot->IsInWorld() || !bot->GetMap()->IsDungeon() || !bot->GetGroup() ||
-            !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || bot->GetHealthPercent() <= 5.0f;
+        // Tank immunity hands the boss to the party, even at critical HP.
+        // Never use Divine Shield or TBC Divine Protection on a tank.
+        return !PlayerbotAI::IsTank(bot);
     }
 
     bool HasOwnedBlessing(PlayerbotAI* ai, Unit* target, const std::vector<std::string>& blessings)

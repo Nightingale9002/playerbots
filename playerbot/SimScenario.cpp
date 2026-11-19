@@ -12,6 +12,7 @@
 #include "playerbot/FixedGearLoadouts.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/BotRecruitment.h"   // [2026-11-06] 候选排除正在异步招募的 bot
+#include "playerbot/PullHere.h"         // pullhere：为当前目标的战斗固定一个落点
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/DungeonRun.h"
 #include "Combat/CombatLogRecorder.h"
@@ -6268,9 +6269,38 @@ uint32 stuckFightCleared = 0;
                 args.push_back(cur);
         }
 
+        // pullhere <guid> [x y z]: fix the stand point of the boss this bot is
+        // fighting. The tank keeps its normal seat, so after it has aggro it drags
+        // the boss onto the point and the formation is centred there.
+        if (args.size() >= 2 && args[0] == "pullhere")
+        {
+            Player* actor = FindPlayerInWorld(uint32(atoi(args[1].c_str())));
+            if (!actor || !actor->GetPlayerbotAI() || !actor->IsInWorld())
+                return {"pullhere requires an in-world public bot"};
+            Unit* victim = actor->GetVictim();
+            Creature* boss = victim && victim->IsCreature() ? static_cast<Creature*>(victim) : nullptr;
+            if (!boss)
+                return {"pullhere requires the bot to have a creature target"};
+            ai::spread::Point here{actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ(), 0, 0};
+            if (args.size() >= 5)
+            {
+                here.x = float(atof(args[2].c_str()));
+                here.y = float(atof(args[3].c_str()));
+                here.z = float(atof(args[4].c_str()));
+            }
+            // Persist, so the point survives the pull and applies to every later
+            // copy of this boss. The cache is refreshed by the rule loader.
+            CharacterDatabase.PExecute("REPLACE INTO ai_playerbot_boss_point (map,boss_entry,x,y,z) VALUES (%u,%u,%.5f,%.5f,%.5f)",
+                actor->GetMapId(), boss->GetEntry(), here.x, here.y, here.z);
+            ai::spread::SetBossPoint(actor->GetMapId(), boss->GetEntry(), here);
+            sLog.outString("[PULLHERE] map=%u entry=%u x=%.3f y=%.3f z=%.3f",
+                actor->GetMapId(), boss->GetEntry(), here.x, here.y, here.z);
+            return {"pullhere stored for the current target"};
+        }
+
         // Explicit scenario login must work with RandomBotAutologin=0: rndbot add
         // only enqueues AddRandomBot and cannot start that disabled scheduler.
-        if (args.size() == 6 && args[0] == "bosslogin")
+        if ((args.size() == 6 || args.size() == 11) && args[0] == "bosslogin")
         {
             if (master || !sPlayerbotAIConfig.simMode) return {"boss scene login requires local SimMode console"};
             std::set<uint32> requested;
@@ -6278,13 +6308,28 @@ uint32 stuckFightCleared = 0;
             {
                 uint32 const guid = uint32(atoi(args[i].c_str()));
                 uint32 const account = sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(guid));
-                if (!guid || !requested.insert(guid).second || !account || !sPlayerbotAIConfig.IsInRandomAccountList(account)
-                    || sRandomPlayerbotMgr.IsSpecQuarantinedCached(guid) || playerbot::IsBotRecruitmentReserved(guid))
+                char const* reason = nullptr;
+                if (!guid) reason = "zero-guid";
+                else if (!requested.insert(guid).second) reason = "duplicate-in-command";
+                else if (!account) reason = "no-account";
+                else if (!sPlayerbotAIConfig.IsInRandomAccountList(account)) reason = "account-not-random";
+                else if (sRandomPlayerbotMgr.IsSpecQuarantinedCached(guid)) reason = "spec-quarantined";
+                else if (playerbot::IsBotRecruitmentReserved(guid)) reason = "recruitment-reserved";
+                if (!reason)
+                {
+                    for (auto const& run : s_runs)
+                        if (std::find(run.guids.begin(), run.guids.end(), guid) != run.guids.end()) { reason = "active-run-member"; break; }
+                }
+                if (!reason)
+                {
+                    for (auto const& run : s_dummies)
+                        if (guid == run.guid || guid == run.healTankGuid || guid == run.tankRivalGuid) { reason = "active-measurement-member"; break; }
+                }
+                if (reason)
+                {
+                    sLog.outError("[BOSS-LOGIN-REFUSED] guid=%u account=%u reason=%s", guid, account, reason);
                     return {"boss scene login refuses duplicate/non-public/quarantined/reserved guid"};
-                for (auto const& run : s_runs)
-                    if (std::find(run.guids.begin(), run.guids.end(), guid) != run.guids.end()) return {"boss scene login refuses active dungeon run member"};
-                for (auto const& run : s_dummies)
-                    if (guid == run.guid || guid == run.healTankGuid || guid == run.tankRivalGuid) return {"boss scene login refuses active measurement member"};
+                }
             }
             for (uint32 guid : requested)
                 if (!FindPlayerAny(guid)) sRandomPlayerbotMgr.AddPlayerBot(guid, sObjectMgr.GetPlayerAccountIdByGUID(GuidOf(guid)));
@@ -6309,18 +6354,23 @@ uint32 stuckFightCleared = 0;
             if (master || !actor || !actor->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(actor)
                 || actor->GetPlayerbotAI()->HasRealPlayerMaster() || actor->IsBeingTeleported())
                 messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
-            else if (args[2] == "stage" || args[2] == "stageclean")
+            else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstageclean")
             {
-                bool const clean = args[2] == "stageclean";
-                if (args.size() != (clean ? 13u : 12u) || (clean && !atoi(args[12].c_str())) || (args[4] != "normal" && args[4] != "heroic"))
-                    messages.push_back("mechcheck leader stage map normal|heroic x y z member2 member3 member4 member5");
+                bool const raid = args[2] == "raidstageclean";
+                bool const clean = args[2] != "stage";
+                size_t const end = raid ? 17u : 12u;
+                if (args.size() != end + (clean ? 1u : 0u) || (clean && !atoi(args[end].c_str()))
+                    || (args[4] != "normal" && args[4] != "heroic")
+                    || (raid && (args[3] != "532" || args[4] != "normal"
+                        || (args[end] != "16457" && args[end] != "15691"))))
+                    messages.push_back("mechcheck leader stage[clean]|raidstageclean map normal|heroic x y z remaining_members [boss]");
                 else
                 {
                     std::vector<Player*> members = { actor };
-                    for (size_t i = 8; i < 12; ++i) members.push_back(FindPlayerInWorld(uint32(atoi(args[i].c_str()))));
+                    for (size_t i = 8; i < end; ++i) members.push_back(FindPlayerInWorld(uint32(atoi(args[i].c_str()))));
                     messages.push_back(simmechanic::Stage(members, uint32(atoi(args[3].c_str())),
                         args[4] == "heroic" ? DUNGEON_DIFFICULTY_HEROIC : DUNGEON_DIFFICULTY_NORMAL,
-                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str())), clean ? uint32(atoi(args[12].c_str())) : 0));
+                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str())), clean ? uint32(atoi(args[end].c_str())) : 0));
                 }
             }
             else

@@ -1,7 +1,9 @@
 #pragma once
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
@@ -24,11 +26,18 @@ namespace encounteradds
             if (!loaded || WorldTimer::getMSTimeDiff(checked,now)>=5000)
             {
                 loaded=true; checked=now;
-                auto rows=CharacterDatabase.Query("SELECT map,boss_entry FROM ai_playerbot_boss_ability WHERE category='add_focus' AND generic_handling='adds_then_boss_ground_only' UNION ALL SELECT 0,0");
-                if (rows)
+                // 规则表在代码里（EncounterSpreadPolicy.h → AbilityRules()）：每 5s 重建同一集合，
+                // 语义与原 DB 行（category='add_focus' AND generic_handling='adds_then_boss_ground_only'）等价。
+                entries.clear();
+                size_t ruleCount=0;
+                ai::spread::AbilityRule const* rules=ai::spread::AbilityRules(ruleCount);
+                for (size_t i=0;i<ruleCount;++i)
                 {
-                    entries.clear();
-                    do { Field* f=rows->Fetch(); if (f[1].GetUInt32()) entries.insert({f[0].GetUInt32(),f[1].GetUInt32()}); } while (rows->NextRow());
+                    ai::spread::AbilityRule const& rule=rules[i];
+                    if (!ai::spread::HasAbilityKind(rule,ai::spread::AB_ADD_FOCUS)) continue;
+                    if (!rule.genericHandling || std::strcmp(rule.genericHandling,"adds_then_boss_ground_only")!=0) continue;
+                    if (!rule.bossEntry) continue;
+                    entries.insert({rule.mapId,rule.bossEntry});
                 }
             }
             for (auto const& e : entries) if (e.first==bot->GetMapId()) bosses.insert(e.second);

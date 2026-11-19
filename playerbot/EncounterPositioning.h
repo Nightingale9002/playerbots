@@ -3,7 +3,11 @@
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
 //   · ApplyEncounterSpread()  -> 本文件 → Spread()（通用分散执行，逐字保留）
-//   · MaidenTankWake()        -> playerbot/MaidenPositionMechanic.h（副本专用识别）
+//   · 副本专用位置机制        -> 本文件 mechanics:: 命名空间（共享脚手架）
+//
+// Boss 位置机制不再按 boss 开文件：参数在 EncounterSpreadPolicy.h 的
+// PositionRules() 表里，行为函数在 mechanics:: 按 mechanic 分派；
+// 以后加 boss = 表里加一行 + 一个行为函数。
 //
 // FSM 只认这里的通用接口（Result / TickMechanic / TickBase），不再有 Boss 专用分支；
 // 节流时间戳从 BotMem 解耦成 uint32&（存储仍由调用方的 BotMem 提供，
@@ -16,14 +20,17 @@
 // ---------------------------------------------------------------------------
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PullbackSafety.h"
-#include "playerbot/MaidenPositionMechanic.h"
+#include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
 #include "Maps/Map.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <map>
+#include <mutex>
 
 namespace ai
 {
@@ -35,22 +42,486 @@ namespace ai
             bool consumesTick = false;
         };
 
+        // ===================================================================
+        // 共享脚手架：所有 Boss 位置机制只写"参数 + 行为函数"。
+        // 参数在 EncounterSpreadPolicy.h 的 PositionRules() 表里，行为函数在
+        // mechanics:: 命名空间按 mechanic 分派；**不新增 per-boss 文件**。
+        // ===================================================================
+        namespace mechanics
+        {
+            // 每 bot 的机制状态（两状态机制共用；Maiden 的多人流程另用 Trip 表）。
+            struct MechanicState
+            {
+                bool phase = false;     // 当前阶段（Murmur: boom_run）
+                uint32 holdUntil = 0;   // 状态滞回截止
+                uint32 moveAt = 0;      // 上次下发移动（re-path 节流）
+                uint32 lastLogAt = 0;   // 日志节流
+                // 机制槽位：Tick 只算点，执行统一交给 MoveToPartySlotAction。
+                ai::spread::Point slot;
+                bool slotValid = false;
+                bool boom = false;
+                float target = 0.0f;
+                float dist = 0.0f;
+            };
+
+            inline std::map<uint32, MechanicState>& States()
+            {
+                static std::map<uint32, MechanicState> states;
+                return states;
+            }
+
+            inline std::mutex& Mutex()
+            {
+                static std::mutex mutex;
+                return mutex;
+            }
+
+            // 唯一允许用于和常量比较的距离口径：中心距（DIST_CALC_NONE）。
+            // Object::GetDistance(x,y,z,calc) 在该核心返回平方距离（见 Object::_IsWithinDist），
+            // 所以这里开方；核心判定（Spell.h 音爆、boss_murmur.cpp 雷暴）用的就是中心距。
+            inline float CenterDistance3d(WorldObject* a, WorldObject* b)
+            {
+                if (!a || !b) return 0.0f;
+                return std::sqrt(a->GetDistance(b->GetPositionX(), b->GetPositionY(), b->GetPositionZ(), DIST_CALC_NONE));
+            }
+
+            enum class BandAction { Stay, MoveIn, MoveOut };
+
+            inline BandAction DistanceBandAction(float dist, float target, float hysteresis)
+            {
+                if (dist < target - hysteresis) return BandAction::MoveOut;
+                if (dist > target + hysteresis) return BandAction::MoveIn;
+                return BandAction::Stay;
+            }
+
+            // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
+            // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
+            inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
+                float routeTolerance = 1.0f)
+            {
+                if (!bot) return false;
+                Movement::PointsArray path;
+                float cost = 0.0f;
+                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance))
+                    return false;
+                if (!ai::pullback::MoveAllowed(bot, goal.x, goal.y, goal.z))
+                    return false;
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+                Movement::MoveSplineInit movement(*bot);
+                movement.MovebyPath(path);
+                if (face) movement.SetFacing(face);
+                movement.SetWalk(false);
+                movement.Launch();
+                return true;
+            }
+
+            // 机制槽位点：沿"center→bot"径向取距 center = distance 的地面点。
+            // 只算点、不下发移动（执行统一交给 MoveToPartySlotAction）。
+            // allowShorter=true 时逐级缩短距离并做 Route dry-run，保证"跑不出去也跑多远算多远"。
+            inline bool RadialPoint(Player* bot, WorldObject* center, float distance, bool allowShorter,
+                ai::spread::Point& out)
+            {
+                if (!bot || !center) return false;
+                float const bx = center->GetPositionX(), by = center->GetPositionY();
+                float dx = bot->GetPositionX() - bx, dy = bot->GetPositionY() - by;
+                float const len = std::hypot(dx, dy);
+                if (len < 0.1f) { dx = 1.0f; dy = 0.0f; }
+                dx /= (len < 0.1f ? 1.0f : len);
+                dy /= (len < 0.1f ? 1.0f : len);
+                float const baseAngle = std::atan2(dy, dx);
+
+                int tries = 0;
+                for (float dist = distance; dist > 0.5f && tries < 10; dist -= 2.0f, ++tries)
+                {
+                    for (int angleIndex = 0; angleIndex < 7; ++angleIndex)
+                    {
+                        float const offset = float((angleIndex + 1) / 2) * (float(M_PI) / 12.0f)
+                            * (angleIndex % 2 ? 1.0f : -1.0f);
+                        float const angle = baseAngle + offset;
+                        ai::spread::Point p;
+                        p.x = bx + dist * std::cos(angle);
+                        p.y = by + dist * std::sin(angle);
+                        p.z = bot->GetPositionZ();
+                        bot->UpdateGroundPositionZ(p.x, p.y, p.z);
+                        if (!partypos::SafeFromHazards(bot, p.x, p.y))
+                            continue;
+                        Movement::PointsArray path;
+                        float cost = 0.0f;
+                        if (!ai::spread::Route(bot, p, path, cost, 1.5f))
+                            continue;
+                        out = p;
+                        return true;
+                    }
+                    if (!allowShorter)
+                        break;
+                }
+                return false;
+            }
+
+            // 节流日志 helper。
+            inline bool ThrottleLog(MechanicState& state, uint32 now, uint32 throttleMs)
+            {
+                if (state.lastLogAt && WorldTimer::getMSTimeDiff(state.lastLogAt, now) < throttleMs)
+                    return false;
+                state.lastLogAt = now;
+                return true;
+            }
+
+            // ===============================================================
+            // Maiden of Virtue（Karazhan 532 / 16457）：忏悔唤醒。
+            // 参数只有身份（map/entry 来自 PositionRules 表），流程与日志语义
+            // 与旧 per-boss 实现逐字等价。
+            // ===============================================================
+            uint32 constexpr MaidenRepentanceAura = 29511;
+
+            // 忏悔期间身体被冻结：基础分散/站位修正不能再给它下发移动。
+            inline bool MaidenBlocksBaseMovement(Player* bot)
+            {
+                return bot && bot->HasAura(MaidenRepentanceAura);
+            }
+
+            struct MaidenTrip
+            {
+                ObjectGuid boss, driver, healer;
+                uint32 instance = 0, started = 0, moveAt = 0;
+                bool phase = false, handled = false, returning = false, waiting = false;
+                ai::spread::Point visit, home;
+            };
+
+            inline std::map<uint32, MaidenTrip>& MaidenTrips()
+            {
+                static std::map<uint32, MaidenTrip> trips;
+                return trips;
+            }
+
+            // true = 本 tick 该成员的位置由本机制拥有（FSM 让开 Boss 机制与基础站位，
+            // 但不消耗旋转 tick：仇恨/治疗循环继续跑）。
+            inline bool TickMaidenWake(PlayerbotAI* ai, ai::spread::PositionRule const& rule)
+            {
+                Player* bot = ai ? ai->GetBot() : nullptr;
+                if (!ai || !bot || !bot->IsInWorld() || bot->GetMapId() != rule.mapId || !bot->GetGroup())
+                    return false;
+                Creature* maiden = nullptr;
+                auto& store = bot->GetMap()->GetObjectsStore();
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* c = it->second;
+                    if (c && c->GetEntry() == rule.entry && partypos::EngagedByParty(bot, c))
+                    {
+                        maiden = c;
+                        break;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(Mutex());
+                MaidenTrip& trip = MaidenTrips()[bot->GetGroup()->GetId()];
+                if (!maiden) { trip = MaidenTrip(); return false; }
+                if (trip.boss != maiden->GetObjectGuid() || trip.instance != bot->GetInstanceId())
+                {
+                    trip = MaidenTrip();
+                    trip.boss = maiden->GetObjectGuid();
+                    trip.instance = bot->GetInstanceId();
+                }
+                bool sleeping = false;
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* p = ref->getSource();
+                    if (p && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && p->HasAura(MaidenRepentanceAura))
+                        sleeping = true;
+                }
+                if (sleeping && !trip.phase) trip.handled = false;
+                trip.phase = sleeping;
+                uint32 const now = WorldTimer::getMSTime();
+                bool const tank = PlayerbotAI::IsTank(bot);
+                if (tank && trip.healer.IsEmpty() && sleeping && !trip.handled && maiden->GetVictim() == bot)
+                {
+                    Player* selected = nullptr;
+                    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* p = ref->getSource();
+                        if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
+                            || !PlayerbotAI::IsHeal(p) || p->getClass() == CLASS_PALADIN
+                            || !p->HasAura(MaidenRepentanceAura))
+                            continue;
+                        if (!selected || bot->GetDistance(p) < bot->GetDistance(selected)
+                            || (bot->GetDistance(p) == bot->GetDistance(selected) && p->GetGUIDLow() < selected->GetGUIDLow()))
+                            selected = p;
+                    }
+                    ai::spread::Point home;
+                    ai::spread::Profile profile;
+                    if (selected && ai::spread::Slot(bot, home, profile))
+                    {
+                        trip.driver = bot->GetObjectGuid();
+                        trip.healer = selected->GetObjectGuid();
+                        trip.home = home;
+                        trip.visit = ai::spread::At(selected);
+                        trip.visit.footprint = bot->GetObjectBoundingRadius();
+                        trip.started = now ? now : 1;
+                        trip.moveAt = 0;
+                        trip.handled = true;
+                        trip.returning = false;
+                        trip.waiting = false;
+                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=selected healer=%u class=%u x=%.3f y=%.3f z=%.3f homeX=%.3f homeY=%.3f homeZ=%.3f",
+                            bot->GetGUIDLow(), bot->GetInstanceId(), selected->GetGUIDLow(), selected->getClass(),
+                            trip.visit.x, trip.visit.y, trip.visit.z, home.x, home.y, home.z);
+                    }
+                }
+                if (trip.healer.IsEmpty()) return false;
+                if (!tank)
+                {
+                    if (!PlayerbotAI::IsHeal(bot)) return false;
+                    if (bot->IsMoving()) ai->StopMoving();
+                    return true;
+                }
+                if (trip.driver != bot->GetObjectGuid()) return false;
+                Unit* healer = ai->GetUnit(trip.healer);
+                if (!trip.returning && (!healer || !healer->IsAlive() || !healer->IsInMap(bot)
+                    || !healer->HasAura(MaidenRepentanceAura)))
+                {
+                    trip.returning = true;
+                    trip.waiting = false;
+                    trip.moveAt = 0;
+                    sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=awake-return healer=%u elapsed=%u alive=%u",
+                        bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
+                        WorldTimer::getMSTimeDiff(trip.started, now), uint32(healer && healer->IsAlive()));
+                }
+                ai::spread::Point const& goal = trip.returning ? trip.home : trip.visit;
+                if (ai::spread::Distance(ai::spread::At(bot), goal) <= 1.0f)
+                {
+                    if (bot->IsMoving()) ai->StopMoving();
+                    if (trip.returning)
+                    {
+                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
+                            bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
+                            WorldTimer::getMSTimeDiff(trip.started, now));
+                        trip.healer.Clear();
+                        trip.driver.Clear();
+                        trip.returning = false;
+                        trip.waiting = false;
+                        return false;
+                    }
+                    if (!trip.waiting)
+                    {
+                        trip.waiting = true;
+                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=waiting healer=%u bossRange=%.2f",
+                            bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
+                            healer ? maiden->GetDistance(healer) : 0.0f);
+                    }
+                    return true;
+                }
+                if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+                if (bot->IsMoving() && trip.moveAt && WorldTimer::getMSTimeDiff(trip.moveAt, now) < 1000) return true;
+                if (!MoveToPoint(bot, goal, maiden, 1.0f))
+                {
+                    if (!trip.moveAt || WorldTimer::getMSTimeDiff(trip.moveAt, now) >= 1000)
+                    {
+                        trip.moveAt = now ? now : 1;
+                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=route-blocked healer=%u returning=%u",
+                            bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(), uint32(trip.returning));
+                    }
+                    return true;
+                }
+                trip.moveAt = now ? now : 1;
+                return true;
+            }
+
+            // ===============================================================
+            // Murmur（Shadow Labyrinth 555 / 18708）：两状态站位。
+            //   状态 A inside_safe：全团贴内圈（雷暴 25 中心距常量 - 容差），
+            //                       远程取 min(内圈, 自身射程)，近战取最大近战距离。
+            //   状态 B boom_run  ：boss 读音爆（33923/38796）时全员径向跑出
+            //                       音爆 DBC 半径（运行时读）+ 余量。
+            // 所有距离一律 CenterDistance3d，与核心判定口径一致。
+            // ===============================================================
+            uint32 constexpr MurmurSoundWaveCasts[] = { 33923u, 38796u };
+            uint32 constexpr MurmurSoundWaveDamage[] = { 33666u, 38795u };
+            uint32 constexpr MurmurLogThrottleMs = 2000;
+
+            inline float MurmurBoomRadius()
+            {
+                for (uint32 id : MurmurSoundWaveDamage)
+                {
+                    SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(id);
+                    if (!info)
+                        continue;
+                    float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[0]));
+                    if (radius > 0.0f)
+                        return radius;
+                }
+                return 34.0f; // 仅 DBC 缺失时的兜底（DBC 本值 34）
+            }
+
+            inline bool MurmurCastingBoom(Creature* boss)
+            {
+                if (!boss) return false;
+                for (uint32 id : MurmurSoundWaveCasts)
+                    if (partypos::LiveMechanicCast(boss, id))
+                        return true;
+                return false;
+            }
+
+            inline bool TickMurmurBand(PlayerbotAI* ai, ai::spread::PositionRule const& rule)
+            {
+                Player* bot = ai ? ai->GetBot() : nullptr;
+                if (!ai || !bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
+                    || bot->GetMapId() != rule.mapId)
+                    return false;
+                Creature* boss = nullptr;
+                auto& store = bot->GetMap()->GetObjectsStore();
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* c = it->second;
+                    if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != rule.entry)
+                        continue;
+                    if (!partypos::EngagedByParty(bot, c) && !c->IsInCombat())
+                        continue;
+                    boss = c;
+                    break;
+                }
+                uint32 const botGuid = bot->GetGUIDLow();
+                if (!boss)
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    States().erase(botGuid);
+                    return false;
+                }
+                if (MaidenBlocksBaseMovement(bot) || !ai->CanMove())
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    return true;
+                }
+                uint32 const rawNow = WorldTimer::getMSTime();
+                uint32 const now = rawNow ? rawNow : 1;
+                bool const casting = MurmurCastingBoom(boss);
+                MechanicState st;
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    st = States()[botGuid];
+                    if (casting)
+                    {
+                        st.phase = true;
+                        st.holdUntil = now + rule.stateHoldMs;
+                    }
+                    else if (st.phase && now >= st.holdUntil)
+                        st.phase = false;
+                    States()[botGuid] = st;
+                }
+                bool const boom = casting || (st.phase && now < st.holdUntil);
+
+                bool const melee = PlayerbotAI::IsHeal(bot)
+                    ? false
+                    : (ai->IsMelee(bot) || PlayerbotAI::IsTank(bot));
+                uint8 const role = PlayerbotAI::IsHeal(bot)
+                    ? partypos::ROLE_HEALER
+                    : (melee ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
+                float const usable = partypos::UsableCombatRange(bot, boss, role);
+                float const innerTarget = rule.innerRadius - rule.innerMargin;
+                float const insideTarget = usable > 0.0f ? std::min(innerTarget, usable) : innerTarget;
+                float const target = boom ? (MurmurBoomRadius() + rule.boomMargin) : insideTarget;
+
+                float const dist = CenterDistance3d(bot, boss);
+                BandAction const band = DistanceBandAction(dist, target, rule.hysteresis);
+                ai::spread::Point slot;
+                slot.x = bot->GetPositionX();
+                slot.y = bot->GetPositionY();
+                slot.z = bot->GetPositionZ();
+                bool slotValid = true;   // 槽位提供方在机制战斗中始终生效（避免阵型兜底抢位）
+                bool slotReachable = (band == BandAction::Stay);
+                if (!slotReachable)
+                    slotReachable = RadialPoint(bot, boss, target, boom, slot);
+
+                char const* action = (slotReachable && band != BandAction::Stay)
+                    ? (band == BandAction::MoveOut ? "move-out" : "move-in")
+                    : "stay";
+                bool emit = false;
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    MechanicState& s = States()[botGuid];
+                    s.boom = boom;
+                    s.target = target;
+                    s.dist = dist;
+                    s.slot = slot;
+                    s.slotValid = slotValid;
+                    emit = ThrottleLog(s, now, MurmurLogThrottleMs);
+                }
+                if (emit)
+                    sLog.outError("[MURMUR-POS] guid=%u state=%s dist=%.2f target=%.2f action=%s",
+                        botGuid, boom ? "boom_run" : "inside_safe", dist, target, action);
+                // 位置执行统一交给 MoveToPartySlotAction，机制层不再自己 Clear+Launch spline。
+                return false;
+            }
+
+            // ---- 机制槽位提供方（partypos::SlotFor 的优先级 2）------------------
+            inline bool MurmurActive(Player* bot)
+            {
+                if (!bot) return false;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto it = States().find(bot->GetGUIDLow());
+                return it != States().end() && it->second.slotValid;
+            }
+
+            inline bool MurmurSlot(Player* bot, partypos::Slot& out)
+            {
+                if (!bot) return false;
+                ai::spread::Point point;
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    auto it = States().find(bot->GetGUIDLow());
+                    if (it == States().end() || !it->second.slotValid)
+                        return false;
+                    point = it->second.slot;
+                }
+                out.guid = bot->GetGUIDLow();
+                out.role = PlayerbotAI::IsHeal(bot)
+                    ? partypos::ROLE_HEALER
+                    : ((PlayerbotAI::IsTank(bot)
+                        || (bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)))
+                        ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
+                out.x = point.x;
+                out.y = point.y;
+                out.z = point.z;
+                return true;
+            }
+
+            // 音爆窗口内允许打断读条（保命移动）；inside_safe 的微调仍不打断读条。
+            inline bool MurmurMayMoveWhileCasting(Player* bot)
+            {
+                if (!bot) return false;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto it = States().find(bot->GetGUIDLow());
+                return it != States().end() && it->second.boom;
+            }
+
+            inline void EnsureProviders()
+            {
+                static bool done = false;
+                if (done) return;
+                done = true;
+                partypos::SetMechanicProviders(&MurmurActive, &MurmurSlot, &MurmurMayMoveWhileCasting);
+            }
+        }
+
         // 通用分散执行：原 DpsFsm.cpp → ApplyEncounterSpread()，行为逐字保留。
         //   assigned  —— 是否真的拿到槽位（对应原出参 assigned）；
         //   返回值    —— 本 tick 的移动/旋转是否已被占用（对应原 bool 返回）。
         //   adjustAt  —— 上一次挪位的节流时间戳（原 BotMem::spreadAdjustAt）；
         //   logAt     —— [SPREAD-MOVE] 审计日志节流（原 BotMem::spreadLogAt）。
         // 忏悔导致的"身体冻结"不走这里的硬编码光环：统一问圣女机制
-        // （maiden::BlocksBaseMovement），Boss/光环识别只留在副本专用文件里。
-        inline bool Spread(PlayerbotAI* ai, Player* bot, uint32& adjustAt, uint32& logAt, bool& assigned)
+        // （mechanics::MaidenBlocksBaseMovement）。
+        // 座位移动的唯一执行入口：原 Spread() 的移动语义整体搬入，逐条保留
+        // （到达容差 / 读条门 / PreparedRoute / 坦克步进 / Route+MoveAllowed / 日志）。
+        inline std::map<uint32, uint32>& SeatAdjustAt() { static std::map<uint32, uint32> m; return m; }
+        inline std::map<uint32, uint32>& SeatLogAt() { static std::map<uint32, uint32> m; return m; }
+
+        inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot)
         {
-            assigned = false;
-            if (!bot || !ai || !ai->CanMove() || maiden::BlocksBaseMovement(bot)) return false;
+            if (!bot || !ai || !ai->CanMove() || mechanics::MaidenBlocksBaseMovement(bot)) return false;
+            uint32& adjustAt = SeatAdjustAt()[bot->GetGUIDLow()];
+            uint32& logAt = SeatLogAt()[bot->GetGUIDLow()];
             uint32 const now = WorldTimer::getMSTime();
             ai::spread::Point destination;
             ai::spread::Profile profile;
             if (!ai::spread::Slot(bot,destination,profile)) return false;
-            assigned = true;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
             auto trace=[&](char const* reason)
             {
@@ -80,9 +551,6 @@ namespace ai
             if (tank)
             {
                 if (!tankTarget || tankTarget->GetVictim() != bot || !bot->CanReachWithMeleeAttack(tankTarget)) return false;
-                // DPS threat admission does not own the tank's planned movement.
-                // Keep tank rotation active below while bringing the boss to center.
-                // Keep the next endpoint in melee reach: threat skills continue during positioning.
                 float const step = std::min(1.5f, distance);
                 float const dx = destination.x - bot->GetPositionX(), dy = destination.y - bot->GetPositionY();
                 float const length = std::hypot(dx,dy);
@@ -90,10 +558,6 @@ namespace ai
                 destination.x = bot->GetPositionX() + dx / length * step;
                 destination.y = bot->GetPositionY() + dy / length * step;
                 bot->UpdateGroundPositionZ(destination.x,destination.y,destination.z);
-                // A tank at the current melee boundary must cross that boundary to
-                // make the boss follow. Only take this single short step; the current
-                // CanReachWithMeleeAttack gate above waits for the boss before another.
-                // Returning false below keeps the threat rotation running throughout.
             }
             Movement::PointsArray path; float cost;char const* routeFailure="route-denied";
             bool const routed=tank
@@ -117,12 +581,351 @@ namespace ai
             return !tank;
         }
 
-        // 副本专用临时机制（当前只有圣女唤醒）。机制只"预定位置"：真正的目标/
-        // 施法循环照常跑，所以不消耗旋转 tick（与原 FSM 行为一致）。
+        // 座位"分配"：只回答 assigned，不再自己移动（执行见 ExecuteSeatMove）。
+        inline bool Spread(PlayerbotAI* ai, Player* bot, uint32& adjustAt, uint32& logAt, bool& assigned)
+        {
+            assigned = false;
+            if (!bot || !ai || !ai->CanMove() || mechanics::MaidenBlocksBaseMovement(bot)) return false;
+            ai::spread::Point destination;
+            ai::spread::Profile profile;
+            if (!ai::spread::Slot(bot,destination,profile)) return false;
+            assigned = true;
+            return false;
+        }
+
+        // ------------------------------------------------------------------
+        // Add avoidance (instance maps, pre-combat only).
+        //
+        // A hostile creature that is alive, attackable on sight and not yet
+        // fighting the group can be pulled by a member standing too close. When
+        // such a creature is inside its own aggro/sight radius, back away along
+        // the line from the creature through the member until it is outside that
+        // radius plus a hysteresis gap. The retreat is temporary and capped
+        // relative to the member's planned seat: once the creature is no longer
+        // inside the radius the base spread resumes and walks the member back to
+        // the seat. Nothing here reads or rewrites plan.routes / PreparedRoute /
+        // AssignSeats - it only issues a short detour movement.
+        //
+        // 站长要求（2026-11-19）：**召唤物 / 动态生成的单位一律不进防 add 的候选集**。
+        //   中立/友方召唤物本来就被 IsEnemy/CanAttackOnSight 排掉；这里主要针对两类：
+        //   (1) 真召唤物（TemporarySpawn/Pet/Totem/有 spawner）——Boss 召唤的敌对 add
+        //       常常贴脸/叠在 Boss 或人群里，提前后退既躲不掉，又让 bot 多跑一段、
+        //       白白浪费位移；
+        //   (2) 脚本或传送门**动态生成**的怪（如黑色沼泽传送门一波波刷出来的 add）——
+        //       它们不是 TemporarySpawn，但同样没有 `creature` 表的刷点记录；
+        //       这类同样躲不掉，不应触发提前后退。
+        //   因此只对**自然刷新的怪**做提前后退。判定见 IsDynamicOrSummoned()：
+        //   Creature::IsTemporarySummon()/IsPet()/IsTotem()/GetSpawnerGuid() 非空，
+        //   或 !Creature::HasStaticDBSpawnData()（没有 `creature` 表刷点记录）。
+        //   Log: [ADD-AVOID-SKIP] guid=%u summon=%u spawnid=%u entry=%u（10 s 节流，便于验收）。
+        //
+        // Threshold source: Unit::GetAttackDistance(bot) - the creature's real
+        // aggro radius (detection range + level difference + detect-range auras).
+        // Candidate filter: Unit::CanAttackOnSight (CanAttack + IsEnemy guards).
+        namespace
+        {
+            // 是否属于"动态生成/召唤出来的单位"（不进防 add 候选集）。
+            //   来源 1：真召唤物 —— TemporarySpawn（CREATURE_SUBTYPE_TEMPORARY_SUMMON，
+            //           Boss/脚本召唤）、Pet、Totem、或 GetSpawnerGuid() 非空（这三种子类型
+            //           的 spawner 重载）。
+            //   来源 2：没有数据库刷点 —— 本核心表达"来自 `creature` 表刷点记录"的 API 是
+            //           `Creature::HasStaticDBSpawnData()`（Creature.h: "listed in `creature`
+            //           table and have fixed in DB guid"）；实现为
+            //           `GetObjectGuid().GetHigh() != HIGHGUID_PET
+            //            && ObjectMgr::GetCreatureData(GetDbGuid()) != nullptr`。
+            //           `ObjectMgr::GetCreatureData(guid)` 查 `mCreatureDataMap`，该表就是
+            //           启动时从 `creature` 表加载的刷点数据（ObjectMgr.cpp: mCreatureDataMap[guid]）。
+            //           正常野外/副本刷点怪由 `Creature::LoadFromDB(dbGuid, ...)` 创建，
+            //           dbGuid 就是 `creature.guid`（非 0）→ HasStaticDBSpawnData() == true，
+            //           不会被误排除；脚本/传送门用 Creature::Create()/SummonCreature() 现造的
+            //           单位没有对应 DB 记录 → 返回 false。
+            inline bool IsDynamicOrSummoned(Unit* unit, bool* summonType = nullptr, uint32* spawnId = nullptr)
+            {
+                if (summonType) *summonType = false;
+                if (spawnId) *spawnId = 0;
+                if (!unit || unit->GetTypeId() != TYPEID_UNIT)
+                    return false;
+                Creature* c = static_cast<Creature*>(unit);
+                if (spawnId) *spawnId = c->GetDbGuid();
+                bool const summoned = c->IsTemporarySummon() || c->IsPet() || c->IsTotem()
+                    || !c->GetSpawnerGuid().IsEmpty();
+                if (summonType) *summonType = summoned;
+                if (summoned)
+                    return true;
+                return !c->HasStaticDBSpawnData();
+            }
+        }
+
+        constexpr uint32 AddAvoidCheckIntervalMs = 1000; // scan cadence, per bot
+        constexpr float AddAvoidMargin = 2.0f;           // extra yards over the real radius
+        constexpr float AddAvoidHysteresis = 3.0f;       // stop this far past the threshold
+        constexpr float AddAvoidMaxDisplacement = 15.0f; // never farther than this from the seat
+        constexpr float AddAvoidArrivalTolerance = 0.5f; // Route() projection tolerance
+        constexpr float AddAvoidMinStep = 0.5f;          // no movement below this
+        constexpr uint32 AddAvoidLogThrottleMs = 5000;   // throttle for no-move log lines
+        constexpr uint32 AddAvoidSkipLogThrottleMs = 10000; // throttle for the summon-skip log
+        constexpr uint32 AddAvoidStateCap = 4096;        // state map guard
+
+        struct AddAvoidState
+        {
+            uint32 checkedAt = 0;
+            uint32 lastLogAt = 0;
+            uint32 skipLogAt = 0;
+            bool active = false;
+            bool anchored = false;
+            bool atLimit = false;
+            ai::spread::Point anchor;
+        };
+
+        inline std::map<uint32, AddAvoidState>& AddAvoidStates()
+        {
+            static std::map<uint32, AddAvoidState> states;
+            return states;
+        }
+
+        inline std::mutex& AddAvoidMutex()
+        {
+            static std::mutex mutex;
+            return mutex;
+        }
+
+        inline void ResetAddAvoid(uint32 guid)
+        {
+            std::lock_guard<std::mutex> lock(AddAvoidMutex());
+            auto const it = AddAvoidStates().find(guid);
+            if (it != AddAvoidStates().end())
+            {
+                it->second.active = false;
+                it->second.anchored = false;
+                it->second.atLimit = false;
+            }
+        }
+
+        // A started fight owns movement: pull, threat and the seated formation must
+        // never compete with a retreat, so any combat flag suppresses add avoidance.
+        inline bool GroupFightStarted(Player* bot)
+        {
+            if (!bot) return true;
+            if (bot->IsInCombat()) return true;
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource())
+                        if (member->IsInWorld() && member->IsAlive() && member->IsInCombat()) return true;
+            return false;
+        }
+
+        // Returns true while the avoid retreat owns this tick (the FSM must then
+        // skip its own positioning decision), false otherwise.
+        inline bool TickAddAvoidance(PlayerbotAI* ai)
+        {
+            if (!ai) return false;
+            Player* bot = ai->GetBot();
+            if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap()) return false;
+            uint32 const guid = bot->GetGUIDLow();
+            // Instances only; world behaviour is unchanged. A running fight keeps
+            // full ownership of movement. A maiden body freeze also wins.
+            if (!bot->GetMap()->IsDungeon() || GroupFightStarted(bot) || mechanics::MaidenBlocksBaseMovement(bot))
+            {
+                ResetAddAvoid(guid);
+                return false;
+            }
+            uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            AddAvoidState state;
+            {
+                std::lock_guard<std::mutex> lock(AddAvoidMutex());
+                auto& states = AddAvoidStates();
+                if (states.size() > AddAvoidStateCap) states.clear();
+                state = states[guid];
+                if (state.checkedAt && WorldTimer::getMSTimeDiff(state.checkedAt, now) < AddAvoidCheckIntervalMs)
+                    return state.active; // not due: keep holding only while retreating
+                state.checkedAt = now;
+                states[guid] = state;
+            }
+            // Candidate: alive, hostile, attackable on sight, not engaged with the
+            // group and not the current target. Threshold is its own real radius.
+            Creature* add = nullptr;
+            float addDistance = 0.0f, addThreshold = 0.0f, addPenetration = 0.0f;
+            uint32 skippedSummonGuid = 0, skippedSummonEntry = 0;
+            uint32 skippedSummonType = 0, skippedSpawnId = 0;
+            ObjectGuid const currentTarget =
+                ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get();
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive() || !c->IsInWorld()) continue;
+                if (c == bot->GetVictim() || c->GetObjectGuid() == currentTarget) continue;
+                if (c->IsInCombat() || c->GetVictim()) continue; // already fighting the group
+                if (!bot->IsEnemy(c) || !c->CanAttackOnSight(bot)) continue;
+                // 站长要求（2026-11-19）：召唤物 + 脚本/传送门动态生成的怪一律不进候选集。
+                // Boss 召唤的 add 躲不掉，只会让 bot 多跑一段、白白浪费位移；黑色沼泽
+                // 传送门那种动态 add 也不是 TemporarySpawn，但同样没有 DB 刷点。判据见
+                // IsDynamicOrSummoned()：真召唤物（TempSummon/Pet/Totem/spawner）或
+                // 没有 `creature` 表刷点记录。
+                bool summonType = false;
+                uint32 spawnId = 0;
+                if (IsDynamicOrSummoned(c, &summonType, &spawnId))
+                {
+                    if (!skippedSummonGuid)
+                    {
+                        skippedSummonGuid = c->GetGUIDLow();
+                        skippedSummonEntry = c->GetEntry();
+                        skippedSummonType = summonType ? 1u : 0u;
+                        skippedSpawnId = spawnId;
+                    }
+                    continue;
+                }
+                float const aggro = c->GetAttackDistance(bot);
+                if (!(aggro > 0.0f)) continue;
+                float const threshold = aggro + AddAvoidMargin;
+                float const distance = bot->GetDistance(c);
+                if (!(distance >= 0.0f)) continue;
+                float const penetration = threshold - distance;
+                if (penetration <= 0.0f) continue; // outside its radius: not a threat
+                if (!add || penetration > addPenetration)
+                {
+                    add = c;
+                    addDistance = distance;
+                    addThreshold = threshold;
+                    addPenetration = penetration;
+                }
+            }
+            if (skippedSummonGuid)
+            {
+                // 10 s 节流：每个 bot 最多一条，避免每 tick 刷屏。
+                std::lock_guard<std::mutex> lock(AddAvoidMutex());
+                AddAvoidState& s = AddAvoidStates()[guid];
+                if (!s.skipLogAt || WorldTimer::getMSTimeDiff(s.skipLogAt, now) >= AddAvoidSkipLogThrottleMs)
+                {
+                    s.skipLogAt = now;
+                    sLog.outError("[ADD-AVOID-SKIP] guid=%u summon=%u spawnid=%u entry=%u",
+                        skippedSummonGuid, skippedSummonType, skippedSpawnId, skippedSummonEntry);
+                }
+            }
+            if (!add)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(AddAvoidMutex());
+                    AddAvoidState& s = AddAvoidStates()[guid];
+                    s.active = false;
+                    s.anchored = false;
+                    s.atLimit = false;
+                }
+                return false;
+            }
+            // Anchor: the planned seat when a plan exists, else the position where
+            // this avoidance started, so the 15 yd cap is measured against the
+            // formation instead of a drifting current position.
+            ai::spread::Point anchor;
+            if (ai::spread::PlannedSlot(bot, anchor))
+            {
+                // planned seat
+            }
+            else if (state.anchored)
+                anchor = state.anchor;
+            else
+                anchor = ai::spread::At(bot);
+            // Retreat straight away from the add, out to threshold + hysteresis.
+            float dx = bot->GetPositionX() - add->GetPositionX();
+            float dy = bot->GetPositionY() - add->GetPositionY();
+            float length = std::hypot(dx, dy);
+            if (length < 0.1f)
+            {
+                // Standing on the add: keep the retreat direction away from the seat.
+                dx = anchor.x - add->GetPositionX();
+                dy = anchor.y - add->GetPositionY();
+                length = std::hypot(dx, dy);
+                if (length < 0.1f) { dx = 1.0f; dy = 0.0f; length = 1.0f; }
+            }
+            float const ux = dx / length, uy = dy / length;
+            float const standoff = addThreshold + AddAvoidHysteresis;
+            ai::spread::Point target;
+            target.x = add->GetPositionX() + ux * standoff;
+            target.y = add->GetPositionY() + uy * standoff;
+            target.z = bot->GetPositionZ();
+            // Cap the retreat distance from the seat/anchor.
+            float const ax = target.x - anchor.x, ay = target.y - anchor.y;
+            float const reach = std::hypot(ax, ay);
+            if (reach > AddAvoidMaxDisplacement)
+            {
+                target.x = anchor.x + ax / reach * AddAvoidMaxDisplacement;
+                target.y = anchor.y + ay / reach * AddAvoidMaxDisplacement;
+            }
+            bot->UpdateGroundPositionZ(target.x, target.y, target.z);
+            float const step = std::hypot(target.x - bot->GetPositionX(), target.y - bot->GetPositionY());
+            bool const atLimit = step < AddAvoidMinStep;
+            bool const canMove = ai->CanMove() && !bot->IsNonMeleeSpellCasted(false, false, true);
+            bool moved = false;
+            if (!atLimit && canMove)
+            {
+                Movement::PointsArray path;
+                float cost = 0;
+                char const* failure = "route";
+                if (ai::spread::Route(bot, target, path, cost, AddAvoidArrivalTolerance, &failure))
+                {
+                    bot->GetMotionMaster()->Clear(false);
+                    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                    moved = true;
+                }
+            }
+            bool log = moved;
+            {
+                std::lock_guard<std::mutex> lock(AddAvoidMutex());
+                AddAvoidState& s = AddAvoidStates()[guid];
+                s.active = true;
+                s.anchored = true;
+                s.anchor = anchor;
+                if (atLimit && !s.atLimit) log = true; // log the first hold at the cap
+                if (!moved && !atLimit && WorldTimer::getMSTimeDiff(s.lastLogAt, now) >= AddAvoidLogThrottleMs)
+                    log = true;
+                s.atLimit = atLimit;
+                if (log) s.lastLogAt = now;
+            }
+            if (log)
+                sLog.outError("[ADD-AVOID] guid=%u add=%u dist=%.2f threshold=%.2f step=%.2f",
+                    guid, add->GetGUIDLow(), addDistance, addThreshold, moved ? step : 0.0f);
+            return true;
+        }
+
+        // Boss 位置机制：按 EncounterSpreadPolicy.h 的 PositionRules() 表查 (map, entry)。
+        // 机制只"预定位置"：真正的目标/施法循环照常跑，所以不消耗旋转 tick。
+        // Murmur 两状态自本轮起只做状态机/槽位/日志，移动统一由 MoveToPartySlotAction 执行。
+        inline void EnsureMechanicProviders()
+        {
+            mechanics::EnsureProviders();
+        }
+
         inline Result TickMechanic(PlayerbotAI* ai)
         {
             Result result;
-            result.ownsPosition = maiden::Tick(ai);
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            if (!bot || !bot->GetMap())
+                return result;
+            mechanics::EnsureProviders();
+            size_t count = 0;
+            ai::spread::PositionRule const* rules = ai::spread::PositionRules(count);
+            for (size_t i = 0; i < count; ++i)
+            {
+                ai::spread::PositionRule const& rule = rules[i];
+                if (rule.mapId != bot->GetMapId())
+                    continue;
+                bool owns = false;
+                switch (rule.mechanic)
+                {
+                    case ai::spread::PositionMechanic::MaidenWake:
+                        owns = mechanics::TickMaidenWake(ai, rule);
+                        break;
+                    case ai::spread::PositionMechanic::MurmurBand:
+                        // false = 本 tick 的位置交给 MoveToPartySlotAction（槽位提供方）。
+                        owns = false;
+                        (void)mechanics::TickMurmurBand(ai, rule);
+                        break;
+                    default:
+                        break;
+                }
+                if (owns)
+                    result.ownsPosition = true;
+            }
             result.consumesTick = false;
             return result;
         }
@@ -133,6 +936,14 @@ namespace ai
         {
             Result result;
             if (!ai || !ai->GetBot()) return result;
+            // Add avoidance runs before the base spread and owns the tick while the
+            // retreat is in progress, so spread cannot pull the member back into the
+            // add. When it releases, the normal spread walks the member back to the seat.
+            if (TickAddAvoidance(ai))
+            {
+                result.consumesTick = true;
+                return result;
+            }
             result.consumesTick = Spread(ai, ai->GetBot(), adjustAt, logAt, result.ownsPosition);
             return result;
         }

@@ -2,27 +2,47 @@
 #include "PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterPositioning.h"
 #include "Movement/MoveSpline.h"
 
 using namespace ai;
 
 bool MoveToPartySlotAction::isPossible()
 {
-    if (spread::OwnsPosition(bot)) return false;
     partypos::Slot slot;
-    return partypos::SlotFor(bot, slot)
-        && ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
+    char const* reason = nullptr;
+    if (!partypos::SlotFor(bot, slot, &reason)) return false;
+    // 座位：到达容差/读条门/坦克步进都在 ExecuteSeatMove() 内判定（原 Spread 语义）。
+    if (reason && std::strcmp(reason, "seats") == 0) return true;
+    partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
+    if (active && active(bot))
+    {
+        // 机制槽位：inside_safe 的微调不打断读条；音爆窗口（保命移动）允许打断。
+        partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
+        if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+        return std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.5f;
+    }
+    return ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
             ? std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.25f
             : bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f);
 }
 
 bool MoveToPartySlotAction::Execute(Event& event)
 {
-    if (spread::OwnsPosition(bot) || bot->HasAura(29768)) return false;
+    if (bot->HasAura(29768)) return false;
     partypos::Slot slot;
-    if (!partypos::SlotFor(bot, slot))
+    char const* reason = nullptr;
+    if (!partypos::SlotFor(bot, slot, &reason))
         return false;
 
+    // 座位：单一执行入口，语义与旧 EncounterPositioning::Spread() 逐条一致
+    // （到达容差/读条门/PreparedRoute/坦克步进/Route/MoveAllowed/[SPREAD-MOVE]）。
+    if (reason && std::strcmp(reason, "seats") == 0)
+        return encounterposition::ExecuteSeatMove(ai, bot);
+
+    partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
+    bool const mechanic = active && active(bot);
     if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
     {
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
@@ -49,8 +69,14 @@ bool MoveToPartySlotAction::Execute(Event& event)
         return !bot->movespline->Finalized();
     }
 
-    // 已到安全点（0.5码内）后停止位置调整。
-    if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
+    // 已到安全点（对机制槽位用 3D 中心距；其它保持原 bounding-radius 口径）。
+    if (mechanic)
+    {
+        partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
+        if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        if (std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) <= 0.5f) return false;
+    }
+    else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;
 
     // [跑位 2026-10-18] 决策层已经保证"槽位"安全；这里对**走过去的路**再用服务端地形数据兜一次：

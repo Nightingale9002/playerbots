@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
 #include "Server/SQLStorages.h"
@@ -169,6 +170,42 @@ namespace encounterstrategy
                 next->rules[{map, entry}] = r;
             } while (result->NextRow());
         }
+        // [2026-11-19 代码规则] 夸格米拉(547/17942) 的锥参数唯一数据源改为代码规则表
+        //   （EncounterSpreadPolicy.h → AbilityRules()，kind=TrackedCone）。
+        //   规则装配完成后只覆盖表里声明了 TrackedCone 的那一条；当前表里仅 547/17942，
+        //   其它 boss 继续用各自绑定/profile 行的值，一律不动。
+        uint32 codeOverrides = 0;
+        if (valid)
+        {
+            size_t abilityCount = 0;
+            ai::spread::AbilityRule const* abilities = ai::spread::AbilityRules(abilityCount);
+            for (size_t i = 0; i < abilityCount; ++i)
+            {
+                ai::spread::AbilityRule const& a = abilities[i];
+                if (!ai::spread::HasAbilityKind(a, ai::spread::AB_TRACKED_CONE))
+                    continue;
+                auto it = next->rules.find({a.mapId, a.bossEntry});
+                if (it == next->rules.end())
+                    continue;   // 只覆盖已装配的行，不凭代码表凭空造一条 binding
+                Rule& r = it->second;
+                r.channelSpell = a.channelSpell;
+                r.damageSpell = a.damageSpell;
+                r.radiusEffect = a.radiusEffect;
+                r.coneDegrees = a.coneDegrees;
+                r.separationDegrees = a.separationDegrees;
+                r.radialDegrees = a.radialDegrees;
+                r.searchStep = a.searchStep;
+                r.searchDistance = a.searchDistance;
+                r.directions = a.directions;
+                r.planMs = a.planMs;
+                r.poisonTotem = a.poisonTotem;
+                r.poisonAura = a.poisonAura;
+                r.heroicPoisonAura = a.heroicPoisonAura;
+                r.coneMaxTargets = a.coneMaxTargets;
+                r.coneReactOnTarget = a.coneReactOnTarget;
+                ++codeOverrides;
+            }
+        }
         if (!valid)
         {
             sLog.outError("[ENCOUNTER-STRATEGY] refresh failed; retaining generation=%llu, retry in 5 seconds",
@@ -199,6 +236,9 @@ namespace encounterstrategy
             cache.snapshot = next;
             sLog.outError("[ENCOUNTER-STRATEGY] generation=%llu loaded %u bindings",
                 static_cast<unsigned long long>(next->generation), uint32(next->rules.size()));
+            if (codeOverrides)
+                sLog.outError("[ENCOUNTER-STRATEGY] %u tracked-cone rule(s) take their parameters from "
+                    "code (EncounterSpreadPolicy.h -> AbilityRules())", codeOverrides);
             // 新字段的生效值必须能从日志判定（N 生效与否、反应模式是否开启）。
             for (auto const& pair : next->rules)
                 sLog.outError("[ENCOUNTER-STRATEGY] binding map=%u entry=%u profile=%u "

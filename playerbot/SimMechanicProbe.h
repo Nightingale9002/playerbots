@@ -58,6 +58,26 @@ namespace simmechanic
         uint64 casts = 0;
         for (auto const& count : bot->botSpellCounts) casts += count.second;
         Unit* target = bot->GetVictim();
+        if (bot->GetMapId() == 532)
+        {
+            sLog.outError("[KARA-STATE] tick=%u ms=%u guid=%u role=%u class=%u hp=%u mana=%u heal=%llu rawHeal=%llu taken=%llu dealt=%llu repentance=%u threat=%.3f target=%u targetGuid=%u moving=%u x=%.3f y=%.3f z=%.3f",
+                WorldTimer::getMSTime(), WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(partypos::RoleOf(bot, boss)), uint32(bot->getClass()), bot->GetHealth(), bot->GetPower(POWER_MANA),
+                static_cast<unsigned long long>(bot->botHealingDone), static_cast<unsigned long long>(bot->botHealingRaw),
+                static_cast<unsigned long long>(bot->botDamageTaken), static_cast<unsigned long long>(bot->botDamageDealt), uint32(bot->HasAura(29511)),
+                boss ? boss->getThreatManager().getThreat(bot) : 0.0f, target ? target->GetEntry() : 0, target ? target->GetGUIDLow() : 0,
+                uint32(bot->IsMoving()), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            auto& objects = bot->GetMap()->GetObjectsStore();
+            for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+            {
+                Creature* flare = it->second;
+                if (!flare || !flare->IsAlive() || !flare->IsInWorld()
+                    || (flare->GetEntry() != 17096 && flare->GetEntry() != 19781 && flare->GetEntry() != 19782 && flare->GetEntry() != 19783)) continue;
+                sLog.outError("[KARA-FLARE] tick=%u guid=%u entry=%u flare=%u dist=%.3f melee=%u los=%u attackable=%u hp=%u",
+                    WorldTimer::getMSTime(), bot->GetGUIDLow(), flare->GetEntry(), flare->GetGUIDLow(),
+                    std::sqrt(bot->GetDistance(flare, true, DIST_CALC_NONE)), uint32(bot->CanReachWithMeleeAttack(flare)),
+                    uint32(bot->IsWithinLOSInMap(flare, true)), uint32(bot->CanAttack(flare)), flare->GetHealth());
+            }
+        }
         sLog.outError("[MECHCHECK-OUTPUT] ms=%u guid=%u dealt=%llu casts=%llu target=%u moving=%u",
             WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), static_cast<unsigned long long>(bot->botDamageDealt - p.dealt),
             static_cast<unsigned long long>(casts - p.casts), target ? target->GetEntry() : 0, uint32(bot->IsMoving()));
@@ -101,9 +121,10 @@ namespace simmechanic
                 WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(bot->HasSpell(8177)),
                 uint32(bot->IsSpellReady(8177)), uint32(bot->HasGCD(nullptr)), uint32(ai->SkillIssuedThisTick()),
                 cast ? cast->m_spellInfo->Id : 0, bot->GetPower(POWER_MANA), uint32(bot->IsMoving()), bot->movespline->GetId());
-            sLog.outError("[BOSS-SCENE-STATE] ms=%u observer=%u entry=%u alive=%u hp=%.2f combat=%u bossCast=%u",
+            sLog.outError("[BOSS-SCENE-STATE] ms=%u observer=%u entry=%u alive=%u hp=%.2f combat=%u bossCast=%u x=%.3f y=%.3f z=%.3f victim=%u",
                 WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), boss->GetEntry(), uint32(boss->IsAlive()),
-                boss->GetHealthPercent(), uint32(boss->IsInCombat()), enemyCast ? enemyCast->m_spellInfo->Id : 0);
+                boss->GetHealthPercent(), uint32(boss->IsInCombat()), enemyCast ? enemyCast->m_spellInfo->Id : 0,
+                boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0);
             float const dx = bot->GetPositionX() - boss->GetPositionX(), dy = bot->GetPositionY() - boss->GetPositionY(), dz = bot->GetPositionZ() - boss->GetPositionZ();
             sLog.outError("[MECHCHECK-CAST] ms=%u guid=%u distance=%.2f los=%u members=%u bossCast=%u",
                 WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), std::sqrt(dx * dx + dy * dy + dz * dz),
@@ -211,9 +232,11 @@ namespace simmechanic
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
-        if (members.size() != 5 || !mapEntry || !mapEntry->IsNonRaidDungeon()
+        bool const raid = map == 532 && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL
+            && (onlyBoss == 16457 || onlyBoss == 15691);
+        if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-            return "mechanic stage requires exactly five members and a non-raid dungeon";
+            return "mechanic stage requires five dungeon members or ten supported Karazhan members";
         std::set<uint32> unique;
         for (Player* member : members)
         {
@@ -226,7 +249,7 @@ namespace simmechanic
         }
         Player* leader = members.front();
         Group* group=leader->GetGroup();
-        bool reuse=onlyBoss && group && group->GetMembersCount()==5 && group->GetLeaderGuid()==leader->GetObjectGuid()
+        bool reuse=onlyBoss && group && group->GetMembersCount()==members.size() && group->IsRaidGroup()==raid && group->GetLeaderGuid()==leader->GetObjectGuid()
             && group->GetDifficulty()==difficulty;
         for (Player* member : members) if (member->GetGroup()!=group) reuse=false;
         if (!reuse)
@@ -237,6 +260,7 @@ namespace simmechanic
             if (ok) { group->RemoveInvite(leader); ok = group->Create(leader->GetObjectGuid(), leader->GetName()); }
             if (!ok) { delete group; return "mechanic five-member group creation failed"; }
             sObjectMgr.AddGroup(group);
+            if (raid) group->ConvertToRaid();
             for (size_t i = 1; i < members.size(); ++i)
                 if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
             group->SetDifficulty(difficulty);
@@ -302,8 +326,8 @@ namespace simmechanic
             }
             if (!member->TeleportTo(map, x, y, z, 0)) return "mechanic stage teleport refused by core; no entry bypass";
         }
-        sLog.outError("[MECHCHECK-PARTY] map=%u difficulty=%u members=5 xyz=%.2f,%.2f,%.2f", map, uint32(difficulty), x, y, z);
-        return "mechanic five-member stage pending real teleport acknowledgments";
+        sLog.outError("[MECHCHECK-PARTY] map=%u difficulty=%u members=%u raid=%u xyz=%.2f,%.2f,%.2f", map, uint32(difficulty), uint32(members.size()), uint32(raid), x, y, z);
+        return "mechanic party stage pending real teleport acknowledgments";
     }
 
     // Resolve the live native object, preserving DB spawn groups / instance GUIDs.
@@ -329,8 +353,11 @@ namespace simmechanic
     inline std::vector<Player*> NativeRoster(Player* observer)
     {
         std::vector<Player*> members;
-        if (!observer->GetMap()->IsDungeon() || observer->GetMap()->IsRaid()
-            || !observer->GetGroup() || observer->GetGroup()->GetMembersCount() != 5) return members;
+        bool const raid = observer->GetMapId() == 532;
+        uint32 const expected = raid ? 10 : 5;
+        if (!observer->GetMap()->IsDungeon() || (observer->GetMap()->IsRaid() && !raid)
+            || !observer->GetGroup() || observer->GetGroup()->GetMembersCount() != expected
+            || observer->GetGroup()->IsRaidGroup() != raid) return members;
         uint32 mapPlayers = 0;
         for (auto const& ref : observer->GetMap()->GetPlayers())
             if (ref.getSource())
@@ -338,7 +365,7 @@ namespace simmechanic
                 if (!ref.getSource()->GetPlayerbotAI()) return {};
                 ++mapPlayers;
             }
-        if (mapPlayers != 5) return {};
+        if (mapPlayers != expected) return {};
         for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
@@ -364,15 +391,15 @@ namespace simmechanic
             member->SetSelectionGuid(target->GetObjectGuid());
             member->Attack(target, member->GetPlayerbotAI()->IsMelee(member));
         }
-        sLog.outError("[BOSS-SCENE-ENGAGE] leader=%u entry=%u dbguid=%u map=%u inst=%u members=5 nativeAI=1 forcedCast=0 forcedCooldown=0",
-            leader->GetGUIDLow(), target->GetEntry(), target->GetDbGuid(), leader->GetMapId(), leader->GetInstanceId());
+        sLog.outError("[BOSS-SCENE-ENGAGE] leader=%u entry=%u dbguid=%u map=%u inst=%u members=%u nativeAI=1 forcedCast=0 forcedCooldown=0",
+            leader->GetGUIDLow(), target->GetEntry(), target->GetDbGuid(), leader->GetMapId(), leader->GetInstanceId(), uint32(members.size()));
         return true;
     }
 
     inline std::string NativeScene(Player* bot, std::vector<std::string> const& args)
     {
         auto members = NativeRoster(bot);
-        if (members.size() != 5) return "native scene requires five real public living members in the same non-raid instance";
+        if (members.empty()) return "native scene requires the complete public living dungeon/ten-member Karazhan roster";
         std::string const& mode = args[2];
         if (args.size() < 4) return "native scene requires a positive creature or gameobject entry";
         uint32 const entry = uint32(atoi(args[3].c_str()));
@@ -420,8 +447,8 @@ namespace simmechanic
             for (auto const& count : member->botSpellCounts) p.casts += count.second;
             Probes()[member->GetGUIDLow()] = p;
         }
-        sLog.outError("[BOSS-SCENE-START] leader=%u entry=%u map=%u inst=%u regular=%u members=5 nativeAI=1 nativeDbGuid=%u forcedCast=0 forcedCooldown=0 hp=%.1f xyz=%.2f,%.2f,%.2f",
-            bot->GetGUIDLow(), creature->GetEntry(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->GetMap()->IsRegularDifficulty()),
+        sLog.outError("[BOSS-SCENE-START] leader=%u entry=%u map=%u inst=%u regular=%u members=%u nativeAI=1 nativeDbGuid=%u forcedCast=0 forcedCooldown=0 hp=%.1f xyz=%.2f,%.2f,%.2f",
+            bot->GetGUIDLow(), creature->GetEntry(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->GetMap()->IsRegularDifficulty()), uint32(members.size()),
             creature->GetDbGuid(), creature->GetHealthPercent(), creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ());
         if (mode == "nativepull")
         {
@@ -680,6 +707,60 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
     inline std::string Handle(Player* bot, std::vector<std::string> const& args)
     {
         std::string const mode = args[2];
+        if (mode == "terrainprobe")
+        {
+            if(args.size()!=8 || bot->GetMapId()!=532 || bot->IsInCombat())return "terrainprobe requires idle map532 actor x y z radius step";
+            float const cx=float(atof(args[3].c_str())),cy=float(atof(args[4].c_str())),cz=float(atof(args[5].c_str()));
+            float const radius=float(atof(args[6].c_str())),step=float(atof(args[7].c_str()));
+            if(!std::isfinite(cx)||!std::isfinite(cy)||!std::isfinite(cz)||!std::isfinite(radius)||!std::isfinite(step)
+                || radius<=0 || radius>60 || step<2 || step>10)return "terrainprobe invalid sample bounds";
+            int const n=int(radius/step);
+            for(int ix=-n;ix<=n;++ix)for(int iy=-n;iy<=n;++iy)
+            {
+                float const x=cx+ix*step,y=cy+iy*step;
+                float z=cz;
+                bool const terrain=partypos::TerrainOK(bot->GetMap(),cz,x,y,z);
+                bool clear=terrain;
+                if(clear)for(int i=0;i<8;++i)
+                {
+                    float const angle=float(i)*float(M_PI)/4;
+                    if(!bot->GetMap()->IsInLineOfSight(x,y,z+1,x+cosf(angle)*0.7f,y+sinf(angle)*0.7f,z+1,false)){clear=false;break;}
+                }
+                sLog.outError("[TERRAIN-SAMPLE] map=%u inst=%u x=%.3f y=%.3f z=%.3f terrain=%u clear=%u los=%u",
+                    bot->GetMapId(),bot->GetInstanceId(),x,y,z,uint32(terrain),uint32(clear),
+                    uint32(terrain && bot->GetMap()->IsInLineOfSight(x,y,z+1.5f,cx,cy,cz+1.5f,false)));
+            }
+            return "terrainprobe read-only sampling complete";
+        }
+        if (mode == "roomclear")
+        {
+            // Teleporting players loads grids, which re-creates creature spawns that
+            // were removed before the teleport. Purge everything except the boss and
+            // report the residual so the caller can repeat until the room is clean.
+            if (args.size() != 4 || bot->GetMapId() != 532 || !bot->GetMap()->IsDungeon())
+                return "roomclear requires an instanced map532 actor and the boss entry to keep";
+            uint32 const keep = uint32(atoi(args[3].c_str()));
+            if (!keep) return "roomclear requires a positive boss entry";
+            Map* map = bot->GetMap();
+            uint32 removed = 0, residual = 0, kept = 0;
+            auto& store = map->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive()) continue;
+                if (c->GetEntry() == keep) { ++kept; continue; }
+                c->ForcedDespawn();
+                ++removed;
+            }
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (c && c->IsAlive() && c->GetEntry() != keep) ++residual;
+            }
+            sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u",
+                bot->GetInstanceId(), keep, kept, removed, residual);
+            return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss";
+        }
         if (mode == "scriptspawn")
             return args.size() == 4 ? ScriptSlice(bot, uint32(atoi(args[3].c_str()))) : "scriptspawn requires a supported original script entry";
         if (mode == "avoidprobe")
@@ -791,8 +872,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         if (mode == "stopgroup" || mode == "resetgroup")
         {
             auto root = Probes().find(bot->GetGUIDLow());
-            if (root == Probes().end() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != 5)
-                return "boss scene stop/reset requires its tracked five-member party";
+            if (root == Probes().end() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != (bot->GetMapId() == 532 ? 10u : 5u))
+                return "boss scene stop/reset requires its complete tracked party";
             ObjectGuid const bossGuid = root->second.boss;
             std::vector<std::pair<Player*, Probe>> members;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -807,7 +888,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                     return "boss scene reset requires five alive members here; no silent fixture resurrection";
                 members.push_back({member, p->second});
             }
-            if (members.size() != 5) return "boss scene stop/reset needs five actual members";
+            if (members.size() != (bot->GetMapId() == 532 ? 10u : 5u)) return "boss scene stop/reset needs all actual members";
             for (auto const& member : members)
             {
                 Cleanup(member.first);

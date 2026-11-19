@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include <map>
 #include <memory>
@@ -8,7 +9,7 @@
 #include <set>
 #include <vector>
 
-// Database-configured healing pauses for immunity/threat-reset phases.
+// 免疫/清仇恨阶段的治疗停手规则；数据在代码里（EncounterSpreadPolicy.h → AbilityRules()）。
 // This owns spell admission only; cast avoidance keeps movement ownership.
 namespace healingpause
 {
@@ -36,21 +37,26 @@ namespace healingpause
         uint32 const now = WorldTimer::getMSTime();
         if (cache.checked && WorldTimer::getMSTimeDiff(cache.at, now) < 5000) return cache.rules;
         cache.checked = true; cache.at = now;
-        auto rows = CharacterDatabase.Query(
-            "SELECT map,boss_entry,owner_entry,spell_id FROM ai_playerbot_boss_ability "
-            "WHERE category='heal_threat_pause' AND spell_id<>0 UNION ALL SELECT 0,0,0,0");
-        if (!rows) return cache.rules;
+        // 规则表在代码里（EncounterSpreadPolicy.h → AbilityRules()），5s 缓存只为保持调用时序。
+        // 只取 heal_threat_pause 标注的 spell（los/los_break 的断视线技能不参与治疗停手）。
+        size_t ruleCount = 0;
+        ai::spread::AbilityRule const* table = ai::spread::AbilityRules(ruleCount);
         std::vector<Rule> next;
-        do
+        for (size_t i = 0; i < ruleCount; ++i)
         {
-            Field* f = rows->Fetch();
-            uint32 const map = f[0].GetUInt32(), boss = f[1].GetUInt32();
-            uint32 const owner = f[2].GetUInt32(), aura = f[3].GetUInt32();
-            if (!aura) continue;
-            if (!sSpellTemplate.LookupEntry<SpellEntry>(aura)) return cache.rules;
-            if (boss) next.push_back({map, boss, aura});
-            if (owner && owner != boss) next.push_back({map, owner, aura});
-        } while (rows->NextRow());
+            ai::spread::AbilityRule const& rule = table[i];
+            if (!ai::spread::HasAbilityKind(rule, ai::spread::AB_HEAL_THREAT_PAUSE)) continue;
+            for (size_t s = 0; s < rule.spellCount; ++s)
+            {
+                if (rule.spells[s].kind != ai::spread::AB_HEAL_THREAT_PAUSE) continue;
+                uint32 const aura = rule.spells[s].spell;
+                if (!aura) continue;
+                if (!sSpellTemplate.LookupEntry<SpellEntry>(aura)) return cache.rules;
+                if (rule.bossEntry) next.push_back({rule.mapId, rule.bossEntry, aura});
+                if (rule.ownerEntry && rule.ownerEntry != rule.bossEntry)
+                    next.push_back({rule.mapId, rule.ownerEntry, aura});
+            }
+        }
         cache.rules.swap(next);
         return cache.rules;
     }
