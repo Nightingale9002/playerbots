@@ -19,6 +19,8 @@ namespace ai { namespace spread {
         unsigned maxAffected = 1;
         float pairDistanceMax = 0;
         float arrivalTolerance = 0.5f;
+        bool allowCoincident = false; // explicit permission to share an identical slot
+        unsigned maxCoincident = 2;
     };
     inline float Distance(Point const& a, Point const& b)
     {
@@ -34,6 +36,7 @@ namespace ai { namespace spread {
             && r.radiusMin >= 0 && r.radiusMax > r.radiusMin
             && r.arrivalTolerance >= 0 && r.separation >= 0 && r.bounceDistance >= 0
             && r.pairDistanceMax >= 0
+            && (!r.allowCoincident || r.maxCoincident>0)
             && (r.distanceMode || r.angularMode)
             && (!r.distanceMode || r.separation > r.bounceDistance + 1.0f)
             && (!r.angularMode || (r.coneAngle > 0 && r.coneAngle <= 2*Pi
@@ -85,12 +88,14 @@ namespace ai { namespace spread {
         for (std::size_t i=0;i<points.size();++i)
         {
             if (!InRange(points[i],center,r)) return false;
+            unsigned coincident=1;
             for (std::size_t j=0;j<i;++j)
             {
                 float const d=Distance(points[i],points[j]);
+                if(r.allowCoincident && d<=0.01f && ++coincident>r.maxCoincident)return false;
                 // Chain jumps use center distance; arrival margins cover both movers.
                 float const clearance=d-2*r.arrivalTolerance;
-                if (r.distanceMode && clearance < r.separation) return false;
+                if (r.distanceMode && clearance < r.separation && !(r.allowCoincident && d<=0.01f)) return false;
                 if (r.pairDistanceMax > 0 && d+2*r.arrivalTolerance >= r.pairDistanceMax) return false;
             }
         }
@@ -134,10 +139,13 @@ namespace ai { namespace spread {
         auto compatible=[&](Point const& p)
         {
             if (!InRange(p,center,rule)) return false;
+            unsigned coincident=1;
             for (Point const& q:chosen)
             {
                 float const d=Distance(p,q);
-                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation) return false;
+                if(rule.allowCoincident && d<=0.01f && ++coincident>rule.maxCoincident)return false;
+                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation
+                    && !(rule.allowCoincident && d<=0.01f)) return false;
                 if (rule.pairDistanceMax > 0 && d+2*rule.arrivalTolerance >= rule.pairDistanceMax) return false;
                 if (!pairAllowed(p,q)) return false;
             }
@@ -175,6 +183,17 @@ namespace ai { namespace spread {
                     if(compatible(candidates[member][i].point))viable.push_back(i);
                 }
                 if(viable.empty())return false;
+                if(rule.allowCoincident)
+                {
+                    auto load=[&](std::size_t slot)
+                    {
+                        unsigned count=0;
+                        for(Point const& q:chosen)
+                            if(Distance(candidates[member][slot].point,q)<=0.01f)++count;
+                        return count;
+                    };
+                    std::stable_sort(viable.begin(),viable.end(),[&](std::size_t a,std::size_t b){return load(a)<load(b);});
+                }
                 if(next==candidates.size() || viable.size()<domain.size())
                 {next=member;domain.swap(viable);}
             }

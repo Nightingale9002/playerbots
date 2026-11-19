@@ -280,17 +280,24 @@ namespace ai { namespace spread {
                 bool const bt=partypos::RoleOf(b,boss)==partypos::ROLE_TANK;
                 return at!=bt ? at : a->GetGUIDLow()<b->GetGUIDLow();
             });
-            // The policy bounds the inner roster (tank plus melee). A larger
-            // roster must not silently reuse overlapping anchors.
+            // Keep three fixed anchors; excess melee may directly share a melee
+            // anchor, subject to the rule's two-person occupancy limit.
             unsigned const capacity=profile.layout.innerCapacity;
-            if(inner.empty() || !capacity || inner.size()>capacity)return result;
+            if(inner.empty() || !capacity)return result;
             auto const found=std::find(inner.begin(),inner.end(),member);
             if(found==inner.end())return result;
-            float const radius=memberRole==partypos::ROLE_TANK
-                ? boss->GetCombinedCombatReach(member)
-                : member->GetCombinedCombatReach(boss,true)-profile.geometry.arrivalTolerance-0.15f;
-            Point p=InnerRingPoint(center,radius,profile.tankBearing,unsigned(found-inner.begin()),unsigned(inner.size()));
-            add(p);
+            // Keep every inner slot, including the tank, inside both the native
+            // melee reach and its arrival disk. An anchor on the exact reach
+            // boundary is rejected by Endpoint's radial tolerance.
+            float reach=member->GetCombinedCombatReach(boss,true);
+            for(Player* p:inner)reach=std::min(reach,p->GetCombinedCombatReach(boss,true));
+            float const radius=std::max(0.0f,reach-profile.geometry.arrivalTolerance-0.15f);
+            unsigned const index=unsigned(found-inner.begin());
+            unsigned const seat=index==0?0:1+(index-1)%std::max(1u,capacity-1);
+            add(InnerRingPoint(center,radius,profile.tankBearing,seat,capacity));
+            if(memberRole!=partypos::ROLE_TANK)
+                for(unsigned i=1;i<capacity;++i)
+                    if(i!=seat)add(InnerRingPoint(center,radius,profile.tankBearing,i,capacity));
             return result;
         }
         add(current);
@@ -390,6 +397,12 @@ namespace ai { namespace spread {
         unsigned phases=0,translations=0,layouts=0;
         unsigned chosenPhase=0,chosenTranslation=0; // best generated layout (audit)
         unsigned chosenPool=0,pools=0,attempts=0;   // solver trial bookkeeping
+        // Ring formations (Maiden): the chosen construction is one radius + one
+        // phase. Capacity is that single ring's admitted slot count.
+        unsigned ringLayouts=0,ringRadii=0,ringCapacity=0,ringPhase=0;
+        float ringRadius=0;
+        std::vector<float> ringPoolRadius;
+        std::vector<unsigned> ringPoolPhase;
         float chosenAngleDeg=0,spacing=0,phaseStepDeg=0;
         std::vector<std::size_t> phaseAdmitted,layoutAdmitted;
         std::vector<std::size_t> poolCapacity,poolUsable;
@@ -441,6 +454,44 @@ namespace ai { namespace spread {
         audit.chosenAngleDeg=packed.chosenAngleDeg;
         audit.phaseAdmitted=packed.phaseAdmitted;audit.layoutAdmitted=packed.layoutAdmitted;
         return packed;
+    }
+    // Real standable ring formations for the split outer roster. One layout is
+    // always one radius (finite radii inside the configured band, preferred
+    // radius first) and one phase; admitted slots from different radii/phases are
+    // never merged into one capacity number.
+    inline RingResult BuildOuterRingLayouts(Player* bot,Unit* boss,Profile const& profile,
+        std::vector<Player*> const& outerMovable,PackAudit& audit)
+    {
+        Map* map=bot->GetMap();
+        Point const center=profile.center;
+        Rule const& rule=profile.geometry;
+        float footprint=0;
+        for(Player* member:outerMovable)footprint=std::max(footprint,member->GetObjectBoundingRadius());
+        RingConfig cfg;
+        cfg.radiusMin=rule.radiusMin+rule.arrivalTolerance;
+        cfg.radiusMax=rule.radiusMax-rule.arrivalTolerance;
+        cfg.preferredRadius=profile.preferredRadius;
+        cfg.spacing=PackSpacing(rule);
+        cfg.phases=3;cfg.maxPoints=256;
+        auto admit=[&](Point& p)->bool
+        {
+            p.footprint=footprint;
+            float ground=0;
+            if(!partypos::TerrainOK(map,center.z,p.x,p.y,ground)){++audit.terrain;return false;}
+            p.z=ground;
+            if(!InRange(p,center,rule)){++audit.radius;return false;}
+            if(!ClearBody(map,p)){++audit.body;return false;}
+            if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,center.x,center.y,center.z+1.5f,false)){++audit.losCenter;return false;}
+            if(!partypos::SafeFromHazards(bot,p.x,p.y)){++audit.hazard;return false;}
+            return true;
+        };
+        RingResult const rings=BuildRingLayouts(center,cfg,admit);
+        audit.generated=rings.generated;audit.admitted=rings.admitted;
+        audit.ringLayouts=unsigned(rings.layouts.size());
+        audit.ringRadii=unsigned(rings.radii.size());
+        audit.ringCapacity=RingCapacity(rings);
+        audit.ringRadius=rings.chosenRadius;audit.ringPhase=rings.chosenPhase;
+        return rings;
     }
     // Routes each admitted slot once from its nearest movable member and drops
     // slots that collide with a fixed member's real seat. This is only the pool
@@ -499,10 +550,29 @@ namespace ai { namespace spread {
             return false;
         };
         // Local/distance profiles (Curator) use bounded ground-packed layouts.
-        // The ring/split layouts (Maiden 3+7) keep their per-member candidates.
+        // Split profiles (Maiden 3+7) pack only the outer roster on real ground and
+        // keep the inner tank/melee anchors from their own role-radius candidates.
         bool const groundPacked=profile.local && !profile.layout.unified;
+        bool const splitPacked=profile.layout.unified;
         PackAudit pack;
         std::vector<std::vector<Point>> trialPools; // generated once, routed per attempt
+        std::vector<Player*> outerMovable;
+        std::vector<unsigned> rosterRoles;
+        rosterRoles.reserve(movable.size());
+        for(Player* member:movable)
+        {
+            unsigned const role=partypos::RoleOf(member,boss);
+            rosterRoles.push_back(role);
+            if(splitPacked && !profile.layout.IsInner(role))outerMovable.push_back(member);
+        }
+        unsigned const requiredInner=splitPacked?CountInner(rosterRoles,profile.layout):0;
+        unsigned const requiredOuter=splitPacked?CountOuter(rosterRoles,profile.layout):0;
+        // With no outer member there is nothing to pack; the normal per-member
+        // candidate path (inner anchors included) stays in charge.
+        bool const splitOuterPacked=splitPacked && !outerMovable.empty();
+        // The inner ring is a hard roster bound: a fourth tank/melee member gets no
+        // inner anchor and is never silently reseated on the outer ring.
+        bool const innerRosterAllowed=true; // excess melee reuse the same inner seats
         if(groundPacked)
         {
             PackResult const packed=BuildGroundLayouts(bot,boss,profile,movable,pack);
@@ -513,6 +583,22 @@ namespace ai { namespace spread {
             // layout and a match failure on it says nothing about the others.
             // Bounded pool count; SolveTrials() shares the one configured budget.
             trialPools=PackTrialPools(packed,4);
+            pack.pools=unsigned(trialPools.size());
+        }
+        else if(splitOuterPacked)
+        {
+            // Maiden keeps its ring formation: finite single-radius rings at equal
+            // angles and a few phases, each slot proved on the real floor. The
+            // configured profile band/preferred radius is used as-is; operator
+            // tunings are not overridden here.
+            RingResult const rings=BuildOuterRingLayouts(bot,boss,profile,outerMovable,pack);
+            std::vector<unsigned> ringIds;
+            trialPools=RingTrialPools(rings,4,&ringIds);
+            for(unsigned id:ringIds)
+            {
+                pack.ringPoolRadius.push_back(rings.layouts[id].radius);
+                pack.ringPoolPhase.push_back(rings.layouts[id].phase);
+            }
             pack.pools=unsigned(trialPools.size());
         }
         else
@@ -612,7 +698,7 @@ namespace ai { namespace spread {
         };
         Rule solveRule=profile.geometry;
         if(profile.layout.unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
-        unsigned const attempts=groundPacked?unsigned(trialPools.size()):1u;
+        unsigned const attempts=(groundPacked||splitOuterPacked)?unsigned(trialPools.size()):1u;
         // Routes one pool, builds its per-member domains, then runs the unchanged
         // Solve()/covered() pair. SolveTrials() invokes this in order with a share
         // of the single configured budget; the total is never multiplied by the
@@ -623,16 +709,39 @@ namespace ai { namespace spread {
             std::vector<Point> routed;
             std::vector<unsigned> support;
             std::size_t usable=0; // slots with at least one member domain (audit)
-            if(groundPacked)
+            if(groundPacked || splitOuterPacked)
             {
-                routed=RouteGroundPool(bot,boss,profile,movable,fixed,trialPools[pool],pack);
+                std::vector<Player*> const& packedMovable=groundPacked?movable:outerMovable;
+                // Inner anchors are assigned by the same solve. Their live seats are
+                // not fixed constraints for the outer route prefilter; Solve() still
+                // separates the outer slot from every assigned/fixed point.
+                std::vector<Point> const routeFixed=groundPacked?fixed:std::vector<Point>{};
+                routed=RouteGroundPool(bot,boss,profile,packedMovable,routeFixed,trialPools[pool],pack);
                 support.assign(routed.size(),0);
                 // Per-attempt admission histogram: only this pool's domain build
                 // is reported, not a sum over layouts that were never solved.
                 rejects.assign(movable.size(),Reject());
                 candidates.assign(movable.size(),{});
-                for(std::size_t i=0;i<movable.size();++i)
-                    candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
+                if(splitPacked && splitOuterPacked)
+                {
+                    for(std::size_t i=0;i<movable.size();++i)
+                    {
+                        if(profile.layout.IsInner(partypos::RoleOf(movable[i],boss)))
+                        {
+                            // Oversized inner roster keeps an empty domain: the role
+                            // ring is a bound, not a preference.
+                            if(!innerRosterAllowed)continue;
+                            auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
+                            domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
+                            candidates[i]=std::move(domain);
+                        }
+                        else
+                            candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
+                    }
+                }
+                else
+                    for(std::size_t i=0;i<movable.size();++i)
+                        candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
                 usable=0;
                 for(unsigned count:support)if(count)++usable;
                 pack.poolCapacity.push_back(routed.size());
@@ -647,7 +756,7 @@ namespace ai { namespace spread {
             }
             selectedRoutes.clear();
             Result r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered);
-            if(r.status==Status::Solved && groundPacked)
+            if(r.status==Status::Solved && (groundPacked||splitOuterPacked))
             {
                 // Audit the layout that actually produced the assignment; on a
                 // solved plan capacity/usable describe that construction so
@@ -659,6 +768,12 @@ namespace ai { namespace spread {
         };
         TrialOutcome const trial=SolveTrials(attempts,profile.budget,solvePool);
         Result const& result=trial.result;
+        if(splitOuterPacked && pack.chosenPool<pack.ringPoolRadius.size())
+        {
+            pack.ringRadius=pack.ringPoolRadius[pack.chosenPool];
+            pack.ringPhase=pack.ringPoolPhase[pack.chosenPool];
+            pack.ringCapacity=uint32(trialPools[pack.chosenPool].size());
+        }
         plan.status=result.status;
         if(groundPacked)
         {
@@ -690,6 +805,50 @@ namespace ai { namespace spread {
                 uint32(pack.hazard),uint32(pack.routed),uint32(pack.routeRejected),uint32(pack.fixedBlocked),
                 uint32(pack.constructed),uint32(pack.usable),uint32(result.status==Status::Solved?result.slots.size():0),
                 uint32(result.status),uint32(result.visited),profile.budget,pack.pools,trial.attempts,pack.chosenPool,reason);
+            if(std::getenv("BOT_KARA_AUDIT"))
+                for(std::size_t s=0;s<pack.pool.size();++s)
+                    sLog.outError("[SPREAD-PACK-SLOT] inst=%u index=%u x=%.3f y=%.3f z=%.3f support=%u",
+                        bot->GetInstanceId(),uint32(s),pack.pool[s].x,pack.pool[s].y,pack.pool[s].z,
+                        s<pack.support.size()?pack.support[s]:0u);
+        }
+        else if(splitPacked)
+        {
+            // Split capacity is never a single number: the inner anchors and the
+            // outer ground slots obey different spacing rules, so they are reported
+            // separately and never added into one "total capacity".
+            unsigned matchedInner=0,matchedOuter=0;
+            if(result.status==Status::Solved)
+                for(std::size_t i=0;i<movable.size();++i)
+                {
+                    if(profile.layout.IsInner(partypos::RoleOf(movable[i],boss)))++matchedInner;
+                    else ++matchedOuter;
+                }
+            char const* reason="solved";
+            if(result.status!=Status::Solved)
+            {
+                if(!innerRosterAllowed)reason="inner_capacity";
+                else if(pack.constructed<requiredOuter)reason="capacity_outer_short";
+                else if(pack.usable<requiredOuter)reason="usable_outer_short";
+                else if(!MagicProvidersPresent(rosterRoles,profile.layout))reason="magic_coverage_absent";
+                else if(trial.budgetExhausted)reason="match_unresolved_budget";
+                else reason="constructed_unmatched";
+            }
+            if(trial.attempts>1)
+                for(unsigned a=0;a<trial.attempts;++a)
+                    sLog.outError("[SPREAD-PACK-POOL] inst=%u entry=%u pool=%u points=%u usable=%u status=%u visited=%u budget=%u",
+                        bot->GetInstanceId(),plan.entry,a,
+                        a<pack.poolCapacity.size()?uint32(pack.poolCapacity[a]):0u,
+                        a<pack.poolUsable.size()?uint32(pack.poolUsable[a]):0u,
+                        uint32(trial.status[a]),uint32(trial.visitedPerPool[a]),uint32(trial.budgetPerPool[a]));
+            sLog.outError("[SPREAD-PACK-SPLIT] map=%u inst=%u entry=%u required_inner=%u required_outer=%u inner_capacity=%u inner_roster_ok=%u generated=%u layouts=%u admitted=%u terrain=%u radius=%u body=%u los_center=%u hazard=%u routed=%u route_rejected=%u fixed_blocked=%u capacity_outer=%u usable_outer=%u matched_inner=%u matched_outer=%u magic_provider=%u status=%u visited=%u budget=%u pools=%u attempts=%u chosenPool=%u reason=%s ring_radius=%.3f ring_phase=%u ring_layouts=%u ring_capacity=%u",
+                plan.gate.scope.map,plan.gate.scope.instance,plan.entry,requiredInner,requiredOuter,
+                profile.layout.innerCapacity,uint32(innerRosterAllowed),
+                uint32(pack.generated),pack.ringLayouts,uint32(pack.admitted),uint32(pack.terrain),uint32(pack.radius),
+                uint32(pack.body),uint32(pack.losCenter),uint32(pack.hazard),uint32(pack.routed),
+                uint32(pack.routeRejected),uint32(pack.fixedBlocked),uint32(pack.constructed),uint32(pack.usable),
+                matchedInner,matchedOuter,uint32(MagicProvidersPresent(rosterRoles,profile.layout)),
+                uint32(result.status),uint32(result.visited),profile.budget,pack.pools,trial.attempts,
+                pack.chosenPool,reason,pack.ringRadius,pack.ringPhase,pack.ringLayouts,pack.ringCapacity);
             if(std::getenv("BOT_KARA_AUDIT"))
                 for(std::size_t s=0;s<pack.pool.size();++s)
                     sLog.outError("[SPREAD-PACK-SLOT] inst=%u index=%u x=%.3f y=%.3f z=%.3f support=%u",
@@ -740,6 +899,14 @@ namespace ai { namespace spread {
                     bot->GetInstanceId(),movable[i]->GetGUIDLow(),uint32(candidates[i].size()),r.total,
                     r.stage[1],r.stage[2],r.stage[3],r.stage[4],r.stage[5],r.stage[6],r.stage[7]);
             }
+        if(splitPacked && result.status==Status::Solved)
+        {
+            std::vector<Point> unique;
+            for(Point const& p:result.slots)
+                if(std::none_of(unique.begin(),unique.end(),[&](Point const& q){return Distance(p,q)<=0.01f;}))unique.push_back(p);
+            sLog.outError("[SPREAD-SHARED] inst=%u players=%u unique_slots=%u overlapping_members=%u free_points=0",
+                bot->GetInstanceId(),uint32(result.slots.size()),uint32(unique.size()),uint32(result.slots.size()-unique.size()));
+        }
         sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u visited=%u R=%.2f l=%.2f n=%u",
             plan.gate.scope.map,plan.gate.scope.instance,plan.entry,bot->GetGroup()->GetId(),uint32(result.status),uint32(plan.slots.size()),uint32(result.visited),
             profile.geometry.radiusMax,profile.geometry.separation,profile.geometry.maxAffected);

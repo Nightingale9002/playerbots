@@ -109,6 +109,11 @@ namespace ai
             bool casting = false;
             bool gcd = false;
             bool silenced = false;
+            // Curator 15691: true only when the same instance has no live Astral
+            // Flare at all. Unreachable flares still count, so this is not a
+            // "nearest flare out of range" condition. Set by BuildSnapshot from
+            // the decision-step scan; it never changes target selection by itself.
+            bool curatorBossNoFlares = false;
             int pack10 = 0;     // 10 码内敌对（近身群伤判断）
             int pack30 = 0;     // 30 码内敌对（"这一坨是不是群架"）
             // [2026-11-02 修·副本拉整间房] 只数**已经进战**的敌对（`IsInCombat()` / 有 victim）。

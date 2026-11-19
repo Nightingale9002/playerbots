@@ -32,6 +32,37 @@ namespace ai { namespace spread {
         p.magicProviderMask=providers;p.unified=true;
         return p;
     }
+    // Roster predicates are pure: roles only, no map, player or configuration
+    // access. The split planner and its offline tests share exactly these counts,
+    // so an inner overflow or a missing magic provider cannot be papered over by
+    // treating the combined roster as one capacity.
+    inline unsigned CountRoleMask(std::vector<unsigned> const& roles,unsigned mask)
+    {
+        unsigned count=0;
+        for(unsigned role:roles)
+            if(mask&(1u<<role))++count;
+        return count;
+    }
+    inline unsigned CountInner(std::vector<unsigned> const& roles,LayoutPolicy const& p)
+    {
+        return CountRoleMask(roles,p.innerRoleMask);
+    }
+    inline unsigned CountOuter(std::vector<unsigned> const& roles,LayoutPolicy const& p)
+    {
+        return CountRoleMask(roles,~p.innerRoleMask);
+    }
+    inline bool InnerRosterWithin(std::vector<unsigned> const& roles,LayoutPolicy const& p)
+    {
+        return !p.innerRoleMask || CountInner(roles,p)<=p.innerCapacity;
+    }
+    inline bool MagicProvidersPresent(std::vector<unsigned> const& roles,LayoutPolicy const& p)
+    {
+        return !p.RequiresMagicCoverage() || CountRoleMask(roles,p.magicProviderMask)>0;
+    }
+    inline unsigned EncounterBudget(unsigned map,unsigned configured)
+    {
+        return map==532?std::min(configured,20000u):configured;
+    }
     inline LayoutPolicy EncounterLayout(unsigned map,unsigned entry)
     {
         // Explicit binding is the only boss identity in the planning layer.

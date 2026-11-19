@@ -22,6 +22,8 @@
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
+#include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/strategy/generic/BurstStrategy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
 #include "playerbot/strategy/values/PossibleTargetsValue.h"
@@ -468,6 +470,13 @@ namespace
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
         uint32 spreadAdjustAt = 0;      // 上一次"就近分散"挪位（节流 1.5 秒）
+        // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
+        uint32 curatorPickAt = 0;
+        ObjectGuid curatorPick;
+        // [2026-11-19] 馆长无球判定：本实例内**所有存活光芒**（含不可达/无视野）
+        //   都算数。只有 0 个时才允许对 Boss 开本职业既有爆发；有球绝不抢球目标。
+        bool curatorNoFlares = false;
+        uint32 curatorBurstLogAt = 0;
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -1455,7 +1464,13 @@ namespace
             Spell* cur = u->GetCurrentSpell(type);
             if (!cur || !cur->m_spellInfo)
                 continue;
-            Unit* castTarget = cur->m_targets.getUnitTarget();
+            // SpellCastTargets caches raw pointers only for creation/Update.
+            // A despawned flare can leave an autorepeat target pointer dangling.
+            ObjectGuid const targetGuid=cur->m_targets.getUnitTargetGuid();
+            Unit* castTarget=ObjectAccessor::GetUnit(*u,targetGuid);
+            if(castTarget && (!castTarget->IsInWorld() || castTarget->GetMap()!=u->GetMap()))castTarget=nullptr;
+            if(targetGuid && !castTarget && std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[OFFENSE-TARGET-EXPIRED] caster=%u spell=%u result=unresolved_by_guid",u->GetGUIDLow(),cur->m_spellInfo->Id);
             bool const hostileTarget = castTarget && sServerFacade.IsHostileTo(u, castTarget);
             bool const harmfulArea = (!castTarget || castTarget == u) && !IsPositiveSpell(cur->m_spellInfo);
             if (!hostileTarget && !harmfulArea)
@@ -1743,11 +1758,172 @@ namespace
         m->autoRepeatWasPresent = repeatPresent;
     }
 
+    // Target changes belong to the decision step, never the read-only snapshot.
+    // A flare is eligible only when it can be hit from the current position.
+    static bool TryCuratorFocus(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532 || !bot->GetGroup())
+        { m->curatorPickAt = 0; m->curatorPick.Clear(); m->curatorNoFlares = false; return false; }
+        Creature* boss = nullptr;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (c && c->IsAlive() && c->IsInWorld() && c->GetEntry() == 15691
+                && c->IsInCombat() && partypos::EngagedByParty(bot, c)) { boss = c; break; }
+        }
+        if (!boss) { m->curatorPickAt = 0; m->curatorPick.Clear(); m->curatorNoFlares = false; return false; }
+        // Count every live flare in this instance, before any reachability filter.
+        // An unreachable / out-of-LOS flare still means "flares exist": it must
+        // suppress the no-flare boss burst exactly like a reachable one.
+        unsigned liveFlares = 0;
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (c && c->IsAlive() && c->IsInWorld() && ai::curatorburst::IsLiveFlare(c->GetEntry()))
+                ++liveFlares;
+        }
+        m->curatorNoFlares = (liveFlares == 0);
+        if (PlayerbotAI::IsHeal(bot)) return true;
+        Unit* pick = boss;
+        float nearest = std::numeric_limits<float>::max();
+        bool const melee = PlayerbotAI::IsTank(bot) || ai->IsMelee(bot);
+        // Stick to the flare already being killed. Re-picking "nearest" every tick
+        // abandons a flare sitting at a few hundred HP the moment the next one
+        // spawns, so no flare ever dies and its chain damage keeps ticking. The
+        // stickiness is dropped as soon as the flare is gone, out of reach or out
+        // of line of sight, which keeps the no-chase rule intact.
+        if (!m->curatorPick.IsEmpty())
+        {
+            Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
+            if (sticky && sticky->IsAlive() && sticky->IsInWorld()
+                && ai::dpsfsm::policy::IsCuratorFlare(sticky->GetEntry()) && bot->CanAttack(sticky)
+                && bot->IsWithinLOSInMap(sticky, true))
+            {
+                float const d = std::sqrt(bot->GetDistance(sticky, true, DIST_CALC_NONE));
+                if (melee ? bot->CanReachWithMeleeAttack(sticky)
+                    : (d <= partypos::UsableCombatRange(bot, sticky, partypos::ROLE_RANGED)
+                        && !(bot->getClass() == CLASS_HUNTER && bot->GetDistance(sticky) < 8.0f)))
+                {
+                    pick = sticky;
+                    nearest = d;
+                }
+            }
+        }
+        if (pick == boss)
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (!c || !c->IsAlive() || !c->IsInWorld() || !ai::dpsfsm::policy::IsCuratorFlare(c->GetEntry())
+                || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c, true)) continue;
+            float const distance = std::sqrt(bot->GetDistance(c, true, DIST_CALC_NONE));
+            if (melee ? !bot->CanReachWithMeleeAttack(c)
+                : (distance > partypos::UsableCombatRange(bot, c, partypos::ROLE_RANGED)
+                    || (bot->getClass() == CLASS_HUNTER && bot->GetDistance(c) < 8.0f))) continue;
+            if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
+            { nearest = distance; pick = c; }
+        }
+        if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
+            sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), pick->GetEntry(), pick->GetGUIDLow(), uint32(melee),
+                pick == boss ? -1.0f : nearest, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        m->curatorPickAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        m->curatorPick = pick->GetObjectGuid();
+        Unit* previous = bot->GetVictim();
+        if (previous != pick)
+        {
+            // Do not finish an offensive cast at the old target after selecting a nearby flare.
+            if (bot->IsNonMeleeSpellCasted(false, false, true)) bot->InterruptNonMeleeSpells(false);
+            behavoraudit::Note(bot, behavoraudit::Kind::Target, "curator_nearest", "in_place");
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(pick, melee);
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(pick->GetObjectGuid());
+        return true;
+    }
+
+    // [2026-11-19] Curator 15691: no live flare in this instance -> let the
+    // class's *existing* burst list fire on the boss. The list is read from
+    // BurstStrategy itself (same trigger/action names the normal rotation uses),
+    // so no second per-class skill table is maintained here. Execution goes
+    // through DoSpecificAction: native readiness, GCD, resources, range and the
+    // action's own useful/possible checks all still run.
+    static std::vector<std::string> const& CuratorBurstActions(PlayerbotAI* ai, BotMem* m)
+    {
+        static std::mutex mutex;
+        static std::map<std::pair<uint8, int>, std::vector<std::string>> cache;
+        std::pair<uint8, int> const key(ai->GetBot()->getClass(), int(m->spec));
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = cache.find(key);
+        if (it != cache.end())
+            return it->second;
+        std::vector<std::string> names;
+        BurstStrategy burst(ai);
+        std::list<TriggerNode*> nodes;
+        burst.InitTriggers(nodes, BotState::BOT_STATE_COMBAT);
+        for (TriggerNode* node : nodes)
+        {
+            if (!node) continue;
+            names.push_back(node->getName());
+            delete node;
+        }
+        return cache.emplace(key, std::move(names)).first->second;
+    }
+
+    static bool TryCuratorBurst(PlayerbotAI* ai, BotMem* m)
+    {
+        if (!ai || !m || !m->curatorNoFlares)
+            return false;
+        Player* bot = ai->GetBot();
+        Unit* target = bot ? bot->GetVictim() : nullptr;
+        if (!target || !target->IsAlive() || target->GetTypeId() != TYPEID_UNIT)
+            return false;
+        Creature* boss = bot->GetMap()->GetCreature(target->GetObjectGuid());
+        bool const engaged = boss && boss->IsInCombat() && partypos::EngagedByParty(bot, boss);
+        if (!ai::curatorburst::BossBurstEligible(bot->IsInCombat(), bot->IsAlive(),
+            PlayerbotAI::IsHeal(bot), ai::curatorburst::IsCuratorBoss(target->GetEntry()),
+            boss && boss->IsAlive(), engaged, 0u))
+            return false;
+        // The ordinary offensive hold still wins: a burst cast must not jump the
+        // tank threat gate even on a flare-free boss.
+        if (AttackAction::WaitingForTankThreat(ai, bot, target))
+            return false;
+        std::vector<std::string> const& names = CuratorBurstActions(ai, m);
+        if (names.empty())
+            return false;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        bool const quiet = m->curatorBurstLogAt
+            && WorldTimer::getMSTimeDiff(m->curatorBurstLogAt, now) < 10000;
+        bool logged = false;
+        for (std::string const& name : names)
+        {
+            if (ai->DoSpecificAction(name, Event("curator burst"), true))
+            {
+                m->curatorBurstLogAt = now;
+                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u liveFlares=0 eligible=1 spell=%s result=success",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
+                return true;
+            }
+            if (!quiet)
+            {
+                logged = true;
+                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u liveFlares=0 eligible=1 spell=%s result=blocked",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
+            }
+        }
+        if (logged)
+            m->curatorBurstLogAt = now;
+        return false;
+    }
+
     void BuildSnapshot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = ai->GetBot();
         s.bot = bot;
         s.target = (bot->GetVictim() && bot->GetVictim()->IsAlive()) ? bot->GetVictim() : nullptr;
+        s.curatorBossNoFlares = m->curatorNoFlares;
         s.selfHp = bot->GetHealthPercent();
 
         // 主资源：法力职业看蓝 %；怒战看怒气、盗�?猫德看能量（都换算成占满值的 %，同时保留原始值）
@@ -3669,6 +3845,7 @@ namespace
     //   用引擎的 MovePoint 走过去；已经在背后就不动。
     bool GetBehind(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
         if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
             || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || !s.target || s.dist > 15.0f || !ai->IsMelee(s.bot)) return false;
@@ -3722,6 +3899,7 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
         if (s.bot->HasAura(29768) || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
                 && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return false;
@@ -6643,6 +6821,7 @@ namespace ai
 
     bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
+        if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || bot->HasAura(29768)
@@ -6755,6 +6934,7 @@ namespace ai
 
     bool HunterCorrectRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
+        if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
         // [2026-11-17 站长口径] 远程最小距离在 tracked_cone 场次也必须生效：
         //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
         //   猎人最小 4.38/5.29 码（死区 8 码都没守住）。现在只让 tracked_cone 管站位，
@@ -18747,13 +18927,14 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
+            bool const curatorFight = TryCuratorFocus(ai, m);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
+                if (!curatorFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
@@ -19304,6 +19485,14 @@ namespace ai
                 dpsfsm::SuspendOffense(bot);
                 return false;
             }
+
+            // [2026-11-19] Curator no-flare burst sits after the role/threat gates
+            // and before the rotation: healers/tanks have already left, the tank
+            // threat hold has already won, and flares (if any) kept the normal
+            // flare target selection. When it fires this tick, the class rotation
+            // simply gets the next available GCD.
+            if (!healSpec && TryCuratorBurst(ai, m))
+                return true;
 
             ++m->tickCount;
             if (bot->IsMoving())

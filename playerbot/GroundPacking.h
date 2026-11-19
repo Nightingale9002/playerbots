@@ -334,4 +334,121 @@ namespace ai { namespace spread {
             out.result.status = Status::NoSolution;     // every tried pool completed
         return out;
     }
+    // Ring formations (Maiden): one radius, equal angles, finite phases. A layout
+    // is always ONE radius; layouts are never merged across radii, so a gap on one
+    // ring can never be filled from a different ring and counted as capacity.
+    struct RingConfig
+    {
+        float radiusMin = 0;        // already shrunk by the arrival tolerance
+        float radiusMax = 40;
+        float preferredRadius = 0;  // tried first when inside the band
+        float spacing = 13;         // required chord (PackSpacing)
+        unsigned phases = 3;        // rotations inside one slot step
+        std::size_t maxPoints = 256;
+    };
+    struct RingLayout
+    {
+        std::vector<Point> slots;
+        float radius = 0;
+        unsigned phase = 0;
+    };
+    struct RingResult
+    {
+        std::vector<RingLayout> layouts; // each = one radius + one phase
+        std::vector<float> radii;
+        std::size_t generated = 0, admitted = 0;
+        unsigned chosen = 0;
+        float chosenRadius = 0;
+        unsigned chosenPhase = 0;
+    };
+    inline unsigned RingSlotCount(float radius, float spacing)
+    {
+        if (!(radius > 0) || !(spacing > 0)) return 1;
+        unsigned n = 1;
+        for (unsigned k = 2; k <= 64; ++k)
+        {
+            if (2*radius*std::sin(Pi/float(k)) + 0.001f < spacing) break;
+            n = k;
+        }
+        return n;
+    }
+    template<class Admit>
+    inline RingResult BuildRingLayouts(Point const& center, RingConfig const& cfg, Admit&& admit)
+    {
+        RingResult result;
+        if (!(cfg.radiusMax > cfg.radiusMin) || !(cfg.spacing > 0)) return result;
+        auto addRadius = [&](float r)
+        {
+            if (r < cfg.radiusMin || r > cfg.radiusMax) return;
+            for (float existing : result.radii)
+                if (std::fabs(existing-r) < 0.05f) return;
+            result.radii.push_back(r);
+        };
+        addRadius(cfg.preferredRadius);
+        // Bounds validate the fixed encounter radius; no other radius is tried.
+
+        for (float radius : result.radii)
+        {
+            unsigned const slots = std::min<unsigned>(RingSlotCount(radius, cfg.spacing), 64);
+            float const step = 2*Pi/float(slots);
+            for (unsigned phase = 0; phase < cfg.phases; ++phase)
+            {
+                RingLayout layout;
+                layout.radius = radius;
+                layout.phase = phase;
+                float const offset = step*float(phase)/float(cfg.phases);
+                for (unsigned k = 0; k < slots && layout.slots.size() < cfg.maxPoints; ++k)
+                {
+                    float const angle = offset + step*float(k);
+                    Point p;
+                    p.x = center.x + radius*std::cos(angle);
+                    p.y = center.y + radius*std::sin(angle);
+                    p.z = center.z;
+                    ++result.generated;
+                    if (!admit(p)) continue;
+                    ++result.admitted;
+                    layout.slots.push_back(p);
+                }
+                result.layouts.push_back(std::move(layout));
+            }
+        }
+        for (std::size_t i = 0; i < result.layouts.size(); ++i)
+        {
+            if (result.layouts[i].slots.size() > result.layouts[result.chosen].slots.size())
+                result.chosen = unsigned(i);
+        }
+        if (!result.layouts.empty())
+        {
+            result.chosenRadius = result.layouts[result.chosen].radius;
+            result.chosenPhase = result.layouts[result.chosen].phase;
+        }
+        return result;
+    }
+    // Each trial is one radius and phase. Prefer the configured radius before
+    // widening the ring: a larger capacity alone does not imply healer coverage.
+    inline std::vector<std::vector<Point>> RingTrialPools(RingResult const& rings, unsigned maxPools = 4,
+        std::vector<unsigned>* layoutIds = nullptr)
+    {
+        if (layoutIds) layoutIds->clear();
+        std::vector<unsigned> order;
+        for (unsigned i = 0; i < rings.layouts.size(); ++i)
+            if (!rings.layouts[i].slots.empty()) order.push_back(i);
+        std::vector<std::vector<Point>> pools;
+        unsigned const limit = std::max<unsigned>(1, std::min(maxPools, MaxTrialPools));
+        for (unsigned i : order)
+        {
+            if (pools.size() >= limit) break;
+            pools.push_back(rings.layouts[i].slots);
+            if (layoutIds) layoutIds->push_back(i);
+        }
+        if (pools.empty()) pools.push_back({});
+        return pools;
+    }
+    inline unsigned RingCapacity(RingResult const& rings)
+    {
+        unsigned best = 0;
+        for (RingLayout const& layout : rings.layouts)
+            best = std::max<unsigned>(best, unsigned(layout.slots.size()));
+        return best;
+    }
 } }
