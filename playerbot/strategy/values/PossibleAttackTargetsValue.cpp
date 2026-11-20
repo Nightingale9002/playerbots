@@ -72,8 +72,8 @@ namespace
     std::mutex priorityMutex;
     std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
     std::map<uint32, bool> noThreatWaitByEntry;
-    time_t priorityLoadedAt = 0;
     std::map<uint32, targetpolicy::IgnoreMode> ignoreByEntry;
+    time_t priorityLoadedAt = 0;
     bool priorityLoadTried = false;
 
     // ===========================================================================
@@ -400,8 +400,8 @@ namespace
 
         std::map<uint32, int32> loaded;
         std::map<uint32, bool> loadedThreat;
-        do
         std::map<uint32, targetpolicy::IgnoreMode> loadedIgnore;
+        do
         {
             Field* fields = results->Fetch();
             uint32 entry = fields[0].GetUInt32();
@@ -421,9 +421,9 @@ namespace
             }
             loaded[entry] = std::max(0, priority);
             loadedThreat[entry] = fields[2].GetBool() || legacySix;
-        } while (results->NextRow());
             if (ignore)
                 loadedIgnore[entry] = targetpolicy::IgnoreMode(ignore);
+        } while (results->NextRow());
 
         // [站长口径 2026-10-18] "应该给每个变化加日志"：人工表每次增 / 改 / 删都单独记一行
         //   （首次加载会把整张表当"0 -> 新值"记一遍，之后只有真变了才记）。
@@ -451,8 +451,8 @@ namespace
                 sLog.outString("[PRIO-THREAT] entry=%u no_threat_wait=%u", rule.first, uint32(rule.second));
         priorityByEntry.swap(loaded);
         noThreatWaitByEntry.swap(loadedThreat);
-        sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
         ignoreByEntry.swap(loadedIgnore);
+        sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
     }
 
     // 0 = 表里没有这只怪（调用方继续走启发式）
@@ -521,11 +521,11 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, c
     return true;
 }
 
-
 bool PossibleAttackTargetsValue::SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore)
 {
     if (!entry || !targetpolicy::ValidIgnore(unsigned(ignore)))
         return false;
+
     LoadPriorityTargets();
     std::scoped_lock lock(priorityMutex);
     if (!HasMigratedPriority(entry))
@@ -537,11 +537,11 @@ bool PossibleAttackTargetsValue::SetIgnoreMode(uint32 entry, targetpolicy::Ignor
     if (!persisted)
         return false;
 
-    return true;
     if (ignore == targetpolicy::IgnoreMode::None)
         ignoreByEntry.erase(entry);
     else
         ignoreByEntry[entry] = ignore;
+    return true;
 }
 
 std::list<ObjectGuid> PossibleAttackTargetsValue::Calculate()
@@ -1028,7 +1028,6 @@ int32 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
     return ObservedPriorityRankFor(target);
 }
 
-bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT)
@@ -1040,6 +1039,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
     return found == ignoreByEntry.end() ? targetpolicy::IgnoreMode::None : found->second;
 }
 
+bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     return targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot));
