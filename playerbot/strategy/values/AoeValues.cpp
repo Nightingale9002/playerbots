@@ -4,6 +4,7 @@
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/EncounterSpreadPolicy.h"
 #include "HazardsValue.h"
 
 // [crash-fix 2026-10-19] 召唤物扫描用（AnyUnfriendlyUnitInObjectRangeCheck / UnitListSearcher）
@@ -96,7 +97,8 @@ namespace
                 continue;
 
             // 火焰花环特例：与 HasAreaDebuffValue 保持一致（"the raid blows up" 那种不该乱跑）
-            if (spellProto->Id == 29946 || spellProto->Id == 29882)
+            if (spellProto->Id == 29946 || spellProto->Id == 29882
+                || !ai::spread::AvoidGroundSpell(bot->GetMapId(),spellProto->Id))
                 continue;
 
             // 正面效果（奉献、治疗之泉、我方放的地板）不算敌方 AOE
@@ -248,7 +250,8 @@ bool HasAreaDebuffValue::Calculate()
             continue;
         
         // I will not move when flame wreath is cast or the raid blows up
-        if (spellProto->Id == 29946 || spellProto->Id == 29882)
+        if (spellProto->Id == 29946 || spellProto->Id == 29882
+            || !ai::spread::AvoidGroundSpell(checkTarget->GetMapId(),spellProto->Id))
             continue;
 
         if (IsPositiveEffect(spellProto, go->GetEffIndex()))

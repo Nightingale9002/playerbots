@@ -152,15 +152,28 @@ namespace ai { namespace spread {
         float backlineDistance;
         uint32 priorityAdd;
         float addRadius;
+        uint32 backlineEscapeSpell = 0;
+        bool rangedAddsInRange = false;
+        uint32 ignoredGroundSpell = 0;
+        uint32 meleeGroundSpell = 0;
     };
 
     inline CombatRule const* CombatRules(size_t& count)
     {
         static CombatRule const rules[] = {
-            {532u, 16524u, true, 184517u, 35.0f, 17167u, 100.0f},
+            {532u, 16524u, true, 184517u, 35.0f, 17167u, 100.0f, 29973u, true, 29951u, 29951u},
         };
         count = sizeof(rules) / sizeof(rules[0]);
         return rules;
+    }
+
+    inline bool AvoidGroundSpell(uint32 mapId,uint32 spell)
+    {
+        size_t count=0;
+        auto const* rules=CombatRules(count);
+        for (size_t i=0;i<count;++i)
+            if (rules[i].mapId==mapId && rules[i].ignoredGroundSpell==spell) return false;
+        return true;
     }
 
     // Encounter movement constraints share the same policy bindings as position

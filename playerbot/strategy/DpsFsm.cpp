@@ -18336,22 +18336,58 @@ namespace ai
         Unit* boss=encounteradds::PolicyBoss(bot);
         if (!boss || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
         static std::mutex mutex;
-        static std::map<std::tuple<uint32,uint32,uint32>,ObjectGuid> focuses;
+        static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
         uint32 priorityAdd=0;
+        bool inRangeOnly=false;
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
         for (size_t i=0;i<combatCount;++i)
             if (combat[i].mapId==bot->GetMapId() && combat[i].entry==boss->GetEntry()
-                && combat[i].priorityAdd) priorityAdd=combat[i].priorityAdd;
-        auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId());
+                && combat[i].priorityAdd)
+            {
+                priorityAdd=combat[i].priorityAdd;
+                inRangeOnly=combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
+            }
+        std::vector<std::pair<float,float>> attackRanges;
+        if (inRangeOnly)
+            for (auto const& known : bot->GetSpellMap())
+            {
+                if (known.second.state==PLAYERSPELL_REMOVED || known.second.disabled) continue;
+                SpellEntry const* spell=sServerFacade.LookupSpellInfo(known.first);
+                if (!spell || IsPassiveSpell(spell) || IsPositiveSpell(spell) || IsAreaOfEffectSpell(spell)
+                    || (!SpellHasDirectDamage(spell) && !SpellHasPeriodicDamage(spell))) continue;
+                SpellRangeEntry const* range=sServerFacade.LookupSpellRangeEntry(spell->rangeIndex);
+                if (!range || range->maxRange<=0 || (range->Flags & SPELL_RANGE_FLAG_MELEE)) continue;
+                float maximum=range->maxRange;
+                if (spell->HasAttribute(SPELL_ATTR_USES_RANGED_SLOT))
+                    if (Item* weapon=bot->GetWeaponForAttack(RANGED_ATTACK))
+                        maximum*=weapon->GetProto()->RangedModRange*.01f;
+                if (Player* owner=bot->GetSpellModOwner())
+                    owner->ApplySpellMod(spell->Id,SPELLMOD_RANGE,maximum);
+                attackRanges.emplace_back(range->minRange,maximum);
+            }
+        auto reachable = [&](Unit* add)
+        {
+            if (!PossibleAttackTargetsValue::AllowsTarget(add,bot)) return false;
+            if (!inRangeOnly) return true;
+            if (!bot->IsWithinLOSInMap(add,true)) return false;
+            // Range is per actor and per learned offensive spell. Do not select
+            // a distant add merely because another party member can reach it.
+            float const distance=bot->GetDistance(add);
+            for (auto const& range : attackRanges)
+                if (distance>=range.first && distance<=range.second) return true;
+            return false;
+        };
+        auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId(),
+            inRangeOnly ? bot->GetGUIDLow() : 0u);
         {
             std::lock_guard<std::mutex> lock(mutex);
             Unit* old=bot->GetMap()->GetUnit(focuses[key]);
             auto const oldRange=encounteradds::Inspect(old);
             if (oldRange.urgent && oldRange.anchor==boss && bot->CanAttack(old)
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(old,bot)
-                && (!priorityAdd || old->GetEntry()==priorityAdd)) pick=old;
+                && (!priorityAdd || old->GetEntry()==priorityAdd) && reachable(old)) pick=old;
             if (!pick)
             {
                 float nearest=0;
@@ -18362,7 +18398,7 @@ namespace ai
                     auto const range=encounteradds::Inspect(add);
                     if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
-                        || (priorityAdd && add->GetEntry()!=priorityAdd)) continue;
+                        || (priorityAdd && add->GetEntry()!=priorityAdd) || !reachable(add)) continue;
                     if (!pick || range.distance<nearest || (range.distance==nearest && add->GetObjectGuid()<pick->GetObjectGuid()))
                     { pick=add; nearest=range.distance; }
                 }
@@ -18370,6 +18406,13 @@ namespace ai
             }
         }
         if (!pick) pick=boss;
+        if (IsMeleeSpec(m->spec))
+        {
+            partypos::Slot dodge;
+            bool affected=false;
+            (void)ai::encounterposition::mechanics::MeleeGroundSlot(bot,dodge,&affected);
+            if (affected) pick=boss;
+        }
         if (Unit* marked=encountertactics::ManualFocus(bot)) pick=marked;
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
         Unit* previous=bot->GetVictim();

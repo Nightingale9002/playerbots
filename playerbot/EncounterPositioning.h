@@ -26,6 +26,7 @@
 #include "playerbot/BossPullGeometry.h"
 #include "playerbot/ExplosionMovementPolicy.h"
 #include "AI/BaseAI/CreatureAI.h"
+#include "Entities/DynamicObject.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
 #include "Spells/SpellMgr.h"
@@ -210,7 +211,7 @@ namespace ai
                 movement.MovebyPath(path);
                 if (face) movement.SetFacing(face);
                 movement.SetWalk(false);
-                movement.Launch();
+                if (!movement.Launch()) return false;
                 bot->GetMotionMaster()->AdoptBotSpline();
                 return true;
             }
@@ -585,6 +586,18 @@ namespace ai
                     States().erase(guid);
                     return;
                 }
+                size_t combatCount=0;
+                auto const* combat=ai::spread::CombatRules(combatCount);
+                for (size_t i=0;i<combatCount;++i)
+                    if (combat[i].mapId==bot->GetMapId() && combat[i].entry==boss->GetEntry()
+                        && combat[i].backlineEscapeSpell)
+                    {
+                        // This encounter uses its shared backline destination,
+                        // not a separate radial escape/return slot.
+                        std::lock_guard<std::mutex> lock(Mutex());
+                        States().erase(guid);
+                        return;
+                    }
                 uint32 const entry = boss->GetEntry();
                 uint32 const spell = entry == 16524 ? 29973 : 30852;
                 // The active tank keeps Prince in place; Enfeeble must still win
@@ -705,20 +718,128 @@ namespace ai
                 return true;
             }
 
-            // 音爆窗口内允许打断读条（保命移动）；inside_safe 的微调仍不打断读条。
+            inline bool DoorBacklineSlot(Player* bot, partypos::Slot& out, bool escapeOnly=false);
+
+            // A ground spell may be sidestepped only while remaining in the
+            // encounter target's melee reach. Failure leaves target selection
+            // free to attack that target instead of chasing an add through it.
+            inline bool MeleeGroundSlot(Player* bot, partypos::Slot& out, bool* affected=nullptr)
+            {
+                if (affected) *affected = false;
+                PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+                if (!ai || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
+                    || PlayerbotAI::IsHeal(bot) || (!PlayerbotAI::IsTank(bot) && !ai->IsMelee(bot))) return false;
+                auto* objects = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los");
+                if (!objects) return false;
+                size_t count = 0;
+                auto const* rules = ai::spread::CombatRules(count);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    auto const& rule = rules[i];
+                    if (rule.mapId != bot->GetMapId() || !rule.meleeGroundSpell) continue;
+                    auto& store = bot->GetMap()->GetObjectsStore();
+                    for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                    {
+                        Creature* boss = it->second;
+                        if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(bot, boss)) continue;
+                        struct Circle { float x, y, z, radius; };
+                        std::vector<Circle> circles;
+                        for (ObjectGuid const& guid : objects->Get())
+                        {
+                            DynamicObject* ground = bot->GetMap()->GetDynamicObject(guid);
+                            if (!ground || !ground->IsInWorld() || ground->GetMap() != bot->GetMap()
+                                || ground->GetSpellId() != rule.meleeGroundSpell || !ground->GetDuration()) continue;
+                            float const radius = ground->GetRadius() + bot->GetCombatReach();
+                            if (!(radius > 0.0f) || !std::isfinite(radius)
+                                || !std::isfinite(ground->GetPositionX()) || !std::isfinite(ground->GetPositionY())
+                                || !std::isfinite(ground->GetPositionZ())) continue;
+                            circles.push_back({ground->GetPositionX(), ground->GetPositionY(), ground->GetPositionZ(), radius});
+                        }
+                        // PersistentAreaAura uses 3D combat-reach distance. The
+                        // same sphere test keeps other floors out of this plan.
+                        auto safe = [&](ai::spread::Point const& point)
+                        {
+                            for (Circle const& circle : circles)
+                            {
+                                float const dx = point.x - circle.x, dy = point.y - circle.y, dz = point.z - circle.z;
+                                if (dx * dx + dy * dy + dz * dz <= circle.radius * circle.radius) return false;
+                            }
+                            return true;
+                        };
+                        ai::spread::Point const current = ai::spread::At(bot);
+                        if (safe(current)) continue;
+                        if (affected) *affected = true;
+                        float const reach = bot->GetCombinedCombatReach(boss, true);
+                        float const reachSq = reach * reach;
+                        auto inMelee = [&](ai::spread::Point const& point)
+                        {
+                            float const dx = point.x - boss->GetPositionX(), dy = point.y - boss->GetPositionY();
+                            float const dz = point.z - boss->GetPositionZ();
+                            return std::isfinite(point.z) && dx * dx + dy * dy + dz * dz < reachSq;
+                        };
+                        if (!(reach > 0.0f) || !inMelee(current)) return false;
+                        out.guid = bot->GetGUIDLow();
+                        out.role = partypos::RoleOf(bot, boss);
+                        out.x = current.x; out.y = current.y; out.z = current.z;
+                        std::vector<ai::spread::Point> candidates;
+                        float const bearing = std::atan2(current.y - boss->GetPositionY(), current.x - boss->GetPositionX());
+                        for (uint32 direction = 0; direction < 16; ++direction)
+                        {
+                            float const angle = bearing + float(direction) * float(M_PI) / 8.0f;
+                            ai::spread::Point point;
+                            point.x = boss->GetPositionX() + reach * 0.9f * std::cos(angle);
+                            point.y = boss->GetPositionY() + reach * 0.9f * std::sin(angle);
+                            point.z = boss->GetPositionZ();
+                            if (!partypos::TerrainOK(bot->GetMap(), boss->GetPositionZ(), point.x, point.y, point.z)
+                                || !inMelee(point) || !safe(point)
+                                || !partypos::SlotHasLosTo(boss, bot->GetMap(), point.x, point.y, point.z)) continue;
+                            candidates.push_back(point);
+                        }
+                        std::sort(candidates.begin(), candidates.end(), [&](ai::spread::Point const& a, ai::spread::Point const& b)
+                        { return ai::spread::Distance(current, a) < ai::spread::Distance(current, b); });
+                        for (ai::spread::Point const& point : candidates)
+                        {
+                            Movement::PointsArray path;
+                            float length = 0.0f;
+                            if (!ai::spread::Route(bot, point, path, length, 0.5f)) continue;
+                            bool withinReach = true;
+                            for (auto const& node : path)
+                            {
+                                ai::spread::Point routePoint;
+                                routePoint.x = node.x; routePoint.y = node.y; routePoint.z = node.z;
+                                if (!inMelee(routePoint)) { withinReach = false; break; }
+                            }
+                            if (!withinReach) continue;
+                            ai::spread::Point end;
+                            end.x = path.back().x; end.y = path.back().y; end.z = path.back().z;
+                            if (!safe(end)) continue;
+                            out.x = end.x; out.y = end.y; out.z = end.z;
+                            return true;
+                        }
+                        // No admissible sidestep: keep swinging from the current
+                        // melee position. The caller observes affected=true.
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Emergency movement may interrupt casting; routine adjustments do not.
             inline bool MurmurMayMoveWhileCasting(Player* bot)
             {
                 if (!bot) return false;
+                partypos::Slot slot;
+                if (DoorBacklineSlot(bot,slot,true)) return true;
+                if (MeleeGroundSlot(bot,slot)) return true;
                 std::lock_guard<std::mutex> lock(Mutex());
                 auto it = States().find(bot->GetGUIDLow());
                 return it != States().end() && (it->second.boom || it->second.returning);
             }
 
-            inline bool DoorBacklineSlot(Player* bot, partypos::Slot& out)
+            inline bool DoorBacklineSlot(Player* bot, partypos::Slot& out, bool escapeOnly)
             {
                 PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-                if (!ai || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
-                    || PlayerbotAI::IsTank(bot) || (!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot))) return false;
+                if (!ai || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()) return false;
                 size_t count = 0;
                 auto const* rules = ai::spread::CombatRules(count);
                 for (size_t i = 0; i < count; ++i)
@@ -733,12 +854,17 @@ namespace ai
                     {
                         Creature* boss = it->second;
                         if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(bot, boss)) continue;
+                        bool const escape=rule.backlineEscapeSpell
+                            && partypos::LiveMechanicCast(boss,rule.backlineEscapeSpell);
+                        bool const backline=!PlayerbotAI::IsTank(bot)
+                            && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot));
+                        if ((escapeOnly && !escape) || (!backline && !escape)) continue;
                         float const dx = door->GetPositionX() - boss->GetPositionX();
                         float const dy = door->GetPositionY() - boss->GetPositionY();
                         float const length = std::sqrt(dx * dx + dy * dy);
                         if (length <= 0.01f) return false;
                         out.guid = bot->GetGUIDLow();
-                        out.role = PlayerbotAI::IsHeal(bot) ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
+                        out.role = partypos::RoleOf(bot,boss);
                         out.x = boss->GetPositionX() + dx * rule.backlineDistance / length;
                         out.y = boss->GetPositionY() + dy * rule.backlineDistance / length;
                         out.z = bot->GetMap()->GetHeight(out.x, out.y, boss->GetPositionZ() + 2.0f, true);
@@ -751,13 +877,15 @@ namespace ai
             inline bool MechanicActive(Player* bot)
             {
                 partypos::Slot slot;
-                return MurmurActive(bot) || DoorBacklineSlot(bot, slot);
+                return DoorBacklineSlot(bot, slot, true) || MeleeGroundSlot(bot, slot)
+                    || MurmurActive(bot) || DoorBacklineSlot(bot, slot);
             }
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
-                // Explosion escape/return slots always take precedence over the
-                // normal door-facing backline; movement constraints still apply.
+                // Emergency backline escape wins over a local melee sidestep.
+                // Movement constraints still apply above every mechanic slot.
+                if (DoorBacklineSlot(bot, out, true) || MeleeGroundSlot(bot, out)) return true;
                 return MurmurActive(bot) ? MurmurSlot(bot, out) : DoorBacklineSlot(bot, out);
             }
 

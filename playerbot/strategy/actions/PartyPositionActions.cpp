@@ -82,6 +82,15 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         if (std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) <= 0.5f)
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
+        if (!ai->CanMove()) return false;
+        G3D::Vector3 const destination(slot.x,slot.y,slot.z);
+        if (!bot->movespline->Finalized()
+            && (bot->movespline->FinalDestination()-destination).squaredLength()<=0.25f) return true;
+        // Mechanic planners validate mmap routes. Execute the shared route
+        // directly instead of sending the point through ordinary travel logic.
+        ai::spread::Point goal;
+        goal.x=slot.x; goal.y=slot.y; goal.z=slot.z;
+        return encounterposition::mechanics::MoveToPoint(bot,goal,nullptr,0.5f);
     }
     else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;
