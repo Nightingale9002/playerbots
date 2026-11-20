@@ -16,6 +16,7 @@ namespace ai
         static bool IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC);
         static bool HasBreakableCC(Unit* target, Player* player);
         static bool HasUnBreakableCC(Unit* target, Player* player);
+        static bool IsImmuneToDamage(Unit* target, Player* player);
 
         // [pull 2026-10-18 站长口径] 坦克开怪目标的"同一层 + 可达"判据（多楼层副本防选到另一层的怪）：
         //   便宜判据：同图/同副本实例 + |Δz| ≤ AiPlayerbot.PullSameLevelZDistance（+ requireLos 时的 LOS）；
@@ -106,7 +107,6 @@ namespace ai
         bool IsInstanceTankGateActive() const;
         bool IsAllowedForNonTank(Unit* target) const;
 
-        static bool IsImmuneToDamage(Unit* target, Player* player);
         static bool HasIgnoreCCRti(Unit* target, Player* player);
         static bool IsTapped(Unit* target, Player* player);
         static bool IsCcTarget(Unit* attacker, Player* player);

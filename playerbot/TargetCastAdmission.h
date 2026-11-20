@@ -37,7 +37,29 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
-        if (disruption && !encountertactics::InterruptAllowed(target)) return false;
+        if (disruption)
+        {
+            bool const allowed = encountertactics::InterruptAllowed(target);
+            if (std::getenv("BOT_KARA_AUDIT"))
+            {
+                size_t count = 0;
+                auto const* rules = spread::InterruptTimingRules(count);
+                for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                    if (Spell* cast = target->GetCurrentSpell(type))
+                    {
+                        if (cast->getState() != SPELL_STATE_CASTING && cast->getState() != SPELL_STATE_CHANNELING)
+                            continue;
+                        for (size_t i = 0; i < count; ++i)
+                            if (rules[i].mapId == target->GetMapId() && rules[i].entry == target->GetEntry()
+                                && rules[i].spell == cast->m_spellInfo->Id)
+                                sLog.outError("[ENCOUNTER-INTERRUPT] tick=%u inst=%u bot=%u caster=%u spell=%u target=%u targetSpell=%u state=%u remaining=%u allowed=%u direct=%u",
+                                    WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), caster->GetGUIDLow(),
+                                    spell->Id, target->GetGUIDLow(), cast->m_spellInfo->Id, uint32(cast->getState()),
+                                    cast->GetCastedTime(), uint32(allowed), uint32(direct));
+                    }
+            }
+            if (!allowed) return false;
+        }
         if (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
             PlayerbotAI::IsTank(bot), direct || taunt)) return false;
         if (wizardofoz::ReservedLion(bot, target))

@@ -18219,6 +18219,7 @@ namespace ai
             || (bot->GetDistance(target) < range - 0.5f && bot->IsWithinLOSInMap(target, true))) return false;
         struct ReachMechanic : ReachSpellAction
         {
+            using MovementAction::isPossible;
             Unit* target;
             ReachMechanic(PlayerbotAI* ai, Unit* target) : ReachSpellAction(ai), target(target) {}
             Unit* GetTarget() override { return target; }

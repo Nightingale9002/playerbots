@@ -67,6 +67,18 @@ namespace simmechanic
                 boss ? boss->getThreatManager().getThreat(bot) : 0.0f, target ? target->GetEntry() : 0, target ? target->GetGUIDLow() : 0,
                 uint32(bot->IsMoving()), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             auto& objects = bot->GetMap()->GetObjectsStore();
+            if (bot->GetGroup() && bot->GetGroup()->GetLeaderGuid() == bot->GetObjectGuid())
+                for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+                {
+                    Creature* add = it->second;
+                    if (add && add->IsInWorld() && add->GetEntry() == 17167)
+                        sLog.outError("[KARA-ADD] tick=%u inst=%u observer=%u entry=%u guid=%u alive=%u hp=%u maxhp=%u banished=%u victim=%u x=%.3f y=%.3f z=%.3f",
+                            WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), add->GetEntry(), add->GetGUIDLow(),
+                            uint32(add->IsAlive()), add->GetHealth(), add->GetMaxHealth(),
+                            uint32(ai::PossibleAttackTargetsValue::IsImmuneToDamage(add, bot)),
+                            add->GetVictim() ? add->GetVictim()->GetGUIDLow() : 0,
+                            add->GetPositionX(), add->GetPositionY(), add->GetPositionZ());
+                }
             for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
             {
                 Creature* flare = it->second;
@@ -229,11 +241,20 @@ namespace simmechanic
         bot->GetMotionMaster()->MoveIdle();
     }
 
+    inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
+    {
+        if (!creature || creature->GetMapId() != 532 || boss != 16524) return false;
+        CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
+        uint32 const entry = data ? data->id : creature->GetEntry();
+        // Aran's original blizzard target and eight teleport/berserk actors.
+        return entry == 17161 || (entry >= 17168 && entry <= 17175);
+    }
+
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
         bool const raid = map == 532 && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL
-            && (onlyBoss == 16457 || onlyBoss == 15691);
+            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524);
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
             return "mechanic stage requires five dungeon members or ten supported Karazhan members";
@@ -287,7 +308,7 @@ namespace simmechanic
             } while (spawns->NextRow());
             std::vector<Creature*> creatures;
             Creature* preserved=nullptr;
-            uint32 kept=0,removed=0;
+            uint32 kept=0,removed=0,helpers=0;
             auto& store=instance->GetObjectsStore();
             for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
             {
@@ -297,21 +318,24 @@ namespace simmechanic
                 CreatureData const* data=sObjectMgr.GetCreatureData(creature->GetDbGuid());
                 if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
                 { preserved=creature; ++kept; }
+                else if (creature->IsAlive() && NativeEncounterHelper(creature, onlyBoss)) ++helpers;
             }
             if (!kept) return "pre-entry clean pending original spawn update; no teleport";
             if (kept!=1) return "pre-entry clean requires exactly one original living boss";
             for (Creature* creature : creatures)
-                if (creature!=preserved && creature->IsAlive()) { creature->ForcedDespawn(); ++removed; }
+                if (creature!=preserved && creature->IsAlive() && !NativeEncounterHelper(creature, onlyBoss))
+                { creature->ForcedDespawn(); ++removed; }
             uint32 residual=0;
             for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
-                if (it->second && it->second!=preserved && it->second->IsAlive()) ++residual;
+                if (it->second && it->second!=preserved && it->second->IsAlive()
+                    && !NativeEncounterHelper(it->second, onlyBoss)) ++residual;
             if (residual || !preserved->IsAlive()) return "pre-entry clean refuses residual creatures or missing living boss; no teleport";
             if (removed) return "pre-entry clean pending original spawn update; no teleport";
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
                 return "pre-entry clean instance binding failed";
             prepared.erase(leader->GetGUIDLow());
-            sLog.outError("[BOSS-PREENTRY-CLEAN] leader=%u map=%u inst=%u players=0 boss=%u kept=%u removed=%u beforeTeleport=1",
-                leader->GetGUIDLow(),map,instance->GetInstanceId(),onlyBoss,kept,removed);
+            sLog.outError("[BOSS-PREENTRY-CLEAN] leader=%u map=%u inst=%u players=0 boss=%u kept=%u removed=%u helpers=%u beforeTeleport=1",
+                leader->GetGUIDLow(),map,instance->GetInstanceId(),onlyBoss,kept,removed,helpers);
         }
         for (Player* member : members)
         {
@@ -808,24 +832,30 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 return "roomclear requires an instanced map532 actor and the boss entry to keep";
             uint32 const keep = uint32(atoi(args[3].c_str()));
             if (!keep) return "roomclear requires a positive boss entry";
+            if (bot->IsInCombat()) return "roomclear refuses an active fight";
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource())
+                        if (member->IsInMap(bot) && member->IsInCombat()) return "roomclear refuses an active party fight";
             Map* map = bot->GetMap();
-            uint32 removed = 0, residual = 0, kept = 0;
+            uint32 removed = 0, residual = 0, kept = 0, helpers = 0;
             auto& store = map->GetObjectsStore();
             for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             {
                 Creature* c = it->second;
                 if (!c || !c->IsAlive()) continue;
                 if (c->GetEntry() == keep) { ++kept; continue; }
+                if (NativeEncounterHelper(c, keep)) { ++helpers; continue; }
                 c->ForcedDespawn();
                 ++removed;
             }
             for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             {
                 Creature* c = it->second;
-                if (c && c->IsAlive() && c->GetEntry() != keep) ++residual;
+                if (c && c->IsAlive() && c->GetEntry() != keep && !NativeEncounterHelper(c, keep)) ++residual;
             }
-            sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u",
-                bot->GetInstanceId(), keep, kept, removed, residual);
+            sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u helpers=%u",
+                bot->GetInstanceId(), keep, kept, removed, residual, helpers);
             return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss";
         }
         if (mode == "scriptspawn")
