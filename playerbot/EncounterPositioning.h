@@ -21,6 +21,8 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/BossPullGeometry.h"
+#include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
@@ -41,6 +43,90 @@ namespace ai
             bool ownsPosition = false;
             bool consumesTick = false;
         };
+
+        // Both ordinary seating and a mechanic's return use the same boss-first
+        // admission. Never infer boss arrival from the tank reaching its seat.
+        inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, Unit* boss,
+            ai::spread::Point const& seat, ai::spread::Profile const& profile,
+            MovementOwner owner, uint32& moveAt, uint32& logAt)
+        {
+            using namespace ai::spread;
+            if (!ai || !bot || !boss) return false;
+            bool const aggro = boss->GetVictim() == bot;
+            MovementGenerator const* movement = boss->GetMotionMaster()->GetCurrent();
+            ChaseMovementGenerator const* chase = movement && movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
+                ? static_cast<ChaseMovementGenerator const*>(movement) : nullptr;
+            bool const follows = chase && chase->GetCurrentTarget() == bot;
+            BossPullGoal const goal = BossPullDestination(At(boss), At(bot), profile.center, seat,
+                profile.bossTolerance, profile.geometry.arrivalTolerance,
+                follows ? chase->GetTargetDistance(*boss, false) : 0.0f,
+                follows ? chase->GetTargetDistance(*boss, true) : 0.0f,
+                aggro, boss->IsMoving() && !boss->movespline->Finalized(),
+                boss->IsNonMeleeSpellCasted(false, false, true));
+            uint32 const now = WorldTimer::getMSTime();
+            auto trace = [&](char const* reason)
+            {
+                if (logAt && WorldTimer::getMSTimeDiff(logAt, now) < 2000) return;
+                logAt = now ? now : 1;
+                sLog.outError("[BOSS-PULL] tank=%u inst=%u entry=%u phase=%s bossError=%.3f tolerance=%.3f boss=(%.3f,%.3f,%.3f) center=(%.3f,%.3f,%.3f) tank=(%.3f,%.3f,%.3f) goal=(%.3f,%.3f,%.3f)",
+                    bot->GetGUIDLow(), bot->GetInstanceId(), boss->GetEntry(), reason, goal.error, profile.bossTolerance,
+                    boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(),
+                    profile.center.x, profile.center.y, profile.center.z,
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), goal.point.x, goal.point.y, goal.point.z);
+            };
+            if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+            if (goal.phase == BossPullPhase::Wait)
+            {
+                trace(!aggro ? "wait-aggro" : !follows ? "wait-chase" : "wait-boss");
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                bot->GetMotionMaster()->HoldBotPosition(owner);
+                return false;
+            }
+            Point destination = goal.point;
+            destination.footprint = bot->GetObjectBoundingRadius();
+            bot->UpdateGroundPositionZ(destination.x, destination.y, destination.z);
+            if (Distance(At(bot), destination) <= profile.geometry.arrivalTolerance)
+            {
+                trace(goal.phase == BossPullPhase::Seat ? "seated" : "wait-follow");
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                bot->GetMotionMaster()->HoldBotPosition(owner);
+                return goal.phase == BossPullPhase::Seat;
+            }
+            if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            G3D::Vector3 const end(destination.x, destination.y, destination.z);
+            if (bot->IsMoving() && !bot->movespline->Finalized()
+                && (bot->movespline->FinalDestination() - end).squaredLength()
+                    <= profile.geometry.arrivalTolerance * profile.geometry.arrivalTolerance)
+                return false;
+            if (bot->IsMoving() && moveAt && WorldTimer::getMSTimeDiff(moveAt, now) < 1000) return false;
+            Movement::PointsArray path;
+            float cost = 0;
+            char const* failure = "route-denied";
+            auto hold = [&]()
+            {
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                bot->GetMotionMaster()->HoldBotPosition(owner);
+            };
+            if (!Route(bot, destination, path, cost, profile.geometry.arrivalTolerance, &failure))
+            { trace(failure); hold(); return false; }
+            if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
+            { trace("pullback-denied"); hold(); return false; }
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+            trace(goal.phase == BossPullPhase::Seat ? "to-seat"
+                : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
+            moveAt = now ? now : 1;
+            bot->GetMotionMaster()->Clear(false, true);
+            bot->GetMotionMaster()->MoveIdle();
+            bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+            Movement::MoveSplineInit spline(*bot);
+            spline.MovebyPath(path);
+            spline.SetFacing(boss);
+            spline.SetWalk(true);
+            spline.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
+            spline.Launch();
+            bot->GetMotionMaster()->AdoptBotSpline();
+            return false;
+        }
 
         // ===================================================================
         // 共享脚手架：所有 Boss 位置机制只写"参数 + 行为函数"。
@@ -187,7 +273,7 @@ namespace ai
             struct MaidenTrip
             {
                 ObjectGuid boss, driver, healer;
-                uint32 instance = 0, started = 0, moveAt = 0;
+                uint32 instance = 0, started = 0, moveAt = 0, pullLogAt = 0;
                 bool phase = false, handled = false, returning = false, waiting = false;
                 ai::spread::Point visit, home;
             };
@@ -288,21 +374,26 @@ namespace ai
                         bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
                         WorldTimer::getMSTimeDiff(trip.started, now), uint32(healer && healer->IsAlive()));
                 }
-                ai::spread::Point const& goal = trip.returning ? trip.home : trip.visit;
+                if (trip.returning)
+                {
+                    ai::spread::Point seat;
+                    ai::spread::Profile profile;
+                    if (!ai::spread::Slot(bot, seat, profile)) return true;
+                    if (!DriveBossToPoint(ai, bot, maiden, seat, profile, MovementOwner::Mechanic,
+                        trip.moveAt, trip.pullLogAt)) return true;
+                    sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
+                        bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
+                        WorldTimer::getMSTimeDiff(trip.started, now));
+                    trip.healer.Clear();
+                    trip.driver.Clear();
+                    trip.returning = false;
+                    trip.waiting = false;
+                    return false;
+                }
+                ai::spread::Point const& goal = trip.visit;
                 if (ai::spread::Distance(ai::spread::At(bot), goal) <= 1.0f)
                 {
                     if (bot->IsMoving()) ai->StopMoving();
-                    if (trip.returning)
-                    {
-                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
-                            bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
-                            WorldTimer::getMSTimeDiff(trip.started, now));
-                        trip.healer.Clear();
-                        trip.driver.Clear();
-                        trip.returning = false;
-                        trip.waiting = false;
-                        return false;
-                    }
                     if (!trip.waiting)
                     {
                         trip.waiting = true;
@@ -527,6 +618,19 @@ namespace ai
             ai::spread::Point destination;
             ai::spread::Profile profile;
             if (!ai::spread::Slot(bot,destination,profile)) return false;
+            if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst)
+            {
+                auto team = ai::spread::FindTeam(bot);
+                ObjectGuid bossGuid;
+                if (team)
+                {
+                    std::lock_guard<std::mutex> lock(team->mutex);
+                    bossGuid = ObjectGuid(team->plan.gate.scope.boss);
+                }
+                Unit* boss = bossGuid.IsEmpty() ? nullptr : bot->GetMap()->GetCreature(bossGuid);
+                DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt);
+                return false;
+            }
             if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Seat)) return false;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
             auto trace=[&](char const* reason)

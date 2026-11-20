@@ -1,0 +1,73 @@
+#pragma once
+
+#include "SpreadGeometry.h"
+
+namespace ai { namespace spread {
+    enum class BossPullPhase { Wait, Guide, Settle, Seat };
+    struct BossPullGoal
+    {
+        BossPullPhase phase = BossPullPhase::Wait;
+        Point point;
+        float error = 0;
+    };
+
+    // Pure geometry. The caller supplies the live chase generator's stopping
+    // and re-chase distances, and performs terrain/path/admission checks.
+    inline BossPullGoal BossPullDestination(Point boss, Point tank, Point center, Point seat,
+        float bossTolerance, float arrivalTolerance, float stopDistance, float chaseDistance,
+        bool hasAggro, bool bossMoving, bool bossCasting)
+    {
+        BossPullGoal result;
+        result.point = tank;
+        result.error = Distance(boss, center);
+        if (!hasAggro || !std::isfinite(result.error) || !std::isfinite(stopDistance)
+            || !std::isfinite(chaseDistance) || stopDistance <= 0 || chaseDistance <= 0
+            || !std::isfinite(bossTolerance) || bossTolerance <= 0
+            || !std::isfinite(arrivalTolerance) || arrivalTolerance <= 0)
+            return result;
+        if (bossMoving)
+        {
+            // A chase that has started must finish at center. Use its current
+            // boss-to-tank direction to compensate the real stopping distance;
+            // don't keep the farther endpoint that was needed to START chase.
+            float const dx = tank.x - boss.x, dy = tank.y - boss.y;
+            float const length = std::hypot(dx, dy);
+            if (length < 0.01f) return result;
+            result.point = center;
+            result.point.x += dx / length * stopDistance;
+            result.point.y += dy / length * stopDistance;
+            result.phase = result.error <= bossTolerance ? BossPullPhase::Settle : BossPullPhase::Guide;
+            return result;
+        }
+        if (result.error > bossTolerance)
+        {
+            float const dx = center.x - boss.x, dy = center.y - boss.y;
+            float const length = std::hypot(dx, dy);
+            if (length < 0.01f || bossCasting) return result;
+            // Stand beyond center. If the stopped boss is still inside its
+            // chase hysteresis, first step far enough to trigger a new chase.
+            float const offset = std::max(stopDistance, chaseDistance + arrivalTolerance - length);
+            result.point = center;
+            result.point.x += dx / length * offset;
+            result.point.y += dy / length * offset;
+            result.phase = BossPullPhase::Guide;
+            return result;
+        }
+        // Boss has stopped at its point; only now may the tank take its seat.
+        // Preserve the seat bearing while keeping its full arrival disk inside
+        // the boss's re-chase sphere, including residual boss-center error.
+        float const radius = chaseDistance - result.error - arrivalTolerance;
+        if (radius <= arrivalTolerance) return result;
+        float const dx = seat.x - center.x, dy = seat.y - center.y;
+        float const length = std::hypot(dx, dy);
+        result.point = center;
+        if (length > 0.01f)
+        {
+            float const scale = std::min(1.0f, radius / length);
+            result.point.x += dx * scale;
+            result.point.y += dy * scale;
+        }
+        result.phase = BossPullPhase::Seat;
+        return result;
+    }
+} }
