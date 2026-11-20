@@ -163,6 +163,24 @@ namespace ai { namespace spread {
         return rules;
     }
 
+    // Encounter movement constraints share the same policy bindings as position
+    // and combat rules. The executor only evaluates live casts and party auras.
+    struct MovementLockRule
+    {
+        uint32 mapId, entry;
+        uint32 castSpell, partyAura;
+        float castRadius;
+    };
+
+    inline MovementLockRule const* MovementLockRules(size_t& count)
+    {
+        static MovementLockRule const rules[] = {
+            {532u, 16524u, 30004u, 29946u, 120.0f},
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
     struct InterruptTimingRule
     {
         uint32 mapId, entry, spell;

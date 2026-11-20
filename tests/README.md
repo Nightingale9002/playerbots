@@ -24,7 +24,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -O2 -I. tests/ExplosionMovementPolicyTest.c
 python3 tests/EncounterMovementLockTest.py
 ```
 
-`ExplosionMovementPolicyTest.cpp` 直接测试生产 `ExplosionMovementPolicy.h → Decide()/DepartureDue()`，覆盖安全半径边界、整个读条期间安全区外等待、技能结束回位，以及按路径长度/跑速/减速提前出发。`EncounterMovementLockTest.py` 用小型地图/队伍接口桩编译真实 `EncounterMovementLock.h → FlameWreath()`，ASan/UBSan覆盖施法开始、真人队友中花环、跨实例隔离、死亡/离世界、Boss重置/死亡、光环消失和其他技能不误锁。
+`ExplosionMovementPolicyTest.cpp` 直接测试生产 `ExplosionMovementPolicy.h → Decide()/DepartureDue()`，覆盖安全半径边界、整个读条期间安全区外等待、技能结束回位，以及按路径长度/跑速/减速提前出发。`EncounterMovementLockTest.py` 用小型地图/队伍接口桩编译真实 `EncounterSpreadPolicy.h → MovementLockRules()` 和 `EncounterMovementLock.h → Active()`，ASan/UBSan覆盖施法开始、真人队友中花环、跨实例隔离、死亡/离世界、Boss重置/死亡、光环消失和其他技能或Boss不误锁。核心转向失败及位移锁回归从核心根目录运行 `python3 dev/tests/facing_movement_lock.py`。
 
 这些是生产判据的离线验证，不模拟真实移动生成器、服务端强制位移、导航或完整Boss时间轴；不等同花环期间零主动位移、爆炸免伤及王子及时出圈的游戏验收。
 

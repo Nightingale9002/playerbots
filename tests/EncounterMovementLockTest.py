@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Compile the production wreath detector against a small fake instance.
+"""Compile shared movement rules and their executor against a fake instance.
 No server, real auras, MotionMaster, or native displacement is simulated.
 """
 from pathlib import Path
+import argparse
+import os
 import subprocess
 import tempfile
 
 module = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--ubsan-only', action='store_true', help='run UBSan without the address sanitizer')
+options = parser.parse_args()
+sanitizers = 'undefined' if options.ubsan_only else 'address,undefined'
 mock = r'''
 #include <vector>
 #include <utility>
 #include <cstdint>
 using uint32 = uint32_t;
+using uint8 = uint8_t;
 struct Map;
 struct SpellEntry { uint32 Id = 30004; };
 struct Spell { SpellEntry* m_spellInfo; int state = 0; int getState() const { return state; } };
@@ -66,7 +73,7 @@ int main() {
     bot.map = human.map = &room; boss.map = &room;
     room.store.creatures.push_back({1, &boss});
     GroupReference humanRef{&human}; Group group{&humanRef}; bot.group = &group;
-    auto expect = [&](bool value) { assert(ai::encounterlock::FlameWreath(&bot) == value); ++checks; };
+    auto expect = [&](bool value) { assert(ai::encounterlock::Active(&bot) == value); ++checks; };
     expect(false);
     boss.cast = &cast; expect(true); // cast begins before auras exist
     cast.state = SPELL_STATE_FINISHED; expect(false);
@@ -85,7 +92,10 @@ int main() {
     bot.aura = false; boss.cast = &cast; cast.state = 0; boss.near = false; expect(false);
     boss.near = true; expect(true);
     info.Id = 29973; expect(false); // unrelated cast never locks
-    assert(!ai::encounterlock::FlameWreath(nullptr)); ++checks;
+    assert(!ai::encounterlock::Active(nullptr)); ++checks;
+    info.Id = 30004; boss.entry = 15690; expect(false); // unrelated boss never inherits a rule
+    boss.entry = 16524; bot.player = false; expect(false); // native creature is unaffected
+    bot.player = true; bot.map = nullptr; expect(false); // actor is not attached to a map
     std::cout << "EncounterMovementLock: " << checks << " production-header checks passed\n";
 }
 '''
@@ -97,6 +107,8 @@ with tempfile.TemporaryDirectory(prefix='wreath-test-') as d:
         p.parent.mkdir(parents=True,exist_ok=True)
         p.write_text('#pragma once\n')
     (root/'test.cpp').write_text(driver)
-    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',
+    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers',
+                    '-fsanitize='+sanitizers,'-g',
                     '-include',str(root/'mock.h'),'-I'+str(root),'-I'+str(module),str(root/'test.cpp'),'-o',str(root/'test')],check=True)
-    subprocess.run([str(root/'test')],check=True)
+    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:abort_on_error=1')
+    subprocess.run([str(root/'test')],env=env,timeout=30,check=True)

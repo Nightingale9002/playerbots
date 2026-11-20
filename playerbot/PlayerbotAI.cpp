@@ -170,7 +170,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     this->bot = bot;
     static bool const movementLockRegistered = []()
     {
-        MotionMaster::BotMovementLockProvider() = &ai::encounterlock::FlameWreath;
+        MotionMaster::BotMovementLockProvider() = &ai::encounterlock::Active;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
@@ -10301,7 +10301,7 @@ bool PlayerbotAI::ShouldTankWaitForGroup()
 
 bool PlayerbotAI::CanMove()
 {
-    if (bot && ai::encounterlock::FlameWreath(bot)) return false;
+    if (bot && ai::encounterlock::Active(bot)) return false;
     // do not allow if not vehicle driver
     if (IsInVehicle() && !IsInVehicle(true))
     {

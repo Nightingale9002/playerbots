@@ -757,7 +757,7 @@ namespace ai
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
                 // Explosion escape/return slots always take precedence over the
-                // normal door-facing backline; Flame Wreath keeps its core lock.
+                // normal door-facing backline; movement constraints still apply.
                 return MurmurActive(bot) ? MurmurSlot(bot, out) : DoorBacklineSlot(bot, out);
             }
 
