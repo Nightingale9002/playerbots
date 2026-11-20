@@ -11,6 +11,8 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CreatureThreatRules.h"
+#include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/BossBurstControl.h"
 #include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
@@ -337,15 +339,23 @@ bool AttackAction::Attack(Player* requester, Unit* target)
 // A configured Nth tank must exist and establish threat; do not fall back to the
 // main tank if it is absent. Configured percentage and global opening lead both
 // apply. Returning true suspends offense while retaining the selected target.
+bool AttackAction::UsesRankedTankCeiling(Unit* target)
+{
+    return target && target->GetTypeId() == TYPEID_UNIT
+        && creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
+}
+
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
     if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap()
         || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
+    if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
+        && bossburst::Evocation(target)) return false;
     if (PossibleAttackTargetsValue::NoThreatWait(target)
         && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
-    if (dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
+    if (!UsesRankedTankCeiling(target) && dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;
     Group* group = bot->GetGroup();
@@ -400,11 +410,13 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     {
         // DPS-only strict lead constraints; healers and tanks return above.
         float const selfThreat = target->getThreatManager().getThreat(bot);
-        float const tankThreat = ThreatValue::GetTankThreat(ai, target);
+        bool const rankedTankCeiling = threatRule.tankRank > 1;
+        float const tankThreat = ThreatValue::GetTankThreat(ai, target, rankedTankCeiling ? 1u : 0u);
+        float const rankedTankThreat = rankedTankCeiling ? ThreatValue::GetTankThreat(ai, target) : 0.0f;
         bool const melee=partypos::RoleOf(bot,target)==partypos::ROLE_MELEE;
         uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
         uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
-        float const pct = hasThreatRule ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
+        float const pct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
         // [2026-10-24 站长口径] 分档：起手 500 / boss 级 1000 / 不吃嘲讽 1500
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
         if (target->GetTypeId() == TYPEID_UNIT)
@@ -418,7 +430,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
         // Ranged: self*1.2 < tank; melee: self < tank.
         // Both also require self+absLead < tank, with equality held.
-        bool const hold=dpsfsm::policy::TankThreatHolds(true,tankThreat,selfThreat,pct,float(absLead));
+        bool const hold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
+            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, 100.0f);
         dungeonroute::BotState& state=dungeonroute::StateOf(bot);
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
@@ -427,8 +440,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             || WorldTimer::getMSTimeDiff(state.threatLogAt,now?now:1)>=(audit?1000u:30000u)))
         {
             state.threatLogAt=now?now:1;
-            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u formula=self_pct_and_self_plus_lead_lt_tank",
-                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee));
+            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u ranked=%.3f ranked_ceiling=%u",
+                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee),rankedTankThreat,uint32(rankedTankCeiling));
         }
         return hold;
     }

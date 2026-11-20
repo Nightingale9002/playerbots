@@ -25,7 +25,7 @@ float TankThreatValue::Calculate()
 {
     Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, qualifier));
 
-    return ThreatValue::GetTankThreat(ai, target);
+    return ThreatValue::GetTankThreat(ai, target, AttackAction::UsesRankedTankCeiling(target) ? 1u : 0u);
 }
 
 uint8 ThreatValue::Calculate()
@@ -77,6 +77,11 @@ float ThreatValue::GetThreat(Player* player, Unit* target)
 
 float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target)
 {
+    return GetTankThreat(ai, target, 0);
+}
+
+float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
+{
     if (!target)
         return 0;
 
@@ -98,6 +103,7 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target)
     float maxThreat = -1.0f;
     std::vector<float> tankThreats;
     creaturecombat::ThreatRule const rule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
+    if (!rank) rank = rule.tankRank;
 
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
@@ -112,14 +118,14 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target)
             float threat = sServerFacade.GetThreatManager(target).getThreat(player);
             if (maxThreat < threat)
                 maxThreat = threat;
-            if (rule.Enabled()) tankThreats.push_back(threat);
+            if (rank > 1) tankThreats.push_back(threat);
         }
     }
 
-    if (!rule.Enabled()) return maxThreat;
-    if (tankThreats.size() < rule.tankRank) return 0.0f;
+    if (rank <= 1) return rank ? std::max(0.0f, maxThreat) : maxThreat;
+    if (tankThreats.size() < rank) return 0.0f;
     std::sort(tankThreats.begin(), tankThreats.end(), std::greater<float>());
-    return std::max(0.0f, tankThreats[rule.tankRank - 1]);
+    return std::max(0.0f, tankThreats[rank - 1]);
 }
 
 uint8 ThreatValue::Calculate(Unit* target)
@@ -146,7 +152,9 @@ uint8 ThreatValue::Calculate(Unit* target)
     if (qualifier == "aoe")
     {
         botThreat = GetThreat(bot, target);
-        maxThreat = GetTankThreat(ai, target);
+        bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(target);
+        if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, bot, target)) return 100;
+        maxThreat = GetTankThreat(ai, target, rankedTankCeiling ? 1u : 0u);
     }
     else
     {

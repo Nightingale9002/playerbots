@@ -28,6 +28,7 @@ namespace ai
     	virtual uint8 Calculate() override;
         static float GetThreat(Player* player, Unit* target);
         static float GetTankThreat(PlayerbotAI* ai, Unit* target);
+        static float GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank);
 
     protected:
     	uint8 Calculate(Unit* target);

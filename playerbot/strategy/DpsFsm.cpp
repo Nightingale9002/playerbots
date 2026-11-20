@@ -24,6 +24,7 @@
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 #include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/CreatureThreatRules.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
 #include "playerbot/SpellTargetAdmission.h"
@@ -1655,6 +1656,18 @@ namespace
             e.dots = present;
             e.dotFull = (learned > 0 && present >= learned);
             e.threatOpen = NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u);
+            if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
+            {
+                if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
+                    e.threatOpen = true;
+                else if (rankedTankCeiling)
+                {
+                    e.tankThreat = ThreatValue::GetTankThreat(ai, u, 1);
+                    e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u)
+                        && NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
+                }
+            }
             s.nearby.push_back(e);
         }
     }
@@ -1784,6 +1797,21 @@ namespace
 
     bool CuratorEvocation(Unit* target);
 
+    static Player* CuratorThreatTank(Player* bot, Unit* boss)
+    {
+        if (!boss || boss->GetMapId() != 532 || !ai::curatorburst::IsCuratorBoss(boss->GetEntry())
+            || !boss->IsAlive() || !bot->CanAttack(boss)
+            || !PossibleAttackTargetsValue::AllowsTarget(boss, bot) || !PlayerbotAI::IsTank(bot))
+            return nullptr;
+        Unit* victim = boss->GetVictim();
+        if (!victim || victim->GetTypeId() != TYPEID_PLAYER || victim == bot)
+            return nullptr;
+        Player* tank = static_cast<Player*>(victim);
+        if (tank->GetGroup() != bot->GetGroup() || !tank->IsAlive() || !PlayerbotAI::IsTank(tank))
+            return nullptr;
+        return creaturecombat::GetThreatRule(boss->GetMapId(), boss->GetEntry()).tankRank == 2 ? tank : nullptr;
+    }
+
     // Target changes belong to the decision step, never the read-only snapshot.
     // A flare is eligible only when it can be hit from the current position.
     static bool TryCuratorFocus(PlayerbotAI* ai, BotMem* m)
@@ -1815,12 +1843,13 @@ namespace
         Unit* pick = boss;
         float nearest = std::numeric_limits<float>::max();
         bool const melee = PlayerbotAI::IsTank(bot) || ai->IsMelee(bot);
+        bool const buildSecondThreat = CuratorThreatTank(bot, boss) != nullptr;
         // Stick to the flare already being killed. Re-picking "nearest" every tick
         // abandons a flare sitting at a few hundred HP the moment the next one
         // spawns, so no flare ever dies and its chain damage keeps ticking. The
         // stickiness is dropped as soon as the flare is gone, out of reach or out
         // of line of sight, which keeps the no-chase rule intact.
-        if (!m->curatorPick.IsEmpty())
+        if (!buildSecondThreat && !m->curatorPick.IsEmpty())
         {
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
             if (sticky && sticky->IsAlive() && sticky->IsInWorld()
@@ -1837,7 +1866,7 @@ namespace
                 }
             }
         }
-        if (pick == boss)
+        if (!buildSecondThreat && pick == boss)
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* c = it->second;
@@ -2064,6 +2093,8 @@ namespace
                     }
                 }
             }
+            if (AttackAction::UsesRankedTankCeiling(s.target))
+                s.tankThreat = ThreatValue::GetTankThreat(ai, s.target, 1);
             m->cPack10 = s.pack10;
             m->cPack30 = s.pack30;
             m->cEng10 = s.engaged10;
@@ -2653,7 +2684,7 @@ namespace
                 }
             }
             float const predicted = enemy->getThreatManager().getThreat(bot) + extraThreat;
-            float const tank = ThreatValue::GetTankThreat(ai, enemy);
+            float const tank = ThreatValue::GetTankThreat(ai, enemy, AttackAction::UsesRankedTankCeiling(enemy) ? 1u : 0u);
             if (tank > 0.0f && predicted >= tank * 0.8f) return false;
         }
         return true;
@@ -7977,7 +8008,9 @@ namespace ai
             float const myThreat = u->getThreatManager().getThreat(s.bot);
             if (myThreat <= 0.0f)
                 continue;                       // 这只不是我在压：不归我收手
-            float const tankThreat = ThreatValue::GetTankThreat(ai, u);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u);
+            if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, s.bot, u)) return false;
+            float const tankThreat = ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u);
             if (tankThreat <= 0.0f || myThreat > tankThreat * ratio)
                 return false;
         }
@@ -8158,7 +8191,9 @@ namespace ai
             }
 
             float const myThreat = victim->getThreatManager().getThreat(s.bot);
-            float const tankThreat = ThreatValue::GetTankThreat(ai, victim);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim);
+            if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
+            float const tankThreat = ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u);
             bool const safe = ai::dpsfsm::policy::SeedThreatBudgetOk(
                 myThreat, tankThreat, float(damage), threatMul, threatMod,
                 critMultiplier, explosions, ratio);
@@ -15753,6 +15788,8 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
+        Unit* const curator = s.target;
+        Player* const curatorTank = CuratorThreatTank(bot, curator);
 
         // [2026-11-02 修·副本加怪接管] `tank_pickup_adds`（默认 1）：
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。
@@ -15777,6 +15814,8 @@ namespace ai
                 ++onMe;
                 continue;
             }
+            if (curatorTank && u == curator)
+                continue;
             Unit* const existingVictim = u->GetVictim();
             if (existingVictim && existingVictim->GetTypeId() == TYPEID_PLAYER
                 && PlayerbotAI::IsTank(static_cast<Player*>(existingVictim)))
@@ -16095,6 +16134,37 @@ namespace ai
             {
                 m->state = State::Maintain;
                 return HoldWait(m, "tanking");
+            }
+
+            if (curatorTank)
+            {
+                auto& threat = curator->getThreatManager();
+                float const primaryThreat = threat.getThreat(curatorTank);
+                float const rankedTankThreat = threat.getThreat(bot);
+                if (rankedTankThreat < primaryThreat)
+                {
+                    if (kind == TankKind::PaladinProt)
+                    {
+                        acted = CastFirst(ai, m, s, { "avenger's shield" }, curator);
+                        if (!acted && PalBuffUp(ai, bot, m, "seal of righteousness"))
+                            acted = CastFirst(ai, m, s, { "judgement" }, curator);
+                        if (!acted)
+                            acted = PalKeepBuff(ai, m, s, "seal of righteousness");
+                    }
+                    else if (kind == TankKind::WarriorProt)
+                        acted = CastFirst(ai, m, s, { "shoot", "throw" }, curator);
+                    else
+                        acted = CastFirst(ai, m, s, { "faerie fire (feral)" }, curator);
+                    if (acted && std::getenv("BOT_KARA_AUDIT"))
+                        sLog.outError("[CURATOR-SECOND-THREAT] bot=%u tank=%u current=%.1f primary=%.1f",
+                            bot->GetGUIDLow(), curatorTank->GetGUIDLow(), rankedTankThreat, primaryThreat);
+                }
+                else
+                {
+                    bot->MeleeAttackStop(curator);
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                }
+                return acted ? TickResult::Acted : HoldWait(m, "curator-second-threat");
             }
 
             int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));

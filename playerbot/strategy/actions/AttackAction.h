@@ -28,6 +28,7 @@ namespace ai
         // 参数名故意与成员同名，函数体一行不用改。
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
+        static bool UsesRankedTankCeiling(Unit* target);
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "attack"; }

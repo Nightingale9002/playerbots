@@ -171,6 +171,23 @@ namespace ai { namespace spread {
         return profile.layout.IsInner(role)
             && (!profile.layout.liveMelee || role!=partypos::ROLE_TANK || member->GetGUIDLow()==profile.mainTank);
     }
+    inline bool InSecondaryTankRange(Player* tank,Unit* boss,float distance,float tolerance)
+    {
+        char const* spell=nullptr;
+        switch(tank->getClass())
+        {
+            case CLASS_PALADIN: spell="judgement"; break;
+            case CLASS_DRUID: spell="faerie fire (feral)"; break;
+            case CLASS_WARRIOR: spell="shoot"; break;
+        }
+        PlayerbotAI* ai=tank->GetPlayerbotAI();
+        if(!ai || !spell)return false;
+        float maximum=0.0f, minimum=0.0f;
+        if(!ai->GetSpellRange(spell,&maximum,&minimum)
+            && (tank->getClass()!=CLASS_WARRIOR || !ai->GetSpellRange("throw",&maximum,&minimum)))return false;
+        float const reach=tank->GetCombinedCombatReach(boss,false);
+        return distance+tolerance<=maximum+reach && distance-tolerance>=minimum;
+    }
     // Endpoint geometry, personal spell reach, and healer coverage are hard filters.
     // Returns 0 when accepted, otherwise the index of the filter that rejected the
     // point so candidate generation can be diagnosed instead of guessed at.
@@ -211,7 +228,8 @@ namespace ai { namespace spread {
         {
             float const d=Distance(p,profile.center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
-            if(profile.layout.liveMelee && role==partypos::ROLE_TANK && !inner)return 0;
+            if(profile.layout.liveMelee && role==partypos::ROLE_TANK && !inner)
+                return InSecondaryTankRange(member,boss,d,profile.geometry.arrivalTolerance)?0u:5u;
             if(member->getClass()==CLASS_HUNTER && d-profile.geometry.arrivalTolerance<8)return 5;
             return reachable(boss,role) ? 0u : 5u;
         }
@@ -529,6 +547,22 @@ namespace ai { namespace spread {
             generated+=grid.size();
             // Use the outer seats nearest the boss so the healers can reach the
             // three inner seats and still cover teammates on the outer grid.
+            // The ranged tank has a shorter working range than the healers and casters.
+            // Reserve one legal outer vertex for it before the other outer seats.
+            for(auto member=ranged.begin();member!=ranged.end();)
+            {
+                Player* tank=*member;
+                if(!PlayerbotAI::IsTank(tank)){++member;continue;}
+                auto ordered=grid;
+                std::stable_sort(ordered.begin(),ordered.end(),[&](Point const& a,Point const& b)
+                {return Distance(a,profile.center)<Distance(b,profile.center);});
+                auto const seat=std::find_if(ordered.begin(),ordered.end(),[&](Point& p)
+                {return admit(tank,p,true) && routeTo(tank,p);});
+                if(seat!=ordered.end())assign(*seat);
+                ++member;
+            }
+            auto const outsideTanks=std::count_if(ranged.begin(),ranged.end(),[](Player* p){return PlayerbotAI::IsTank(p);});
+            if(seats.size()!=limit+outsideTanks){reason="secondary_tank_range";continue;}
             for(Player* healer:healers)
             {
                 std::vector<std::pair<float,Point>> candidates;
@@ -546,13 +580,14 @@ namespace ai { namespace spread {
                 assign(seat->second);
                 support.push_back(seat->second);
             }
-            if(seats.size()!=limit+healers.size() || !std::all_of(occupied.begin(),occupied.end(),covered))
+            if(seats.size()!=limit+outsideTanks+healers.size() || !std::all_of(occupied.begin(),occupied.end(),covered))
             {reason="coverage";continue;}
 
             std::vector<std::vector<Point>> domains(ranged.size());
             for(std::size_t i=0;i<ranged.size();++i)
             {
                 Player* member=ranged[i];
+                if(seats.count(member->GetGUIDLow()))continue;
                 for(Point point:grid)
                     if(admit(member,point,true) && covered(point))domains[i].push_back(point);
                 Point const current=At(member);
@@ -565,6 +600,7 @@ namespace ai { namespace spread {
             std::stable_sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){return domains[a].size()<domains[b].size();});
             for(std::size_t i:order)
             {
+                if(seats.count(ranged[i]->GetGUIDLow()))continue;
                 auto const seat=std::find_if(domains[i].begin(),domains[i].end(),[&](Point const& point)
                     {return SeparatedFromFixed(point,occupied,rule) && routeTo(ranged[i],point);});
                 if(seat==domains[i].end())break;
