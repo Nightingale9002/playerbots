@@ -14,6 +14,25 @@ using namespace ai;
 
 namespace
 {
+    std::string PullCastWaitReason(SpellCastResult result)
+    {
+        switch (result)
+        {
+            case SPELL_FAILED_NOT_READY: return "起手技能或公共冷却尚未结束";
+            case SPELL_FAILED_NO_POWER: return "起手技能所需资源不足";
+            case SPELL_FAILED_OUT_OF_RANGE: return "目标尚未进入起手技能射程";
+            case SPELL_FAILED_LINE_OF_SIGHT: return "目标被遮挡，缺少施法视线";
+            case SPELL_FAILED_MOVING: return "仍在移动，需要停稳后施法";
+            case SPELL_FAILED_SPELL_IN_PROGRESS: return "当前施法尚未结束";
+            case SPELL_FAILED_NOT_SHAPESHIFT:
+            case SPELL_FAILED_ONLY_SHAPESHIFT: return "当前姿态或形态不符合起手技能要求";
+            case SPELL_FAILED_NO_AMMO: return "缺少起手所需弹药";
+            case SPELL_FAILED_EQUIPPED_ITEM:
+            case SPELL_FAILED_EQUIPPED_ITEM_CLASS: return "装备不符合起手技能要求";
+            default: return "起手技能未通过施法检查，请检查当前技能、装备和目标状态";
+        }
+    }
+
     bool PullFallsBackToAttack(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -74,12 +93,24 @@ bool ReachPullAction::Execute(Event& event)
     bool const admittedClose=closeBoss && PlayerbotAI::IsTank(bot)
         && ai::dpsfsm::CanExecutePreparedPull(ai,target);
     if (closeBoss && !admittedClose) return trace("prep-pending",false);
-    if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
+    if (!isUseful() || !ai->CanMove())
+    {
+        pull->ReportStatus(ai->HasStrategy("stay", ai->GetState())
+            ? "暂未接近：stay 原地待命指令限制了移动。"
+            : (bot->IsNonMeleeSpellCasted(true, false, true)
+                ? "暂未接近：当前施法尚未结束。" : "暂未接近：当前无法移动。"));
+        return trace("movement-disabled",false);
+    }
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
         std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false, false, admittedClose))
+    {
+        pull->ReportStatus("暂未接近：未找到满足射程、视线和安全要求的站位。");
         return trace("position-rejected",false);
-    return trace("move-result",MoveTo(bot->GetMapId(), x, y, z, false, IsReaction()));
+    }
+    bool const moved = MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+    pull->ReportStatus(moved ? "正在接近目标，寻找可起手的位置。" : "暂未接近：移动请求未成功执行。");
+    return trace("move-result", moved);
 }
 
 bool ai::IsTankCombatPickup(PlayerbotAI* ai)
@@ -110,6 +141,11 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     if (!IsTankCombatPickup(ai) || !target || !target->IsAlive()
         || !target->IsInWorld() || !target->IsInMap(ai->GetBot()))
         return false;
+    if (PullStrategy* pull = PullStrategy::Get(ai))
+    {
+        pull->ReportStatus("队伍已进入战斗，结束开怪准备并转入战斗接怪。", true);
+        pull->ClearFeedback();
+    }
     // Release the ranged opener's multiplier, return position and pet state.
     PullEndAction end(ai);
     Event event;
@@ -129,11 +165,21 @@ bool PullRequestAction::Execute(Event& event)
 {
     ai->TracePullAdmission("pull-request-entry-generic");
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
+    std::string const source = event.getSource();
+    bool const manual = event.getOwner() && event.getOwner()->isRealPlayer()
+        && (source == "pull" || source == "pull rti" || source == "do");
+    auto reply = [&](std::string const& text)
+    {
+        if (manual)
+            ai->TellPlayerNoFacing(requester, "[pull] " + text,
+                PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+    };
 
     Unit* target = GetTarget(event);
     if (!target)
     {
-        ai->TellPlayerNoFacing(requester,BOT_TEXT("You have no target"));
+        if (manual) reply("未执行：没有可用目标，请先选中敌人或设置团队标记。");
+        else ai->TellPlayerNoFacing(requester,BOT_TEXT("You have no target"));
         return false;
     }
 
@@ -154,14 +200,21 @@ bool PullRequestAction::Execute(Event& event)
             using AttackAction::Attack;
         } attack(ai);
         if (!attack.isPossible() || !attack.Attack(requester, target))
+        {
+            reply("未能发起普通攻击：攻击条件未满足，请检查目标和自身状态。");
             return false;
+        }
         SET_AI_VALUE(ObjectGuid, "attack target", target->GetObjectGuid());
+        reply("附近没有存活坦克，已按普通攻击处理，目标：" + std::string(target->GetName()) + "。");
         return true;
     }
 
     PullStrategy* strategy = PullStrategy::Get(ai);
     if (!strategy)
+    {
+        reply("未执行：当前没有可用的拉怪策略，请向具备拉怪能力的坦克下令。");
         return false;
+    }
 
     // A new pull request clears only stale combat flags (in combat, no victim, no
     // attacker) so a leftover flag cannot force the pickup path or keep the party in
@@ -172,21 +225,32 @@ bool PullRequestAction::Execute(Event& event)
     const float distanceToPullTarget = target->GetDistance(ai->GetBot());
     if (distanceToPullTarget > maxPullDistance)
     {
-        ai->TellPlayerNoFacing(requester,BOT_TEXT("The target is too far away"));
+        if (manual) reply("未执行：目标距离过远，超出拉怪指令允许的范围。");
+        else ai->TellPlayerNoFacing(requester,BOT_TEXT("The target is too far away"));
         return false;
     }
 
     if (!AttackersValue::IsValid(target, bot, nullptr, false))
     {
-        ai->TellPlayerNoFacing(requester,BOT_TEXT("The target can't be pulled"));
+        if (manual) reply("未执行：目标不满足可攻击条件，无法拉怪。");
+        else ai->TellPlayerNoFacing(requester,BOT_TEXT("The target can't be pulled"));
         return false;
     }
 
     if (IsTankCombatPickup(ai))
-        return ExecuteTankCombatPickup(ai, target, requester);
+    {
+        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
+        reply(pickedUp ? "队伍已在战斗，已转为接怪，目标：" + std::string(target->GetName()) + "。"
+            : "队伍已在战斗，但本次接怪未成功执行。");
+        return pickedUp;
+    }
 
+    if (manual) strategy->BeginFeedback(requester, target);
     if (!ai::dpsfsm::CanRequestPreparedPull(ai, target))
+    {
+        if (manual) strategy->ClearFeedback();
         return false;
+    }
 
     // [2026-10-20 站长口径] 拉怪策略自己找"能拉到的位置"：LOS/距离检查不过时不再原地拒绝，
     //   坦克在周围环形采样找有视线的点，走过去下一 tick 再拉。
@@ -215,11 +279,17 @@ bool PullRequestAction::Execute(Event& event)
     {
         for (float r : {3.0f, 5.0f, 8.0f, 12.0f})
             if (findPullSpot(r))
+            {
+                reply("已请求移动寻找起手位置；当前无法直接起手。本次尚未进入拉怪队列，到位后请重发 pull。");
+                if (manual) strategy->ClearFeedback();
                 return true;
+            }
 
         // [2026-10-20 站长口径] 四个半径都找不到能拉的位置：用 mmap 寻路继续往怪身上走，
         //   走到进近战范围为止；返回 true 表示本 tick 已处理（在移动），下一 tick 重新判定。
         bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
+        reply("未找到可直接起手的位置，已请求向目标寻路。本次尚未进入拉怪队列，到位后请重发 pull。");
+        if (manual) strategy->ClearFeedback();
         return true;
     }
 
@@ -231,6 +301,7 @@ bool PullRequestAction::Execute(Event& event)
     posMap["pull"] = pullPosition;
 
     strategy->RequestPull(target);
+    strategy->ReportStatus("已接收拉怪指令，正在准备起手。");
     bot->GetMotionMaster()->Clear(false);
     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
     ai->StopMoving();
@@ -289,6 +360,8 @@ bool PullStartAction::Execute(Event& event)
             else
             {
                 result = ai->DoSpecificAction(strategy->GetPreActionName(), event, true);
+                strategy->ReportStatus(result ? "已执行起手前的姿态或形态准备。"
+                    : "暂未起手：起手前的姿态或形态准备尚未完成。");
                 if(result)
                     SetDuration(3000);
             }
@@ -371,7 +444,11 @@ bool PullAction::Execute(Event& event)
             return true;
         }
         // A currently unusable ranged skill must not strand the tank at its minimum range.
-        return ai->DoSpecificAction("reach melee", event, true);
+        bool const reaching = ai->DoSpecificAction("reach melee", event, true);
+        strategy->ReportStatus(reaching
+            ? "起手动作未成功，已请求继续接近目标进入近战范围。"
+            : "暂未起手：起手动作和近战接近均未成功执行。");
+        return reaching;
     }
     if (strategy)
     {
@@ -388,6 +465,7 @@ bool PullAction::Execute(Event& event)
                     // Force stop
                     strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 1);
                     ai->StopMoving();
+                    strategy->ReportStatus("已到起手范围，正在停步，停稳后再施放技能。");
                     strategy->RequestPull(target, false);
                     return false;
                 }
@@ -421,12 +499,16 @@ bool PullAction::Execute(Event& event)
                     return true;
                 }
                 else
+                {
+                    strategy->ReportStatus("本次起手技能未成功执行，保留拉怪请求等待重试。");
                     return false;
+                }
             }
             else
             {
                 strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 2);
                 // Retry the reach pull action
+                strategy->ReportStatus("暂未起手：目标超出起手射程，需要继续接近。");
                 strategy->RequestPull(target, false);
             }
         }
@@ -500,8 +582,11 @@ bool PullAction::isPossible()
                     PullTargetShootAction shoot(ai, target);
                     bool const fallbackPossible = shoot.isPossible();
                     strategy->TracePull(PullStrategy::TRACE_FALLBACK_POSSIBLE, target, fallbackPossible);
+                    if (!fallbackPossible)
+                        strategy->ReportStatus("暂未起手：" + PullCastWaitReason(checkResult) + "，备用射击也暂不可用。");
                     return fallbackPossible;
                 }
+                strategy->ReportStatus("暂未起手：" + PullCastWaitReason(checkResult) + "。");
                 return false;
             }
         }

@@ -1740,9 +1740,18 @@ void PlayerbotAI::HandleCommands()
             Event event("summon", "", owner);
             summon.Execute(event);
         }
-        else if ((command == "pull" || command.compare(0, 5, "pull ") == 0)
-            && bot->IsAlive() && !bot->IsStunned())
+        else if (command == "pull" || command.compare(0, 5, "pull ") == 0)
         {
+            if (!bot->IsAlive() || bot->IsStunned())
+            {
+                if (owner && owner->isRealPlayer())
+                    TellPlayerNoFacing(owner, !bot->IsAlive()
+                        ? "[pull] 未执行：我已死亡，复活后请重新下令。"
+                        : "[pull] 未执行：我正处于昏迷状态，恢复后请重新下令。",
+                        PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+                chatCommands.pop();
+                continue;
+            }
             // Handle an explicit pull on the owning thread, without waiting
             // for another reaction scan and its find/start round trip.
             bool const rti = command == "pull rti" || command.compare(0, 9, "pull rti ") == 0;

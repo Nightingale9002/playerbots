@@ -17230,6 +17230,10 @@ namespace ai
     static bool TraceAdmissionDecision(PlayerbotAI* ai, Unit* target, char const* reason,
         bool result, int routeGate = -1, int partyCombat = -1, int prepActive = -1, int eligible = -1)
     {
+        // Report the actual denied gate even when diagnostic logging is disabled.
+        if (!result && ai && (strncmp(reason, "request-", 8) == 0 || strncmp(reason, "execute-", 8) == 0))
+            if (ai::PullStrategy* pull = ai::PullStrategy::Get(ai))
+                pull->ReportPreparationWait(target, reason);
         if (!PlayerbotAI::PullAdmissionTraceEnabled()) return result;
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot) { sLog.outError("[PB-PREPGATE] reason=%s result=%d bot=none", reason, int(result)); return result; }
@@ -17618,6 +17622,9 @@ namespace ai
                 driver->GetName(), blockedBy.c_str(), blockedReason, driver->GetMapId(), driver->GetInstanceId(),
                 uint32(stageOrd), target->GetObjectGuid().GetRawValue());
         }
+        if (!ready)
+            if (ai::PullStrategy* pull = ai::PullStrategy::Get(driverAi))
+                pull->ReportPreparationWait(target, blockedReason, blockedBy);
         return TraceAdmissionDecision(driverAi, target, ready ? "prepare-ready" : blockedReason, ready);
     }
 
@@ -17766,6 +17773,10 @@ namespace ai
             && m->bossPullAdmittedRequest == pull->GetPullStartTime())
             return TraceAdmissionDecision(ai, target, "execute-close-prepared", true, 1, 0, 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady;
+        if (!ready && !entryReady)
+            pull->ReportStatus("暂未起手：正在等待队伍完成 Boss 区域进场。");
+        else if (!ready && !plannedReady)
+            pull->ReportStatus("暂未起手：Boss 战站位方案尚未准备完成。");
         if (ready && closeBoss)
         {
             m->bossPullAdmitted=target->GetObjectGuid();

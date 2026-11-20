@@ -272,7 +272,11 @@ bool PullStrategy::CanCastPullAction(Unit* target)
     Unit* previousTarget = GetTarget();
     SetTarget(target);
     // PullAction::isPossible checks the actual spell state and its configured shoot fallback.
+    // This is a capability probe, possibly for another target, rather than a live attempt.
+    ObjectGuid const requester = feedbackRequester;
+    feedbackRequester.Clear();
     bool const canCast = ai->CanDoSpecificAction("pull action", true, true);
+    feedbackRequester = requester;
     SetTarget(previousTarget);
     return canCast;
 }
@@ -291,8 +295,70 @@ static void TraceAdmissionPullState(PlayerbotAI* ai, char const* event, ObjectGu
         oldTarget.GetRawValue(), target.GetRawValue(), int(oldPending), int(pending), uint64(oldStart), uint64(start), reset);
 }
 
+void PullStrategy::BeginFeedback(Player* requester, Unit* target)
+{
+    ClearFeedback();
+    if (requester && requester->isRealPlayer())
+    {
+        feedbackRequester = requester->GetObjectGuid();
+        feedbackTarget = target ? target->GetObjectGuid() : ObjectGuid();
+    }
+}
+
+void PullStrategy::ClearFeedback()
+{
+    feedbackRequester.Clear();
+    feedbackTarget.Clear();
+    feedbackText.clear();
+    feedbackAt = 0;
+}
+
+void PullStrategy::ReportStatus(std::string const& text, bool immediate)
+{
+    if (!feedbackRequester) return;
+    Player* bot = ai->GetBot();
+    Player* requester = bot->GetMap() ? bot->GetMap()->GetPlayer(feedbackRequester) : nullptr;
+    if (!requester || !requester->isRealPlayer()) return;
+    uint32 const now = WorldTimer::getMSTime();
+    if (!immediate && (text == feedbackText ||
+        (feedbackAt && WorldTimer::getMSTimeDiff(feedbackAt, now) < 1500))) return;
+    std::string message = "[pull] ";
+    if (Unit* target = ai->GetUnit(feedbackTarget))
+        message += std::string(target->GetName()) + "：";
+    message += text;
+    if (ai->TellPlayerNoFacing(requester, message, PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false))
+    {
+        feedbackText = text;
+        feedbackAt = now ? now : 1;
+    }
+}
+
+void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::string const& member)
+{
+    if (!feedbackRequester || !target || target->GetObjectGuid() != feedbackTarget) return;
+    std::string const key = reason ? reason : "";
+    std::string text;
+    if (key == "dead") text = "尚未复活";
+    else if (key == "regroup") text = "尚未归队，距离过远";
+    else if (key == "casting") text = "仍在施法";
+    else if (key == "combat") text = "仍在战斗中";
+    else if (key == "fsm-pending") text = "尚未完成开怪准备";
+    else if (key == "request-no-active-prep" || key == "execute-no-active-prep")
+        text = "开怪准备预约未生效或已过期，请重新发送 pull";
+    else if (key == "request-driver-mismatch" || key == "execute-driver-mismatch")
+        text = "当前开怪准备由另一名队员负责，请向开怪坦克下令";
+    else if (key == "request-target-mismatch" || key == "execute-target-mismatch" || key == "execute-pending-mismatch")
+        text = "当前准备目标与本次指令不一致，请重新发送 pull";
+    else if (key == "execute-invalid-local-target" || key == "request-invalid-input")
+        text = "自身或目标已失效，无法起手";
+    else return;
+    ReportStatus((member.empty() ? "暂未起手：" : "暂未起手，等待 " + member + "：") + text + "。",
+        key.compare(0, 8, "request-") == 0);
+}
+
 void PullStrategy::OnPullStarted()
 {
+    ReportStatus("已成功发起拉怪，进入接怪阶段。", true);
     ai::pullback::Started(ai->GetBot(), GetTarget());
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
@@ -304,6 +370,18 @@ void PullStrategy::OnPullStarted()
 
 void PullStrategy::OnPullEnded()
 {
+    if (pendingToStart)
+    {
+        Unit* target = GetTarget();
+        ReportStatus(!target || !target->IsAlive() || !target->IsInWorld()
+            ? "拉怪已结束：目标已失效，未成功起手。"
+            : (pullStartTime && time(0) - pullStartTime >= GetMaxPullTime()
+                ? "拉怪等待已超时，未成功起手；请处理前述原因后重发 pull。"
+                : "本次拉怪已取消或重置，尚未成功起手。"), true);
+    }
+    else if (pullStartTime)
+        ReportStatus("本次拉怪流程已结束，后续由正常战斗行为接管。", true);
+    ClearFeedback();
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
@@ -320,6 +398,8 @@ void PullStrategy::OnPullEnded()
 
 void PullStrategy::RequestPull(Unit* target, bool resetTime)
 {
+    if (!target || target->GetObjectGuid() != feedbackTarget)
+        ClearFeedback();
     AiObjectContext* context = ai->GetAiObjectContext();
     // A pending pull must not be held hostage by a stale combat flag left by an
     // earlier aborted attempt. Only flags with no victim and no attacker are cleared.
