@@ -32,6 +32,7 @@
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
 #include "playerbot/strategy/values/PossibleTargetsValue.h"
 #include "playerbot/strategy/values/ThreatValues.h"
+#include "playerbot/strategy/values/RtiTargetValue.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -268,6 +269,9 @@ namespace
         // [2026-10-31] 猎人计时器窗口诊断（`hunter_diag=1` 才开，2 秒一条）：取证"为什么没读稳固"
         uint32 hunterDiagAt = 0;
         uint32 hunterRangeMoveAt = 0;
+        ObjectGuid tankApproachTarget;
+        uint32 tankApproachAt = 0;
+        uint32 tankApproachSpline = 0;
         // [2026-10-31 实测结论] 本核心 **不递减** `m_attackTimer[RANGED_ATTACK]`
         //   （Unit::Update 只递减 BASE_ATTACK/OFF_ATTACK）⇒ getAttackTimer(RANGED_ATTACK)
         //   不会随时间下降，不能当"下一发平射还剩多久"。真实节奏由两个核心事实决定：
@@ -15634,14 +15638,23 @@ namespace ai
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
             return false;
         }
+        auto& motion = *bot->GetMotionMaster();
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
-            || ai::spread::Profiles().count({bot->GetMapId(),target->GetEntry()})
+            || ai::spread::OwnsPosition(bot) || !motion.CanChangeMovement()
             || partypos::TankWallAssigned(bot) || partypos::TrackedConeEnemy(bot)
             || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || bot->HasAura(29768)) return false;
+
+        ObjectGuid const guid = target->GetObjectGuid();
         uint32 const now = WorldTimer::getMSTime();
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
-            return bot->IsMoving();
-        m->hunterRangeMoveAt = now ? now : 1;
+        bool const followingTarget = m->tankApproachTarget == guid
+            && m->tankApproachSpline == bot->movespline->GetId()
+            && motion.OwnsBotMovement(MovementOwner::Combat) && !bot->movespline->Finalized();
+        if (m->tankApproachTarget == guid && m->tankApproachAt
+            && WorldTimer::getMSTimeDiff(m->tankApproachAt, now) < 750)
+            return followingTarget;
+        m->tankApproachTarget = guid;
+        m->tankApproachAt = now ? now : 1;
+        m->tankApproachSpline = 0;
         float x, y, z;
         float const reach = bot->GetCombinedCombatReach(target, true) * 0.9f;
         // [2026-11-19 站长口径·S1] 目标自己不是 idle 禁区：以前默认 false ⇒ 正在打/要打的这只
@@ -15651,6 +15664,16 @@ namespace ai
         bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
             false, false, admittedTarget);
         bool const moveOk = solverOk && ai::pullback::MoveAllowed(bot, x, y, z);
+        bool moving = false;
+        if (moveOk)
+        {
+            uint32 const previousSpline = bot->movespline->GetId();
+            motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
+            moving = motion.OwnsBotMovement(MovementOwner::Combat) && !bot->movespline->Finalized()
+                && (followingTarget || previousSpline != bot->movespline->GetId());
+            if (moving)
+                m->tankApproachSpline = bot->movespline->GetId();
+        }
         {
             // 下一轮 A/B 用：admitted=1 是否真的发生、求解/`MoveAllowed` 哪一段在拦。
             static thread_local std::map<uint32, uint32> s_approachLogAt;   // guid → 上次打印 ms（按地图线程隔离）
@@ -15661,10 +15684,11 @@ namespace ai
                 && (!lastLog || WorldTimer::getMSTimeDiff(lastLog, logNow) >= 5000))
             {
                 lastLog = logNow;
-                sLog.outError("[TANK-APPROACH] bot=%u target=%u admitted=%d dist=%.1f reason=%s solver=%d move=%d tcombat=%d bcombat=%d",
+                sLog.outError("[TANK-APPROACH] bot=%u target=%u admitted=%d dist=%.1f reason=%s solver=%d move=%d started=%d skull=%d tcombat=%d bcombat=%d",
                     bot->GetGUIDLow(), target->GetGUIDLow(), admittedTarget ? 1 : 0, bot->GetDistance(target),
                     admittedTarget ? (bot->GetVictim() == target ? "victim" : "current-target") : "-",
-                    solverOk ? 1 : 0, moveOk ? 1 : 0,
+                    solverOk ? 1 : 0, moveOk ? 1 : 0, int(moving),
+                    int(PossibleAttackTargetsValue::IsSkullMarked(target, bot)),
                     target->IsInCombat() ? 1 : 0, bot->IsInCombat() ? 1 : 0);
             }
         }
@@ -15681,10 +15705,31 @@ namespace ai
                     pull ? pull->scanned : 0, pull && pull->routesKnown ? 1 : 0,
                     pull ? uint32(pull->obstacles.size()) : 0);
             }
-            return false;
         }
+        return moving;
+    }
 
-        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+    static bool TryTankSkullApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        Group* group = bot->GetGroup();
+        if (!group || !bot->IsInCombat()) return false;
+
+        ObjectGuid const skullGuid = group->GetTargetIcon(RtiTargetValue::GetRtiIndex("skull"));
+        if (!skullGuid) return false;
+        Unit* skull = ai->GetUnit(skullGuid);
+        if (!partypos::EngagedByParty(bot, skull) || !bot->CanAttack(skull)
+            || !PossibleAttackTargetsValue::IsPossibleTarget(skull, bot, sPlayerbotAIConfig.sightDistance, false)) return false;
+
+        // Follow an already selected skull, or switch to one this tank is holding.
+        Unit* victim = skull->GetVictim();
+        if (skull != s.target && victim != bot) return false;
+        if (victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER
+            && bot->IsFriend(victim) && PlayerbotAI::IsTank(static_cast<Player*>(victim))) return false;
+
+        if (!TankApproach(ai, m, s, skull, false)) return false;
+        if (bot->GetVictim() != skull)
+            TankFocusTarget(ai, m, s, skull);
         return true;
     }
 
@@ -15821,8 +15866,7 @@ namespace ai
         else if (lost)
             st = State::Taunt;
 
-        if ((st == State::Prep || st == State::Maintain)
-            && TickUpkeep(ai, m, s) == TickResult::Acted)
+        if (st == State::Prep && TickUpkeep(ai, m, s) == TickResult::Acted)
             return TickResult::Acted;
 
         char const* tauntName = (kind == TankKind::WarriorProt) ? "taunt" : "growl";
@@ -15837,6 +15881,15 @@ namespace ai
             ++m->tankSurvivals;
             acted = true;
         }
+
+        // Idle can mean the selected skull is outside the local pickup scan.
+        // Rescue, pickup, survival and required preparation retain priority.
+        if (!acted && !needPrep && !rescue && (st == State::Maintain || st == State::Idle)
+            && TryTankSkullApproach(ai, m, s))
+            return HoldWait(m, "tank-skull-approach");
+
+        if (!acted && st == State::Maintain && TickUpkeep(ai, m, s) == TickResult::Acted)
+            return TickResult::Acted;
 
         switch (st)
         {
