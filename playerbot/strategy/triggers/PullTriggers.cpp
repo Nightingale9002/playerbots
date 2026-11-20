@@ -10,21 +10,7 @@ using namespace ai;
 
 bool PullStartTrigger::IsActive()
 {
-    PullStrategy* strategy = PullStrategy::Get(ai);
-    if (strategy && strategy->IsPullPendingToStart())
-    {
-        Unit* target = strategy->GetTarget();
-        if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
-        {
-            strategy->ReportStatus("无法继续拉怪：目标已失效或离开当前地图，请重发 pull。", true);
-            strategy->ClearFeedback();
-        }
-        else if (ai->HasStrategy("stay", ai->GetState())
-            && (bot->GetDistance(target) > strategy->GetRange() || !bot->IsWithinLOSInMap(target, true)))
-            strategy->ReportStatus("暂未接近：stay 原地待命指令限制了移动。");
-        else if (bot->IsNonMeleeSpellCasted(true, false, true))
-            strategy->ReportStatus("暂未起手：当前施法尚未结束。");
-    }
+    const PullStrategy* strategy = PullStrategy::Get(ai);
     return strategy && strategy->IsPullPendingToStart();
 }
 

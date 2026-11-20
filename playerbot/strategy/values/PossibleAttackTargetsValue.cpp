@@ -2,6 +2,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/EncounterAddRange.h"
@@ -1388,6 +1389,7 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
     //   被拦下 ⇒ 这一 tick 不出手"的空转，观感就是发呆/反应慢。候选层就摘掉更干净。
     //   野外（非副本）不做任何限制。
     const bool instanceTankGate = IsInstanceTankGateActive();
+    PullStrategy* pull = PullStrategy::Get(ai);
 
     for(std::list<ObjectGuid>::iterator tIter = targets.begin(); tIter != targets.end();)
     {
@@ -1404,14 +1406,16 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
             ++tIter;
             targets.erase(tIter2);
         }
-        else if (!HasIgnoreCCRti(target, bot) && HasBreakableCC(target, bot))
+        else if (!HasIgnoreCCRti(target, bot) &&
+            !(pull && pull->IsManualPullTarget(target)) && HasBreakableCC(target, bot))
         {
             breakableCC.push_back(*tIter);
             std::list<ObjectGuid>::iterator tIter2 = tIter;
             ++tIter;
             targets.erase(tIter2);
         }
-        else if (!HasIgnoreCCRti(target, bot) && HasUnBreakableCC(target, bot))
+        else if (!HasIgnoreCCRti(target, bot) &&
+            !(pull && pull->IsManualPullTarget(target)) && HasUnBreakableCC(target, bot))
         {
             unBreakableCC.push_back(*tIter);
             std::list<ObjectGuid>::iterator tIter2 = tIter;
@@ -1728,7 +1732,10 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
         }
 
         // If the target is CC'ed or is a CC target (don't place a dot before we recast cc...)
-        if(!ignoreCC && !HasIgnoreCCRti(target, player) && (HasBreakableCC(target, player) || HasUnBreakableCC(target, player)) || IsCcTarget(target, player))
+        PullStrategy* pull = PullStrategy::Get(player->GetPlayerbotAI());
+        if (!(pull && pull->IsManualPullTarget(target)) &&
+            ((!ignoreCC && !HasIgnoreCCRti(target, player) &&
+                (HasBreakableCC(target, player) || HasUnBreakableCC(target, player))) || IsCcTarget(target, player)))
         {
             return false;
         }

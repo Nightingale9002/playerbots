@@ -3,6 +3,8 @@
 #include "TankTargetValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "LeastHpTargetValue.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 
 using namespace ai;
 
@@ -37,7 +39,8 @@ public:
         AiObjectContext* context = ai->GetAiObjectContext();
 
         if (!PossibleAttackTargetsValue::AllowsTarget(creature, bot)) return;
-        if (IsCcTarget(creature)) return;
+        PullStrategy* pull = PullStrategy::Get(ai);
+        if (!(pull && pull->IsManualPullTarget(creature)) && IsCcTarget(creature)) return;
 
         if (!PossibleAttackTargetsValue::IsValid(creature, bot))
         {
@@ -58,16 +61,21 @@ public:
         const float distance = bot->GetDistance(creature, true, DIST_CALC_COMBAT_REACH);
         const float threat = threatManager->getThreat(bot);
         Unit* victim = creature->GetVictim();
-        bool const otherTank = victim && victim->GetTypeId() == TYPEID_PLAYER
-            && PlayerbotAI::IsTank(static_cast<Player*>(victim));
-        // [2026-11-17 站长口径] **另一名活着的坦克拉住的怪，直接不当自己的目标**。
-        //   原来只把 duty 降一档（=0），但 when 其它候选也都是 0 级时，仍然会挑到
-        //   "tier 最高的那只" —— 也就是主坦正在拉的那只 ⇒ 熊 T 一直绕着别的坦克的怪转。
-        //   那名坦克死了/不在世界 ⇒ 不拦（救场）。
-        if (otherTank && victim != bot && static_cast<Player*>(victim)->IsAlive()
-            && static_cast<Player*>(victim)->IsInWorld())
+        // [2026-11-20 站长口径·双坦分流] 归属判据统一在 `tanksplit::Decide()`（见 strategy/TankSplit.h）：
+        //   队友坦只拉着 1 只 ⇒ 他的怪，我不选（保留 [2026-11-17] 的"不抢"口径）；
+        //   他同时拉着 >=2 只 ⇒ **他超载**，这只允许我接（否则先手那名坦把两只都拉住后，
+        //   另一名坦被这条判据永久挡在外面 ⇒ 两只怪的 victim 永远是同一个人）。
+        //   单坦/队友坦不在附近 ⇒ why=single-tank，判据恒为"可以选"，与改动前一致。
+        tanksplit::Verdict const split = tanksplit::Decide(bot, creature);
+        if (!split.take)
             return;
+        bool const otherTank = (split.owner != nullptr);
         bool const attackingFriend = victim && victim != bot && bot->IsFriend(victim) && !otherTank;
+        // [2026-11-20 站长口径·双坦分流] 我手里已经有怪、而队里还有**空着的**坦克 ⇒ 这个新目标
+        //   先让给他（救场不算：正在打队友的怪必须自己去）。队友坦 kGiveWayMs 内没接我照旧拉。
+        if (!otherTank && !attackingFriend && threat <= 0.0f
+            && tanksplit::GiveWayToIdlePeer(bot, creature))
+            return;
         bool const engaged = PossibleAttackTargetsValue::IsEngagedAttacker(creature, bot);
         int const duty = attackingFriend ? 2 : (engaged && !otherTank && threat <= 0.0f ? 1 : 0);
 

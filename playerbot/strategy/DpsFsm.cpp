@@ -4,6 +4,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/strategy/TankSplit.h"      // [2026-11-20 站长口径·双坦分流]
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/DungeonRoute.h"
@@ -324,7 +325,7 @@ namespace
         //   [2026-11-01 站长口径] 追加 'C' = 其它读条填充（灼烧 / 奥术飞弹，由填充候选表选出）
         char arcBranch = '?';
         uint32 arcDiagAt = 0;    // 取证日志节流（1 秒一条）
-        // 单体3+3：进入叠层阶段后连续奥冲，三层后固定三发寒冰箭。
+        // 单体3+3：arc33Stacking表示已进入奥冲叠层阶段；planStep仅作诊断。
         bool arc33Stacking = false;
         uint8 arc33FrostCount = 0;
         uint32 lastGemTry = 0;   // 吃法力宝石的节流（没有宝石/还在 CD 时别每 tick 走一遍引擎）
@@ -5242,6 +5243,8 @@ namespace ai
             m->arcHolds = 0;
             m->arcCasts = 0;
             m->arcBranch = '?';
+            // [2026-11-20 站长口径] 奥法 3+3 的阶段机同样跨轮清零：上一轮停在 stage=2 时，
+            //   新一轮开局会"少一发奥冲就直接打飞弹"（或反过来永远打不出飞弹），必须清干净。
             // [2026-11-01 站长口径] 术士·毁灭：交战计时与碎裂"每场一次"必须跨轮清零，
             //   否则上一轮的 engagedAt 会让 shatter_min_engage_ms 在开局就立刻满足（等于开局就交碎裂）。
             m->engagedAt = 0;
@@ -6564,6 +6567,11 @@ namespace ai
     //   打断条件：目标没了/换了、进 Burst 或 Recover（由 TickArcaneFsm 清计划）、
     //             蓝回到 `burn_mana` 以上（回到无脑奥冲）。
     // --------------------------------------------------------------------------
+    // --------------------------------------------------------------------------
+    // 单体奥冰3+3：以目标身上的奥冲debuff层数/剩余时间为唯一节奏依据。
+    // debuff剩余时间小于下一发奥冲实际读条时进入叠层；成功叠到三层后只放三发寒冰箭，
+    // 每次填充前重新检查窗口，不能用填充占掉下一发奥冲。
+
     ai::dpsfsm::TickResult TickArcaneMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -14831,9 +14839,10 @@ namespace ai
     //                （光环"二选一"：身上已有任意圣骑士光环就不再换，见 `PalAuraUp`）
     //     Taunt    : `PalTaunt()`（rd → rd_help → reckoning）
     //     Pickup   : avenger's shield（弹射由法术自身处理）→ judgement → 嘲讽
-    //     Maintain : 多目标 consecration → holy shield（掉了补）→ avenger's shield
-    //                → judgement（蓝 < `prot_mana_low` 时只留最省的）→ seal of righteousness
-    //                + hammer of the righteous（若学会）
+    //     Maintain : consecration（**第一手**，2026-11-20：不再要求多目标；脚边有怪就铺、
+    //                按 CD 保持）→ seal（缺则补）→ judgement（蓝 < `prot_mana_low` 时只留
+    //                最省的）→ hammer of the righteous（若学会）
+    //                （holy shield / avenger's shield 已移出 Maintain，分别归 TickPrepCore 与拉怪）
     //     Survival : 按预期伤害触发 → divine protection → holy shield；
     //                `tank_surv_emerg` 第二档 lay on hands（圣疗只留给"真的要死"）
     // ==========================================================================
@@ -15418,7 +15427,7 @@ namespace ai
         return TryCast(ai, m, s, "lay on hands", best);
     }
 
-    bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool aoe)
+    bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         // [2026-11-17 站长口径] 防骑也按职责给队友补祝福（缺才补，一次一个 GCD）。
         if (PalAssignBlessing(ai, m, s))
@@ -15426,6 +15435,42 @@ namespace ai
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
+
+        // [2026-11-20 站长口径·防骑奉献] **奉献是防骑仇恨循环的第一手**（与正义之怒/神圣之盾同层：
+        //   低于保命/嘲讽/救场，高于圣印维持、审判、锤子等填充），**不再要求"多目标"**：
+        //   · 病根：原来 `aoe` = `AoeCount10` >= `tank_aoe_pack` || `AoeCount30` >= ...，
+        //     单体 boss / 双目标以外的场合恒为 false ⇒ 防骑整场一次奉献都不放
+        //     （云端同一段：`[DPSFSM-TANK] ... kind=protpal adds=1 onme=0 engaged=1` 配
+        //      `[DPSFSM-DMG] ... spell=0 name=white/melee` = 只有白字、零法术伤害）；
+        //   · 引擎侧的动作（`ProtectionPaladinStrategy` 的 consecration 行）在战斗里够不着：
+        //     状态机独占施法权（`[FSM-CASTLOCK] ... 引擎施法被拒`）⇒ 调那边的权重没有意义，
+        //     必须落在本 FSM 的仇恨循环里；
+        //   · 什么时候不能放：脚边没有怪（`PalConsecrationWorth`：目标不在 `pal_cons_radius` 内
+        //     且身边 <2 只交战怪 ⇒ 先走上去；保留 [2026-11-17] "别空放烧 GCD" 的口径）；
+        //   · 蓝：`prot_mana_low`(25%) 以上放满级；低蓝只放 `consecration_rank` 的省蓝 rank，
+        //     且必须 >= `prot_mana_floor`(10%)；
+        //   · 就绪/公共冷却由 `CastSelfCenteredId` 自己判（`Ready` + `HasGCD`）：这一手放不出就
+        //     落到下面的维持/填充，下一 tick 再来 ⇒ "开战首次可用时立即施放、之后按 CD 保持"。
+        {
+            float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
+            bool const consWorth = PalConsecrationWorth(ai, s.bot, s.target, consRadius);
+            if (consWorth && !lowMana)
+            {
+                uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
+                if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
+                    acted = true;
+            }
+            else if (consWorth && s.power >= float(TP(m, "prot_mana_floor", 10.0)))
+            {
+                // 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害。
+                double const consRank = TP(m, "consecration_rank", 1.0);
+                uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
+                    uint32(consRank < 1.0 ? 1 : int(consRank)), false);
+                if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
+                    acted = true;
+            }
+        }
+
         bool const boss = PalProtBossTarget(s);
         char const* const seal = PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
@@ -15439,25 +15484,6 @@ namespace ai
             && CastFirst(ai, m, s, { "judgement" }))
             return true;
 
-        // ① 多目标：奉献（地面 AoE 由技能自身处理落点；`CastSelfCenteredId` 与惩戒/神圣骑同一条路）
-        //   [2026-11-17] 先确认脚边确实有怪，否则先走上去（走位交给坦克图），别空放。
-        bool const consWorth = PalConsecrationWorth(ai, s.bot, s.target,
-            float(TP(m, "pal_cons_radius", 8.0)));
-        if (aoe && !lowMana && consWorth)
-        {
-            uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
-            if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
-                acted = true;
-        }
-        // ①b 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害
-        if (!acted && aoe && lowMana && consWorth && s.power >= float(TP(m, "prot_mana_floor", 10.0)))
-        {
-            double const consRank = TP(m, "consecration_rank", 1.0);
-            uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
-                uint32(consRank < 1.0 ? 1 : int(consRank)), false);
-            if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
-                acted = true;
-        }
         // ② 神圣之盾：**移出 Maintain** —— [2026-11-02 站长口径] 神圣之盾统一由准备/维护入口
         //   （`TickPrepCore` → paladin/Protection 的 `holy shield` 行）负责，判据只有一份，
         //   避免两处各判一次、以后漂移（两条判据同时命中时靠 GCD 挡住，但那是巧合不是设计）。
@@ -15822,9 +15848,12 @@ namespace ai
             }
             if (curatorTank && u == curator)
                 continue;
-            Unit* const existingVictim = u->GetVictim();
-            if (existingVictim && existingVictim->GetTypeId() == TYPEID_PLAYER
-                && PlayerbotAI::IsTank(static_cast<Player*>(existingVictim)))
+            // [2026-11-20 站长口径·双坦分流] 归属判据统一在 `tanksplit::Decide()`（见 TankSplit.h）：
+            //   队友坦只拉着 1 只 ⇒ 继续跳过（[2026-11-17] 的"不抢"口径不变）；
+            //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
+            //   另一名坦被这条判据永久挡在外面 ⇒ 两只怪的 victim 永远是同一个人）。
+            //   单坦/队友坦不在附近 ⇒ why=single-tank，判据恒为"可以接"，与改动前一致。
+            if (!tanksplit::Decide(bot, u).take)
                 continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
             float const mine = u->getThreatManager().getThreat(bot);
@@ -15855,6 +15884,10 @@ namespace ai
             }
             else if (tier > freshTier || (tier == freshTier && d < freshDist))
             {
+                // [2026-11-20 站长口径·双坦分流] 我手里已经有怪、而队里还有**空着的**坦克 ⇒
+                //   这只新怪先让给他（他 kGiveWayMs 内没接手，我照旧拉，绝不把怪晾着）。
+                if (tanksplit::GiveWayToIdlePeer(bot, u))
+                    continue;
                 freshTier = tier;
                 freshDist = d;
                 fresh = u;
@@ -16240,9 +16273,9 @@ namespace ai
             }
             else if (kind == TankKind::PaladinProt)
             {
-                // [2026-11-01 站长口径] 防骑：动作表见 `PalMaintain()`（多目标奉献 → 圣盾 →
-                //   复仇者之盾 → 审判 → 圣印/锤子；蓝 < `prot_mana_low` 只留最省的几手）。
-                acted = PalMaintain(ai, m, s, aoe);
+                // [2026-11-20 站长口径] 防骑：动作表见 `PalMaintain()`（**奉献优先** → 圣印 →
+                //   审判 → 锤子；蓝 < `prot_mana_low` 只留最省的几手；奉献不再要求多目标）。
+                acted = PalMaintain(ai, m, s);
             }
             else
             {

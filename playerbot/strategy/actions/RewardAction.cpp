@@ -43,9 +43,7 @@ bool RewardAction::Execute(Event& event)
        return true;
     }
 
-    if(!ai->GetMaster() || sServerFacade.GetDistance2d(bot, ai->GetMaster()) < sPlayerbotAIConfig.reactDistance || ai->HasStrategy("debug", BotState::BOT_STATE_NON_COMBAT))
-        ai->TellPlayer(requester, BOT_TEXT("quest_error_talk"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
-
+    // A missing quest giver is an expected retry condition, not a chat notification.
     return false;
 }
 

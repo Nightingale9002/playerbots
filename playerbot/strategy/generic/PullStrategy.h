@@ -69,10 +69,14 @@ namespace ai
         bool HasPullStarted() const { return pullStartTime > 0; }
         void OnPullStarted();
         void OnPullEnded();
-        // Only explicit player commands subscribe to progress; automatic pulls stay silent.
+        void AllowManualPull(Unit* target);
+        void ClearManualPull();
+        bool IsManualPullTarget(Unit* target) const;
+        // Collect the current command's reason for a single reply at the end of the request.
         void BeginFeedback(Player* requester, Unit* target);
         void ClearFeedback();
-        void ReportStatus(std::string const& text, bool immediate = false);
+        std::string TakeFeedback();
+        void ReportStatus(std::string const& text);
         void ReportPreparationWait(Unit* target, char const* reason, std::string const& member = "");
         // Diagnostic slots are per strategy/bot; no target pointers or unbounded maps.
         enum PullTracePhase { TRACE_REQUEST, TRACE_STARTED, TRACE_START_ACTION, TRACE_POSSIBLE,
@@ -103,7 +107,8 @@ namespace ai
         ObjectGuid feedbackRequester;
         ObjectGuid feedbackTarget;
         std::string feedbackText;
-        uint32 feedbackAt = 0;
+        ObjectGuid manualPullTarget;
+        time_t manualPullAt = 0;
     };
 
     class PullMultiplier : public Multiplier

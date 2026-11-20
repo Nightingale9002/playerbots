@@ -1744,7 +1744,7 @@ void PlayerbotAI::HandleCommands()
         {
             if (!bot->IsAlive() || bot->IsStunned())
             {
-                if (owner && owner->isRealPlayer())
+                if (owner && owner->isRealPlayer() && IsTank(bot))
                     TellPlayerNoFacing(owner, !bot->IsAlive()
                         ? "[pull] 未执行：我已死亡，复活后请重新下令。"
                         : "[pull] 未执行：我正处于昏迷状态，恢复后请重新下令。",
@@ -2442,7 +2442,10 @@ void PlayerbotAI::Reset(bool full)
 
     PullStrategy* strategy = PullStrategy::Get(this);
     if (strategy)
+    {
+        strategy->ClearManualPull();
         strategy->OnPullEnded();
+    }
 
     RESET_AI_VALUE(ObjectGuid,"old target");
     RESET_AI_VALUE(ObjectGuid,"current target");

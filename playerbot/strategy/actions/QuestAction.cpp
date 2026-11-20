@@ -161,10 +161,7 @@ bool QuestAction::ProcessQuests(WorldObject* questGiver)
 
     if (sServerFacade.GetDistance2d(bot, questGiver) > INTERACTION_DISTANCE && !sPlayerbotAIConfig.syncQuestWithPlayer)
     {
-        Player* master = ai->GetMaster();
-        if (!ai->GetMaster() || sServerFacade.GetDistance2d(bot, ai->GetMaster()) < sPlayerbotAIConfig.reactDistance || ai->HasStrategy("debug", BotState::BOT_STATE_NON_COMBAT))
-            ai->TellPlayerNoFacing(master, BOT_TEXT("quest_error_talk"));
-
+        // Repeated quest interaction attempts must not produce unreachable-NPC chatter.
         return false;
     }
 

@@ -4,6 +4,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/strategy/values/Formations.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 
 using namespace ai;
 
@@ -37,6 +38,8 @@ bool FollowChatShortcutAction::Execute(Event& event)
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     if (!requester)
         return false;
+    if (event.getOwner() && event.getOwner()->isRealPlayer())
+        if (PullStrategy* pull = PullStrategy::Get(ai)) pull->ClearManualPull();
 
     // Only an explicit human group member may replace the group follow target.
     if (Group* group = bot->GetGroup())
