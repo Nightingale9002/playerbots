@@ -1581,7 +1581,9 @@ bool DebugAction::HandleMotion(Event& event, Player* requester, const std::strin
         else if (cmd == "dist")
             mm->DistanceYourself(10);
         else if (cmd == "update")
-            mm->UpdateMotion(10);
+        {
+            if (!mm->ApplyBotMovementLock()) mm->UpdateMotion(10);
+        }
         else if (cmd == "chase")
             mm->MoveChase(motionTarget, 5, 0);
         else if (cmd == "fall")
