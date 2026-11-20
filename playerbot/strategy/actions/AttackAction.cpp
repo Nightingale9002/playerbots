@@ -347,6 +347,7 @@ bool AttackAction::UsesRankedTankCeiling(Unit* target)
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
+    if (encountertactics::IgnoresThreat(target)) return false;
     if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap()
         || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.

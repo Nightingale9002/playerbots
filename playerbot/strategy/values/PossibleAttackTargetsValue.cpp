@@ -1,4 +1,5 @@
 #include "playerbot/TargetRulePolicy.h"
+#include "playerbot/EncounterTactics.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -1047,6 +1048,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+    if (encountertactics::IgnoresThreat(target)) return true;
     // Same refresh and authoritative snapshot as signed target priority.
     PriorityTargetRank(target);
     std::scoped_lock lock(priorityMutex);
@@ -1530,7 +1532,7 @@ bool PossibleAttackTargetsValue::HasUnBreakableCC(Unit* target, Player* player)
 
     if (sServerFacade.IsFeared(target))
     {
-        return true;
+        return !wizardofoz::ReleaseLion(player, target);
     }
 
     if (sServerFacade.IsInRoots(target))
@@ -1731,6 +1733,7 @@ bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float ran
 bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC)
 {
     if (!AllowsTarget(target, player)) return false;
+    if (wizardofoz::ReservedLion(player, target)) return false;
     if(target)
     {
         // [critter 2026-10-18 站长口径] "t 的战斗行为应该跳过小动物等"：

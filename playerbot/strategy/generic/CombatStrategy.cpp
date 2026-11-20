@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterTactics.h"
 #include "PullStrategy.h"
 #include "CombatStrategy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -450,6 +451,11 @@ float DpsOveraggroMultiplier::GetValue(Action* action)
         return 1.0f;
     if (bot->getAttackers().empty())
         return 1.0f;
+
+    bool threatSensitive = false;
+    for (Unit* attacker : bot->getAttackers())
+        if (!encountertactics::IgnoresThreat(attacker)) { threatSensitive = true; break; }
+    if (!threatSensitive) return 1.0f;
 
     std::string const name = action->getName();
     if (name == "dps assist" || name == "select new target" || name == "melee")

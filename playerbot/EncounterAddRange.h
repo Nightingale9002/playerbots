@@ -87,9 +87,14 @@ namespace encounteradds
                 if (valid) rules.swap(next);
             }
             auto it=rules.find({add->GetMapId(),add->GetEntry()});
-            if (it==rules.end()) return match;
-            rule=it->second;
+            if (it!=rules.end()) rule=it->second;
         }
+        size_t combatCount=0;
+        auto const* combat=ai::spread::CombatRules(combatCount);
+        for (size_t i=0;i<combatCount;++i)
+            if (combat[i].mapId==add->GetMapId() && combat[i].priorityAdd==add->GetEntry())
+                rule={combat[i].entry,combat[i].addRadius};
+        if (!rule.anchor) return match;
         match.configured=true;
         auto& store=add->GetMap()->GetObjectsStore();
         for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)

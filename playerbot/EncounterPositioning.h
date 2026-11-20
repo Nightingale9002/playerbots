@@ -1,4 +1,5 @@
 #pragma once
+#include "AI/ScriptDevAI/include/sc_instance.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -17,6 +18,7 @@
 //   ownsPosition —— 本 tick 这个人的站位已由"机制"或"基础分散"决定
 //                   （FSM 跳过 TryBossMechanicDecision 与后续站位修正）；
 //   consumesTick —— 本 tick 的施法/旋转让位（FSM 直接 hold 并 return true）。
+//   allowsSupport —— 持有常态站位时仍运行打断等支援动作，移动继续受槽位约束。
 // ---------------------------------------------------------------------------
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpread.h"
@@ -44,6 +46,7 @@ namespace ai
         {
             bool ownsPosition = false;
             bool consumesTick = false;
+            bool allowsSupport = false;
         };
 
         // Both ordinary seating and a mechanic's return use the same boss-first
@@ -711,12 +714,59 @@ namespace ai
                 return it != States().end() && (it->second.boom || it->second.returning);
             }
 
+            inline bool DoorBacklineSlot(Player* bot, partypos::Slot& out)
+            {
+                PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+                if (!ai || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
+                    || PlayerbotAI::IsTank(bot) || (!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot))) return false;
+                size_t count = 0;
+                auto const* rules = ai::spread::CombatRules(count);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    auto const& rule = rules[i];
+                    if (rule.mapId != bot->GetMapId() || !rule.backlineDoor || rule.backlineDistance <= 0) continue;
+                    ScriptedInstance* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
+                    GameObject* door = instance ? instance->GetSingleGameObjectFromStorage(rule.backlineDoor, true) : nullptr;
+                    if (!door) continue;
+                    auto& store = bot->GetMap()->GetObjectsStore();
+                    for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                    {
+                        Creature* boss = it->second;
+                        if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(bot, boss)) continue;
+                        float const dx = door->GetPositionX() - boss->GetPositionX();
+                        float const dy = door->GetPositionY() - boss->GetPositionY();
+                        float const length = std::sqrt(dx * dx + dy * dy);
+                        if (length <= 0.01f) return false;
+                        out.guid = bot->GetGUIDLow();
+                        out.role = PlayerbotAI::IsHeal(bot) ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
+                        out.x = boss->GetPositionX() + dx * rule.backlineDistance / length;
+                        out.y = boss->GetPositionY() + dy * rule.backlineDistance / length;
+                        out.z = bot->GetMap()->GetHeight(out.x, out.y, boss->GetPositionZ() + 2.0f, true);
+                        return std::isfinite(out.z) && std::fabs(out.z - boss->GetPositionZ()) <= 5.0f;
+                    }
+                }
+                return false;
+            }
+
+            inline bool MechanicActive(Player* bot)
+            {
+                partypos::Slot slot;
+                return MurmurActive(bot) || DoorBacklineSlot(bot, slot);
+            }
+
+            inline bool MechanicSlot(Player* bot, partypos::Slot& out)
+            {
+                // Explosion escape/return slots always take precedence over the
+                // normal door-facing backline; Flame Wreath keeps its core lock.
+                return MurmurActive(bot) ? MurmurSlot(bot, out) : DoorBacklineSlot(bot, out);
+            }
+
             inline void EnsureProviders()
             {
                 static bool done = false;
                 if (done) return;
                 done = true;
-                partypos::SetMechanicProviders(&MurmurActive, &MurmurSlot, &MurmurMayMoveWhileCasting);
+                partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &MurmurMayMoveWhileCasting);
             }
         }
 
@@ -1183,6 +1233,12 @@ namespace ai
                 }
                 if (owns)
                     result.ownsPosition = true;
+            }
+            partypos::Slot backline;
+            if (mechanics::DoorBacklineSlot(bot, backline))
+            {
+                result.ownsPosition = true;
+                result.allowsSupport = true;
             }
             if (result.ownsPosition || partypos::MechanicOwnsPosition(bot))
                 bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);

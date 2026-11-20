@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterTactics.h"
 #include "TargetValue.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
@@ -288,7 +289,7 @@ namespace
         if (!unit->IsNonMeleeSpellCasted(true))
             return false;
 
-        if (interruptibleOnly && !unit->IsInterruptible())
+        if (interruptibleOnly && (!unit->IsInterruptible() || !encountertactics::InterruptAllowed(unit)))
             return false;
 
         if (spellFilter)

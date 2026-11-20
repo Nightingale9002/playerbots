@@ -144,6 +144,42 @@ namespace ai { namespace spread {
         return rules;
     }
 
+    struct CombatRule
+    {
+        uint32 mapId, entry;
+        bool ignoreThreat;
+        uint32 backlineDoor;
+        float backlineDistance;
+        uint32 priorityAdd;
+        float addRadius;
+    };
+
+    inline CombatRule const* CombatRules(size_t& count)
+    {
+        static CombatRule const rules[] = {
+            {532u, 16524u, true, 184517u, 35.0f, 17167u, 100.0f},
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
+    struct InterruptTimingRule
+    {
+        uint32 mapId, entry, spell;
+        uint32 remainingMs; // zero = any time during the initial cast
+    };
+
+    inline InterruptTimingRule const* InterruptTimingRules(size_t& count)
+    {
+        static InterruptTimingRule const rules[] = {
+            {532u, 16524u, 29953u, 1000u}, // fireball: final second
+            {532u, 16524u, 29954u, 1000u}, // frostbolt: final second
+            {532u, 16524u, 29955u, 0u},    // arcane missiles: initial cast only
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
     // =======================================================================
     // Boss 站位/能力规则（代码唯一数据源；原 characters 规则表已全量迁入，C++ 不再读库）。
     // 一个 boss 一条；多 kind 位掩码；坐标不在这里（ai_playerbot_boss_point 为唯一坐标源）。
@@ -219,6 +255,7 @@ namespace ai { namespace spread {
             { 555u, 18667u, 0u, AB_TANK_WALL, nullptr, 0, "", "away_group", 0, nullptr },
             { 555u, 18708u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
             { 555u, 18732u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "away_group", 0, "adds_then_boss_ground_only" },
+            { 532u, 16524u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "open", 0, "adds_then_boss_ground_only" },
             { 556u, 18473u, 0u, AB_HEAL_THREAT_PAUSE|AB_LOS|AB_LOS_BREAK, s18473, 5, "", "away_group", 0, nullptr },
             { 556u, 20706u, 0u, AB_HEAL_THREAT_PAUSE, s20706, 1, "", "away_group", 0, nullptr },
             { 557u, 18341u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },

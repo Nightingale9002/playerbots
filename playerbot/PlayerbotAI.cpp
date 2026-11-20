@@ -7134,6 +7134,7 @@ bool PlayerbotAI::RemoveAura(const std::string& name)
 
 bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 {
+    if (!encountertactics::InterruptAllowed(target)) return false;
     uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
     if (!spellid || !target || !target->IsNonMeleeSpellCasted(false, false, true))
         return false;

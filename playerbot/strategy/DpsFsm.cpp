@@ -1,4 +1,6 @@
 #include "playerbot/BossOpening.h"
+#include "playerbot/EncounterTactics.h"
+#include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "Movement/MoveSplineInit.h"
 #include "playerbot/playerbot.h"
@@ -17718,7 +17720,8 @@ namespace ai
         // Readiness does not transfer the opening to a generic attack. Reserve an
         // applicable ranged pull for its controller, including the request/cast gap.
         // A genuinely inapplicable pull path may still use the route's melee fallback.
-        bool const reserve = pull && (pull->IsPullPendingToStart() || pull->CanDoPullAction(target));
+        bool const reserve = !encountertactics::IgnoresThreat(target)
+            && pull && (pull->IsPullPendingToStart() || pull->CanDoPullAction(target));
         return TraceAdmissionDecision(ai, target, "waiting-prepared-pull-reservation", reserve, -1, 0, 1, 1);
     }
 
@@ -18164,6 +18167,100 @@ namespace ai
     // One real successful action consumes this tick, even when it is movement rather
     // than a spell; failure leaves the FSM rotation available. No SIM-specific policy.
     // ==========================================================================
+    static bool RomuloJulianneFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = operalovers::Focus(bot);
+        if (!target || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+
+    static bool WizardOfOzFireFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto const fight = wizardofoz::Inspect(bot);
+        Unit* straw = fight.straw;
+        if (!fight.active || !straw || !straw->IsInCombat()
+            || straw->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER)
+            || !PossibleAttackTargetsValue::AllowsTarget(straw, bot)
+            || wizardofoz::FireOwner(bot) != bot) return false;
+        Unit* previous = bot->GetVictim();
+        if (previous != straw)
+        {
+            bot->InterruptNonMeleeSpells(false);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(straw, false);
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(straw->GetObjectGuid());
+        return true;
+    }
+
+    static bool ReachWizardOfOzSpell(PlayerbotAI* ai, Unit* target, char const* spell)
+    {
+        Player* bot = ai->GetBot();
+        float range = 0.0f;
+        if (!ai->GetSpellRange(spell, &range) || range <= 0.0f
+            || (bot->GetDistance(target) < range - 0.5f && bot->IsWithinLOSInMap(target, true))) return false;
+        struct ReachMechanic : ReachSpellAction
+        {
+            Unit* target;
+            ReachMechanic(PlayerbotAI* ai, Unit* target) : ReachSpellAction(ai), target(target) {}
+            Unit* GetTarget() override { return target; }
+            float GetApproachRange(Unit*) const override { return std::max(0.0f, range - 0.5f); }
+        } reach(ai, target);
+        reach.Qualify(std::string(spell) + "::current target");
+        Event event;
+        return reach.isPossible() && reach.isUseful() && reach.Execute(event);
+    }
+
+    static bool TryWizardOfOzSpells(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        auto const fight = wizardofoz::Inspect(bot);
+        if (!fight.active) return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = bot->GetVictim();
+        if (wizardofoz::ControlLion(bot, fight) && wizardofoz::FearOwner(bot) == bot
+            && fight.lion->IsInCombat() && PossibleAttackTargetsValue::AllowsTarget(fight.lion, bot))
+        {
+            uint32 const id = SpellId(ai, bot, m, "fear", false);
+            SpellEntry const* fear = sServerFacade.LookupSpellInfo(id);
+            int const renew = fear ? GetSpellCastTime(fear, bot) + 500 : 0;
+            if (TargetAuraRemain(ai, bot, m, "fear", fight.lion) <= renew)
+            {
+                Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cast && cast->m_spellInfo->Id != id && cast->m_targets.getUnitTarget()
+                    && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
+                if (!bot->IsNonMeleeSpellCasted(false, false, true)
+                    && (TryCast(ai, m, s, "fear", fight.lion)
+                        || ReachWizardOfOzSpell(ai, fight.lion, "fear"))) return true;
+            }
+        }
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        if (fight.straw && fight.straw->IsInCombat() && wizardofoz::FireOwner(bot) == bot
+            && PossibleAttackTargetsValue::AllowsTarget(fight.straw, bot)
+            && !AttackAction::WaitingForTankThreat(ai, bot, fight.straw))
+        {
+            char const* spell = wizardofoz::FireSpell(bot);
+            if (spell && (TryCast(ai, m, s, spell, fight.straw)
+                || ReachWizardOfOzSpell(ai, fight.straw, spell))) return true;
+        }
+        return false;
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -18177,6 +18274,8 @@ namespace ai
         // Out-of-combat resurrection remains in the non-combat engine.
         if (!bot->IsInCombat())
             return false;
+
+        if (TryWizardOfOzSpells(ai, m)) return true;
 
         // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
         //   上一版在这里 `STUNNED|FLEEING|CONFUSED|ROOT` 直接 return false，等于把"被恐惧时用
@@ -18232,12 +18331,20 @@ namespace ai
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
+        uint32 priorityAdd=0;
+        size_t combatCount=0;
+        auto const* combat=ai::spread::CombatRules(combatCount);
+        for (size_t i=0;i<combatCount;++i)
+            if (combat[i].mapId==bot->GetMapId() && combat[i].entry==boss->GetEntry()
+                && combat[i].priorityAdd) priorityAdd=combat[i].priorityAdd;
         auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId());
         {
             std::lock_guard<std::mutex> lock(mutex);
             Unit* old=bot->GetMap()->GetUnit(focuses[key]);
             auto const oldRange=encounteradds::Inspect(old);
-            if (oldRange.urgent && oldRange.anchor==boss && bot->CanAttack(old)) pick=old;
+            if (oldRange.urgent && oldRange.anchor==boss && bot->CanAttack(old)
+                && !PossibleAttackTargetsValue::IsImmuneToDamage(old,bot)
+                && (!priorityAdd || old->GetEntry()==priorityAdd)) pick=old;
             if (!pick)
             {
                 float nearest=0;
@@ -18246,7 +18353,9 @@ namespace ai
                 {
                     Unit* add=i->second;
                     auto const range=encounteradds::Inspect(add);
-                    if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)) continue;
+                    if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)
+                        || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
+                        || (priorityAdd && add->GetEntry()!=priorityAdd)) continue;
                     if (!pick || range.distance<nearest || (range.distance==nearest && add->GetObjectGuid()<pick->GetObjectGuid()))
                     { pick=add; nearest=range.distance; }
                 }
@@ -18256,7 +18365,13 @@ namespace ai
         if (!pick) pick=boss;
         ObjectGuid const skull=bot->GetGroup()->GetTargetIcon(7);
         if (Unit* marked=ai->GetUnit(skull))
-            if (marked->IsAlive() && marked->IsInMap(bot) && bot->CanAttack(marked)) pick=marked;
+        {
+            auto const markedRange=encounteradds::Inspect(marked);
+            if (marked->IsAlive() && marked->IsInMap(bot) && bot->CanAttack(marked)
+                && !PossibleAttackTargetsValue::IsImmuneToDamage(marked,bot)
+                && (!priorityAdd || pick==boss || (marked->GetEntry()==priorityAdd
+                    && markedRange.urgent && markedRange.anchor==boss))) pick=marked;
+        }
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
         Unit* previous=bot->GetVictim();
         if (previous!=pick)
@@ -19274,7 +19389,7 @@ namespace ai
             // Runtime rule changes must revoke old attacks and pet chase before
             // casting/GCD early returns, then let normal selection find a new target.
             if (Unit* victim = bot->GetVictim())
-                if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot))
+                if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot) || wizardofoz::ReservedLion(bot, victim))
                 {
                     bot->AttackStop();
                     bot->SetSelectionGuid(ObjectGuid());
@@ -19285,7 +19400,7 @@ namespace ai
                 }
             if (Pet* pet = bot->GetPet())
                 if (Unit* victim = pet->GetVictim())
-                    if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot))
+                    if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot) || wizardofoz::ReservedLion(bot, victim))
                     {
                         pet->AttackStop();
                         pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
@@ -19335,13 +19450,15 @@ namespace ai
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
             bool const curatorFight = TryCuratorFocus(ai, m);
+            bool const ozFire = WizardOfOzFireFocus(ai);
+            bool const loversFight = RomuloJulianneFocus(ai);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
+                if (!curatorFight && !ozFire && !loversFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
@@ -19408,7 +19525,7 @@ namespace ai
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
-            if (!curatorFight && !healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
+            if (!curatorFight && !ozFire && !loversFight && !healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
 
@@ -19447,7 +19564,7 @@ namespace ai
                 return true;
             }
             // 机制槽位统一走 MoveToPartySlotAction（单一执行器）；Maiden 带路仍由机制自己移动。
-            if (!mechanic.ownsPosition && partypos::MechanicActiveProvider()
+            if ((!mechanic.ownsPosition || mechanic.allowsSupport) && partypos::MechanicActiveProvider()
                 && partypos::MechanicActiveProvider()(bot))
             {
                 MoveToPartySlotAction mechanicPosition(ai);
@@ -19461,7 +19578,7 @@ namespace ai
             // [2026-11-19] 座位槽位（Maiden/Curator 等）**不在这段执行**：它统一走
             //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
             //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
-            if (!mechanic.ownsPosition && TryBossMechanicDecision(ai, m))
+            if ((!mechanic.ownsPosition || mechanic.allowsSupport) && TryBossMechanicDecision(ai, m))
                 return true;
 
             // Ordinary spread correction must not starve a reachable emergency heal.

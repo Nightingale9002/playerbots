@@ -919,7 +919,6 @@ namespace partypos
         if (!bot || !bot->IsAlive() || bot->HasCharmer() || aurahazard::PartyActive(bot) || CastCoverActive(bot))
             return deny(!bot || !bot->IsAlive() ? "not_alive" : bot->HasCharmer() ? "controlled"
                 : aurahazard::PartyActive(bot) ? "hazard" : "cover");
-        if (encounteradds::PolicyBoss(bot)) return deny("boss_policy");
         Group* group = bot->GetGroup();
         if (!group)
             return deny("no_group");
@@ -941,6 +940,8 @@ namespace partypos
                 }
             }
         }
+
+        if (encounteradds::PolicyBoss(bot)) return deny("boss_policy");
 
         // 优先级 3：座位（EncounterSpread 的 Maiden/Curator 等），只提供槽位，
         // 移动由 MoveToPartySlotAction 统一执行。
@@ -1751,6 +1752,9 @@ namespace partypos
     // including ticks where the member has already reached its slot.
     inline bool MechanicOwnsPosition(Player* member)
     {
+        if (member)
+            if (MechanicActiveFn active = MechanicActiveProvider())
+                if (active(member)) return true;
         if (CastCoverActive(member) || aurahazard::Active(member) || TrackedConeEnemy(member)) return true;
         Group* group = member ? member->GetGroup() : nullptr;
         if (!group) return false;

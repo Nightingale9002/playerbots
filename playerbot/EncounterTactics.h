@@ -1,6 +1,11 @@
 #pragma once
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "Groups/Group.h"
+#include "Maps/Map.h"
+#include "playerbot/EncounterSpreadPolicy.h"
+#include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
 #include <map>
@@ -12,6 +17,36 @@
 // pointers, so refreshes cannot invalidate a caller's rule.
 namespace encountertactics
 {
+    inline bool IgnoresThreat(Unit* target)
+    {
+        if (!target) return false;
+        size_t count = 0;
+        auto const* rules = ai::spread::CombatRules(count);
+        for (size_t i = 0; i < count; ++i)
+            if (rules[i].mapId == target->GetMapId() && rules[i].ignoreThreat
+                && (rules[i].entry == target->GetEntry() || rules[i].priorityAdd == target->GetEntry())) return true;
+        return false;
+    }
+
+    inline bool InterruptAllowed(Unit* target)
+    {
+        if (!target) return true;
+        size_t count = 0;
+        auto const* rules = ai::spread::InterruptTimingRules(count);
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+            if (Spell* spell = target->GetCurrentSpell(type))
+            {
+                if (spell->getState() != SPELL_STATE_CASTING && spell->getState() != SPELL_STATE_CHANNELING)
+                    continue;
+                for (size_t i = 0; i < count; ++i)
+                    if (rules[i].mapId == target->GetMapId() && rules[i].entry == target->GetEntry()
+                        && rules[i].spell == spell->m_spellInfo->Id)
+                        return spell->getState() == SPELL_STATE_CASTING
+                            && (!rules[i].remainingMs || spell->GetCastedTime() <= rules[i].remainingMs);
+            }
+        return true;
+    }
+
     struct Rule
     {
         float rangedBossDistance = 0.0f;
@@ -93,3 +128,236 @@ namespace encountertactics
         return nullptr;
     }
 }
+
+
+namespace ai { namespace wizardofoz {
+    constexpr uint32 MapId = 532;
+    constexpr uint32 Dorothee = 17535, Strawman = 17543, Roar = 17546, Tinhead = 17547;
+
+    inline bool Actor(uint32 entry)
+    {
+        return entry == Dorothee || entry == Strawman || entry == Roar || entry == Tinhead;
+    }
+
+    inline bool Member(Player* member, Player* bot)
+    {
+        return member && member->IsAlive() && member->IsInWorld() && !member->IsBeingTeleported()
+            && member->IsInMap(bot) && member->GetGroup() == bot->GetGroup();
+    }
+
+    inline uint32 KnownSpell(Player* member, char const* name)
+    {
+        PlayerbotAI* ai = member ? member->GetPlayerbotAI() : nullptr;
+        if (!ai) return 0;
+        uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+        return id && member->HasSpell(id) ? id : 0;
+    }
+
+    inline char const* FireSpell(Player* member)
+    {
+        switch (member->getClass())
+        {
+            case CLASS_MAGE: return "scorch";
+            case CLASS_WARLOCK: return "searing pain";
+            case CLASS_SHAMAN: return "flame shock";
+            default: return nullptr;
+        }
+    }
+
+    // Assignments depend on living party members and learned spells, never on
+    // distance ordering, GCD or mana, so a temporary cooldown cannot create two owners.
+    inline Player* FearOwner(Player* bot)
+    {
+        Player* owner = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (Member(member, bot) && member->GetPlayerbotAI() && !PlayerbotAI::IsTank(member)
+                && !PlayerbotAI::IsHeal(member) && member->getClass() == CLASS_WARLOCK
+                && KnownSpell(member, "fear") && (!owner || member->GetGUIDLow() < owner->GetGUIDLow()))
+                owner = member;
+        }
+        return owner;
+    }
+
+    inline Player* FireOwner(Player* bot)
+    {
+        Player* owner = nullptr;
+        unsigned best = 100;
+        Player* fear = FearOwner(bot);
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!Member(member, bot) || !member->GetPlayerbotAI()
+                || PlayerbotAI::IsTank(member) || PlayerbotAI::IsHeal(member)) continue;
+            char const* spell = FireSpell(member);
+            if (!spell || !KnownSpell(member, spell)) continue;
+            unsigned const rank = (member->getClass() == CLASS_MAGE ? 0u
+                : member->getClass() == CLASS_WARLOCK ? 1u : 2u) + (member == fear ? 3u : 0u);
+            if (!owner || rank < best || (rank == best && member->GetGUIDLow() < owner->GetGUIDLow()))
+            { owner = member; best = rank; }
+        }
+        return owner;
+    }
+
+    struct Fight
+    {
+        std::vector<Creature*> actors;
+        Creature* lion = nullptr;
+        Creature* straw = nullptr;
+        bool active = false;
+    };
+
+    inline Fight Inspect(Player* bot)
+    {
+        Fight fight;
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->GetMapId() != MapId
+            || !bot->GetGroup() || !bot->GetMap()) return fight;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* c = it->second;
+            if (!c || !c->IsInWorld() || !c->IsAlive() || !Actor(c->GetEntry())
+                || !c->IsInMap(bot) || !bot->IsWithinDistInMap(c, 80.0f)) continue;
+            fight.actors.push_back(c);
+            if (c->GetEntry() == Roar) fight.lion = c;
+            if (c->GetEntry() == Strawman) fight.straw = c;
+            if (!c->IsInCombat()) continue;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (Member(member, bot) && (c->GetVictim() == member
+                    || c->getThreatManager().getThreat(member) > 0)) fight.active = true;
+            }
+        }
+        return fight;
+    }
+
+    inline bool ControlLion(Player* bot, Fight const& fight)
+    {
+        if (!fight.active || !fight.lion || !FearOwner(bot)) return false;
+        if (PossibleAttackTargetsValue::IsSkullMarked(fight.lion, bot)) return false;
+        int const lionTier = PossibleAttackTargetsValue::ThreatTier(fight.lion, bot);
+        // Include actors still in their introduction. The lion must not be
+        // released just because the next higher-priority actor is not active yet.
+        for (Creature* c : fight.actors)
+            if (c != fight.lion && PossibleAttackTargetsValue::AllowsTarget(c, bot)
+                && PossibleAttackTargetsValue::ThreatTier(c, bot) >= lionTier) return true;
+        return false;
+    }
+
+    inline bool ReservedLion(Player* bot, Unit* target)
+    {
+        if (!bot || !target || target->GetMapId() != MapId || target->GetEntry() != Roar
+            || !bot->GetGroup()) return false;
+        Fight const fight = Inspect(bot);
+        return fight.lion == target && ControlLion(bot, fight);
+    }
+
+    inline bool ReleaseLion(Player* bot, Unit* target)
+    {
+        if (!bot || !target || target->GetMapId() != MapId || target->GetEntry() != Roar
+            || !bot->GetGroup()) return false;
+        Fight const fight = Inspect(bot);
+        return fight.active && fight.lion == target && !ControlLion(bot, fight);
+    }
+
+    inline bool AssignedFear(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return caster == bot && ReservedLion(bot, target) && FearOwner(bot) == bot
+            && spell && spell->Id == KnownSpell(bot, "fear");
+    }
+} }
+
+
+
+namespace ai { namespace operalovers {
+    constexpr uint32 MapId = 532, Romulo = 17533, Julianne = 17534;
+    constexpr float SwitchGap = 5.0f;
+
+    inline bool Actor(Unit* unit)
+    {
+        return unit && unit->GetMapId() == MapId
+            && (unit->GetEntry() == Romulo || unit->GetEntry() == Julianne);
+    }
+
+    inline bool Attackable(Creature* boss)
+    {
+        // Opera fake death deliberately keeps IsAlive() true and health at one.
+        return boss && boss->IsInWorld() && boss->IsAlive() && boss->IsInCombat()
+            && !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE | UNIT_FLAG_IMMUNE_TO_PLAYER);
+    }
+
+    inline bool SwitchToOther(float currentHealth, float otherHealth)
+    {
+        return otherHealth - currentHealth > SwitchGap;
+    }
+
+    // One sticky focus per party. Equal health, small fluctuations and the
+    // exact five-point boundary preserve it. Fake death switches immediately.
+    inline Creature* Focus(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->GetMapId() != MapId
+            || !bot->GetGroup() || !bot->GetMap()) return nullptr;
+        Creature* romulo = nullptr;
+        Creature* julianne = nullptr;
+        bool engaged = false;
+        auto& objects = bot->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+        {
+            Creature* boss = it->second;
+            if (!Actor(boss) || !boss->IsAlive() || !boss->IsInWorld()
+                || !boss->IsInMap(bot) || !bot->IsWithinDistInMap(boss, 100.0f)) continue;
+            if (boss->GetEntry() == Romulo) romulo = boss;
+            else julianne = boss;
+            if (!boss->IsInCombat()) continue;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                    && (boss->GetVictim() == member || boss->getThreatManager().getThreat(member) > 0))
+                    engaged = true;
+            }
+        }
+        struct State
+        {
+            uint32 instance = 0;
+            ObjectGuid focus;
+        };
+        static std::mutex mutex;
+        static std::map<uint32, State> states;
+        std::lock_guard<std::mutex> lock(mutex);
+        uint32 const group = bot->GetGroup()->GetId();
+        if (!engaged || (!Attackable(romulo) && !Attackable(julianne)))
+        { states.erase(group); return nullptr; }
+        State& state = states[group];
+        if (state.instance != bot->GetInstanceId()) state = State();
+        state.instance = bot->GetInstanceId();
+        Creature* current = romulo && state.focus == romulo->GetObjectGuid() ? romulo
+            : julianne && state.focus == julianne->GetObjectGuid() ? julianne : nullptr;
+        if (!Attackable(current))
+        {
+            current = !Attackable(romulo) ? julianne : !Attackable(julianne) ? romulo
+                : romulo->GetHealthPercent() > julianne->GetHealthPercent() ? romulo : julianne;
+        }
+        else
+        {
+            Creature* other = current == romulo ? julianne : romulo;
+            if (Attackable(other) && SwitchToOther(current->GetHealthPercent(), other->GetHealthPercent()))
+                current = other;
+        }
+        state.focus = current->GetObjectGuid();
+        return current;
+    }
+
+    inline bool AllowsDamage(Player* bot, Unit* target)
+    {
+        if (!Actor(target)) return true;
+        Creature* focus = Focus(bot);
+        if (!focus || target == focus) return true;
+        // Tanks keep their own boss and their normal threat duties. Stop their
+        // damage only when it would widen a gap already beyond five points.
+        return PlayerbotAI::IsTank(bot)
+            && !SwitchToOther(target->GetHealthPercent(), focus->GetHealthPercent());
+    }
+} }
