@@ -1,6 +1,6 @@
 #pragma once
 
-// Console-only SIM fixture: inject native encounter spells, never bot movement.
+// Console-only SIM fixture for native encounter tests and explicit staging.
 // Public-map probes isolate recognition/priority; they are not dungeon acceptance.
 #include "playerbot/strategy/values/HazardsValue.h"
 #include "playerbot/strategy/values/FreeMoveValues.h"
@@ -435,11 +435,12 @@ namespace simmechanic
             if (root == Probes().end() || !root->second.nativeSpawn) return "native engage requires a tracked native scene";
             return NativeEngage(bot, creature, members) ? "native scene engagement requested" : "native scene activation is still owned by the original event";
         }
-        if (mode == "nativewatch" && args.size() == 5)
+        if (mode == "nativewatch" && args.size() > 4)
         {
             auto const& step = args[4];
-            if (step != "open" && step != "release")
-                return "native watch step must be open or release";
+            bool const advance = step == "advance" && args.size() == 8;
+            if (!advance && !(args.size() == 5 && (step == "open" || step == "release")))
+                return "native watch requires advance x y z, open or release";
             if (!PlayerbotAI::IsTank(bot))
                 return "native watch pickup requires a tank observer";
             for (Player* member : members)
@@ -447,6 +448,30 @@ namespace simmechanic
                 auto const probe = Probes().find(member->GetGUIDLow());
                 if (probe == Probes().end() || !probe->second.nativeSpawn || probe->second.boss != creature->GetObjectGuid())
                     return "native watch pickup requires a complete tracked roster";
+            }
+
+            if (advance)
+            {
+                if (creature->IsInCombat() || std::any_of(members.begin(), members.end(),
+                    [](Player const* member) { return member->IsInCombat(); }))
+                    return "native watch advance requires an idle boss and roster";
+
+                float x, y, z;
+                char trailing;
+                std::string const coordinates = args[5] + " " + args[6] + " " + args[7];
+                if (std::sscanf(coordinates.c_str(), "%f %f %f %c", &x, &y, &z, &trailing) != 3
+                    || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                    return "native watch advance needs finite coordinates";
+
+                MotionMaster& motion = *bot->GetMotionMaster();
+                MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
+                if (!motion.ReserveBotMovement(MovementOwner::Opening))
+                    return "native watch advance could not reserve opening movement";
+                motion.MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+                sLog.outError("[BOSS-SCENE-PICKUP-ADVANCE] tank=%u inst=%u from=%.3f,%.3f,%.3f to=%.3f,%.3f,%.3f",
+                    bot->GetGUIDLow(), bot->GetInstanceId(), bot->GetPositionX(), bot->GetPositionY(),
+                    bot->GetPositionZ(), x, y, z);
+                return "native watch tank advance requested";
             }
 
             float const threat = creature->getThreatManager().getThreat(bot);
@@ -459,6 +484,7 @@ namespace simmechanic
                         member->GetGUIDLow(), member->GetHealth(), member->GetMaxHealth(),
                         member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA),
                         uint32(member->IsMoving()), uint32(member->IsInCombat()));
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Opening);
                 bot->GetPlayerbotAI()->SetScenarioPreparationHold(false);
                 ai::Event pullEvent("attack anything", creature->GetObjectGuid());
                 if (!bot->GetPlayerbotAI()->DoSpecificAction("pull my target", pullEvent, true))
