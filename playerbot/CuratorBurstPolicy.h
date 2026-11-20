@@ -8,11 +8,12 @@
 // boss burst is opened. A flare that is merely unreachable or out of line of
 // sight still counts as live, so it can never be misread as "no flares".
 //
-// The boss phase and its own Evocation spell are deliberately not inputs: the
-// request is "no flare -> use the class's existing burst", not "wait for 30254".
-// Healers never convert to DPS. Everything else (readiness, GCD, resources,
-// threat, range, position) stays with the normal action execution path; this
-// header only answers "is this member allowed to open its burst on the boss".
+// This helper only determines boss-target eligibility after flare cleanup.
+// BossBurstPolicy/BossBurstControl own the higher-priority encounter gate:
+// Hold outside actual 30254 Evocation; Release during its cast/channel/aura.
+// That gate also applies while attacking a residual flare, through Spell::CheckCast.
+// Healers retain their responsibility path; native readiness/resources/threat,
+// range and position checks still apply after the gate releases a cooldown.
 namespace ai { namespace curatorburst
 {
     inline bool IsCuratorBoss(uint32_t entry) { return entry == 15691u; }

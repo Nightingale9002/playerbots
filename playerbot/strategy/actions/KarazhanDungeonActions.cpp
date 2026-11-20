@@ -4,6 +4,8 @@
 #include "playerbot/strategy/generic/KarazhanDungeonStrategies.h"
 #include "playerbot/strategy/Action.h"
 #include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterPositioning.h"
+#include "playerbot/strategy/actions/PartyPositionActions.h"
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -30,6 +32,14 @@ bool RemoveNetherPortalBuffsFromNetherspiteAction::Execute(Event& event)
 	return true;
 }
 
+bool ShadeOfAranMoveAwayAction::Execute(Event& event)
+{
+    ai::encounterposition::TickMechanic(ai);
+    if (!partypos::MechanicOwnsPosition(bot)) return false;
+    MoveToPartySlotAction move(ai);
+    return move.isPossible() && move.Execute(event);
+}
+
 bool ShadeOfAranFirePhaseStartedAction::Execute(Event& event)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
@@ -37,8 +47,8 @@ bool ShadeOfAranFirePhaseStartedAction::Execute(Event& event)
 	{
 		aranStrategy->SetPhase(AranPhase::PHASE_FIRE);
 		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-		ai->Reset();
-		ai->ChangeStrategy("+stay", BotState::BOT_STATE_COMBAT);
+        // The shared movement lock covers every voluntary movement source and
+        // expires with the actual wreaths; a persistent stay strategy cannot.
 		if (aranStrategy->GetRangedBot())
 		{
 			ai->ChangeStrategy("+ranged,-close", BotState::BOT_STATE_COMBAT);

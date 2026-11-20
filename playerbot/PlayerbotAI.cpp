@@ -1,3 +1,7 @@
+#include "playerbot/EncounterMovementLock.h"
+#include "playerbot/BossBurstControl.h"
+#include "playerbot/EncounterPositioning.h"
+#include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/HealingThreatPause.h"
@@ -163,6 +167,13 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     PlayerbotAIBase(), chatHelper(this), chatFilter(this), security(bot), master(NULL), faceTargetUpdateDelay(0), jumpTime(0), fallAfterJump(false)
 {
     this->bot = bot;
+    static bool const movementLockRegistered = []()
+    {
+        MotionMaster::BotMovementLockProvider() = &ai::encounterlock::FlameWreath;
+        Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
+        return true;
+    }();
+    (void)movementLockRegistered;
     // Bot convenience belongs to initialization, before readiness/rotations.
     // Use the core repair path so broken-weapon stats and spell requirements
     // are restored together; never patch durability directly in the database.
@@ -1035,6 +1046,17 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
+    if (bot->IsInWorld() && bot->IsAlive() && (bot->GetMapId() == 532 || bot->GetMapId() == 555))
+    {
+        ai::encounterposition::UpdateExplosionSlots(this);
+        auto const interrupt = partypos::MechanicInterruptProvider();
+        if (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot))
+        {
+            ai::MoveToPartySlotAction move(this);
+            Event event;
+            if (move.isPossible() && move.Execute(event)) return;
+        }
+    }
     if (dpsfsm::TickSurvival(this)
         || (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this)))
         return;
@@ -10262,6 +10284,7 @@ bool PlayerbotAI::ShouldTankWaitForGroup()
 
 bool PlayerbotAI::CanMove()
 {
+    if (bot && ai::encounterlock::FlameWreath(bot)) return false;
     // do not allow if not vehicle driver
     if (IsInVehicle() && !IsInVehicle(true))
     {

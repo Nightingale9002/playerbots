@@ -118,6 +118,9 @@ namespace ai
     {
     public:
         ShadeOfAranMoveAwayAction(PlayerbotAI* ai) : MoveAwayFromCreature(ai, "move away from shade of aran", 16524, 22.0f, false, false) {}
+        bool Execute(Event& event) override;
+        bool ShouldReactionInterruptMovement() const override { return false; }
+        bool ShouldReactionInterruptCast() const override { return false; }
     };
 
     class ShadeOfAranFirePhaseStartedAction : public Action

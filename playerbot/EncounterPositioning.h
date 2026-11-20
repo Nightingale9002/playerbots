@@ -22,6 +22,8 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/BossPullGeometry.h"
+#include "playerbot/ExplosionMovementPolicy.h"
+#include "AI/BaseAI/CreatureAI.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
 #include "Spells/SpellMgr.h"
@@ -146,6 +148,11 @@ namespace ai
                 ai::spread::Point slot;
                 bool slotValid = false;
                 bool boom = false;
+                bool returning = false;
+                bool homeValid = false;
+                ObjectGuid boss;
+                uint32 map = 0, instance = 0;
+                ai::spread::Point home;
                 float target = 0.0f;
                 float dist = 0.0f;
             };
@@ -491,16 +498,11 @@ namespace ai
                 {
                     std::lock_guard<std::mutex> lock(Mutex());
                     st = States()[botGuid];
-                    if (casting)
-                    {
-                        st.phase = true;
-                        st.holdUntil = now + rule.stateHoldMs;
-                    }
-                    else if (st.phase && now >= st.holdUntil)
-                        st.phase = false;
+                    st.phase = casting;
+                    st.holdUntil = 0;
                     States()[botGuid] = st;
                 }
-                bool const boom = casting || (st.phase && now < st.holdUntil);
+                bool const boom = casting;
 
                 bool const melee = PlayerbotAI::IsHeal(bot)
                     ? false
@@ -514,7 +516,9 @@ namespace ai
                 float const target = boom ? (MurmurBoomRadius() + rule.boomMargin) : insideTarget;
 
                 float const dist = CenterDistance3d(bot, boss);
-                BandAction const band = DistanceBandAction(dist, target, rule.hysteresis);
+                BandAction const band = boom
+                    ? (dist < target ? BandAction::MoveOut : BandAction::Stay)
+                    : DistanceBandAction(dist, target, rule.hysteresis);
                 ai::spread::Point slot;
                 slot.x = bot->GetPositionX();
                 slot.y = bot->GetPositionY();
@@ -522,8 +526,10 @@ namespace ai
                 bool slotValid = true;   // 槽位提供方在机制战斗中始终生效（避免阵型兜底抢位）
                 bool slotReachable = (band == BandAction::Stay);
                 if (!slotReachable)
-                    slotReachable = RadialPoint(bot, boss, target, boom, slot);
+                    slotReachable = RadialPoint(bot, boss, target, false, slot);
 
+                if (boom && band == BandAction::Stay)
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
                 char const* action = (slotReachable && band != BandAction::Stay)
                     ? (band == BandAction::MoveOut ? "move-out" : "move-in")
                     : "stay";
@@ -531,6 +537,7 @@ namespace ai
                 {
                     std::lock_guard<std::mutex> lock(Mutex());
                     MechanicState& s = States()[botGuid];
+                    s.returning = !boom && (st.boom || st.returning) && band != BandAction::Stay;
                     s.boom = boom;
                     s.target = target;
                     s.dist = dist;
@@ -545,13 +552,131 @@ namespace ai
                 return false;
             }
 
+            inline float ExplosionRadius(uint32 spell)
+            {
+                SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(spell);
+                float radius = 0;
+                if (info)
+                    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[i])));
+                return radius;
+            }
+
+            inline void TickExplosionBand(PlayerbotAI* ai)
+            {
+                Player* bot = ai ? ai->GetBot() : nullptr;
+                if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->GetMapId() != 532) return;
+                Creature* boss = nullptr;
+                auto& store = bot->GetMap()->GetObjectsStore();
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* candidate = it->second;
+                    if (candidate && (candidate->GetEntry() == 16524 || candidate->GetEntry() == 15690) && candidate->IsAlive()
+                        && candidate->IsInCombat() && partypos::EngagedByParty(bot, candidate))
+                    { boss = candidate; break; }
+                }
+                uint32 const guid = bot->GetGUIDLow();
+                if (!boss)
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    States().erase(guid);
+                    return;
+                }
+                uint32 const entry = boss->GetEntry();
+                uint32 const spell = entry == 16524 ? 29973 : 30852;
+                // The active tank keeps Prince in place; Enfeeble must still win
+                // should a scripted encounter ever apply it to that member.
+                if (entry == 15690 && boss->GetVictim() == bot && PlayerbotAI::IsTank(bot)
+                    && !bot->HasAura(30843))
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    States().erase(guid);
+                    return;
+                }
+                uint32 const now = WorldTimer::getMSTime();
+                MechanicState st;
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    st = States()[guid];
+                }
+                if (st.boss != boss->GetObjectGuid() || st.map != bot->GetMapId()
+                    || st.instance != bot->GetInstanceId())
+                {
+                    st = MechanicState{};
+                    st.boss = boss->GetObjectGuid(); st.map = bot->GetMapId(); st.instance = bot->GetInstanceId();
+                }
+                float const radius = ExplosionRadius(spell);
+                if (radius <= 0) return; // A missing DBC is not a guessed safe circle.
+                float const safe = radius + 3.0f;
+                float const dist = CenterDistance3d(bot, boss);
+                bool const casting = partypos::LiveMechanicCast(boss, spell);
+                bool active = casting;
+                ai::spread::Point escape = ai::spread::At(bot);
+                uint32 remaining = 0;
+                CreatureAI* script = dynamic_cast<CreatureAI*>(boss->AI());
+                bool const forecast = entry == 15690 && script
+                    && script->GetSpellCastForecast(spell, remaining);
+                bool const reachable = dist >= safe || (!(casting || forecast))
+                    || RadialPoint(bot, boss, safe, false, escape);
+                if (!casting && forecast)
+                {
+                    Movement::PointsArray route;
+                    float length = 0;
+                    bool const routed = dist >= safe || (reachable && ai::spread::Route(bot, escape, route, length, 1.5f));
+                    active = !routed || ai::explosion::DepartureDue(remaining, length, bot->GetSpeed(MOVE_RUN), 1500);
+                }
+                // Latch an early departure until the native timer advances to a
+                // new scheduled cast, or this cast is observed then completes.
+                if (entry == 15690 && st.boom && !st.phase && forecast && remaining <= st.holdUntil)
+                    active = true;
+                st.holdUntil = remaining;
+                st.phase = casting;
+                if (active && !st.boom)
+                    st.returning = st.homeValid;
+                if (!active && !st.returning)
+                {
+                    st.home = ai::spread::At(bot);
+                    st.homeValid = true;
+                }
+                st.boom = active;
+                auto const step = ai::explosion::Decide(active, st.returning, dist, safe);
+                st.slotValid = step != ai::explosion::Step::Normal;
+                if (step == ai::explosion::Step::Return)
+                {
+                    st.slot = st.home;
+                    if (ai::spread::Distance(ai::spread::At(bot), st.home) <= 0.75f)
+                    { st.returning = false; st.slotValid = false; }
+                }
+                else if (active)
+                    st.slot = (step == ai::explosion::Step::Escape && reachable) ? escape : ai::spread::At(bot);
+                if (active && (step == ai::explosion::Step::WaitOutside || !reachable))
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                st.target = safe; st.dist = dist;
+                bool const log = ThrottleLog(st, now, 2000);
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    States()[guid] = st;
+                }
+                if (log && st.slotValid)
+                    sLog.outError("[EXPLOSION-POS] guid=%u inst=%u boss=%u spell=%u cast=%u forecast=%u dueMs=%u step=%u dist=%.2f safe=%.2f reachable=%u",
+                        guid, bot->GetInstanceId(), entry, spell, uint32(casting), uint32(forecast), remaining,
+                        uint32(step), dist, safe, uint32(reachable));
+            }
+
             // ---- 机制槽位提供方（partypos::SlotFor 的优先级 2）------------------
             inline bool MurmurActive(Player* bot)
             {
                 if (!bot) return false;
                 std::lock_guard<std::mutex> lock(Mutex());
                 auto it = States().find(bot->GetGUIDLow());
-                return it != States().end() && it->second.slotValid;
+                if (it == States().end() || !it->second.slotValid || !bot->IsAlive() || !bot->IsInWorld()) return false;
+                if (!it->second.boss.IsEmpty())
+                {
+                    if (it->second.map != bot->GetMapId() || it->second.instance != bot->GetInstanceId()) return false;
+                    Creature* boss = bot->GetMap()->GetCreature(it->second.boss);
+                    return boss && boss->IsAlive() && boss->IsInCombat();
+                }
+                return bot->GetMapId() == 555;
             }
 
             inline bool MurmurSlot(Player* bot, partypos::Slot& out)
@@ -583,7 +708,7 @@ namespace ai
                 if (!bot) return false;
                 std::lock_guard<std::mutex> lock(Mutex());
                 auto it = States().find(bot->GetGUIDLow());
-                return it != States().end() && it->second.boom;
+                return it != States().end() && (it->second.boom || it->second.returning);
             }
 
             inline void EnsureProviders()
@@ -1011,6 +1136,26 @@ namespace ai
             mechanics::EnsureProviders();
         }
 
+        inline void UpdateExplosionSlots(PlayerbotAI* ai)
+        {
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            if (!bot || !bot->GetMap()) return;
+            MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return;
+            mechanics::EnsureProviders();
+            if (bot->GetMapId() == 532) mechanics::TickExplosionBand(ai);
+            if (bot->GetMapId() == 555)
+            {
+                size_t count = 0;
+                auto const* rules = ai::spread::PositionRules(count);
+                for (size_t i = 0; i < count; ++i)
+                    if (rules[i].mapId == bot->GetMapId() && rules[i].mechanic == ai::spread::PositionMechanic::MurmurBand)
+                        mechanics::TickMurmurBand(ai, rules[i]);
+            }
+            if (partypos::MechanicOwnsPosition(bot))
+                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
+        }
+
         inline Result TickMechanic(PlayerbotAI* ai)
         {
             Result result;
@@ -1020,6 +1165,8 @@ namespace ai
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
+            if (bot->GetMapId() == 532)
+                mechanics::TickExplosionBand(ai);
             size_t count = 0;
             ai::spread::PositionRule const* rules = ai::spread::PositionRules(count);
             for (size_t i = 0; i < count; ++i)

@@ -24,6 +24,9 @@
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 #include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/BossBurstControl.h"
+#include "playerbot/FillDamagePolicy.h"
+#include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/strategy/generic/BurstStrategy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
@@ -1772,6 +1775,8 @@ namespace
         m->autoRepeatWasPresent = repeatPresent;
     }
 
+    bool CuratorEvocation(Unit* target);
+
     // Target changes belong to the decision step, never the read-only snapshot.
     // A flare is eligible only when it can be hit from the current position.
     static bool TryCuratorFocus(PlayerbotAI* ai, BotMem* m)
@@ -1883,6 +1888,9 @@ namespace
             names.push_back(node->getName());
             delete node;
         }
+        if (ai->GetBot()->getClass() == CLASS_MAGE) names.push_back("icy veins");
+        if (ai->GetBot()->getClass() == CLASS_HUNTER) names.push_back("bestial wrath");
+        names.push_back("use trinket");
         return cache.emplace(key, std::move(names)).first->second;
     }
 
@@ -1892,7 +1900,8 @@ namespace
             return false;
         Player* bot = ai->GetBot();
         Unit* target = bot ? bot->GetVictim() : nullptr;
-        if (!target || !target->IsAlive() || target->GetTypeId() != TYPEID_UNIT)
+        if (!target || !target->IsAlive() || target->GetTypeId() != TYPEID_UNIT
+            || !CuratorEvocation(target))
             return false;
         Creature* boss = bot->GetMap()->GetCreature(target->GetObjectGuid());
         bool const engaged = boss && boss->IsInCombat() && partypos::EngagedByParty(bot, boss);
@@ -2550,9 +2559,40 @@ namespace
     //   （Spell::CheckCast 的怒气/射程/朝向/条件都算上）；②失败按 globalCoolDown 退避，别死循环重试。
     // Area admission must inspect the footprint, including enemies omitted from
     // attack candidates because they are sheeped. Never change core damage/CC rules.
+    bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z)
+    {
+        if (!spell) return false;
+        if (IsPositiveSpell(spell->Id) || !IsAreaOfEffectSpell(spell)) return true;
+        float radius = 0.0f;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        if (radius <= 0.0f) return true; // No footprint metadata: leave native targeting authoritative.
+        std::list<Unit*> units;
+        float const scan = std::sqrt(bot->GetDistance(x, y, z, DIST_CALC_NONE)) + radius + 5.0f;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+        Cell::VisitAllObjects(bot, searcher, scan);
+        for (Unit* enemy : units)
+            if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
+                && std::sqrt(enemy->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + enemy->GetCombatReach()
+                && ai::spelladmission::CanAffect(bot, spell, enemy)) return true;
+        return false;
+    }
+
+    SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
+    {
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!ai::spelladmission::CanAffect(bot, spell, target)
+            || (target == bot && !FsmAreaCanAffect(bot, spell, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())))
+            return SPELL_FAILED_IMMUNE;
+        return bottrace::Cast(bot, reason, target, id, flags);
+    }
+
     bool MageAreaSafe(PlayerbotAI* ai, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
     {
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!FsmAreaCanAffect(bot, spell, x, y, z)) return false;
         if (bot->getClass() != CLASS_MAGE || !spell || IsPositiveSpell(id)
             || !IsAreaOfEffectSpell(spell)) return true;
         float radius = 0.0f;
@@ -2612,9 +2652,28 @@ namespace
         return true;
     }
 
+    bool CuratorEvocation(Unit* target)
+    { return ai::bossburst::Evocation(target); }
+
+    bool CuratorBurstHeld(BotMem*, Snapshot& s, char const* name)
+    {
+        return ai::bossburst::OffensiveCooldown(name)
+            && ai::bossburst::ForEncounter(s.bot) == ai::bossburst::Decision::Hold;
+    }
+
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target, Unit* selfTarget = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (CuratorBurstHeld(m, s, name))
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            if (!m->curatorBurstLogAt || WorldTimer::getMSTimeDiff(m->curatorBurstLogAt, now) >= 10000)
+            {
+                m->curatorBurstLogAt = now ? now : 1;
+                sLog.outError("[KARA-BURST] bot=%s target=15691 spell=%s result=held reason=await-evocation", s.bot->GetName(), name);
+            }
+            return false;
+        }
         uint32 id = SpellId(ai, s.bot, m, name);
         if (NoGcd(name))
         {
@@ -2630,6 +2689,8 @@ namespace
             return false;
 
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+        if (!info || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
         if (!MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
             return false;
 
@@ -2659,7 +2720,7 @@ namespace
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
             {
-                SpellCastResult const res2 = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
+                SpellCastResult const res2 = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
                 if (res2 == SPELL_CAST_OK)
                 {
                     ++m->castCount;
@@ -2704,7 +2765,7 @@ namespace
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
                 if (s.bot->IsMoving() || ai->IsJumping() || s.bot->IsFalling()) return false;
             }
-            SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
+            SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
@@ -4003,7 +4064,7 @@ namespace
         //   SPELL_FAILED_OUT_OF_RANGE(0x5C=92)（实测）。核心不像 bot 的 CanCastSpell 那样做正负法术
         //   启发式，所以"对自己放一个带伤害的自身 AoE"是合法的（客户端点奉献就是这个效果）。
         Unit* const tgt = s.bot;
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             time_t const now = time(nullptr);
@@ -6227,6 +6288,9 @@ namespace ai
         SpellEntry const* entry = e.id ? sServerFacade.LookupSpellInfo(e.id) : nullptr;
         auto reject = [&](char const* reason) { e.reason = reason; if (evaluation) *evaluation = e; return -1; };
         if (!entry || !s.bot->HasSpell(e.id)) return reject("unlearned");
+        if (s.target && (s.target->IsImmuneToSpell(entry, false, EFFECT_MASK_ALL, s.bot)
+            || s.target->IsImmuneToDamage(GetSpellSchoolMask(entry))))
+            return reject("target-immune");
         e.rawRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(entry->rangeIndex));
         e.range = e.rawRange;
         s.bot->ApplySpellMod(e.id, SPELLMOD_RANGE, e.range, false);
@@ -6260,7 +6324,52 @@ namespace ai
         return e.budget;
     }
 
-    // 按权重从高到低，把"能放"的候选填进 out[]（最多 maxOut 个），返回个数。
+    float FillExpectedDamage(Snapshot& s, SpellEntry const* spell, unsigned depth = 0)
+    {
+        if (!spell || !s.target || depth > 1 || s.target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, s.bot)
+            || s.target->IsImmuneToDamage(GetSpellSchoolMask(spell))) return 0.0f;
+        SpellSchoolMask const school = GetSpellSchoolMask(spell);
+        float damage = 0.0f;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            SpellEffectIndex const effect = SpellEffectIndex(i);
+            bool const periodic = spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_DAMAGE;
+            int const ticks = spell->EffectAmplitude[i] > 0
+                ? std::max(1, GetSpellDuration(spell) / int(spell->EffectAmplitude[i])) : 1;
+            if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE || periodic)
+            {
+                // Deterministic midpoint, no RNG and no finite spell-mod charge consumption.
+                int32 base = s.bot->CalculateSpellEffectValue(s.target, spell, effect, nullptr, true, false);
+                base -= std::max(0, spell->EffectDieSides[i] - int(spell->EffectBaseDice[i])) / 2;
+                DamageEffectType const type = periodic ? DOT : SPELL_DIRECT_DAMAGE;
+                uint32 done = s.bot->SpellDamageBonusDone(s.target, school, spell, effect,
+                    uint32(std::max(0, base)), type, 1, false);
+                done = s.target->SpellDamageBonusTaken(s.bot, school, spell, effect, done, type, 1, false);
+                float crit = 0.0f;
+                if (!periodic && !spell->HasAttribute(SPELL_ATTR_EX2_CANT_CRIT))
+                {
+                    crit = s.bot->GetCritChance(school);
+                    s.bot->ApplySpellMod(spell->Id, SPELLMOD_CRITICAL_CHANCE, crit, false);
+                    crit += s.target->GetCritTakenChance(school, SPELL_DAMAGE_CLASS_MAGIC);
+                    for (auto aura : s.bot->GetScriptedLocationAuras(SCRIPT_LOCATION_CRIT_CHANCE))
+                        if (aura->isAffectedOnSpell(spell)) aura->OnCritChanceCalculate(s.target, crit, spell);
+                }
+                float multiplier = 1.5f * (1.0f + 0.01f * (
+                    s.bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, school)
+                    + s.bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, s.target->GetCreatureTypeMask())));
+                float bonus = multiplier - 1.0f;
+                s.bot->ApplySpellMod(spell->Id, SPELLMOD_CRIT_DAMAGE_BONUS, bonus, false);
+                float const resistance = s.target->CalculateEffectiveMagicResistancePercent(s.bot, school, IsBinarySpell(*spell));
+                damage += ai::filldamage::Expected(float(done), crit, bonus + 1.0f, 0.0f, resistance) * (periodic ? ticks : 1);
+            }
+            if (spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                damage += FillExpectedDamage(s, sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[i]), depth + 1) * ticks;
+        }
+        if (sSpellMgr.GetFirstSpellInChain(spell->Id) == 30455 && s.target->isFrozen()) damage *= 3.0f;
+        return damage;
+    }
+
+    // Sort viable candidates by estimated effective damage per occupied second.
     //   调用方按返回顺序逐个试着放：第一个被拒（移动打断/朝向/核心条件）就试下一个，
     //   一个都放不出才 Hold —— "能读寒冰箭就必须读"这件事由权重保证，不需要再写死顺序。
     int PickFill(PlayerbotAI* ai, BotMem* m, Snapshot& s, FillCand const* cands, int candCount,
@@ -6287,37 +6396,40 @@ namespace ai
                     uint32(Ready(s.bot, evaluation.id)), uint32(GcdActive(s.bot, evaluation.id)),
                     uint32(s.silenced), uint32(g.frozen), g.remain, g.tailCastMs);
             if (budget < 0) continue;
+            float const damage = FillExpectedDamage(s, sServerFacade.LookupSpellInfo(evaluation.id));
+            int32 gcd = 1500;
+            s.bot->ApplySpellMod(evaluation.id, SPELLMOD_GLOBAL_COOLDOWN, gcd, false);
+            gcd = std::max<int32>(1000, int32(gcd * s.bot->GetFloatValue(UNIT_MOD_CAST_SPEED)));
+            float const dps = ai::filldamage::Score(damage, budget, gcd, c.weight);
+            if (diagnose)
+                sLog.outError("[DPSFSM-FILL-SCORE] %s spell=%s damage=%.1f castMs=%d gcdMs=%d weight=%.2f score=%.1f",
+                    s.bot->GetName(), c.name, damage, budget, gcd, c.weight, dps);
+            if (dps <= 0.0f) continue;
             // 插入排序（候选最多 6 个，没必要为它上 std::sort 的 lambda）
             int k = n;
-            while (k > 0 && weights[k - 1] < c.weight)
+            while (k > 0 && weights[k - 1] < dps)
             {
                 weights[k] = weights[k - 1];
                 out[k] = out[k - 1];
                 --k;
             }
-            weights[k] = c.weight;
+            weights[k] = dps;
             out[k] = c.name;
             ++n;
         }
         return n;
     }
 
-    // 奥法填充候选表（权重默认值照 TBC 常识，全部可用 TP() 覆盖做 A/B）：
-    //   · `arcane blast`（w_fill_ab=1.0）**只在卡秒叠层相位**可用（kFillTailBand）：
-    //     平时它是 3+3 的"叠层 / 收尾"那一手，当通用填充会把叠层一直顶满、吃不到回落节奏；
-    //   · `frostbolt`（w_fill_frostbolt=0.85，2.5 秒）是主填充；
-    //   · `scorch`（w_fill_scorch=0.7，1.5 秒）—— 窗口 1.6~2.4 秒时唯一放得下的读条填充；
-    //   · `fire blast`（w_fill_fireblast=0.6，瞬发）射程只有 20 码，靠射程过滤挡掉；
-    //   · `ice lance`（w_fill_icelance=0.3，瞬发）只在目标被冻住时（kFillFrozen）；
-    //   · `arcane missiles`（w_fill_missiles=0.5，引导 2.5 秒）窗口够才考虑。
+    // Neutral default weights: learned rank, spell power/talents, target modifiers,
+    // crit, resistance and actual occupied time determine the order.
     int ArcaneFillCands(BotMem* m, FillCand out[6])
     {
         out[0] = FillCand{ "arcane blast",    2500, float(TP(m, "w_fill_ab", 1.0)),        kFillTailBand };
-        out[1] = FillCand{ "frostbolt",       2500, float(TP(m, "w_fill_frostbolt", 0.85)), kFillAlways };
-        out[2] = FillCand{ "scorch",          1500, float(TP(m, "w_fill_scorch", 0.7)),     kFillAlways };
-        out[3] = FillCand{ "fire blast",         0, float(TP(m, "w_fill_fireblast", 0.6)),  kFillAlways };
-        out[4] = FillCand{ "ice lance",          0, float(TP(m, "w_fill_icelance", 0.3)),   kFillFrozen };
-        out[5] = FillCand{ "arcane missiles", 2500, float(TP(m, "w_fill_missiles", 0.5)),   kFillAlways };
+        out[1] = FillCand{ "frostbolt",       2500, float(TP(m, "w_fill_frostbolt", 1.0)), kFillAlways };
+        out[2] = FillCand{ "scorch",          1500, float(TP(m, "w_fill_scorch", 1.0)),    kFillAlways };
+        out[3] = FillCand{ "fire blast",         0, float(TP(m, "w_fill_fireblast", 1.0)), kFillAlways };
+        out[4] = FillCand{ "ice lance",          0, float(TP(m, "w_fill_icelance", 1.0)), kFillFrozen };
+        out[5] = FillCand{ "arcane missiles", 2500, float(TP(m, "w_fill_missiles", 1.0)),  kFillAlways };
         return 6;
     }
 
@@ -6617,6 +6729,26 @@ namespace ai
         // 仇恨档位本 tick 只算一次（诊断由 EvalThreat 内部按 10 秒节流）
         ThreatLevel const threat = EvalThreat(m, s);
         State const st = EvalArcane(ai, m, s, threat);
+        uint32 const blastId = SpellId(ai, s.bot, m, "arcane blast", false);
+        SpellEntry const* blast = sServerFacade.LookupSpellInfo(blastId);
+        if (s.target && blast && st != State::Recover && st != State::Approach
+            && (s.target->IsImmuneToSpell(blast, false, EFFECT_MASK_ALL, s.bot)
+                || s.target->IsImmuneToDamage(GetSpellSchoolMask(blast))))
+        {
+            m->planId = 0;
+            m->planStep = 0;
+            m->state = State::Maintain;
+            if (threat == ThreatLevel::Wait) return TickResult::Hold;
+            FillCand cands[6];
+            int const count = ArcaneFillCands(m, cands);
+            FillGateCtx gate;
+            gate.frozen = s.target->isFrozen();
+            char const* picks[6];
+            int const picked = PickFill(ai, m, s, cands, count, 30000, gate, picks, 6);
+            for (int i = 0; i < picked; ++i)
+                if (TryCast(ai, m, s, picks[i], nullptr)) return TickResult::Acted;
+            return TickResult::Hold;
+        }
 
         // 进入 Burst 的那一刻打点（不是每 tick 重置）：窗口才能跨 tick 放完"奥强 → 冰脉"
         if (st == State::Burst && m->state != State::Burst)
@@ -7216,7 +7348,7 @@ namespace ai
         if (!id)
             return false;
 
-        SpellCastResult res = bottrace::Cast(bot, __func__, s.target, id, uint32(TRIGGERED_NONE));
+        SpellCastResult res = FsmCast(bot, __func__, s.target, id, uint32(TRIGGERED_NONE));
         bool on = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) != nullptr;
 
         if (!on)
@@ -9442,7 +9574,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;    // 别顶掉正在转的 GCD
 
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             time_t const now = time(nullptr);
@@ -9527,7 +9659,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;    // GCD 没转好：这一 tick 切不了，等下一 tick
 
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
             return false;
         ++m->castCount;
@@ -11649,7 +11781,7 @@ namespace ai
         }
 
         s.bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, catId, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, s.bot, catId, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             // `dr_diag=1`：取证"摘了形态却变不回来"的结果码（不该再出现，出现就是回归）
@@ -12770,7 +12902,7 @@ namespace ai
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
             {
-                SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
+                SpellCastResult const r2 = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
                 if (r2 == SPELL_CAST_OK)
                 {
                     ++m->castCount;
@@ -12792,7 +12924,7 @@ namespace ai
         if (tgt != s.bot)
         {
             ai::dpsfsm::FaceForCombat(s.bot, tgt);
-            SpellCastResult const r2 = bottrace::Cast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
+            SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
@@ -15111,7 +15243,7 @@ namespace ai
         if (entry && s.bot->HasGCD(entry))
             return false;                     // GCD 没转完：这一手放不出，等下一 tick
         s.bot->SetFacingToObject(enemy);
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, enemy, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, enemy, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
         {
             uint32 const nowMs = WorldTimer::getMSTime();
@@ -15238,7 +15370,7 @@ namespace ai
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
         if (entry && s.bot->HasGCD(entry))
             return false;                   // GCD 没转完：这一手放不出，等下一 tick（不算失败）
-        SpellCastResult const res = bottrace::Cast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
+        SpellCastResult const res = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
         if (res != SPELL_CAST_OK)
             return noteFail("核心拒绝", int(res));
         ++m->castCount;

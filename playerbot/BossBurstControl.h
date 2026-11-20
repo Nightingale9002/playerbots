@@ -1,0 +1,90 @@
+#pragma once
+#include "playerbot/BossBurstPolicy.h"
+#include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellMgr.h"
+#include "Entities/Item.h"
+#include <cctype>
+
+namespace ai { namespace bossburst {
+    inline bool Evocation(Unit* boss)
+    {
+        if (!boss) return false;
+        if (boss->HasAura(30254)) return true;
+        for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        {
+            Spell* cast = boss->GetCurrentSpell(slot);
+            if (cast && cast->m_spellInfo->Id == 30254 && cast->getState() != SPELL_STATE_FINISHED)
+                return true;
+        }
+        return false;
+    }
+    inline Decision ForEncounter(Player* bot)
+    {
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
+            || bot->GetMapId() != 532 || PlayerbotAI::IsHeal(bot)) return Decision::Inherit;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* boss = it->second;
+            if (boss && boss->GetEntry() == 15691 && boss->IsAlive() && boss->IsInWorld()
+                && boss->IsInCombat() && partypos::EngagedByParty(bot, boss))
+                return Decide(true, true, true, Evocation(boss));
+        }
+        return Decision::Inherit;
+    }
+    inline bool OffensiveSpell(SpellEntry const* spell, bool item, unsigned depth = 0)
+    {
+        if (!spell || depth > 2) return false;
+        std::string name = spell->SpellName[0];
+        for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (OffensiveCooldown(name)) return true;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (item)
+            {
+                // On-use damage/attack/haste/crit effects include DPS trinkets
+                // and haste/destruction potions. Restorative effects stay usable.
+                switch (spell->EffectApplyAuraName[i])
+                {
+                    case SPELL_AURA_MOD_RATING:
+                    {
+                        uint32 const offensive = (1u << CR_HIT_MELEE) | (1u << CR_HIT_RANGED) | (1u << CR_HIT_SPELL)
+                            | (1u << CR_CRIT_MELEE) | (1u << CR_CRIT_RANGED) | (1u << CR_CRIT_SPELL)
+                            | (1u << CR_HASTE_MELEE) | (1u << CR_HASTE_RANGED) | (1u << CR_HASTE_SPELL);
+                        if ((spell->EffectMiscValue[i] & offensive)
+                            && spell->CalculateSimpleValue(SpellEffectIndex(i)) > 0) return true;
+                        break;
+                    }
+                    case SPELL_AURA_MOD_DAMAGE_DONE:
+                    case SPELL_AURA_MOD_DAMAGE_PERCENT_DONE:
+                    case SPELL_AURA_MOD_ATTACK_POWER:
+                    case SPELL_AURA_MOD_RANGED_ATTACK_POWER:
+                    case SPELL_AURA_MOD_MELEE_HASTE:
+                    case SPELL_AURA_MOD_RANGED_HASTE:
+                    case SPELL_AURA_MOD_CASTING_SPEED_NOT_STACK:
+                    case SPELL_AURA_MOD_CRIT_PERCENT:
+                    case SPELL_AURA_MOD_SPELL_CRIT_CHANCE:
+                        if (spell->CalculateSimpleValue(SpellEffectIndex(i)) > 0) return true;
+                        break;
+                    default: break;
+                }
+                if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE) return true;
+            }
+            if (spell->EffectTriggerSpell[i]
+                && OffensiveSpell(sSpellTemplate.LookupEntry<SpellEntry>(spell->EffectTriggerSpell[i]), item, depth + 1))
+                return true;
+        }
+        return false;
+    }
+    inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target)
+    {
+        if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
+        Player* bot = static_cast<Player*>(caster);
+        if (!bot->GetPlayerbotAI()) return true;
+        if (!spelladmission::CanAffect(bot, spell, target)) return false;
+        if (!OffensiveSpell(spell, item != nullptr)) return true;
+        return Allows(ForEncounter(bot), true);
+    }
+} }
