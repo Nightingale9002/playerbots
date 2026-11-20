@@ -319,6 +319,9 @@ namespace
         //   [2026-11-01 站长口径] 追加 'C' = 其它读条填充（灼烧 / 奥术飞弹，由填充候选表选出）
         char arcBranch = '?';
         uint32 arcDiagAt = 0;    // 取证日志节流（1 秒一条）
+        // 单体3+3：进入叠层阶段后连续奥冲，三层后固定三发寒冰箭。
+        bool arc33Stacking = false;
+        uint8 arc33FrostCount = 0;
         uint32 lastGemTry = 0;   // 吃法力宝石的节流（没有宝石/还在 CD 时别每 tick 走一遍引擎）
         // [2026-10-31 站长口径] 有蓝职业（奥法/冰法）的耗蓝账本：每次**施法成功**累加 SpellEntry->manaCost。
         //   只写统计、不参与任何决策（改不了施法选择 ⇒ mode=1/2/3/4 的行为不变，只是多一条 [DPSFSM-MANA]）。
@@ -6527,199 +6530,103 @@ namespace ai
     ai::dpsfsm::TickResult TickArcaneMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
-
-        // 读条/引导中一律不插技能（与 legacy TickMage 一致；CastChecked 也会因为 GCD 拒绝）
         if (s.casting)
         {
             m->arcBranch = 'G';
             return TickResult::Acted;
         }
+        if (!s.target)
+            return TickResult::Decline;
 
-        // 别的决策模式（mode=3 的 legacy 3+3）可能留下 planId=1，这里不认它，清成"无计划"
         if (m->planId != 0 && m->planId != 2)
         {
             m->planId = 0;
             m->planStep = 0;
         }
-
-        // 目标死亡/切换 ⇒ 计划失效（BuildSnapshot 已经把死目标置空）
-        if (m->planId == 2 && (!s.target || m->planTarget != s.target->GetObjectGuid()))
+        if (m->planId == 2 && m->planTarget != s.target->GetObjectGuid())
         {
             m->planId = 0;
             m->planStep = 0;
+            m->arc33Stacking = false;
+            m->arc33FrostCount = 0;
         }
 
         float const burnMana = float(TP(m, "burn_mana", 60.0));
-
-        // 蓝回到 burn_mana 以上 ⇒ 退出计划，回到无脑奥冲
         if (m->planId == 2 && s.power >= burnMana)
         {
             m->planId = 0;
             m->planStep = 0;
+            m->arc33Stacking = false;
+            m->arc33FrostCount = 0;
         }
-
-        // 还没进计划：蓝够就无脑奥冲；蓝见底才开 3+3
         if (m->planId != 2)
         {
-            if (s.power >= burnMana || !s.target)
+            if (s.power >= burnMana)
             {
-                m->arcBranch = 'U';     // 蓝够：无脑奥冲（不进 3+3）
+                m->arcBranch = 'U';
                 return FsmResult(CastFirst(ai, m, s, { "arcane blast" }));
             }
-
             m->planId = 2;
             m->planStep = 0;
             m->planTarget = s.target->GetObjectGuid();
+            m->arc33Stacking = false;
+            m->arc33FrostCount = 0;
         }
 
-        // ---- 计划执行（每一步都走标准施法入口：记账/退避/朝向都在 CastChecked 里）----
-        if (!SpellId(ai, s.bot, m, "arcane blast", false))
-            return TickResult::Decline;     // 没学会奥冲 ⇒ 这个专精走不了 3+3，交回引擎
+        uint32 const abId = SpellId(ai, s.bot, m, "arcane blast", false);
+        uint32 const frostId = SpellId(ai, s.bot, m, "frostbolt", false);
+        if (!abId || !frostId)
+            return TickResult::Decline;
 
+        SpellAuraHolder* holder = s.bot->GetSpellAuraHolder(kArcaneBlastDebuff);
         int const stacks = std::min(3, int(s.bot->GetAuraCount(kArcaneBlastDebuff)));
         int remain = -1;
-        if (SpellAuraHolder* holder = s.bot->GetSpellAuraHolder(kArcaneBlastDebuff))
+        if (holder)
             remain = holder->GetAuraDuration();
+        int const abCastMs = CastMsWithMod(ai, m, s, "arcane blast", 2500);
 
-        // ⓪ 叠层：没满 3 层就继续奥冲（debuff 掉光也从 0 开始）
-        if (stacks < 3)
+        // 单体3+3唯一的起手信号：当前奥冲debuff剩余时间已经小于下一发奥冲读条。
+        // 起手后锁定叠层阶段，连续补奥冲直到真实debuff层数达到3。
+        if (!m->arc33Stacking && (remain < 0 || remain < abCastMs))
+        {
+            m->arc33Stacking = true;
+            m->arc33FrostCount = 0;
+        }
+        if (stacks >= 3)
+        {
+            m->arc33Stacking = false;
+            m->arc33FrostCount = 0;
+        }
+
+        if (m->arc33Stacking && stacks < 3)
         {
             m->arcBranch = 'S';
-            if (m->planStep >= 3)       // 窗口断了（掉光/被驱散）⇒ 整组从叠层重来
-                m->planStep = 0;
             if (!CastFirst(ai, m, s, { "arcane blast" }))
             {
-                // [2026-10-31 站长口径] 只在**确知是 GCD 还在转**的时候 Hold：那一 tick 谁也放不出技能，
-                //   交回引擎它只会插一手自己的（把叠层节奏打乱）。
-                //   其它失败原因（射程/LOS/真没蓝）**必须 Decline**：引擎要负责走位/喝水/魔杖，
-                //   这里 Hold 会把它锁死 —— 实测 Hold 版在低蓝段出现过整窗 `holds=48 casts=0` 的死等。
-                uint32 const abId = SpellId(ai, s.bot, m, "arcane blast", false);
                 return GcdActive(s.bot, abId) ? TickResult::Hold : TickResult::Decline;
             }
-            if (m->planStep <= stacks)
-                m->planStep = stacks + 1;   // 已经放出去几发 = 当前层数 + 这一发
+            m->planStep = std::min(3, stacks + 1);
             return TickResult::Acted;
         }
 
-        // 叠满了 ⇒ 进入填窗相位（进入 Maintain 时本来就带着 3 层也走这条）
-        if (m->planStep < 3)
-            m->planStep = 3;
-
-        // ---- 窗口预算：这一发读条要多久（当前急速 + 天赋修）+ 填充余量 ----
-        //   余量的意义：读条的最后 `fill_margin` 毫秒里 debuff 已经掉光也不亏（寒冰箭本来就不吃叠层），
-        //   留这点余量是为了容忍"读条开始到服务器结算"的那点时间差，别把一发读条截在尾巴上。
-        //   [2026-11-01 站长口径] `CastMsWithMod` 现在**含 SPELLMOD_CASTING_TIME**（改良寒冰箭 −0.5 秒），
-        //    自动值已贴近真实读条（寒冰箭 ≈2500、灼烧 ≈1500），`fb_cast_ms` 只剩"手工钉死做 A/B"的用途。
-        int const fillMargin = int(TP(m, "fill_margin", 200.0));
-        int const fbCastCfg = int(TP(m, "fb_cast_ms", 0.0));
-        int const fbCast = (fbCastCfg >= 300 && fbCastCfg <= 6000)
-            ? fbCastCfg : CastMsWithMod(ai, m, s, "frostbolt", 2500);
-        // [2026-11-01 站长口径] `fbBudget` 只留给 [DPSFSM-ARC]/[DPSFSM-ARC-DIAG] 的日志口径
-        //   （它们要跟旧版数字直接对照）；**决策不再用它** —— 决策一律走下面的候选筛选。
-        int const fbBudget = fbCast + fillMargin;
-
-        // ---- 填充：按窗口 W 筛候选（[2026-11-01 站长口径]，表与过滤器见 FillCand / PickFill）----
-        //   W = 叠层 debuff 剩余；读不到时长（remain<0）时用"大值"表示窗口足够
-        //   （卡秒奥冲另有 remain<0 的兜底，判在 kFillTailBand 里）。
-        int const windowMs = (remain >= 0) ? remain : 1000000;
-
-        FillGateCtx g;
-        g.remain = remain;
-        g.tailCastMs = CastMsWithMod(ai, m, s, "arcane blast", 2500);
-        g.tailMarginMs = fillMargin;
-        g.frozen = (s.target && s.target->isFrozen());
-        g.frozenOnly = (TP(m, "ice_lance_frozen_only", 1.0) >= 0.5);
-
-        FillCand cands[6];
-        int const candCount = ArcaneFillCands(m, cands);
-
-        // [2026-11-01 站长口径] `fill_dbg=1`（默认关）：把每个候选的**当前读条**打一条，
-        //   用来验收"读条口径统一走 SPELLMOD"——寒冰箭应 ≈2500（旧口径 3000），灼烧 ≈1500。
-        //   1 秒节流：窗口判定每 tick 都算，日志不能每 tick 刷。
-        if (TP(m, "fill_dbg", 0.0) >= 0.5)
+        // 3+3固定三发寒冰箭；三发已经完成但奥冲尚未到临界时短暂等待，
+        // 不能为了填充多打一发而把下一发奥冲推迟。
+        if (m->arc33FrostCount >= 3 && remain >= abCastMs)
         {
-            uint32 const dbgNow = WorldTimer::getMSTime();
-            uint32 const dbgSafe = dbgNow ? dbgNow : 1;
-            if (!m->lastFillDbg || WorldTimer::getMSTimeDiff(m->lastFillDbg, dbgSafe) >= 1000)
-            {
-                m->lastFillDbg = dbgSafe;
-                for (int i = 0; i < candCount; ++i)
-                    sLog.outError("[DPSFSM-FILL] %s cand=%s cast=%d",
-                        s.bot->GetName(), cands[i].name, CandCastMs(ai, m, s, cands[i]));
-            }
+            m->arcBranch = 'H';
+            return HoldWait(m, "33-frost-budget");
         }
 
-        char const* picks[6];
-        int const pickCount = PickFill(ai, m, s, cands, candCount, windowMs, g, picks, 6);
-
-        // 按权重逐个试着放：第一个被拒（移动打断/朝向/核心条件）就试下一个，绝不空等。
-        char const* picked = nullptr;
-        for (int i = 0; i < pickCount; ++i)
+        // 三层后只用寒冰箭填充。下一次tick仍先执行上面的debuff临界检查。
+        m->arcBranch = 'F';
+        if (CastFirst(ai, m, s, { "frostbolt" }))
         {
-            if (!CastFirst(ai, m, s, { picks[i] }))
-                continue;
-            picked = picks[i];
-            break;
-        }
-
-        // [DPSFSM-FILL] 10 秒一条：W / 实际挑中 / 通过过滤的候选数。
-        //   验收口径："窗口 1.6~2.4 秒时 pick=scorch"就是这张表在起作用
-        //   （旧写死顺序在同一时刻只会 pick=frostbolt 或 none，1.5 秒技能永远轮不到）。
-        //   [2026-11-01 站长口径] **窄窗候选（灼烧/瞬发）额外补一条、不受 10 秒节流**：
-        //   叠层窗口有 8 秒，`W` 落到 1.6~2.4 秒这种"只够一发 1.5 秒读条"的时刻每轮只出现一两次，
-        //   正好落进节流缝里就永远看不到 —— 而验收要的正是这一条。
-        //   常态（寒冰箭填充 / 卡秒奥冲）仍然 10 秒一条，不刷屏。
-        {
-            uint32 const nowMs2 = WorldTimer::getMSTime();
-            uint32 const safeNow2 = nowMs2 ? nowMs2 : 1;
-            bool const narrowPick = (picked
-                && strcmp(picked, "frostbolt") != 0 && strcmp(picked, "arcane blast") != 0);
-            if (narrowPick || !m->lastFillLog
-                || WorldTimer::getMSTimeDiff(m->lastFillLog, safeNow2) >= 10000)
-            {
-                m->lastFillLog = safeNow2;
-                sLog.outError("[DPSFSM-FILL] %s W=%d pick=%s cands=%d",
-                    s.bot->GetName(), windowMs, picked ? picked : "none", pickCount);
-            }
-        }
-
-        if (picked)
-        {
-            if (strcmp(picked, "frostbolt") == 0)
-            {
-                m->arcBranch = 'F';
-                ++m->planStep;          // 纯诊断计数（见上面的说明，不再当上限）
-            }
-            else if (strcmp(picked, "arcane blast") == 0)
-            {
-                m->arcBranch = 'B';
-                m->planStep = 1;        // 卡秒这一发就是下一轮的第 1 发奥冲
-            }
-            else if (strcmp(picked, "fire blast") == 0 || strcmp(picked, "ice lance") == 0)
-                m->arcBranch = 'I';
-            else
-                m->arcBranch = 'C';     // 其它读条填充（灼烧 / 奥术飞弹）
+            if (m->arc33FrostCount < 3)
+                ++m->arc33FrostCount;
+            ++m->planStep;
             return TickResult::Acted;
         }
-
-        if (s.target && s.target != s.bot)
-            ai::dpsfsm::FaceForCombat(s.bot, s.target);
-        if (GcdActive(s.bot, SpellId(ai, s.bot, m, "arcane blast", false)))
-        {
-            m->arcBranch = 'G';
-            return TickResult::Hold;
-        }
-        bool tacticalWait = true;
-        for (int i = 0; i < candCount; ++i)
-        {
-            FillEvaluation evaluation;
-            FillCastMs(ai, m, s, cands[i], windowMs, g, &evaluation);
-            if (strcmp(evaluation.reason, "tail-band") != 0 && strcmp(evaluation.reason, "window") != 0
-                && strcmp(evaluation.reason, "not-frozen") != 0 && strcmp(evaluation.reason, "unlearned") != 0)
-                tacticalWait = false;
-        }
-        m->arcBranch = tacticalWait ? 'H' : 'D';
-        return tacticalWait ? TickResult::Hold : TickResult::Decline;
+        return GcdActive(s.bot, frostId) ? TickResult::Hold : TickResult::Decline;
     }
 
     ai::dpsfsm::TickResult TickArcaneFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
