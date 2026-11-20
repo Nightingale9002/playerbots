@@ -14,19 +14,14 @@ UPDATE ai_playerbot_priority_target SET priority=5,no_threat_wait=1 WHERE priori
 -- Local 2026-11-20 audit: these six configured prio5 normal entries were exempt.
 UPDATE ai_playerbot_priority_target SET no_threat_wait=1
 WHERE @add_threat AND entry IN (19226,20343,20478,20664,21395,21609);
--- Curator flare hardcode included the base entry 17096 and its three variants.
+-- Curator's four flare templates are assigned to DPS. Migrate the historical
+-- threat exemption on first upgrade and preserve tuned switches on replay.
 INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,no_threat_wait)
-SELECT 17096,0,'manual','Curator flare: migrated threat exemption',1 WHERE @add_threat
-ON DUPLICATE KEY UPDATE no_threat_wait=1;
-INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,no_threat_wait)
-SELECT 19781,0,'manual','Curator flare: migrated threat exemption',1 WHERE @add_threat
-ON DUPLICATE KEY UPDATE no_threat_wait=1;
-INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,no_threat_wait)
-SELECT 19782,0,'manual','Curator flare: migrated threat exemption',1 WHERE @add_threat
-ON DUPLICATE KEY UPDATE no_threat_wait=1;
-INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,no_threat_wait)
-SELECT 19783,0,'manual','Curator flare: migrated threat exemption',1 WHERE @add_threat
-ON DUPLICATE KEY UPDATE no_threat_wait=1;
+VALUES (17096,-1,'manual','Curator flare: tanks do not actively engage',1),
+       (19781,-1,'manual','Curator flare: tanks do not actively engage',1),
+       (19782,-1,'manual','Curator flare: tanks do not actively engage',1),
+       (19783,-1,'manual','Curator flare: tanks do not actively engage',1)
+ON DUPLICATE KEY UPDATE priority=-1,no_threat_wait=IF(@add_threat,1,no_threat_wait);
 -- Preserve Aran's existing rank/source/reason; default rank 2 only if absent.
 INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,no_threat_wait)
 VALUES (16524,2,'manual','Shade of Aran: output ignores threat waiting',1)

@@ -2860,6 +2860,8 @@ namespace
         Unit* v = bot->GetVictim();
         if (!v || v->GetTypeId() != TYPEID_UNIT || !v->IsAlive())
             return false;
+        if (!PossibleAttackTargetsValue::AllowsTarget(v, bot))
+            return false;
         if (bot->CanReachWithMeleeAttack(v))
             return false;
         float const d = bot->GetDistance(v);

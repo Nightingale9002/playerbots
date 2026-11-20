@@ -1854,6 +1854,7 @@ namespace
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
             if (sticky && sticky->IsAlive() && sticky->IsInWorld()
                 && ai::dpsfsm::policy::IsCuratorFlare(sticky->GetEntry()) && bot->CanAttack(sticky)
+                && PossibleAttackTargetsValue::AllowsTarget(sticky, bot)
                 && bot->IsWithinLOSInMap(sticky, true))
             {
                 float const d = std::sqrt(bot->GetDistance(sticky, true, DIST_CALC_NONE));
@@ -1871,7 +1872,8 @@ namespace
         {
             Creature* c = it->second;
             if (!c || !c->IsAlive() || !c->IsInWorld() || !ai::dpsfsm::policy::IsCuratorFlare(c->GetEntry())
-                || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c, true)) continue;
+                || !bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c, bot)
+                || !bot->IsWithinLOSInMap(c, true)) continue;
             float const distance = std::sqrt(bot->GetDistance(c, true, DIST_CALC_NONE));
             if (melee ? !bot->CanReachWithMeleeAttack(c)
                 : (distance > partypos::UsableCombatRange(bot, c, partypos::ROLE_RANGED)
@@ -15539,6 +15541,7 @@ namespace ai
         uint32 const now = WorldTimer::getMSTime();
         bool const valid = bot && bot->IsAlive() && !partypos::TankWallAssigned(bot) && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && target && target->IsAlive()
             && target->IsInWorld() && target->IsInMap(bot) && target->IsInCombat()
+            && PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)
             && !PlayerbotAI::IsTank(static_cast<Player*>(victim))
             && bot->GetDistance(target) >= 8.0f && bot->GetDistance(target) <= 25.0f
@@ -15561,7 +15564,8 @@ namespace ai
             return false;
         };
         TankKind const kind = TankKindOf(ai, m);
-        if (!target || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
+            || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
             return release();
         if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
@@ -15626,6 +15630,8 @@ namespace ai
     bool TankChargeOpener(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
     {
         if (!ai || !m || !target || !s.bot || !s.bot->IsInWorld())
+            return false;
+        if (!PossibleAttackTargetsValue::AllowsTarget(target, s.bot))
             return false;
         TankKind const kind = TankKindOf(ai, m);
         if (kind != TankKind::Bear && kind != TankKind::WarriorProt)
