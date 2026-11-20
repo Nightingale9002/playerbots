@@ -15,6 +15,8 @@
 
 namespace ai { namespace spread {
     inline Point At(Unit* u) { return {u->GetPositionX(),u->GetPositionY(),u->GetPositionZ(),u->GetObjectBoundingRadius(),u->GetGUIDLow()}; }
+    constexpr float LiveMeleeCenterTolerance=0.35f;
+    constexpr float LiveMeleeReachMargin=LiveMeleeCenterTolerance+0.05f;
     struct Plan
     {
         // Pull identity plus latching. A plan created by BeginPull() is frozen for
@@ -82,9 +84,13 @@ namespace ai { namespace spread {
         if(!team)return false;
         ObjectGuid boss;
         bool owned=false;
+        bool liveMelee=false;
+        Point center;
         {
             std::lock_guard<std::mutex> lock(team->mutex);
             Plan const& plan=team->plan;
+            liveMelee=plan.profile.layout.liveMelee;
+            center=plan.anchor;
             PullAnchor const& anchor=team->anchor;
             // The independent tank anchor owns the tank only after Slot() admitted
             // its endpoint for this map/instance. Merely initialized is not enough.
@@ -106,7 +112,8 @@ namespace ai { namespace spread {
         }
         if(!owned)return false;
         Unit* enemy=bot->GetMap()->GetCreature(boss);
-        return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy);
+        return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy)
+            && (!liveMelee || Distance(At(enemy),center)<=LiveMeleeCenterTolerance);
     }
     inline bool ClearBody(Map* map,Point const& p)
     {
@@ -159,6 +166,11 @@ namespace ai { namespace spread {
         }
         return range;
     }
+    inline bool InnerMember(Player* member, uint8 role, Profile const& profile)
+    {
+        return profile.layout.IsInner(role)
+            && (!profile.layout.liveMelee || role!=partypos::ROLE_TANK || member->GetGUIDLow()==profile.mainTank);
+    }
     // Endpoint geometry, personal spell reach, and healer coverage are hard filters.
     // Returns 0 when accepted, otherwise the index of the filter that rejected the
     // point so candidate generation can be diagnosed instead of guessed at.
@@ -176,7 +188,7 @@ namespace ai { namespace spread {
             if(!partypos::SafeFromHazards(member,p.x,p.y)) return 5;
         }
         uint8 const role=partypos::RoleOf(member,boss);
-        bool const inner=profile.layout.IsInner(role);
+        bool const inner=InnerMember(member,role,profile);
         Rule radial=profile.geometry;
         if(inner)
         {
@@ -199,14 +211,16 @@ namespace ai { namespace spread {
         {
             float const d=Distance(p,profile.center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
+            if(profile.layout.liveMelee && role==partypos::ROLE_TANK && !inner)return 0;
             if(member->getClass()==CLASS_HUNTER && d-profile.geometry.arrivalTolerance<8)return 5;
             return reachable(boss,role) ? 0u : 5u;
         }
+        if(profile.layout.liveMelee)return 0; // Validate shared coverage after placing healers.
         for(Player* patient:patients)
         {
             uint8 const patientRole=partypos::RoleOf(patient,boss);
             bool const planned=(profile.moveMask&(1u<<patientRole)) && patient->GetPlayerbotAI()
-                && !patient->GetPlayerbotAI()->HasRealPlayerMaster();
+                && (profile.layout.liveMelee || !patient->GetPlayerbotAI()->HasRealPlayerMaster());
             if(planned)continue; // The pair predicate checks the assigned future slot.
             Point target=At(patient);
             if(!profile.layout.unified && (patientRole==partypos::ROLE_TANK || patientRole==partypos::ROLE_MELEE))
@@ -239,89 +253,6 @@ namespace ai { namespace spread {
             default: return "accepted";
         }
     }
-    inline std::vector<Candidate> Candidates(Player* member,Unit* boss,Profile const& profile,std::vector<Player*> const& patients,Reject* stats=nullptr)
-    {
-        Point const current=At(member),center=profile.center;
-        std::vector<Candidate> result;
-        auto add=[&](Point p)
-        {
-            p.footprint=current.footprint;p.tag=current.tag;
-            if(stats)++stats->total;
-            // Sample points carry the planned centre's height; snap them to the real
-            // floor first. PathFinder is 3D, so an unsnapped Z makes every point look
-            // unreachable and the whole ring set collapses to a handful.
-            float ground=0.0f;
-            if(!partypos::TerrainOK(member->GetMap(),center.z,p.x,p.y,ground))
-            {
-                if(stats)++stats->stage[1];
-                return;
-            }
-            p.z=ground;
-            unsigned const stage=Endpoint(member,boss,p,profile,patients);
-            if(stage){if(stats)++stats->stage[stage];return;}
-            // No pathfinding here: the caller routes only the slot it actually uses.
-            float cost=Distance(p,current);
-            // Local spread keeps legal current locations; ring spread also prefers
-            // the configured radial band. Both minimize movement within that order.
-            if(!profile.local)cost+=4*std::fabs(Distance(p,center)-profile.preferredRadius);
-            if(!profile.local && partypos::RoleOf(member,boss)==partypos::ROLE_HEALER)
-                cost+=50*Distance(p,center);
-            result.push_back({p,cost});
-        };
-        uint8 const memberRole=partypos::RoleOf(member,boss);
-        if(profile.layout.IsInner(memberRole))
-        {
-            std::vector<Player*> inner;
-            for(Player* p:patients)
-            {
-                if(profile.layout.IsInner(partypos::RoleOf(p,boss)))inner.push_back(p);
-            }
-            std::sort(inner.begin(),inner.end(),[boss](Player* a,Player* b)
-            {
-                bool const at=partypos::RoleOf(a,boss)==partypos::ROLE_TANK;
-                bool const bt=partypos::RoleOf(b,boss)==partypos::ROLE_TANK;
-                return at!=bt ? at : a->GetGUIDLow()<b->GetGUIDLow();
-            });
-            // Keep three fixed anchors; excess melee may directly share a melee
-            // anchor, subject to the rule's two-person occupancy limit.
-            unsigned const capacity=profile.layout.innerCapacity;
-            if(inner.empty() || !capacity)return result;
-            auto const found=std::find(inner.begin(),inner.end(),member);
-            if(found==inner.end())return result;
-            // Keep every inner slot, including the tank, inside both the native
-            // melee reach and its arrival disk. An anchor on the exact reach
-            // boundary is rejected by Endpoint's radial tolerance.
-            float reach=member->GetCombinedCombatReach(boss,true);
-            for(Player* p:inner)reach=std::min(reach,p->GetCombinedCombatReach(boss,true));
-            float const radius=std::max(0.0f,reach-profile.geometry.arrivalTolerance-0.15f);
-            unsigned const index=unsigned(found-inner.begin());
-            unsigned const seat=index==0?0:1+(index-1)%std::max(1u,capacity-1);
-            add(InnerRingPoint(center,radius,profile.tankBearing,seat,capacity));
-            if(memberRole!=partypos::ROLE_TANK)
-                for(unsigned i=1;i<capacity;++i)
-                    if(i!=seat)add(InnerRingPoint(center,radius,profile.tankBearing,i,capacity));
-            return result;
-        }
-        add(current);
-        std::vector<float> radii={profile.preferredRadius};
-        for(float r=profile.geometry.radiusMin+profile.geometry.arrivalTolerance;
-            r<=profile.geometry.radiusMax-profile.geometry.arrivalTolerance;r+=profile.sampleStep)radii.push_back(r);
-        // Finite sampled candidate set; no fallback ever relaxes hard constraints.
-        for(float radius:radii)
-        {
-            if(radius<profile.geometry.radiusMin || radius>profile.geometry.radiusMax)continue;
-            for(unsigned i=0;i<48;++i)
-            {
-                float const angle=2*Pi*i/48;
-                add({center.x+radius*std::cos(angle),center.y+radius*std::sin(angle),center.z,current.footprint});
-            }
-        }
-        return result;
-    }
-    // Turns the shared ground-packing pool into one member's ordered domain.
-    // Hard admission is the same Endpoint() as Candidates(), but the points are
-    // already map-proved (terrain/body/centre-LOS/hazard) and shared by the group,
-    // so the solver sees a small pool of real slots instead of ~700 samples.
     inline std::vector<Candidate> CandidatesFromPool(Player* member,Unit* boss,Profile const& profile,
         std::vector<Player*> const& all,std::vector<Point> const& pool,Reject& stats,
         std::function<bool(Point const&)> const& rejectedRoute,std::vector<unsigned>* support=nullptr)
@@ -337,6 +268,7 @@ namespace ai { namespace spread {
             unsigned const stage=Endpoint(member,boss,p,profile,all,true);
             if(stage){++stats.stage[stage];continue;}
             float cost=Distance(p,current);
+            if(!profile.local)cost+=4*std::fabs(Distance(p,profile.center)-profile.preferredRadius);
             if(partypos::RoleOf(member,boss)==partypos::ROLE_HEALER)cost+=50*Distance(p,profile.center);
             domain.push_back({p,cost});
             if(support)++(*support)[s];
@@ -355,7 +287,9 @@ namespace ai { namespace spread {
             if(!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot))continue;
             all.push_back(p);
             uint32 const mask=1u<<partypos::RoleOf(p,boss);
-            if((profile.moveMask&mask) && p->GetPlayerbotAI() && !p->GetPlayerbotAI()->HasRealPlayerMaster())movable.push_back(p);
+            bool const seatable=profile.layout.liveMelee;
+            if((profile.moveMask&mask) && p->GetPlayerbotAI()
+                && (seatable || !p->GetPlayerbotAI()->HasRealPlayerMaster()))movable.push_back(p);
             else if(profile.countMask&mask)
             {
                 Point point=At(p);
@@ -430,7 +364,7 @@ namespace ai { namespace spread {
         // by MaxLatticeLayouts), hex rows, <=2048 points per layout before any map
         // check. 0.5 spacing / 0.5 row-step translations put rows and columns into
         // narrow corridors and wall pockets that centre rotations leave empty.
-        cfg.spacing=PackSpacing(rule);
+        cfg.spacing=rule.distanceMode ? PackSpacing(rule) : profile.sampleStep;
         cfg.phases=3;cfg.phaseStepDeg=20;
         cfg.translations=4;cfg.maxPoints=2048;
         audit.spacing=cfg.spacing;audit.phaseStepDeg=cfg.phaseStepDeg;
@@ -488,11 +422,165 @@ namespace ai { namespace spread {
                 continue;
             }
             ++audit.routed;
-            if(!SeparatedFromFixed(slot,fixed,rule)){++audit.fixedBlocked;continue;}
+            if(rule.distanceMode && !SeparatedFromFixed(slot,fixed,rule)){++audit.fixedBlocked;continue;}
             routed.push_back(slot);
         }
         return routed;
     }
+    inline void BuildMeleeLatticePlan(Plan& plan,Unit* boss,std::vector<Player*> const& all,
+        std::vector<Player*> const& movable,std::vector<Point> const& fixed)
+    {
+        Profile const& profile=plan.profile;
+        Rule rule=profile.geometry;
+        rule.separation=rule.bounceDistance+0.05f;
+        float const tolerance=rule.arrivalTolerance;
+        std::vector<Player*> melee,healers,ranged;
+        for(Player* member:movable)
+        {
+            uint8 const role=partypos::RoleOf(member,boss);
+            if(InnerMember(member,role,profile))melee.push_back(member);
+            else if(role==partypos::ROLE_HEALER)healers.push_back(member);
+            else ranged.push_back(member);
+        }
+        std::stable_partition(melee.begin(),melee.end(),[&](Player* player){return player->GetGUIDLow()==profile.mainTank;});
+        Map* map=boss->GetMap();
+        std::map<unsigned,Player*> players;
+        std::vector<unsigned> providers;
+        for(Player* member:all)
+        {
+            players[member->GetGUIDLow()]=member;
+            if(partypos::RoleOf(member,boss)==partypos::ROLE_HEALER)providers.push_back(member->GetGUIDLow());
+        }
+        auto covers=[&](Point const& from,Point const& to)
+        {
+            if(from.tag==to.tag)return providers.size()==1;
+            Player* healer=players.at(from.tag);
+            float range=std::min(partypos::UsableCombatRange(healer,players.at(to.tag),partypos::ROLE_HEALER),
+                ai::dpsfsm::HealingTargetRange(healer));
+            if(profile.healerMemberRangeMax>0)range=std::min(range,profile.healerMemberRangeMax);
+            return Distance(from,to)+2*tolerance<range
+                && map->IsInLineOfSight(from.x,from.y,from.z+1.5f,to.x,to.y,to.z+1.5f,false);
+        };
+        auto const limit=std::min<std::size_t>(3,melee.size());
+        float radius=std::numeric_limits<float>::max();
+        for(std::size_t i=0;i<limit;++i)
+            radius=std::min(radius,melee[i]->GetCombinedCombatReach(boss,true)-tolerance-LiveMeleeReachMargin);
+        LatticeConfig lattice;
+        lattice.radiusMin=0;
+        lattice.radiusMax=rule.radiusMax-tolerance;
+        lattice.spacing=radius*std::sqrt(3.0f);
+        if(limit==0 || lattice.spacing<PackSpacing(rule))return;
+        // Excess melee get a separate covered outer slot. The inner triangle
+        // retains one seat per member and the tank always takes its front vertex.
+        ranged.insert(ranged.end(),melee.begin()+limit,melee.end());
+
+        unsigned probes=0, generated=0;
+        char const* reason="triangle";
+        for(int turn:{0,1,-1,2,-2,3,-3,4,-4,5,-5,6})
+        {
+            float const bearing=profile.tankBearing+turn*Pi/18;
+            std::map<uint32,Point> seats;
+            std::map<uint32,Movement::PointsArray> routes;
+            std::vector<Point> occupied=fixed, support;
+            for(Point const& p:fixed)
+                if(std::find(providers.begin(),providers.end(),p.tag)!=providers.end())support.push_back(p);
+            auto admit=[&](Player* member,Point& point,bool outer)
+            {
+                ++probes;
+                Point const current=At(member);
+                point.tag=current.tag;
+                point.footprint=current.footprint;
+                if(!SeparatedFromFixed(point,occupied,rule))return false;
+                if(outer && InnerMember(member,partypos::RoleOf(member,boss),profile))
+                {
+                    // Surplus melee hold a safe slot and can still reach nearby adds.
+                    return partypos::TerrainOK(map,profile.center.z,point.x,point.y,point.z)
+                        && InRange(point,profile.center,rule) && ClearBody(map,point)
+                        && partypos::SafeFromHazards(member,point.x,point.y);
+                }
+                return partypos::TerrainOK(map,profile.center.z,point.x,point.y,point.z)
+                    && Endpoint(member,boss,point,profile,all)==0;
+            };
+            auto routeTo=[&](Player* member,Point const& point)
+            {
+                Movement::PointsArray path;
+                float cost=0;
+                if(!Route(member,point,path,cost,tolerance))return false;
+                routes[point.tag]=std::move(path);
+                return true;
+            };
+            auto assign=[&](Point const& point)
+            {
+                seats.emplace(point.tag,point);
+                occupied.push_back(point);
+            };
+            auto covered=[&](Point const& point)
+            {
+                return std::any_of(support.begin(),support.end(),[&](Point const& healer){return covers(healer,point);});
+            };
+            for(std::size_t i=0;i<limit;++i)
+            {
+                Point point=InnerRingPoint(profile.center,radius,bearing,i,3);
+                if(!admit(melee[i],point,false) || !routeTo(melee[i],point))break;
+                assign(point);
+            }
+            if(seats.size()!=limit){reason="triangle";continue;}
+            auto const grid=LatticeAroundTriangle(profile.center,lattice,bearing);
+            generated+=grid.size();
+            // Use the outer seats nearest the boss so the healers can reach the
+            // three inner seats and still cover teammates on the outer grid.
+            for(Player* healer:healers)
+            {
+                std::vector<std::pair<float,Point>> candidates;
+                for(Point point:grid)
+                {
+                    if(!admit(healer,point,true))continue;
+                    unsigned missed=0;
+                    for(Point const& patient:occupied)
+                        if(!covered(patient) && !covers(point,patient))++missed;
+                    candidates.push_back({missed*(2*lattice.radiusMax+1)+Distance(point,profile.center),point});
+                }
+                std::stable_sort(candidates.begin(),candidates.end(),[](auto const& a,auto const& b){return a.first<b.first;});
+                auto const seat=std::find_if(candidates.begin(),candidates.end(),[&](auto const& c){return routeTo(healer,c.second);});
+                if(seat==candidates.end())break;
+                assign(seat->second);
+                support.push_back(seat->second);
+            }
+            if(seats.size()!=limit+healers.size() || !std::all_of(occupied.begin(),occupied.end(),covered))
+            {reason="coverage";continue;}
+
+            std::vector<std::vector<Point>> domains(ranged.size());
+            for(std::size_t i=0;i<ranged.size();++i)
+            {
+                Player* member=ranged[i];
+                for(Point point:grid)
+                    if(admit(member,point,true) && covered(point))domains[i].push_back(point);
+                Point const current=At(member);
+                auto& domain=domains[i];
+                std::stable_sort(domain.begin(),domain.end(),[&](Point const& a,Point const& b)
+                    {return Distance(a,current)<Distance(b,current);});
+            }
+            std::vector<std::size_t> order(ranged.size());
+            for(std::size_t i=0;i<order.size();++i)order[i]=i;
+            std::stable_sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){return domains[a].size()<domains[b].size();});
+            for(std::size_t i:order)
+            {
+                auto const seat=std::find_if(domains[i].begin(),domains[i].end(),[&](Point const& point)
+                    {return SeparatedFromFixed(point,occupied,rule) && routeTo(ranged[i],point);});
+                if(seat==domains[i].end())break;
+                assign(*seat);
+            }
+            if(seats.size()!=movable.size()){reason="outer_assignment";continue;}
+            plan.slots=std::move(seats);
+            plan.routes=std::move(routes);
+            plan.status=Status::Solved;
+            reason="solved";
+            break;
+        }
+        sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u probes=%u slots=%u spacing=%.2f reason=%s",
+            boss->GetInstanceId(),plan.entry,uint32(limit),generated,probes,uint32(plan.slots.size()),lattice.spacing,reason);
+    }
+
     // Produces one shared assignment. Movement is deliberately separate so hazard,
     // control and phase ownership can suspend a member without replanning everyone.
     // Caller holds team.mutex.
@@ -505,6 +593,17 @@ namespace ai { namespace spread {
         std::vector<Point> rejected=preserveRejected?std::move(plan.rejectedRoutes):std::vector<Point>{};
         plan=Plan();plan.gate=gate;plan.rejectedRoutes=std::move(rejected);
         plan.entry=boss->GetEntry();plan.anchor=profile.center;plan.profile=profile;plan.roster=roster;plan.builtAt=WorldTimer::getMSTime();
+        if(profile.layout.liveMelee)
+        {
+            BuildMeleeLatticePlan(plan,boss,all,movable,fixed);
+            for(auto const& [guid,slot]:plan.slots)
+                sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
+                    plan.gate.scope.map,plan.gate.scope.instance,plan.entry,guid,slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
+            sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u layout=triangle",
+                plan.gate.scope.map,plan.gate.scope.instance,plan.entry,bot->GetGroup()->GetId(),uint32(plan.status),uint32(plan.slots.size()));
+            MarkBuilt(plan.gate);
+            return;
+        }
         std::vector<std::vector<Candidate>> candidates;
         std::vector<Reject> rejects(movable.size());
         auto rejectedRoute=[&](Point const& point)
@@ -603,34 +702,16 @@ namespace ai { namespace spread {
             MarkBuilt(plan.gate);
             return;
         }
-        // Local/distance profiles (Curator) use bounded ground-packed layouts.
-        bool const groundPacked=profile.local && !profile.layout.unified;
         PackAudit pack;
-        std::vector<std::vector<Point>> trialPools;
-        if(groundPacked)
-        {
-            PackResult const packed=BuildGroundLayouts(bot,boss,profile,movable,pack);
-            // The greedy union first keeps the previous single-pool behaviour and
-            // its maximum constructed capacity; individual generated layouts
-            // follow. The union can drop a legal slot because it conflicts with a
-            // point from an earlier layout, so it is not a superset of every
-            // layout and a match failure on it says nothing about the others.
-            // Bounded pool count; SolveTrials() shares the one configured budget.
-            trialPools=PackTrialPools(packed,4);
-            pack.pools=unsigned(trialPools.size());
-        }
-        else
-            for(std::size_t i=0;i<movable.size();++i)
-            {
-                auto domain=Candidates(movable[i],boss,profile,all,&rejects[i]);
-                domain.erase(std::remove_if(domain.begin(),domain.end(),[&](Candidate const& c){return rejectedRoute(c.point);}),domain.end());
-                candidates.push_back(std::move(domain));
-            }
+        PackResult const packed=BuildGroundLayouts(bot,boss,profile,movable,pack);
+        auto const trialPools=PackTrialPools(packed,4);
+        pack.pools=unsigned(trialPools.size());
         std::map<unsigned,bool> healer;
         std::map<unsigned,Player*> players;
         for(Player* member:all)
         {
-            healer[member->GetGUIDLow()]=partypos::RoleOf(member,boss)==partypos::ROLE_HEALER;
+            uint8 const role=partypos::RoleOf(member,boss);
+            healer[member->GetGUIDLow()]=role==partypos::ROLE_HEALER;
             players[member->GetGUIDLow()]=member;
         }
         std::map<std::pair<unsigned,unsigned>,float> supportRanges;
@@ -741,7 +822,6 @@ namespace ai { namespace spread {
             // pairAllowed() already applied to every pair (support range, and LOS -
             // a heal edge always requires LOS). One group containing everyone is
             // therefore the party-wide result, not a new requirement.
-            if(groundPacked)
             {
                 auto healerCovers=[&](Point const& from,Point const& to)->bool
                 {
@@ -758,7 +838,7 @@ namespace ai { namespace spread {
         };
         Rule solveRule=profile.geometry;
         if(profile.layout.unified)solveRule.radiusMin=0; // Endpoint enforces each role's own radial band.
-        unsigned const attempts=groundPacked?unsigned(trialPools.size()):1u;
+        unsigned const attempts=unsigned(trialPools.size());
         // Routes one pool, builds its per-member domains, then runs the unchanged
         // Solve()/covered() pair. SolveTrials() invokes this in order with a share
         // of the single configured budget; the total is never multiplied by the
@@ -769,38 +849,25 @@ namespace ai { namespace spread {
             std::vector<Point> routed;
             std::vector<unsigned> support;
             std::size_t usable=0; // slots with at least one member domain (audit)
-            if(groundPacked)
+            routed=RouteGroundPool(bot,boss,profile,movable,fixed,trialPools[pool],pack);
+            support.assign(routed.size(),0);
+            rejects.assign(movable.size(),Reject());
+            candidates.assign(movable.size(),{});
+            for(std::size_t i=0;i<movable.size();++i)
+                candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
+            for(unsigned count:support)if(count)++usable;
+            pack.poolCapacity.push_back(routed.size());
+            pack.poolUsable.push_back(usable);
+            if(routed.size()>pack.constructed || (routed.size()==pack.constructed && usable>pack.usable))
             {
-                std::vector<Player*> const& packedMovable=movable;
-                // Inner anchors are assigned by the same solve. Their live seats are
-                // not fixed constraints for the outer route prefilter; Solve() still
-                // separates the outer slot from every assigned/fixed point.
-                std::vector<Point> const routeFixed=groundPacked?fixed:std::vector<Point>{};
-                routed=RouteGroundPool(bot,boss,profile,packedMovable,routeFixed,trialPools[pool],pack);
-                support.assign(routed.size(),0);
-                // Per-attempt admission histogram: only this pool's domain build
-                // is reported, not a sum over layouts that were never solved.
-                rejects.assign(movable.size(),Reject());
-                candidates.assign(movable.size(),{});
-                for(std::size_t i=0;i<movable.size();++i)
-                        candidates[i]=CandidatesFromPool(movable[i],boss,profile,all,routed,rejects[i],rejectedRoute,&support);
-                usable=0;
-                for(unsigned count:support)if(count)++usable;
-                pack.poolCapacity.push_back(routed.size());
-                pack.poolUsable.push_back(usable);
-                // Capacity evidence is the best pool actually tried, not the raw
-                // lattice point count and not a union of overlapping phases.
-                if(routed.size()>pack.constructed || (routed.size()==pack.constructed && usable>pack.usable))
-                {
-                    pack.constructed=routed.size();pack.usable=usable;
-                    pack.pool=routed;pack.support=support;pack.chosenPool=pool;
-                }
+                pack.constructed=routed.size();pack.usable=usable;
+                pack.pool=routed;pack.support=support;pack.chosenPool=pool;
             }
             selectedRoutes.clear();
             // slotFirst already returned above, so every plan that reaches this
             // point is solved by the geometric solver over the built domains.
             Result const r=Solve(candidates,plan.anchor,solveRule,fixed,pairAllowed,budget,covered);
-            if(r.status==Status::Solved && groundPacked)
+            if(r.status==Status::Solved)
             {
                 // Audit the layout that actually produced the assignment; on a
                 // solved plan capacity/usable describe that construction so
@@ -813,7 +880,6 @@ namespace ai { namespace spread {
         TrialOutcome const trial=SolveTrials(attempts,profile.budget,solvePool);
         Result const& result=trial.result;
         plan.status=result.status;
-        if(groundPacked)
         {
             // Distinguish a genuinely short ground pack from role/coverage matching
             // failure: capacity/usable are constructed slot counts, not area math.
@@ -915,7 +981,7 @@ namespace ai { namespace spread {
         }
         return boss;
     }
-    inline bool Slot(Player* bot,Point& destination,Profile& profile,Unit* preparedBoss=nullptr)
+    inline bool Slot(Player* bot,Point& destination,Profile& profile,Unit* preparedBoss=nullptr,Unit** liveBoss=nullptr)
     {
         if(!bot || !bot->IsAlive() || !bot->IsInWorld() || (!bot->IsInCombat() && !preparedBoss) || !bot->GetGroup())return false;
         auto const rules=Profiles();
@@ -1010,7 +1076,25 @@ namespace ai { namespace spread {
         PlanScope scope;
         scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
         scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=plan.gate.scope.request;
-        bool const sameScope=plan.gate.scope.SamePull(scope);
+        bool sameScope=plan.gate.scope.SamePull(scope);
+        if(profile.layout.liveMelee)
+        {
+            Point const center=At(boss);
+            if(sameScope && plan.status==Status::Solved && Distance(center,plan.anchor)>LiveMeleeCenterTolerance)
+                sameScope=false;
+            if(!sameScope || plan.status!=Status::Solved)
+            {
+                Unit* victim=boss->GetVictim();
+                Player* tank=victim && victim->GetTypeId()==TYPEID_PLAYER?static_cast<Player*>(victim):nullptr;
+                if(!tank || tank->GetGroup()!=bot->GetGroup() || !PlayerbotAI::IsTank(tank)
+                    || boss->IsMoving() || !tank->CanReachWithMeleeAttack(boss))return false;
+                profile.center=center;
+                profile.mainTank=tank->GetGUIDLow();
+                profile.tankBearing=boss->GetAngle(tank);
+                if(Distance(center,plan.anchor)>LiveMeleeCenterTolerance)
+                    plan.rejectedRoutes.clear();
+            }
+        }
         PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now,plan.profile.layout.slotFirst);
         if(step==PlanStep::Build || step==PlanStep::Retry)
         {
@@ -1028,10 +1112,11 @@ namespace ai { namespace spread {
         }
         auto found=plan.slots.find(bot->GetGUIDLow());
         if(found==plan.slots.end())return false;
-        // The solved destinations are immutable for this pull. Current position,
-        // wounds and temporary LOS changes must never regenerate the group plan.
-        // Mechanism movement temporarily leaves this slot and returns to it.
-        destination=found->second;return true;
+        // Movement and target switches keep the chosen slots. The live melee
+        // policy only replaces the plan when the boss exceeds its reach margin.
+        destination=found->second;
+        if(liveBoss)*liveBoss=boss;
+        return true;
     }
     // Starts (or reuses) the single spread plan for a pull. A solved plan is
     // frozen for the rest of the pull; a changed preparation token never re-counts
@@ -1064,6 +1149,8 @@ namespace ai { namespace spread {
         auto const rule=rules.find({bot->GetMapId(),boss->GetEntry()});
         if(rule==rules.end())return false;
         Profile const profile=rule->second;
+        // The live melee radius is only useful once the tank has stopped the boss.
+        if(profile.layout.liveMelee)return true;
         auto team=existing?existing:TeamFor(bot);
         {
             std::lock_guard<std::mutex> lock(team->mutex);

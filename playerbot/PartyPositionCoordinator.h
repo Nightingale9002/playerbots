@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/GroundPacking.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PartyEscort.h"
 #include <cstdlib>
@@ -3000,6 +3001,11 @@ namespace partypos
             slot.x = member->GetPositionX(); slot.y = member->GetPositionY(); slot.z = member->GetPositionZ();
             return slot;
         };
+        ai::spread::Point const center{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
+        ai::spread::LatticeConfig lattice;
+        lattice.radiusMax = LEASH_DIST;
+        lattice.spacing = rule.separation+0.1f;
+        auto const grid = ai::spread::LatticePhase(center,lattice,boss->GetOrientation());
         uint32 branches = 0;
         std::function<bool(size_t)> place = [&](size_t index) -> bool
         {
@@ -3087,26 +3093,24 @@ namespace partypos
                 if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
             if (candidates.size()>currentCount && tryCandidate(candidates.back())) return true;
             size_t const checked=candidates.size();
-            for (float radius=0.75f; radius<=40.0f && candidates.size()<12; radius+=0.75f)
+            auto nearest = grid;
+            std::stable_sort(nearest.begin(),nearest.end(),[&](auto const& a,auto const& b)
+            { return Dist2d(cx,cy,a.x,a.y)<Dist2d(cx,cy,b.x,b.y); });
+            for (auto const& point : nearest)
             {
-                size_t const ringStart=candidates.size();
-                for (int direction=0;direction<48;++direction)
-                {
-                    float const a=float(direction)*6.2831853f/48.0f;
-                    add(cx+radius*cosf(a),cy+radius*sinf(a),cz);
-                    if (candidates.size()>=12) break;
-                }
-                if (rule.preferWall)
-                    std::stable_sort(candidates.begin()+ringStart,candidates.end(),[&](Slot const& a,Slot const& b)
-                    {
-                        auto backed=[&](Slot const& s)
-                        {
-                            float const d=std::max(0.1f,Dist2d(s.x,s.y,boss->GetPositionX(),boss->GetPositionY()));
-                            return WallAt(map,s.x,s.y,s.z,(s.x-boss->GetPositionX())/d,(s.y-boss->GetPositionY())/d);
-                        };
-                        return backed(a) && !backed(b);
-                    });
+                add(point.x,point.y,point.z);
+                if (candidates.size()>=12) break;
             }
+            if (rule.preferWall)
+                std::stable_sort(candidates.begin()+checked,candidates.end(),[&](Slot const& a,Slot const& b)
+                {
+                    auto backed=[&](Slot const& s)
+                    {
+                        float const d=std::max(0.1f,Dist2d(s.x,s.y,center.x,center.y));
+                        return WallAt(map,s.x,s.y,s.z,(s.x-center.x)/d,(s.y-center.y)/d);
+                    };
+                    return backed(a) && !backed(b);
+                });
             for (size_t i=checked;i<candidates.size();++i)
             {
                 if (branches>=64) break;
@@ -3627,37 +3631,52 @@ namespace partypos
             plan.slots.push_back(slot);
         }
 
-        // 硬约束⑥：远程/治疗两两最小间距（防链式 AOE），2 轮互推；推完重新校验，非法则恢复
-        std::vector<Slot> const beforeSpacing = plan.slots;
-        for (int iter = 0; mode == MODE_SPREAD && iter < 2; ++iter)
+        if (mode == MODE_SPREAD && danger->GetEntry() != 16457 && danger->GetEntry() != 15691)
         {
-            for (size_t i = 0; i < plan.slots.size(); ++i)
+            ai::spread::Point const center{bx,by,bz};
+            ai::spread::LatticeConfig lattice;
+            lattice.radiusMax = LEASH_DIST;
+            lattice.spacing = 5.1f;
+            auto const grid = ai::spread::LatticePhase(center,lattice,facing);
+            std::vector<Slot> assigned;
+            for (Slot const& slot : plan.slots)
+                if (slot.role == ROLE_TANK || slot.role == ROLE_MELEE) assigned.push_back(slot);
+            for (Slot slot : plan.slots)
             {
-                Slot& a = plan.slots[i];
-                if (a.role != ROLE_RANGED && a.role != ROLE_HEALER)
-                    continue;
-                for (size_t j = i + 1; j < plan.slots.size(); ++j)
+                if (slot.role == ROLE_TANK || slot.role == ROLE_MELEE) continue;
+                auto const member = std::find_if(members.begin(),members.end(),[&](Player* p){return p->GetGUIDLow()==slot.guid;});
+                if (member == members.end()) continue;
+                Unit* target = slot.role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(*member,danger);
+                if (!target) continue;
+                float const range = UsableCombatRange(*member,target,slot.role);
+                auto const current = (*member)->GetPosition();
+                auto nearest = grid;
+                std::stable_sort(nearest.begin(),nearest.end(),[&](auto const& a,auto const& b)
+                {return Dist2d(slot.x,slot.y,a.x,a.y)<Dist2d(slot.x,slot.y,b.x,b.y);});
+                for (auto point : nearest)
                 {
-                    Slot& b = plan.slots[j];
-                    if (b.role != ROLE_RANGED && b.role != ROLE_HEALER)
-                        continue;
-                    float dx = b.x - a.x, dy = b.y - a.y;
-                    float d = sqrtf(dx * dx + dy * dy);
-                    if (d >= 5.0f)
-                        continue;
-                    if (d < 0.1f)
-                    {
-                        float ang = float(i + j) * 2.0f;
-                        dx = cosf(ang); dy = sinf(ang); d = 1.0f;
-                    }
-                    float push = (5.0f - d) * 0.5f;
-                    dx /= d; dy /= d;
-                    a.x -= dx * push; a.y -= dy * push;
-                    b.x += dx * push; b.y += dy * push;
+                    float const radius=Dist2d(bx,by,point.x,point.y);
+                    if (radius<RoleMinDistance(slot.role,danger->GetEntry()) || radius>RoleBand(slot.role)) continue;
+                    float x=point.x,y=point.y;
+                    EnforceSectors(bx,by,facing,avoidMask,x,y);
+                    if (Dist2d(point.x,point.y,x,y)>0.05f
+                        || std::any_of(assigned.begin(),assigned.end(),[&](Slot const& used)
+                            {return Dist2d(x,y,used.x,used.y)<5.0f;})) continue;
+                    if (!TerrainOK(map,bz,x,y,point.z)) continue;
+                    float const dx=x-target->GetPositionX(),dy=y-target->GetPositionY(),dz=point.z-target->GetPositionZ();
+                    if (dx*dx+dy*dy+dz*dz>range*range || !SlotHasLosTo(target,map,x,y,point.z)
+                        || !SafeFromIdleHostiles(leader,x,y,hostiles) || !SafeFromHazards(*member,x,y)
+                        || !PathLooksWalkable(map,current.x,current.y,current.z,x,y,point.z)
+                        || !PathSafeFromHazards(*member,current.x,current.y,current.z,x,y,point.z)) continue;
+                    slot.x=x; slot.y=y; slot.z=point.z;
+                    assigned.push_back(slot);
+                    break;
                 }
             }
+            plan.slots.swap(assigned);
         }
 
+        std::vector<Slot> const beforeSpacing = plan.slots;
         for (size_t i = 0; i < plan.slots.size(); ++i)
         {
             Slot& s = plan.slots[i];
@@ -3703,6 +3722,12 @@ namespace partypos
             std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
             { return PlayerbotAI::IsHeal(a) && !PlayerbotAI::IsHeal(b); });
             std::vector<Slot> dispersed;
+            ai::spread::Point const center{bx,by,bz};
+            ai::spread::LatticeConfig lattice;
+            lattice.radiusMax = LEASH_DIST;
+            lattice.spacing = 6.55f;
+            auto const grid = ai::spread::LatticePhase(center,lattice,facing);
+
             auto supportRange = [](Player* support, bool dispel) -> float
             {
                 if (!support || !support->GetPlayerbotAI()) return 0.0f;
@@ -3770,15 +3795,16 @@ namespace partypos
                 };
                 float x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
                 bool found = valid(x, y, z);
-                for (float radius = 0.75f; radius <= 30.0f && !found; radius += 0.75f)
-                    for (int direction = 0; direction < 24 && !found; ++direction)
-                    {
-                        float const a = float(direction) * float(M_PI) / 12.0f;
-                        x = member->GetPositionX() + radius * cosf(a);
-                        y = member->GetPositionY() + radius * sinf(a);
-                        z = member->GetPositionZ();
-                        found = valid(x, y, z);
-                    }
+                auto nearest = grid;
+                float const fromX=x, fromY=y;
+                std::stable_sort(nearest.begin(),nearest.end(),[&](auto const& a,auto const& b)
+                { return Dist2d(fromX,fromY,a.x,a.y)<Dist2d(fromX,fromY,b.x,b.y); });
+                for (auto const& point : nearest)
+                {
+                    if (found) break;
+                    x=point.x; y=point.y; z=point.z;
+                    found=valid(x,y,z);
+                }
                 if (!found) { dispersed.clear(); break; }
                 Slot slot; slot.guid = member->GetGUIDLow(); slot.role = role; slot.x = x; slot.y = y; slot.z = z;
                 dispersed.push_back(slot);

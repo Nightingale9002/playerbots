@@ -16,6 +16,7 @@ namespace ai { namespace spread {
         LayoutPolicy layout;
         Point center;
         bool centerSet=false;
+        uint32 mainTank=0; // live spread plan only
         float tankBearing=0, bossTolerance=2;
         float dpsBossRangeMax=0, healerMemberRangeMax=0;
         bool local=false, pairLos=false;
@@ -176,6 +177,12 @@ namespace ai { namespace spread {
                     g.separation=BossSlotSeparation;
             }
             g.maxOccupants=p.layout.slotFirst?2u:1u;
+            if(p.layout.liveMelee)
+            {
+                g.distanceMode=true;
+                g.bounceDistance=std::max(g.bounceDistance,AstralFlareJumpDistance);
+                g.separation=std::max(g.separation,g.bounceDistance+1.05f);
+            }
             p.budget=EncounterBudget(map,entry,p.budget);
             if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
             next[{map,entry}]=p;

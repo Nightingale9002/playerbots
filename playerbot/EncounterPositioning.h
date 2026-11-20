@@ -742,17 +742,10 @@ namespace ai
             uint32 const now = WorldTimer::getMSTime();
             ai::spread::Point destination;
             ai::spread::Profile profile;
-            if (!ai::spread::Slot(bot,destination,profile)) return false;
+            Unit* boss = nullptr;
+            if (!ai::spread::Slot(bot,destination,profile,nullptr,&boss)) return false;
             if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst)
             {
-                auto team = ai::spread::FindTeam(bot);
-                ObjectGuid bossGuid;
-                if (team)
-                {
-                    std::lock_guard<std::mutex> lock(team->mutex);
-                    bossGuid = ObjectGuid(team->plan.gate.scope.boss);
-                }
-                Unit* boss = bossGuid.IsEmpty() ? nullptr : bot->GetMap()->GetCreature(bossGuid);
                 DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt);
                 return false;
             }
@@ -777,13 +770,13 @@ namespace ai
                 return false;
             }
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return false;}
-            if(!PlayerbotAI::IsTank(bot) && bot->IsMoving() && !bot->movespline->Finalized()
+            bool const tank = PlayerbotAI::IsTank(bot) && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
+            if(!tank && bot->IsMoving() && !bot->movespline->Finalized()
                 && (bot->movespline->FinalDestination()-G3D::Vector3(destination.x,destination.y,destination.z)).squaredLength()
                     <=profile.geometry.arrivalTolerance*profile.geometry.arrivalTolerance)
             {trace("prepared-in-flight");return true;}
-            if (bot->IsMoving() && adjustAt && WorldTimer::getMSTimeDiff(adjustAt,now)<1000) {trace("in-flight");return !PlayerbotAI::IsTank(bot);}
-            bool const tank = PlayerbotAI::IsTank(bot);
-            Unit* tankTarget = bot->GetVictim();
+            if (bot->IsMoving() && adjustAt && WorldTimer::getMSTimeDiff(adjustAt,now)<1000) {trace("in-flight");return !tank;}
+            Unit* tankTarget = profile.layout.liveMelee ? boss : bot->GetVictim();
             if (tank)
             {
                 if (!tankTarget || tankTarget->GetVictim() != bot || !bot->CanReachWithMeleeAttack(tankTarget)) return false;

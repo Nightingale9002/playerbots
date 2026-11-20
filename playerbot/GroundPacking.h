@@ -125,6 +125,12 @@ namespace ai { namespace spread {
         }
         return points;
     }
+    // Centre one triangular cell on the boss, with its first vertex on bearing.
+    inline std::vector<Point> LatticeAroundTriangle(Point const& center, LatticeConfig const& cfg, float bearing)
+    {
+        constexpr float sqrt3 = 1.7320508075688772f;
+        return LatticePhase(center, cfg, bearing-Pi/2, cfg.spacing/2, -cfg.spacing/(2*sqrt3));
+    }
     struct PackedSlot
     {
         Point point;

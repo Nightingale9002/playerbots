@@ -13,6 +13,7 @@ namespace ai { namespace spread {
     // jump between them. This is a standing rule, so it lives here rather than in
     // the per-encounter rule row.
     constexpr float BossSlotSeparation = 10.0f;
+    constexpr float AstralFlareJumpDistance = 10.0f; // SpellTargetMgr::GetJumpRadius(), spell 30235
     struct LayoutPolicy
     {
         unsigned innerRoleMask=0;      // roles placed on the inner ring
@@ -21,6 +22,7 @@ namespace ai { namespace spread {
         unsigned magicProviderMask=0;  // roles that must supply dispel coverage
         bool unified=false;            // one solve covers inner and outer members
         bool slotFirst=false;          // fixed formation around the boss fight point
+        bool liveMelee=false;          // place the tank and melee after the boss settles
         // Standing rules live in code. The fight point comes from the database;
         // radius, slot count and the anchor bearing do not.
         unsigned outerSlots=0;         // ranged points on the ring
@@ -32,7 +34,7 @@ namespace ai { namespace spread {
         {
             return innerRoleMask==p.innerRoleMask && innerCapacity==p.innerCapacity
                 && controlledRoleMask==p.controlledRoleMask && magicProviderMask==p.magicProviderMask
-                && unified==p.unified && slotFirst==p.slotFirst
+                && unified==p.unified && slotFirst==p.slotFirst && liveMelee==p.liveMelee
                 && outerSlots==p.outerSlots && outerRadius==p.outerRadius && outerAnchorRad==p.outerAnchorRad;
         }
     };
@@ -90,8 +92,15 @@ namespace ai { namespace spread {
             p.outerSlots=8;p.outerRadius=18.0f;p.outerAnchorRad=0.0f;
             return p;
         }
-        // Curator has no fixed formation: everyone is packed in place around the
-        // boss and the tank drags it onto the fight point.
+        if(map==532 && entry==15691)
+        {
+            LayoutPolicy p;
+            p.innerRoleMask=3u;
+            p.controlledRoleMask=31u;
+            p.unified=true;
+            p.liveMelee=true;
+            return p;
+        }
         return {};
     }
 
