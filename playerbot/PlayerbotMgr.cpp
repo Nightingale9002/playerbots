@@ -45,6 +45,7 @@ PlayerbotHolder::PlayerbotHolder() : PlayerbotAIBase()
     m_holderHandlers["route"] = &PlayerbotHolder::HandleRoute;
     // [2026-10-20 站长口径] `.bot prio <1-5>` —— 手动指定"当前选中目标"的优先级，实时生效
     m_holderHandlers["prio"] = &PlayerbotHolder::HandlePrio;
+    m_holderHandlers["ignore"] = &PlayerbotHolder::HandleIgnore;
     m_holderHandlers["sim"] = &PlayerbotHolder::HandleSim;
     m_holderHandlers["self"] = &PlayerbotHolder::HandleSelf;
     m_holderHandlers["spoof"] = &PlayerbotHolder::HandleSpoof;
@@ -1501,7 +1502,7 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     Creature* creature = dynamic_cast<Creature*>(master->GetTarget());
     if (!creature || !creature->GetCreatureInfo())
     {
-        messages.push_back("prio: 先选中一只怪物，再用 .bot prio <-2..5>");
+        messages.push_back("prio: 先选中一只怪物，再用 .bot prio <0..5>");
         return messages;
     }
 
@@ -1516,7 +1517,7 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     {
         messages.push_back("prio: " + std::string(creature->GetName()) + " (entry " + std::to_string(entry) + ")"
                            " 表档位=" + std::to_string(oldRank) + " 威胁等级=" + std::to_string(threatTier));
-        messages.push_back("用法: .bot prio <-2..5>   -2=禁止攻击 -1=坦克不接 0=清除 1=只打断 2=没驱散才优先 3=优先击杀 4=优先控制 5=立刻击杀");
+        messages.push_back("用法: .bot prio <0..5>   0=清除 1=只打断 2=没驱散才优先 3=优先击杀 4=优先控制 5=立刻击杀");
         return messages;
     }
 
@@ -1529,13 +1530,13 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     }
     catch (...)
     {
-        messages.push_back("prio: 参数必须是 -2..5 的整数");
+        messages.push_back("prio: 参数必须是 0..5 的整数");
         return messages;
     }
 
-    if (consumed != arg.size() || value < -2 || value > 5)
+    if (consumed != arg.size() || value < 0 || value > 5)
     {
-        messages.push_back("prio: 参数必须是 -2..5 的整数");
+        messages.push_back("prio: 参数必须是 0..5 的整数");
         return messages;
     }
 
@@ -1553,6 +1554,29 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
         entry, creature->GetName(), oldRank, int32(value), master->GetName(), uint32(security));
 
     return messages;
+}
+
+std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::string param, AccountTypes security)
+{
+    Creature* creature = master ? dynamic_cast<Creature*>(master->GetTarget()) : nullptr;
+    if (!creature || !creature->GetCreatureInfo())
+        return {"ignore: 先在游戏内选中一只怪物"};
+
+    auto const oldMode = PossibleAttackTargetsValue::IgnoreModeOf(creature);
+    std::string const label = "ignore: " + std::string(creature->GetName()) + " (entry "
+        + std::to_string(creature->GetEntry()) + ") ";
+    if (param.empty())
+        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0..2>   0=清除 1=坦克跳过 2=全体跳过"};
+    if (param.size() != 1 || param[0] < '0' || param[0] > '2')
+        return {"ignore: 参数必须是 0、1 或 2"};
+
+    unsigned const mode = unsigned(param[0] - '0');
+    if (!PossibleAttackTargetsValue::SetIgnoreMode(creature->GetEntry(), ai::targetpolicy::IgnoreMode(mode)))
+        return {"ignore: 设置失败，请检查角色库目标规则迁移"};
+
+    sLog.outError("[BOTCMD] .bot ignore entry=%u name=%s %u -> %u by %s (gmlevel=%u)",
+        creature->GetEntry(), creature->GetName(), unsigned(oldMode), mode, master->GetName(), uint32(security));
+    return {label + std::to_string(unsigned(oldMode)) + " -> " + std::to_string(mode)};
 }
 
 // [仿真 2026-10-18] `.bot sim start <mapId> [groups] [partySize]` / `.bot sim stop [runId|all]` / `.bot sim status`
@@ -3092,6 +3116,7 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"help", "Show help for commands.\nUsage: .(rnd)bot help <command>"},
         {"reload", "Reload the playerbot config (GM only).\nUsage: .(rnd)bot reload"},
         {"tweak", "Adjust the tweak value for testing (GM only).\nUsage: .(rnd)bot tweak"},
+        {"ignore", "Set target ignore mode for all bots, effective immediately (logged).\nUsage: .bot ignore <0-2> (0=clear, 1=tanks skip, 2=all bots and their pets skip)\nWithout argument = show the selected target's ignore mode"},
         {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear, 1=interrupt only, 2=kill if no dispel, 3=kill first, 4=control first, 5=kill now)\nWithout argument = show the selected target's current rank"},
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},

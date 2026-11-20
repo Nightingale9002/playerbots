@@ -17,7 +17,8 @@
 
 | 文件 | 当前结论、前提与重跑影响 |
 |---|---|
-| [有符号prio与独立仇恨开关](<20261120_signed_target_rules.sql>) | 需已有priority_target。priority改为有符号，缺列时添加no_threat_wait并迁移旧六项及馆长光芒的仇恨豁免。四种光芒设为-1，复跑保留已手调的光芒仇恨开关。旧6转5并保留豁免，埃兰开启开关并保留现有优先级，邪蹄的17267设为-1。独立临时库验证了首次执行、复跑和负值读写。 |
+| [有符号prio与独立仇恨开关](<20261120_signed_target_rules.sql>) | 需已有 priority_target。为拆分 ignore 之前的迁移，仅旧库升级时使用。已添加 ignore_mode 的库须使用下方新补丁。priority改为有符号，缺列时添加no_threat_wait并迁移旧六项及馆长光芒的仇恨豁免。四种光芒设为-1，复跑保留已手调的光芒仇恨开关。旧6转5并保留豁免，埃兰开启开关并保留现有优先级，邪蹄的17267设为-1。独立临时库验证了首次执行、复跑和负值读写。 |
+| [独立的目标忽略档位](<20261120_target_ignore.sql>) | 先应用上方有符号补丁。新增 ignore_mode，旧负值转换为忽略档位和默认排序。四种光芒初始设 prio 5、ignore 1。复跑保留后续配置。 |
 | [break_los结构升级](<20261112_avoid_spell_break_los.sql>) | 从contrib迁入。旧版无条件ADD COLUMN在当前schema实测1060；现改为缺列才加。缺列时首次/复跑、已有列且手调值为1时复跑均通过，缺基础表仍报错。 |
 | [240 沙法尔](<240_20261114_shaffar_position_and_rotation.sql>) | **部分有效**。删除 `custom_strategy` 的两条冲突攻击规则仍有效；更新 `boss_ability` 部分已不再被运行时代码读取。需先有基础策略表。 |
 | [241 策略配置基础表](<241_20261115_encounter_strategy_profiles.sql>) | 当前仍读 profile/binding，但会 DELETE/INSERT id=1 和两条绑定，恢复早期60°/4°与容量0/0。只在初始化或明确重置时使用，之后依次应用255、258、260、261；不要当普通无副作用重跑脚本。 |

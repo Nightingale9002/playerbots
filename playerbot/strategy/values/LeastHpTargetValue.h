@@ -51,6 +51,8 @@ namespace ai
 
             Player* bot = ai->GetBot();
             const int tier = ThreatTier(attacker, bot);
+            if (tier < 0)
+                return;
             const bool melee = PossibleAttackTargetsValue::IsMeleeAttacker(attacker);
             const float distance = bot->GetDistance(attacker, true, DIST_CALC_COMBAT_REACH);
             const float threat = threatManager->getThreat(bot);

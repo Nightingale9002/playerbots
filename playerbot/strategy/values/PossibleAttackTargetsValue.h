@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/TargetRulePolicy.h"
 #include "playerbot/strategy/Value.h"
 #include "TargetValue.h"
 #include "NearestUnitsValue.h"
@@ -59,12 +60,11 @@ namespace ai
         // [2026-10-18 站长口径] 表 `ai_playerbot_priority_target` 里的优先级原值（0 = 不在表里）。
         //   语义：5=任何情况立刻转火杀、4=**需要优先控制**、3=优先击杀、2=无对应驱散才优先、1=只打断。
         static int32 PriorityRankOf(Unit* target);
+        static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target);
         static bool AllowsTarget(Unit* target, Player* bot);
         static bool NoThreatWait(Unit* target);
-        // .bot prio <-2..5>: signed priority, synchronous characters write.
-        // -1 excludes tank duties, -2 excludes all active attacks; 0 clears only
-        // priority, preserving no_threat_wait. Failure never publishes a new rule.
         static bool SetPriorityRank(uint32 entry, int32 priority, char const* source = "gm");
+        static bool SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore);
 
         // -------------------------------------------------------------------
         // [2026-10-18 站长口径] **读条观测**层（dev/193_优先级观测表.sql）

@@ -1,7 +1,13 @@
 #pragma once
 
 namespace ai { namespace targetpolicy {
-    inline bool ValidPriority(int value) { return value >= -2 && value <= 5; }
-    inline bool Allows(int priority, bool tank)
-    { return priority != -2 && !(priority == -1 && tank); }
+    enum class IgnoreMode { None, Tank, All };
+
+    inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
+    inline bool ValidIgnore(unsigned value) { return value <= unsigned(IgnoreMode::All); }
+
+    inline bool Allows(IgnoreMode ignore, bool tank, bool active = true)
+    {
+        return ignore != IgnoreMode::All && !(ignore == IgnoreMode::Tank && tank && active);
+    }
 } }

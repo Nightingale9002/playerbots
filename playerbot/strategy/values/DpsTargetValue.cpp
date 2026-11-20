@@ -15,7 +15,7 @@ ObjectGuid DpsTargetValue::Calculate()
         return target->GetObjectGuid();
 
     ObjectGuid rti = RtiTargetValue::Calculate();
-    if (rti) return rti;
+    if (rti && PossibleAttackTargetsValue::AllowsTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
 
     // Tank pickup/taunt may briefly change its victim. That is not an order
     // for every DPS to drop its equally-ranked live target and run across mobs.
@@ -32,6 +32,7 @@ ObjectGuid DpsTargetValue::Calculate()
             Unit* focus = member->GetVictim();
             if (focus && focus->IsAlive() && focus->IsInWorld() && focus->IsInMap(bot)
                 && focus->GetTypeId() == TYPEID_UNIT && bot->CanAttack(focus)
+                && PossibleAttackTargetsValue::AllowsTarget(focus, bot)
                 && (!target || PossibleAttackTargetsValue::ThreatTier(focus, bot)
                     >= PossibleAttackTargetsValue::ThreatTier(target, bot)))
                 return focus->GetObjectGuid();
@@ -42,7 +43,7 @@ ObjectGuid DpsTargetValue::Calculate()
 ObjectGuid DpsAoeTargetValue::Calculate()
 {
     ObjectGuid rti = RtiTargetValue::Calculate();
-    if (rti) return rti;
+    if (rti && PossibleAttackTargetsValue::AllowsTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
 
     // AOE 也一样：优先把"会加血/可打断的施法怪"和"正在打队友的怪"拉进 AOE 范围。
     FindDpsThreatTargetStrategy strategy(ai);

@@ -72,6 +72,7 @@ namespace
     std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
     std::map<uint32, bool> noThreatWaitByEntry;
     time_t priorityLoadedAt = 0;
+    std::map<uint32, targetpolicy::IgnoreMode> ignoreByEntry;
     bool priorityLoadTried = false;
 
     // ===========================================================================
@@ -382,14 +383,16 @@ namespace
 
         // Aggregate always returns a row: distinguish missing/legacy schema from query failure.
         auto schema = CharacterDatabase.Query(
-            "SELECT COUNT(*),COALESCE(SUM(column_name='no_threat_wait'),0) "
+            "SELECT COUNT(*),COALESCE(SUM(column_name='no_threat_wait'),0),"
+            "COALESCE(SUM(column_name='ignore_mode'),0) "
             "FROM information_schema.columns WHERE table_schema=DATABASE() "
             "AND table_name='ai_playerbot_priority_target'");
         if (!schema || !schema->Fetch()[0].GetUInt32()) return; // retain the last good snapshot
         bool const hasThreatColumn = schema->Fetch()[1].GetUInt32() != 0;
         std::string sql = "SELECT entry,priority,";
         sql += hasThreatColumn ? "no_threat_wait" : "0";
-        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0";
+        sql += schema->Fetch()[2].GetUInt32() ? ",ignore_mode" : ",0";
+        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0,0";
         auto results = CharacterDatabase.Query(sql.c_str());
         if (!results)
             return;
@@ -397,6 +400,7 @@ namespace
         std::map<uint32, int32> loaded;
         std::map<uint32, bool> loadedThreat;
         do
+        std::map<uint32, targetpolicy::IgnoreMode> loadedIgnore;
         {
             Field* fields = results->Fetch();
             uint32 entry = fields[0].GetUInt32();
@@ -404,14 +408,21 @@ namespace
             bool const legacySix = priority == 6;
             if (legacySix) priority = 5;
             if (!entry) continue; // successful empty table sentinel
-            if (!ai::targetpolicy::ValidPriority(priority) || fields[2].GetUInt32() > 1)
+            uint32 ignore = fields[3].GetUInt32();
+            // Keep the old admission on databases awaiting migration.
+            if (priority == -1 || priority == -2)
+                ignore = std::max(ignore, uint32(-priority));
+            if ((!targetpolicy::ValidPriority(priority) && priority != -1 && priority != -2)
+                || fields[2].GetUInt32() > 1 || !targetpolicy::ValidIgnore(ignore))
             {
                 sLog.outError("[PRIO-DB] invalid rule entry=%u; keeping previous snapshot", entry);
                 return;
             }
-            loaded[entry] = priority;
+            loaded[entry] = std::max(0, priority);
             loadedThreat[entry] = fields[2].GetBool() || legacySix;
         } while (results->NextRow());
+            if (ignore)
+                loadedIgnore[entry] = targetpolicy::IgnoreMode(ignore);
 
         // [站长口径 2026-10-18] "应该给每个变化加日志"：人工表每次增 / 改 / 删都单独记一行
         //   （首次加载会把整张表当"0 -> 新值"记一遍，之后只有真变了才记）。
@@ -440,6 +451,7 @@ namespace
         priorityByEntry.swap(loaded);
         noThreatWaitByEntry.swap(loadedThreat);
         sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
+        ignoreByEntry.swap(loadedIgnore);
     }
 
     // 0 = 表里没有这只怪（调用方继续走启发式）
@@ -457,15 +469,20 @@ namespace
         LoadPriorityTargets();
         std::scoped_lock lock(priorityMutex);
         auto found = priorityByEntry.find(entry);
-        int32 const rank = found == priorityByEntry.end() ? 0 : found->second;
-        return rank;
+        return found == priorityByEntry.end() ? 0 : found->second;
+    }
+
+    bool HasMigratedPriority(uint32 entry)
+    {
+        // An edit must not erase an old negative rule if the refresh failed
+        // or the database has only just been migrated.
+        auto result = CharacterDatabase.PQuery(
+            "SELECT COALESCE(MIN(priority),0) FROM ai_playerbot_priority_target WHERE entry=%u", entry);
+        return result && result->Fetch()[0].GetInt32() >= 0;
     }
 }
 
-// [2026-11-20] ".bot prio <-2..5> 指定当前目标的优先级，并且实时生效"
-//   ① 同步落库（幂等 upsert；缺表、旧无符号列拒绝负值，失败返回 false）；
-//   ② 同步成功后改共享快照；读取不再保留线程私有副本。
-//   0 = 清除（回落启发式 / 观测表）。
+// Publish target-rule edits only after the character DB accepts them.
 bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, char const* source)
 {
     if (!entry || !targetpolicy::ValidPriority(priority))
@@ -474,14 +491,12 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, c
     char const* src = (source && *source) ? source : "gm";
 
     LoadPriorityTargets();
-    // Refuse unsupported negative writes on legacy unsigned schema. Never report an
-    // asynchronous queued write as persistence success or replace rules with an empty set.
-    auto schema = CharacterDatabase.Query(
-        "SELECT column_type FROM information_schema.columns WHERE table_schema=DATABASE() "
-        "AND table_name='ai_playerbot_priority_target' AND column_name='priority'");
-    if (!schema || (priority < 0 && schema->Fetch()[0].GetCppString().find("unsigned") != std::string::npos))
+    std::scoped_lock lock(priorityMutex);
+    auto const found = priorityByEntry.find(entry);
+    int32 const oldPriority = found == priorityByEntry.end() ? 0 : found->second;
+    if (!HasMigratedPriority(entry))
     {
-        sLog.outError("[PRIO-DB] signed priority migration required before writing entry=%u", entry);
+        sLog.outError("[PRIO-DB] ignore_mode migration required before changing legacy entry=%u", entry);
         return false;
     }
     std::string escapedSource = src;
@@ -494,29 +509,38 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, c
             entry,priority,escapedSource.c_str());
     if (!persisted) return false;
 
-    int32 oldPriority = 0;
-    {
-        std::scoped_lock lock(priorityMutex);
-
-        auto found = priorityByEntry.find(entry);
-        if (found != priorityByEntry.end())
-            oldPriority = found->second;
-
-        if (priority)
-            priorityByEntry[entry] = priority;
-        else
-            priorityByEntry.erase(entry);
-
-        // The next scheduled refresh reads the same committed value.
-        priorityLoadedAt = time(nullptr);
-        priorityLoadTried = true;
-    }
-
+    if (priority)
+        priorityByEntry[entry] = priority;
+    else
+        priorityByEntry.erase(entry);
 
     sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=%d source=%s",
         entry, PriorityObsCreatureName(entry).c_str(), oldPriority, priority, src);
 
     return true;
+}
+
+
+bool PossibleAttackTargetsValue::SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore)
+{
+    if (!entry || !targetpolicy::ValidIgnore(unsigned(ignore)))
+        return false;
+    LoadPriorityTargets();
+    std::scoped_lock lock(priorityMutex);
+    if (!HasMigratedPriority(entry))
+        return false;
+    bool const persisted = CharacterDatabase.DirectPExecute(
+        "INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,ignore_mode) "
+        "VALUES (%u,0,'gm','GM .bot ignore',%u) ON DUPLICATE KEY UPDATE "
+        "ignore_mode=VALUES(ignore_mode)", entry, unsigned(ignore));
+    if (!persisted)
+        return false;
+
+    return true;
+    if (ignore == targetpolicy::IgnoreMode::None)
+        ignoreByEntry.erase(entry);
+    else
+        ignoreByEntry[entry] = ignore;
 }
 
 std::list<ObjectGuid> PossibleAttackTargetsValue::Calculate()
@@ -1004,9 +1028,20 @@ int32 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
 }
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
+targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
+{
+    if (!target || target->GetTypeId() != TYPEID_UNIT)
+        return targetpolicy::IgnoreMode::None;
+
+    LoadPriorityTargets();
+    std::scoped_lock lock(priorityMutex);
+    auto const found = ignoreByEntry.find(target->GetEntry());
+    return found == ignoreByEntry.end() ? targetpolicy::IgnoreMode::None : found->second;
+}
+
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
-    return targetpolicy::Allows(PriorityTargetRank(target), PlayerbotAI::IsTank(bot));
+    return targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot));
 }
 
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)

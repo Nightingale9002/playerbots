@@ -5003,7 +5003,8 @@ namespace ai
             uint32 const now = WorldTimer::getMSTime();
             if (!m->curatorPickAt || WorldTimer::getMSTimeDiff(m->curatorPickAt, now) > 1000) return nullptr;
             Unit* target = bot->GetPlayerbotAI()->GetUnit(m->curatorPick);
-            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target) ? target : nullptr;
+            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
+                && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
         }
 
         bool SkipEngine(uint32 guid)
@@ -8175,7 +8176,7 @@ namespace ai
 
         for (Unit* victim : blast)
         {
-            if (PossibleAttackTargetsValue::PriorityRankOf(victim) == -2) return false;
+            if (PossibleAttackTargetsValue::IgnoreModeOf(victim) == targetpolicy::IgnoreMode::All) return false;
             if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
             uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);

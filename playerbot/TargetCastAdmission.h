@@ -30,8 +30,8 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
-        int32 const priority = PossibleAttackTargetsValue::PriorityRankOf(target);
-        if (priority == -2 || (priority == -1 && PlayerbotAI::IsTank(bot) && (direct || taunt))) return false;
+        if (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
+            PlayerbotAI::IsTank(bot), direct || taunt)) return false;
         if (direct && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
         if (interrupt) return true; // mechanism interrupts retain their existing admission
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
