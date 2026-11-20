@@ -17,6 +17,18 @@
 // pointers, so refreshes cannot invalidate a caller's rule.
 namespace encountertactics
 {
+    inline Creature* ManualFocus(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->GetGroup()) return nullptr;
+        Unit* marked = bot->GetMap()->GetUnit(bot->GetGroup()->GetTargetIcon(7));
+        if (!marked || marked->GetTypeId() != TYPEID_UNIT || !marked->IsAlive() || !marked->IsInWorld()
+            || !marked->IsInMap(bot) || !bot->CanAttack(marked)
+            || marked->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE | UNIT_FLAG_IMMUNE_TO_PLAYER)
+            || !ai::PossibleAttackTargetsValue::AllowsTarget(marked, bot)
+            || ai::PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)) return nullptr;
+        return static_cast<Creature*>(marked);
+    }
+
     inline bool IgnoresThreat(Unit* target)
     {
         if (!target) return false;
@@ -333,6 +345,11 @@ namespace ai { namespace operalovers {
         State& state = states[group];
         if (state.instance != bot->GetInstanceId()) state = State();
         state.instance = bot->GetInstanceId();
+        if (Creature* marked = encountertactics::ManualFocus(bot))
+        {
+            state.focus = marked->GetObjectGuid();
+            return marked;
+        }
         Creature* current = romulo && state.focus == romulo->GetObjectGuid() ? romulo
             : julianne && state.focus == julianne->GetObjectGuid() ? julianne : nullptr;
         if (!Attackable(current))
@@ -355,6 +372,7 @@ namespace ai { namespace operalovers {
         if (!Actor(target)) return true;
         Creature* focus = Focus(bot);
         if (!focus || target == focus) return true;
+        if (encountertactics::ManualFocus(bot)) return false;
         // Tanks keep their own boss and their normal threat duties. Stop their
         // damage only when it would widen a gap already beyond five points.
         return PlayerbotAI::IsTank(bot)

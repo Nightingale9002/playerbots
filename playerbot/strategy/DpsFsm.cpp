@@ -1884,6 +1884,7 @@ namespace
             if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
             { nearest = distance; pick = c; }
         }
+        if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
         if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
             sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
                 WorldTimer::getMSTime(), bot->GetGUIDLow(), pick->GetEntry(), pick->GetGUIDLow(), uint32(melee),
@@ -18196,14 +18197,17 @@ namespace ai
             || straw->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER)
             || !PossibleAttackTargetsValue::AllowsTarget(straw, bot)
             || wizardofoz::FireOwner(bot) != bot) return false;
+        Unit* target = encountertactics::ManualFocus(bot);
+        if (!target) target = straw;
         Unit* previous = bot->GetVictim();
-        if (previous != straw)
+        if (previous != target)
         {
             bot->InterruptNonMeleeSpells(false);
             if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(straw, false);
+            bot->Attack(target, false);
         }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(straw->GetObjectGuid());
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
         return true;
     }
 
@@ -18250,7 +18254,9 @@ namespace ai
             }
         }
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        if (fight.straw && fight.straw->IsInCombat() && wizardofoz::FireOwner(bot) == bot
+        Unit* manual = encountertactics::ManualFocus(bot);
+        if (fight.straw && (!manual || manual == fight.straw)
+            && fight.straw->IsInCombat() && wizardofoz::FireOwner(bot) == bot
             && PossibleAttackTargetsValue::AllowsTarget(fight.straw, bot)
             && !AttackAction::WaitingForTankThreat(ai, bot, fight.straw))
         {
@@ -18363,15 +18369,7 @@ namespace ai
             }
         }
         if (!pick) pick=boss;
-        ObjectGuid const skull=bot->GetGroup()->GetTargetIcon(7);
-        if (Unit* marked=ai->GetUnit(skull))
-        {
-            auto const markedRange=encounteradds::Inspect(marked);
-            if (marked->IsAlive() && marked->IsInMap(bot) && bot->CanAttack(marked)
-                && !PossibleAttackTargetsValue::IsImmuneToDamage(marked,bot)
-                && (!priorityAdd || pick==boss || (marked->GetEntry()==priorityAdd
-                    && markedRange.urgent && markedRange.anchor==boss))) pick=marked;
-        }
+        if (Unit* marked=encountertactics::ManualFocus(bot)) pick=marked;
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
         Unit* previous=bot->GetVictim();
         if (previous!=pick)
