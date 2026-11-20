@@ -385,18 +385,12 @@ namespace ai
 
         bool IsTargetValid(Unit* target) override
         {
-            if (SpellTargetTrigger::IsTargetValid(target))
-            {
-                const uint32 currentMana = target->GetPower(POWER_MANA);
-                if (currentMana > 0)
-                {
-                    const uint32 maxMana = target->GetMaxPower(POWER_MANA);
-                    const uint32 currentManaPct = (uint32)(currentMana / maxMana) * 100;
-                    return currentManaPct < sPlayerbotAIConfig.lowMana;
-                }
-            }
+            if (!SpellTargetTrigger::IsTargetValid(target))
+                return false;
 
-            return false;
+            uint32 const maxMana = target->GetMaxPower(POWER_MANA);
+            uint32 const currentMana = target->GetPower(POWER_MANA);
+            return maxMana && uint64(currentMana) * 100 < uint64(maxMana) * sPlayerbotAIConfig.lowMana;
         }
     };
 

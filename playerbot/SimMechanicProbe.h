@@ -435,6 +435,47 @@ namespace simmechanic
             if (root == Probes().end() || !root->second.nativeSpawn) return "native engage requires a tracked native scene";
             return NativeEngage(bot, creature, members) ? "native scene engagement requested" : "native scene activation is still owned by the original event";
         }
+        if (mode == "nativewatch" && args.size() == 5)
+        {
+            auto const& step = args[4];
+            if (step != "open" && step != "release")
+                return "native watch step must be open or release";
+            if (!PlayerbotAI::IsTank(bot))
+                return "native watch pickup requires a tank observer";
+            for (Player* member : members)
+            {
+                auto const probe = Probes().find(member->GetGUIDLow());
+                if (probe == Probes().end() || !probe->second.nativeSpawn || probe->second.boss != creature->GetObjectGuid())
+                    return "native watch pickup requires a complete tracked roster";
+            }
+
+            float const threat = creature->getThreatManager().getThreat(bot);
+            if (step == "release" && (!creature->IsInCombat() || creature->GetVictim() != bot || threat <= 0.0f))
+                return "native watch is waiting for the tank to establish threat";
+            if (step == "open")
+            {
+                for (Player* member : members)
+                    sLog.outError("[BOSS-SCENE-PICKUP-READY] guid=%u hp=%u/%u mana=%u/%u moving=%u combat=%u",
+                        member->GetGUIDLow(), member->GetHealth(), member->GetMaxHealth(),
+                        member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA),
+                        uint32(member->IsMoving()), uint32(member->IsInCombat()));
+                bot->GetPlayerbotAI()->SetScenarioPreparationHold(false);
+                ai::Event pullEvent("attack anything", creature->GetObjectGuid());
+                if (!bot->GetPlayerbotAI()->DoSpecificAction("pull my target", pullEvent, true))
+                    return "native watch production pull request was not admitted";
+            }
+            else
+            {
+                for (Player* member : members)
+                    member->GetPlayerbotAI()->SetScenarioPreparationHold(false);
+            }
+
+            sLog.outError("[BOSS-SCENE-PICKUP] step=%s tank=%u boss=%u inst=%u victim=%u threat=%.1f dist=%.2f",
+                step.c_str(), bot->GetGUIDLow(), creature->GetEntry(), bot->GetInstanceId(),
+                creature->GetVictim() ? creature->GetVictim()->GetGUIDLow() : 0, threat, bot->GetDistance(creature));
+            for (Player* member : members) Snapshot(member);
+            return "native watch pickup step recorded";
+        }
         if (mode != "nativeboss" && mode != "nativewatch" && mode != "nativepull") return "unknown native scene operation";
         if (mode == "nativeboss" || mode == "nativepull")
             for (Player* member : members)
