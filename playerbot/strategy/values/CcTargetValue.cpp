@@ -98,7 +98,7 @@ public:
             // [2026-10-18 站长口径] **威胁等级 4 = 需要优先控制**：
             //   只要场上有表里优先级 4 的怪且我们能控，就先控它（输出高低只作同级 tie-break），
             //   之后再按"输出最高"补其它控制。
-            uint8 const prio = PossibleAttackTargetsValue::PriorityRankOf(creature);
+            int32 const prio = PossibleAttackTargetsValue::PriorityRankOf(creature);
             bool const needsControl = (prio == 4);
 
             // [决策参数化 2026-10-18] 控制目标打分（权重表可离线调）：

@@ -38,6 +38,7 @@
 #include "strategy/values/LastSpellCastValue.h"
 #include "LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
+#include "playerbot/strategy/generic/DungeonRouteStrategy.h"
 #include "playerbot/strategy/DpsFsm.h"   // [2026-10-29] DPS 技能释放状态机
 #include "playerbot/BossStrategyHook.h"   // [BOSS 战策略 2026-10-16] 按 BOSS 自动挂载自定义策略
 #include "playerbot/EncounterSpread.h"
@@ -171,6 +172,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     {
         MotionMaster::BotMovementLockProvider() = &ai::encounterlock::FlameWreath;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
+        Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
+        Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
         return true;
     }();
     (void)movementLockRegistered;
@@ -2281,6 +2284,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
         }
     }
 
+    ai::DungeonRouteStrategy::TickGauntletMovement(this);
     bool const fsmHandled = dpsfsm::Tick(this);
     // [2026-10-29 实测] 只有"状态机这一 tick 真的放出了技能"才让引擎让位。
     //   否则连走位/追击一起关掉 ⇒ 近战打不到人（fury 40 秒只有 11 次普攻、arms 2 次）。

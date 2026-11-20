@@ -101,6 +101,7 @@ bool DungeonRouteMoveTrigger::IsActive()
 
 bool DungeonRoutePullTrigger::IsActive()
 {
+    if (bot->IsInCombat() && dungeonroute::GauntletActive(bot)) return false;
     if (!dungeonroute::ShouldDrive(ai))
     {
         return false;

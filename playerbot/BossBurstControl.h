@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Spells/Spell.h"
@@ -83,6 +84,8 @@ namespace ai { namespace bossburst {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
+        if (target && !IsPositiveSpell(spell, bot, target)
+            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         if (!spelladmission::CanAffect(bot, spell, target)) return false;
         if (!OffensiveSpell(spell, item != nullptr)) return true;
         return Allows(ForEncounter(bot), true);

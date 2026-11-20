@@ -6,6 +6,7 @@
 #include "DungeonRouteActions.h"
 #include "PullActions.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/generic/DungeonRouteStrategy.h"
 #include "playerbot/strategy/actions/AttackAction.h"   // [2026-11-08] 统一仇恨门 WaitingForTankThreat
 #include "DungeonTelemetry.h"           // [2026-11-01] 诊断日志节流 + 结构化（PULLWHY/PULLSAFE/PULLCOST/MOVETGT/PULLDIAG）
 #include "MotionGenerators/MoveMap.h"   // [2026-10-25] 卡视野改用**导航网格**判墙面
@@ -416,6 +417,8 @@ static ApproachStopResult ApproachDangerStop(Player* bot, ai::PullStrategy* ps, 
 
 bool DungeonRouteMoveAction::Execute(Event& event)
 {
+    if (bot->IsInCombat() && dungeonroute::GauntletActive(bot))
+        return DungeonRouteStrategy::TickGauntletMovement(ai);
     // [ROUTEMOVE 2026-11-02] 走位可观测性：每个早退/走位失败都留一条带原因的日志（10 秒/bot 节流），
     //   moving-ok 每 5 秒打印一次"离目标 X 码 → Y 码"。**只加日志，不改任何判断**。
     if (!dungeonroute::ShouldDrive(ai))
@@ -1825,6 +1828,7 @@ bool DungeonTankTauntAction::Execute(Event& event)
                 continue;
             if (!seen.insert(a->GetObjectGuid()).second)
                 continue;
+            if (!PossibleAttackTargetsValue::AllowsTarget(a, bot)) continue;
             if (bot->GetDistance(a) > 30.0f)
                 continue;
             // [2026-11-17 站长口径] 另一名坦克拉住的不算"被抓 OT"：否则双坦互算缺口、互相嘲讽。
@@ -2958,7 +2962,7 @@ bool DungeonTankEngageAction::Execute(Event& event)
             if (!a || !a->IsAlive() || a->GetTypeId() != TYPEID_UNIT || a->GetMapId() != bot->GetMapId())
                 continue;
             Creature* c = static_cast<Creature*>(a);
-            if (c->IsCritter() || !bot->CanAttack(c))
+            if (c->IsCritter() || (!bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c,bot)))
                 continue;
             // [2026-11-02] 超距不接手（坦克到怪，不是队友到怪）；avoid_mob 不接手。
             if (bot->GetDistance(c) > engageRadius)
@@ -3170,7 +3174,7 @@ bool DungeonCcCastAction::Execute(Event& event)
             if (!seen.insert(a->GetObjectGuid()).second)
                 continue;
             Creature* c = static_cast<Creature*>(a);
-            if (c->IsCritter() || !bot->CanAttack(c))
+            if (c->IsCritter() || (!bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c,bot)))
                 continue;
             int const tier = PossibleAttackTargetsValue::ThreatTier(c, bot);
             if (tier >= 5)                                  // priority 5：优先击杀，不控

@@ -85,6 +85,7 @@ bool AttackRTITargetAction::isUseful()
 bool AttackAction::Attack(Player* requester, Unit* target)
 {
     if (Unit* focus = ai::dpsfsm::CuratorFocusTarget(bot)) target = focus;
+    if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     MotionMaster &mm = *bot->GetMotionMaster();
 	if (mm.GetCurrentMovementGeneratorType() == TAXI_MOTION_TYPE || (bot->IsFlying() && WorldPosition(bot).currentHeight() > 10.0f))
     {
@@ -342,6 +343,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
         || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
+    if (PossibleAttackTargetsValue::NoThreatWait(target)
+        && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
     if (dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;
@@ -364,8 +367,6 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
     bool const hasThreatRule = threatRule.Enabled();
 
-    if (!hasThreatRule && target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
-        return false;
 
     if (ai->IsTank(bot))
         return false;
@@ -391,33 +392,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (!tank)
         return false;
 
-    // [2026-11-07 站长口径·覆盖前两条] **5 与 6 合并成单一 5**；"要不要等坦克仇恨"改按**精英**判定：
-    //   精英（含 boss/稀有精英）⇒ 仍然等坦克仇恨（下面的门全部生效）；
-    //   普通怪（Rank = CREATURE_ELITE_NORMAL）⇒ 不等仇恨，必须立刻打出去。
-    //   理由：6 档与 5 档语义重叠，且"必须立刻打"真正要解决的是**普通小怪不许因为等仇恨而站桩**
-    //   （例如 Arcatraz 的 Protean Spawn 这类），精英/boss 起手等 MT 才是站长的本意。
-    if (!hasThreatRule && PossibleAttackTargetsValue::ThreatTier(target, bot) >= 5)
-    {
-        Creature* targetCreature = target->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(target) : nullptr;
-        int const rank = (targetCreature && targetCreature->GetCreatureInfo())
-            ? int(targetCreature->GetCreatureInfo()->Rank) : -1;
-        // [2026-11-08] 判据抽到 DpsFsmPolicy.h → ThreatTierExemptsNormal()：
-        //   只有 prio>=5 且 Rank==NORMAL 才豁免；精英/boss/稀有继续等坦克仇恨。
-        //   离线回归测试跑同一份实现，DungeonDpsHoldFireAction 也改走这道门。
-        if (dpsfsm::policy::ThreatTierExemptsNormal(PossibleAttackTargetsValue::ThreatTier(target, bot), rank))
-        {
-            dungeonroute::BotState& pst = dungeonroute::StateOf(bot);
-            uint32 const nowP = WorldTimer::getMSTime();
-            if (!pst.threatLogAt || WorldTimer::getMSTimeDiff(pst.threatLogAt, nowP ? nowP : 1) >= 30000)
-            {
-                pst.threatLogAt = nowP ? nowP : 1;
-                sLog.outError("[PRIO5] %s 目标 %s(entry %u) 优先级5 且为非精英 ⇒ 不适用仇恨门，直接开打",
-                    bot->GetName(), target->GetName(), target->GetEntry());
-            }
-            return false;      // 允许攻击
-        }
-        // 精英：不在这里放行，继续走下面的坦克仇恨门。
-    }
+    // Priority rank never bypasses threat; explicit no_threat_wait is handled by ShouldControlThreat.
 
     // [2026-10-25 站长口径] **坦克没有仇恨，DPS 就不该开始打**：
     //   原来这里只在"坦克仇恨 > 0"时才审判，坦克完全不在仇恨表上（tankThreat == 0）反而放行 ——
@@ -465,6 +440,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
 bool AttackAction::PetAttack(Player* requester, Unit* target)
 {
+    if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     // If we're done waiting to attack and there's mobs to cc, we can't use defensive/aggressive
     // because non passive pets will ignore our cc
     // Therefore, we'll keep passive so we can only attack the current target specifically

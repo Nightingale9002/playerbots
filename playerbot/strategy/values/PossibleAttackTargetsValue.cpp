@@ -1,3 +1,4 @@
+#include "playerbot/TargetRulePolicy.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -19,7 +20,6 @@
 #include "ThreatValues.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -61,21 +61,17 @@ using namespace MaNGOS;
 //
 // 刷新：每 kPriorityRefreshSeconds 秒重读一次 ⇒ 改数据不用重启（与 BossStrategyHook 同范式）。
 //   多地图线程会同时调到这里 ⇒ 用 mutex；读路径走 thread_local 缓存，避免每 tick 抢锁。
-// 表不存在 / 查询失败：**静默回落**到启发式（本表是可选增强，缺了不能影响出怪）。
+// 缺表 / 查询失败：保留最后成功快照；首次没有快照时按默认规则。旧库缺列按 0 读取。
 // ===========================================================================
 namespace
 {
     const uint32 kPriorityRefreshSeconds = 300;
 
     std::mutex priorityMutex;
-    std::map<uint32, uint8> priorityByEntry;   // entry -> 表里的 priority（1 最高）
+    std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
+    std::map<uint32, bool> noThreatWaitByEntry;
     time_t priorityLoadedAt = 0;
     bool priorityLoadTried = false;
-
-    // [2026-10-20 站长口径] `.bot prio` 要"实时生效"：每次手动改优先级就 ++ 这个 epoch，
-    //   PriorityTargetRank() 的 thread_local 读缓存里带着 epoch，对不上就当场重算
-    //   （否则改完要等 kPriorityRefreshSeconds 才生效）。
-    std::atomic<uint32> priorityEpoch{0};
 
     // ===========================================================================
     // 观测层：**引擎真的看见它读过的条**（治疗 / 控制）→ 计数 → 生效 → 落库。
@@ -341,7 +337,7 @@ namespace
         const uint32 entry = creature->GetEntry();
 
         // 读路径缓存：结论最多 5s 重算一次（观测积累很慢，不必每 tick 抢锁）
-        struct CacheEntry { uint8 rank; time_t expire; };
+        struct CacheEntry { int32 rank; time_t expire; };
         thread_local std::unordered_map<uint32, CacheEntry> cache;
         const time_t now = time(nullptr);
 
@@ -351,7 +347,7 @@ namespace
 
         EnsurePriorityObsLoaded();
 
-        uint8 rank = 0;
+        int32 rank = 0;
         {
             std::scoped_lock lock(obsMutex);
 
@@ -378,70 +374,75 @@ namespace
         // 调用方已判过"该刷新了"；这里只保证串行执行
         std::scoped_lock lock(priorityMutex);
 
-        priorityLoadedAt = time(nullptr);
+        time_t const now = time(nullptr);
+        if (priorityLoadTried && now - priorityLoadedAt < time_t(kPriorityRefreshSeconds)) return;
+        priorityLoadedAt = now;
         priorityLoadTried = true;
 
-        // 表是可选增强：先探测存在性，避免每次刷出 SQL 报错刷日志
-        auto exists = CharacterDatabase.Query(
-            "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
-            "AND table_name = 'ai_playerbot_priority_target'");
-        if (!exists)
-        {
-            if (!priorityByEntry.empty())
-                priorityByEntry.clear();
-
-            static bool warned = false;
-            if (!warned)
-            {
-                warned = true;
-                sLog.outError("[priority] ai_playerbot_priority_target 不存在 —— 回落到启发式判定"
-                              "（应用 dev/179_重点小怪优先级表.sql 可启用攻略名单）");
-            }
-            return;
-        }
-
-        auto results = CharacterDatabase.Query(
-            "SELECT entry, priority FROM ai_playerbot_priority_target WHERE priority > 0");
+        // Aggregate always returns a row: distinguish missing/legacy schema from query failure.
+        auto schema = CharacterDatabase.Query(
+            "SELECT COUNT(*),COALESCE(SUM(column_name='no_threat_wait'),0) "
+            "FROM information_schema.columns WHERE table_schema=DATABASE() "
+            "AND table_name='ai_playerbot_priority_target'");
+        if (!schema || !schema->Fetch()[0].GetUInt32()) return; // retain the last good snapshot
+        bool const hasThreatColumn = schema->Fetch()[1].GetUInt32() != 0;
+        std::string sql = "SELECT entry,priority,";
+        sql += hasThreatColumn ? "no_threat_wait" : "0";
+        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0";
+        auto results = CharacterDatabase.Query(sql.c_str());
         if (!results)
             return;
 
-        std::map<uint32, uint8> loaded;
+        std::map<uint32, int32> loaded;
+        std::map<uint32, bool> loadedThreat;
         do
         {
             Field* fields = results->Fetch();
             uint32 entry = fields[0].GetUInt32();
-            uint8 priority = fields[1].GetUInt8();
-            if (entry && priority)
-                loaded[entry] = priority;
+            int32 priority = fields[1].GetInt32();
+            bool const legacySix = priority == 6;
+            if (legacySix) priority = 5;
+            if (!entry) continue; // successful empty table sentinel
+            if (!ai::targetpolicy::ValidPriority(priority) || fields[2].GetUInt32() > 1)
+            {
+                sLog.outError("[PRIO-DB] invalid rule entry=%u; keeping previous snapshot", entry);
+                return;
+            }
+            loaded[entry] = priority;
+            loadedThreat[entry] = fields[2].GetBool() || legacySix;
         } while (results->NextRow());
 
         // [站长口径 2026-10-18] "应该给每个变化加日志"：人工表每次增 / 改 / 删都单独记一行
         //   （首次加载会把整张表当"0 -> 新值"记一遍，之后只有真变了才记）。
-        for (std::map<uint32, uint8>::const_iterator i = loaded.begin(); i != loaded.end(); ++i)
+        for (std::map<uint32, int32>::const_iterator i = loaded.begin(); i != loaded.end(); ++i)
         {
-            uint8 old = 0;
+            int32 old = 0;
             auto prev = priorityByEntry.find(i->first);
             if (prev != priorityByEntry.end())
                 old = prev->second;
 
             if (old != i->second)
-                sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%u -> new=%u source=table",
-                    i->first, PriorityObsCreatureName(i->first).c_str(), uint32(old), uint32(i->second));
+                sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=%d source=table",
+                    i->first, PriorityObsCreatureName(i->first).c_str(), old, i->second);
         }
 
-        for (std::map<uint32, uint8>::const_iterator i = priorityByEntry.begin(); i != priorityByEntry.end(); ++i)
+        for (std::map<uint32, int32>::const_iterator i = priorityByEntry.begin(); i != priorityByEntry.end(); ++i)
         {
             if (loaded.find(i->first) == loaded.end())
-                sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%u -> new=0 source=table(removed)",
-                    i->first, PriorityObsCreatureName(i->first).c_str(), uint32(i->second));
+                sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=0 source=table(removed)",
+                    i->first, PriorityObsCreatureName(i->first).c_str(), i->second);
         }
 
+        for (auto const& rule : loadedThreat)
+            if (noThreatWaitByEntry[rule.first] != rule.second)
+                sLog.outString("[PRIO-THREAT] entry=%u no_threat_wait=%u", rule.first, uint32(rule.second));
         priorityByEntry.swap(loaded);
+        noThreatWaitByEntry.swap(loadedThreat);
         sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
     }
 
     // 0 = 表里没有这只怪（调用方继续走启发式）
-    uint8 PriorityTargetRank(Unit* target)
+    int32 PriorityTargetRank(Unit* target)
     {
         if (!target)
             return 0;
@@ -452,76 +453,47 @@ namespace
 
         const uint32 entry = creature->GetEntry();
 
-        // 读路径缓存：怪 entry 的判定结果不随 tick 变化（thread_local ⇒ 不加锁）。
-        // [2026-10-18] 加**过期时间**：以前缓存永不过期 ⇒ 改完表要重启进程才生效；
-        //   现在每个 entry 的缓存最多活 kPriorityRefreshSeconds 秒，到期重查 ⇒ 改表 5 分钟内生效。
-        // [2026-10-20] 加 **epoch**：`.bot prio` 手动改档要求"实时生效" ⇒ 手动改档会推进
-        //   priorityEpoch，缓存里的 epoch 对不上就当场重算（不必等 5 分钟）。
-        struct CacheEntry { uint8 rank; time_t expire; uint32 epoch; };
-        thread_local std::unordered_map<uint32, CacheEntry> cache;
-        const time_t now = time(nullptr);
-        const uint32 epoch = priorityEpoch.load(std::memory_order_relaxed);
-
-        auto hit = cache.find(entry);
-        if (hit != cache.end() && hit->second.expire > now && hit->second.epoch == epoch)
-            return hit->second.rank;
-
-        if (!priorityLoadTried || (now - priorityLoadedAt) >= kPriorityRefreshSeconds)
-            LoadPriorityTargets();
-
-        uint8 rank = 0;
-        {
-            std::scoped_lock lock(priorityMutex);
-            auto found = priorityByEntry.find(entry);
-            if (found != priorityByEntry.end())
-                rank = found->second;
-        }
-
-        if (cache.size() > 8192)
-            cache.clear();
-
-        cache[entry] = CacheEntry{ rank, now + kPriorityRefreshSeconds, epoch };
+        LoadPriorityTargets();
+        std::scoped_lock lock(priorityMutex);
+        auto found = priorityByEntry.find(entry);
+        int32 const rank = found == priorityByEntry.end() ? 0 : found->second;
         return rank;
     }
 }
 
-// [2026-10-20 站长口径] ".bot prio <数字1-5> 指定当前目标的优先级，并且实时生效"
-//   ① 先落库（幂等 upsert；表不存在 ⇒ 只在内存生效，不影响出怪）；
-//   ② 再改内存表 + 推进 epoch ⇒ 各线程的读缓存全部失效，全服 bot 下一 tick 就按新档位行动。
+// [2026-11-20] ".bot prio <-2..5> 指定当前目标的优先级，并且实时生效"
+//   ① 同步落库（幂等 upsert；缺表、旧无符号列拒绝负值，失败返回 false）；
+//   ② 同步成功后改共享快照；读取不再保留线程私有副本。
 //   0 = 清除（回落启发式 / 观测表）。
-bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, uint8 priority, char const* source)
+bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, char const* source)
 {
-    if (!entry || priority > 5)
+    if (!entry || !targetpolicy::ValidPriority(priority))
         return false;
 
     char const* src = (source && *source) ? source : "gm";
 
-    // 表是可选增强：探一次存在性（与 LoadPriorityTargets 同口径），缺表就只改内存
-    static bool checkedTable = false;
-    static bool tableExists = false;
-    if (!checkedTable)
+    LoadPriorityTargets();
+    // Refuse unsupported negative writes on legacy unsigned schema. Never report an
+    // asynchronous queued write as persistence success or replace rules with an empty set.
+    auto schema = CharacterDatabase.Query(
+        "SELECT column_type FROM information_schema.columns WHERE table_schema=DATABASE() "
+        "AND table_name='ai_playerbot_priority_target' AND column_name='priority'");
+    if (!schema || (priority < 0 && schema->Fetch()[0].GetCppString().find("unsigned") != std::string::npos))
     {
-        checkedTable = true;
-        std::unique_ptr<QueryResult> exists = CharacterDatabase.Query(
-            "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
-            "AND table_name = 'ai_playerbot_priority_target'");
-        tableExists = exists != nullptr;
+        sLog.outError("[PRIO-DB] signed priority migration required before writing entry=%u", entry);
+        return false;
     }
+    std::string escapedSource = src;
+    CharacterDatabase.escape_string(escapedSource);
+    bool const persisted = priority == 0
+        ? CharacterDatabase.DirectPExecute("UPDATE ai_playerbot_priority_target SET priority=0 WHERE entry=%u", entry)
+        : CharacterDatabase.DirectPExecute(
+            "INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason) "
+            "VALUES (%u,%d,'%s','GM .bot prio') ON DUPLICATE KEY UPDATE priority=VALUES(priority),source=VALUES(source)",
+            entry,priority,escapedSource.c_str());
+    if (!persisted) return false;
 
-    bool persisted = false;
-    if (tableExists)
-    {
-        if (priority == 0)
-            persisted = CharacterDatabase.PExecute("DELETE FROM `ai_playerbot_priority_target` WHERE `entry` = %u", entry);
-        else
-            persisted = CharacterDatabase.PExecute(
-                "INSERT INTO `ai_playerbot_priority_target` (`entry`,`priority`,`source`,`reason`) "
-                "VALUES (%u, %u, '%s', 'GM .bot prio 手动指定') "
-                "ON DUPLICATE KEY UPDATE `priority` = VALUES(`priority`), `source` = VALUES(`source`)",
-                entry, uint32(priority), src);
-    }
-
-    uint8 oldPriority = 0;
+    int32 oldPriority = 0;
     {
         std::scoped_lock lock(priorityMutex);
 
@@ -534,17 +506,14 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, uint8 priority, c
         else
             priorityByEntry.erase(entry);
 
-        // 别让下一次自动重载把这次手动改动当"旧数据"覆盖掉：
-        //   已落库 ⇒ 重载读到的就是新值；没落库 ⇒ 推迟重载，内存值继续生效。
+        // The next scheduled refresh reads the same committed value.
         priorityLoadedAt = time(nullptr);
         priorityLoadTried = true;
     }
 
-    priorityEpoch.fetch_add(1, std::memory_order_relaxed);
 
-    sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%u -> new=%u source=%s%s",
-        entry, PriorityObsCreatureName(entry).c_str(), uint32(oldPriority), uint32(priority), src,
-        persisted ? "" : " (memory only)");
+    sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=%d source=%s",
+        entry, PriorityObsCreatureName(entry).c_str(), oldPriority, priority, src);
 
     return true;
 }
@@ -1023,16 +992,30 @@ bool PossibleAttackTargetsValue::IsSkullMarked(Unit* target, Player* bot)
 //   站长口径："并不是每个有技能的怪都是高威胁" ⇒ 名单只认人工校订的攻略表；
 //   引擎自己的"观察它施放过高威胁技能"（HasHighThreatAbility）只在**表里没有这只怪**时回落。
 // [2026-10-18 站长口径] 暴露"表里的优先级原值"，给 CC 选目标用（4 = 需要优先控制）
-uint8 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
+int32 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
 {
+    if (int32 const manual = PriorityTargetRank(target)) return manual;
     auto const addRange=encounteradds::Inspect(target);
     if (addRange.configured) return addRange.urgent ? 5 : 0;
     // 优先级来源：人工表(ai_playerbot_priority_target) > 观测表(ai_playerbot_priority_obs)
     //   观测只补"人工表里没有这只怪"的 entry。
-    if (uint8 rank = PriorityTargetRank(target))
-        return rank;
-
     return ObservedPriorityRankFor(target);
+}
+
+bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
+{
+    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    return targetpolicy::Allows(PriorityTargetRank(target), PlayerbotAI::IsTank(bot));
+}
+
+bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
+{
+    if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+    // Same refresh and authoritative snapshot as signed target priority.
+    PriorityTargetRank(target);
+    std::scoped_lock lock(priorityMutex);
+    auto const found = noThreatWaitByEntry.find(target->GetEntry());
+    return found != noThreatWaitByEntry.end() && found->second;
 }
 
 // [2026-10-18 站长口径] 观测表里该 entry 的有效优先级原值（0 = 证据不足 / 不在观测表里）
@@ -1221,6 +1204,7 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
 }
 int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
+    if (!AllowsTarget(target, bot)) return -1;
     if (!target)
         return 0;
     if (target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
@@ -1291,7 +1275,7 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 
     // 优先级来源（高 → 低）：人工表 ai_playerbot_priority_target > 观测表 ai_playerbot_priority_obs
     //   > 启发式；观测只补"人工表里没有这只怪"的 entry。
-    uint8 priority = PriorityTargetRank(target);
+    int32 priority = PriorityTargetRank(target);
     if (!priority)
         priority = ObservedPriorityRankFor(target);
 
@@ -1662,6 +1646,7 @@ bool PossibleAttackTargetsValue::IsTapped(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float range, bool ignoreCC, bool checkAttackerValid)
 {
+    if (!AllowsTarget(target, player)) return false;
     auto const addRange=encounteradds::Inspect(target);
     if (addRange.urgent && partypos::EngagedByParty(player,addRange.anchor))
         return IsPossibleTarget(target,player,range,ignoreCC);
@@ -1706,6 +1691,7 @@ bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float ran
 
 bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC)
 {
+    if (!AllowsTarget(target, player)) return false;
     if(target)
     {
         // [critter 2026-10-18 站长口径] "t 的战斗行为应该跳过小动物等"：

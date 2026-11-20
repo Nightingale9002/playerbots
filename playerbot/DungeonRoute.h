@@ -36,6 +36,9 @@
 //   不靠人工 guid 表、也不靠坐标聚类 ⇒ 这里要拿 Creature::GetCreatureGroup()->GetGroupId()。
 #include "Maps/SpawnGroup.h"
 #include "Maps/InstanceData.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "Grids/CellImpl.h"
 #include <algorithm>
 #include <mutex>       // [2026-10-25] 固化路线生成的跨线程互斥
 #include <unordered_map>   // [DRIVEFAIL 2026-11-02] ShouldDrive 失败原因的节流表（guidLow -> 上次打印时刻）
@@ -421,6 +424,7 @@ namespace dungeonroute
         //   与 hasPullPoint 并存、不改它既有语义：hasPullPoint 仍为 true，
         //   这样 stage 链推进与 AutoSkipIfNoTarget 的判据完全不变，只是多一个"不许拿来起手"的标记。
         bool holdOnly = false;
+        bool gauntlet = false;
     };
 
     inline void SetLiveTargetIdentity(Target& target, Creature const* creature)
@@ -514,6 +518,10 @@ namespace dungeonroute
     // ---- 每个 bot 的小状态（当前波缓存 + 放弃列表）--------------------------------
     struct BotState
     {
+        bool gauntletOwnsMovement = false;
+        std::string gauntletReason;
+        uint32 gauntletLogAt = 0;
+
         uint32 calcedAt = 0;
         uint16 ord = 0;
         uint32 ordSince = 0;
@@ -5228,27 +5236,25 @@ namespace dungeonroute
                 Creature* nearestHostile = nullptr;
                 float nearestHostileDist = 1e18f;
                 float const crowdR = cur->radius > 0.0f ? cur->radius : 30.0f;
-                auto countOne = [&](uint32 g)
+                // Include live summons; route GUID metadata contains only static spawns.
+                std::list<Unit*> nearby;
+                MaNGOS::AnyUnitInObjectRangeCheck check(bot, crowdR);
+                MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> search(nearby, check);
+                Cell::VisitAllObjects(bot, search, crowdR);
+                for (Unit* unit : nearby)
                 {
-                    Creature* c = map->GetCreature(g);
-                    if (!c || !c->IsAlive() || !c->IsInWorld())
-                        return;
-                    if (!SessionCanFight(bot, c))
-                        return;
-                    if (bot->GetDistance(c) > crowdR)
-                        return;
+                    Creature* c = dynamic_cast<Creature*>(unit);
+                    if (!c || !c->IsAlive() || !c->IsInWorld() || !SessionCanFight(bot,c)
+                        || !ai::PossibleAttackTargetsValue::AllowsTarget(c, bot)) continue;
                     ++crowd;
                     float const d = bot->GetDistance(c);
                     if (d < nearestHostileDist) { nearestHostileDist = d; nearestHostile = c; }
-                };
-                for (auto const& kv : route.guidOrd)
-                    countOne(kv.first);
-                for (uint32 pg : route.patrolGuids)
-                    countOne(pg);
+                }
 
                 if (cur->countLimit && crowd >= cur->countLimit && nearestHostile)
                 {
                     out = Target();
+                    out.gauntlet = true;
                     SetLiveTargetIdentity(out, nearestHostile);
                     out.entry = nearestHostile->GetEntry();
                     out.ord = 0;
@@ -5271,6 +5277,7 @@ namespace dungeonroute
                     float const dToAnchor = bot->GetDistance(cur->ax, cur->ay, bot->GetPositionZ());
                     if (dToAnchor <= 8.0f) { advance("gauntlet 已到目标点"); continue; }
                     out = Target();
+                    out.gauntlet = true;
                     out.guid = 0;
                     out.entry = cur->targetEntry;
                     out.ord = 0;
@@ -5285,6 +5292,7 @@ namespace dungeonroute
                 if (bc && !bc->IsAlive()) { advance("gauntlet 目标 boss 已死"); continue; }
 
                 out = Target();
+                    out.gauntlet = true;
                 out.guid = bp->guid;
                 out.entry = bp->entry;
                 if (bc) SetLiveTargetIdentity(out, bc);
@@ -6613,6 +6621,12 @@ namespace dungeonroute
         return false;
     }
 
+    inline bool GauntletActive(Player* bot)
+    {
+        return bot && bot->IsInWorld() && bot->GetMapId() == 540
+            && RouteEnabled() && StageKindIs(bot, "gauntlet");
+    }
+
     // [2026-11-03 站长口径] event_guard（269 黑色沼泽）的"主动拦截"查询：**只读、无副作用**。
     //   优先级：① 精英（17879/17880/17881）② 距麦迪文 <35 的拦截目标（按离麦迪文升序）。
     //   拦截判据（站长纠正的事实）：刷出来的小怪**朝麦迪文走、没有目标** ⇒ 不能看 "victim==麦迪文"，
@@ -6745,7 +6759,7 @@ namespace dungeonroute
             LogDriveFail(bot, "not-entered");
             return false;
         }
-        if (bot->IsInCombat())
+        if (bot->IsInCombat() && !GauntletActive(bot))
         {
             // [GHOST-FIGHT 2026-10-27] 只剩战斗标记（没有 victim、队伍/宠物也没被任何怪打）时，
             //   给 10 秒确认窗口；确认是幽灵战斗就**不再用 IsInCombat 挡推进**。

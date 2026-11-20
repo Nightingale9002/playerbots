@@ -2951,7 +2951,7 @@ namespace
     //   "旧的先吃掉 10 秒窗口、守卫那行永远打不出来"（实测第一次跑就是这样）。
     bool CommandPetAttack(Snapshot& s, bool allowLog = true)
     {
-        if (!s.bot || !s.bot->IsInWorld())
+        if (!s.bot || !s.bot->IsInWorld() || !PossibleAttackTargetsValue::AllowsTarget(s.target, s.bot))
             return false;
 
         Pet* pet = s.bot->GetPet();
@@ -7952,17 +7952,15 @@ namespace ai
     //       坦克在那只怪上没有仇恨、或我贴到 ratio 以上 ⇒ 收手。
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive || s.tankThreat <= 0.0f
-            || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
-            return true;
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
         if (!ai)
             return true;
         float const ratio = float(TP(m, "threat_target_ratio", 0.95));
 
         // ① 当前目标（原判据，一个字节不改）
-        if (s.myThreat > s.tankThreat * ratio)
-            return false;
+        if (AttackAction::ShouldControlThreat(ai, s.bot, s.target)
+            && (s.tankThreat <= 0.0f || s.myThreat > s.tankThreat * ratio)) return false;
 
         // ② 其它已进战、且我已经压了仇恨的怪
         std::vector<Unit*> engaged;
@@ -8130,10 +8128,7 @@ namespace ai
 
         for (Unit* victim : blast)
         {
-            // Normal/rare non-elite mobs never reserve a tank threat budget for AoE.
-            // Keep them in seeded: their chain explosions still hit nearby elites.
-            if (victim->GetTypeId() == TYPEID_UNIT && !static_cast<Creature*>(victim)->IsElite())
-                continue;
+            if (PossibleAttackTargetsValue::PriorityRankOf(victim) == -2) return false;
             if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
             uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
@@ -15632,7 +15627,8 @@ namespace ai
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
-        if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)) return false;
+        if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
@@ -15729,7 +15725,7 @@ namespace ai
         int lostTier = -1, freshTier = -1, rescueTier = -1;
         for (Unit* u : adds)
         {
-            if (!u || !u->IsAlive())
+            if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
                 continue;
             if (u->GetVictim() == bot)
             {
@@ -19101,6 +19097,25 @@ namespace ai
                 NoteBail(bot, !bot->IsInWorld() ? "not-in-world" : "dead");
                 return false;
             }
+            // Runtime rule changes must revoke old attacks and pet chase before
+            // casting/GCD early returns, then let normal selection find a new target.
+            if (Unit* victim = bot->GetVictim())
+                if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot))
+                {
+                    bot->AttackStop();
+                    bot->SetSelectionGuid(ObjectGuid());
+                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
+                    bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+                    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+                        bot->GetMotionMaster()->MovementExpired();
+                }
+            if (Pet* pet = bot->GetPet())
+                if (Unit* victim = pet->GetVictim())
+                    if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot))
+                    {
+                        pet->AttackStop();
+                        pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
+                    }
             // The FSM is the single production decision path; no per-bot test bypass.
             BotMem* m = Mem(bot->GetGUIDLow());
             m->castThisTick = false;

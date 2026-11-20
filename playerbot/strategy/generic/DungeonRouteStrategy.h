@@ -11,6 +11,8 @@ namespace ai
     public:
         DungeonRouteStrategy(PlayerbotAI* ai) : Strategy(ai) {}
         std::string getName() override { return "dungeon route"; }
+        // Runs movement independently of rotation GCDs, only for Shattered Halls.
+        static bool TickGauntletMovement(PlayerbotAI* ai);
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "dungeon route"; }

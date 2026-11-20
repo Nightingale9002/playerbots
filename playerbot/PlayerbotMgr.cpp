@@ -1501,12 +1501,12 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     Creature* creature = dynamic_cast<Creature*>(master->GetTarget());
     if (!creature || !creature->GetCreatureInfo())
     {
-        messages.push_back("prio: 先选中一只怪物，再用 .bot prio <0-5>");
+        messages.push_back("prio: 先选中一只怪物，再用 .bot prio <-2..5>");
         return messages;
     }
 
     uint32 const entry = creature->GetEntry();
-    uint8 const oldRank = PossibleAttackTargetsValue::PriorityRankOf(creature);
+    int32 const oldRank = PossibleAttackTargetsValue::PriorityRankOf(creature);
     int const threatTier = PossibleAttackTargetsValue::ThreatTier(creature, master);
 
     std::string arg = param;
@@ -1515,8 +1515,8 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     if (arg.empty())
     {
         messages.push_back("prio: " + std::string(creature->GetName()) + " (entry " + std::to_string(entry) + ")"
-                           " 表档位=" + std::to_string(uint32(oldRank)) + " 威胁等级=" + std::to_string(threatTier));
-        messages.push_back("用法: .bot prio <0-5>   0=清除 1=只打断 2=没驱散才优先 3=优先击杀 4=优先控制 5=立刻击杀");
+                           " 表档位=" + std::to_string(oldRank) + " 威胁等级=" + std::to_string(threatTier));
+        messages.push_back("用法: .bot prio <-2..5>   -2=禁止攻击 -1=坦克不接 0=清除 1=只打断 2=没驱散才优先 3=优先击杀 4=优先控制 5=立刻击杀");
         return messages;
     }
 
@@ -1529,28 +1529,28 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     }
     catch (...)
     {
-        messages.push_back("prio: 参数必须是 0-5 的整数");
+        messages.push_back("prio: 参数必须是 -2..5 的整数");
         return messages;
     }
 
-    if (consumed != arg.size() || value < 0 || value > 5)
+    if (consumed != arg.size() || value < -2 || value > 5)
     {
-        messages.push_back("prio: 参数必须是 0-5 的整数");
+        messages.push_back("prio: 参数必须是 -2..5 的整数");
         return messages;
     }
 
-    if (!PossibleAttackTargetsValue::SetPriorityRank(entry, uint8(value), "gm"))
+    if (!PossibleAttackTargetsValue::SetPriorityRank(entry, int32(value), "gm"))
     {
         messages.push_back("prio: 设置失败");
         return messages;
     }
 
     messages.push_back("prio: " + std::string(creature->GetName()) + " (entry " + std::to_string(entry) + ")  "
-                       + std::to_string(uint32(oldRank)) + " -> " + std::to_string(uint32(value))
+                       + std::to_string(oldRank) + " -> " + std::to_string(int32(value))
                        + (value ? "（全服 bot 下一 tick 生效）" : "（已清除，回落启发式/观测表）"));
 
-    sLog.outError("[BOTCMD] .bot prio entry=%u name=%s %u -> %u by %s (gmlevel=%u)",
-        entry, creature->GetName(), uint32(oldRank), uint32(value), master->GetName(), uint32(security));
+    sLog.outError("[BOTCMD] .bot prio entry=%u name=%s %d -> %d by %s (gmlevel=%u)",
+        entry, creature->GetName(), oldRank, int32(value), master->GetName(), uint32(security));
 
     return messages;
 }

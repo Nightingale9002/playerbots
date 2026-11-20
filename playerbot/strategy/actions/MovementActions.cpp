@@ -2560,6 +2560,7 @@ static void BotMoveTrace(Player* bot, char const* kind, WorldObject const* targe
 
 bool MovementAction::MoveTo(Unit* target, float distance)
 {
+    if (target && !bot->IsFriend(target) && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     if (!target || !target->IsInWorld())
     {
         //ai->TellError("Seems I am stuck");
@@ -2971,6 +2972,8 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    if (obj && obj->IsUnit() && !bot->IsFriend(static_cast<Unit*>(obj))
+        && !PossibleAttackTargetsValue::AllowsTarget(static_cast<Unit*>(obj), bot)) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     // Position ownership follows the solved plan, not the presence of a rule row:

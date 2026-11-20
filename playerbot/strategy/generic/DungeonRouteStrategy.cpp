@@ -62,3 +62,76 @@ void DungeonRouteStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low mana",
         NextAction::array(0, new NextAction("dungeon mana sustain", 40.0f), NULL)));
 }
+
+// Map 540 is the only combat route which carries controlled mobs forward.
+using namespace dungeonroute;
+// Returns whether the gauntlet owns ordinary pursuit for this driver. Rescue
+// remains a combat action; unsafe control releases the route spline immediately.
+bool DungeonRouteStrategy::TickGauntletMovement(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || bot->GetMapId()!=540 || !PlayerbotAI::IsTank(bot)) return false;
+        dungeonroute::BotState& st = StateOf(bot);
+        auto& mm = *bot->GetMotionMaster();
+        auto release = [&]()
+        {
+            if (st.gauntletOwnsMovement) mm.StopOwnedBotMovement(MovementOwner::Opening);
+            st.gauntletOwnsMovement = false;
+        };
+        if (!ai->HasStrategy("dungeon route", ::BotState::BOT_STATE_COMBAT) || !GauntletActive(bot) || !ShouldDrive(ai)) { release(); return false; }
+        MapRoute const* route = GetMapRoute(540);
+        Target destination;
+        if (!route || !StageTarget(bot,bot->GetMap(),*route,st,destination)
+            || !destination.gauntlet) { release(); return false; }
+        char const* why = destination.objectGuid && !destination.boss ? "crowd-cap" : "advance";
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref=group->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* member=ref->getSource();
+                if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot)
+                    || bot->GetDistance(member)>35.0f) { why="regroup"; break; }
+            }
+        // Threat references include controlled stragglers behind the moving tank,
+        // even beyond the nearby scan. Do not require them to be in melee range.
+        if (Group* group=bot->GetGroup())
+            for (GroupReference* ref=group->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* member=ref->getSource();
+                if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                auto controlled = [&](Unit* enemy)
+                {
+                    if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot)
+                        || !ai::PossibleAttackTargetsValue::AllowsTarget(enemy,bot)) return;
+                    if (enemy->IsCrowdControlled()) return;
+                    Unit* victim=enemy->GetVictim();
+                    Player* tank=victim && victim->GetTypeId()==TYPEID_PLAYER ? static_cast<Player*>(victim) : nullptr;
+                    if (!tank || !PlayerbotAI::IsTank(tank) || !bot->IsFriend(tank)
+                        || enemy->getThreatManager().getThreat(tank)<=0.0f) why="pickup-or-ot";
+                };
+                auto inspect = [&](Unit* unit)
+                {
+                    for (Unit* enemy : unit->getAttackers()) controlled(enemy);
+                    for (HostileReference* threat=unit->getHostileRefManager().getFirst(); threat; threat=threat->next())
+                        if (threat->getSource()) controlled(threat->getSource()->getOwner());
+                };
+                inspect(member);
+                if (Pet* pet=member->GetPet()) inspect(pet);
+            }
+        uint32 const now=WorldTimer::getMSTime();
+        if (st.gauntletReason!=why || WorldTimer::getMSTimeDiff(st.gauntletLogAt,now)>=5000)
+        {
+            sLog.outError("[GAUNTLET] bot=%u stage=%u reason=%s target=%u pos=(%.1f,%.1f)",
+                bot->GetGUIDLow(),uint32(st.stageOrd),why,bot->GetVictim()?bot->GetVictim()->GetEntry():0,
+                bot->GetPositionX(),bot->GetPositionY());
+            st.gauntletReason=why;
+            st.gauntletLogAt=now;
+        }
+        if (std::string(why)!="advance") { release(); return true; }
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false)) { release(); return true; }
+        MotionMaster::MovementScope owner(mm,MovementOwner::Opening);
+        if (!mm.ReserveBotMovement(MovementOwner::Opening)) return true;
+        st.gauntletOwnsMovement = true;
+        // Short route steps keep pickup, OT and regroup decisions responsive.
+        if (!mm.OwnsBotMovement(MovementOwner::Opening) || !bot->IsMoving()) PathMoveTo(bot,destination.px,destination.py,destination.pz,8.0f,"gauntlet");
+        return true;
+    }

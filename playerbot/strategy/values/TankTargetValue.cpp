@@ -36,6 +36,7 @@ public:
         Player* bot = ai->GetBot();
         AiObjectContext* context = ai->GetAiObjectContext();
 
+        if (!PossibleAttackTargetsValue::AllowsTarget(creature, bot)) return;
         if (IsCcTarget(creature)) return;
 
         if (!PossibleAttackTargetsValue::IsValid(creature, bot))
@@ -116,6 +117,6 @@ ObjectGuid TankTargetValue::Calculate()
     FindTargetForTankStrategy strategy(ai);
     Unit* target = FindTarget(&strategy);
     if (target && strategy.NeedsPickup()) return target->GetObjectGuid();
-    if (rti) return rti;
+    if (rti && PossibleAttackTargetsValue::AllowsTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
     return target ? target->GetObjectGuid() : ObjectGuid();
 }
