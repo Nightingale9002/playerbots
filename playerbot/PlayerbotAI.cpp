@@ -1203,7 +1203,7 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                         bool const facing = victimUsable
                             ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
                             : AI_VALUE2(bool, "facing", "current target");
-                        if (!facing)
+                        if (!facing && !dpsfsm::KeepTankFacing(bot, anchor))
                         {
                             if (!sServerFacade.UnitIsDead(bot) &&
                                 !sServerFacade.IsFrozen(bot) &&
@@ -6188,7 +6188,8 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 	bot->SetSelectionGuid(target->GetObjectGuid());
 
     WorldObject* faceTo = target;
-    if (!sServerFacade.IsInFront(bot, faceTo, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT))
+    if (!sServerFacade.IsInFront(bot, faceTo, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
+        && !dpsfsm::KeepTankFacing(bot, target))
     {
         sServerFacade.SetFacingTo(bot, faceTo);
         if (!HasRealPlayerMaster()) failWithDelay = true;

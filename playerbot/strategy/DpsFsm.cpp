@@ -74,11 +74,32 @@ namespace ai
 {
     namespace dpsfsm
     {
+        static bool IsMeleeThreatToTank(Player* tank, Unit* enemy)
+        {
+            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(tank)
+                && enemy->GetVictim() == tank && enemy->CanReachWithMeleeAttack(tank)
+                && PossibleAttackTargetsValue::IsMeleeAttacker(enemy);
+        }
+
+        bool KeepTankFacing(Player* bot, Unit* target)
+        {
+            if (!bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->HasInArc(target))
+                return false;
+
+            float const x = bot->GetPositionX(), y = bot->GetPositionY();
+            float const facingTarget = bot->GetAngle(target);
+            for (Unit* enemy : bot->getAttackers())
+                if (enemy != target && IsMeleeThreatToTank(bot, enemy) && bot->HasInArc(enemy)
+                    && !bot->HasInArcAt(x, y, facingTarget, enemy))
+                    return true;
+            return false;
+        }
+
         void FaceForCombat(Player* bot, Unit* target)
         {
             if (bot && target && bot != target && bot->IsStopped()
                 && !bot->IsNonMeleeSpellCasted(false, false, true)
-                && !bot->HasInArc(target, 0.1f))
+                && !bot->HasInArc(target, 0.1f) && !KeepTankFacing(bot, target))
                 bot->SetFacingToObject(target);
         }
 
@@ -270,6 +291,8 @@ namespace
         uint32 hunterRangeMoveAt = 0;
         ObjectGuid tankApproachTarget;
         uint32 tankApproachAt = 0;
+        uint32 tankSidestepAt = 0;
+        uint32 tankSidestepSpline = 0;
         uint32 tankApproachSpline = 0;
         // [2026-10-31 实测结论] 本核心 **不递减** `m_attackTimer[RANGED_ATTACK]`
         //   （Unit::Update 只递减 BASE_ATTACK/OFF_ATTACK）⇒ getAttackTimer(RANGED_ATTACK)
@@ -19477,6 +19500,110 @@ namespace ai
         return !bot->movespline->Finalized();
     }
 
+    static bool TickTankSidestep(BotMem* m, Player* bot)
+    {
+        if (!PlayerbotAI::IsTank(bot) || !bot->IsInCombat() || bot->GetTransport()
+            || bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+
+        auto& motion = *bot->GetMotionMaster();
+        if (m->tankSidestepSpline && m->tankSidestepSpline == bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::Combat))
+            return true;
+
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->tankSidestepAt && WorldTimer::getMSTimeDiff(m->tankSidestepAt, now) < 1000)
+            return false;
+
+        MotionMaster::MovementScope movementOwner(motion, MovementOwner::Combat);
+        if (!motion.CanChangeMovement())
+            return false;
+
+        std::vector<Unit*> attackers;
+        Unit* front = nullptr;
+        Unit* rear = nullptr;
+        size_t frontCount = 0;
+        Unit* victim = bot->GetVictim();
+        for (Unit* enemy : bot->getAttackers())
+        {
+            if (!ai::dpsfsm::IsMeleeThreatToTank(bot, enemy))
+                continue;
+            attackers.push_back(enemy);
+            if (bot->HasInArc(enemy))
+            {
+                ++frontCount;
+                if (!front || enemy == victim)
+                    front = enemy;
+            }
+            else if (!rear || bot->GetDistance(enemy) < bot->GetDistance(rear))
+                rear = enemy;
+        }
+        if (!front || !rear)
+            return false;
+        m->tankSidestepAt = now ? now : 1;
+
+        spread::Point const origin = spread::At(bot);
+        float const facing = bot->GetOrientation();
+        Movement::PointsArray bestPath;
+        float bestFacing = facing;
+        size_t bestCount = frontCount;
+        float bestSeparation = -1.0f;
+        for (float side : { 1.0f, -1.0f })
+        {
+            spread::Point goal = origin;
+            goal.x -= side * 2.0f * std::sin(facing);
+            goal.y += side * 2.0f * std::cos(facing);
+            if (!partypos::TerrainOK(bot->GetMap(), origin.z, goal.x, goal.y, goal.z))
+                continue;
+
+            Movement::PointsArray path;
+            float length = 0.0f;
+            if (!spread::Route(bot, goal, path, length, 0.25f) || length > 2.5f)
+                continue;
+            auto const& at = path.back();
+            float const frontAngle = std::atan2(front->GetPositionY() - at.y, front->GetPositionX() - at.x);
+            float const rearAngle = std::atan2(rear->GetPositionY() - at.y, rear->GetPositionX() - at.x);
+            float const difference = std::remainder(rearAngle - frontAngle, 2.0f * M_PI_F);
+            float const separation = std::cos(difference);
+            if (separation <= -0.9999f)
+                continue;
+            float const orientation = frontAngle + difference * 0.5f;
+
+            size_t const covered = std::count_if(attackers.begin(), attackers.end(), [&](Unit* enemy)
+            {
+                return bot->HasInArcAt(at.x, at.y, orientation, enemy);
+            });
+            if (covered <= frontCount || covered < bestCount
+                || (covered == bestCount && separation <= bestSeparation))
+                continue;
+
+            std::vector<ai::pullback::Point> checkedPath;
+            for (auto const& point : path)
+                checkedPath.push_back({point.x, point.y, point.z});
+            if (!ai::pullback::PathAllowed(bot, checkedPath))
+                continue;
+            bestPath = std::move(path);
+            bestFacing = orientation;
+            bestCount = covered;
+            bestSeparation = separation;
+        }
+        if (bestPath.empty())
+            return false;
+
+        motion.Clear(false, true);
+        motion.MoveIdle();
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+        Movement::MoveSplineInit movement(*bot);
+        movement.MovebyPath(bestPath);
+        movement.SetFacing(bestFacing);
+        movement.SetWalk(false);
+        if (!movement.Launch())
+            return false;
+        motion.AdoptBotSpline();
+        m->tankSidestepSpline = bot->movespline->GetId();
+        return true;
+    }
+
     bool TickSurvival(PlayerbotAI* ai)
     {
         if (!OwnsMaintenance(ai)) return false;
@@ -19587,6 +19714,13 @@ namespace ai
 
         if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)
             && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
+        {
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
+
+        if (TickTankSidestep(m, bot))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;

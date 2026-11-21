@@ -308,6 +308,7 @@ namespace ai
         // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
         bool TickSurvival(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);
+        bool KeepTankFacing(Player* bot, Unit* target);
 
         // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + **敌对**读条，**保留目标**。
         //   不能用 Unit::AttackStop：它把 m_attacking 清空（GetVictim() 立刻变空 ⇒ 下一 tick

@@ -268,7 +268,8 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         bool const victimUsable = faceVictim && faceVictim->IsAlive() && faceVictim->IsInWorld()
             && (bot->CanReachWithMeleeAttack(faceVictim) || faceVictim->GetVictim() == bot);
         Unit* const faceAnchor = victimUsable ? faceVictim : target;
-        if (ai->CanMove() && !sServerFacade.IsInFront(bot, faceAnchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT))
+        if (ai->CanMove() && !sServerFacade.IsInFront(bot, faceAnchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
+            && !ai::dpsfsm::KeepTankFacing(bot, faceAnchor))
         {
             sServerFacade.SetFacingTo(bot, faceAnchor);
             if (victimUsable && faceAnchor != target && ai->IsTank(bot))
