@@ -98,7 +98,12 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
     // `ai_playerbot_random_bots ... event='add'` is the exact pool `RandomPlayerbotMgr::GetBots()`
     // exposes (that accessor is private); folding it into the same query keeps this one SQL and
     // still excludes bots that are in the current rotation pool.
-    auto result = CharacterDatabase.PQuery("SELECT c.guid,c.race FROM characters c WHERE c.class='%u' AND c.level='%u' AND c.online=0 AND c.account IN (%s) AND NOT EXISTS (SELECT 1 FROM group_member gm WHERE gm.memberGuid=c.guid) AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot=c.guid AND a.owner=0 AND a.event='add')", uint32(spec->classId), master->GetLevel(), accounts.str().c_str());
+    std::string const levelFilter = preset ? " AND c.level=" + std::to_string(master->GetLevel()) : "";
+    auto result = CharacterDatabase.PQuery(
+        "SELECT c.guid,c.race FROM characters c WHERE c.class='%u'%s AND c.online=0 AND c.account IN (%s) "
+        "AND NOT EXISTS (SELECT 1 FROM group_member gm WHERE gm.memberGuid=c.guid) "
+        "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot=c.guid AND a.owner=0 AND a.event='add')",
+        uint32(spec->classId), levelFilter.c_str(), accounts.str().c_str());
     if (result) do
     {
         Field* fields = result->Fetch(); uint32 guid = fields[0].GetUInt32();
@@ -107,7 +112,9 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
             sObjectMgr.GetPlayer(Guid(guid), false) || sRandomPlayerbotMgr.HasPendingBotLogin(guid) || sRandomPlayerbotMgr.GetPlayerBot(guid)) continue;
         candidates.push_back(guid);
     } while (result->NextRow());
-    if (candidates.empty()) return "没有空闲、同阵营、同等级的该职业离线机器人；不会抢用在线角色、玩家小号或仿真占用的机器人。";
+    std::string const noCandidate = preset ? "没有空闲、同阵营、同等级的该职业离线机器人。" :
+                                             "没有空闲、同阵营的该职业离线机器人。";
+    if (candidates.empty()) return noCandidate;
     // Uniform sampling without replacement: the SQL already filtered the pool, but a quarantined
     // bot's marker may not be readable from the DB yet (async SetValue). Only the drawn candidates
     // pay a GetValue (one cached event load each), never the whole candidate list.
@@ -123,7 +130,7 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
         guid = candidate;
         break;
     }
-    if (!guid) return "没有空闲、同阵营、同等级的该职业离线机器人；候选均已被隔离或正在仿真中。";
+    if (!guid) return noCandidate + "候选均已被隔离或正在仿真中。";
     auto request = state.Begin(master->GetGUIDLow(), guid, master->GetSession()->GetAccountId(), master->GetGroup() ? master->GetGroup()->GetId() : 0);
     if (!request) return "候选已被其他招募占用，请重试。";
     Group* group = master->GetGroup();
@@ -258,7 +265,7 @@ int FinishBotRecruitment(Player* bot)
     };
     if (!bot->GetSession() || !master || !spec || !bot->GetPlayerbotAI() || !Ready(bot) || bot->getClass() != spec->classId ||
         bot->GetGroup() || bot->GetGroupInvite() ||
-        bot->GetTeam() != master->GetTeam() || bot->GetLevel() != master->GetLevel() ||
+        bot->GetTeam() != master->GetTeam() || (task.preset && bot->GetLevel() != master->GetLevel()) ||
         !sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()) ||
         bot->GetSession()->GetAccountId() == master->GetSession()->GetAccountId()) return fail("玩家、队伍或候选状态已变化。");
     // Re-check quarantine on the selected bot only: a restore failure writes it on the world
