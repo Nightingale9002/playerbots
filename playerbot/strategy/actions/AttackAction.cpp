@@ -345,15 +345,30 @@ bool AttackAction::Attack(Player* requester, Unit* target)
 // A configured Nth tank must exist and establish threat; do not fall back to the
 // main tank if it is absent. Configured percentage and global opening lead both
 // apply. Returning true suspends offense while retaining the selected target.
-bool AttackAction::UsesRankedTankCeiling(Unit* target)
+bool AttackAction::UsesRankedTankCeiling(Unit* target, Player* bot)
 {
-    return target && target->GetTypeId() == TYPEID_UNIT
-        && creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
+    if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+    if (target->GetMapId() != 532 || !curatorburst::IsCuratorBoss(target->GetEntry()))
+        return creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
+
+    // Hateful Bolt targets the runner-up on Curator's threat list.
+    Group* group = bot ? bot->GetGroup() : nullptr;
+    if (!group) return false;
+    unsigned tankCount = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (member && member->IsInWorld() && member->IsAlive() && !member->IsBeingTeleported()
+            && member->IsInMap(target) && PlayerbotAI::IsTank(member) && ++tankCount == 2)
+            return true;
+    }
+    return false;
 }
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
-    if (encountertactics::IgnoresThreat(target)) return false;
+    if (encountertactics::IgnoresThreat(target)
+        || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
     if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap()
         || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
@@ -427,7 +442,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     {
         // DPS-only strict lead constraints; healers and tanks return above.
         float const selfThreat = target->getThreatManager().getThreat(bot);
-        bool const rankedTankCeiling = threatRule.tankRank > 1;
+        bool const rankedTankCeiling = UsesRankedTankCeiling(target, bot);
         float const tankThreat = ThreatValue::GetTankThreat(ai, target, rankedTankCeiling ? 1u : 0u);
         float const rankedTankThreat = rankedTankCeiling ? ThreatValue::GetTankThreat(ai, target) : 0.0f;
         bool const melee=partypos::RoleOf(bot,target)==partypos::ROLE_MELEE;

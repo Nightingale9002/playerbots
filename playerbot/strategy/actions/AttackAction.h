@@ -29,7 +29,7 @@ namespace ai
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr);
         static bool RedirectingThreatToTank(Player* bot);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
-        static bool UsesRankedTankCeiling(Unit* target);
+        static bool UsesRankedTankCeiling(Unit* target, Player* bot);
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "attack"; }

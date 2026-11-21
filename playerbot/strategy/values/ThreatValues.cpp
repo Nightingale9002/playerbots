@@ -25,7 +25,7 @@ float TankThreatValue::Calculate()
 {
     Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, qualifier));
 
-    return ThreatValue::GetTankThreat(ai, target, AttackAction::UsesRankedTankCeiling(target) ? 1u : 0u);
+    return ThreatValue::GetTankThreat(ai, target, AttackAction::UsesRankedTankCeiling(target, ai->GetBot()) ? 1u : 0u);
 }
 
 uint8 ThreatValue::Calculate()
@@ -103,7 +103,9 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
     float maxThreat = -1.0f;
     std::vector<float> tankThreats;
     creaturecombat::ThreatRule const rule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
-    if (!rank) rank = rule.tankRank;
+    bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
+    if (!rank)
+        rank = curator ? (AttackAction::UsesRankedTankCeiling(target, ai->GetBot()) ? 2u : 0u) : rule.tankRank;
 
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
@@ -114,7 +116,7 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
         if (ai->IsTank(player))
         {
             if (!player->IsInMap(target)) continue;
-            if (rule.meleeTanksOnly && !target->CanReachWithMeleeAttack(player)) continue;
+            if (!curator && rule.meleeTanksOnly && !target->CanReachWithMeleeAttack(player)) continue;
             float threat = sServerFacade.GetThreatManager(target).getThreat(player);
             if (maxThreat < threat)
                 maxThreat = threat;
@@ -152,7 +154,7 @@ uint8 ThreatValue::Calculate(Unit* target)
     if (qualifier == "aoe")
     {
         botThreat = GetThreat(bot, target);
-        bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(target);
+        bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(target, ai->GetBot());
         if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, bot, target)) return 100;
         maxThreat = GetTankThreat(ai, target, rankedTankCeiling ? 1u : 0u);
     }

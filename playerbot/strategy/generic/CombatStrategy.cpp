@@ -155,7 +155,7 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
         Unit* threatTarget = ai->GetUnit(context->GetValue<ObjectGuid>("current target")->Get());
         if (!threatTarget) threatTarget = bot->GetVictim();
         if (!AttackAction::ShouldControlThreat(ai, bot, threatTarget)) return false;
-        if (AttackAction::UsesRankedTankCeiling(threatTarget)
+        if (AttackAction::UsesRankedTankCeiling(threatTarget, bot)
             && AttackAction::WaitingForTankThreat(ai, bot, threatTarget)) return true;
 
         // [threat 2026-10-16 站长口径] 坦克不压（要立刻开怪/接怪）

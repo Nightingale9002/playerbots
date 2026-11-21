@@ -507,7 +507,7 @@ namespace
         // 被距离/视野丢弃的病人此前完全无记录，导致"没奶"查不到原因。
         uint32 healExcludeAt = 0;
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
-        ObjectGuid aranFocus;
+        ObjectGuid encounterFocus;
         bool openingMisdirectionCast = false;
         uint32 curatorPickAt = 0;
         ObjectGuid curatorPick;
@@ -1678,7 +1678,7 @@ namespace
             e.dots = present;
             e.dotFull = (learned > 0 && present >= learned);
             e.threatOpen = NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
             if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
             {
                 if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
@@ -1838,14 +1838,15 @@ namespace
         if (PlayerbotAI::IsHeal(bot)) return true;
         Unit* pick = boss;
         float nearest = std::numeric_limits<float>::max();
-        bool const melee = PlayerbotAI::IsTank(bot) || ai->IsMelee(bot);
+        bool const tank = PlayerbotAI::IsTank(bot);
+        bool const melee = tank || ai->IsMelee(bot);
         bool const evocation = CuratorEvocation(boss);
         // Stick to the flare already being killed. Re-picking "nearest" every tick
         // abandons a flare sitting at a few hundred HP the moment the next one
         // spawns, so no flare ever dies and its chain damage keeps ticking. The
         // stickiness is dropped as soon as the flare is gone, out of reach or out
         // of line of sight, which keeps the no-chase rule intact.
-        if (!evocation && !m->curatorPick.IsEmpty())
+        if (!tank && !evocation && !m->curatorPick.IsEmpty())
         {
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
             if (sticky && sticky->IsAlive() && sticky->IsInWorld()
@@ -1863,7 +1864,7 @@ namespace
                 }
             }
         }
-        if (!evocation && pick == boss)
+        if (!tank && !evocation && pick == boss)
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* c = it->second;
@@ -1877,7 +1878,8 @@ namespace
             if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
             { nearest = distance; pick = c; }
         }
-        if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
+        if (!tank)
+            if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
         if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
             sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
                 WorldTimer::getMSTime(), bot->GetGUIDLow(), pick->GetEntry(), pick->GetGUIDLow(), uint32(melee),
@@ -2128,7 +2130,7 @@ namespace
                     }
                 }
             }
-            if (AttackAction::UsesRankedTankCeiling(s.target))
+            if (AttackAction::UsesRankedTankCeiling(s.target, s.bot))
                 s.tankThreat = ThreatValue::GetTankThreat(ai, s.target, 1);
             m->cPack10 = s.pack10;
             m->cPack30 = s.pack30;
@@ -2743,7 +2745,7 @@ namespace
                 }
             }
             float const predicted = enemy->getThreatManager().getThreat(bot) + extraThreat;
-            float const tank = ThreatValue::GetTankThreat(ai, enemy, AttackAction::UsesRankedTankCeiling(enemy) ? 1u : 0u);
+            float const tank = ThreatValue::GetTankThreat(ai, enemy, AttackAction::UsesRankedTankCeiling(enemy, bot) ? 1u : 0u);
             if (tank > 0.0f && predicted >= tank * 0.8f) return false;
         }
         return true;
@@ -5041,13 +5043,14 @@ namespace ai
             if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
                 || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
                 return nullptr;
-            ObjectGuid const guid = Mem(bot->GetGUIDLow())->aranFocus;
+            ObjectGuid const guid = Mem(bot->GetGUIDLow())->encounterFocus;
             if (!guid) return nullptr;
-            Unit* boss = encounteradds::PolicyBoss(bot);
-            if (!boss || boss->GetEntry() != 16524) return nullptr;
-
             Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
-            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
+            Unit* boss = encounteradds::PolicyBoss(bot);
+            auto const add = encounteradds::Inspect(target);
+            bool const active = (boss && (target == boss || add.anchor == boss))
+                || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor));
+            return active && target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(target, bot)
                 && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
         }
@@ -8118,7 +8121,7 @@ namespace ai
             float const myThreat = u->getThreatManager().getThreat(s.bot);
             if (myThreat <= 0.0f)
                 continue;                       // 这只不是我在压：不归我收手
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
             if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, s.bot, u)) return false;
             float const tankThreat = ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u);
             if (tankThreat <= 0.0f || myThreat > tankThreat * ratio)
@@ -8302,7 +8305,7 @@ namespace ai
             }
 
             float const myThreat = victim->getThreatManager().getThreat(s.bot);
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim);
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim, s.bot);
             if (AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
             float const tankThreat = ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u);
             bool const safe = ai::dpsfsm::policy::SeedThreatBudgetOk(
@@ -16049,6 +16052,12 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
+        Unit* sharedBoss = ai::dpsfsm::CuratorFocusTarget(bot);
+        if (sharedBoss && sharedBoss->GetEntry() == 15691
+            && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
+            adds.assign(1, sharedBoss);
+        else
+            sharedBoss = nullptr;
 
         // [2026-11-02 修·副本加怪接管] `tank_pickup_adds`（默认 1）：
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。
@@ -16078,7 +16087,7 @@ namespace ai
             //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
             //   另一名坦被这条判据永久挡在外面 ⇒ 两只怪的 victim 永远是同一个人）。
             //   单坦/队友坦不在附近 ⇒ why=single-tank，判据恒为"可以接"，与改动前一致。
-            if (!tanksplit::Decide(bot, u).take)
+            if ((u == sharedBoss && tanksplit::HeldByPeer(bot, u)) || !tanksplit::Decide(bot, u).take)
                 continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
             float const mine = u->getThreatManager().getThreat(bot);
@@ -17949,8 +17958,8 @@ namespace ai
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return TraceAdmissionDecision(ai, target, "execute-pending-mismatch", false, 1, 0, 1);
         bool const closeBoss = pull->IsCloseBossPull(target);
-        // Wall entry completes before the plan is solved: prepared routes must start
-        // from the positions the party will actually hold. BeginPull stays idempotent
+        // Regroup behind the tank before planning combat routes: routes must start
+        // from the positions the party actually reaches. BeginPull stays idempotent
         // for this pull (only a new request retries a failed solve) and is called
         // before the admitted fast path, so no tick is admitted without a live plan.
         bool const entryReady = !closeBoss || bossopening::EntryReady(ai,target);
@@ -18488,8 +18497,25 @@ namespace ai
     static bool TryEncounterAddFocus(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot=ai->GetBot();
-        Unit* boss=encounteradds::PolicyBoss(bot);
-        if (!boss || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+        m->encounterFocus.Clear();
+        if (!bot->IsInCombat() || !bot->GetGroup() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
+            return false;
+        Unit* boss = encounteradds::PolicyBoss(bot);
+        if (!boss && bot->GetMapId() == 532)
+        {
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto i = store.begin<Creature>(); i != store.end<Creature>(); ++i)
+            {
+                Creature* candidate = i->second;
+                if (candidate && candidate->GetEntry() == 15688 && candidate->IsAlive() && candidate->IsInCombat()
+                    && partypos::EngagedByParty(bot, candidate))
+                {
+                    boss = candidate;
+                    break;
+                }
+            }
+        }
+        if (!boss) return false;
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
@@ -18524,7 +18550,6 @@ namespace ai
             }
         auto reachable = [&](Unit* add)
         {
-            if (!PossibleAttackTargetsValue::AllowsTarget(add,bot)) return false;
             if (!inRangeOnly) return true;
             if (!bot->IsWithinLOSInMap(add,true)) return false;
             // Range is per actor and per learned offensive spell. Do not select
@@ -18540,12 +18565,16 @@ namespace ai
             std::lock_guard<std::mutex> lock(mutex);
             Unit* old=bot->GetMap()->GetUnit(focuses[key]);
             auto const oldRange=encounteradds::Inspect(old);
-            if (oldRange.urgent && oldRange.anchor==boss && bot->CanAttack(old)
-                && !PossibleAttackTargetsValue::IsImmuneToDamage(old,bot)
-                && (!priorityAdd || old->GetEntry()==priorityAdd) && reachable(old)) pick=old;
-            if (!pick)
+            if (oldRange.urgent && oldRange.anchor == boss && bot->CanAttack(old)
+                && PossibleAttackTargetsValue::AllowsTarget(old, bot)
+                && !PossibleAttackTargetsValue::IsImmuneToDamage(old, bot)
+                && (!priorityAdd || old->GetEntry() == priorityAdd))
+                pick = old;
+            bool const oldReachable = pick && reachable(pick);
+            if (!oldReachable)
             {
-                float nearest=0;
+                float nearest = pick ? oldRange.distance : 0.0f;
+                bool pickReachable = false;
                 auto& store=bot->GetMap()->GetObjectsStore();
                 for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
                 {
@@ -18553,27 +18582,37 @@ namespace ai
                     auto const range=encounteradds::Inspect(add);
                     if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
-                        || (priorityAdd && add->GetEntry()!=priorityAdd) || !reachable(add)) continue;
-                    if (!pick || range.distance<nearest || (range.distance==nearest && add->GetObjectGuid()<pick->GetObjectGuid()))
-                    { pick=add; nearest=range.distance; }
+                        || (priorityAdd && add->GetEntry()!=priorityAdd)
+                        || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) continue;
+                    bool const addReachable = reachable(add);
+                    if (!pick || (addReachable && !pickReachable)
+                        || (addReachable == pickReachable && (range.distance < nearest
+                            || (range.distance == nearest && add->GetObjectGuid() < pick->GetObjectGuid()))))
+                    {
+                        pick = add;
+                        nearest = range.distance;
+                        pickReachable = addReachable;
+                    }
                 }
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
             }
         }
+        // With no active chain, Illhoof uses the ordinary target and AoE policies.
+        if (!pick && boss->GetEntry() == 15688) return false;
         if (!pick) pick=boss;
-        if (IsMeleeSpec(m->spec))
+        if (IsMeleeSpec(m->spec) && boss->GetEntry() == 16524)
         {
             partypos::Slot dodge;
             bool affected=false;
             (void)ai::encounterposition::mechanics::MeleeGroundSlot(bot,dodge,&affected);
             if (affected) pick=boss;
         }
-        if (Unit* marked = encountertactics::ManualFocus(bot))
-            if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
-                pick = marked;
+        if (pick == boss)
+            if (Unit* marked = encountertactics::ManualFocus(bot))
+                if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
+                    pick = marked;
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
-        if (boss->GetEntry() == 16524)
-            m->aranFocus = pick->GetObjectGuid();
+        m->encounterFocus = pick->GetObjectGuid();
         Unit* previous=bot->GetVictim();
         if (previous!=pick)
         {
@@ -19895,7 +19934,7 @@ namespace ai
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
             bool const curatorFight = TryCuratorFocus(ai, m);
-            if (curatorFight)
+            if (curatorFight && !PlayerbotAI::IsTank(bot))
             {
                 auto& motion = *bot->GetMotionMaster();
                 MotionMaster::MovementScope position(motion, MovementOwner::Seat);
@@ -19941,10 +19980,8 @@ namespace ai
                         bot->InterruptSpell(type, false);
                 }
             }
-            bool entryReserved=false;
-            if (bossopening::MoveEntry(ai,entryReserved))
+            if (bossopening::MoveEntry(ai))
             { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
-            if (entryReserved) {m->holdThisTick=true;m->openingHoldThisTick=true;}
             if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
             {
                 Unit* target=opening->GetTarget();
@@ -19991,7 +20028,8 @@ namespace ai
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            if (!curatorFight && !ozFire && !loversFight && !healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
+            if (!curatorFight && !ozFire && !loversFight && !healSpec && !PlayerbotAI::IsTank(bot))
+                (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
 
@@ -20636,7 +20674,8 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
-                if (TryEncounterAddAoe(ai, m, s))
+                if ((!s.target || s.target->GetEntry() != 17248 || s.target->GetMapId() != 532)
+                    && TryEncounterAddAoe(ai, m, s))
                 {
                     ManaLogTick(m, bot);
                     return true;
