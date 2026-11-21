@@ -46,6 +46,8 @@
 
 ### 手动建库及禁用归档
 
+馆长目标配置使用 [20261121_curator_target_rules.sql](<manual/20261121_curator_target_rules.sql>)。在角色库中运行，须已有 `ignore_mode`、四种星界光芒目标行和怪物仇恨规则表。将四种光芒的档位 0 改为 1，并关闭仍为第 2 坦的馆长仇恨门槛。脚本可重复执行，保留已有的 `prio` 和档位 2。
+
 [manual/ai_playerbot_ahbot.sql](<manual/ai_playerbot_ahbot.sql>) 对应模块内AhBot实现，但开头先DROP三张ahbot表；本地审计确认会改变当前三张表的内容/结构。仅在明确创建全新AhBot库时手工使用，不用于当前角色库升级。核心市场AHBot的 SQL 继续在dev，不混用这份脚本。
 
 下列四份虽能执行，已不再控制其声明的当前行为，原字节保留并禁用：

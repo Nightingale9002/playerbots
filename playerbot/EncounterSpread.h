@@ -15,8 +15,6 @@
 
 namespace ai { namespace spread {
     inline Point At(Unit* u) { return {u->GetPositionX(),u->GetPositionY(),u->GetPositionZ(),u->GetObjectBoundingRadius(),u->GetGUIDLow()}; }
-    constexpr float LiveMeleeCenterTolerance=0.35f;
-    constexpr float LiveMeleeReachMargin=LiveMeleeCenterTolerance+0.05f;
     struct Plan
     {
         // Pull identity plus latching. A plan created by BeginPull() is frozen for
@@ -84,13 +82,9 @@ namespace ai { namespace spread {
         if(!team)return false;
         ObjectGuid boss;
         bool owned=false;
-        bool liveMelee=false;
-        Point center;
         {
             std::lock_guard<std::mutex> lock(team->mutex);
             Plan const& plan=team->plan;
-            liveMelee=plan.profile.layout.liveMelee;
-            center=plan.anchor;
             PullAnchor const& anchor=team->anchor;
             // The independent tank anchor owns the tank only after Slot() admitted
             // its endpoint for this map/instance. Merely initialized is not enough.
@@ -112,8 +106,7 @@ namespace ai { namespace spread {
         }
         if(!owned)return false;
         Unit* enemy=bot->GetMap()->GetCreature(boss);
-        return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy)
-            && (!liveMelee || Distance(At(enemy),center)<=LiveMeleeCenterTolerance);
+        return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy);
     }
     inline bool ClearBody(Map* map,Point const& p)
     {
@@ -166,27 +159,9 @@ namespace ai { namespace spread {
         }
         return range;
     }
-    inline bool InnerMember(Player* member, uint8 role, Profile const& profile)
+    inline bool InnerMember(uint8 role, Profile const& profile)
     {
-        return profile.layout.IsInner(role)
-            && (!profile.layout.liveMelee || role!=partypos::ROLE_TANK || member->GetGUIDLow()==profile.mainTank);
-    }
-    inline bool InSecondaryTankRange(Player* tank,Unit* boss,float distance,float tolerance)
-    {
-        char const* spell=nullptr;
-        switch(tank->getClass())
-        {
-            case CLASS_PALADIN: spell="judgement"; break;
-            case CLASS_DRUID: spell="faerie fire (feral)"; break;
-            case CLASS_WARRIOR: spell="shoot"; break;
-        }
-        PlayerbotAI* ai=tank->GetPlayerbotAI();
-        if(!ai || !spell)return false;
-        float maximum=0.0f, minimum=0.0f;
-        if(!ai->GetSpellRange(spell,&maximum,&minimum)
-            && (tank->getClass()!=CLASS_WARRIOR || !ai->GetSpellRange("throw",&maximum,&minimum)))return false;
-        float const reach=tank->GetCombinedCombatReach(boss,false);
-        return distance+tolerance<=maximum+reach && distance-tolerance>=minimum;
+        return profile.layout.IsInner(role);
     }
     // Endpoint geometry, personal spell reach, and healer coverage are hard filters.
     // Returns 0 when accepted, otherwise the index of the filter that rejected the
@@ -199,20 +174,22 @@ namespace ai { namespace spread {
         Map* map=member->GetMap();
         if(!worldValidated)
         {
-            if(!partypos::TerrainOK(map,member->GetPositionZ(),p.x,p.y,p.z)) return 1;
+            float const referenceZ=profile.layout.liveMelee?profile.center.z:member->GetPositionZ();
+            if(!partypos::TerrainOK(map,referenceZ,p.x,p.y,p.z)) return 1;
             if(!ClearBody(map,p)) return 3;
             if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,profile.center.x,profile.center.y,profile.center.z+1.5f,false)) return 4;
             if(!partypos::SafeFromHazards(member,p.x,p.y)) return 5;
         }
         uint8 const role=partypos::RoleOf(member,boss);
-        bool const inner=InnerMember(member,role,profile);
+        bool const inner=InnerMember(role,profile);
         Rule radial=profile.geometry;
         if(inner)
         {
             radial.radiusMin=0;
-            radial.radiusMax=member->GetCombinedCombatReach(boss,true)-0.1f;
+            radial.radiusMax=member->GetCombinedCombatReach(boss,true)-(profile.layout.liveMelee?0.0f:0.1f);
         }
         if(!InRange(p,profile.center,radial)) return 2;
+        if(profile.layout.liveMelee && inner)return 0;
         auto reachable=[&](Unit* target,uint8 role)
         {
             Point position=profile.center;
@@ -228,8 +205,6 @@ namespace ai { namespace spread {
         {
             float const d=Distance(p,profile.center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
-            if(profile.layout.liveMelee && role==partypos::ROLE_TANK && !inner)
-                return InSecondaryTankRange(member,boss,d,profile.geometry.arrivalTolerance)?0u:5u;
             if(member->getClass()==CLASS_HUNTER && d-profile.geometry.arrivalTolerance<8)return 5;
             return reachable(boss,role) ? 0u : 5u;
         }
@@ -458,25 +433,30 @@ namespace ai { namespace spread {
         rule.separation=rule.bounceDistance+0.05f;
         float const tolerance=rule.arrivalTolerance;
         std::vector<Player*> melee,healers,ranged;
+        std::map<unsigned,Player*> players;
+        for(Player* member:all)
+            players.emplace(member->GetGUIDLow(),member);
         for(Player* member:movable)
         {
             uint8 const role=partypos::RoleOf(member,boss);
-            if(InnerMember(member,role,profile))melee.push_back(member);
+            if(InnerMember(role,profile))melee.push_back(member);
             else if(role==partypos::ROLE_HEALER)healers.push_back(member);
             else ranged.push_back(member);
         }
-        std::stable_partition(melee.begin(),melee.end(),[&](Player* player){return player->GetGUIDLow()==profile.mainTank;});
-        Map* map=boss->GetMap();
-        std::map<unsigned,Player*> players;
-        std::vector<unsigned> providers;
-        for(Player* member:all)
+        auto const mainTank=[&](Player* member){return member->GetGUIDLow()==profile.mainTank;};
+        auto const frontPriority=[&](Player* member)
         {
-            players[member->GetGUIDLow()]=member;
-            if(partypos::RoleOf(member,boss)==partypos::ROLE_HEALER)providers.push_back(member->GetGUIDLow());
-        }
+            if(mainTank(member))return 0;
+            return partypos::RoleOf(member,boss)==partypos::ROLE_MELEE?1:2;
+        };
+        std::stable_sort(melee.begin(),melee.end(),[&](Player* a,Player* b)
+            {return frontPriority(a)<frontPriority(b);});
+        auto const limit=std::min<std::size_t>(3,melee.size());
+
+        Map* map=boss->GetMap();
         auto covers=[&](Point const& from,Point const& to)
         {
-            if(from.tag==to.tag)return providers.size()==1;
+            if(from.tag==to.tag)return true;
             Player* healer=players.at(from.tag);
             float range=std::min(partypos::UsableCombatRange(healer,players.at(to.tag),partypos::ROLE_HEALER),
                 ai::dpsfsm::HealingTargetRange(healer));
@@ -484,142 +464,144 @@ namespace ai { namespace spread {
             return Distance(from,to)+2*tolerance<range
                 && map->IsInLineOfSight(from.x,from.y,from.z+1.5f,to.x,to.y,to.z+1.5f,false);
         };
-        auto const limit=std::min<std::size_t>(3,melee.size());
-        float radius=std::numeric_limits<float>::max();
-        for(std::size_t i=0;i<limit;++i)
-            radius=std::min(radius,melee[i]->GetCombinedCombatReach(boss,true)-tolerance-LiveMeleeReachMargin);
         LatticeConfig lattice;
-        lattice.radiusMin=0;
         lattice.radiusMax=rule.radiusMax-tolerance;
-        lattice.spacing=radius*std::sqrt(3.0f);
-        if(limit==0 || lattice.spacing<PackSpacing(rule))return;
-        // Excess melee get a separate covered outer slot. The inner triangle
-        // retains one seat per member and the tank always takes its front vertex.
-        ranged.insert(ranged.end(),melee.begin()+limit,melee.end());
-
-        unsigned probes=0, generated=0;
-        char const* reason="triangle";
+        lattice.spacing=PackSpacing(rule);
+        float const radius=lattice.spacing/std::sqrt(3.0f);
+        unsigned bestInner=0;
+        unsigned generated=0;
+        float bestGap=-1.0f;
         for(int turn:{0,1,-1,2,-2,3,-3,4,-4,5,-5,6})
         {
             float const bearing=profile.tankBearing+turn*Pi/18;
             std::map<uint32,Point> seats;
             std::map<uint32,Movement::PointsArray> routes;
-            std::vector<Point> occupied=fixed, support;
-            for(Point const& p:fixed)
-                if(std::find(providers.begin(),providers.end(),p.tag)!=providers.end())support.push_back(p);
-            auto admit=[&](Player* member,Point& point,bool outer)
+            std::vector<Point> occupied=fixed,front,back,support;
+            for(Point const& point:fixed)
             {
-                ++probes;
+                uint8 const role=partypos::RoleOf(players.at(point.tag),boss);
+                if(InnerMember(role,profile))front.push_back(point);
+                else back.push_back(point);
+                if(role==partypos::ROLE_HEALER)support.push_back(point);
+            }
+
+            auto admit=[&](Player* member,Point& point)
+            {
                 Point const current=At(member);
                 point.tag=current.tag;
                 point.footprint=current.footprint;
-                if(!SeparatedFromFixed(point,occupied,rule))return false;
-                if(outer && InnerMember(member,partypos::RoleOf(member,boss),profile))
-                {
-                    // Surplus melee hold a safe slot and can still reach nearby adds.
-                    return partypos::TerrainOK(map,profile.center.z,point.x,point.y,point.z)
-                        && InRange(point,profile.center,rule) && ClearBody(map,point)
-                        && partypos::SafeFromHazards(member,point.x,point.y);
-                }
-                return partypos::TerrainOK(map,profile.center.z,point.x,point.y,point.z)
-                    && Endpoint(member,boss,point,profile,all)==0;
+                return Endpoint(member,boss,point,profile,all)==0
+                    && SeparatedFromFixed(point,occupied,rule);
             };
             auto routeTo=[&](Player* member,Point const& point)
             {
+                if(Distance(At(member),point)<=tolerance)return true;
                 Movement::PointsArray path;
                 float cost=0;
                 if(!Route(member,point,path,cost,tolerance))return false;
-                routes[point.tag]=std::move(path);
+                routes.emplace(point.tag,std::move(path));
                 return true;
             };
-            auto assign=[&](Point const& point)
+            auto assign=[&](Point const& point,std::vector<Point>& row)
             {
                 seats.emplace(point.tag,point);
                 occupied.push_back(point);
+                row.push_back(point);
             };
             auto covered=[&](Point const& point)
             {
                 return std::any_of(support.begin(),support.end(),[&](Point const& healer){return covers(healer,point);});
             };
+            auto gapFromFront=[&](Point const& point)
+            {
+                float distance=front.empty()?std::hypot(point.x-profile.center.x,point.y-profile.center.y):lattice.radiusMax*2;
+                for(Point const& near:front)distance=std::min(distance,std::hypot(point.x-near.x,point.y-near.y));
+                return distance;
+            };
+
+            // Keep the three close positions on the triangle when their actual reach and spacing permit it.
+            unsigned inner=0;
             for(std::size_t i=0;i<limit;++i)
             {
                 Point point=InnerRingPoint(profile.center,radius,bearing,i,3);
-                if(!admit(melee[i],point,false) || !routeTo(melee[i],point))break;
-                assign(point);
+                if(admit(melee[i],point) && routeTo(melee[i],point))
+                {
+                    assign(point,front);
+                    ++inner;
+                }
+                else if(mainTank(melee[i]))
+                {
+                    // The live boss is already in reach of the tank that established the anchor.
+                    Point const current=At(melee[i]);
+                    occupied.push_back(current);
+                    front.push_back(current);
+                }
             }
-            if(seats.size()!=limit){reason="triangle";continue;}
             auto const grid=LatticeAroundTriangle(profile.center,lattice,bearing);
             generated+=grid.size();
-            // Use the outer seats nearest the boss so the healers can reach the
-            // three inner seats and still cover teammates on the outer grid.
-            // The ranged tank has a shorter working range than the healers and casters.
-            // Reserve one legal outer vertex for it before the other outer seats.
-            for(auto member=ranged.begin();member!=ranged.end();)
+            for(Player* member:melee)
             {
-                Player* tank=*member;
-                if(!PlayerbotAI::IsTank(tank)){++member;continue;}
-                auto ordered=grid;
-                std::stable_sort(ordered.begin(),ordered.end(),[&](Point const& a,Point const& b)
-                {return Distance(a,profile.center)<Distance(b,profile.center);});
-                auto const seat=std::find_if(ordered.begin(),ordered.end(),[&](Point& p)
-                {return admit(tank,p,true) && routeTo(tank,p);});
-                if(seat!=ordered.end())assign(*seat);
-                ++member;
+                if(seats.count(member->GetGUIDLow()) || mainTank(member))continue;
+                for(Point point:grid)
+                    if(admit(member,point) && routeTo(member,point))
+                    {
+                        assign(point,front);
+                        ++inner;
+                        break;
+                    }
             }
-            auto const outsideTanks=std::count_if(ranged.begin(),ranged.end(),[](Player* p){return PlayerbotAI::IsTank(p);});
-            if(seats.size()!=limit+outsideTanks){reason="secondary_tank_range";continue;}
             for(Player* healer:healers)
             {
-                std::vector<std::pair<float,Point>> candidates;
+                struct HealSeat { unsigned missed; float gap; Point point; };
+                std::vector<HealSeat> candidates;
                 for(Point point:grid)
                 {
-                    if(!admit(healer,point,true))continue;
+                    if(!admit(healer,point))continue;
                     unsigned missed=0;
                     for(Point const& patient:occupied)
                         if(!covered(patient) && !covers(point,patient))++missed;
-                    candidates.push_back({missed*(2*lattice.radiusMax+1)+Distance(point,profile.center),point});
+                    candidates.push_back({missed,gapFromFront(point),point});
                 }
-                std::stable_sort(candidates.begin(),candidates.end(),[](auto const& a,auto const& b){return a.first<b.first;});
-                auto const seat=std::find_if(candidates.begin(),candidates.end(),[&](auto const& c){return routeTo(healer,c.second);});
-                if(seat==candidates.end())break;
-                assign(seat->second);
-                support.push_back(seat->second);
+                std::stable_sort(candidates.begin(),candidates.end(),[](HealSeat const& a,HealSeat const& b)
+                {
+                    if(a.missed!=b.missed)return a.missed<b.missed;
+                    return a.gap>b.gap;
+                });
+                for(HealSeat const& candidate:candidates)
+                    if(routeTo(healer,candidate.point))
+                    {
+                        assign(candidate.point,back);
+                        support.push_back(candidate.point);
+                        break;
+                    }
             }
-            if(seats.size()!=limit+outsideTanks+healers.size() || !std::all_of(occupied.begin(),occupied.end(),covered))
-            {reason="coverage";continue;}
+            if(!support.empty() && !std::all_of(front.begin(),front.end(),covered))continue;
 
-            std::vector<std::vector<Point>> domains(ranged.size());
-            for(std::size_t i=0;i<ranged.size();++i)
-            {
-                Player* member=ranged[i];
-                if(seats.count(member->GetGUIDLow()))continue;
-                for(Point point:grid)
-                    if(admit(member,point,true) && covered(point))domains[i].push_back(point);
-                Point const current=At(member);
-                auto& domain=domains[i];
-                std::stable_sort(domain.begin(),domain.end(),[&](Point const& a,Point const& b)
-                    {return Distance(a,current)<Distance(b,current);});
-            }
-            std::vector<std::size_t> order(ranged.size());
-            for(std::size_t i=0;i<order.size();++i)order[i]=i;
-            std::stable_sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){return domains[a].size()<domains[b].size();});
-            for(std::size_t i:order)
-            {
-                if(seats.count(ranged[i]->GetGUIDLow()))continue;
-                auto const seat=std::find_if(domains[i].begin(),domains[i].end(),[&](Point const& point)
-                    {return SeparatedFromFixed(point,occupied,rule) && routeTo(ranged[i],point);});
-                if(seat==domains[i].end())break;
-                assign(*seat);
-            }
-            if(seats.size()!=movable.size()){reason="outer_assignment";continue;}
+            auto ordered=grid;
+            std::stable_sort(ordered.begin(),ordered.end(),[&](Point const& a,Point const& b)
+                {return gapFromFront(a)>gapFromFront(b);});
+            for(Player* member:ranged)
+                for(Point point:ordered)
+                    if(admit(member,point) && covered(point) && routeTo(member,point))
+                    {
+                        assign(point,back);
+                        break;
+                    }
+
+            float gap=lattice.radiusMax*2;
+            for(Point const& point:back)gap=std::min(gap,gapFromFront(point));
+            // Select the near group first. Backline capacity and distance break ties.
+            if(inner<bestInner || (inner==bestInner && (seats.size()<plan.slots.size()
+                || (seats.size()==plan.slots.size() && gap<=bestGap))))
+                continue;
             plan.slots=std::move(seats);
             plan.routes=std::move(routes);
-            plan.status=Status::Solved;
-            reason="solved";
-            break;
+            bestInner=inner;
+            bestGap=gap;
         }
-        sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u probes=%u slots=%u spacing=%.2f reason=%s",
-            boss->GetInstanceId(),plan.entry,uint32(limit),generated,probes,uint32(plan.slots.size()),lattice.spacing,reason);
+        if(!plan.slots.empty())plan.status=Status::Solved;
+        sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u slots=%u groupGap=%.2f spacing=%.2f",
+            boss->GetInstanceId(),plan.entry,bestInner,generated,uint32(plan.slots.size()),bestGap,lattice.spacing);
     }
 
     // Produces one shared assignment. Movement is deliberately separate so hazard,
@@ -640,7 +622,7 @@ namespace ai { namespace spread {
             for(auto const& [guid,slot]:plan.slots)
                 sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
                     plan.gate.scope.map,plan.gate.scope.instance,plan.entry,guid,slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
-            sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u layout=triangle",
+            sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u layout=melee_lattice",
                 plan.gate.scope.map,plan.gate.scope.instance,plan.entry,bot->GetGroup()->GetId(),uint32(plan.status),uint32(plan.slots.size()));
             MarkBuilt(plan.gate);
             return;
@@ -1120,20 +1102,15 @@ namespace ai { namespace spread {
         bool sameScope=plan.gate.scope.SamePull(scope);
         if(profile.layout.liveMelee)
         {
-            Point const center=At(boss);
-            if(sameScope && plan.status==Status::Solved && Distance(center,plan.anchor)>LiveMeleeCenterTolerance)
-                sameScope=false;
             if(!sameScope || plan.status!=Status::Solved)
             {
                 Unit* victim=boss->GetVictim();
                 Player* tank=victim && victim->GetTypeId()==TYPEID_PLAYER?static_cast<Player*>(victim):nullptr;
                 if(!tank || tank->GetGroup()!=bot->GetGroup() || !PlayerbotAI::IsTank(tank)
                     || boss->IsMoving() || !tank->CanReachWithMeleeAttack(boss))return false;
-                profile.center=center;
+                profile.center=At(boss);
                 profile.mainTank=tank->GetGUIDLow();
                 profile.tankBearing=boss->GetAngle(tank);
-                if(Distance(center,plan.anchor)>LiveMeleeCenterTolerance)
-                    plan.rejectedRoutes.clear();
             }
         }
         PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now,plan.profile.layout.slotFirst);
@@ -1153,8 +1130,7 @@ namespace ai { namespace spread {
         }
         auto found=plan.slots.find(bot->GetGUIDLow());
         if(found==plan.slots.end())return false;
-        // Movement and target switches keep the chosen slots. The live melee
-        // policy only replaces the plan when the boss exceeds its reach margin.
+        // Keep the chosen slots for this pull, including during target switches.
         destination=found->second;
         if(liveBoss)*liveBoss=boss;
         return true;

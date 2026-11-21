@@ -1800,21 +1800,6 @@ namespace
 
     bool CuratorEvocation(Unit* target);
 
-    static Player* CuratorThreatTank(Player* bot, Unit* boss)
-    {
-        if (!boss || boss->GetMapId() != 532 || !ai::curatorburst::IsCuratorBoss(boss->GetEntry())
-            || !boss->IsAlive() || !bot->CanAttack(boss)
-            || !PossibleAttackTargetsValue::AllowsTarget(boss, bot) || !PlayerbotAI::IsTank(bot))
-            return nullptr;
-        Unit* victim = boss->GetVictim();
-        if (!victim || victim->GetTypeId() != TYPEID_PLAYER || victim == bot)
-            return nullptr;
-        Player* tank = static_cast<Player*>(victim);
-        if (tank->GetGroup() != bot->GetGroup() || !tank->IsAlive() || !PlayerbotAI::IsTank(tank))
-            return nullptr;
-        return creaturecombat::GetThreatRule(boss->GetMapId(), boss->GetEntry()).tankRank == 2 ? tank : nullptr;
-    }
-
     // Target changes belong to the decision step, never the read-only snapshot.
     // A flare is eligible only when it can be hit from the current position.
     static bool TryCuratorFocus(PlayerbotAI* ai, BotMem* m)
@@ -1846,13 +1831,12 @@ namespace
         Unit* pick = boss;
         float nearest = std::numeric_limits<float>::max();
         bool const melee = PlayerbotAI::IsTank(bot) || ai->IsMelee(bot);
-        bool const buildSecondThreat = CuratorThreatTank(bot, boss) != nullptr;
         // Stick to the flare already being killed. Re-picking "nearest" every tick
         // abandons a flare sitting at a few hundred HP the moment the next one
         // spawns, so no flare ever dies and its chain damage keeps ticking. The
         // stickiness is dropped as soon as the flare is gone, out of reach or out
         // of line of sight, which keeps the no-chase rule intact.
-        if (!buildSecondThreat && !m->curatorPick.IsEmpty())
+        if (!m->curatorPick.IsEmpty())
         {
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
             if (sticky && sticky->IsAlive() && sticky->IsInWorld()
@@ -1870,7 +1854,7 @@ namespace
                 }
             }
         }
-        if (!buildSecondThreat && pick == boss)
+        if (pick == boss)
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* c = it->second;
@@ -15824,8 +15808,6 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
-        Unit* const curator = s.target;
-        Player* const curatorTank = CuratorThreatTank(bot, curator);
 
         // [2026-11-02 修·副本加怪接管] `tank_pickup_adds`（默认 1）：
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。
@@ -15850,8 +15832,6 @@ namespace ai
                 ++onMe;
                 continue;
             }
-            if (curatorTank && u == curator)
-                continue;
             // [2026-11-20 站长口径·双坦分流] 归属判据统一在 `tanksplit::Decide()`（见 TankSplit.h）：
             //   队友坦只拉着 1 只 ⇒ 继续跳过（[2026-11-17] 的"不抢"口径不变）；
             //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
@@ -16177,37 +16157,6 @@ namespace ai
             {
                 m->state = State::Maintain;
                 return HoldWait(m, "tanking");
-            }
-
-            if (curatorTank)
-            {
-                auto& threat = curator->getThreatManager();
-                float const primaryThreat = threat.getThreat(curatorTank);
-                float const rankedTankThreat = threat.getThreat(bot);
-                if (rankedTankThreat < primaryThreat)
-                {
-                    if (kind == TankKind::PaladinProt)
-                    {
-                        acted = CastFirst(ai, m, s, { "avenger's shield" }, curator);
-                        if (!acted && PalBuffUp(ai, bot, m, "seal of righteousness"))
-                            acted = CastFirst(ai, m, s, { "judgement" }, curator);
-                        if (!acted)
-                            acted = PalKeepBuff(ai, m, s, "seal of righteousness");
-                    }
-                    else if (kind == TankKind::WarriorProt)
-                        acted = CastFirst(ai, m, s, { "shoot", "throw" }, curator);
-                    else
-                        acted = CastFirst(ai, m, s, { "faerie fire (feral)" }, curator);
-                    if (acted && std::getenv("BOT_KARA_AUDIT"))
-                        sLog.outError("[CURATOR-SECOND-THREAT] bot=%u tank=%u current=%.1f primary=%.1f",
-                            bot->GetGUIDLow(), curatorTank->GetGUIDLow(), rankedTankThreat, primaryThreat);
-                }
-                else
-                {
-                    bot->MeleeAttackStop(curator);
-                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                }
-                return acted ? TickResult::Acted : HoldWait(m, "curator-second-threat");
             }
 
             int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));
@@ -19437,8 +19386,14 @@ namespace ai
                     bot->SetSelectionGuid(ObjectGuid());
                     ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
                     bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
-                    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
-                        bot->GetMotionMaster()->MovementExpired();
+                    auto& motion = *bot->GetMotionMaster();
+                    motion.StopOwnedBotMovement(MovementOwner::Combat);
+                    if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
+                    {
+                        bot->InterruptMoving(true);
+                        motion.Clear(false, true);
+                        motion.MoveIdle();
+                    }
                 }
             if (Pet* pet = bot->GetPet())
                 if (Unit* victim = pet->GetVictim())
@@ -19492,6 +19447,21 @@ namespace ai
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
             bool const curatorFight = TryCuratorFocus(ai, m);
+            if (curatorFight)
+            {
+                auto& motion = *bot->GetMotionMaster();
+                MotionMaster::MovementScope position(motion, MovementOwner::Seat);
+                if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
+                {
+                    bot->InterruptMoving(true);
+                    motion.Clear(false, true);
+                    motion.MoveIdle();
+                }
+                if (motion.OwnsBotMovement(MovementOwner::Seat))
+                    motion.ReserveBotMovement(MovementOwner::Seat);
+                else
+                    motion.HoldBotPosition(MovementOwner::Seat);
+            }
             bool const ozFire = WizardOfOzFireFocus(ai);
             bool const loversFight = RomuloJulianneFocus(ai);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
@@ -19659,7 +19629,7 @@ namespace ai
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
-                spreadAssigned = base.ownsPosition;
+                spreadAssigned = base.ownsPosition || curatorFight;
                 if (base.consumesTick)
                 {
                     m->holdThisTick = true;
