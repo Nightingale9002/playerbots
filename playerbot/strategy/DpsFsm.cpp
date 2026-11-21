@@ -18352,6 +18352,87 @@ namespace ai
         return true;
     }
 
+    static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!s.target || s.casting || s.gcd || !s.bot->IsInCombat()) return false;
+        size_t ruleCount = 0;
+        auto const* rules = spread::CombatRules(ruleCount);
+        for (size_t i = 0; i < ruleCount; ++i)
+        {
+            auto const& rule = rules[i];
+            if (!rule.aoeAdd || rule.mapId != s.bot->GetMapId()) continue;
+            if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
+
+            auto const isBossOrAdd = [&](Unit const* unit)
+            {
+                return unit->GetEntry() == rule.entry || unit->GetEntry() == rule.aoeAdd;
+            };
+            if (Unit* marked = encountertactics::ManualFocus(s.bot); marked && !isBossOrAdd(marked)) return false;
+            if (!isBossOrAdd(s.target) && PossibleAttackTargetsValue::PriorityRankOf(s.target) > 0) return false;
+
+            std::vector<Unit*> hostiles;
+            CountHostilesNear(ai, s.bot, 40.0f, &hostiles, true);
+            if (std::none_of(hostiles.begin(), hostiles.end(), [&](Unit* unit)
+                { return unit->GetEntry() == rule.entry && partypos::EngagedByParty(s.bot, unit); })) return false;
+            hostiles.erase(std::remove_if(hostiles.begin(), hostiles.end(), [&](Unit* unit)
+            {
+                return unit->GetEntry() != rule.aoeAdd
+                    || !PossibleAttackTargetsValue::AllowsTarget(unit, s.bot)
+                    || !s.bot->IsWithinLOSInMap(unit, true)
+                    || AttackAction::WaitingForTankThreat(ai, s.bot, unit);
+            }), hostiles.end());
+
+            float const usableRange = partypos::UsableCombatRange(s.bot, s.target,
+                IsMeleeSpec(m->spec) ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
+            Unit* center = nullptr;
+            int bestCount = std::max(2, AoEPack(m)) - 1;
+            float bestDistance = usableRange;
+            for (Unit* unit : hostiles)
+            {
+                float const distance = s.bot->GetDistance(unit);
+                if (distance > usableRange) continue;
+                int const count = std::count_if(hostiles.begin(), hostiles.end(), [unit](Unit* other)
+                    { return unit->IsWithinDistInMap(other, 8.0f); });
+                if (count > bestCount || (center && count == bestCount && distance < bestDistance))
+                {
+                    center = unit;
+                    bestCount = count;
+                    bestDistance = distance;
+                }
+            }
+            if (!center) return false;
+
+            // Cast at the cluster while keeping the victim chosen by target priority.
+            auto const ground = [&](char const* spell)
+            {
+                return !s.moving && TryCastAt(ai, m, s, spell,
+                    center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
+            };
+            switch (s.bot->getClass())
+            {
+                case CLASS_MAGE: return ground("blizzard");
+                case CLASS_HUNTER: return ground("volley");
+                case CLASS_WARLOCK:
+                {
+                    Snapshot seed = s;
+                    seed.target = center;
+                    if (!s.moving && TargetAuraRemain(ai, s.bot, m, "seed of corruption", center) <= 0
+                        && WarlockSeedThreatSafe(ai, m, seed)
+                        && TryCast(ai, m, s, "seed of corruption", center)) return true;
+                    return ground("rain of fire");
+                }
+                case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
+                case CLASS_ROGUE: return TryCastSelf(ai, m, s, "blade flurry");
+                case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
+                case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
+                case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
+                case CLASS_DRUID: return ground("hurricane");
+                default: return false;
+            }
+        }
+        return false;
+    }
+
     static bool TryPriorityFivePreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m)
@@ -18410,7 +18491,8 @@ namespace ai
             bool const mandatory = PossibleAttackTargetsValue::PriorityRankOf(u) >= 5
                 || ai::dpsfsm::policy::IsCuratorFlare(u->GetEntry());
             bool const engaged = IsEngagedHostile(u)
-                || (mandatory && u->IsNonMeleeSpellCasted(false, false, true));
+                || (mandatory && u->IsNonMeleeSpellCasted(false, false, true))
+                || PossibleAttackTargetsValue::IsEngagedFocusSummon(u, bot);
             auto const addRange=encounteradds::Inspect(u);
             bool const encounterUrgent=addRange.urgent && partypos::EngagedByParty(bot,addRange.anchor);
             if (!engaged && dist > kNearRange && !encounterUrgent)
@@ -20139,6 +20221,11 @@ namespace ai
                 {
                     NoteBail(bot, "no-hostiles");
                     return false;
+                }
+                if (TryEncounterAddAoe(ai, m, s))
+                {
+                    ManaLogTick(m, bot);
+                    return true;
                 }
                 // Priority target arbitration already ran before casting/GCD gates.
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；

@@ -116,6 +116,7 @@ namespace ai { namespace spread {
         None = 0,
         MaidenWake = 1,   // Karazhan：忏悔期间坦克去唤醒沉睡治疗
         MurmurBand = 2,   // Shadow Labyrinth：雷暴内圈 / 音爆读条外跑 两状态
+        SpawnAnchor,    // Tank positions the boss at its original spawn.
     };
 
     struct PositionRule
@@ -137,6 +138,7 @@ namespace ai { namespace spread {
         {
             // Karazhan · Maiden of Virtue：唤醒机制无距离参数，entry 即身份。
             { 532u, 16457u, PositionMechanic::MaidenWake, 0.0f, 0.0f, 0.0f, 0.0f, 0u },
+            { 532u, 15688u, PositionMechanic::SpawnAnchor },
             // Shadow Labyrinth · Murmur：25 是 ThunderingStorm::OnCheckTarget 的
             // DIST_CALC_NONE 常量；34 是 33666/38795 的 DBC 半径（运行时读）。
             { 555u, 18708u, PositionMechanic::MurmurBand, 25.0f, 1.0f, 3.0f, 2.0f, 1500u },
@@ -156,6 +158,8 @@ namespace ai { namespace spread {
         bool rangedAddsInRange = false;
         uint32 ignoredGroundSpell = 0;
         uint32 meleeGroundSpell = 0;
+        uint32 aoeAdd = 0;
+        uint32 tankIgnoredTarget = 0;
     };
 
     inline CombatRule const* CombatRules(size_t& count)
@@ -165,6 +169,8 @@ namespace ai { namespace spread {
             // Z is the navigation endpoint observed at this point in the closed-room trial.
             {532u, 16524u, true, Point{-11186.568359375f, -1884.603271484375f, 231.72154235839844f},
              17167u, 100.0f, 29973u, true, 29951u, 29951u},
+            // Demon Chains are skipped by tanks. Fiendish Imps are AoE targets.
+            {532u, 15688u, false, std::nullopt, 0u, 0.0f, 0u, false, 0u, 0u, 17267u, 17248u},
         };
         count = sizeof(rules) / sizeof(rules[0]);
         return rules;

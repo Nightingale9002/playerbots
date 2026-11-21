@@ -354,6 +354,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
     if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::Evocation(target)) return false;
+    // A tank-ignored target cannot acquire tank threat through ordinary bot attacks.
+    if (PossibleAttackTargetsValue::IgnoreModeOf(target) == targetpolicy::IgnoreMode::Tank) return false;
     if (PossibleAttackTargetsValue::NoThreatWait(target)
         && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
     if (!UsesRankedTankCeiling(target) && dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;

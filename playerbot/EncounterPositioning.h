@@ -141,6 +141,40 @@ namespace ai
         // ===================================================================
         namespace mechanics
         {
+            inline bool TickSpawnAnchor(PlayerbotAI* ai, ai::spread::PositionRule const& rule)
+            {
+                Player* bot = ai->GetBot();
+                if (!bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot))
+                    return false;
+
+                auto& store = bot->GetMap()->GetObjectsStore();
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* boss = it->second;
+                    if (!boss || boss->GetEntry() != rule.entry || !boss->IsAlive() || boss->GetVictim() != bot)
+                        continue;
+
+                    ai::spread::Profile profile;
+                    boss->GetRespawnCoord(profile.center.x, profile.center.y, profile.center.z, &profile.tankBearing);
+                    ai::spread::Point seat = profile.center;
+                    if (!boss->IsMoving() && bot->CanReachWithMeleeAttack(boss)
+                        && ai::spread::Distance(ai::spread::At(boss), profile.center) <= profile.bossTolerance)
+                        seat = ai::spread::At(bot);
+                    else
+                    {
+                        float const reach = boss->GetCombinedCombatReach(bot);
+                        seat.x += reach * std::cos(profile.tankBearing);
+                        seat.y += reach * std::sin(profile.tankBearing);
+                    }
+
+                    // The pull and the tank's regular combat rotation share the tick.
+                    static thread_local std::map<uint32, uint32> moveAt, logAt;
+                    uint32 const guid = bot->GetGUIDLow();
+                    DriveBossToPoint(ai, bot, boss, seat, profile, MovementOwner::Mechanic, moveAt[guid], logAt[guid]);
+                    return true;
+                }
+                return false;
+            }
             // 每 bot 的机制状态（两状态机制共用；Maiden 的多人流程另用 Trip 表）。
             struct MechanicState
             {
@@ -1348,6 +1382,9 @@ namespace ai
                         // false = 本 tick 的位置交给 MoveToPartySlotAction（槽位提供方）。
                         owns = false;
                         (void)mechanics::TickMurmurBand(ai, rule);
+                        break;
+                    case ai::spread::PositionMechanic::SpawnAnchor:
+                        owns = mechanics::TickSpawnAnchor(ai, rule);
                         break;
                     default:
                         break;

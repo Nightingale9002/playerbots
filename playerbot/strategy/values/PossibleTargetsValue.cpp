@@ -128,7 +128,8 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
         // enemy already attacking this party. Knockback/charge can move the
         // formation center out of range while the encounter is still active.
         if (!partypos::EngagedByParty(player, target)
-            && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target))
+            && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target)
+            && !PossibleAttackTargetsValue::IsEngagedFocusSummon(target, player))
             return false;
 
         return true;

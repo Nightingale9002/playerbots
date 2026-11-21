@@ -31,6 +31,7 @@ namespace ai
         // [aggro 2026-10-17 站长口径] 共享的"交战"判定：这只怪是否已经在打人（自己/队友/盟友）。
         //   坦克与 DPS 两条选目标链都用它当第一判据，避免两处口径漂移。
         static bool IsEngagedAttacker(Unit* target, Player* bot);
+        static bool IsEngagedFocusSummon(Unit* target, Player* bot);
         // [aggro 2026-10-17 站长口径] "威胁更高的怪"判据（站长："实际上更应该强调的是高威胁技能，
         //   比如加血、击晕、召唤等，其中有些是可以打断的，我们可以用'有高威胁技能'作为高威胁怪物的
         //   判断规则"）：

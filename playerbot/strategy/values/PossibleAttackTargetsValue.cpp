@@ -782,6 +782,18 @@ bool PossibleAttackTargetsValue::IsEngagedAttacker(Unit* target, Player* bot)
     return !sServerFacade.IsHostileTo(bot, victim);
 }
 
+bool PossibleAttackTargetsValue::IsEngagedFocusSummon(Unit* target, Player* bot)
+{
+    if (!target || !bot || !target->IsInWorld() || !bot->IsInWorld()) return false;
+    ObjectGuid const spawner = target->GetSpawnerGuid();
+    if (!spawner.IsCreature()) return false;
+
+    Map* map = bot->GetMap();
+    if ((!map->IsDungeon() && !map->IsRaid()) || !target->IsInMap(bot)) return false;
+    if (!IsSkullMarked(target, bot) && PriorityRankOf(target) < 5) return false;
+    return partypos::EngagedByParty(bot, map->GetCreature(spawner));
+}
+
 // [aggro 2026-10-17 站长口径] 门禁只对"副本/团本 + 非坦克 + 队里有活着的坦克"生效。
 //   野外、纯机器人小队（没坦克）、坦克自己（自己就是坦克）一律不限制 —— 与
 //   AttackAction::IsWaitingForTankThreat() 和 WaitForAttackStrategy::ShouldWait() 的口径一致。
@@ -1034,9 +1046,18 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
         return targetpolicy::IgnoreMode::None;
 
     LoadPriorityTargets();
-    std::scoped_lock lock(priorityMutex);
-    auto const found = ignoreByEntry.find(target->GetEntry());
-    return found == ignoreByEntry.end() ? targetpolicy::IgnoreMode::None : found->second;
+    {
+        std::scoped_lock lock(priorityMutex);
+        auto const found = ignoreByEntry.find(target->GetEntry());
+        if (found != ignoreByEntry.end()) return found->second;
+    }
+
+    size_t count = 0;
+    auto const* rules = spread::CombatRules(count);
+    for (size_t i = 0; i < count; ++i)
+        if (rules[i].tankIgnoredTarget && rules[i].tankIgnoredTarget == target->GetEntry()
+            && rules[i].mapId == target->GetMapId()) return targetpolicy::IgnoreMode::Tank;
+    return targetpolicy::IgnoreMode::None;
 }
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
