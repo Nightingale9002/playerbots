@@ -471,25 +471,22 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         {
             SpellAuraHolder const* holder = pair.second;
             SpellEntry const* aura = holder->GetSpellProto();
+            bool const thorngrinHellfire = aura->Id == 34659 || aura->Id == 39131;
             float radius = 0.0f;
             for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
             {
                 bool const hitProc = aura->EffectApplyAuraName[effect] == SPELL_AURA_PROC_TRIGGER_SPELL;
-                bool const periodic = aura->EffectApplyAuraName[effect] == SPELL_AURA_PERIODIC_TRIGGER_SPELL;
-                Aura const* activeAura = holder->GetAuraByEffectIndex(SpellEffectIndex(effect));
-                if (!activeAura || (!hitProc && !periodic))
+                if (!holder->GetAuraByEffectIndex(SpellEffectIndex(effect))
+                    || (!hitProc && aura->EffectApplyAuraName[effect] != SPELL_AURA_PERIODIC_TRIGGER_SPELL))
                     continue;
                 SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[effect]);
                 if (!damage) continue;
-                // PickTargetsForSpellTrigger uses effect 0 to resolve the caster and the destination.
-                bool const aimsAtOwner = periodic && activeAura->GetTriggerTarget() == enemy
-                    && damage->EffectImplicitTargetA[EFFECT_INDEX_0] == TARGET_LOCATION_CASTER_DEST;
                 for (uint8 hit = 0; hit < MAX_EFFECT_INDEX; ++hit)
                 {
                     bool const atSource = damage->EffectImplicitTargetA[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC
                         || damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
-                    // Hellfire and similar ticks enumerate enemies around the caster's destination.
-                    bool const atCasterDestination = aimsAtOwner
+                    // Thorngrin's Hellfire ticks use the caster's location as the destination.
+                    bool const atHellfireCenter = thorngrinHellfire && !hitProc
                         && damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_DEST
                         && damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
                     bool const hurts = damage->Effect[hit] == SPELL_EFFECT_SCHOOL_DAMAGE
@@ -504,7 +501,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     // resolves its source to the caster (36583 uses targets 63/16).
                     bool const casterSource = damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_SRC
                         || damage->EffectImplicitTargetB[hit] == TARGET_LOCATION_CASTER_SRC;
-                    if ((!atSource && !atCasterDestination) || (hitProc && !casterSource) || !hurts
+                    if ((!atSource && !atHellfireCenter) || (hitProc && !casterSource) || !hurts
                         || IsPositiveEffect(damage, SpellEffectIndex(hit)))
                         continue;
                     if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
