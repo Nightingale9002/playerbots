@@ -118,6 +118,28 @@ namespace
     }
 }
 
+void MoveAwayFromHazard::StopObsoleteAuraEscape()
+{
+    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
+    if (lastMove.hazardEscapeAuraSource.IsEmpty())
+        return;
+
+    if (!bot->movespline->Finalized() && lastMove.hazardEscapeSpline == bot->movespline->GetId())
+    {
+        hazard::Hazard aura;
+        aura.kind = hazard::HazardKind::SelfAuraAoe;
+        aura.source = lastMove.hazardEscapeAuraSource;
+        aura.spell = lastMove.hazardEscapeAuraSpell;
+        if (hazard::Dodges(bot, aura))
+            return;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Escape);
+        if (!bot->movespline->Finalized() && lastMove.hazardEscapeSpline == bot->movespline->GetId())
+            return;
+    }
+    lastMove.hazardEscapeAuraSource.Clear();
+    lastMove.hazardEscapeAuraSpell = 0;
+}
+
 bool MoveAwayFromHazard::Execute(Event& event)
 {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
@@ -165,6 +187,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 ai->StopMoving();
             }
             lastMove.hazardEscapeSpline = 0;
+            lastMove.hazardEscapeAuraSource.Clear();
+            lastMove.hazardEscapeAuraSpell = 0;
 
             // Every direction must leave the floor hazard without entering an idle
             // hostile's aggro radius. A rejected path advances to the next direction.
@@ -211,6 +235,11 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                                     if (bot->movespline->Finalized()) return false;
                                     lastMove.hazardEscapeSpline = bot->movespline->GetId();
+                                    if (closestHazard->info.kind == hazard::HazardKind::SelfAuraAoe)
+                                    {
+                                        lastMove.hazardEscapeAuraSource = closestHazard->info.source;
+                                        lastMove.hazardEscapeAuraSpell = closestHazard->info.spell;
+                                    }
                                     if (!IsReaction()) WaitForReach(path);
                                     return true;
                                 }

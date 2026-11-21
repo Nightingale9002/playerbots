@@ -11,6 +11,7 @@ namespace ai
         MoveAwayFromHazard(PlayerbotAI* ai, std::string name = "move away from hazard") : MovementAction(ai, name) {}
         bool Execute(Event& event) override;
         bool isPossible() override;
+        void StopObsoleteAuraEscape();
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "move away from hazard"; }

@@ -23,6 +23,8 @@ namespace ai
             lastMoveShort = other.lastMoveShort;
             nextTeleport = other.nextTeleport;
             hazardEscapeSpline = other.hazardEscapeSpline;
+            hazardEscapeAuraSource = other.hazardEscapeAuraSource;
+            hazardEscapeAuraSpell = other.hazardEscapeAuraSpell;
             moveEvent = Event();
         }
 
@@ -36,6 +38,8 @@ namespace ai
             lastMoveShort = WorldPosition();
             nextTeleport = 0;
             hazardEscapeSpline = 0;
+            hazardEscapeAuraSource.Clear();
+            hazardEscapeAuraSpell = 0;
             moveEvent = Event();
         }
 
@@ -57,6 +61,8 @@ namespace ai
         WorldPosition lastMoveShort;
         time_t nextTeleport;
         uint32 hazardEscapeSpline;
+        ObjectGuid hazardEscapeAuraSource;
+        uint32 hazardEscapeAuraSpell;
         Event moveEvent;
     };
 

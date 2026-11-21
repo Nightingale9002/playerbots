@@ -67,7 +67,7 @@ namespace hazard
 
     // ---- 角色 / 半径 / 判定 ------------------------------------------------
     uint8 RoleMask(Player* bot);                                   // 只返回一个角色位
-    uint8 EffectiveDodgeRoles(Player* bot, Hazard const& hazard);  // tank soak 挂在这里
+    uint8 EffectiveDodgeRoles(Player* bot, Hazard const& hazard);  // 0 means no role needs to dodge
     bool  Dodges(Player* bot, Hazard const& hazard);               // 只管角色，不看几何
     float Reach(Hazard const& hazard);                             // 半径 + kind 对应余量
     bool  HazardBlocks(Player* bot, Hazard const& hazard, float x, float y, float z);

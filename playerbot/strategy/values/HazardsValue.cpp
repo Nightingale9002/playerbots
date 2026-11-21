@@ -3,6 +3,7 @@
 #include "HazardsValue.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
+#include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
 //   收集器需要 PartyPositionCoordinator / CastAvoidance / AuraHazardRules 的既有实现，
@@ -238,6 +239,22 @@ namespace hazard
             return ai ? ai->GetUnit(value.source) : nullptr;
         }
 
+        bool CanChaseTank(Unit* source, Player* tank)
+        {
+            // Mirror the movement restrictions of the native chase generator.
+            if (!source->IsCreature() || source->GetVictim() != tank || source->IsImmobilizedState()
+                || source->hasUnitState(UNIT_STAT_NOT_MOVE | UNIT_STAT_NO_COMBAT_MOVEMENT)
+                || source->IsNonMeleeSpellCasted(false, false, true, true))
+                return false;
+
+            MovementGenerator const* movement = source->GetMotionMaster()->GetCurrent();
+            if (!movement || movement->GetMovementGeneratorType() != CHASE_MOTION_TYPE)
+                return false;
+
+            auto const* chase = static_cast<ChaseMovementGenerator const*>(movement);
+            return chase->GetCurrentTarget() == tank && chase->IsReachable();
+        }
+
         bool FrontConeBlocks(Player* bot, Hazard const& value, Unit* source, float x, float y)
         {
             (void)bot;
@@ -272,17 +289,25 @@ namespace hazard
 
     uint8 EffectiveDodgeRoles(Player* bot, Hazard const& value)
     {
-        // [step 1] 行为等价：可见角色 == 注册时声明；任何来源都不做额外豁免。
-        (void)bot;
-        return value.dodgeRoles;
+        uint8 const roles = value.dodgeRoles ? value.dodgeRoles : uint8(DODGE_ALL);
+        if (value.kind != HazardKind::SelfAuraAoe)
+            return roles;
+
+        Unit* source = SourceUnit(bot, value);
+        if (!source || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(bot)
+            || !source->HasAura(value.spell))
+            return 0;
+
+        // The aura moves with its owner. Backing up from a creature that
+        // chases this tank just moves the same danger circle with the tank.
+        if ((roles & DODGE_TANK) && PlayerbotAI::IsTank(bot) && CanChaseTank(source, bot))
+            return roles & ~DODGE_TANK;
+        return roles;
     }
 
     bool Dodges(Player* bot, Hazard const& value)
     {
-        uint8 const roles = EffectiveDodgeRoles(bot, value);
-        if (!roles)                       // 未设 = 全部角色都要躲（保持现状）
-            return true;
-        return (roles & RoleMask(bot)) != 0;
+        return (EffectiveDodgeRoles(bot, value) & RoleMask(bot)) != 0;
     }
 
     float Reach(Hazard const& value)

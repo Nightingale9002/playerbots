@@ -36,6 +36,69 @@ namespace
         float range;
     };
 
+    bool IsCasterCenteredDamage(SpellEntry const& damage, SpellEffectIndex effect, bool periodic)
+    {
+        uint32 const targetA = damage.EffectImplicitTargetA[effect];
+        uint32 const targetB = damage.EffectImplicitTargetB[effect];
+        auto const targets = [&](uint32 target) { return targetA == target || targetB == target; };
+
+        bool const atSource = targets(TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC);
+        bool const setsCasterSource = targets(TARGET_LOCATION_CASTER_SRC);
+        if (!periodic)
+        {
+            // A hit proc can inherit the melee victim as its source.
+            if (!atSource || !setsCasterSource)
+                return false;
+        }
+        else
+        {
+            // Periodic casting clears the inherited target for a caster-centred destination.
+            // A destination supplied by an enemy or a channel target can move independently.
+            bool const atCasterDestination = damage.EffectImplicitTargetA[EFFECT_INDEX_0] == TARGET_LOCATION_CASTER_DEST
+                && targetA == TARGET_LOCATION_CASTER_DEST && targetB == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
+            bool const inCasterRange = targets(TARGET_ENUM_UNITS_ENEMY_WITHIN_CASTER_RANGE);
+            uint32 const firstTarget = damage.EffectImplicitTargetA[EFFECT_INDEX_0];
+            bool const usesChannelOrVictim = firstTarget == TARGET_UNIT_ENEMY || firstTarget == TARGET_UNIT
+                || firstTarget == TARGET_LOCATION_UNIT_RANDOM_SIDE || firstTarget == TARGET_UNIT_CHANNEL_TARGET
+                || firstTarget == TARGET_LOCATION_CHANNEL_TARGET_DEST;
+            if (usesChannelOrVictim || !(atSource || atCasterDestination || inCasterRange))
+                return false;
+        }
+
+        uint32 const effectType = damage.Effect[effect];
+        return (effectType == SPELL_EFFECT_SCHOOL_DAMAGE
+            || effectType == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+            || effectType == SPELL_EFFECT_WEAPON_DAMAGE
+            || effectType == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
+            || effectType == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
+            || (effectType == SPELL_EFFECT_APPLY_AURA && damage.EffectApplyAuraName[effect] == SPELL_AURA_PERIODIC_DAMAGE))
+            && !IsPositiveEffect(&damage, effect);
+    }
+
+    float ActiveSelfAuraDamageRadius(Unit* enemy, SpellAuraHolder const& holder)
+    {
+        SpellEntry const* aura = holder.GetSpellProto();
+        float radius = 0.0f;
+        for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
+        {
+            uint32 const auraType = aura->EffectApplyAuraName[index];
+            bool const periodic = auraType == SPELL_AURA_PERIODIC_TRIGGER_SPELL
+                || auraType == SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE;
+            Aura const* active = holder.GetAuraByEffectIndex(SpellEffectIndex(index));
+            if (!active || (!periodic && auraType != SPELL_AURA_PROC_TRIGGER_SPELL)
+                || (periodic && (!active->GetCasterGuid() || active->GetTriggerTarget() != enemy)))
+                continue;
+
+            SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[index]);
+            if (!damage) continue;
+            for (uint8 hit = 0; hit < MAX_EFFECT_INDEX; ++hit)
+                if (IsCasterCenteredDamage(*damage, SpellEffectIndex(hit), periodic))
+                    if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
+                        radius = std::max(radius, GetSpellRadius(entry));
+        }
+        return radius;
+    }
+
     struct HostileAoeCircle
     {
         WorldLocation center;
@@ -471,43 +534,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         {
             SpellAuraHolder const* holder = pair.second;
             SpellEntry const* aura = holder->GetSpellProto();
-            bool const thorngrinHellfire = aura->Id == 34659 || aura->Id == 39131;
-            float radius = 0.0f;
-            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-            {
-                bool const hitProc = aura->EffectApplyAuraName[effect] == SPELL_AURA_PROC_TRIGGER_SPELL;
-                if (!holder->GetAuraByEffectIndex(SpellEffectIndex(effect))
-                    || (!hitProc && aura->EffectApplyAuraName[effect] != SPELL_AURA_PERIODIC_TRIGGER_SPELL))
-                    continue;
-                SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[effect]);
-                if (!damage) continue;
-                for (uint8 hit = 0; hit < MAX_EFFECT_INDEX; ++hit)
-                {
-                    bool const atSource = damage->EffectImplicitTargetA[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC
-                        || damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
-                    // Thorngrin's Hellfire ticks use the caster's location as the destination.
-                    bool const atHellfireCenter = thorngrinHellfire && !hitProc
-                        && damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_DEST
-                        && damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
-                    bool const hurts = damage->Effect[hit] == SPELL_EFFECT_SCHOOL_DAMAGE
-                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
-                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE
-                        || damage->Effect[hit] == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
-                        || damage->Effect[hit] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
-                        || (damage->Effect[hit] == SPELL_EFFECT_APPLY_AURA
-                            && damage->EffectApplyAuraName[hit] == SPELL_AURA_PERIODIC_DAMAGE);
-                    // Procs may inherit the melee victim as their target/source.
-                    // Only anchor them to the aura owner when the spell explicitly
-                    // resolves its source to the caster (36583 uses targets 63/16).
-                    bool const casterSource = damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_SRC
-                        || damage->EffectImplicitTargetB[hit] == TARGET_LOCATION_CASTER_SRC;
-                    if ((!atSource && !atHellfireCenter) || (hitProc && !casterSource) || !hurts
-                        || IsPositiveEffect(damage, SpellEffectIndex(hit)))
-                        continue;
-                    if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
-                        radius = std::max(radius, GetSpellRadius(entry));
-                }
-            }
+            float const radius = ActiveSelfAuraDamageRadius(enemy, *holder);
             if (radius <= 0.0f) continue;
             // [统一危险模型 2026-11-20] 这是"怪身上的自光环 AoE"（Disease Cloud/Whirlwind 这类）：
             //   kind=SelfAuraAoe 且 spell=光环 id —— 坦克 soak 规则只对这一条生效。

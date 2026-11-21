@@ -243,10 +243,11 @@ namespace ai { namespace pullback
             auto const hazards = ai->GetAiObjectContext()->GetValue<std::list<HazardPosition>>("hazards")->Get();
             for (auto const& hazard : hazards)
             {
-                if (hazard.first.getMapId() != bot->GetMapId()) continue;
+                if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info))
+                    continue;
                 for (size_t i = 1; i < path.size(); ++i)
                     if (!pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y, path[i].x, path[i].y,
-                        hazard.first.getX(), hazard.first.getY(), partypos::HazardAvoidanceRadius(bot, hazard.second)))
+                        hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
                         return false;
             }
             return true;

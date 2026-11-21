@@ -19490,9 +19490,10 @@ namespace ai
         if (bot->IsInCombat())
         {
             HostileAoeValue::RegisterHostileAoeHazards(ai, true);
+            MoveAwayFromHazard escape(ai);
+            escape.StopObsoleteAuraEscape();
             if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             {
-                MoveAwayFromHazard escape(ai);
                 escape.SetReaction(true);
                 Event escapeEvent;
                 if (escape.isPossible() && escape.Execute(escapeEvent))
