@@ -471,6 +471,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         {
             SpellAuraHolder const* holder = pair.second;
             SpellEntry const* aura = holder->GetSpellProto();
+            bool const thorngrinHellfire = aura->Id == 34659 || aura->Id == 39131;
             float radius = 0.0f;
             for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
             {
@@ -484,6 +485,10 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                 {
                     bool const atSource = damage->EffectImplicitTargetA[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC
                         || damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
+                    // Thorngrin's Hellfire ticks use the caster's location as the destination.
+                    bool const atHellfireCenter = thorngrinHellfire && !hitProc
+                        && damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_DEST
+                        && damage->EffectImplicitTargetB[hit] == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
                     bool const hurts = damage->Effect[hit] == SPELL_EFFECT_SCHOOL_DAMAGE
                         || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
                         || damage->Effect[hit] == SPELL_EFFECT_WEAPON_DAMAGE
@@ -496,7 +501,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     // resolves its source to the caster (36583 uses targets 63/16).
                     bool const casterSource = damage->EffectImplicitTargetA[hit] == TARGET_LOCATION_CASTER_SRC
                         || damage->EffectImplicitTargetB[hit] == TARGET_LOCATION_CASTER_SRC;
-                    if (!atSource || (hitProc && !casterSource) || !hurts
+                    if ((!atSource && !atHellfireCenter) || (hitProc && !casterSource) || !hurts
                         || IsPositiveEffect(damage, SpellEffectIndex(hit)))
                         continue;
                     if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[hit]))
