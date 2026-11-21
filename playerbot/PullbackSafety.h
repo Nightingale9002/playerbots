@@ -96,5 +96,6 @@ namespace ai { namespace pullback
     // A nonempty output is the exact checked path and must be executed without rewriting.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr);
     bool Tick(PlayerbotAI* ai);
 } }

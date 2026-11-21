@@ -24,13 +24,18 @@ namespace
     bool NeedsPullPosition(PlayerbotAI* ai, PullStrategy* pull, Unit* target)
     {
         Player* bot = ai->GetBot();
-        float const distance = bot->GetDistance(target);
-        if (distance > pull->GetRange() || !bot->IsWithinLOSInMap(target, true))
+        if (!bot->IsWithinLOSInMap(target, true))
             return true;
-        if (!pull->HasPendingManualPull() || pull->IsCloseBossPull(target))
-            return false;
-        float maximum, minimum;
-        return ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum) && distance < minimum;
+        if (pull->IsCloseBossPull(target))
+            return bot->GetDistance(target) > pull->GetRange();
+
+        float maximum = 0.0f, minimum = 0.0f;
+        if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum) || maximum <= 0.0f)
+            return bot->GetDistance(target) > pull->GetRange();
+
+        float const distance = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
+        return distance > maximum || (pull->HasPendingManualPull() && minimum > 0.0f
+            && distance < minimum);
     }
 }
 
@@ -55,8 +60,11 @@ bool ReachPullAction::Execute(Event& event)
     if (!target) return false;
     float maximum = pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
-    ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum);
-    float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+    bool const spellRange = !pull->IsCloseBossPull()
+        && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum) && spellMaximum > 0.0f;
+    if (spellRange) maximum = spellMaximum;
+    float const bounds = spellRange ? bot->GetCombatReach() + target->GetCombatReach()
+        : bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
     // Pull with the ranged opening, even when the puller is a melee tank. In
     // particular, never hand this to ChaseTo's melee-only range calculation.
     float x, y, z;
@@ -473,17 +481,23 @@ bool PullAction::Execute(Event& event)
         if (target)
         {
             // Check if we are on pull range
-            const float distanceToTarget = target->GetDistance(bot);
-            if (distanceToTarget <= strategy->GetRange()
-                && (!strategy->HasPendingManualPull() || !NeedsPullPosition(ai, strategy, target)))
+            bool const manual = strategy->HasPendingManualPull();
+            bool const atPullRange = manual ? !NeedsPullPosition(ai, strategy, target)
+                : target->GetDistance(bot) <= strategy->GetRange();
+            if (atPullRange)
             {
                 if (sServerFacade.isMoving(bot))
                 {
                     // Force stop
                     strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 1);
                     ai->StopMoving();
-                    strategy->RequestPull(target, false);
-                    return false;
+                    if (!manual)
+                    {
+                        strategy->RequestPull(target, false);
+                        return false;
+                    }
+                    if (sServerFacade.isMoving(bot))
+                        return false;
                 }
 
                 std::string actionName = strategy->GetPullActionName();
@@ -522,7 +536,11 @@ bool PullAction::Execute(Event& event)
             else
             {
                 strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 2);
-                // Retry the reach pull action
+                if (manual)
+                {
+                    ReachPullAction reach(ai);
+                    return reach.Execute(event);
+                }
                 strategy->RequestPull(target, false);
             }
         }

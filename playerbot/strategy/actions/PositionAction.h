@@ -59,6 +59,7 @@ namespace ai
     {
     public:
         ReturnToPullPositionAction(PlayerbotAI* ai) : MoveToPositionAction(ai, "return to pull position", "pull") {}
+        bool Execute(Event& event) override;
         virtual bool isPossible() override;
     };
 }

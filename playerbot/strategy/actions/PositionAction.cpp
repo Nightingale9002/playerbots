@@ -236,8 +236,14 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
             { finish("unsafe-path"); return false; }
         previousX = point.x; previousY = point.y;
     }
+    std::vector<ai::pullback::Point> route;
+    for (auto const& point : path.getPath())
+        route.push_back({point.x, point.y, point.z});
+    if (!ai::pullback::PathAllowed(bot, route))
+    { finish("unsafe-path"); return false; }
     bot->InterruptNonMeleeSpells(false);
-    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+    if (!ai::pullback::MoveFacingEnemy(bot, route))
+        return false;
     return true;
 }
 
@@ -352,6 +358,34 @@ bool ReturnToStayPositionAction::isPossible()
     }
 
     return false;
+}
+
+bool ReturnToPullPositionAction::Execute(Event& event)
+{
+    if (ai::pullback::Active(bot) || !PlayerbotAI::IsTank(bot))
+        return MoveToPositionAction::Execute(event);
+
+    PullStrategy* pull = PullStrategy::Get(ai);
+    Unit* target = pull ? pull->GetTarget() : nullptr;
+    PositionEntry point = AI_VALUE(PositionMap&, "position")["pull"];
+    if (!target || !point.isSet() || bot->GetDistance(point.x, point.y, point.z) <= ai->GetRange("follow"))
+        return false;
+
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Pullback);
+    if (!ai->CanMove() || !bot->GetMotionMaster()->CanChangeMovement())
+        return false;
+    PathFinder path(bot);
+    if (!path.calculate(point.x, point.y, point.z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+        return false;
+    auto const& points = path.getPath();
+    if (points.size() < 2 || (points.back() - G3D::Vector3(point.x, point.y, point.z)).squaredLength() > 1.0f)
+        return false;
+    std::vector<ai::pullback::Point> route;
+    for (auto const& node : points)
+        route.push_back({node.x, node.y, node.z});
+    if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z))
+        return false;
+    return ai::pullback::MoveFacingEnemy(bot, route, target);
 }
 
 bool ReturnToPullPositionAction::isPossible()

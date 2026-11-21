@@ -7,6 +7,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Movement/MoveSpline.h"
+#include "Movement/MoveSplineInit.h"
 #include "MotionGenerators/PathFinder.h"
 #include "MotionGenerators/WaypointManager.h"
 #include "MotionGenerators/WaypointMovementGenerator.h"
@@ -434,6 +435,52 @@ namespace ai { namespace pullback
         return (!state || (state->scanned && state->routesKnown))
             && Clear({end.x, end.y, end.z}, obstacles) && RouteSafe(bot, path, obstacles, false);
     }
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred)
+    {
+        if (!tank || !tank->IsInWorld() || tank->GetTransport() || points.size() < 2)
+            return false;
+
+        auto const attackingTank = [tank](Unit* enemy)
+        {
+            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(tank)
+                && enemy->GetVictim() == tank;
+        };
+        Unit* enemy = attackingTank(preferred) ? preferred : tank->GetVictim();
+        if (!attackingTank(enemy))
+        {
+            enemy = nullptr;
+            for (Unit* attacker : tank->getAttackers())
+                if (attackingTank(attacker) && (!enemy || tank->GetDistance(attacker) < tank->GetDistance(enemy)))
+                    enemy = attacker;
+        }
+        if (!enemy)
+            return false;
+
+        auto& motion = *tank->GetMotionMaster();
+        if (!motion.CanChangeMovement()) return false;
+        auto const& destination = points.back();
+        if (!tank->movespline->Finalized() && tank->movespline->isFacingTarget()
+            && tank->movespline->GetFacing().target == enemy->GetObjectGuid().GetRawValue()
+            && (tank->movespline->FinalDestination() - G3D::Vector3(destination.x, destination.y, destination.z)).squaredLength() < 0.25f)
+            return true;
+
+        Movement::PointsArray path;
+        for (Point const& point : points)
+            path.emplace_back(point.x, point.y, point.z);
+        motion.Clear(false, true);
+        motion.MoveIdle();
+        tank->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+
+        Movement::MoveSplineInit movement(*tank);
+        movement.MovebyPath(path);
+        movement.SetFacing(enemy);
+        movement.SetWalk(true);
+        movement.SetVelocity(tank->GetSpeed(MOVE_RUN_BACK));
+        if (!movement.Launch()) return false;
+        motion.AdoptBotSpline();
+        return true;
+    }
+
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -565,7 +612,13 @@ namespace ai { namespace pullback
         bot->InterruptNonMeleeSpells(false);
         own.escapePath.clear();
         for (auto const& point : path) own.escapePath.push_back({point.x, point.y, point.z});
-        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (bot == owner)
+        {
+            if (!MoveFacingEnemy(bot, own.escapePath, ai->GetUnit(ObjectGuid(state.target))))
+                return false;
+        }
+        else
+            bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         if (bot->movespline->Finalized() || !bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback)) return false;
         own.spline = bot->movespline->GetId();
         own.checked = state.scanned;
