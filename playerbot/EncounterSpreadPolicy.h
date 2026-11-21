@@ -159,7 +159,6 @@ namespace ai { namespace spread {
         uint32 ignoredGroundSpell = 0;
         uint32 meleeGroundSpell = 0;
         uint32 aoeAdd = 0;
-        uint32 tankIgnoredTarget = 0;
     };
 
     inline CombatRule const* CombatRules(size_t& count)
@@ -169,8 +168,8 @@ namespace ai { namespace spread {
             // Z is the navigation endpoint observed at this point in the closed-room trial.
             {532u, 16524u, true, Point{-11186.568359375f, -1884.603271484375f, 231.72154235839844f},
              17167u, 100.0f, 29973u, true, 29951u, 29951u},
-            // Demon Chains are skipped by tanks. Fiendish Imps are AoE targets.
-            {532u, 15688u, false, std::nullopt, 0u, 0.0f, 0u, false, 0u, 0u, 17267u, 17248u},
+            // Fiendish Imps are AoE targets.
+            {532u, 15688u, false, std::nullopt, 0u, 0.0f, 0u, false, 0u, 0u, 17267u},
         };
         count = sizeof(rules) / sizeof(rules[0]);
         return rules;

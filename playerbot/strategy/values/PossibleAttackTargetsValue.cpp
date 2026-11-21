@@ -13,6 +13,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/WorldPosition.h"
 #include "playerbot/DungeonRoute.h"
+#include "AI/BaseAI/UnitAI.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -1052,11 +1053,10 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
         if (found != ignoreByEntry.end()) return found->second;
     }
 
-    size_t count = 0;
-    auto const* rules = spread::CombatRules(count);
-    for (size_t i = 0; i < count; ++i)
-        if (rules[i].tankIgnoredTarget && rules[i].tankIgnoredTarget == target->GetEntry()
-            && rules[i].mapId == target->GetMapId()) return targetpolicy::IgnoreMode::Tank;
+    UnitAI const* targetAI = target->AI();
+    if (targetAI && targetAI->HasReactState(REACT_PASSIVE)
+        && !target->GetVictim() && !target->IsPlayerControlled())
+        return targetpolicy::IgnoreMode::Tank;
     return targetpolicy::IgnoreMode::None;
 }
 

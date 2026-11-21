@@ -1566,7 +1566,7 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     std::string const label = "ignore: " + std::string(creature->GetName()) + " (entry "
         + std::to_string(creature->GetEntry()) + ") ";
     if (param.empty())
-        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0..2>   0=清除 1=坦克跳过 2=全体跳过"};
+        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0..2>   0=恢复默认 1=坦克跳过 / DPS免等仇恨 2=全体跳过"};
     if (param.size() != 1 || param[0] < '0' || param[0] > '2')
         return {"ignore: 参数必须是 0、1 或 2"};
 
@@ -1576,6 +1576,8 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
 
     sLog.outError("[BOTCMD] .bot ignore entry=%u name=%s %u -> %u by %s (gmlevel=%u)",
         creature->GetEntry(), creature->GetName(), unsigned(oldMode), mode, master->GetName(), uint32(security));
+    if (mode == 0)
+        return {label + "已恢复默认，当前档位 " + std::to_string(unsigned(PossibleAttackTargetsValue::IgnoreModeOf(creature)))};
     return {label + std::to_string(unsigned(oldMode)) + " -> " + std::to_string(mode)};
 }
 
