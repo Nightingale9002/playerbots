@@ -60,10 +60,9 @@ namespace ai
 
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(attacker, bot);
             bool const current = bot->GetVictim() == attacker;
-            // Valid skull first, then tier. At equal priority retain the
-            // admitted current target, not the one that just moved 0.6yd closer.
-            bool const better = !result || (skull != resultSkull ? skull
-                : tier != resultTier ? tier > resultTier
+            // Priority first, then skull and the current admitted target.
+            bool const better = !result || (tier != resultTier ? tier > resultTier
+                : skull != resultSkull ? skull
                 : current != resultCurrent ? current
                 : IsBetter(tier, melee, distance, threat, health));
             if (better)

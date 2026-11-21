@@ -3143,7 +3143,7 @@ bool DungeonTankEngageAction::Execute(Event& event)
 }
 
 
-// [2026-10-25 站长口径] 控制模式：每个有 CC 的职业控一只高威胁怪，**不重复**；排除 priority 5；
+// [2026-10-25 站长口径] 控制模式：每个有 CC 的职业控一只高威胁怪，**不重复**；
 //   坦克不参与（坦克负责把怪拉离被控目标）。
 bool DungeonCcCastAction::Execute(Event& event)
 {
@@ -3164,7 +3164,7 @@ bool DungeonCcCastAction::Execute(Event& event)
     if (!spellId)
         return false;
 
-    // 收集本队战斗中的敌对活怪（排除 priority 5 / 已到 / 已分配），按威胁等级 + 距离排序
+    // 收集本队战斗中的敌对活怪（排除已分配的目标），按距离排序
     struct Cand { Creature* c; int tier; float dist; };
     std::vector<Cand> cands;
     std::set<ObjectGuid> seen;
@@ -3184,8 +3184,7 @@ bool DungeonCcCastAction::Execute(Event& event)
             if (c->IsCritter() || (!bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c,bot)))
                 continue;
             int const tier = PossibleAttackTargetsValue::ThreatTier(c, bot);
-            if (tier >= 5)                                  // priority 5：优先击杀，不控
-                continue;
+
             float const d = bot->GetDistance(c);
             if (d > 28.0f || d < 2.0f)                      // 太远控不到、太近控了也在挨打
                 continue;
@@ -3207,8 +3206,6 @@ bool DungeonCcCastAction::Execute(Event& event)
     // 威胁最高优先；同级取近的
     std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b)
     {
-        if (a.tier != b.tier)
-            return a.tier > b.tier;
         return a.dist < b.dist;
     });
 

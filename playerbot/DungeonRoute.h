@@ -1829,7 +1829,7 @@ namespace dungeonroute
     }
 
     // [2026-10-25 站长口径] **坦克的"集火目标"**：坦克对它堆高仇恨，全队打它，杀一个减一个。
-    //   选法：priority 5（Legionnaire）优先 > 血量最少的精英 > 最近的。
+    //   先比较击杀档位，同档先打低血量目标。
     inline Creature* FindTankFocusTarget(Player* bot)
     {
         if (!bot || !bot->GetMap())
@@ -1855,10 +1855,10 @@ namespace dungeonroute
                 Creature* c = static_cast<Creature*>(a);
                 if (c->IsCritter() || !bot->CanAttack(c))
                     continue;
-                bool const prio5 = (PossibleAttackTargetsValue::ThreatTier(c, bot) >= 5);
+                int const tier = PossibleAttackTargetsValue::ThreatTier(c, bot);
+                if (tier < 0) continue;
                 float const hpPct = c->GetMaxHealth() ? float(c->GetHealth()) * 100.0f / float(c->GetMaxHealth()) : 100.0f;
-                // 分数：priority5 压倒一切（+1000），其次血量越低越优先（0~100）
-                float const score = (prio5 ? 1000.0f : 0.0f) + (100.0f - hpPct);
+                float const score = float(tier) * 101.0f + (100.0f - hpPct);
                 if (score > bestScore)
                 {
                     bestScore = score;

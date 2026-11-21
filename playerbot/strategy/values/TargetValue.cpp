@@ -35,6 +35,8 @@ Unit* TargetValue::FindTarget(FindTargetStrategy* strategy)
 
 bool FindNonCcTargetStrategy::IsCcTarget(Unit* attacker)
 {
+    if (PossibleAttackTargetsValue::IsCcMarked(attacker, ai->GetBot()))
+        return PossibleAttackTargetsValue::ProtectStar(attacker, ai->GetBot());
     Group* group = ai->GetBot()->GetGroup();
     if (group)
     {

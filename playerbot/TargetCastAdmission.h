@@ -60,13 +60,16 @@ namespace ai { namespace targetadmission {
             }
             if (!allowed) return false;
         }
-        if (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
-            PlayerbotAI::IsTank(bot), direct || taunt)) return false;
+        auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
+        bool const star = PossibleAttackTargetsValue::ProtectStar(target, bot);
+        if (star && (damage || taunt)) return false;
+        if (!targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
+            && !(star && !damage && !taunt && ignore != targetpolicy::IgnoreMode::All)) return false;
         if (wizardofoz::ReservedLion(bot, target))
             return wizardofoz::AssignedFear(bot, caster, spell, target);
         if (damage && !operalovers::AllowsDamage(bot, target)) return false;
         if (direct && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
-        if (interrupt) return true; // mechanism interrupts retain their existing admission
+        if (star || interrupt) return true; // mechanism interrupts retain their existing admission
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
     }
 } }

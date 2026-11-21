@@ -15,12 +15,15 @@ ObjectGuid DpsTargetValue::Calculate()
         return target->GetObjectGuid();
 
     ObjectGuid rti = RtiTargetValue::Calculate();
-    if (rti && PossibleAttackTargetsValue::AllowsTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
+    if (Unit* marked = ai->GetUnit(rti))
+        if (PossibleAttackTargetsValue::AllowsTarget(marked, ai->GetBot())
+            && (!target || PossibleAttackTargetsValue::ThreatTier(marked, ai->GetBot())
+                >= PossibleAttackTargetsValue::ThreatTier(target, ai->GetBot()))) return rti;
 
     // Tank pickup/taunt may briefly change its victim. That is not an order
     // for every DPS to drop its equally-ranked live target and run across mobs.
     if (target && (target == bot->GetVictim()
-        || PossibleAttackTargetsValue::ThreatTier(target, bot) >= 5))
+        || PossibleAttackTargetsValue::ThreatTier(target, bot) > 0))
         return target->GetObjectGuid();
 
     if (Group* group = bot->GetGroup())

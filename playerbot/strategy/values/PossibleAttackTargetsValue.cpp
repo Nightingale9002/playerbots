@@ -423,7 +423,7 @@ namespace
             loaded[entry] = std::max(0, priority);
             loadedThreat[entry] = fields[2].GetBool() || legacySix;
             if (ignore)
-                loadedIgnore[entry] = targetpolicy::IgnoreMode(ignore);
+                loadedIgnore[entry] = targetpolicy::FromStorage(ignore);
         } while (results->NextRow());
 
         // [站长口径 2026-10-18] "应该给每个变化加日志"：人工表每次增 / 改 / 删都单独记一行
@@ -456,7 +456,7 @@ namespace
         sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
     }
 
-    // 0 = 表里没有这只怪（调用方继续走启发式）
+    // A target without a configured kill priority has rank 0.
     int32 PriorityTargetRank(Unit* target)
     {
         if (!target)
@@ -534,7 +534,7 @@ bool PossibleAttackTargetsValue::SetIgnoreMode(uint32 entry, targetpolicy::Ignor
     bool const persisted = CharacterDatabase.DirectPExecute(
         "INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,ignore_mode) "
         "VALUES (%u,0,'gm','GM .bot ignore',%u) ON DUPLICATE KEY UPDATE "
-        "ignore_mode=VALUES(ignore_mode)", entry, unsigned(ignore));
+        "ignore_mode=VALUES(ignore_mode)", entry, targetpolicy::ToStorage(ignore));
     if (!persisted)
         return false;
 
@@ -791,7 +791,7 @@ bool PossibleAttackTargetsValue::IsEngagedFocusSummon(Unit* target, Player* bot)
 
     Map* map = bot->GetMap();
     if ((!map->IsDungeon() && !map->IsRaid()) || !target->IsInMap(bot)) return false;
-    if (!IsSkullMarked(target, bot) && PriorityRankOf(target) < 5) return false;
+    if (!IsSkullMarked(target, bot) && ThreatTier(target, bot) <= 0) return false;
     return partypos::EngagedByParty(bot, map->GetCreature(spawner));
 }
 
@@ -1063,7 +1063,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
-    return targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot));
+    return targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot)) && !ProtectStar(target, bot);
 }
 
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
@@ -1261,143 +1261,79 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
     // 队伍标记 index：0=star(星星) 1=circle 2=diamond 3=triangle 4=moon 5=square 6=cross 7=skull
     return group->GetTargetIcon(0) == target->GetObjectGuid();
 }
-int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
+namespace
 {
-    if (!AllowsTarget(target, bot)) return -1;
-    if (!target)
-        return 0;
-    if (target->GetMapId() == 532 && dpsfsm::policy::IsCuratorFlare(target->GetEntry()))
-        return 5;
-
-    // ===========================================================================
-    // [2026-10-18 站长口径] 威胁等级表（`ai_playerbot_priority_target`）的**正式语义**
-    //   —— 站长原话整理：
-    //     5 = 任何情况必须立刻转火击杀（压过一切，且**不因吃控制而降级**）
-    //     3 = 优先击杀
-    //     2 = **没有对应驱散**的情况下优先击杀（队里有对应驱散 ⇒ 不优先）
-    //     1 = 只需要**打断**；打断好就不用优先击杀（⇒ 击杀优先级 0，交给打断逻辑）
-    //     4 = 暂未使用（保留）
-    //   另有两条通用规则：
-    //     ① "如果怪物吃控制，那么控制会降低优先级" ⇒ 3/2 各降 1 级（5 不降，必须杀）
-    //     ② 表里没有的怪仍走启发式（骷髅标记/高威胁技能/正在交战/可打断/正在治疗）
-    // ===========================================================================
-
-    // 这只怪能不能被控（吃控制 = 控制能替我们处理掉它）
-    //   判据：机械免疫表里 stun/root/fear/polymorph/sleep/sap **没有全免疫**
-    //   （全免疫 = 首领级/免控怪 ⇒ 不算"吃控制"）
-    static auto IsCcAble = [](Unit* unit) -> bool
+    std::vector<uint32> StarControlSpells(Player* player)
     {
-        Creature* creature = dynamic_cast<Creature*>(unit);
-        if (!creature || !creature->GetCreatureInfo())
-            return false;
-
-        uint32 const mask = MECHANIC_STUN | MECHANIC_ROOT | MECHANIC_FEAR |
-                            MECHANIC_POLYMORPH | MECHANIC_SLEEP | MECHANIC_SAPPED;
-        return (creature->GetCreatureInfo()->MechanicImmuneMask & mask) != mask;
-    };
-
-    // 队伍里有没有"对应驱散"——近似判据：队里有能驱散的角色职业
-    //   （精确到"这个 debuff 是魔法/诅咒/疾病/毒"需要解析怪的实际技能，先按职业近似）
-    static auto GroupHasDispel = [](Player* player) -> bool
-    {
-        if (!player || !player->GetGroup())
-            return false;
-
-        Group* group = player->GetGroup();
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        switch (player->getClass())
         {
-            Player* member = ref->getSource();
-            if (!member || !member->IsInWorld() || !member->IsAlive())
-                continue;
-
-            switch (member->getClass())
-            {
-                case CLASS_PALADIN:     // 清洁术 / 净化
-                case CLASS_PRIEST:      // 驱散魔法 / 祛病 / 驱除疾病
-                case CLASS_SHAMAN:      // 净化 / 驱毒 / 祛病
-                case CLASS_DRUID:       // 驱毒术 / 解除诅咒
-                case CLASS_MAGE:        // 解除诅咒
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return false;
-    };
-
-    // [2026-10-20 站长口径] "骷髅头标记也要随时生效"：骷髅是**人工即时指令**，
-    //   必须压过表里的优先级（以前这段在表判定之后 ⇒ 表里已有档位的怪被标成骷髅也不生效）。
-    if (IsSkullMarked(target, bot))
-        return 5;
-    auto const addRange=encounteradds::Inspect(target);
-    if (addRange.configured) return addRange.urgent ? 5 : 0;
-
-    // 优先级来源（高 → 低）：人工表 ai_playerbot_priority_target > 观测表 ai_playerbot_priority_obs
-    //   > 启发式；观测只补"人工表里没有这只怪"的 entry。
-    int32 priority = PriorityTargetRank(target);
-    if (!priority)
-        priority = ObservedPriorityRankFor(target);
-
-    if (priority)
-    {
-        switch (priority)
-        {
-            case 6:
-                // [2026-11-07 站长口径] 6 与 5 语义重叠 ⇒ **合并成单一 5**：
-                //   表里旧的 6 行数据会被改写成 5，这里保留 6 的容错映射，避免漏改的旧行掉档。
-                //   "要不要等坦克仇恨"不再由档位区分，改在 AttackAction 里按**精英/普通**判定。
-                return 5;
-
-            case 5:
-                // 任何情况必须立刻转火击杀：最高档，不降级
-                return 5;
-
-            case 3:
-            {
-                // 优先击杀（吃控制 ⇒ 降 1 级，交给控制）
-                int tier = 4;
-                if (IsCcAble(target))
-                    --tier;
-                return tier < 0 ? 0 : tier;
-            }
-
-            case 2:
-            {
-                // 没有对应驱散才优先击杀；有驱散 ⇒ 基本不优先
-                bool const hasDispel = GroupHasDispel(bot);
-                int tier = hasDispel ? 0 : 3;
-                if (!hasDispel && IsCcAble(target))
-                    --tier;
-                return tier < 0 ? 0 : tier;
-            }
-
-            case 1:
-                // 只需要打断：不参与击杀优先级（打断逻辑仍会对可打断施法起效）
-                return 0;
-
-            case 4:
-                // [2026-10-19 口径] 优先控制、**最后击杀**：击杀档位压到最低（1），
-                // 由 CcTargetValue（needsControl = prio==4）优先把它选成控制目标。
-                return 1;
-
-            default:
-                return 4;
+            case CLASS_WARLOCK: return {18647, 710, 6215, 6213, 5782};
+            case CLASS_PRIEST: return {10955, 9485, 9484};
+            default: return dungeonroute::CcSpellsFor(player);
         }
     }
 
-    if (HasHighThreatAbility(target))
-        return 4;
+    bool CanControlStarWith(Player* player, Unit* target, uint32 id)
+    {
+        if (!player->HasSpell(id)) return false;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        return spell && Spell::CheckTargetCreatureType(target, spell)
+            && !target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, player);
+    }
 
-    if (IsEngagedAttacker(target, bot))
-        return 3;
+    bool StarControlled(Unit* target)
+    {
+        return target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura()
+            || target->HasAuraType(SPELL_AURA_MOD_ROOT) || target->HasAura(18647) || target->HasAura(710);
+    }
+}
 
-    if (IsInterruptibleCaster(target))
-        return 2;
+bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
+{
+    if (!IsCcMarked(target, bot)) return false;
+    if (StarControlled(target)) return true;
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(target)
+            || !member->GetPlayerbotAI()) continue;
+        for (uint32 id : StarControlSpells(member))
+            if (CanControlStarWith(member, target, id)) return true;
+    }
+    return false;
+}
 
-    if (IsHealerCaster(target))
-        return 1;
+bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
+{
+    Player* bot = ai->GetBot();
+    Group* group = bot->GetGroup();
+    if (!group) return false;
+    Unit* target = ai->GetUnit(group->GetTargetIcon(0));
+    if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
+        || IgnoreModeOf(target) == targetpolicy::IgnoreMode::All || StarControlled(target)) return false;
 
-    return 0;
+    // A party member already casting on the mark gets to finish.
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+        if (Spell* spell = member->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            if (spell->m_targets.getUnitTarget() == target
+                && CanControlStarWith(member, target, spell->m_spellInfo->Id)
+                && (member == bot || spell->getState() == SPELL_STATE_CASTING))
+                return member == bot;
+    }
+
+    for (uint32 id : StarControlSpells(bot))
+        if (CanControlStarWith(bot, target, id) && ai->CanCastSpell(id, target, EFFECT_MASK_ALL)
+            && ai->CastSpell(id, target)) return true;
+    return false;
+}
+
+int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
+{
+    if (!AllowsTarget(target, bot)) return -1;
+    return PriorityTargetRank(target);
 }
 
 // [pull 2026-10-18 站长口径] 坦克拿怪排序：先近战怪、再距离近的（见 TankTargetValue.cpp 的排序）。
@@ -1566,6 +1502,7 @@ bool PossibleAttackTargetsValue::HasUnBreakableCC(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsCcTarget(Unit* attacker, Player* player)
 {
+    if (IsCcMarked(attacker, player)) return ProtectStar(attacker, player);
     PlayerbotAI* ai = player->GetPlayerbotAI();
     if (ai)
     {

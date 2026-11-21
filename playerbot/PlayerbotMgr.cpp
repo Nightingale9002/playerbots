@@ -1517,7 +1517,7 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
     {
         messages.push_back("prio: " + std::string(creature->GetName()) + " (entry " + std::to_string(entry) + ")"
                            " 表档位=" + std::to_string(oldRank) + " 威胁等级=" + std::to_string(threatTier));
-        messages.push_back("用法: .bot prio <0..5>   0=清除 1=只打断 2=没驱散才优先 3=优先击杀 4=优先控制 5=立刻击杀");
+        messages.push_back("用法: .bot prio <0..5>   0=清除，数字越大越先击杀");
         return messages;
     }
 
@@ -1548,7 +1548,7 @@ std::list<std::string> PlayerbotHolder::HandlePrio(Player* master, const std::st
 
     messages.push_back("prio: " + std::string(creature->GetName()) + " (entry " + std::to_string(entry) + ")  "
                        + std::to_string(oldRank) + " -> " + std::to_string(int32(value))
-                       + (value ? "（全服 bot 下一 tick 生效）" : "（已清除，回落启发式/观测表）"));
+                       + (value ? "（全服 bot 下一 tick 生效）" : "（已清除，使用默认排序）"));
 
     sLog.outError("[BOTCMD] .bot prio entry=%u name=%s %d -> %d by %s (gmlevel=%u)",
         entry, creature->GetName(), oldRank, int32(value), master->GetName(), uint32(security));
@@ -1566,16 +1566,18 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     std::string const label = "ignore: " + std::string(creature->GetName()) + " (entry "
         + std::to_string(creature->GetEntry()) + ") ";
     if (param.empty())
-        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0..2>   0=恢复默认 1=坦克跳过 / DPS免等仇恨 2=全体跳过"};
-    if (param.size() != 1 || param[0] < '0' || param[0] > '2')
-        return {"ignore: 参数必须是 0、1 或 2"};
+        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0|1|t|2|dps|3|all>   0=默认 1/t=坦克跳过且免仇恨限制 2/dps=只由坦克拉住 3/all=全体跳过"};
+    std::string arg = param;
+    std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    int const mode = ai::targetpolicy::ParseIgnore(arg);
+    if (mode < 0)
+        return {"ignore: 参数必须是 0、1/t、2/dps 或 3/all"};
 
-    unsigned const mode = unsigned(param[0] - '0');
     if (!PossibleAttackTargetsValue::SetIgnoreMode(creature->GetEntry(), ai::targetpolicy::IgnoreMode(mode)))
         return {"ignore: 设置失败，请检查角色库目标规则迁移"};
 
     sLog.outError("[BOTCMD] .bot ignore entry=%u name=%s %u -> %u by %s (gmlevel=%u)",
-        creature->GetEntry(), creature->GetName(), unsigned(oldMode), mode, master->GetName(), uint32(security));
+        creature->GetEntry(), creature->GetName(), unsigned(oldMode), unsigned(mode), master->GetName(), uint32(security));
     if (mode == 0)
         return {label + "已恢复默认，当前档位 " + std::to_string(unsigned(PossibleAttackTargetsValue::IgnoreModeOf(creature)))};
     return {label + std::to_string(unsigned(oldMode)) + " -> " + std::to_string(mode)};
@@ -3118,8 +3120,8 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"help", "Show help for commands.\nUsage: .(rnd)bot help <command>"},
         {"reload", "Reload the playerbot config (GM only).\nUsage: .(rnd)bot reload"},
         {"tweak", "Adjust the tweak value for testing (GM only).\nUsage: .(rnd)bot tweak"},
-        {"ignore", "Set target ignore mode for all bots, effective immediately (logged).\nUsage: .bot ignore <0-2> (0=clear, 1=tanks skip, 2=all bots and their pets skip)\nWithout argument = show the selected target's ignore mode"},
-        {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear, 1=interrupt only, 2=kill if no dispel, 3=kill first, 4=control first, 5=kill now)\nWithout argument = show the selected target's current rank"},
+        {"ignore", "Set target ignore mode for all bots, effective immediately (logged).\nUsage: .bot ignore <0|1|t|2|dps|3|all> (0=clear, 1/t=no tank or threat wait, 2/dps=tanks only, 3/all=skip)\nWithout argument = show the selected target's ignore mode"},
+        {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear; higher numbers are killed first)\nWithout argument = show the selected target's current rank"},
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},
         {"create", "Create a new bot character.\nUsage: .(rnd)bot create level=<n> class=<class> race=<race>"},

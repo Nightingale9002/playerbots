@@ -95,25 +95,12 @@ public:
             if (dps <= 0.01f)
                 dps = float(creature->GetLevel()) * 1.5f;
 
-            // [2026-10-18 站长口径] **威胁等级 4 = 需要优先控制**：
-            //   只要场上有表里优先级 4 的怪且我们能控，就先控它（输出高低只作同级 tie-break），
-            //   之后再按"输出最高"补其它控制。
-            int32 const prio = PossibleAttackTargetsValue::PriorityRankOf(creature);
-            bool const needsControl = (prio == 4);
-
-            // [决策参数化 2026-10-18] 控制目标打分（权重表可离线调）：
-            //   优先级4（需要优先控制）加成 + 普通输出 + 威胁等级 + 距离惩罚
-            Player* bot = ai->GetBot();
-            float score = dw::Get("cc.needs_control") * (needsControl ? 1.0f : 0.0f)
-                        + dw::Get("cc.dps") * dps
-                        + dw::Get("cc.priority_rank") * float(prio)
-                        + dw::Get("cc.distance") * (bot ? bot->GetDistance(creature) : 0.0f);
+            float score = dw::Get("cc.dps") * dps
+                        + dw::Get("cc.distance") * bot->GetDistance(creature);
 
             if (!result || score > bestScore)
             {
                 result = creature;
-                bestDps = dps;
-                bestNeedsControl = needsControl;
                 bestScore = score;
             }
         }
@@ -122,9 +109,7 @@ public:
 private:
     std::string spell;
     float maxDistance;
-    float bestDps = 0.0f;
     float bestScore = -1e18f;
-    bool bestNeedsControl = false;
 };
 
 ObjectGuid CcTargetValue::Calculate()

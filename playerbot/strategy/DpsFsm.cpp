@@ -310,10 +310,10 @@ namespace
         uint32 skipTicks = 0;       // 因为状态机放了技能而让位给状态机的 tick 数      // "需要背后但没站好"只记一次      // [2026-10-30] "策略里点名但没学会"的日志只打一次             // 本 tick 状态机是否真的放出了技能
         time_t lastEngageLog = 0;              // "咬不上去"日志节流
         time_t lastForeignVictimLog = 0;       // [2026-11-01·A] "打到了别人"（场景外目标）日志节流
-        // [2026-11-07 站长口径] prio5 抢占记账（`TryPriorityFivePreempt()`）：
+        // [2026-11-07 站长口径] prio5 抢占记账（`TryPriorityPreempt()`）：
         //   已经抢过的目标**不再抢** ⇒ 同一个目标不会因为引擎把 victim 换回去而每 tick 来回抖。
         //   脱战（`!bot->IsInCombat()`）时清空 ⇒ 下一场战斗重新开始记；一场副本里最多几十个 guid。
-        std::set<ObjectGuid> prio5Preempted;
+        std::set<ObjectGuid> priorityPreempted;
         uint32 prio5Preempts = 0;              // 累计抢占次数（只做诊断，不参与决策）
         uint32 prio5FailLogAt = 0;             // "抢不动"日志的 10 秒节流（WorldTimer 毫秒）
         time_t lastBehindTry = 0;              // 上一次尝试绕背的时间（别每 tick 都动）
@@ -1878,7 +1878,7 @@ namespace
             if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
             { nearest = distance; pick = c; }
         }
-        if (!tank)
+        if (!tank && !evocation)
             if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
         if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
             sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
@@ -2670,7 +2670,7 @@ namespace
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
                 if (!damage || !checkPack) return true;
-                if (enemy->HasBreakableByDamageCrowdControlAura()) return false;
+                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()) return false;
                 if (!scenario && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
@@ -5049,7 +5049,9 @@ namespace ai
             Unit* boss = encounteradds::PolicyBoss(bot);
             auto const add = encounteradds::Inspect(target);
             bool const active = (boss && (target == boss || add.anchor == boss))
-                || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor));
+                || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor))
+                || (target && target->GetEntry() == 15688 && target->IsInCombat()
+                    && partypos::EngagedByParty(bot, target));
             return active && target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(target, bot)
                 && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
@@ -18528,7 +18530,7 @@ namespace ai
                 && combat[i].priorityAdd)
             {
                 priorityAdd=combat[i].priorityAdd;
-                inRangeOnly=combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
+                inRangeOnly = boss->GetEntry() != 16524 && combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
             }
         std::vector<std::pair<float,float>> attackRanges;
         if (inRangeOnly)
@@ -18597,9 +18599,8 @@ namespace ai
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
             }
         }
-        // With no active chain, Illhoof uses the ordinary target and AoE policies.
-        if (!pick && boss->GetEntry() == 15688) return false;
-        if (!pick) pick=boss;
+        // Resume the boss immediately after the chains break.
+        if (!pick) pick = boss;
         if (IsMeleeSpec(m->spec) && boss->GetEntry() == 16524)
         {
             partypos::Slot dodge;
@@ -18607,7 +18608,7 @@ namespace ai
             (void)ai::encounterposition::mechanics::MeleeGroundSlot(bot,dodge,&affected);
             if (affected) pick=boss;
         }
-        if (pick == boss)
+        if (pick == boss && boss->GetEntry() != 15688)
             if (Unit* marked = encountertactics::ManualFocus(bot))
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
                     pick = marked;
@@ -18652,73 +18653,66 @@ namespace ai
             if (!rule.aoeAdd || rule.mapId != s.bot->GetMapId()) continue;
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
 
-            auto const isBossOrAdd = [&](Unit const* unit)
-            {
-                return unit->GetEntry() == rule.entry || unit->GetEntry() == rule.aoeAdd;
-            };
-            if (Unit* marked = encountertactics::ManualFocus(s.bot); marked && !isBossOrAdd(marked)) return false;
-            if (!isBossOrAdd(s.target) && PossibleAttackTargetsValue::PriorityRankOf(s.target) > 0) return false;
+            Unit* boss = s.target;
+            if (boss->GetEntry() != rule.entry || !partypos::EngagedByParty(s.bot, boss))
+                return false;
 
             std::vector<Unit*> hostiles;
             CountHostilesNear(ai, s.bot, 40.0f, &hostiles, true);
-            if (std::none_of(hostiles.begin(), hostiles.end(), [&](Unit* unit)
-                { return unit->GetEntry() == rule.entry && partypos::EngagedByParty(s.bot, unit); })) return false;
-            hostiles.erase(std::remove_if(hostiles.begin(), hostiles.end(), [&](Unit* unit)
+            constexpr float cleaveRadius = 8.0f;
+            int const imps = std::count_if(hostiles.begin(), hostiles.end(), [&](Unit* unit)
             {
-                return unit->GetEntry() != rule.aoeAdd
-                    || !PossibleAttackTargetsValue::AllowsTarget(unit, s.bot)
-                    || !s.bot->IsWithinLOSInMap(unit, true)
-                    || AttackAction::WaitingForTankThreat(ai, s.bot, unit);
-            }), hostiles.end());
-
-            float const usableRange = partypos::UsableCombatRange(s.bot, s.target,
-                IsMeleeSpec(m->spec) ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
-            Unit* center = nullptr;
-            int bestCount = std::max(2, AoEPack(m)) - 1;
-            float bestDistance = usableRange;
-            for (Unit* unit : hostiles)
-            {
-                float const distance = s.bot->GetDistance(unit);
-                if (distance > usableRange) continue;
-                int const count = std::count_if(hostiles.begin(), hostiles.end(), [unit](Unit* other)
-                    { return unit->IsWithinDistInMap(other, 8.0f); });
-                if (count > bestCount || (center && count == bestCount && distance < bestDistance))
-                {
-                    center = unit;
-                    bestCount = count;
-                    bestDistance = distance;
-                }
-            }
-            if (!center) return false;
-
-            // Cast at the cluster while keeping the victim chosen by target priority.
+                return unit->GetEntry() == rule.aoeAdd && unit->IsWithinDistInMap(boss, cleaveRadius)
+                    && PossibleAttackTargetsValue::AllowsTarget(unit, s.bot)
+                    && s.bot->IsWithinLOSInMap(unit, true)
+                    && !AttackAction::WaitingForTankThreat(ai, s.bot, unit);
+            });
+            // One optional cleave per party every 8 seconds, and only when
+            // the boss and a substantial imp pack can be hit together.
+            if (imps < std::max(4, AoEPack(m))) return false;
+            Group* group = s.bot->GetGroup();
+            if (!group) return false;
+            static std::mutex mutex;
+            static std::map<std::tuple<uint32, uint32, ObjectGuid>, uint32> lastCast;
+            auto const key = std::make_tuple(s.bot->GetInstanceId(), group->GetId(), boss->GetObjectGuid());
+            std::lock_guard<std::mutex> lock(mutex);
+            uint32 const now = WorldTimer::getMSTime();
+            uint32& last = lastCast[key];
+            if (last && WorldTimer::getMSTimeDiff(last, now) < 8000) return false;
             auto const ground = [&](char const* spell)
             {
                 return !s.moving && TryCastAt(ai, m, s, spell,
-                    center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
+                    boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ());
             };
-            switch (s.bot->getClass())
+            auto const tryCleave = [&]()
             {
-                case CLASS_MAGE: return ground("blizzard");
-                case CLASS_HUNTER: return ground("volley");
-                case CLASS_WARLOCK:
+                switch (s.bot->getClass())
                 {
-                    if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
-                    return ground("rain of fire");
+                    case CLASS_MAGE: return ground("blizzard");
+                    case CLASS_HUNTER: return ground("volley");
+                    case CLASS_WARLOCK:
+                    {
+                        if (!s.moving && TryCast(ai, m, s, "seed of corruption", boss)) return true;
+                        return ground("rain of fire");
+                    }
+                    case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", boss);
+                    case CLASS_ROGUE: return s.bot->CanReachWithMeleeAttack(boss) && TryCastSelf(ai, m, s, "blade flurry");
+                    case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", boss);
+                    case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
+                    case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
+                    case CLASS_DRUID: return ground("hurricane");
+                    default: return false;
                 }
-                case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
-                case CLASS_ROGUE: return TryCastSelf(ai, m, s, "blade flurry");
-                case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
-                case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
-                case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
-                case CLASS_DRUID: return ground("hurricane");
-                default: return false;
-            }
+            };
+            bool const cast = tryCleave();
+            if (cast) last = now ? now : 1;
+            return cast;
         }
         return false;
     }
 
-    static bool TryPriorityFivePreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+
+    static bool TryPriorityPreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m)
             return false;
@@ -18740,7 +18734,7 @@ namespace ai
         // 非战斗（脱战/只是准备/拉怪窗口）：不抢。顺手把上一场的记账清掉。
         if (!bot->IsInCombat())
         {
-            m->prio5Preempted.clear();
+            m->priorityPreempted.clear();
             return false;
         }
 
@@ -18773,8 +18767,7 @@ namespace ai
             if (dist > kScanRange)
                 continue;
 
-            bool const mandatory = PossibleAttackTargetsValue::PriorityRankOf(u) >= 5
-                || ai::dpsfsm::policy::IsCuratorFlare(u->GetEntry());
+            bool const mandatory = PossibleAttackTargetsValue::ThreatTier(u, bot) > 0;
             bool const engaged = IsEngagedHostile(u)
                 || (mandatory && u->IsNonMeleeSpellCasted(false, false, true))
                 || PossibleAttackTargetsValue::IsEngagedFocusSummon(u, bot);
@@ -18787,19 +18780,20 @@ namespace ai
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
             bool const currentSkull = victim && PossibleAttackTargetsValue::IsSkullMarked(victim, bot);
-            if (tier < 5 || currentSkull
-                || (victim && PossibleAttackTargetsValue::ThreatTier(victim, bot) >= tier && !skull))
+            int const currentTier = victim ? PossibleAttackTargetsValue::ThreatTier(victim, bot) : -1;
+            if (tier < 0 || (tier == 0 && !skull) || tier < currentTier
+                || (tier == currentTier && (!skull || currentSkull)))
                 continue;
 
-            // 仇恨门：与 AttackAction 完全同一份实现（精英 prio5 在这里仍然被拦下）。
+            // 仇恨门：与 AttackAction 完全同一份实现（高优先级目标仍需通过仇恨门）。
             if (AttackAction::WaitingForTankThreat(ai, bot, u))
                 continue;
 
             // 排序：先"已经在打人/被我们打"的（即时威胁），同档取最近的。
             bool const pickSkull = pick && PossibleAttackTargetsValue::IsSkullMarked(pick, bot);
-            bool const better = !pick || (skull && !pickSkull)
-                || (skull == pickSkull && ((engaged && !pickEngaged)
-                    || (engaged == pickEngaged && dist < pickDist)));
+            bool const better = !pick || tier > pickTier
+                || (tier == pickTier && (skull != pickSkull ? skull
+                    : engaged != pickEngaged ? engaged : dist < pickDist));
             if (better)
             {
                 pick = u;
@@ -18816,10 +18810,8 @@ namespace ai
             Unit* const focus = GetGroupFocus(bot->GetMap(), nowFocus, 3000);
             if (!pick && focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
                 && focus != bot->GetVictim()
-                && PossibleAttackTargetsValue::ThreatTier(focus, bot) >= 5
-                && (!victim || (!PossibleAttackTargetsValue::IsSkullMarked(victim, bot)
-                    && (PossibleAttackTargetsValue::ThreatTier(focus, bot) > PossibleAttackTargetsValue::ThreatTier(victim, bot)
-                        || PossibleAttackTargetsValue::IsSkullMarked(focus, bot))))
+                && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
+                && (!victim || PossibleAttackTargetsValue::ThreatTier(focus, bot) > PossibleAttackTargetsValue::ThreatTier(victim, bot))
                 && bot->GetDistance(focus) <= kScanRange
                 && !AttackAction::WaitingForTankThreat(ai, bot, focus))
             {
@@ -18832,7 +18824,7 @@ namespace ai
 
         if (!pick)
         {
-            if (victim && PossibleAttackTargetsValue::ThreatTier(victim, bot) >= 5)
+            if (victim && PossibleAttackTargetsValue::ThreatTier(victim, bot) > 0)
                 ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", victim->GetObjectGuid());
             return false;
         }
@@ -18847,7 +18839,7 @@ namespace ai
             bot->Unmount();
 
         bool const melee = IsMeleeSpec(m->spec);
-        behavoraudit::Note(bot, behavoraudit::Kind::Target, "prio5", "priority-five-preempt", "");
+        behavoraudit::Note(bot, behavoraudit::Kind::Target, "prio", "priority-preempt", "");
         bool ok = bot->Attack(pick, melee);
         if (!ok || bot->GetVictim() != pick)
         {
@@ -18881,7 +18873,7 @@ namespace ai
         bot->SetSelectionGuid(pick->GetObjectGuid());
         ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", pick->GetObjectGuid());
 
-        m->prio5Preempted.insert(pick->GetObjectGuid());
+        m->priorityPreempted.insert(pick->GetObjectGuid());
         ++m->prio5Preempts;
 
         // 每个目标一条（抢占本身是离散事件，数量 = 本轮副本里 tier>=5 的怪数；不按 tick 刷）。
@@ -19933,8 +19925,23 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
+            if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsTarget(bot->GetVictim(), bot))
+            {
+                dpsfsm::SuspendOffense(bot);
+                bot->AttackStop();
+            }
+            if (PossibleAttackTargetsValue::MaintainStar(ai))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+
             bool const curatorFight = TryCuratorFocus(ai, m);
-            if (curatorFight && !PlayerbotAI::IsTank(bot))
+            Unit* curatorTarget = CuratorFocusTarget(bot);
+            bool const curatorEvocation = curatorTarget && CuratorEvocation(curatorTarget);
+            if (curatorEvocation)
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
+            if (curatorFight && !curatorEvocation && !PlayerbotAI::IsTank(bot))
             {
                 auto& motion = *bot->GetMotionMaster();
                 MotionMaster::MovementScope position(motion, MovementOwner::Seat);
@@ -19957,7 +19964,7 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityFivePreempt(ai, m, priority);
+                if (!curatorFight && !ozFire && !loversFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityPreempt(ai, m, priority);
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
@@ -20117,7 +20124,7 @@ namespace ai
                 }
             }
             bool spreadAssigned = mechanic.ownsPosition;
-            if (!mechanic.ownsPosition)
+            if (!mechanic.ownsPosition && !curatorEvocation)
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
@@ -20680,6 +20687,9 @@ namespace ai
                     ManaLogTick(m, bot);
                     return true;
                 }
+                if (curatorEvocation || (s.target && s.target->GetMapId() == 532
+                    && (s.target->GetEntry() == 15688 || s.target->GetEntry() == 17248)))
+                    s.pack10 = s.pack30 = s.engaged10 = s.engaged30 = 1;
                 // Priority target arbitration already ran before casting/GCD gates.
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。

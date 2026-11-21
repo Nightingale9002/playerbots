@@ -50,6 +50,8 @@ namespace ai
         //   队伍标记 index 0 = 星星（星形）= **控制标记**；与骷髅（index 7 = 击杀标记）同一套读法：
         //   标记是对象上的事实（group->GetTargetIcon），谁设的都算。
         static bool IsCcMarked(Unit* target, Player* bot);
+        static bool ProtectStar(Unit* target, Player* bot);
+        static bool MaintainStar(PlayerbotAI* ai);
         // [aggro 2026-10-17 站长口径] **威胁分级**（数字越大越优先），DPS 与坦克共用同一套：
         //     5 = 骷髅标记（人工指定优先于一切自动判断）
         //     4 = 有高威胁技能（HasHighThreatAbility：治疗/击晕/召唤/高额伤害 —— **怪的属性**）

@@ -429,8 +429,7 @@ bool DungeonDpsHoldFireTrigger::IsActive()
 
 
 // [2026-10-25 站长口径] **控制模式**：有 CC 能力的职业去控一只高威胁怪。
-//   规则：① 坦克不控（坦克负责把怪拉离被控目标）；② 每人一只、不重复；
-//        ③ priority 5（例如 Legionnaire）不控 —— 它是优先击杀目标。
+// 坦克负责拉怪，其他队员按分配控场。
 bool DungeonCcCastTrigger::IsActive()
 {
     if (!bot || !bot->GetMap() || !bot->IsInCombat())
@@ -451,7 +450,7 @@ bool DungeonCcCastTrigger::IsActive()
     if (!hasCc)
         return false;
 
-    // 本队战斗中的敌对活怪，排除 priority5；按 GUID 去重并与施法动作使用相同候选过滤。
+    // 本队战斗中的敌对活怪；按 GUID 去重并与施法动作使用相同候选过滤。
     std::set<ObjectGuid> seen;
     uint32 const now = WorldTimer::getMSTime();
     uint32 candidates = 0;
@@ -467,8 +466,7 @@ bool DungeonCcCastTrigger::IsActive()
             Creature* c = static_cast<Creature*>(a);
             if (c->IsCritter() || !bot->CanAttack(c))
                 continue;
-            if (PossibleAttackTargetsValue::ThreatTier(c, bot) >= 5)   // priority 5：优先击杀，不控
-                continue;
+            if (!PossibleAttackTargetsValue::AllowsTarget(c, bot)) continue;
             if (!seen.insert(c->GetObjectGuid()).second)
                 continue;
             float const dist = bot->GetDistance(c);
