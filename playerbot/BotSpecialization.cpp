@@ -373,7 +373,7 @@ private:
     {
         uint8 const phase = FixedBotGearPhase(bot);
         uint8 const tab = spec.classId == CLASS_DRUID && spec.role == Tank ? 3 : spec.talentTab;
-        FixedGearLoadout const* loadout = FindFixedGearLoadout(phase,spec.classId,tab);
+        auto const loadout = FindFixedGearLoadout(phase,spec.classId,tab);
         if (!loadout) { error = "缺少已审核的固定装备套装"; return false; }
         std::set<uint32> unique;
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
@@ -971,20 +971,13 @@ bool UsesFixedBotGear(Player* bot)
         sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId());
 }
 
-// [FIXED-GEAR 2026-11-19 站长口径] 固定装备清单改成 "装备 id 写库、代码从库读"。
-//   数据源：characters.ai_playerbot_fixed_gear(phase, class, tab, slot) -> item_entry
-//   读取：60 秒缓存，一轮刷一次全表（~2000 行，一次 SELECT，远低于换装本身的开销）；
-//         刷新只更新已有节点、不删除节点 ⇒ 调用方拿到的指针始终有效。
-//   兜底：表缺失/查询失败/该组 19 行不完整/含非法 item_entry ⇒ 用 FixedGearLoadouts.h 的
-//         编译期清单（FindCompiledFixedGearLoadout），保证 bot 不会裸体。
-//   校验：这里判"静态合法性"（物品存在 / 非 Deprecated / Duration==0 / ReqLvl<=70），
-//         换装时 PlanFixedGear() 仍会再判一次，并额外判 UNIQUE_EQUIPPABLE 不重复。
+// Fixed gear comes from the character database. A failed query keeps the
+// previous database snapshot, and each equipment transaction reads a copy.
 namespace
 {
     struct FixedGearDbCache
     {
-        std::map<uint32, FixedGearLoadout> loadouts;   // 节点只增不删（指针稳定）
-        std::set<uint32> usable;                       // 本轮刷新里"库里数据可用"的 key
+        std::map<uint32, FixedGearLoadout> loadouts;
         std::time_t refreshedAt = 0;
         std::size_t reportedGroups = 0;
         bool warnedUnreadable = false;
@@ -999,10 +992,12 @@ namespace
 
     bool FixedGearEntryPlausible(std::int32_t entry)
     {
-        if (entry <= 0) return true;   // 0 = 该槽位故意留空（只有副手会这样）
+        if (entry <= 0) return entry == 0;
         ItemPrototype const* proto = sObjectMgr.GetItemPrototype(uint32(entry));
         return proto && !(proto->Flags & ITEM_FLAG_DEPRECATED) && !proto->Duration &&
-            proto->RequiredLevel <= DEFAULT_MAX_LEVEL;
+            proto->RequiredLevel <= DEFAULT_MAX_LEVEL && !proto->RequiredSkill
+            && !proto->RequiredSpell && !proto->RequiredHonorRank && !proto->RequiredCityRank
+            && !proto->RequiredReputationFaction;
     }
 
     void RefreshFixedGearFromDb()
@@ -1021,9 +1016,8 @@ namespace
             if (!fixedGearDb.warnedUnreadable)
             {
                 fixedGearDb.warnedUnreadable = true;
-                sLog.outError("[FIXED-GEAR] 读不到 characters.ai_playerbot_fixed_gear（表缺失或查询失败），固定装备全部用编译期兜底清单");
+                sLog.outError("[FIXED-GEAR] 无法读取 ai_playerbot_fixed_gear，保留上次读取结果");
             }
-            fixedGearDb.usable.clear();
             return;
         }
         fixedGearDb.warnedUnreadable = false;
@@ -1051,7 +1045,9 @@ namespace
             }
             cur->second.items[slot] = entry;
             slotMask[key] |= (uint32(1) << slot);
-            if (entry > 0 && !badEntry.count(key) && !FixedGearEntryPlausible(entry))
+            bool const optional = slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD
+                || slot == EQUIPMENT_SLOT_OFFHAND;
+            if ((!FixedGearEntryPlausible(entry) || (!entry && !optional)) && !badEntry.count(key))
                 badEntry[key] = entry;
         } while (result->NextRow());
 
@@ -1061,50 +1057,29 @@ namespace
             uint32 const key = it->first;
             if (slotMask[key] == fullMask && !badEntry.count(key)) { ++it; continue; }
 
-            FixedGearLoadout const* fallback = FindCompiledFixedGearLoadout(it->second.phase,it->second.classId,it->second.tab);
-            if (badEntry.count(key))
-                sLog.outError("[FIXED-GEAR] 库 (phase=%u class=%u tab=%u) 的物品 %d 不合法，改用编译期兜底清单",
-                    it->second.phase,it->second.classId,it->second.tab,badEntry[key]);
-            else
-                sLog.outError("[FIXED-GEAR] 库 (phase=%u class=%u tab=%u) 缺槽位（需要 %u 行），改用编译期兜底清单",
-                    it->second.phase,it->second.classId,it->second.tab,uint32(EQUIPMENT_SLOT_END));
-            if (!fallback)
-            {
-                sLog.outError("[FIXED-GEAR] 库 (phase=%u class=%u tab=%u) 没有编译期兜底清单，该组不可用",
-                    it->second.phase,it->second.classId,it->second.tab);
-                it = loaded.erase(it);
-                continue;
-            }
-            it->second = *fallback;
-            ++it;
+            sLog.outError("[FIXED-GEAR] rejected phase=%u class=%u tab=%u slotMask=%u badItem=%d",
+                it->second.phase, it->second.classId, it->second.tab, slotMask[key],
+                badEntry.count(key) ? badEntry.at(key) : -1);
+            it = loaded.erase(it);
         }
 
-        fixedGearDb.usable.clear();
-        for (auto const& kv : loaded)
+        fixedGearDb.loadouts.swap(loaded);
+        if (fixedGearDb.reportedGroups != fixedGearDb.loadouts.size())
         {
-            fixedGearDb.loadouts[kv.first] = kv.second;   // 原地更新，节点保留
-            fixedGearDb.usable.insert(kv.first);
-        }
-        if (fixedGearDb.reportedGroups != fixedGearDb.usable.size())
-        {
-            fixedGearDb.reportedGroups = fixedGearDb.usable.size();
-            sLog.outString("[FIXED-GEAR] 数据库固定装备清单 %u 组可用（phase/class/tab）；其余组用编译期兜底清单",
-                uint32(fixedGearDb.usable.size()));
+            fixedGearDb.reportedGroups = fixedGearDb.loadouts.size();
+            sLog.outString("[FIXED-GEAR] loaded %u database loadouts", uint32(fixedGearDb.loadouts.size()));
         }
     }
 }
 
-FixedGearLoadout const* FindFixedGearLoadout(unsigned phase,unsigned classId,unsigned tab)
+std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned classId, unsigned tab)
 {
     std::scoped_lock lock(fixedGearDbMutex);
     RefreshFixedGearFromDb();
-    uint32 const key = FixedGearCacheKey(phase,classId,tab);
-    if (fixedGearDb.usable.count(key))
-    {
-        auto found = fixedGearDb.loadouts.find(key);
-        if (found != fixedGearDb.loadouts.end()) return &found->second;
-    }
-    return FindCompiledFixedGearLoadout(phase,classId,tab);
+    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, tab));
+    if (found != fixedGearDb.loadouts.end())
+        return found->second;
+    return std::nullopt;
 }
 
 uint8 FixedBotGearPhase(Player* bot)
@@ -1144,7 +1119,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     if (!spec) { error = "无法确定固定装备专精"; return false; }
     uint8 const phase = FixedBotGearPhase(bot);
     uint8 const tab = spec->classId == CLASS_DRUID && spec->role == Tank ? 3 : spec->talentTab;
-    FixedGearLoadout const* loadout=FindFixedGearLoadout(phase,spec->classId,tab);
+    auto const loadout=FindFixedGearLoadout(phase,spec->classId,tab);
     if (!loadout) { error="缺少固定装备套装"; return false; }
     bool matches = true;
     for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)

@@ -6143,6 +6143,9 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     if (!target)
         target = bot;
 
+    if (!IsRealPlayer() && !dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(spellId), target))
+        return false;
+
     if (BotSpellReflectionRisk(bot, target, sServerFacade.LookupSpellInfo(spellId))
         || BotDispelBacklashRisk(bot, target, sServerFacade.LookupSpellInfo(spellId)))
         return false;
@@ -6539,6 +6542,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (m_skillTick.Issued()) return false;
     if (!spellId)
+        return false;
+
+    if (!IsRealPlayer() && !dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(spellId), x, y, z))
         return false;
 
     // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NoteEngineCastDenied 上面的说明）。

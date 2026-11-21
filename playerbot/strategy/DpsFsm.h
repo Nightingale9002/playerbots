@@ -66,9 +66,8 @@ namespace ai
 
         char const* StateName(State s);
         char const* SpecName(Spec s);
-
-        // Same pack threshold as the warlock AoE rotation; elite targets never qualify.
-        bool IgnoreWarlockAoeThreat(PlayerbotAI* ai, Player* bot, Unit* target);
+        bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target);
+        bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z);
 
         // [2026-10-31 站长口径] 一 tick 的三种结果（不再用 bool：bool 逼着"什么都不放"和"我不管"共用一个返回值）：
         //   Acted   —— 本 tick 我放了技能（= 原来的 true，引擎让位，语义完全不变）；

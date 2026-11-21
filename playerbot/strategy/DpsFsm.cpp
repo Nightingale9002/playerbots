@@ -31,6 +31,7 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "Spells/SpellTargets.h"
 #include "playerbot/strategy/generic/BurstStrategy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
 //   过滤口径复用 PossibleTargetsValue::IsValid（与 `possible targets` 逐条一致）。
@@ -157,12 +158,6 @@ namespace
 // [2026-10-29] 每个 bot 一份状态机记忆（按 guid）。不同副本线程可能并发，统一加锁。
 
     struct BotMem;
-
-    // [2026-11-08] legacy `TickWarlock()` 在文件前半段（全局匿名 namespace），
-    //   真正的 `WarlockSeedThreatSafe()` 定义在 `ai::dpsfsm` 后半段。用一个同匿名
-    //   namespace 的转发声明/包装（定义在本文件末尾）把两边接起来，避免把整段
-    //   预算函数搬到前面。
-    bool WarlockSeedThreatSafeEarly(PlayerbotAI* ai, BotMem* m, Snapshot& s);
 
     Spec DetectSpecByTalentsImpl(PlayerbotAI* ai, BotMem* m);
 
@@ -2612,13 +2607,24 @@ namespace
     //   （Spell::CheckCast 的怒气/射程/朝向/条件都算上）；②失败按 globalCoolDown 退避，别死循环重试。
     // Area admission must inspect the footprint, including enemies omitted from
     // attack candidates because they are sheeped. Never change core damage/CC rules.
-    bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z)
+    bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
+        bool checkPack = true, Unit* jumpTarget = nullptr)
     {
         if (!spell) return false;
-        if (IsPositiveSpell(spell->Id) || !IsAreaOfEffectSpell(spell)) return true;
+        if (IsPositiveSpell(spell->Id) || (!jumpTarget && !IsAreaOfEffectSpell(spell))) return true;
+        bool const damage = HasPersistentAuraEffect(spell)
+            || IsSpellHaveEffect(spell, SPELL_EFFECT_SCHOOL_DAMAGE)
+            || IsSpellHaveEffect(spell, SPELL_EFFECT_WEAPON_DAMAGE)
+            || IsSpellHaveEffect(spell, SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL)
+            || IsSpellHaveEffect(spell, SPELL_EFFECT_NORMALIZED_WEAPON_DMG)
+            || IsSpellHaveEffect(spell, SPELL_EFFECT_WEAPON_PERCENT_DAMAGE)
+            || std::find(std::begin(spell->EffectApplyAuraName), std::end(spell->EffectApplyAuraName),
+                SPELL_AURA_PERIODIC_DAMAGE) != std::end(spell->EffectApplyAuraName);
         float radius = 0.0f;
         for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
             radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+        if (jumpTarget)
+            radius = SpellTargetMgr::GetJumpRadius(spell->Id);
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
         if (radius <= 0.0f) return true; // No footprint metadata: leave native targeting authoritative.
         std::list<Unit*> units;
@@ -2626,10 +2632,23 @@ namespace
         MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
         Cell::VisitAllObjects(bot, searcher, scan);
+        unsigned hits = 0;
+        PlayerbotAI* const ai = bot->GetPlayerbotAI();
+        bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && std::sqrt(enemy->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + enemy->GetCombatReach()
-                && ai::spelladmission::CanAffect(bot, spell, enemy)) return true;
+                && (jumpTarget ? jumpTarget->IsWithinLOSInMap(enemy, true)
+                    : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
+                && ai::spelladmission::CanAffect(bot, spell, enemy))
+            {
+                if (!damage || !checkPack) return true;
+                if (enemy->HasBreakableByDamageCrowdControlAura()) return false;
+                if (!scenario && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
+                if (partypos::EngagedByParty(bot, enemy) || scenario)
+                    ++hits;
+            }
+        if (damage) return hits >= 2;
         return false;
     }
 
@@ -2637,7 +2656,7 @@ namespace
     {
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!ai::spelladmission::CanAffect(bot, spell, target)
-            || (target == bot && !FsmAreaCanAffect(bot, spell, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())))
+            || !dpsfsm::CanStartDamageArea(bot, spell, target))
             return SPELL_FAILED_IMMUNE;
         return bottrace::Cast(bot, reason, target, id, flags);
     }
@@ -2645,7 +2664,7 @@ namespace
     bool MageAreaSafe(PlayerbotAI* ai, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
     {
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        if (!FsmAreaCanAffect(bot, spell, x, y, z)) return false;
+        if (!FsmAreaCanAffect(bot, spell, x, y, z, reserveDamage)) return false;
         if (bot->getClass() != CLASS_MAGE || !spell || IsPositiveSpell(id)
             || !IsAreaOfEffectSpell(spell)) return true;
         float radius = 0.0f;
@@ -2744,7 +2763,8 @@ namespace
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
-        if (!MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
+        if (s.bot->getClass() == CLASS_MAGE
+            && !MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
             return false;
 
         // [2026-10-31 根因] `PlayerbotAI::CastSpellBody` 里有一段：
@@ -4532,9 +4552,7 @@ namespace
                 //   实测群战 40 秒种了 16~18 颗，总伤害只有 4~17 千（对比参考专精的 4~7 万）。
                 //   现在：每个目标只种一颗；群体主输出改用地狱火雨(Rain of Fire，地面通道技)，
                 //   火雨也不满足条件（站位/蓝不够）时才回到暗影箭。
-                if (AuraStacks(ai, s.bot, m, "seed of corruption", s.target) == 0
-                    && WarlockSeedThreatSafeEarly(ai, m, s)
-                    && CastFirst(ai, m, s, { "seed of corruption" })) break;
+                if (CastFirst(ai, m, s, { "seed of corruption" })) break;
                 if (TryCastAt(ai, m, s, "rain of fire", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
                 if (CastFirst(ai, m, s, { "shadow bolt" })) break;
                 break;
@@ -4991,20 +5009,6 @@ namespace ai
             std::lock_guard<std::mutex> lock(s_memMutex);
             auto it = s_mem.find(guid);
             return it != s_mem.end() && it->second && (it->second->castThisTick || it->second->holdThisTick);
-        }
-
-        bool IgnoreWarlockAoeThreat(PlayerbotAI* ai, Player* bot, Unit* target)
-        {
-            if (!ai || !bot || bot->getClass() != CLASS_WARLOCK
-                || !target || target->GetTypeId() != TYPEID_UNIT
-                || static_cast<Creature*>(target)->IsElite())
-                return false;
-            BotMem* m = Mem(bot->GetGUIDLow());
-            Spec const spec = DetectSpec(ai);
-            if (spec != Spec::Destruction && spec != Spec::Demonology)
-                return false;
-            return CountHostilesNear(ai, bot, 30.0f, nullptr,
-                TP(m, "aoe_require_engaged", 1.0) >= 1.0) >= AoEPack(m);
         }
 
         Unit* CuratorFocusTarget(Player* bot)
@@ -8076,13 +8080,9 @@ namespace ai
     {
         if (!ai || !m || !s.bot || !s.target || !s.target->IsAlive())
             return false;
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive
-            || !AttackAction::ShouldControlThreat(ai, s.bot))
-            return true;
-
         // 学会的那条是 27243（DoT/aura）；这里只拿它证明"学会了"，不拿它当爆炸数据。
         uint32 const learnedSeedId = SpellId(ai, s.bot, m, "seed of corruption", false);
-        if (!learnedSeedId)
+        if (!learnedSeedId || s.target->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid()))
             return false;
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
         if (!explosion)
@@ -8163,7 +8163,8 @@ namespace ai
         std::vector<Unit*> blast;
         for (Unit* u : nearby)
         {
-            if (!u || !u->IsAlive() || u == s.bot)
+            if (!u || !u->IsAlive() || u == s.bot
+                || !ai::spelladmission::CanAffect(s.bot, explosion, u))
                 continue;
             float const dx = u->GetPositionX() - primary->GetPositionX();
             float const dy = u->GetPositionY() - primary->GetPositionY();
@@ -8172,8 +8173,12 @@ namespace ai
                 continue;
             blast.push_back(u);
         }
-        if (blast.empty())
-            return true;                        // 半径内没有别的目标：炸不到人，没有爆炸仇恨
+        if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
+            { return unit != primary && (partypos::EngagedByParty(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }))
+            return false;
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+            || !AttackAction::ShouldControlThreat(ai, s.bot))
+            return true;
 
         // ② 已经挂着种子、可能链爆的敌人（它的爆炸中心在它自己身上）
         std::vector<Unit*> seeded;
@@ -8181,7 +8186,7 @@ namespace ai
         {
             if (!u || !u->IsAlive() || u == primary)
                 continue;
-            if (TargetAuraRemain(ai, s.bot, m, "seed of corruption", u) <= 0)
+            if (!u->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid()))
                 continue;
             seeded.push_back(u);
         }
@@ -8215,7 +8220,7 @@ namespace ai
 
             float const myThreat = victim->getThreatManager().getThreat(s.bot);
             bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim);
-            if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
+            if (AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
             float const tankThreat = ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u);
             bool const safe = ai::dpsfsm::policy::SeedThreatBudgetOk(
                 myThreat, tankThreat, float(damage), threatMul, threatMod,
@@ -8239,6 +8244,30 @@ namespace ai
         }
 
         return true;
+    }
+
+    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
+    {
+        if (!spell) return false;
+        if (spell->Id == 27243)
+        {
+            Snapshot seed;
+            seed.bot = bot;
+            seed.target = target;
+            return WarlockSeedThreatSafe(bot->GetPlayerbotAI(), Mem(bot->GetGUIDLow()), seed);
+        }
+        if (target && target != bot && !IsPositiveSpell(spell, bot, target))
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                if (spell->EffectChainTarget[effect] > 1
+                    && spell->EffectImplicitTargetA[effect] == TARGET_UNIT_ENEMY)
+                    return FsmAreaCanAffect(bot, spell, target->GetPositionX(),
+                        target->GetPositionY(), target->GetPositionZ(), true, target);
+        return FsmAreaCanAffect(bot, spell, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    }
+
+    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)
+    {
+        return FsmAreaCanAffect(bot, spell, x, y, z);
     }
 
     // [2026-11-01 站长口径] "目标预期存活"的简化估计（DoT 判据的输入）：
@@ -8801,10 +8830,7 @@ namespace ai
                         result = FsmResult(CastFirst(ai, m, s, { "drain life", "shadow bolt" }));
                     break;
                 }
-                if (SpellId(ai, s.bot, m, "seed of corruption", false)
-                    && WarlockSeedThreatSafe(ai, m, s)
-                    && AuraStacks(ai, s.bot, m, "seed of corruption", s.target) == 0
-                    && TryCast(ai, m, s, "seed of corruption", nullptr))
+                if (TryCast(ai, m, s, "seed of corruption", nullptr))
                     result = TickResult::Acted;
                 else
                     result = dotSpec ? FsmResult(CastFirst(ai, m, s, { "shadow bolt" }))
@@ -15979,6 +16005,19 @@ namespace ai
         if (st == State::Prep && TickUpkeep(ai, m, s) == TickResult::Acted)
             return TickResult::Acted;
 
+        if (st == State::Maintain && adds.size() == 1)
+        {
+            Unit* const shared = adds.front();
+            if (tanksplit::HeldByPeer(bot, shared) && PossibleAttackTargetsValue::AllowsTarget(shared, bot)
+                && PossibleAttackTargetsValue::CanReachTarget(shared, bot, false))
+            {
+                if (bot->GetVictim() != shared || s.target != shared)
+                    TankFocusTarget(ai, m, s, shared);
+                if (TankApproach(ai, m, s, shared, false))
+                    return HoldWait(m, "tank-assist-approach");
+            }
+        }
+
         char const* tauntName = (kind == TankKind::WarriorProt) ? "taunt" : "growl";
         bool acted = false;
 
@@ -18454,11 +18493,7 @@ namespace ai
                 case CLASS_HUNTER: return ground("volley");
                 case CLASS_WARLOCK:
                 {
-                    Snapshot seed = s;
-                    seed.target = center;
-                    if (!s.moving && TargetAuraRemain(ai, s.bot, m, "seed of corruption", center) <= 0
-                        && WarlockSeedThreatSafe(ai, m, seed)
-                        && TryCast(ai, m, s, "seed of corruption", center)) return true;
+                    if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
                     return ground("rain of fire");
                 }
                 case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
@@ -20469,16 +20504,5 @@ namespace ai
             NoteOwnCastTick(ai, m, owns, fsmCast, inCombat);
         return owns;
     }
-    }
-}
-
-namespace
-{
-    // [2026-11-08] 文件前半段 legacy `TickWarlock()` 与后半段 `ai::dpsfsm::WarlockSeedThreatSafe()`
-    //   之间的桥：两者不在同一个 namespace（前半段是全局匿名，后半段在 ai::dpsfsm），
-    //   但都使用同一个 BotMem。这个包装保证 legacy Aoe 也走同一份 27285 爆炸预算。
-    bool WarlockSeedThreatSafeEarly(PlayerbotAI* ai, BotMem* m, ai::dpsfsm::Snapshot& s)
-    {
-        return ai::dpsfsm::WarlockSeedThreatSafe(ai, m, s);
     }
 }

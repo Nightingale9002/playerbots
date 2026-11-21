@@ -42,7 +42,7 @@
 | [音爆避让清理](<ai_playerbot_avoid_spell_cleanup_555.sql>) | 当前代码规则接管对应音爆跑位；删除两条castavoid重复来源仍有效，精确删除可复跑。 |
 | [boss_point](<ai_playerbot_boss_point.sql>) | 当前加载器与 `SimScenario.cpp` 的pullhere命令读写；INSERT IGNORE保留已有坐标。 |
 | [encounter_group](<ai_playerbot_encounter_group.sql>) | **仅缓存/草案**。加载器会缓存，尚无战斗逻辑按该表拆组；不能用这份SQL证明莫加尔议会已支持。重跑会覆盖四条草案。 |
-| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取；2128行/112套，UPSERT会恢复种子值并覆盖同键手调。运行时对每套合法性检查，失败回退编译表。 |
+| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取；2128行/112套。补齐缺行，已有行只按旧物品 ID 定向替换。新服务端每 60 秒按需刷新，无有效套装时保留已穿装备。 |
 
 ### 手动建库及禁用归档
 
@@ -67,6 +67,6 @@
 
 本轮另外从独立数据包的六张相关基础表开始，在空临时库应用迁移后的24份根目录补丁并完整复跑：逐表内容哈希一致，profile最终为82°/20°/2/1，普通/英雄tactics距离与间距均为20。数据包本身65表离线哈希校验通过。这里只证明本目录涉及的扩展表与补丁链，不是全部65表或整个角色库恢复认证；业务表哈希未变，临时库已清理。
 
-只在明确需要恢复这批静态配置时使用经过核对的顺序：基础数据包 → 数字补丁升序（跳过全部禁用文件）→ spread_rule_schema → spread_rule_bindings → boss_point及其他所需独立脚本。241必须在260/261之前，256必须在257之前；fixed_gear和encounter_group会覆盖各自种子行，不能对现有手调环境默认重放。
+只在明确需要恢复这批静态配置时使用经过核对的顺序：基础数据包 → 数字补丁升序（跳过全部禁用文件）→ spread_rule_schema → spread_rule_bindings → boss_point及其他所需独立脚本。241必须在260/261之前，256必须在257之前；encounter_group 会覆盖种子行。fixed_gear 只覆盖脚本列出的旧物品。
 
 本目录归属整理不修改线上数据库或线上进程。语法回放不等于战斗验收；当前数据包也不是当前整库的逐行快照，独立导入可能恢复旧公共策略，必须复核差异。长期记录统一见主仓库 `dev/KNOWN_ISSUES.md` 的PlayerBots阶段C“(27) SQL整合”。

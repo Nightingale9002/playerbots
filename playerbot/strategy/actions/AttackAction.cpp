@@ -358,7 +358,6 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (PossibleAttackTargetsValue::IgnoreModeOf(target) == targetpolicy::IgnoreMode::Tank) return false;
     if (PossibleAttackTargetsValue::NoThreatWait(target)
         && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
-    if (!UsesRankedTankCeiling(target) && dpsfsm::IgnoreWarlockAoeThreat(ai, bot, target)) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;
     Group* group = bot->GetGroup();
@@ -429,6 +428,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
             if (dungeonroute::IsImmuneToTaunt(tc))
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
+            else if (!hasThreatRule && !tc->IsElite()
+                && !dungeonroute::IsRouteBoss(target->GetMapId(), tc->GetGUIDLow()))
+                absLead = std::min(absLead, 500u);
         }
 
         // Ranged: self*1.2 < tank; melee: self < tank.
