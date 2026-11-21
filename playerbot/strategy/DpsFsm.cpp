@@ -8325,6 +8325,18 @@ namespace ai
     }
     } // namespace (WarlockSacrificeActive)
 
+    bool InRangedDamageRange(PlayerbotAI* ai, float distance, std::initializer_list<char const*> spells)
+    {
+        float maxRange = 0.0f;
+        for (char const* spell : spells)
+        {
+            float range = 0.0f;
+            if (ai->GetSpellRange(spell, &range))
+                maxRange = std::max(maxRange, range);
+        }
+        return distance <= (maxRange > 0.0f ? maxRange : 30.0f);
+    }
+
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -8346,7 +8358,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (s.dist > float(TP(m, "range_caster", 30.0)))
+        if (!InRangedDamageRange(ai, s.dist, { "shadow bolt", "incinerate", "immolate" }))
             return State::Approach;
 
         // ④ 爆发：仇恨还有余量（贴着 0.95 上限跑）+ burst_interval 到
@@ -8515,7 +8527,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (s.dist > float(TP(m, "range_caster", 30.0)))
+        if (!InRangedDamageRange(ai, s.dist, { "shadow bolt", "corruption", "drain life", "unstable affliction" }))
             return State::Approach;
 
         // ④ 爆发：与毁灭同一份判据（仇恨贴着 0.95 上限跑 + burst_interval 到）
@@ -12275,7 +12287,7 @@ namespace ai
 
         ThreatLevel const threat = EvalThreat(m, s);
         int const refresh = int(TP(m, "refresh_dot", 1500.0));
-        bool const reach = s.dist <= float(TP(m, "range_caster", 30.0));
+        bool const reach = InRangedDamageRange(ai, s.dist, { "starfire", "wrath", "moonfire", "insect swarm" });
         bool const burstWindow = (s.targetHp <= float(TP(m, "burst_hp", 20.0)));
 
         State st = State::Maintain;
