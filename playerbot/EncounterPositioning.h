@@ -254,7 +254,8 @@ namespace ai
             // 只算点、不下发移动（执行统一交给 MoveToPartySlotAction）。
             // allowShorter=true 时逐级缩短距离并做 Route dry-run，保证"跑不出去也跑多远算多远"。
             inline bool RadialPoint(Player* bot, WorldObject* center, float distance, bool allowShorter,
-                ai::spread::Point& out)
+                ai::spread::Point& out, bool fullCircle = false,
+                std::function<bool(ai::spread::Point const&)> const& admits = {})
             {
                 if (!bot || !center) return false;
                 float const bx = center->GetPositionX(), by = center->GetPositionY();
@@ -268,7 +269,7 @@ namespace ai
                 int tries = 0;
                 for (float dist = distance; dist > 0.5f && tries < 10; dist -= 2.0f, ++tries)
                 {
-                    for (int angleIndex = 0; angleIndex < 7; ++angleIndex)
+                    for (int angleIndex = 0; angleIndex < (fullCircle ? 24 : 7); ++angleIndex)
                     {
                         float const offset = float((angleIndex + 1) / 2) * (float(M_PI) / 12.0f)
                             * (angleIndex % 2 ? 1.0f : -1.0f);
@@ -278,7 +279,7 @@ namespace ai
                         p.y = by + dist * std::sin(angle);
                         p.z = bot->GetPositionZ();
                         bot->UpdateGroundPositionZ(p.x, p.y, p.z);
-                        if (!partypos::SafeFromHazards(bot, p.x, p.y))
+                        if (!partypos::SafeFromHazards(bot, p.x, p.y) || (admits && !admits(p)))
                             continue;
                         Movement::PointsArray path;
                         float cost = 0.0f;
@@ -600,6 +601,67 @@ namespace ai
                 return radius;
             }
 
+            inline void UpdateTankWall(Player* bot, Creature* boss, MechanicState& state, uint32 now)
+            {
+                using namespace ai::spread;
+                Point const current = At(bot);
+                if (!partypos::SafeFromHazards(bot, current.x, current.y))
+                {
+                    state.slotValid = false;
+                    return;
+                }
+                if (state.slotValid && partypos::SafeFromHazards(bot, state.slot.x, state.slot.y))
+                {
+                    if (Distance(current, state.slot) <= 0.5f) return;
+                    if (!bot->movespline->Finalized()
+                        && (bot->movespline->FinalDestination() - G3D::Vector3(state.slot.x, state.slot.y, state.slot.z)).squaredLength() <= 0.25f)
+                        return;
+                }
+                state.slotValid = false;
+                if (state.moveAt && WorldTimer::getMSTimeDiff(state.moveAt, now) < 1000) return;
+                state.moveAt = now ? now : 1;
+                Group* group = bot->GetGroup();
+                if (!group) return;
+                std::vector<std::pair<Player*, float>> healers;
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* healer = ref->getSource();
+                    if (!healer || !healer->IsAlive() || !healer->IsInWorld() || !healer->IsInMap(bot)
+                        || !PlayerbotAI::IsHeal(healer) || healer->HasAura(30843)) continue;
+                    float const range = partypos::UsableCombatRange(healer, bot, partypos::ROLE_HEALER);
+                    if (range > 0.0f) healers.emplace_back(healer, range);
+                }
+                if (healers.empty()) return;
+                auto const covered = [&](Movement::PointsArray const& path)
+                {
+                    for (auto const& candidate : healers)
+                    {
+                        Player* healer = candidate.first;
+                        auto const reaches = [&](G3D::Vector3 const& point)
+                        {
+                            return healer->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= candidate.second * candidate.second
+                                && healer->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight());
+                        };
+                        bool continuous = reaches(path.front());
+                        for (size_t i = 1; i < path.size() && continuous; ++i)
+                        {
+                            G3D::Vector3 const delta = path[i] - path[i - 1];
+                            unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length())));
+                            for (unsigned j = 1; j <= samples && continuous; ++j)
+                                continuous = reaches(path[i - 1] + delta * (float(j) / samples));
+                        }
+                        if (continuous) return true;
+                    }
+                    return false;
+                };
+                state.slotValid = partypos::FindTankWallPoint(bot, boss,
+                    state.slot.x, state.slot.y, state.slot.z, covered);
+                if (ThrottleLog(state, now, 3000))
+                    sLog.outError("[PRINCE-WALL] guid=%u inst=%u found=%u goal=(%.3f,%.3f,%.3f) bossDist=%.2f",
+                        bot->GetGUIDLow(), bot->GetInstanceId(), uint32(state.slotValid),
+                        state.slot.x, state.slot.y, state.slot.z, CenterDistance3d(bot, boss));
+            }
+
             inline void TickExplosionBand(PlayerbotAI* ai)
             {
                 Player* bot = ai ? ai->GetBot() : nullptr;
@@ -634,15 +696,6 @@ namespace ai
                     }
                 uint32 const entry = boss->GetEntry();
                 uint32 const spell = entry == 16524 ? 29973 : 30852;
-                // The active tank keeps Prince in place; Enfeeble must still win
-                // should a scripted encounter ever apply it to that member.
-                if (entry == 15690 && boss->GetVictim() == bot && PlayerbotAI::IsTank(bot)
-                    && !bot->HasAura(30843))
-                {
-                    std::lock_guard<std::mutex> lock(Mutex());
-                    States().erase(guid);
-                    return;
-                }
                 uint32 const now = WorldTimer::getMSTime();
                 MechanicState st;
                 {
@@ -655,20 +708,29 @@ namespace ai
                     st = MechanicState{};
                     st.boss = boss->GetObjectGuid(); st.map = bot->GetMapId(); st.instance = bot->GetInstanceId();
                 }
+                bool const prince = entry == 15690;
+                bool const enfeebled = prince && bot->HasAura(30843);
+                if (prince && boss->GetVictim() == bot && PlayerbotAI::IsTank(bot) && !enfeebled)
+                {
+                    UpdateTankWall(bot, boss, st, now);
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    States()[guid] = st;
+                    return;
+                }
                 float const radius = ExplosionRadius(spell);
                 if (radius <= 0) return; // A missing DBC is not a guessed safe circle.
                 float const safe = radius + 3.0f;
                 float const dist = CenterDistance3d(bot, boss);
                 bool const casting = partypos::LiveMechanicCast(boss, spell);
-                bool active = casting;
+                bool active = casting || enfeebled;
                 ai::spread::Point escape = ai::spread::At(bot);
                 uint32 remaining = 0;
                 CreatureAI* script = dynamic_cast<CreatureAI*>(boss->AI());
                 bool const forecast = entry == 15690 && script
                     && script->GetSpellCastForecast(spell, remaining);
-                bool const reachable = dist >= safe || (!(casting || forecast))
-                    || RadialPoint(bot, boss, safe, false, escape);
-                if (!casting && forecast)
+                bool const reachable = dist >= safe || (!(active || forecast))
+                    || RadialPoint(bot, boss, safe, false, escape, prince);
+                if (!active && forecast)
                 {
                     Movement::PointsArray route;
                     float length = 0;
@@ -679,6 +741,34 @@ namespace ai
                 // new scheduled cast, or this cast is observed then completes.
                 if (entry == 15690 && st.boom && !st.phase && forecast && remaining <= st.holdUntil)
                     active = true;
+                bool const healer = PlayerbotAI::IsHeal(bot);
+                bool const backline = prince && !PlayerbotAI::IsTank(bot) && (healer || ai->IsRanged(bot));
+                if (backline && !active)
+                {
+                    Unit* anchor = healer ? boss->GetVictim() : boss;
+                    if (anchor && anchor->IsAlive())
+                    {
+                        uint8 const role = healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
+                        float const range = partypos::UsableCombatRange(bot, anchor, role, false);
+                        auto const canWork = [&](ai::spread::Point const& point)
+                        {
+                            float const reach = range + (healer ? 0.0f : bot->GetCombinedCombatReach(anchor, false));
+                            return anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= reach * reach
+                                && partypos::SlotHasLosTo(anchor, bot->GetMap(), point.x, point.y, point.z);
+                        };
+                        auto const here = ai::spread::At(bot);
+                        st.slot = here;
+                        st.slotValid = (dist >= radius + 1.0f && canWork(here)
+                            && partypos::SafeFromHazards(bot, here.x, here.y))
+                            || RadialPoint(bot, boss, safe, false, st.slot, true, canWork)
+                            || RadialPoint(bot, boss, radius + 1.0f, false, st.slot, true, canWork);
+                        st.boom = false;
+                        st.returning = false;
+                        std::lock_guard<std::mutex> lock(Mutex());
+                        States()[guid] = st;
+                        return;
+                    }
+                }
                 st.holdUntil = remaining;
                 st.phase = casting;
                 if (active && !st.boom)
@@ -694,12 +784,14 @@ namespace ai
                 if (step == ai::explosion::Step::Return)
                 {
                     st.slot = st.home;
-                    if (ai::spread::Distance(ai::spread::At(bot), st.home) <= 0.75f)
+                    if ((prince && !partypos::SafeFromHazards(bot, st.home.x, st.home.y))
+                        || ai::spread::Distance(ai::spread::At(bot), st.home) <= 0.75f)
                     { st.returning = false; st.slotValid = false; }
                 }
                 else if (active)
                     st.slot = (step == ai::explosion::Step::Escape && reachable) ? escape : ai::spread::At(bot);
-                if (active && (step == ai::explosion::Step::WaitOutside || !reachable))
+                if (active && (step == ai::explosion::Step::WaitOutside || !reachable)
+                    && (!prince || partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())))
                     bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
                 st.target = safe; st.dist = dist;
                 bool const log = ThrottleLog(st, now, 2000);

@@ -377,6 +377,29 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     if (!summonBot || !summonBot->IsInWorld())
         return registered;
 
+    // Prince's stationary infernals arm a few seconds after landing. Register
+    // each live summon, including those not yet channeling and not attackable.
+    if (summonBot->GetMapId() == 532)
+        if (SpellEntry const* hellfire = sSpellTemplate.LookupEntry<SpellEntry>(30860))
+        {
+            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(hellfire->EffectRadiusIndex[0]));
+            if (radius > 0.0f)
+            {
+                auto& store = summonBot->GetMap()->GetObjectsStore();
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* infernal = it->second;
+                    if (!infernal || infernal->GetEntry() != 17646 || !infernal->IsInWorld() || !infernal->IsAlive()
+                        || !summonBot->IsWithinDistInMap(infernal, 80.0f)) continue;
+                    Hazard hazard(infernal->GetObjectGuid(), 2, radius);
+                    hazard.SetKind(hazard::HazardKind::GroundAoe);
+                    hazard.SetSpell(30860);
+                    ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
+                    ++registered;
+                }
+            }
+        }
+
     // Shadowmoon Technician: 30846/32784 create GO 181877/182607,
     // not a DynamicObject. Notice the bomb before its four-second arming delay.
     // Use the explosion's radius rather than the smaller proximity trigger radius.

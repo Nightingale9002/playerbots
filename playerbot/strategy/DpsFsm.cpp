@@ -1881,7 +1881,7 @@ namespace
 
     // Reuse the class burst actions during Curator's Evocation. The normal
     // action path still checks resources, cooldowns and target range.
-    static std::vector<std::string> const& CuratorBurstActions(PlayerbotAI* ai, BotMem* m)
+    static std::vector<std::string> const& EncounterBurstActions(PlayerbotAI* ai, BotMem* m)
     {
         static std::mutex mutex;
         static std::map<std::pair<uint8, int>, std::vector<std::string>> cache;
@@ -1925,7 +1925,7 @@ namespace
         // tank threat gate during Evocation.
         if (AttackAction::WaitingForTankThreat(ai, bot, target))
             return false;
-        std::vector<std::string> const& names = CuratorBurstActions(ai, m);
+        std::vector<std::string> const& names = EncounterBurstActions(ai, m);
         if (names.empty())
             return false;
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -1950,6 +1950,46 @@ namespace
         }
         if (logged)
             m->curatorBurstLogAt = now;
+        return false;
+    }
+
+    static bool TryPrinceBurst(PlayerbotAI* ai, BotMem* m, bool groupHaste)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->GetMapId() != 532 || !bot->IsInCombat() || bot->HasAura(30843)
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        if (groupHaste && bot->getClass() != CLASS_SHAMAN) return false;
+
+        Unit* prince = bot->GetVictim();
+        if (groupHaste && (!prince || prince->GetEntry() != 15690))
+        {
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                if (it->second && it->second->GetEntry() == 15690 && partypos::EngagedByParty(bot, it->second))
+                { prince = it->second; break; }
+        }
+        if (!prince || prince->GetEntry() != 15690 || !partypos::EngagedByParty(bot, prince)
+            || !bossburst::PrinceBurstReady(prince->GetHealthPercent())) return false;
+
+        auto const cast = [&](std::string const& name)
+        {
+            if (!ai->DoSpecificAction(name, Event("prince burst"), true)) return false;
+            sLog.outError("[PRINCE-BURST] inst=%u guid=%u hp=%.2f action=%s",
+                bot->GetInstanceId(), bot->GetGUIDLow(), prince->GetHealthPercent(), name.c_str());
+            return true;
+        };
+        if (groupHaste)
+        {
+            if (bot->HasAura(2825) || bot->HasAura(32182)) return false;
+            return cast("heroism") || cast("bloodlust");
+        }
+
+        float const range = partypos::UsableCombatRange(bot, prince,
+            ai->IsMelee(bot) ? partypos::ROLE_MELEE : partypos::ROLE_RANGED, false);
+        if (!bot->IsWithinDistInMap(prince, range) || !bot->IsWithinLOSInMap(prince)
+            || AttackAction::WaitingForTankThreat(ai, bot, prince)) return false;
+        for (std::string const& name : EncounterBurstActions(ai, m))
+            if (cast(name)) return true;
         return false;
     }
 
@@ -19732,6 +19772,7 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
+            if (TryPrinceBurst(ai, m, true)) return true;
             if (healDispatched) return true;
             if (healSpec && HealNeedsDispatch(ai, m, bot))
             {
@@ -20106,7 +20147,7 @@ namespace ai
             // threat hold has already won, and flares (if any) kept the normal
             // flare target selection. When it fires this tick, the class rotation
             // simply gets the next available GCD.
-            if (!healSpec && TryCuratorBurst(ai, m))
+            if (!healSpec && (TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
                 return true;
 
             ++m->tickCount;

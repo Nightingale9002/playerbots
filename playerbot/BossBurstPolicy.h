@@ -8,6 +8,10 @@ namespace ai { namespace bossburst {
         if (!encounter || !alive || !engaged) return Decision::Inherit;
         return evocation ? Decision::Release : Decision::Hold;
     }
+    inline bool PrinceBurstReady(float healthPercent)
+    {
+        return healthPercent <= 60.0f;
+    }
     // Resource/survival cooldowns (Shamanistic Rage, Shadowfiend, Innervate,
     // mana/health potions) deliberately remain outside this offensive category.
     inline bool OffensiveCooldown(std::string const& name)

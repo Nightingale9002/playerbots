@@ -2914,7 +2914,8 @@ namespace partypos
         return false;
     }
 
-    inline bool FindTankWallPoint(Player* tank, Unit* boss, float& ox, float& oy, float& oz)
+    inline bool FindTankWallPoint(Player* tank, Unit* boss, float& ox, float& oy, float& oz,
+        std::function<bool(Movement::PointsArray const&)> const& admitsPath = {})
     {
         if (!tank || !boss || !tank->IsInMap(boss)) return false;
         Map* map = tank->GetMap();
@@ -2931,14 +2932,19 @@ namespace partypos
                 || !SafeFromIdleHostiles(tank, x, y, hostiles) || !SafeFromHazards(tank, x, y)
                 || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
                 || !PathSafeFromHazards(tank, cx, cy, cz, x, y, z)) return false;
-            if (Dist2d(cx, cy, x, y) < 0.1f) return true;
+            if (Dist2d(cx, cy, x, y) < 0.1f)
+            {
+                Movement::PointsArray here;
+                here.emplace_back(x, y, z);
+                return !admitsPath || admitsPath(here);
+            }
             PathFinder path(tank);
             if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             auto const& points = path.getPath();
             if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.25f) return false;
             for (auto const& p : points)
                 if (!SafeFromIdleHostiles(tank, p.x, p.y, hostiles) || !SafeFromHazards(tank, p.x, p.y)) return false;
-            return true;
+            return !admitsPath || admitsPath(points);
         };
         float z = cz;
         if (usable(cx, cy, z)) { ox = cx; oy = cy; oz = z; return true; }

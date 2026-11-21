@@ -24,13 +24,15 @@ namespace ai { namespace bossburst {
     inline Decision ForEncounter(Player* bot)
     {
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
-            || bot->GetMapId() != 532 || PlayerbotAI::IsHeal(bot)) return Decision::Inherit;
+            || bot->GetMapId() != 532) return Decision::Inherit;
         auto& store = bot->GetMap()->GetObjectsStore();
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* boss = it->second;
-            if (boss && boss->GetEntry() == 15691 && boss->IsAlive() && boss->IsInWorld()
-                && boss->IsInCombat() && partypos::EngagedByParty(bot, boss))
+            if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat()) continue;
+            if (boss->GetEntry() == 15690 && partypos::EngagedByParty(bot, boss))
+                return Decide(true, true, true, PrinceBurstReady(boss->GetHealthPercent()) && !bot->HasAura(30843));
+            if (boss->GetEntry() == 15691 && !PlayerbotAI::IsHeal(bot) && partypos::EngagedByParty(bot, boss))
                 return Decide(true, true, true, Evocation(boss));
         }
         return Decision::Inherit;
