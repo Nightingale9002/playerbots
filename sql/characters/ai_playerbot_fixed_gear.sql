@@ -424,11 +424,11 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (0,7,2,17,28523,'Totem of Healing Rains'),
 (0,7,2,18,0,'');
 
--- phase 0 (pre-raid 5man/Kara) / class 8 (mage) / tab 0 -- arcane baseGS=2559
+-- phase 0 (pre-raid 5man/Kara) / class 8 (mage) / tab 0 -- arcane baseGS=2484
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
-(0,8,0,0,30206,'Cowl of Tirisfal'),
+(0,8,0,0,28744,'Uni-Mind Headdress'),
 (0,8,0,1,27758,'Hydra-fang Necklace'),
-(0,8,0,2,30210,'Mantle of Tirisfal'),
+(0,8,0,2,27994,'Mantle of Three Terrors'),
 (0,8,0,3,0,''),
 (0,8,0,4,31297,'Robe of the Crimson Order'),
 (0,8,0,5,28654,'Malefic Girdle'),
@@ -558,13 +558,13 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 
 -- phase 0 (pre-raid 5man/Kara) / class 11 (druid) / tab 0 -- balance
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
-(0,11,0,0,30233,'Nordrassil Headpiece'),
+(0,11,0,0,29504,'Windscale Hood'),
 (0,11,0,1,28530,'Brooch of Unquenchable Fury'),
-(0,11,0,2,30235,'Nordrassil Wrath-Mantle'),
+(0,11,0,2,28255,'Lunar-Claw Pauldrons'),
 (0,11,0,3,0,''),
-(0,11,0,4,30231,'Nordrassil Chestpiece'),
+(0,11,0,4,27818,'Starry Robes of the Crescent'),
 (0,11,0,5,27783,'Moonrage Girdle'),
-(0,11,0,6,30234,'Nordrassil Wrath-Kilt'),
+(0,11,0,6,28721,'Grand Marshal''s Wyrmhide Legguards'),
 (0,11,0,7,27914,'Moonstrider Boots'),
 (0,11,0,8,28453,'Bracers of the White Stag'),
 (0,11,0,9,28214,'Grips of the Lunar Eclipse'),
@@ -573,7 +573,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (0,11,0,12,29370,'Icon of the Silver Crescent'),
 (0,11,0,13,38290,'Dark Iron Smoking Pipe'),
 (0,11,0,14,28570,'Shadow-Cloak of Dalaran'),
-(0,11,0,15,28633,'Staff of Infinite Mysteries'),
+(0,11,0,15,35514,'Frostscythe of Lord Ahune'),
 (0,11,0,16,0,''),
 (0,11,0,17,27518,'Ivory Idol of the Moongoddess'),
 (0,11,0,18,0,'');
@@ -603,7 +603,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 -- phase 0 (pre-raid 5man/Kara) / class 11 (druid) / tab 3 -- FERAL TANK
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (0,11,3,0,28796,'Malefic Mask of the Shadows'),
-(0,11,3,1,29386,'Necklace of the Juggernaut'),
+(0,11,3,1,35511,'Hailstone Pendant'),
 (0,11,3,2,34613,'Shoulderpads of the Silvermoon Retainer'),
 (0,11,3,3,0,''),
 (0,11,3,4,29096,'Breastplate of Malorne'),
@@ -644,7 +644,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (0,11,2,17,27886,'Idol of the Emerald Queen'),
 (0,11,2,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 1 (warrior) / tab 0 -- arms baseGS=2900
+-- phase 1 (SSC/TK/ZA) / class 1 (warrior) / tab 0 -- arms baseGS=2890
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,1,0,0,28775,'Thundering Greathelm'),
 (1,1,0,1,28509,'Worgen Claw Necklace'),
@@ -661,7 +661,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,1,0,12,35702,'Figurine - Shadowsong Panther'),
 (1,1,0,13,28288,'Abacus of Violent Odds'),
 (1,1,0,14,30729,'Black-Iron Battlecloak'),
-(1,1,0,15,28773,'Gorehowl'),
+(1,1,0,15,24550,'Gladiator''s Greatsword'),
 (1,1,0,16,0,''),
 (1,1,0,17,28772,'Sunfury Bow of the Phoenix'),
 (1,1,0,18,0,'');
@@ -732,7 +732,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,2,0,17,23201,'Libram of Divinity'),
 (1,2,0,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 2 (paladin) / tab 1 -- protpal baseGS=2609
+-- phase 1 (SSC/TK/ZA) / class 2 (paladin) / tab 1 -- protpal baseGS=2661
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,2,1,0,30731,'Faceguard of the Endless Watch'),
 (1,2,1,1,28516,'Barbed Choker of Discipline'),
@@ -749,7 +749,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,2,1,12,35693,'Figurine - Empyrean Tortoise'),
 (1,2,1,13,27529,'Figurine of the Colossus'),
 (1,2,1,14,27550,'Ironscale War Cloak'),
-(1,2,1,15,32660,'Crystalforged Sword'),
+(1,2,1,15,32450,'Gladiator''s Gavel'),
 (1,2,1,16,28606,'Shield of Impenetrable Darkness'),
 (1,2,1,17,29388,'Libram of Repentance'),
 (1,2,1,18,0,'');
@@ -952,7 +952,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,5,1,17,28588,'Blue Diamond Witchwand'),
 (1,5,1,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 5 (priest) / tab 2 -- shadow baseGS=2759
+-- phase 1 (SSC/TK/ZA) / class 5 (priest) / tab 2 -- shadow baseGS=2799
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,5,2,0,28804,'Collar of Cho''gall'),
 (1,5,2,1,30666,'Ritssyn''s Lost Pendant'),
@@ -969,7 +969,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,5,2,12,28789,'Eye of Magtheridon'),
 (1,5,2,13,34470,'Timbal''s Focusing Crystal'),
 (1,5,2,14,30735,'Ancient Spellcloak of the Highborne'),
-(1,5,2,15,28633,'Staff of Infinite Mysteries'),
+(1,5,2,15,24557,'Gladiator''s War Staff'),
 (1,5,2,16,0,''),
 (1,5,2,17,28783,'Eredar Wand of Obliteration'),
 (1,5,2,18,0,'');
@@ -1040,11 +1040,11 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,7,2,17,28523,'Totem of Healing Rains'),
 (1,7,2,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 0 -- arcane baseGS=2673
+-- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 0 -- arcane baseGS=2605
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
-(1,8,0,0,30206,'Cowl of Tirisfal'),
+(1,8,0,0,28744,'Uni-Mind Headdress'),
 (1,8,0,1,27758,'Hydra-fang Necklace'),
-(1,8,0,2,30210,'Mantle of Tirisfal'),
+(1,8,0,2,29079,'Pauldrons of the Aldor'),
 (1,8,0,3,0,''),
 (1,8,0,4,27799,'Vermillion Robes of the Dominant'),
 (1,8,0,5,27795,'Sash of Serpentra'),
@@ -1062,7 +1062,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,8,0,17,28673,'Tirisfal Wand of Ascendancy'),
 (1,8,0,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 1 -- fire baseGS=2727
+-- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 1 -- fire baseGS=2767
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,8,1,0,28744,'Uni-Mind Headdress'),
 (1,8,1,1,28530,'Brooch of Unquenchable Fury'),
@@ -1079,12 +1079,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,8,1,12,28223,'Arcanist''s Stone'),
 (1,8,1,13,28789,'Eye of Magtheridon'),
 (1,8,1,14,28766,'Ruby Drape of the Mysticant'),
-(1,8,1,15,28633,'Staff of Infinite Mysteries'),
+(1,8,1,15,24557,'Gladiator''s War Staff'),
 (1,8,1,16,0,''),
 (1,8,1,17,28673,'Tirisfal Wand of Ascendancy'),
 (1,8,1,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 2 -- frost baseGS=2766
+-- phase 1 (SSC/TK/ZA) / class 8 (mage) / tab 2 -- frost baseGS=2806
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,8,2,0,28744,'Uni-Mind Headdress'),
 (1,8,2,1,28762,'Adornment of Stolen Souls'),
@@ -1101,12 +1101,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,8,2,12,28223,'Arcanist''s Stone'),
 (1,8,2,13,28789,'Eye of Magtheridon'),
 (1,8,2,14,28766,'Ruby Drape of the Mysticant'),
-(1,8,2,15,28633,'Staff of Infinite Mysteries'),
+(1,8,2,15,24557,'Gladiator''s War Staff'),
 (1,8,2,16,0,''),
 (1,8,2,17,28783,'Eredar Wand of Obliteration'),
 (1,8,2,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 0 -- affliction baseGS=2736
+-- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 0 -- affliction baseGS=2776
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,9,0,0,28744,'Uni-Mind Headdress'),
 (1,9,0,1,28530,'Brooch of Unquenchable Fury'),
@@ -1123,12 +1123,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,9,0,12,28223,'Arcanist''s Stone'),
 (1,9,0,13,28789,'Eye of Magtheridon'),
 (1,9,0,14,28766,'Ruby Drape of the Mysticant'),
-(1,9,0,15,28633,'Staff of Infinite Mysteries'),
+(1,9,0,15,24557,'Gladiator''s War Staff'),
 (1,9,0,16,0,''),
 (1,9,0,17,28673,'Tirisfal Wand of Ascendancy'),
 (1,9,0,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 1 -- demonology baseGS=2736
+-- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 1 -- demonology baseGS=2776
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,9,1,0,28744,'Uni-Mind Headdress'),
 (1,9,1,1,28530,'Brooch of Unquenchable Fury'),
@@ -1145,12 +1145,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,9,1,12,28223,'Arcanist''s Stone'),
 (1,9,1,13,28789,'Eye of Magtheridon'),
 (1,9,1,14,28766,'Ruby Drape of the Mysticant'),
-(1,9,1,15,28633,'Staff of Infinite Mysteries'),
+(1,9,1,15,24557,'Gladiator''s War Staff'),
 (1,9,1,16,0,''),
 (1,9,1,17,28673,'Tirisfal Wand of Ascendancy'),
 (1,9,1,18,0,'');
 
--- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 2 -- destro baseGS=2723
+-- phase 1 (SSC/TK/ZA) / class 9 (warlock) / tab 2 -- destro baseGS=2763
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (1,9,2,0,28744,'Uni-Mind Headdress'),
 (1,9,2,1,28530,'Brooch of Unquenchable Fury'),
@@ -1167,20 +1167,20 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,9,2,12,28223,'Arcanist''s Stone'),
 (1,9,2,13,28789,'Eye of Magtheridon'),
 (1,9,2,14,28766,'Ruby Drape of the Mysticant'),
-(1,9,2,15,28633,'Staff of Infinite Mysteries'),
+(1,9,2,15,24557,'Gladiator''s War Staff'),
 (1,9,2,16,0,''),
 (1,9,2,17,28673,'Tirisfal Wand of Ascendancy'),
 (1,9,2,18,0,'');
 
 -- phase 1 (SSC/TK/ZA) / class 11 (druid) / tab 0 -- balance
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
-(1,11,0,0,30233,'Nordrassil Headpiece'),
+(1,11,0,0,29093,'Antlers of Malorne'),
 (1,11,0,1,28762,'Adornment of Stolen Souls'),
-(1,11,0,2,30235,'Nordrassil Wrath-Mantle'),
+(1,11,0,2,29095,'Pauldrons of Malorne'),
 (1,11,0,3,0,''),
-(1,11,0,4,30231,'Nordrassil Chestpiece'),
+(1,11,0,4,29091,'Chestpiece of Malorne'),
 (1,11,0,5,28446,'General''s Wyrmhide Belt'),
-(1,11,0,6,30234,'Nordrassil Wrath-Kilt'),
+(1,11,0,6,29094,'Britches of Malorne'),
 (1,11,0,7,28447,'General''s Wyrmhide Boots'),
 (1,11,0,8,28453,'Bracers of the White Stag'),
 (1,11,0,9,29092,'Gloves of Malorne'),
@@ -1189,7 +1189,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,11,0,12,28789,'Eye of Magtheridon'),
 (1,11,0,13,28223,'Arcanist''s Stone'),
 (1,11,0,14,30735,'Ancient Spellcloak of the Highborne'),
-(1,11,0,15,28633,'Staff of Infinite Mysteries'),
+(1,11,0,15,24557,'Gladiator''s War Staff'),
 (1,11,0,16,0,''),
 (1,11,0,17,27518,'Ivory Idol of the Moongoddess'),
 (1,11,0,18,0,'');
@@ -1260,7 +1260,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (1,11,2,17,27886,'Idol of the Emerald Queen'),
 (1,11,2,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 1 (warrior) / tab 0 -- arms baseGS=3204
+-- phase 2 (Hyjal/BT) / class 1 (warrior) / tab 0 -- arms baseGS=3194
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,1,0,0,29983,'Fel-Steel Warhelm'),
 (2,1,0,1,30022,'Pendant of the Perilous'),
@@ -1277,7 +1277,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,1,0,12,33831,'Berserker''s Call'),
 (2,1,0,13,35702,'Figurine - Shadowsong Panther'),
 (2,1,0,14,33590,'Cloak of Fiends'),
-(2,1,0,15,33478,'Jin''rohk, The Great Apocalypse'),
+(2,1,0,15,31959,'Merciless Gladiator''s Bonegrinder'),
 (2,1,0,16,0,''),
 (2,1,0,17,28772,'Sunfury Bow of the Phoenix'),
 (2,1,0,18,0,'');
@@ -1370,7 +1370,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,2,1,17,29388,'Libram of Repentance'),
 (2,2,1,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 2 (paladin) / tab 2 -- ret baseGS=3179
+-- phase 2 (Hyjal/BT) / class 2 (paladin) / tab 2 -- ret baseGS=3169
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,2,2,0,29983,'Fel-Steel Warhelm'),
 (2,2,2,1,33296,'Brooch of Deftness'),
@@ -1387,7 +1387,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,2,2,12,33831,'Berserker''s Call'),
 (2,2,2,13,35702,'Figurine - Shadowsong Panther'),
 (2,2,2,14,33590,'Cloak of Fiends'),
-(2,2,2,15,33478,'Jin''rohk, The Great Apocalypse'),
+(2,2,2,15,31959,'Merciless Gladiator''s Bonegrinder'),
 (2,2,2,16,0,''),
 (2,2,2,17,27484,'Libram of Avengement'),
 (2,2,2,18,0,'');
@@ -1458,7 +1458,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,3,2,17,29949,'Arcanite Steam-Pistol'),
 (2,3,2,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 4 (rogue) / tab 0 -- assassination baseGS=3181
+-- phase 2 (Hyjal/BT) / class 4 (rogue) / tab 0 -- assassination baseGS=3191
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,4,0,0,30146,'Deathmantle Helm'),
 (2,4,0,1,30017,'Telonicus''s Pendant of Mayhem'),
@@ -1476,7 +1476,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,4,0,13,35702,'Figurine - Shadowsong Panther'),
 (2,4,0,14,33590,'Cloak of Fiends'),
 (2,4,0,15,28768,'Malchazeen'),
-(2,4,0,16,33389,'Dagger of Bad Mojo'),
+(2,4,0,16,32044,'Merciless Gladiator''s Shanker'),
 (2,4,0,17,29949,'Arcanite Steam-Pistol'),
 (2,4,0,18,0,'');
 
@@ -1568,7 +1568,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,5,1,17,30080,'Luminescent Rod of the Naaru'),
 (2,5,1,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 5 (priest) / tab 2 -- shadow baseGS=3141
+-- phase 2 (Hyjal/BT) / class 5 (priest) / tab 2 -- shadow baseGS=3161
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,5,2,0,28804,'Collar of Cho''gall'),
 (2,5,2,1,33466,'Loop of Cursed Bones'),
@@ -1585,12 +1585,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,5,2,12,33829,'Hex Shrunken Head'),
 (2,5,2,13,28789,'Eye of Magtheridon'),
 (2,5,2,14,33591,'Shadowcaster''s Drape'),
-(2,5,2,15,33494,'Amani Divining Staff'),
+(2,5,2,15,32055,'Merciless Gladiator''s War Staff'),
 (2,5,2,16,0,''),
 (2,5,2,17,29982,'Wand of the Forgotten Star'),
 (2,5,2,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 7 (shaman) / tab 0 -- elemental baseGS=3077
+-- phase 2 (Hyjal/BT) / class 7 (shaman) / tab 0 -- elemental baseGS=3129
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,7,0,0,30171,'Cataclysm Headpiece'),
 (2,7,0,1,33466,'Loop of Cursed Bones'),
@@ -1608,7 +1608,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,7,0,13,28789,'Eye of Magtheridon'),
 (2,7,0,14,28766,'Ruby Drape of the Mysticant'),
 (2,7,0,15,33354,'Wub''s Cursed Hexblade'),
-(2,7,0,16,28611,'Dragonheart Flameshield'),
+(2,7,0,16,33313,'Merciless Gladiator''s Barrier'),
 (2,7,0,17,28248,'Totem of the Void'),
 (2,7,0,18,0,'');
 
@@ -1656,7 +1656,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,7,2,17,28523,'Totem of Healing Rains'),
 (2,7,2,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 8 (mage) / tab 0 -- arcane baseGS=3186
+-- phase 2 (Hyjal/BT) / class 8 (mage) / tab 0 -- arcane baseGS=3206
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,8,0,0,30206,'Cowl of Tirisfal'),
 (2,8,0,1,30015,'The Sun King''s Talisman'),
@@ -1673,12 +1673,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,8,0,12,30720,'Serpent-Coil Braid'),
 (2,8,0,13,33829,'Hex Shrunken Head'),
 (2,8,0,14,28766,'Ruby Drape of the Mysticant'),
-(2,8,0,15,33494,'Amani Divining Staff'),
+(2,8,0,15,32055,'Merciless Gladiator''s War Staff'),
 (2,8,0,16,0,''),
 (2,8,0,17,29982,'Wand of the Forgotten Star'),
 (2,8,0,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 8 (mage) / tab 1 -- fire baseGS=3187
+-- phase 2 (Hyjal/BT) / class 8 (mage) / tab 1 -- fire baseGS=3207
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,8,1,0,33453,'Hood of Hexing'),
 (2,8,1,1,33466,'Loop of Cursed Bones'),
@@ -1695,12 +1695,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,8,1,12,33829,'Hex Shrunken Head'),
 (2,8,1,13,28789,'Eye of Magtheridon'),
 (2,8,1,14,28766,'Ruby Drape of the Mysticant'),
-(2,8,1,15,33494,'Amani Divining Staff'),
+(2,8,1,15,32055,'Merciless Gladiator''s War Staff'),
 (2,8,1,16,0,''),
 (2,8,1,17,29982,'Wand of the Forgotten Star'),
 (2,8,1,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 8 (mage) / tab 2 -- frost baseGS=3194
+-- phase 2 (Hyjal/BT) / class 8 (mage) / tab 2 -- frost baseGS=3214
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,8,2,0,33453,'Hood of Hexing'),
 (2,8,2,1,30015,'The Sun King''s Talisman'),
@@ -1717,12 +1717,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,8,2,12,33829,'Hex Shrunken Head'),
 (2,8,2,13,28789,'Eye of Magtheridon'),
 (2,8,2,14,28766,'Ruby Drape of the Mysticant'),
-(2,8,2,15,33494,'Amani Divining Staff'),
+(2,8,2,15,32055,'Merciless Gladiator''s War Staff'),
 (2,8,2,16,0,''),
 (2,8,2,17,29982,'Wand of the Forgotten Star'),
 (2,8,2,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 0 -- affliction baseGS=3187
+-- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 0 -- affliction baseGS=3207
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,9,0,0,33453,'Hood of Hexing'),
 (2,9,0,1,33466,'Loop of Cursed Bones'),
@@ -1739,12 +1739,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,9,0,12,33829,'Hex Shrunken Head'),
 (2,9,0,13,28789,'Eye of Magtheridon'),
 (2,9,0,14,28766,'Ruby Drape of the Mysticant'),
-(2,9,0,15,33494,'Amani Divining Staff'),
+(2,9,0,15,32055,'Merciless Gladiator''s War Staff'),
 (2,9,0,16,0,''),
 (2,9,0,17,29982,'Wand of the Forgotten Star'),
 (2,9,0,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 1 -- demonology baseGS=3187
+-- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 1 -- demonology baseGS=3207
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,9,1,0,33453,'Hood of Hexing'),
 (2,9,1,1,33466,'Loop of Cursed Bones'),
@@ -1761,12 +1761,12 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,9,1,12,33829,'Hex Shrunken Head'),
 (2,9,1,13,28789,'Eye of Magtheridon'),
 (2,9,1,14,28766,'Ruby Drape of the Mysticant'),
-(2,9,1,15,33494,'Amani Divining Staff'),
+(2,9,1,15,32055,'Merciless Gladiator''s War Staff'),
 (2,9,1,16,0,''),
 (2,9,1,17,29982,'Wand of the Forgotten Star'),
 (2,9,1,18,0,'');
 
--- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 2 -- destro baseGS=3187
+-- phase 2 (Hyjal/BT) / class 9 (warlock) / tab 2 -- destro baseGS=3207
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (2,9,2,0,33453,'Hood of Hexing'),
 (2,9,2,1,33466,'Loop of Cursed Bones'),
@@ -1783,7 +1783,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,9,2,12,33829,'Hex Shrunken Head'),
 (2,9,2,13,28789,'Eye of Magtheridon'),
 (2,9,2,14,28766,'Ruby Drape of the Mysticant'),
-(2,9,2,15,33494,'Amani Divining Staff'),
+(2,9,2,15,32055,'Merciless Gladiator''s War Staff'),
 (2,9,2,16,0,''),
 (2,9,2,17,29982,'Wand of the Forgotten Star'),
 (2,9,2,18,0,'');
@@ -1805,7 +1805,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,11,0,12,33829,'Hex Shrunken Head'),
 (2,11,0,13,28789,'Eye of Magtheridon'),
 (2,11,0,14,29992,'Royal Cloak of the Sunstriders'),
-(2,11,0,15,33494,'Amani Divining Staff'),
+(2,11,0,15,32055,'Merciless Gladiator''s War Staff'),
 (2,11,0,16,0,''),
 (2,11,0,17,27518,'Ivory Idol of the Moongoddess'),
 (2,11,0,18,0,'');
@@ -1827,7 +1827,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (2,11,1,12,33831,'Berserker''s Call'),
 (2,11,1,13,35702,'Figurine - Shadowsong Panther'),
 (2,11,1,14,29994,'Thalassian Wildercloak'),
-(2,11,1,15,30883,'Pillar of Ferocity'),
+(2,11,1,15,32014,'Merciless Gladiator''s Maul'),
 (2,11,1,16,0,''),
 (2,11,1,17,29390,'Everbloom Idol'),
 (2,11,1,18,0,'');
@@ -1964,14 +1964,14 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,2,0,17,23201,'Libram of Divinity'),
 (3,2,0,18,0,'');
 
--- phase 3 (Sunwell) / class 2 (paladin) / tab 1 -- protpal baseGS=3592
+-- phase 3 (Sunwell) / class 2 (paladin) / tab 1 -- protpal baseGS=3568
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (3,2,1,0,30987,'Lightbringer Faceguard'),
 (3,2,1,1,30007,'The Darkener''s Grasp'),
 (3,2,1,2,32250,'Pauldrons of Abyssal Fury'),
 (3,2,1,3,0,''),
 (3,2,1,4,30991,'Lightbringer Chestguard'),
-(3,2,1,5,34488,'Lightbringer Waistguard'),
+(3,2,1,5,32342,'Girdle of Mighty Resolve'),
 (3,2,1,6,30995,'Lightbringer Legguards'),
 (3,2,1,7,34947,'Blue''s Greaves of the Righteous Guardian'),
 (3,2,1,8,32279,'The Seeker''s Wristguards'),
@@ -2206,14 +2206,14 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,5,2,17,32343,'Wand of Prismatic Focus'),
 (3,5,2,18,0,'');
 
--- phase 3 (Sunwell) / class 7 (shaman) / tab 0 -- elemental baseGS=3559
+-- phase 3 (Sunwell) / class 7 (shaman) / tab 0 -- elemental baseGS=3535
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (3,7,0,0,31014,'Skyshatter Headguard'),
 (3,7,0,1,32349,'Translucent Spellthread Necklace'),
 (3,7,0,2,31023,'Skyshatter Mantle'),
 (3,7,0,3,0,''),
 (3,7,0,4,31017,'Skyshatter Breastplate'),
-(3,7,0,5,34542,'Skyshatter Cord'),
+(3,7,0,5,32276,'Flashfire Girdle'),
 (3,7,0,6,31020,'Skyshatter Legguards'),
 (3,7,0,7,32242,'Boots of Oceanic Fury'),
 (3,7,0,8,32259,'Bands of the Coming Storm'),
@@ -2272,7 +2272,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,7,2,17,28523,'Totem of Healing Rains'),
 (3,7,2,18,0,'');
 
--- phase 3 (Sunwell) / class 8 (mage) / tab 0 -- arcane baseGS=3462
+-- phase 3 (Sunwell) / class 8 (mage) / tab 0 -- arcane baseGS=3438
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (3,8,0,0,30206,'Cowl of Tirisfal'),
 (3,8,0,1,32349,'Translucent Spellthread Necklace'),
@@ -2289,7 +2289,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,8,0,12,32483,'The Skull of Gul''dan'),
 (3,8,0,13,30720,'Serpent-Coil Braid'),
 (3,8,0,14,32331,'Cloak of the Illidari Council'),
-(3,8,0,15,32374,'Zhar''doom, Greatstaff of the Devourer'),
+(3,8,0,15,34540,'Vengeful Gladiator''s Battle Staff'),
 (3,8,0,16,0,''),
 (3,8,0,17,32343,'Wand of Prismatic Focus'),
 (3,8,0,18,0,'');
@@ -2316,7 +2316,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,8,1,17,32343,'Wand of Prismatic Focus'),
 (3,8,1,18,0,'');
 
--- phase 3 (Sunwell) / class 8 (mage) / tab 2 -- frost baseGS=3606
+-- phase 3 (Sunwell) / class 8 (mage) / tab 2 -- frost baseGS=3582
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (3,8,2,0,32525,'Cowl of the Illidari High Lord'),
 (3,8,2,1,32349,'Translucent Spellthread Necklace'),
@@ -2333,7 +2333,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,8,2,12,32483,'The Skull of Gul''dan'),
 (3,8,2,13,33829,'Hex Shrunken Head'),
 (3,8,2,14,32331,'Cloak of the Illidari Council'),
-(3,8,2,15,32374,'Zhar''doom, Greatstaff of the Devourer'),
+(3,8,2,15,34540,'Vengeful Gladiator''s Battle Staff'),
 (3,8,2,16,0,''),
 (3,8,2,17,32343,'Wand of Prismatic Focus'),
 (3,8,2,18,0,'');
@@ -2382,14 +2382,14 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,9,1,17,32343,'Wand of Prismatic Focus'),
 (3,9,1,18,0,'');
 
--- phase 3 (Sunwell) / class 9 (warlock) / tab 2 -- destro baseGS=3602
+-- phase 3 (Sunwell) / class 9 (warlock) / tab 2 -- destro baseGS=3578
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
 (3,9,2,0,31051,'Hood of the Malefic'),
 (3,9,2,1,32349,'Translucent Spellthread Necklace'),
 (3,9,2,2,31054,'Mantle of the Malefic'),
 (3,9,2,3,0,''),
 (3,9,2,4,31052,'Robe of the Malefic'),
-(3,9,2,5,34541,'Belt of the Malefic'),
+(3,9,2,5,32256,'Waistwrap of Infinity'),
 (3,9,2,6,34918,'Legwraps of Sweltering Flame'),
 (3,9,2,7,30894,'Blue Suede Shoes'),
 (3,9,2,8,32270,'Focused Mana Bindings'),
@@ -2411,10 +2411,10 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,11,0,2,30235,'Nordrassil Wrath-Mantle'),
 (3,11,0,3,0,''),
 (3,11,0,4,30231,'Nordrassil Chestpiece'),
-(3,11,0,5,34555,'Thunderheart Cord'),
+(3,11,0,5,30914,'Belt of the Crescent Moon'),
 (3,11,0,6,30234,'Nordrassil Wrath-Kilt'),
-(3,11,0,7,34572,'Thunderheart Footwraps'),
-(3,11,0,8,34446,'Thunderheart Bands'),
+(3,11,0,7,32352,'Naturewarden''s Treads'),
+(3,11,0,8,32351,'Elunite Empowered Bracers'),
 (3,11,0,9,31035,'Thunderheart Handguards'),
 (3,11,0,10,32247,'Ring of Captured Storms'),
 (3,11,0,11,33497,'Mana Attuned Band'),
@@ -2455,11 +2455,11 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 (3,11,3,2,34195,'Shoulderpads of Vehemence'),
 (3,11,3,3,0,''),
 (3,11,3,4,34211,'Harness of Carnal Instinct'),
-(3,11,3,5,33891,'Vindicator''s Leather Belt'),
+(3,11,3,5,35156,'Guardian''s Leather Belt'),
 (3,11,3,6,31044,'Thunderheart Leggings'),
 (3,11,3,7,34573,'Thunderheart Treads'),
-(3,11,3,8,33887,'Vindicator''s Kodohide Bracers'),
-(3,11,3,9,33671,'Vengeful Gladiator''s Dragonhide Gloves'),
+(3,11,3,8,35169,'Guardian''s Kodohide Bracers'),
+(3,11,3,9,34998,'Brutal Gladiator''s Dragonhide Gloves'),
 (3,11,3,10,32261,'Band of the Abyssal Lord'),
 (3,11,3,11,34888,'Ring of the Stalwart Protector'),
 (3,11,3,12,35700,'Figurine - Crimson Serpent'),
@@ -2504,9 +2504,9 @@ UPDATE `ai_playerbot_fixed_gear`
 SET `item_entry` = 28654, `item_name` = 'Malefic Girdle'
 WHERE `slot` = 5 AND `item_entry` = 30460;
 
--- Replace season- or holiday-dependent gear, conflicting quest rings, and
--- under-tier items with alternatives from regular sources. Use the loadout tier
--- for item level only. Match the previous item to preserve custom rows on replay.
+-- Replace items above the loadout item-level cap, conflicting quest rings,
+-- and under-tier items with suitable upgrades. Arena vendors and holiday
+-- rewards are valid sources. Match both prior seed versions for upgrades.
 START TRANSACTION;
 
 UPDATE `ai_playerbot_fixed_gear`
@@ -2520,8 +2520,38 @@ WHERE `phase` = 0 AND `slot` = 11 AND `item_entry` = 29323
   AND `class` = 2 AND `tab` = 1;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 28633, `item_name` = 'Staff of Infinite Mysteries'
-WHERE `phase` = 0 AND `slot` = 15 AND `item_entry` = 35514
+SET `item_entry` = 28744, `item_name` = 'Uni-Mind Headdress'
+WHERE `phase` = 0 AND `slot` = 0 AND `item_entry` = 30206
+  AND `class` = 8 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 27994, `item_name` = 'Mantle of Three Terrors'
+WHERE `phase` = 0 AND `slot` = 2 AND `item_entry` = 30210
+  AND `class` = 8 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29504, `item_name` = 'Windscale Hood'
+WHERE `phase` = 0 AND `slot` = 0 AND `item_entry` = 30233
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 28255, `item_name` = 'Lunar-Claw Pauldrons'
+WHERE `phase` = 0 AND `slot` = 2 AND `item_entry` = 30235
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 27818, `item_name` = 'Starry Robes of the Crescent'
+WHERE `phase` = 0 AND `slot` = 4 AND `item_entry` = 30231
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 28721, `item_name` = 'Grand Marshal''s Wyrmhide Legguards'
+WHERE `phase` = 0 AND `slot` = 6 AND `item_entry` = 30234
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 35514, `item_name` = 'Frostscythe of Lord Ahune'
+WHERE `phase` = 0 AND `slot` = 15 AND `item_entry` = 28633
   AND `class` = 11 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
@@ -2530,13 +2560,13 @@ WHERE `phase` = 0 AND `slot` = 11 AND `item_entry` = 29322
   AND `class` = 11 AND `tab` = 2;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 29386, `item_name` = 'Necklace of the Juggernaut'
-WHERE `phase` = 0 AND `slot` = 1 AND `item_entry` = 35511
+SET `item_entry` = 35511, `item_name` = 'Hailstone Pendant'
+WHERE `phase` = 0 AND `slot` = 1 AND `item_entry` = 29386
   AND `class` = 11 AND `tab` = 3;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 28773, `item_name` = 'Gorehowl'
-WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 24550
+SET `item_entry` = 24550, `item_name` = 'Gladiator''s Greatsword'
+WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 28773
   AND `class` = 1 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
@@ -2550,18 +2580,48 @@ WHERE `phase` = 1 AND `slot` = 11 AND `item_entry` = 29323
   AND `class` = 2 AND `tab` = 1;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 32660, `item_name` = 'Crystalforged Sword'
-WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 32450
+SET `item_entry` = 32450, `item_name` = 'Gladiator''s Gavel'
+WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 32660
   AND `class` = 2 AND `tab` = 1;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 28633, `item_name` = 'Staff of Infinite Mysteries'
-WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 24557
+SET `item_entry` = 24557, `item_name` = 'Gladiator''s War Staff'
+WHERE `phase` = 1 AND `slot` = 15 AND `item_entry` = 28633
   AND (`class`, `tab`) IN ((5,2), (8,1), (8,2), (9,0), (9,1), (9,2), (11,0));
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33478, `item_name` = 'Jin''rohk, The Great Apocalypse'
-WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 31959
+SET `item_entry` = 28744, `item_name` = 'Uni-Mind Headdress'
+WHERE `phase` = 1 AND `slot` = 0 AND `item_entry` = 30206
+  AND `class` = 8 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29079, `item_name` = 'Pauldrons of the Aldor'
+WHERE `phase` = 1 AND `slot` = 2 AND `item_entry` = 30210
+  AND `class` = 8 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29093, `item_name` = 'Antlers of Malorne'
+WHERE `phase` = 1 AND `slot` = 0 AND `item_entry` = 30233
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29095, `item_name` = 'Pauldrons of Malorne'
+WHERE `phase` = 1 AND `slot` = 2 AND `item_entry` = 30235
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29091, `item_name` = 'Chestpiece of Malorne'
+WHERE `phase` = 1 AND `slot` = 4 AND `item_entry` = 30231
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 29094, `item_name` = 'Britches of Malorne'
+WHERE `phase` = 1 AND `slot` = 6 AND `item_entry` = 30234
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 31959, `item_name` = 'Merciless Gladiator''s Bonegrinder'
+WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 33478
   AND (`class`, `tab`) IN ((1,0), (2,2));
 
 UPDATE `ai_playerbot_fixed_gear`
@@ -2575,23 +2635,23 @@ WHERE `phase` = 2 AND `slot` = 17 AND `item_entry` = 13023
   AND `class` = 1 AND `tab` = 2;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33389, `item_name` = 'Dagger of Bad Mojo'
-WHERE `phase` = 2 AND `slot` = 16 AND `item_entry` = 32044
+SET `item_entry` = 32044, `item_name` = 'Merciless Gladiator''s Shanker'
+WHERE `phase` = 2 AND `slot` = 16 AND `item_entry` = 33389
   AND `class` = 4 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33494, `item_name` = 'Amani Divining Staff'
-WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 32055
+SET `item_entry` = 32055, `item_name` = 'Merciless Gladiator''s War Staff'
+WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 33494
   AND (`class`, `tab`) IN ((5,2), (8,0), (8,1), (8,2), (9,0), (9,1), (9,2), (11,0));
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 28611, `item_name` = 'Dragonheart Flameshield'
-WHERE `phase` = 2 AND `slot` = 16 AND `item_entry` = 33313
+SET `item_entry` = 33313, `item_name` = 'Merciless Gladiator''s Barrier'
+WHERE `phase` = 2 AND `slot` = 16 AND `item_entry` = 28611
   AND `class` = 7 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 30883, `item_name` = 'Pillar of Ferocity'
-WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 32014
+SET `item_entry` = 32014, `item_name` = 'Merciless Gladiator''s Maul'
+WHERE `phase` = 2 AND `slot` = 15 AND `item_entry` = 30883
   AND `class` = 11 AND `tab` = 1;
 
 UPDATE `ai_playerbot_fixed_gear`
@@ -2605,9 +2665,19 @@ WHERE `phase` = 3 AND `slot` = 13 AND `item_entry` = 23047
   AND (`class`, `tab`) IN ((2,0), (5,0), (5,1), (7,2), (11,2));
 
 UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 32342, `item_name` = 'Girdle of Mighty Resolve'
+WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 34488
+  AND `class` = 2 AND `tab` = 1;
+
+UPDATE `ai_playerbot_fixed_gear`
 SET `item_entry` = 33831, `item_name` = 'Berserker''s Call'
 WHERE `phase` = 3 AND `slot` = 13 AND `item_entry` = 34472
   AND `class` = 2 AND `tab` = 2;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 32276, `item_name` = 'Flashfire Girdle'
+WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 34542
+  AND `class` = 7 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
 SET `item_entry` = 30720, `item_name` = 'Serpent-Coil Braid'
@@ -2615,23 +2685,43 @@ WHERE `phase` = 3 AND `slot` = 13 AND `item_entry` = 28223
   AND `class` = 8 AND `tab` = 0;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 32374, `item_name` = 'Zhar''doom, Greatstaff of the Devourer'
-WHERE `phase` = 3 AND `slot` = 15 AND `item_entry` = 34540
+SET `item_entry` = 34540, `item_name` = 'Vengeful Gladiator''s Battle Staff'
+WHERE `phase` = 3 AND `slot` = 15 AND `item_entry` = 32374
   AND (`class`, `tab`) IN ((8,0), (8,2));
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33891, `item_name` = 'Vindicator''s Leather Belt'
-WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 35156
+SET `item_entry` = 32256, `item_name` = 'Waistwrap of Infinity'
+WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 34541
+  AND `class` = 9 AND `tab` = 2;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 30914, `item_name` = 'Belt of the Crescent Moon'
+WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 34555
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 32352, `item_name` = 'Naturewarden''s Treads'
+WHERE `phase` = 3 AND `slot` = 7 AND `item_entry` = 34572
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 32351, `item_name` = 'Elunite Empowered Bracers'
+WHERE `phase` = 3 AND `slot` = 8 AND `item_entry` = 34446
+  AND `class` = 11 AND `tab` = 0;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 35156, `item_name` = 'Guardian''s Leather Belt'
+WHERE `phase` = 3 AND `slot` = 5 AND `item_entry` = 33891
   AND `class` = 11 AND `tab` = 3;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33887, `item_name` = 'Vindicator''s Kodohide Bracers'
-WHERE `phase` = 3 AND `slot` = 8 AND `item_entry` = 35169
+SET `item_entry` = 35169, `item_name` = 'Guardian''s Kodohide Bracers'
+WHERE `phase` = 3 AND `slot` = 8 AND `item_entry` = 33887
   AND `class` = 11 AND `tab` = 3;
 
 UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 33671, `item_name` = 'Vengeful Gladiator''s Dragonhide Gloves'
-WHERE `phase` = 3 AND `slot` = 9 AND `item_entry` = 34998
+SET `item_entry` = 34998, `item_name` = 'Brutal Gladiator''s Dragonhide Gloves'
+WHERE `phase` = 3 AND `slot` = 9 AND `item_entry` = 33671
   AND `class` = 11 AND `tab` = 3;
 
 COMMIT;
