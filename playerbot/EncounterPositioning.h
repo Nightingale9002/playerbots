@@ -618,44 +618,11 @@ namespace ai
                         return;
                 }
                 state.slotValid = false;
+                if (!bot->CanReachWithMeleeAttack(boss)) return;
                 if (state.moveAt && WorldTimer::getMSTimeDiff(state.moveAt, now) < 1000) return;
                 state.moveAt = now ? now : 1;
-                Group* group = bot->GetGroup();
-                if (!group) return;
-                std::vector<std::pair<Player*, float>> healers;
-                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                {
-                    Player* healer = ref->getSource();
-                    if (!healer || !healer->IsAlive() || !healer->IsInWorld() || !healer->IsInMap(bot)
-                        || !PlayerbotAI::IsHeal(healer) || healer->HasAura(30843)) continue;
-                    float const range = partypos::UsableCombatRange(healer, bot, partypos::ROLE_HEALER);
-                    if (range > 0.0f) healers.emplace_back(healer, range);
-                }
-                if (healers.empty()) return;
-                auto const covered = [&](Movement::PointsArray const& path)
-                {
-                    for (auto const& candidate : healers)
-                    {
-                        Player* healer = candidate.first;
-                        auto const reaches = [&](G3D::Vector3 const& point)
-                        {
-                            return healer->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= candidate.second * candidate.second
-                                && healer->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight());
-                        };
-                        bool continuous = reaches(path.front());
-                        for (size_t i = 1; i < path.size() && continuous; ++i)
-                        {
-                            G3D::Vector3 const delta = path[i] - path[i - 1];
-                            unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length())));
-                            for (unsigned j = 1; j <= samples && continuous; ++j)
-                                continuous = reaches(path[i - 1] + delta * (float(j) / samples));
-                        }
-                        if (continuous) return true;
-                    }
-                    return false;
-                };
                 state.slotValid = partypos::FindTankWallPoint(bot, boss,
-                    state.slot.x, state.slot.y, state.slot.z, covered);
+                    state.slot.x, state.slot.y, state.slot.z);
                 if (ThrottleLog(state, now, 3000))
                     sLog.outError("[PRINCE-WALL] guid=%u inst=%u found=%u goal=(%.3f,%.3f,%.3f) bossDist=%.2f",
                         bot->GetGUIDLow(), bot->GetInstanceId(), uint32(state.slotValid),
@@ -710,8 +677,12 @@ namespace ai
                 }
                 bool const prince = entry == 15690;
                 bool const enfeebled = prince && bot->HasAura(30843);
-                if (prince && boss->GetVictim() == bot && PlayerbotAI::IsTank(bot) && !enfeebled)
+                Player* tank = prince ? dynamic_cast<Player*>(boss->GetVictim()) : nullptr;
+                if (tank && !PlayerbotAI::IsTank(tank)) tank = nullptr;
+                if (tank == bot && !enfeebled)
                 {
+                    st.boom = false;
+                    st.returning = false;
                     UpdateTankWall(bot, boss, st, now);
                     std::lock_guard<std::mutex> lock(Mutex());
                     States()[guid] = st;
@@ -750,8 +721,21 @@ namespace ai
                     {
                         uint8 const role = healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
                         float const range = partypos::UsableCombatRange(bot, anchor, role, false);
+                        bool const tankLeading = tank && !tank->movespline->Finalized()
+                            && (tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
+                                || tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape));
+                        G3D::Vector3 heading(0, 0, 0);
+                        if (tankLeading)
+                        {
+                            auto const& spline = tank->movespline->_Spline();
+                            int32 const next = std::min(tank->movespline->GetRawPathIndex() + 1, spline.last());
+                            heading = spline.getPoint(next)
+                                - G3D::Vector3(tank->GetPositionX(), tank->GetPositionY(), tank->GetPositionZ());
+                        }
                         auto const canWork = [&](ai::spread::Point const& point)
                         {
+                            if (tankLeading && (point.x - tank->GetPositionX()) * heading.x
+                                + (point.y - tank->GetPositionY()) * heading.y > 0.0f) return false;
                             float const reach = range + (healer ? 0.0f : bot->GetCombinedCombatReach(anchor, false));
                             return anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= reach * reach
                                 && partypos::SlotHasLosTo(anchor, bot->GetMap(), point.x, point.y, point.z);

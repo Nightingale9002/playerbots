@@ -101,6 +101,21 @@ namespace
             path.push_back(spline.getPoint(i));
         return path;
     }
+
+    bool PathFollowsWall(Unit* boss, Movement::PointsArray const& path)
+    {
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            G3D::Vector3 const segment = path[i] - path[i - 1];
+            unsigned const samples = std::max(1u, unsigned(std::ceil(segment.length() / 2.0f)));
+            for (unsigned j = 1; j <= samples; ++j)
+            {
+                auto const point = path[i - 1] + segment * (float(j) / samples);
+                if (!partypos::WallBehind(boss, point.x, point.y, point.z)) return false;
+            }
+        }
+        return true;
+    }
 }
 
 bool MoveAwayFromHazard::Execute(Event& event)
@@ -153,6 +168,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
             // Every direction must leave the floor hazard without entering an idle
             // hostile's aggro radius. A rejected path advances to the next direction.
+            auto escape = [&](Unit* wallBoss)
             {
                 // Start with the outward direction, then test the full circle.
                 float angle = initialPosition.getAngleTo(origin);
@@ -168,7 +184,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     if (onFloor) point.setZ(ground);
 
                     // Exit the current floor hazard without entering another one.
-                    if (onFloor && !IsHazardNearby(point, hazards) && EscapeRouteSafe(bot, origin, point, hazards)
+                    if (onFloor && (!wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
+                        && !IsHazardNearby(point, hazards) && EscapeRouteSafe(bot, origin, point, hazards)
                         && partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
                             point.getX(), point.getY(), point.getZ()))
                     {
@@ -182,7 +199,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 if (!path.empty()) path.front() = origin.getVector3();
                                 if (path.size() >= 2
                                     && (path.back() - point.getVector3()).squaredLength() <= 1.0f
-                                    && EscapePathSafe(bot, path, hazards))
+                                    && EscapePathSafe(bot, path, hazards)
+                                    && (!wallBoss || PathFollowsWall(wallBoss, path)))
                                 {
                                     if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
                                         bot->SummonCreature(15631, path.back().x, path.back().y, path.back().z, 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
@@ -207,7 +225,16 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
                     angle += angleIncrement;
                 }
+                return false;
+            };
+            Unit* boss = bot->GetVictim();
+            if (bot->GetMapId() == 532 && PlayerbotAI::IsTank(bot) && boss && boss->GetEntry() == 15690
+                && boss->GetVictim() == bot)
+            {
+                if (partypos::WallBehind(boss, origin.getX(), origin.getY(), origin.getZ())
+                    && escape(boss)) return true;
             }
+            return escape(nullptr);
         }
     }
 

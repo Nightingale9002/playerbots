@@ -278,6 +278,13 @@ namespace partypos
         return !map->IsInLineOfSight(x, y, zProbe, x + dx * 3.0f, y + dy * 3.0f, zProbe, false);
     }
 
+    inline bool WallBehind(Unit* boss, float x, float y, float z)
+    {
+        float const dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
+        float const length = std::hypot(dx, dy);
+        return length > 0.01f && WallAt(boss->GetMap(), x, y, z, dx / length, dy / length);
+    }
+
     // 贴墙点：BOSS 周围找"背后有墙、还能看见 BOSS"的点（防击飞）
     inline bool FindWallPoint(Map* map, Unit* boss, float radius, float& ox, float& oy, float& oz)
     {
@@ -2914,8 +2921,7 @@ namespace partypos
         return false;
     }
 
-    inline bool FindTankWallPoint(Player* tank, Unit* boss, float& ox, float& oy, float& oz,
-        std::function<bool(Movement::PointsArray const&)> const& admitsPath = {})
+    inline bool FindTankWallPoint(Player* tank, Unit* boss, float& ox, float& oy, float& oz)
     {
         if (!tank || !boss || !tank->IsInMap(boss)) return false;
         Map* map = tank->GetMap();
@@ -2923,28 +2929,21 @@ namespace partypos
         auto const hostiles = ScanHostiles(tank, 80.0f);
         auto usable = [&](float x, float y, float& z)
         {
-            float dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
-            float const length = std::hypot(dx, dy);
+            float const length = Dist2d(x, y, boss->GetPositionX(), boss->GetPositionY());
             if (length < 1.0f || length > 35.0f) return false;
-            dx /= length; dy /= length;
-            if (!TerrainOK(map, cz, x, y, z) || !WallAt(map, x, y, z, dx, dy)
+            if (!TerrainOK(map, cz, x, y, z) || !WallBehind(boss, x, y, z)
                 || !SlotHasLosTo(boss, map, x, y, z)
                 || !SafeFromIdleHostiles(tank, x, y, hostiles) || !SafeFromHazards(tank, x, y)
                 || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
                 || !PathSafeFromHazards(tank, cx, cy, cz, x, y, z)) return false;
-            if (Dist2d(cx, cy, x, y) < 0.1f)
-            {
-                Movement::PointsArray here;
-                here.emplace_back(x, y, z);
-                return !admitsPath || admitsPath(here);
-            }
+            if (Dist2d(cx, cy, x, y) < 0.1f) return true;
             PathFinder path(tank);
             if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             auto const& points = path.getPath();
             if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.25f) return false;
             for (auto const& p : points)
                 if (!SafeFromIdleHostiles(tank, p.x, p.y, hostiles) || !SafeFromHazards(tank, p.x, p.y)) return false;
-            return !admitsPath || admitsPath(points);
+            return true;
         };
         float z = cz;
         if (usable(cx, cy, z)) { ox = cx; oy = cy; oz = z; return true; }
