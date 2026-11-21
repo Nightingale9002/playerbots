@@ -10,9 +10,11 @@
 #include "Groups/Group.h"
 #include "Chat/Chat.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace playerbot
@@ -20,12 +22,18 @@ namespace playerbot
 namespace
 {
 using Clock = std::chrono::steady_clock;
+constexpr std::array<char const*, 10> raid10p = {
+    "bear", "combat", "bm", "rsham", "hpal",
+    "frost", "destro", "elemental", "discipline", "protpal"
+};
 struct Pending
 {
     RecruitmentState::Ptr request;
     WorldSession* session;
     std::string spec;
     Clock::time_point deadline;
+    bool preset;
+    uint32 memberCount;
 };
 RecruitmentState state;
 std::map<uint32, Pending> pending;
@@ -48,7 +56,7 @@ bool PartyReady(Player* master)
 {
     if (!Ready(master) || (master->GetPlayerbotAI() && !master->GetPlayerbotAI()->IsRealPlayer())) return false;
     Group* group = master->GetGroup();
-    return !group || (!group->IsRaidGroup() && group->IsLeader(master->GetObjectGuid()) && group->GetMembersCount() < 5);
+    return !group || (!group->IsBattleGroup() && group->IsLeader(master->GetObjectGuid()));
 }
 Player* CurrentMaster(Pending const& p)
 {
@@ -57,6 +65,9 @@ Player* CurrentMaster(Pending const& p)
         master->GetSession()->GetAccountId() != p.request->account || Clock::now() >= p.deadline) return nullptr;
     Group* group = master->GetGroup();
     if ((group ? group->GetId() : 0) != p.request->group) return nullptr;
+    if (group && group->IsFull()) return nullptr;
+    if (p.preset && (master->GetSession()->GetSecurity() < SEC_GAMEMASTER ||
+        (group ? group->GetMembersCount() : 1) != p.memberCount)) return nullptr;
     return master;
 }
 void Drop(uint32 masterGuid, std::string const& reason)
@@ -70,28 +81,8 @@ void Drop(uint32 masterGuid, std::string const& reason)
     state.Release(request);
     pending.erase(it);
 }
-}
-
-std::string RecruitBot(Player* master, std::string const& argument)
+std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool preset)
 {
-    if (!master || !master->GetSession() || !sPlayerbotAIConfig.enabled) return "机器人系统未开启，或玩家已离线。";
-    std::string arg = Trim(argument);
-    if (arg.empty()) return "用法：.添加 <专精>，例如 .添加 防战；.添加 状态；.添加 取消。可选专精：" + BotSpecializationHelp();
-    if (arg == "状态")
-    {
-        auto it = pending.find(master->GetGUIDLow());
-        return it == pending.end() ? "当前没有等待中的招募。" : "正在等待机器人上线并完整准备专精：" + it->second.spec + "。";
-    }
-    if (arg == "取消")
-    {
-        if (!pending.count(master->GetGUIDLow())) return "当前没有等待中的招募。";
-        Drop(master->GetGUIDLow(), ""); return "已取消招募，迟到的登录结果不会再入队。";
-    }
-    if (!PlayerbotHolder::CheckPlayerBotCommand(master, master->GetSession()->GetSecurity(), "添加", "", ObjectGuid())) return "未获准使用招募命令。";
-    auto spec = FindBotSpecialization(arg);
-    if (!spec) return "未知或含糊的专精。可选专精：" + BotSpecializationHelp();
-    if (!PartyReady(master)) return "请由普通五人队队长在脱战、存活且未传送时招募；队伍须有空位。";
-    if (pending.count(master->GetGUIDLow())) return "已有招募等待中，请使用 .添加 状态 或 .添加 取消。";
     // Ensure logout/destruction cancels this player's request even when autologin is disabled.
     if (!master->GetPlayerbotMgr()) master->CreatePlayerbotMgr();
     std::ostringstream accounts;
@@ -135,11 +126,103 @@ std::string RecruitBot(Player* master, std::string const& argument)
     if (!guid) return "没有空闲、同阵营、同等级的该职业离线机器人；候选均已被隔离或正在仿真中。";
     auto request = state.Begin(master->GetGUIDLow(), guid, master->GetSession()->GetAccountId(), master->GetGroup() ? master->GetGroup()->GetId() : 0);
     if (!request) return "候选已被其他招募占用，请重试。";
-    pending.emplace(master->GetGUIDLow(), Pending{request, master->GetSession(), spec->key, Clock::now() + std::chrono::seconds(90)});
+    Group* group = master->GetGroup();
+    pending.emplace(master->GetGUIDLow(), Pending{request, master->GetSession(), spec->key,
+        Clock::now() + std::chrono::seconds(90), preset, group ? group->GetMembersCount() : 1});
     sRandomPlayerbotMgr.AddPlayerBot(guid, master->GetSession()->GetAccountId(), request->owner);
     if (!sRandomPlayerbotMgr.HasPendingBotLogin(guid))
     { Drop(master->GetGUIDLow(), ""); return "登录请求未能提交，请稍后重试。"; }
     return std::string("已随机选中离线机器人，正在上线并准备") + spec->name + "；准备完成后加入你的队伍。";
+}
+
+std::string Continue10p(Player* master)
+{
+    std::array<ObjectGuid, raid10p.size()> members{};
+    Group* group = master->GetGroup();
+    if (group)
+    {
+        for (auto const& slot : group->GetMemberSlots())
+        {
+            if (slot.guid == master->GetObjectGuid()) continue;
+            Player* member = sObjectMgr.GetPlayer(slot.guid);
+            BotSpecialization const* spec = Ready(member) && member->GetPlayerbotAI()
+                && !member->GetPlayerbotAI()->IsRealPlayer() && member->GetLevel() == master->GetLevel()
+                && sPlayerbotAIConfig.IsInRandomAccountList(member->GetSession()->GetAccountId())
+                ? GearSpecialization(member) : nullptr;
+            if (!spec) return "10p 要求现有团员为在线、存活、脱战的同等级公共机器人，真人队长除外。";
+            auto entry = std::find_if(raid10p.begin(), raid10p.end(),
+                [&](char const* key) { return std::string_view(key) == spec->key; });
+            if (entry == raid10p.end()) return std::string("现有机器人不在 10p 阵容中：") + member->GetName();
+            ObjectGuid& target = members[entry - raid10p.begin()];
+            if (!target.IsEmpty()) return std::string("10p 阵容中专精重复：") + spec->name;
+            target = slot.guid;
+        }
+        if (!group->IsRaidGroup())
+        {
+            WorldPacket convert;
+            master->GetSession()->HandleGroupRaidConvertOpcode(convert);
+            if (!group->IsRaidGroup()) return "核心拒绝转换团队，10p 招募已停止。";
+        }
+        group->ChangeMembersGroup(master, 2, false);
+        // Free the two roster subgroups before placing members. Subgroup 3 has
+        // the leader, so use the remaining raid subgroups as temporary space.
+        for (std::size_t slot = 0; slot < members.size(); ++slot)
+        {
+            ObjectGuid const guid = members[slot];
+            if (guid.IsEmpty()) continue;
+            uint8 const desired = slot / MAX_GROUP_SIZE;
+            uint8 const current = group->GetMemberGroup(guid);
+            if (current >= 2 || current == desired) continue;
+            for (uint8 temporary = 3; temporary < MAX_RAID_SUBGROUPS; ++temporary)
+                if (group->HasFreeSlotSubGroup(temporary))
+                {
+                    group->ChangeMembersGroup(guid, temporary, false);
+                    break;
+                }
+        }
+        for (std::size_t slot = 0; slot < members.size(); ++slot)
+            if (!members[slot].IsEmpty())
+                group->ChangeMembersGroup(members[slot], uint8(slot / MAX_GROUP_SIZE), false);
+        group->ChangeMembersGroup(master, 2, false);
+        group->SendUpdate();
+        if (group->GetMemberGroup(master->GetObjectGuid()) != 2)
+            return "无法将真人队长放入第 3 小队，10p 招募已停止。";
+        for (std::size_t slot = 0; slot < members.size(); ++slot)
+            if (!members[slot].IsEmpty() && group->GetMemberGroup(members[slot]) != slot / MAX_GROUP_SIZE)
+                return "核心未完成 10p 小队分配，招募已停止。";
+    }
+    auto vacant = std::find_if(members.begin(), members.end(), [](ObjectGuid const& guid) { return guid.IsEmpty(); });
+    if (vacant == members.end()) return "10p 阵容已就绪。第 1、2 小队各有 5 个机器人，真人队长在第 3 小队。";
+    return StartRecruitment(master, FindBotSpecialization(raid10p[vacant - members.begin()]), true);
+}
+}
+
+std::string RecruitBot(Player* master, std::string const& argument)
+{
+    if (!master || !master->GetSession() || !sPlayerbotAIConfig.enabled) return "机器人系统未开启，或玩家已离线。";
+    std::string const arg = Trim(argument);
+    if (arg.empty()) return "用法：.添加 <专精>；.添加 10p（GM）；.添加 状态；.添加 取消。可选专精：" + BotSpecializationHelp();
+    auto request = pending.find(master->GetGUIDLow());
+    if (arg == "状态")
+        return request == pending.end() ? "当前没有等待中的招募。" :
+            std::string(request->second.preset ? "10p 正在准备：" : "正在等待机器人上线并完整准备专精：") + request->second.spec + "。";
+    if (arg == "取消")
+    {
+        if (request == pending.end()) return "当前没有等待中的招募。";
+        Drop(master->GetGUIDLow(), "");
+        return "已取消招募，迟到的登录结果不会再入队。";
+    }
+    AccountTypes const security = master->GetSession()->GetSecurity();
+    if (arg == "10p" && security < SEC_GAMEMASTER) return ".添加 10p 需要 GM 权限。";
+    if (!PlayerbotHolder::CheckPlayerBotCommand(master, security, "添加", "", ObjectGuid())) return "未获准使用招募命令。";
+    if (!PartyReady(master)) return "请由脱战、存活且未传送的真人队长招募。";
+    if (request != pending.end()) return "已有招募等待中，请使用 .添加 状态 或 .添加 取消。";
+    if (arg == "10p") return Continue10p(master);
+    auto spec = FindBotSpecialization(arg);
+    if (!spec) return "未知或含糊的专精。可选专精：" + BotSpecializationHelp();
+    if (Group* group = master->GetGroup(); group && group->IsFull())
+        return group->IsRaidGroup() ? "团队已满。" : "五人小队已满，请先转换为团队再继续招募。";
+    return StartRecruitment(master, spec, false);
 }
 
 int FinishBotRecruitment(Player* bot)
@@ -189,7 +272,7 @@ int FinishBotRecruitment(Player* bot)
     WorldPacket invite; invite << bot->GetName() << uint32(0);
     master->GetSession()->HandleGroupInviteOpcode(invite);
     offered = bot->GetGroupInvite();
-    if (!offered || offered->GetLeaderGuid() != master->GetObjectGuid() || offered->IsRaidGroup() || offered->GetMembersCount() >= 5) return fail("核心拒绝邀请或队伍已满。");
+    if (!offered || offered->GetLeaderGuid() != master->GetObjectGuid() || offered->IsFull()) return fail("核心拒绝邀请或队伍已满。");
     offeredId = offered->GetId();
     // The normal action also resets strategies and runs update gear. Use its exact
     // security gate and core accept opcode, but preserve the fully verified profile.
@@ -207,6 +290,7 @@ int FinishBotRecruitment(Player* bot)
     // After acceptance this is an ordinary public bot, not a second lifecycle.
     state.Release(request); pending.erase(request->master);
     Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
+    if (task.preset) Tell(master, Continue10p(master));
     return 1;
 }
 
