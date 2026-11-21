@@ -243,18 +243,19 @@ namespace simmechanic
 
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
-        if (!creature || creature->GetMapId() != 532 || boss != 16524) return false;
+        if (!creature || creature->GetMapId() != 532) return false;
         CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
         uint32 const entry = data ? data->id : creature->GetEntry();
         // Aran's original blizzard target and eight teleport/berserk actors.
-        return entry == 17161 || (entry >= 17168 && entry <= 17175);
+        return (boss == 16524 && (entry == 17161 || (entry >= 17168 && entry <= 17175)))
+            || (boss == 15690 && entry == 17645);
     }
 
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
         bool const raid = map == 532 && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL
-            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524);
+            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690);
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
             return "mechanic stage requires five dungeon members or ten supported Karazhan members";
@@ -286,6 +287,9 @@ namespace simmechanic
                 if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
             group->SetDifficulty(difficulty);
         }
+        if (onlyBoss == 15690)
+            for (size_t i = 0; i < members.size(); ++i)
+                group->ChangeMembersGroup(members[i], uint8(i / 5), true);
         if (onlyBoss)
         {
             static std::map<uint32,std::pair<uint32,uint32>> prepared;
@@ -322,6 +326,8 @@ namespace simmechanic
             }
             if (!kept) return "pre-entry clean pending original spawn update; no teleport";
             if (kept!=1) return "pre-entry clean requires exactly one original living boss";
+            if (onlyBoss == 15690 && helpers != 2)
+                return "pre-entry clean pending original spawn update; no teleport";
             for (Creature* creature : creatures)
                 if (creature!=preserved && creature->IsAlive() && !NativeEncounterHelper(creature, onlyBoss))
                 { creature->ForcedDespawn(); ++removed; }
