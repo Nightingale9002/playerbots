@@ -185,6 +185,9 @@ namespace ai { namespace spread {
         Rule radial=profile.geometry;
         if(inner)
         {
+            if(profile.layout.liveMelee && std::hypot(p.x-profile.center.x,p.y-profile.center.y)
+                < boss->GetObjectBoundingRadius()+p.footprint+profile.geometry.arrivalTolerance)
+                return 3;
             radial.radiusMin=0;
             radial.radiusMax=member->GetCombinedCombatReach(boss,true)-(profile.layout.liveMelee?0.0f:0.1f);
         }
@@ -467,15 +470,33 @@ namespace ai { namespace spread {
         LatticeConfig lattice;
         lattice.radiusMax=rule.radiusMax-tolerance;
         lattice.spacing=PackSpacing(rule);
-        float const radius=lattice.spacing/std::sqrt(3.0f);
+        float bodyRadius=boss->GetObjectBoundingRadius();
+        float reach=std::numeric_limits<float>::max();
+        for(std::size_t i=0;i<limit;++i)
+        {
+            bodyRadius=std::max(bodyRadius,boss->GetObjectBoundingRadius()+melee[i]->GetObjectBoundingRadius()+tolerance);
+            reach=std::min(reach,melee[i]->GetCombinedCombatReach(boss,true));
+        }
+        float const radius=std::max(bodyRadius,lattice.spacing/std::sqrt(3.0f));
+        float const frontX=std::cos(profile.tankBearing);
+        float const frontY=std::sin(profile.tankBearing);
+        auto preferredSide=[&](Player* member,Point const& point)
+        {
+            float const facing=(point.x-profile.center.x)*frontX+(point.y-profile.center.y)*frontY;
+            return PlayerbotAI::IsTank(member)?facing>=0.0f:facing<0.0f;
+        };
         unsigned bestInner=0;
+        unsigned bestHealers=0;
+        unsigned bestPreferred=0;
         unsigned generated=0;
         float bestGap=-1.0f;
+        std::map<uint32,Reject> bestRejects;
         for(int turn:{0,1,-1,2,-2,3,-3,4,-4,5,-5,6})
         {
             float const bearing=profile.tankBearing+turn*Pi/18;
             std::map<uint32,Point> seats;
             std::map<uint32,Movement::PointsArray> routes;
+            std::map<uint32,Reject> rejects;
             std::vector<Point> occupied=fixed,front,back,support;
             for(Point const& point:fixed)
             {
@@ -487,18 +508,27 @@ namespace ai { namespace spread {
 
             auto admit=[&](Player* member,Point& point)
             {
-                Point const current=At(member);
-                point.tag=current.tag;
-                point.footprint=current.footprint;
-                return Endpoint(member,boss,point,profile,all)==0
-                    && SeparatedFromFixed(point,occupied,rule);
+                point.tag=member->GetGUIDLow();
+                point.footprint=member->GetObjectBoundingRadius();
+                Reject& reject=rejects[point.tag];
+                ++reject.total;
+                unsigned const stage=Endpoint(member,boss,point,profile,all);
+                if(stage){++reject.stage[stage];return false;}
+                if(SeparatedFromFixed(point,occupied,rule))return true;
+                ++reject.stage[0];
+                return false;
+            };
+            auto pathTo=[&](Player* member,Point const& point,Movement::PointsArray& path)
+            {
+                float cost=0;
+                if(Distance(At(member),point)<=tolerance || Route(member,point,path,cost,tolerance))return true;
+                ++rejects[point.tag].stage[7];
+                return false;
             };
             auto routeTo=[&](Player* member,Point const& point)
             {
-                if(Distance(At(member),point)<=tolerance)return true;
                 Movement::PointsArray path;
-                float cost=0;
-                if(!Route(member,point,path,cost,tolerance))return false;
+                if(!pathTo(member,point,path))return false;
                 routes.emplace(point.tag,std::move(path));
                 return true;
             };
@@ -515,7 +545,8 @@ namespace ai { namespace spread {
             auto gapFromFront=[&](Point const& point)
             {
                 float distance=front.empty()?std::hypot(point.x-profile.center.x,point.y-profile.center.y):lattice.radiusMax*2;
-                for(Point const& near:front)distance=std::min(distance,std::hypot(point.x-near.x,point.y-near.y));
+                for(Point const& meleePoint:front)
+                    distance=std::min(distance,std::hypot(point.x-meleePoint.x,point.y-meleePoint.y));
                 return distance;
             };
 
@@ -524,7 +555,8 @@ namespace ai { namespace spread {
             for(std::size_t i=0;i<limit;++i)
             {
                 Point point=InnerRingPoint(profile.center,radius,bearing,i,3);
-                if(admit(melee[i],point) && routeTo(melee[i],point))
+                if(radius+tolerance<=reach && preferredSide(melee[i],point)
+                    && admit(melee[i],point) && routeTo(melee[i],point))
                 {
                     assign(point,front);
                     ++inner;
@@ -539,42 +571,125 @@ namespace ai { namespace spread {
             }
             auto const grid=LatticeAroundTriangle(profile.center,lattice,bearing);
             generated+=grid.size();
-            for(Player* member:melee)
+            std::vector<Point> distinctFront=front;
+            std::map<uint32,unsigned> sharedLoads;
+            auto shareMeleeSeat=[&](Player* member,bool preferred)
             {
-                if(seats.count(member->GetGUIDLow()) || mainTank(member))continue;
-                for(Point point:grid)
-                    if(admit(member,point) && routeTo(member,point))
+                std::vector<Point> sharedSeats;
+                std::vector<unsigned> loads;
+                std::map<uint32,Movement::PointsArray> sharedRoutes;
+                Point const current=At(member);
+                for(Point const& existing:distinctFront)
+                {
+                    if(!seats.count(existing.tag) || preferredSide(member,existing)!=preferred)continue;
+                    unsigned const load=1+sharedLoads[existing.tag];
+                    if(load>=rule.maxOccupants)continue;
+                    Point candidate=existing;
+                    candidate.tag=current.tag;
+                    candidate.footprint=current.footprint;
+                    if(Endpoint(member,boss,candidate,profile,all)!=0)continue;
+                    Movement::PointsArray path;
+                    if(!pathTo(member,candidate,path))continue;
+                    candidate.tag=existing.tag;
+                    sharedRoutes.emplace(existing.tag,std::move(path));
+                    sharedSeats.push_back(candidate);
+                    loads.push_back(load);
+                }
+                SeatAssignment const shared=AssignSeats({{current.tag,current}},sharedSeats,rule.maxOccupants,std::move(loads));
+                if(shared.seats.empty())return false;
+                Point point=shared.seats.begin()->second;
+                ++sharedLoads[point.tag];
+                routes.emplace(current.tag,std::move(sharedRoutes.at(point.tag)));
+                point.tag=current.tag;
+                assign(point,front);
+                return true;
+            };
+            for(bool preferred:{true,false})
+            {
+                for(Player* member:melee)
+                {
+                    if(seats.count(member->GetGUIDLow()) || mainTank(member))continue;
+                    for(Point point:grid)
                     {
+                        if(preferredSide(member,point)!=preferred || !admit(member,point) || !routeTo(member,point))
+                            continue;
                         assign(point,front);
+                        distinctFront.push_back(point);
                         ++inner;
                         break;
                     }
+                }
+                for(Player* member:melee)
+                    if(!seats.count(member->GetGUIDLow()) && !mainTank(member))
+                        shareMeleeSeat(member,preferred);
             }
-            for(Player* healer:healers)
+            struct HealSeat
             {
-                struct HealSeat { unsigned missed; float gap; Point point; };
-                std::vector<HealSeat> candidates;
-                for(Point point:grid)
+                std::size_t index;
+                unsigned missed;
+                float gap;
+                Point point;
+                std::optional<Movement::PointsArray> path;
+                bool routeRejected=false;
+            };
+            std::vector<std::vector<HealSeat>> healSeats(healers.size());
+            for(std::size_t healer=0;healer<healers.size();++healer)
+            {
+                auto& candidates=healSeats[healer];
+                for(std::size_t index=0;index<grid.size();++index)
                 {
-                    if(!admit(healer,point))continue;
+                    Point point=grid[index];
+                    if(!admit(healers[healer],point))continue;
                     unsigned missed=0;
                     for(Point const& patient:occupied)
                         if(!covered(patient) && !covers(point,patient))++missed;
-                    candidates.push_back({missed,gapFromFront(point),point});
+                    candidates.push_back({index,missed,gapFromFront(point),point,{}});
                 }
                 std::stable_sort(candidates.begin(),candidates.end(),[](HealSeat const& a,HealSeat const& b)
                 {
                     if(a.missed!=b.missed)return a.missed<b.missed;
                     return a.gap>b.gap;
                 });
-                for(HealSeat const& candidate:candidates)
-                    if(routeTo(healer,candidate.point))
-                    {
-                        assign(candidate.point,back);
-                        support.push_back(candidate.point);
-                        break;
-                    }
             }
+            std::vector<std::size_t> seatOwner(grid.size(),healers.size());
+            std::vector<HealSeat*> healerSeat(healers.size(),nullptr);
+            auto placeHealer=[&](auto const& place,std::size_t healer,std::vector<bool>& tried)->bool
+            {
+                auto& candidates=healSeats[healer];
+                for(HealSeat& candidate:candidates)
+                {
+                    if(tried[candidate.index] || candidate.routeRejected)continue;
+                    if(!candidate.path)
+                    {
+                        candidate.path.emplace();
+                        if(!pathTo(healers[healer],candidate.point,*candidate.path))
+                        {
+                            candidate.routeRejected=true;
+                            continue;
+                        }
+                    }
+                    tried[candidate.index]=true;
+                    std::size_t const owner=seatOwner[candidate.index];
+                    if(owner!=healers.size() && !place(place,owner,tried))continue;
+                    seatOwner[candidate.index]=healer;
+                    healerSeat[healer]=&candidate;
+                    return true;
+                }
+                return false;
+            };
+            unsigned assignedHealers=0;
+            for(std::size_t healer=0;healer<healers.size();++healer)
+            {
+                std::vector<bool> tried(grid.size(),false);
+                if(placeHealer(placeHealer,healer,tried))++assignedHealers;
+            }
+            for(HealSeat* seat:healerSeat)
+                if(seat)
+                {
+                    assign(seat->point,back);
+                    support.push_back(seat->point);
+                    routes.emplace(seat->point.tag,std::move(*seat->path));
+                }
             if(!support.empty() && !std::all_of(front.begin(),front.end(),covered))continue;
 
             auto ordered=grid;
@@ -590,18 +705,34 @@ namespace ai { namespace spread {
 
             float gap=lattice.radiusMax*2;
             for(Point const& point:back)gap=std::min(gap,gapFromFront(point));
-            // Select the near group first. Backline capacity and distance break ties.
-            if(inner<bestInner || (inner==bestInner && (seats.size()<plan.slots.size()
-                || (seats.size()==plan.slots.size() && gap<=bestGap))))
+            unsigned preferred=0;
+            for(Point const& point:front)
+                if(seats.count(point.tag) && preferredSide(players.at(point.tag),point))++preferred;
+            // Evaluate complete layouts by coverage, then near-group alignment and separation.
+            if(std::make_tuple(seats.size(),preferred,inner,assignedHealers,gap)
+                <=std::make_tuple(plan.slots.size(),bestPreferred,bestInner,bestHealers,bestGap))
                 continue;
             plan.slots=std::move(seats);
             plan.routes=std::move(routes);
             bestInner=inner;
+            bestPreferred=preferred;
+            bestHealers=assignedHealers;
+            bestRejects=std::move(rejects);
             bestGap=gap;
         }
         if(!plan.slots.empty())plan.status=Status::Solved;
-        sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u slots=%u groupGap=%.2f spacing=%.2f",
-            boss->GetInstanceId(),plan.entry,bestInner,generated,uint32(plan.slots.size()),bestGap,lattice.spacing);
+        sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u slots=%u groupGap=%.2f spacing=%.2f preferred=%u bossRadius=%.2f meleeRadius=%.2f",
+            boss->GetInstanceId(),plan.entry,bestInner,generated,uint32(plan.slots.size()),bestGap,lattice.spacing,
+            bestPreferred,boss->GetObjectBoundingRadius(),radius);
+        for(Player* member:movable)
+        {
+            uint32 const guid=member->GetGUIDLow();
+            if(plan.slots.count(guid))continue;
+            Reject const& rejected=bestRejects[guid];
+            sLog.outError("[SPREAD-LATTICE-UNASSIGNED] inst=%u entry=%u guid=%u role=%u candidates=%u spacing=%u terrain=%u range=%u body=%u los=%u hazard=%u route=%u",
+                boss->GetInstanceId(),plan.entry,guid,unsigned(partypos::RoleOf(member,boss)),rejected.total,
+                rejected.stage[0],rejected.stage[1],rejected.stage[2],rejected.stage[3],rejected.stage[4],rejected.stage[5],rejected.stage[7]);
+        }
     }
 
     // Produces one shared assignment. Movement is deliberately separate so hazard,

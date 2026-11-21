@@ -34,11 +34,11 @@ namespace ai { namespace spread {
     // members: guid and current position. Loading is balanced by always taking an
     // empty seat before a second occupant, then the closest one.
     inline SeatAssignment AssignSeats(std::vector<std::pair<unsigned,Point>> const& members,
-        std::vector<Point> const& seats,unsigned maxOccupants)
+        std::vector<Point> const& seats,unsigned maxOccupants,std::vector<unsigned> load={})
     {
         SeatAssignment out;
         if(members.empty())return out;
-        std::vector<unsigned> load(seats.size(),0);
+        load.resize(seats.size(),0);
         for(auto const& member:members)
         {
             std::size_t best=seats.size();

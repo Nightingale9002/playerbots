@@ -180,6 +180,7 @@ namespace ai { namespace spread {
             if(p.layout.liveMelee)
             {
                 g.distanceMode=true;
+                g.maxOccupants=2;
                 g.bounceDistance=std::max(g.bounceDistance,AstralFlareJumpDistance);
                 g.separation=std::max(g.separation,g.bounceDistance+1.05f);
             }
