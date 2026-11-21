@@ -493,7 +493,6 @@ namespace
         ObjectGuid curatorPick;
         // [2026-11-19] 馆长无球判定：本实例内**所有存活光芒**（含不可达/无视野）
         //   都算数。只有 0 个时才允许对 Boss 开本职业既有爆发；有球绝不抢球目标。
-        bool curatorNoFlares = false;
         uint32 curatorBurstLogAt = 0;
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
@@ -1806,7 +1805,7 @@ namespace
     {
         Player* bot = ai->GetBot();
         if (!bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532 || !bot->GetGroup())
-        { m->curatorPickAt = 0; m->curatorPick.Clear(); m->curatorNoFlares = false; return false; }
+        { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
         Creature* boss = nullptr;
         auto& store = bot->GetMap()->GetObjectsStore();
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
@@ -1815,28 +1814,18 @@ namespace
             if (c && c->IsAlive() && c->IsInWorld() && c->GetEntry() == 15691
                 && c->IsInCombat() && partypos::EngagedByParty(bot, c)) { boss = c; break; }
         }
-        if (!boss) { m->curatorPickAt = 0; m->curatorPick.Clear(); m->curatorNoFlares = false; return false; }
-        // Count every live flare in this instance, before any reachability filter.
-        // An unreachable / out-of-LOS flare still means "flares exist": it must
-        // suppress the no-flare boss burst exactly like a reachable one.
-        unsigned liveFlares = 0;
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* c = it->second;
-            if (c && c->IsAlive() && c->IsInWorld() && ai::curatorburst::IsLiveFlare(c->GetEntry()))
-                ++liveFlares;
-        }
-        m->curatorNoFlares = (liveFlares == 0);
+        if (!boss) { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
         if (PlayerbotAI::IsHeal(bot)) return true;
         Unit* pick = boss;
         float nearest = std::numeric_limits<float>::max();
         bool const melee = PlayerbotAI::IsTank(bot) || ai->IsMelee(bot);
+        bool const evocation = CuratorEvocation(boss);
         // Stick to the flare already being killed. Re-picking "nearest" every tick
         // abandons a flare sitting at a few hundred HP the moment the next one
         // spawns, so no flare ever dies and its chain damage keeps ticking. The
         // stickiness is dropped as soon as the flare is gone, out of reach or out
         // of line of sight, which keeps the no-chase rule intact.
-        if (!m->curatorPick.IsEmpty())
+        if (!evocation && !m->curatorPick.IsEmpty())
         {
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
             if (sticky && sticky->IsAlive() && sticky->IsInWorld()
@@ -1854,7 +1843,7 @@ namespace
                 }
             }
         }
-        if (pick == boss)
+        if (!evocation && pick == boss)
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* c = it->second;
@@ -1878,9 +1867,10 @@ namespace
         Unit* previous = bot->GetVictim();
         if (previous != pick)
         {
-            // Do not finish an offensive cast at the old target after selecting a nearby flare.
+            // Do not finish an offensive cast at the previous target after a target switch.
             if (bot->IsNonMeleeSpellCasted(false, false, true)) bot->InterruptNonMeleeSpells(false);
-            behavoraudit::Note(bot, behavoraudit::Kind::Target, "curator_nearest", "in_place");
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            behavoraudit::Note(bot, behavoraudit::Kind::Target, evocation && pick == boss ? "curator_evocation" : "curator_nearest", "in_place");
             if (previous) bot->MeleeAttackStop(previous);
             bot->Attack(pick, melee);
             ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
@@ -1889,12 +1879,8 @@ namespace
         return true;
     }
 
-    // [2026-11-19] Curator 15691: no live flare in this instance -> let the
-    // class's *existing* burst list fire on the boss. The list is read from
-    // BurstStrategy itself (same trigger/action names the normal rotation uses),
-    // so no second per-class skill table is maintained here. Execution goes
-    // through DoSpecificAction: native readiness, GCD, resources, range and the
-    // action's own useful/possible checks all still run.
+    // Reuse the class burst actions during Curator's Evocation. The normal
+    // action path still checks resources, cooldowns and target range.
     static std::vector<std::string> const& CuratorBurstActions(PlayerbotAI* ai, BotMem* m)
     {
         static std::mutex mutex;
@@ -1922,7 +1908,7 @@ namespace
 
     static bool TryCuratorBurst(PlayerbotAI* ai, BotMem* m)
     {
-        if (!ai || !m || !m->curatorNoFlares)
+        if (!ai || !m)
             return false;
         Player* bot = ai->GetBot();
         Unit* target = bot ? bot->GetVictim() : nullptr;
@@ -1933,10 +1919,10 @@ namespace
         bool const engaged = boss && boss->IsInCombat() && partypos::EngagedByParty(bot, boss);
         if (!ai::curatorburst::BossBurstEligible(bot->IsInCombat(), bot->IsAlive(),
             PlayerbotAI::IsHeal(bot), ai::curatorburst::IsCuratorBoss(target->GetEntry()),
-            boss && boss->IsAlive(), engaged, 0u))
+            boss && boss->IsAlive(), engaged))
             return false;
         // The ordinary offensive hold still wins: a burst cast must not jump the
-        // tank threat gate even on a flare-free boss.
+        // tank threat gate during Evocation.
         if (AttackAction::WaitingForTankThreat(ai, bot, target))
             return false;
         std::vector<std::string> const& names = CuratorBurstActions(ai, m);
@@ -1951,14 +1937,14 @@ namespace
             if (ai->DoSpecificAction(name, Event("curator burst"), true))
             {
                 m->curatorBurstLogAt = now;
-                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u liveFlares=0 eligible=1 spell=%s result=success",
+                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u evocation=1 eligible=1 spell=%s result=success",
                     bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
                 return true;
             }
             if (!quiet)
             {
                 logged = true;
-                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u liveFlares=0 eligible=1 spell=%s result=blocked",
+                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u evocation=1 eligible=1 spell=%s result=blocked",
                     bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
             }
         }
@@ -1972,7 +1958,6 @@ namespace
         Player* bot = ai->GetBot();
         s.bot = bot;
         s.target = (bot->GetVictim() && bot->GetVictim()->IsAlive()) ? bot->GetVictim() : nullptr;
-        s.curatorBossNoFlares = m->curatorNoFlares;
         s.selfHp = bot->GetHealthPercent();
 
         // 主资源：法力职业看蓝 %；怒战看怒气、盗�?猫德看能量（都换算成占满值的 %，同时保留原始值）
@@ -13931,8 +13916,31 @@ namespace ai
             if (bot->GetDistance(member) > 30.0f)
                 continue;
             char const* want = PalBlessingFor(ai, bot, m, member);
-            if (!want || ai->HasAura(want, member))
+            if (!want)
                 continue;
+            std::string const greater = std::string("greater ") + want;
+            if (ai->HasAura(want, member) || ai->HasAura(greater, member))
+                continue;
+            // Greater blessings affect a class across the raid. Preserve separate
+            // blessings when members of that class have different roles.
+            bool classAgrees = true;
+            for (GroupReference* otherRef = group->GetFirstMember(); otherRef; otherRef = otherRef->next())
+            {
+                Player* other = otherRef->getSource();
+                if (!other || other == member || !other->IsAlive() || !other->IsInMap(bot)
+                    || other->getClass() != member->getClass())
+                    continue;
+                char const* otherBlessing = PalBlessingFor(ai, bot, m, other);
+                if (!otherBlessing || strcmp(want, otherBlessing) != 0)
+                {
+                    classAgrees = false;
+                    break;
+                }
+            }
+            uint32 const greaterId = SpellId(ai, bot, m, greater.c_str(), false);
+            if (classAgrees && greaterId && ai->CanCastSpell(greaterId, member, 0)
+                && TryCast(ai, m, s, greater.c_str(), member))
+                return true;
             uint32 const id = SpellId(ai, bot, m, want, false);
             if (!id || !Ready(bot, id))
                 continue;
@@ -16607,123 +16615,70 @@ namespace ai
             }
             return prepSelfIfLearned(item);
         };
-        // 队伍 buff：先自己，再队伍里缺这个 buff 的人（一次一个目标，一个 GCD）
-        //   [2026-11-02 修复] `mark of the wild` 一直 castfailed 的根因是**对够不着的队友施法**：
-        //   假人/副本里队友常常不在 30 码内（或不同图），以前照样每 5 秒试一次 ⇒ 全是 castfailed。
-        //   现在：够不着的队友**直接跳过**（分类记录 reason=range），一个都没有可施法的目标就
-        //   reason=range/aura，不占 GCD；连续 3 次放失败同样走"放弃"（与形态同一套）。
-        auto prepGroupBuff = [&](char const* item) -> bool
+        auto findBuffTarget = [&](char const* single, char const* party, uint32 partyId = 0) -> Player*
         {
-            if (!admitted(item))
-                return false;
-            if (!learned(item))
+            auto needsBuff = [&](Player* member)
             {
-                prepLog(item, "notlearned");
-                return false;
-            }
-            if (!prepAuraUp(item, bot))
-            {
-                if (blocked(item))
-                {
-                    markPending();
-                    prepLog(item, "cooldown");
-                    return false;
-                }
-                if (TryCastSelf(ai, m, s, item))
-                {
-                    m->prepFailAt.erase(item);
-                    PrepNoteOk(m, item);
-                    prepLog(item, nullptr);
-                    return true;
-                }
-                markPending();
-                if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
-                {
-                    prepLog(item, "cooldown");
-                    return false;
-                }
-                m->prepFailAt[item] = now;
-                uint32 const fails = ++m->prepFails[item];
-                PrepLogCastFail(ai, m, s, item, fails, State::Prep);
-                prepLog(item, "castfailed");
-                return false;
-            }
-            bool allTooFar = false;
+                return member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                    && bot->GetDistance(member) <= 30.0f && bot->IsWithinLOSInMap(member)
+                    && !prepAuraUp(single, member) && !prepAuraUp(party, member)
+                    && (!partyId || ai->CanCastSpell(partyId, member, 0));
+            };
+            if (needsBuff(bot))
+                return bot;
             if (Group* group = bot->GetGroup())
-            {
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (ref->getSource() != bot && needsBuff(ref->getSource()))
+                        return ref->getSource();
+            return nullptr;
+        };
+        auto prepGroupBuff = [&](char const* single, char const* party) -> bool
+        {
+            bool const singleKnown = learned(single);
+            if ((!singleKnown && !learned(party)) || !admitted(singleKnown ? single : party))
+                return false;
+            Player* target = findBuffTarget(single, party);
+            if (!target)
+                return false;
+
+            char const* item = single;
+            if (bot->GetGroup() && !blocked(party))
+            {
+                uint32 const partyId = SpellId(ai, bot, m, party, false);
+                if (partyId && Ready(bot, partyId))
                 {
-                    Player* member = ref->getSource();
-                    if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
-                        || member->GetMap() != bot->GetMap())
-                        continue;
-                    if (prepAuraUp(item, member))
-                        continue;
-                    // 够不着（> 30 码）⇒ 这个目标不占 GCD（不能每 tick 去撞 OUT_OF_RANGE）。
-                    //   [2026-11-05 修复] **远处成员不记 pending**：够不着的目标在本窗口根本补不上，
-                    //   记 pending 会让战斗准备回执永远不 ready（`TickInner` 的 ready 要求 !pending），
-                    //   队伍就卡在 fsm-pending 上——这与德鲁伊“脱形态→补不到→回形态”是同一个死锁。
-                    //   走近后下一轮 prep 会照常补；这里只留 reason=range 的痕迹。
-                    if (bot->GetDistance(member) > 30.0f)
+                    if (Player* partyTarget = findBuffTarget(single, party, partyId))
                     {
-                        allTooFar = true;
-                        continue;
+                        item = party;
+                        target = partyTarget;
                     }
-                    if (blocked(item))
-                    {
-                        markPending();
-                        prepLog(item, "cooldown");
-                        return false;
-                    }
-                    if (TryCast(ai, m, s, item, member))
-                    {
-                        m->prepFailAt.erase(item);
-                        PrepNoteOk(m, item);
-                        prepLog(item, nullptr);
-                        return true;
-                    }
-                    markPending();
-                    if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
-                    {
-                        prepLog(item, "cooldown");
-                        return false;
-                    }
-                    m->prepFailAt[item] = now;
-                    uint32 const fails = ++m->prepFails[item];
-                    PrepLogCastFail(ai, m, s, item, fails, State::Prep);
-                    prepLog(item, "castfailed");
-                    return false;
                 }
             }
-            // 自己已有、队伍里没有可施法目标 ⇒ 这一项没事可做（不占 GCD）
-            prepLog(item, allTooFar ? "range" : "aura");
-            return false;
-        };
-
-        // [2026-11-05 修复·德鲁伊准备形态死锁] **MoTW 缺口**：自己或“够得着”的队友缺野性印记。
-        //   过滤与 `prepGroupBuff()` **同一组**（活着 / 同图 / 非自己 / 30 码内），外加 LOS：
-        //   够不着或看不见的目标**不算缺口** —— 远处成员绝不能把德鲁伊推进
-        //   “脱形态 → 补不到 → 回形态 → 再脱”的无限来回；他们靠近后下一轮 prep 自然会补。
-        //   判据本身复用 `prepAuraUp()`（与 `prepGroupBuff()` 共用同一份光环/剩余时间口径）。
-        auto drMotWNeeded = [&]() -> bool
-        {
-            if (!prepAuraUp("mark of the wild", bot))
-                return true;
-            Group* group = bot->GetGroup();
-            if (!group)
+            if (!learned(item))
                 return false;
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (blocked(item))
             {
-                Player* member = ref->getSource();
-                if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
-                    || member->GetMap() != bot->GetMap())
-                    continue;
-                if (prepAuraUp("mark of the wild", member))
-                    continue;
-                if (bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member))
-                    continue;                 // 够不着/看不见：本窗口补不上，不算“待补”
+                markPending();
+                prepLog(item, "cooldown");
+                return false;
+            }
+            if (TryCast(ai, m, s, item, target))
+            {
+                m->prepFailAt.erase(item);
+                PrepNoteOk(m, item);
+                prepLog(item, nullptr);
                 return true;
             }
+            markPending();
+            if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
+            {
+                prepLog(item, "cooldown");
+                return false;
+            }
+            m->prepFailAt[item] = now;
+            uint32 const fails = ++m->prepFails[item];
+            PrepLogCastFail(ai, m, s, item, fails, State::Prep);
+            prepLog(item, "castfailed");
             return false;
         };
 
@@ -16755,7 +16710,7 @@ namespace ai
                 {
                     prepLog(armor[0], "aura");
                 }
-                if (prepGroupBuff("arcane intellect"))
+                if (prepGroupBuff("arcane intellect", "arcane brilliance"))
                     return TickResult::Acted;
                 break;
             }
@@ -16772,8 +16727,8 @@ namespace ai
             {
                 ShapeshiftForm const want = DrWantedForm(ai, m);
                 ShapeshiftForm const cur = bot->GetShapeshiftForm();
-                bool const motwLearned = learned("mark of the wild");
-                bool const motwGap = motwLearned && !inCombat && drMotWNeeded();
+                bool const motwLearned = learned("mark of the wild") || learned("gift of the wild");
+                bool const motwGap = motwLearned && !inCombat && findBuffTarget("mark of the wild", "gift of the wild");
 
                 if (motwGap && (cur == FORM_NONE || DrInRoleForm(want, cur)))
                 {
@@ -16797,8 +16752,8 @@ namespace ai
                         prepLog("mark of the wild", "form-off");
                         return TickResult::Acted;
                     }
-                    // 已经在人形：补 MotW（自己 → 够得着的队友，一次一个目标）。
-                    if (prepGroupBuff("mark of the wild"))
+                    // 已经在人形：先尝试野性赐福。
+                    if (prepGroupBuff("mark of the wild", "gift of the wild"))
                         return TickResult::Acted;
                     // 补不上/够不着 ⇒ `pending` 已由 prepGroupBuff 记下（不错报 ready）；
                     //   保持人形等下一 tick 重试 —— 回形态只会让 MotW 再次 NOT_SHAPESHIFT。
@@ -16864,7 +16819,7 @@ namespace ai
                 }
                 if (prepBuff("inner fire"))
                     return TickResult::Acted;
-                if (prepGroupBuff("power word: fortitude"))
+                if (prepGroupBuff("power word: fortitude", "prayer of fortitude"))
                     return TickResult::Acted;
                 break;
             }
@@ -16963,7 +16918,12 @@ namespace ai
                     prepLog("devotion aura", "notlearned");
                 char const* const blessing = (m->spec == Spec::Holy)
                     ? "blessing of wisdom" : "blessing of might";
-                if (prepGroupBuff(blessing))
+                if (bot->GetGroup() && !inCombat)
+                {
+                    if (PalAssignBlessing(ai, m, s))
+                        return TickResult::Acted;
+                }
+                else if (prepBuff(blessing))
                     return TickResult::Acted;
                 break;
             }

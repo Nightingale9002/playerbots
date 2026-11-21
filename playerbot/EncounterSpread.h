@@ -564,9 +564,10 @@ namespace ai { namespace spread {
                 else if(mainTank(melee[i]))
                 {
                     // The live boss is already in reach of the tank that established the anchor.
-                    Point const current=At(melee[i]);
-                    occupied.push_back(current);
-                    front.push_back(current);
+                    // Keep that point as the tank's actual slot when its triangle vertex
+                    // collides with a fixed member. The tank must still own its position.
+                    assign(At(melee[i]),front);
+                    ++inner;
                 }
             }
             auto const grid=LatticeAroundTriangle(profile.center,lattice,bearing);
