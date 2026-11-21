@@ -18644,7 +18644,7 @@ namespace ai
 
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (!s.target || s.casting || s.gcd || !s.bot->IsInCombat()) return false;
+        if (!s.target || !s.bot->IsInCombat()) return false;
         size_t ruleCount = 0;
         auto const* rules = spread::CombatRules(ruleCount);
         for (size_t i = 0; i < ruleCount; ++i)
@@ -18654,31 +18654,46 @@ namespace ai
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
 
             Unit* boss = s.target;
-            if (boss->GetEntry() != rule.entry || !partypos::EngagedByParty(s.bot, boss))
+            if (boss->GetEntry() != rule.entry)
+                boss = encounteradds::Inspect(s.target).anchor;
+            if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(s.bot, boss))
                 return false;
-
-            std::vector<Unit*> hostiles;
-            CountHostilesNear(ai, s.bot, 40.0f, &hostiles, true);
-            constexpr float cleaveRadius = 8.0f;
-            int const imps = std::count_if(hostiles.begin(), hostiles.end(), [&](Unit* unit)
-            {
-                return unit->GetEntry() == rule.aoeAdd && unit->IsWithinDistInMap(boss, cleaveRadius)
-                    && PossibleAttackTargetsValue::AllowsTarget(unit, s.bot)
-                    && s.bot->IsWithinLOSInMap(unit, true)
-                    && !AttackAction::WaitingForTankThreat(ai, s.bot, unit);
-            });
-            // One optional cleave per party every 8 seconds, and only when
-            // the boss and a substantial imp pack can be hit together.
-            if (imps < std::max(4, AoEPack(m))) return false;
             Group* group = s.bot->GetGroup();
             if (!group) return false;
+
+            struct CleaveState
+            {
+                bool active = false;
+                uint32 checkedAt = 0;
+                uint32 lastCast = 0;
+            };
             static std::mutex mutex;
-            static std::map<std::tuple<uint32, uint32, ObjectGuid>, uint32> lastCast;
+            static std::map<std::tuple<uint32, uint32, ObjectGuid>, CleaveState> groups;
             auto const key = std::make_tuple(s.bot->GetInstanceId(), group->GetId(), boss->GetObjectGuid());
             std::lock_guard<std::mutex> lock(mutex);
+            CleaveState& state = groups[key];
             uint32 const now = WorldTimer::getMSTime();
-            uint32& last = lastCast[key];
-            if (last && WorldTimer::getMSTimeDiff(last, now) < 8000) return false;
+            if (!state.checkedAt || WorldTimer::getMSTimeDiff(state.checkedAt, now) >= 250)
+            {
+                state.checkedAt = now ? now : 1;
+                uint32 imps = 0;
+                auto& objects = boss->GetMap()->GetObjectsStore();
+                for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+                {
+                    Creature* imp = it->second;
+                    if (imp && imp->GetEntry() == rule.aoeAdd
+                        && imp->IsAlive() && imp->IsInWorld() && imp->IsInCombat()
+                        && boss->IsWithinDistInMap(imp, 8.0f) && s.bot->CanAttack(imp)
+                        && PossibleAttackTargetsValue::AllowsTarget(imp, s.bot))
+                        ++imps;
+                }
+                state.active = state.active ? imps >= rule.aoeStopBelow : imps > rule.aoeStartAbove;
+            }
+
+            // Track the pack during chains, but only cleave while attacking the boss.
+            if (!state.active || s.target != boss || s.casting || s.gcd
+                || (state.lastCast && WorldTimer::getMSTimeDiff(state.lastCast, now) < 8000))
+                return false;
             auto const ground = [&](char const* spell)
             {
                 return !s.moving && TryCastAt(ai, m, s, spell,
@@ -18705,7 +18720,7 @@ namespace ai
                 }
             };
             bool const cast = tryCleave();
-            if (cast) last = now ? now : 1;
+            if (cast) state.lastCast = now ? now : 1;
             return cast;
         }
         return false;
@@ -20681,8 +20696,7 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
-                if ((!s.target || s.target->GetEntry() != 17248 || s.target->GetMapId() != 532)
-                    && TryEncounterAddAoe(ai, m, s))
+                if (TryEncounterAddAoe(ai, m, s))
                 {
                     ManaLogTick(m, bot);
                     return true;
