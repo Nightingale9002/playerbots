@@ -90,7 +90,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
         // directly instead of sending the point through ordinary travel logic.
         ai::spread::Point goal;
         goal.x=slot.x; goal.y=slot.y; goal.z=slot.z;
-        return encounterposition::mechanics::MoveToPoint(bot,goal,nullptr,0.5f);
+        Unit* prince = encounterposition::mechanics::PrinceTankWallTarget(bot);
+        return encounterposition::mechanics::MoveToPoint(bot, goal, prince, 0.5f, prince != nullptr);
     }
     else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;

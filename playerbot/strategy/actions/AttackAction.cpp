@@ -21,7 +21,9 @@ bool AttackAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 
-    Unit* target = GetTarget();
+    Unit* target = ai::dpsfsm::ActiveEncounterFocusTarget(bot);
+    if (!target)
+        target = GetTarget();
     if (target && target->IsInWorld() && target->GetMapId() == bot->GetMapId())
     {
         return Attack(requester, target);
@@ -87,6 +89,9 @@ bool AttackRTITargetAction::isUseful()
 bool AttackAction::Attack(Player* requester, Unit* target)
 {
     if (Unit* focus = ai::dpsfsm::CuratorFocusTarget(bot)) target = focus;
+    if (target && target->GetMapId() == 532 && target->GetEntry() == 17167
+        && PossibleAttackTargetsValue::IsImmuneToDamage(target, bot))
+        return false;
     if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     MotionMaster &mm = *bot->GetMotionMaster();
 	if (mm.GetCurrentMovementGeneratorType() == TAXI_MOTION_TYPE || (bot->IsFlying() && WorldPosition(bot).currentHeight() > 10.0f))
@@ -371,9 +376,18 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     return false;
 }
 
+bool AttackAction::RedirectingThreatToTank(Player* bot)
+{
+    if (!bot || bot->getClass() != CLASS_HUNTER || !bot->HasAura(34477) || !bot->GetGroup())
+        return false;
+    Player* tank = dynamic_cast<Player*>(bot->getHostileRefManager().GetThreatRedirectionTarget());
+    return tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup()
+        && tank->IsInMap(bot) && PlayerbotAI::IsTank(tank);
+}
+
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
-    if (!target || !ShouldControlThreat(ai, bot, target))
+    if (!target || !ShouldControlThreat(ai, bot, target) || RedirectingThreatToTank(bot))
         return false;
 
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());

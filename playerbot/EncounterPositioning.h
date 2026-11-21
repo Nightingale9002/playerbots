@@ -228,7 +228,7 @@ namespace ai
             // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
             // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
             inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
-                float routeTolerance = 1.0f)
+                float routeTolerance = 1.0f, bool backpedal = false)
             {
                 if (!bot) return false;
                 Movement::PointsArray path;
@@ -244,7 +244,12 @@ namespace ai
                 Movement::MoveSplineInit movement(*bot);
                 movement.MovebyPath(path);
                 if (face) movement.SetFacing(face);
-                movement.SetWalk(false);
+                movement.SetWalk(backpedal);
+                if (backpedal)
+                {
+                    movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
+                    if (face) bot->SetFacingToObject(face);
+                }
                 if (!movement.Launch()) return false;
                 bot->GetMotionMaster()->AdoptBotSpline();
                 return true;
@@ -720,7 +725,8 @@ namespace ai
                     if (anchor && anchor->IsAlive())
                     {
                         uint8 const role = healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
-                        float const range = partypos::UsableCombatRange(bot, anchor, role, false);
+                        float const range = healer ? partypos::UsableCombatRange(bot, anchor, role, false)
+                            : partypos::RangedRotationRange(bot, 30.0f);
                         bool const tankLeading = tank && !tank->movespline->Finalized()
                             && (tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
                                 || tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape));
@@ -736,16 +742,27 @@ namespace ai
                         {
                             if (tankLeading && (point.x - tank->GetPositionX()) * heading.x
                                 + (point.y - tank->GetPositionY()) * heading.y > 0.0f) return false;
-                            float const reach = range + (healer ? 0.0f : bot->GetCombinedCombatReach(anchor, false));
+                            float const reach = range + bot->GetCombatReach() + anchor->GetCombatReach();
                             return anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= reach * reach
                                 && partypos::SlotHasLosTo(anchor, bot->GetMap(), point.x, point.y, point.z);
                         };
                         auto const here = ai::spread::At(bot);
                         st.slot = here;
-                        st.slotValid = (dist >= radius + 1.0f && canWork(here)
-                            && partypos::SafeFromHazards(bot, here.x, here.y))
-                            || RadialPoint(bot, boss, safe, false, st.slot, true, canWork)
-                            || RadialPoint(bot, boss, radius + 1.0f, false, st.slot, true, canWork);
+                        bool const safeHere = partypos::SafeFromHazards(bot, here.x, here.y);
+                        float const preferred = std::max(safe, range - 0.75f);
+                        st.slotValid = (dist >= radius + 1.0f && canWork(here) && safeHere)
+                            || RadialPoint(bot, boss, preferred, true, st.slot, true,
+                                [&](ai::spread::Point const& point)
+                                {
+                                    return ai::spread::Distance(point, ai::spread::At(boss)) >= radius + 1.0f
+                                        && canWork(point);
+                                })
+                            || RadialPoint(bot, boss, radius + 1.0f, false, st.slot, true, canWork)
+                            || (canWork(here) && safeHere)
+                            || RadialPoint(bot, boss, std::min(preferred, range), true, st.slot, true, canWork);
+                        // Do not send ordinary chase through an infernal when no working point is reachable.
+                        if (!st.slotValid && safeHere)
+                            st.slotValid = true;
                         st.boom = false;
                         st.returning = false;
                         std::lock_guard<std::mutex> lock(Mutex());
@@ -753,6 +770,28 @@ namespace ai
                         return;
                     }
                 }
+                if (prince && !active && !PlayerbotAI::IsTank(bot) && !healer && !backline
+                    && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                {
+                    Unit* target = bot->GetVictim();
+                    if (!target || !target->IsAlive() || !target->IsInMap(bot) || !partypos::EngagedByParty(bot, target))
+                        target = boss;
+                    auto const here = ai::spread::At(bot);
+                    if (!bot->CanReachWithMeleeAttack(target) || !bot->IsWithinLOSInMap(target, true))
+                    {
+                        float const reach = bot->GetCombinedCombatReach(target, true);
+                        st.slot = here;
+                        st.slotValid = true;
+                        partypos::FindNearestCombatPosition(bot, target, 0.0f, std::max(0.5f, reach - 0.25f),
+                            st.slot.x, st.slot.y, st.slot.z, false, true);
+                        st.boom = false;
+                        st.returning = false;
+                        std::lock_guard<std::mutex> lock(Mutex());
+                        States()[guid] = st;
+                        return;
+                    }
+                }
+
                 st.holdUntil = remaining;
                 st.phase = casting;
                 if (active && !st.boom)
@@ -946,6 +985,28 @@ namespace ai
                 return it != States().end() && (it->second.boom || it->second.returning);
             }
 
+            inline bool PrincePositionActive(Player* bot)
+            {
+                if (!MurmurActive(bot) || bot->GetMapId() != 532) return false;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto it = States().find(bot->GetGUIDLow());
+                if (it == States().end()) return false;
+                Creature* boss = bot->GetMap()->GetCreature(it->second.boss);
+                return boss && boss->GetEntry() == 15690;
+            }
+
+            inline Unit* PrinceTankWallTarget(Player* bot)
+            {
+                if (!bot || bot->GetMapId() != 532 || !PlayerbotAI::IsTank(bot)) return nullptr;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto it = States().find(bot->GetGUIDLow());
+                if (it == States().end() || !it->second.slotValid || it->second.boom
+                    || it->second.map != bot->GetMapId() || it->second.instance != bot->GetInstanceId())
+                    return nullptr;
+                Creature* boss = bot->GetMap()->GetCreature(it->second.boss);
+                return boss && boss->GetEntry() == 15690 && boss->GetVictim() == bot ? boss : nullptr;
+            }
+
             inline bool DoorBacklineSlot(Player* bot, partypos::Slot& out, bool escapeOnly)
             {
                 PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
@@ -963,8 +1024,7 @@ namespace ai
                         if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(bot, boss)) continue;
                         bool const escape=rule.backlineEscapeSpell
                             && partypos::LiveMechanicCast(boss,rule.backlineEscapeSpell);
-                        bool const backline=!PlayerbotAI::IsTank(bot)
-                            && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot));
+                        bool const backline = PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot);
                         if ((escapeOnly && !escape) || (!backline && !escape)) continue;
                         out.guid = bot->GetGUIDLow();
                         out.role = partypos::RoleOf(bot,boss);

@@ -1617,20 +1617,17 @@ bool PossibleAttackTargetsValue::IsImmuneToDamage(Unit* target, Player* player)
     }
 
 
-    PlayerbotAI* ai = player->GetPlayerbotAI();
-    if (!ai)
-        return false;
-
-    for (const Aura* aura : ai->GetAuras(target))
+    for (auto const& application : target->GetSpellAuraHolderMap())
     {
-        const SpellEntry* spellInfo = aura->GetSpellProto();
-        if (!spellInfo)
-            continue;
+        SpellAuraHolder const* holder = application.second;
+        if (!holder) continue;
+        SpellEntry const* spellInfo = holder->GetSpellProto();
+        if (!spellInfo) continue;
 
-        if (spellInfo->Mechanic == MECHANIC_BANISH)
+        if (GetAllSpellMechanicMask(spellInfo) & (1u << (MECHANIC_BANISH - 1)))
             return true;
 
-        if (!aura->IsPositive())
+        if (!holder->IsPositive())
             continue;
 
         if (spellInfo->Mechanic == MECHANIC_INVULNERABILITY ||

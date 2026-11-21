@@ -484,6 +484,8 @@ namespace
         // 被距离/视野丢弃的病人此前完全无记录，导致"没奶"查不到原因。
         uint32 healExcludeAt = 0;
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
+        ObjectGuid aranFocus;
+        bool openingMisdirectionCast = false;
         uint32 curatorPickAt = 0;
         ObjectGuid curatorPick;
         // [2026-11-19] 馆长无球判定：本实例内**所有存活光芒**（含不可达/无视野）
@@ -5011,6 +5013,22 @@ namespace ai
             return it != s_mem.end() && it->second && (it->second->castThisTick || it->second->holdThisTick);
         }
 
+        Unit* ActiveEncounterFocusTarget(Player* bot)
+        {
+            if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
+                || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
+                return nullptr;
+            ObjectGuid const guid = Mem(bot->GetGUIDLow())->aranFocus;
+            if (!guid) return nullptr;
+            Unit* boss = encounteradds::PolicyBoss(bot);
+            if (!boss || boss->GetEntry() != 16524) return nullptr;
+
+            Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
+            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
+                && !PossibleAttackTargetsValue::IsImmuneToDamage(target, bot)
+                && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
+        }
+
         Unit* CuratorFocusTarget(Player* bot)
         {
             if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
@@ -5933,6 +5951,7 @@ namespace ai
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
         if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+            || AttackAction::RedirectingThreatToTank(s.bot)
             || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
             // 假人 / 单人 / 野外：保持旧的"恒放开"行为，绝不因为威胁把 DPS 卡死
@@ -5999,6 +6018,11 @@ namespace ai
             : (m->spec == Spec::Arcane ? "arcane blast" : "frostbolt");
     }
 
+    float RangedDistance(Snapshot const& s)
+    {
+        return s.bot->GetDistance(s.target, true, DIST_CALC_COMBAT_REACH);
+    }
+
     float MageCastRange(PlayerbotAI* ai, BotMem* m)
     {
         float range = 0.0f;
@@ -6043,7 +6067,7 @@ namespace ai
             && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
             return State::Burst;
 
-        if (s.dist > MageCastRange(ai, m))                 return State::Approach;
+        if (RangedDistance(s) > MageCastRange(ai, m))                 return State::Approach;
         return State::Burn;
     }
 
@@ -6553,7 +6577,7 @@ namespace ai
             && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
             return State::Burst;
 
-        if (s.dist > MageCastRange(ai, m))
+        if (RangedDistance(s) > MageCastRange(ai, m))
             return State::Approach;
 
         return State::Maintain;
@@ -6949,6 +6973,37 @@ namespace ai
         return WorldTimer::getMSTimeDiff(it->second, now ? now : 1) < 10000;
     }
 
+    bool MoveIntoAranAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
+        float minimum, float maximum)
+    {
+        float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+        if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+            && bot->IsWithinLOSInMap(target, true))
+        {
+            if (!bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat))
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+            return false;
+        }
+        if (!ai->CanMove()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            return true;
+        m->hunterRangeMoveAt = now ? now : 1;
+        spread::Point goal;
+        if (partypos::FindNearestCombatPosition(bot, target, minimum,
+            std::max(minimum, maximum - 0.5f), goal.x, goal.y, goal.z, false, true))
+        {
+            G3D::Vector3 const end(goal.x, goal.y, goal.z);
+            if ((!bot->movespline->Finalized() && (bot->movespline->FinalDestination() - end).squaredLength() <= 0.25f)
+                || encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f))
+                return true;
+        }
+        // Keep the retry with the shared combat-position search, even when it found no route this tick.
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Combat);
+        return true;
+    }
+
     bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
@@ -6967,6 +7022,15 @@ namespace ai
         //   出射程/换位仍交给 tracked_cone。
         bool const coneOwns = partypos::TrackedConeEnemy(bot);
         bool const melee = ai->IsMelee(bot);
+        if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
+            || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
+        {
+            float const reach = melee ? bot->GetCombinedCombatReach(target, true)
+                : partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombatReach() + target->GetCombatReach();
+            float const centerSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+            if (!melee || centerSq > reach * reach || !bot->IsWithinLOSInMap(target, true))
+                return MoveIntoAranAttackRange(ai, m, bot, target, 0.0f, reach);
+        }
         if (melee)
         {
             Snapshot position;
@@ -6979,20 +7043,11 @@ namespace ai
         float maximum = bot->GetCombinedCombatReach(target, true) * 0.9f;
         if (!melee)
         {
-            char const* spell = nullptr;
-            switch (bot->getClass())
-            {
-                case CLASS_WARLOCK: spell = "shadow bolt"; break;
-                case CLASS_MAGE: spell = MagePrimarySpell(m); break;
-                case CLASS_PRIEST: spell = "mind flay"; break;
-                case CLASS_DRUID: spell = "wrath"; break;
-                case CLASS_SHAMAN: spell = "lightning bolt"; break;
-            }
-            float range = 0.0f;
-            if (!spell || !ai->GetSpellRange(spell, &range) || range <= 0.0f) return false;
-            maximum = std::max(5.0f, range - 0.75f) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-            if (bot->getClass() == CLASS_WARLOCK)
-                maximum = partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
+            float const range = bot->getClass() == CLASS_MAGE ? MageCastRange(ai, m)
+                : partypos::RangedRotationRange(bot, 0.0f);
+            if (range <= 0.0f) return false;
+            maximum = range + bot->GetCombatReach() + target->GetCombatReach();
+
             if (bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost
                 && TP(m, "aoe_blizzard", 1.0) >= 1.0
                 && CountEngagedHostilesNear(ai, bot, 30.0f) >= AoEPack(m))
@@ -7014,9 +7069,7 @@ namespace ai
         // tracked_cone 在场时只允许"太近后退"，不参与出射程/绕位，避免和站位执行器抢所有权。
         if (coneOwns && !tooClose) return false;
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
-            : bot->getClass() == CLASS_WARLOCK
-                ? bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() <= maximum
-                : bot->GetDistance(target) <= maximum - bot->GetObjectBoundingRadius() - target->GetObjectBoundingRadius();
+            : bot->GetDistance(target, true, DIST_CALC_NONE) <= maximum * maximum;
         if (inRange && !tooClose && bot->IsWithinLOSInMap(target, true)) return false;
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
@@ -7024,10 +7077,9 @@ namespace ai
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
-        bool const bounded = bot->getClass() == CLASS_WARLOCK;
         // [2026-11-17 站长口径] 查找顺序由 `FindNearestCombatPosition()` 内部负责：
         //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。仍然找不到才走上去（下一段）。
-        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, bounded);
+        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, !melee);
         if (!found)
         {
             // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
@@ -7051,8 +7103,7 @@ namespace ai
         }
         if (!found)
             return false;
-        float const dx = x-bot->GetPositionX(), dy = y-bot->GetPositionY(), dz = z-bot->GetPositionZ();
-        if (bounded ? dx*dx + dy*dy + dz*dz <= 0.0001f : bot->GetDistance(x, y, z) <= 0.5f) return false;
+        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
 
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
         // [2026-11-17] 临时安全点持位：射程修正不得把 bot 拉出安全临时槽、也不得拉回危险锥
@@ -7081,11 +7132,19 @@ namespace ai
         // [2026-11-17] 开战窗口同样适用猎人：前 10 秒先退到 15 码再输出，之后 8 码。
         uint32 const nowWindow = WorldTimer::getMSTime();
         float const minimum = RangedOpeningWindow(bot, nowWindow) ? 15.0f : 8.0f;
-        float const maximum = float(TP(m, "hunter_range", 35.0));
+        float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)));
+        if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
+            || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
+        {
+            float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+            return MoveIntoAranAttackRange(ai, m, bot, target, minimum + bounds,
+                maximum + bot->GetCombatReach() + target->GetCombatReach());
+        }
         // tracked_cone 在场时只处理"太近"，不参与超距后撤与换位。
         if (coneOwns && distance >= minimum) return false;
         bot->MeleeAttackStop(target);
-        if (distance >= minimum && distance <= maximum && bot->IsWithinLOSInMap(target, true))
+        if (distance >= minimum && bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) <= maximum
+            && bot->IsWithinLOSInMap(target, true))
         {
             MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == CHASE_MOTION_TYPE || movement == FOLLOW_MOTION_TYPE)
@@ -7111,7 +7170,8 @@ namespace ai
                 float z = cz;
                 float const dx = x - target->GetPositionX(), dy = y - target->GetPositionY();
                 float const range = sqrtf(dx * dx + dy * dy) - bounds;
-                if (range < minimum + 0.75f || range > maximum - 0.75f) continue;
+                float const maxCenter = maximum + bot->GetCombatReach() + target->GetCombatReach();
+                if (range < minimum + 0.75f || std::hypot(dx, dy) > maxCenter - 0.75f) continue;
                 bot->UpdateGroundPositionZ(x, y, z);
                 if (partypos::EpochBreathUnsafe(target, x, y)
                     || !partypos::SafeFromHazards(bot, x, y)
@@ -7210,7 +7270,7 @@ namespace ai
             && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
             return State::Burst;
 
-        if (s.dist > float(TP(m, "hunter_range", 35.0)))
+        if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "hunter_range", 35.0))))
             return State::Approach;
 
         return State::Maintain;
@@ -8327,14 +8387,7 @@ namespace ai
 
     bool InRangedDamageRange(PlayerbotAI* ai, float distance, std::initializer_list<char const*> spells)
     {
-        float maxRange = 0.0f;
-        for (char const* spell : spells)
-        {
-            float range = 0.0f;
-            if (ai->GetSpellRange(spell, &range))
-                maxRange = std::max(maxRange, range);
-        }
-        return distance <= (maxRange > 0.0f ? maxRange : 30.0f);
+        return distance <= partypos::MaxSpellRange(ai, spells, 30.0f);
     }
 
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
@@ -8358,7 +8411,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (!InRangedDamageRange(ai, s.dist, { "shadow bolt", "incinerate", "immolate" }))
+        if (!InRangedDamageRange(ai, RangedDistance(s), { "shadow bolt", "incinerate", "immolate" }))
             return State::Approach;
 
         // ④ 爆发：仇恨还有余量（贴着 0.95 上限跑）+ burst_interval 到
@@ -8527,7 +8580,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (!InRangedDamageRange(ai, s.dist, { "shadow bolt", "corruption", "drain life", "unstable affliction" }))
+        if (!InRangedDamageRange(ai, RangedDistance(s), { "shadow bolt", "corruption", "drain life", "unstable affliction" }))
             return State::Approach;
 
         // ④ 爆发：与毁灭同一份判据（仇恨贴着 0.95 上限跑 + burst_interval 到）
@@ -9278,7 +9331,7 @@ namespace ai
             return State::Recover;
 
         // ② 射程：先到位再谈别的（爆发牌打在 OUT_OF_RANGE 上等于白丢一个 GCD）
-        if (s.dist > MageCastRange(ai, m))
+        if (RangedDistance(s) > MageCastRange(ai, m))
             return State::Approach;
 
         // ③ 群架：火法**没有减仇恨手段** ⇒ 只有 `EvalThreat == Open` 才许开 AoE。
@@ -9466,7 +9519,7 @@ namespace ai
         // 爆发点火：**唯一一处**写 fireBurstDone / burstUntil（窗口从这一刻撑开）。
         //   出射程时不点火：爆发牌打在 OUT_OF_RANGE 上等于白丢（口径的"先到位"同理）。
         if (time(nullptr) >= m->burstUntil && s.target
-            && s.dist <= MageCastRange(ai, m))
+            && RangedDistance(s) <= MageCastRange(ai, m))
         {
             int const round = FireBurstRound(ai, m, s, plan, elapsedSec, fightLen, scorchFull);
             if (round)
@@ -10780,8 +10833,8 @@ namespace ai
             // 闪电盾：earth shock 的层数来源，也是减伤；没了就是 Prep（开局/被驱散后）。
             //   注意顺序：先判"够不着 / 蓝低"，最后才判盾 —— 否则蓝不够放盾时会卡在 Prep 里不出手。
             m->shLightningShield = ShLightningShieldStacks(ai, m, s);
-            if (s.dist > float(TP(m, "range_cast", 25.0)))
-                st = State::Approach;      // > 25 码：交给移动层，自己不空放
+            if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "range_cast", 25.0))))
+                st = State::Approach;
             else if (s.power < float(TP(m, "recover_power", 10.0)))
                 st = State::Recover;
             else if (m->shLightningShield == 0)
@@ -11415,7 +11468,52 @@ namespace ai
             ? TickResult::Hold : TickResult::Decline;
     }
 
-    // 状态转移：只看 Snapshot + TP（Prep 的形态门是唯一"读自己身上 aura"的地方）。
+    bool TryPriestShadowfiend(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (s.power > 40.0f || s.casting || !s.bot->IsInCombat() || ai->SkillIssuedThisTick())
+            return false;
+
+        uint32 const id = SpellId(ai, s.bot, m, "shadowfiend", false);
+        if (!Ready(s.bot, id)) return false;
+
+        float range = 0.0f;
+        if (!ai->GetSpellRange("shadowfiend", &range) || range <= 0.0f) return false;
+
+        Unit* target = nullptr;
+        auto consider = [&](Unit* enemy)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(s.bot) || !s.bot->CanAttack(enemy)
+                || !partypos::EngagedByParty(s.bot, enemy)
+                || PossibleAttackTargetsValue::IsImmuneToDamage(enemy, s.bot)
+                || !s.bot->IsWithinLOSInMap(enemy, true))
+                return;
+            float const distance = s.bot->GetDistance(enemy, true, DIST_CALC_COMBAT_REACH);
+            if (distance > range || (target && distance >= s.bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)))
+                return;
+            target = enemy;
+        };
+        consider(s.target);
+        if (!target)
+        {
+            std::vector<Unit*> enemies;
+            CountHostilesNear(ai, s.bot, range + 5.0f, &enemies, true);
+            for (Unit* enemy : enemies)
+                consider(enemy);
+        }
+        if (!target) return false;
+
+        // The summon script orders the fiend to attack the spell's unit target.
+        ai::dpsfsm::FaceForCombat(s.bot, target);
+        if (FsmCast(s.bot, __func__, target, id, uint32(TRIGGERED_NONE)) != SPELL_CAST_OK)
+            return false;
+        ++m->castCount;
+        m->lastOk[id] = time(nullptr);
+        m->lastCastId = id;
+        m->castThisTick = true;
+        PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), id);
+        return true;
+    }
+
     State ShadowEval(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -11428,7 +11526,7 @@ namespace ai
             return State::Prep;
         if (s.power < float(TP(m, "recover_power", 10.0)))
             return State::Recover;
-        if (s.dist > float(TP(m, "range_caster", 30.0)))
+        if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "range_caster", 30.0))))
             return State::Approach;
         if (AoeCount30(s, m) >= AoEPack(m))
             return State::Aoe;
@@ -11470,6 +11568,11 @@ namespace ai
 
         ThreatLevel const threat = EvalThreat(m, s);
         State st = ShadowEval(ai, m, s, threat);
+        if (st != State::Prep && TryPriestShadowfiend(ai, m, s))
+        {
+            m->spBeatAct = "shadowfiend";
+            return TickResult::Acted;
+        }
 
         // 轮每 tick 都算一次：即使这一拍什么都不放，日志里的三个时间点也要是当前的。
         ShadowWheel w;
@@ -12287,7 +12390,7 @@ namespace ai
 
         ThreatLevel const threat = EvalThreat(m, s);
         int const refresh = int(TP(m, "refresh_dot", 1500.0));
-        bool const reach = InRangedDamageRange(ai, s.dist, { "starfire", "wrath", "moonfire", "insect swarm" });
+        bool const reach = InRangedDamageRange(ai, RangedDistance(s), { "starfire", "wrath", "moonfire", "insect swarm" });
         bool const burstWindow = (s.targetHp <= float(TP(m, "burst_hp", 20.0)));
 
         State st = State::Maintain;
@@ -12898,7 +13001,28 @@ namespace ai
             ai::dpsfsm::FaceForCombat(s.bot, tgt);   // 核心的 CastSpellBody 会因"背对"先转向再放弃这一手
 
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
-        if (!ai->CanCastSpell(id, tgt, 0, false, nullptr, false, false, false, &res))
+        bool canCast = ai->CanCastSpell(id, tgt, 0, false, nullptr, false, false, false, &res);
+        if (s.bot->getClass() == CLASS_PRIEST && s.bot->IsInCombat() && s.power <= 60.0f
+            && healEntry && (canCast || res == SPELL_FAILED_NO_POWER))
+        {
+            uint32 constexpr innerFocus = 14751;
+            uint32 const cost = Spell::CalculatePowerCost(healEntry, s.bot);
+            if (cost && (cost >= 300 || res == SPELL_FAILED_NO_POWER)
+                && !s.bot->HasAura(innerFocus) && Ready(s.bot, innerFocus)
+                && FsmCast(s.bot, __func__, s.bot, innerFocus, uint32(TRIGGERED_NONE)) == SPELL_CAST_OK)
+            {
+                ++m->castCount;
+                m->lastOk[innerFocus] = now;
+                PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), innerFocus);
+                canCast = ai->CanCastSpell(id, tgt, 0, false, nullptr, false, false, false, &res);
+                if (!canCast)
+                {
+                    m->lastCastId = innerFocus;
+                    m->castThisTick = true;
+                }
+            }
+        }
+        if (!canCast)
         {
             bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
@@ -14601,6 +14725,14 @@ namespace ai
         // Native silence, stun, range and GCD checks remain in CastChecked.
         if (!s.casting && HealTryDispel(ai, m, s, cfg, list))
             return TickResult::Acted;
+        if (s.bot->getClass() == CLASS_PRIEST && !s.casting && s.power <= 40.0f)
+        {
+            float projectedPct;
+            HealTgt const* patient = HealLowestProjected(list, projectedPct);
+            if ((!patient || projectedPct >= TP(m, "emergency_hp", 35.0))
+                && TryPriestShadowfiend(ai, m, s))
+                return TickResult::Acted;
+        }
         if (role == 3 && !s.casting)
             return TickResult::Decline;
 
@@ -18413,8 +18545,12 @@ namespace ai
             (void)ai::encounterposition::mechanics::MeleeGroundSlot(bot,dodge,&affected);
             if (affected) pick=boss;
         }
-        if (Unit* marked=encountertactics::ManualFocus(bot)) pick=marked;
+        if (Unit* marked = encountertactics::ManualFocus(bot))
+            if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
+                pick = marked;
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
+        if (boss->GetEntry() == 16524)
+            m->aranFocus = pick->GetObjectGuid();
         Unit* previous=bot->GetVictim();
         if (previous!=pick)
         {
@@ -19491,6 +19627,54 @@ namespace ai
         return false;
     }
 
+    static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (bot->getClass() != CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()) return false;
+
+        bool const inCombat = bot->IsInCombat();
+        if (!RangedOpeningWindow(bot, WorldTimer::getMSTime()) && inCombat)
+            return false;
+        if (!inCombat)
+            m->openingMisdirectionCast = false;
+
+        uint32 constexpr misdirection = 34477;
+        if (m->openingMisdirectionCast || bot->HasAura(misdirection)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || !Ready(bot, misdirection))
+            return false;
+
+        Player* pulling = nullptr;
+        Player* engaged = nullptr;
+        Unit* enemy = bot->GetVictim();
+        Player* currentTank = enemy ? dynamic_cast<Player*>(enemy->GetVictim()) : nullptr;
+        if (currentTank && currentTank->GetGroup() == group && PlayerbotAI::IsTank(currentTank))
+            engaged = currentTank;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(bot) || !PlayerbotAI::IsTank(member))
+                continue;
+            if (member->IsInCombat() && (!engaged || (!currentTank && member->GetObjectGuid() == group->GetMainTankGuid())))
+                engaged = member;
+            if (PlayerbotAI* tankAi = member->GetPlayerbotAI())
+                if (PullStrategy* pull = PullStrategy::Get(tankAi))
+                    if ((pull->IsPullPendingToStart() || pull->HasPullStarted())
+                        && pull->GetTarget() && pull->GetTarget()->IsAlive())
+                        pulling = member;
+        }
+        Player* tank = inCombat && engaged ? engaged : pulling;
+        if (!tank) return false;
+
+        Snapshot opening;
+        opening.bot = bot;
+        if (!TryCast(ai, m, opening, "misdirection", tank))
+            return false;
+        m->openingMisdirectionCast = true;
+        return true;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -19671,6 +19855,7 @@ namespace ai
             ObserveEncounterOpening(m,bot);
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
+            if (TryOpeningMisdirection(ai, m, bot)) return true;
             if (!curatorFight && !ozFire && !loversFight && !healSpec && !PlayerbotAI::IsTank(bot)) (void)TryEncounterAddFocus(ai,m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
@@ -19779,7 +19964,8 @@ namespace ai
 
             if (!spreadAssigned && bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
             {
-                Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+                Unit* target = ActiveEncounterFocusTarget(bot);
+                if (!target) target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
                 if (!target) target = bot->GetVictim();
                 if (CorrectOffensivePosition(ai, m, bot, target))
                 {

@@ -1064,6 +1064,16 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         || (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this)))
         return;
 
+    if (bot->IsInWorld() && bot->GetMapId() == 532
+        && ai::encounterposition::mechanics::PrincePositionActive(bot)
+        && !bot->IsNonMeleeSpellCasted(false, false, true))
+    {
+        ai::MoveToPartySlotAction move(this);
+        Event event;
+        if (move.isPossible())
+            (void)move.Execute(event);
+    }
+
     // Update facing
     UpdateFaceTarget(elapsed, minimal);
 

@@ -27,6 +27,7 @@ namespace ai
         // [2026-10-29] 同一道门的可复用入口：DPS 状态机在副本里也必须守它（否则状态机会 OT）。
         // 参数名故意与成员同名，函数体一行不用改。
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr);
+        static bool RedirectingThreatToTank(Player* bot);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
         static bool UsesRankedTankCeiling(Unit* target);
 

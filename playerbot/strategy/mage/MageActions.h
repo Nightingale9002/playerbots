@@ -222,6 +222,10 @@ namespace ai
     {
 	public:
 		CastIceBlockAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "ice block") {}
+        bool isPossible() override
+        {
+            return !bot->HasAura(30843) && CastBuffSpellAction::isPossible();
+        }
 	};
 
     BUFF_ACTION(CastIceBarrierAction, "ice barrier");

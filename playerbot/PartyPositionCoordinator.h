@@ -1806,6 +1806,49 @@ namespace partypos
         return target && target->IsAlive() && target->IsInMap(member) && member->CanAttack(target) ? target : fallback;
     }
 
+    inline float MaxSpellRange(PlayerbotAI* ai, std::initializer_list<char const*> spells, float fallback)
+    {
+        float maximum = 0.0f;
+        for (char const* spell : spells)
+        {
+            float range = 0.0f;
+            if (ai && ai->GetSpellRange(spell, &range))
+                maximum = std::max(maximum, range);
+        }
+        return maximum > 0.0f ? maximum : fallback;
+    }
+
+    inline float RangedRotationRange(Player* member, float fallback)
+    {
+        PlayerbotAI* ai = member->GetPlayerbotAI();
+        switch (member->getClass())
+        {
+            case CLASS_PRIEST:
+                return MaxSpellRange(ai, { "mind flay", "mind blast", "shadow word: pain",
+                    "vampiric touch", "shadow word: death" }, fallback);
+            case CLASS_MAGE:
+            {
+                int const spec = AiFactory::GetPlayerSpecTab(member);
+                return MaxSpellRange(ai, { spec == 0 ? "arcane blast" : spec == 1 ? "fireball" : "frostbolt" }, fallback);
+            }
+            case CLASS_WARLOCK:
+            {
+                int const spec = AiFactory::GetPlayerSpecTab(member);
+                if (spec == 0)
+                    return MaxSpellRange(ai, { "shadow bolt", "corruption", "drain life", "unstable affliction" }, fallback);
+                return MaxSpellRange(ai, { "shadow bolt", "incinerate", "immolate" }, fallback);
+            }
+            case CLASS_SHAMAN:
+                return MaxSpellRange(ai, { "lightning bolt", "chain lightning" }, fallback);
+            case CLASS_DRUID:
+                return MaxSpellRange(ai, { "starfire", "wrath", "moonfire", "insect swarm" }, fallback);
+            case CLASS_HUNTER:
+                return MaxSpellRange(ai, { "auto shot", "steady shot", "arcane shot", "multi-shot" }, fallback);
+            default:
+                return fallback;
+        }
+    }
+
     // Ability limits define a usable interval, never a preferred distance.
     inline float UsableCombatRange(Player* member, Unit* target, uint8 role, bool capSupport = true)
     {
