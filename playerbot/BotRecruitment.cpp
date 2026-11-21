@@ -6,6 +6,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSecurity.h"
+#include "RandomItemMgr.h"
 #include "SimScenario.h"
 #include "Groups/Group.h"
 #include "Chat/Chat.h"
@@ -94,13 +95,19 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
         first = false; accounts << account;
     }
     if (first) return "专用机器人账号池为空。";
+    uint32 const weight = sRandomItemMgr.GetSpecId(spec->classId, spec->gearName);
+    if (!weight)
+        return "指定专精缺少装备权重配置。";
+
     std::vector<uint32> candidates;
+    std::map<uint32, bool> chestCandidatesByLevel;
+    bool missingPreparation = false;
     // `ai_playerbot_random_bots ... event='add'` is the exact pool `RandomPlayerbotMgr::GetBots()`
     // exposes (that accessor is private); folding it into the same query keeps this one SQL and
     // still excludes bots that are in the current rotation pool.
     std::string const levelFilter = preset ? " AND c.level=" + std::to_string(master->GetLevel()) : "";
     auto result = CharacterDatabase.PQuery(
-        "SELECT c.guid,c.race FROM characters c WHERE c.class='%u'%s AND c.online=0 AND c.account IN (%s) "
+        "SELECT c.guid,c.race,c.level FROM characters c WHERE c.class='%u'%s AND c.online=0 AND c.account IN (%s) "
         "AND NOT EXISTS (SELECT 1 FROM group_member gm WHERE gm.memberGuid=c.guid) "
         "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot=c.guid AND a.owner=0 AND a.event='add')",
         uint32(spec->classId), levelFilter.c_str(), accounts.str().c_str());
@@ -110,11 +117,50 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
         if (Player::TeamForRace(fields[1].GetUInt8()) != master->GetTeam() || state.ForBot(guid) ||
             simscenario::IsBotReserved(guid) ||
             sObjectMgr.GetPlayer(Guid(guid), false) || sRandomPlayerbotMgr.HasPendingBotLogin(guid) || sRandomPlayerbotMgr.GetPlayerBot(guid)) continue;
+        uint32 const level = fields[2].GetUInt32();
+        // The core grants the first talent point at level 10.
+        if (level < 10)
+        {
+            missingPreparation = true;
+            continue;
+        }
+        // Max-level public bots use fixed loadouts. Lower levels need an exact-level
+        // equipment cache, and the specialization transaction requires the chest slot.
+        if (level < DEFAULT_MAX_LEVEL)
+        {
+            auto [cached, inserted] = chestCandidatesByLevel.try_emplace(level, false);
+            if (inserted)
+            {
+                auto const usableChest = [&](uint32 entry)
+                {
+                    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry);
+                    return proto && proto->Class == ITEM_CLASS_ARMOR
+                        && proto->RequiredLevel <= level && !proto->Duration
+                        && sRandomItemMgr.CanEquipArmor(spec->classId, weight, level, proto)
+                        && sRandomItemMgr.GetStatWeight(entry, weight) > 0;
+                };
+                for (uint32 quality = ITEM_QUALITY_NORMAL; quality <= ITEM_QUALITY_EPIC; ++quality)
+                {
+                    auto const items = sRandomItemMgr.Query(level, spec->classId, weight, EQUIPMENT_SLOT_CHEST, quality);
+                    if (std::any_of(items.begin(), items.end(), usableChest))
+                    {
+                        cached->second = true;
+                        break;
+                    }
+                }
+            }
+            if (!cached->second)
+            {
+                missingPreparation = true;
+                continue;
+            }
+        }
         candidates.push_back(guid);
     } while (result->NextRow());
     std::string const noCandidate = preset ? "没有空闲、同阵营、同等级的该职业离线机器人。" :
                                              "没有空闲、同阵营的该职业离线机器人。";
-    if (candidates.empty()) return noCandidate;
+    if (candidates.empty())
+        return missingPreparation ? "没有能准备该专精的空闲同阵营机器人，现有候选等级过低或缺少对应等级的装备。" : noCandidate;
     // Uniform sampling without replacement: the SQL already filtered the pool, but a quarantined
     // bot's marker may not be readable from the DB yet (async SetValue). Only the drawn candidates
     // pay a GetValue (one cached event load each), never the whole candidate list.
