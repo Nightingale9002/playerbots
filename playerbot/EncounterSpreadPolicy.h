@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <optional>
 #include "playerbot/SpreadGeometry.h"
 
 // Formation and support requirements belong to an encounter policy. The solver,
@@ -148,8 +149,7 @@ namespace ai { namespace spread {
     {
         uint32 mapId, entry;
         bool ignoreThreat;
-        uint32 backlineDoor;
-        float backlineDistance;
+        std::optional<Point> backline;
         uint32 priorityAdd;
         float addRadius;
         uint32 backlineEscapeSpell = 0;
@@ -161,7 +161,10 @@ namespace ai { namespace spread {
     inline CombatRule const* CombatRules(size_t& count)
     {
         static CombatRule const rules[] = {
-            {532u, 16524u, true, 184517u, 35.0f, 17167u, 100.0f, 29973u, true, 29951u, 29951u},
+            // 35 yd from the Blink (29967) marker (17176) toward the library door (184517).
+            // Z is the navigation endpoint observed at this point in the closed-room trial.
+            {532u, 16524u, true, Point{-11186.568359375f, -1884.603271484375f, 231.72154235839844f},
+             17167u, 100.0f, 29973u, true, 29951u, 29951u},
         };
         count = sizeof(rules) / sizeof(rules[0]);
         return rules;

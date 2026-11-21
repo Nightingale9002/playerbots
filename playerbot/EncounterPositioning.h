@@ -845,10 +845,7 @@ namespace ai
                 for (size_t i = 0; i < count; ++i)
                 {
                     auto const& rule = rules[i];
-                    if (rule.mapId != bot->GetMapId() || !rule.backlineDoor || rule.backlineDistance <= 0) continue;
-                    ScriptedInstance* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
-                    GameObject* door = instance ? instance->GetSingleGameObjectFromStorage(rule.backlineDoor, true) : nullptr;
-                    if (!door) continue;
+                    if (rule.mapId != bot->GetMapId() || !rule.backline) continue;
                     auto& store = bot->GetMap()->GetObjectsStore();
                     for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
                     {
@@ -859,16 +856,12 @@ namespace ai
                         bool const backline=!PlayerbotAI::IsTank(bot)
                             && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot));
                         if ((escapeOnly && !escape) || (!backline && !escape)) continue;
-                        float const dx = door->GetPositionX() - boss->GetPositionX();
-                        float const dy = door->GetPositionY() - boss->GetPositionY();
-                        float const length = std::sqrt(dx * dx + dy * dy);
-                        if (length <= 0.01f) return false;
                         out.guid = bot->GetGUIDLow();
                         out.role = partypos::RoleOf(bot,boss);
-                        out.x = boss->GetPositionX() + dx * rule.backlineDistance / length;
-                        out.y = boss->GetPositionY() + dy * rule.backlineDistance / length;
-                        out.z = bot->GetMap()->GetHeight(out.x, out.y, boss->GetPositionZ() + 2.0f, true);
-                        return std::isfinite(out.z) && std::fabs(out.z - boss->GetPositionZ()) <= 5.0f;
+                        out.x = rule.backline->x;
+                        out.y = rule.backline->y;
+                        out.z = rule.backline->z;
+                        return true;
                     }
                 }
                 return false;
