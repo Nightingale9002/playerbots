@@ -8,17 +8,26 @@
 
 using namespace ai;
 
+bool PullApproachTrigger::IsActive()
+{
+    PullStrategy const* strategy = PullStrategy::Get(ai);
+    return strategy && strategy->HasPendingManualPull() && !strategy->IsCloseBossPull()
+        && !strategy->GetManualPullFailure();
+}
+
 bool PullStartTrigger::IsActive()
 {
     const PullStrategy* strategy = PullStrategy::Get(ai);
-    return strategy && strategy->IsPullPendingToStart();
+    return strategy && strategy->IsPullPendingToStart() && !strategy->GetManualPullFailure();
 }
 
 bool PullEndTrigger::IsActive()
 {
+    const PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->GetManualPullFailure())
+        return true;
     if (ai::pullback::Returning(bot))
         return false;
-    const PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy && strategy->HasPullStarted())
     {
         Unit* target = strategy->GetTarget();

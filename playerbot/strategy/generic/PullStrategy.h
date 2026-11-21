@@ -69,9 +69,14 @@ namespace ai
         bool HasPullStarted() const { return pullStartTime > 0; }
         void OnPullStarted();
         void OnPullEnded();
-        void AllowManualPull(Unit* target);
+        void AllowManualPull(Unit* target, Player* requester = nullptr);
         void ClearManualPull();
         bool IsManualPullTarget(Unit* target) const;
+        bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
+        char const* GetManualPullFailure() const;
+        void ReportManualPullFailure(char const* reason) const;
+        void SetManualPullMovement(uint32 spline) { manualPullSpline = spline; }
+        bool IsManualPullMoving() const;
         // Collect the current command's reason for a single reply at the end of the request.
         void BeginFeedback(Player* requester, Unit* target);
         void ClearFeedback();
@@ -109,6 +114,8 @@ namespace ai
         std::string feedbackText;
         ObjectGuid manualPullTarget;
         time_t manualPullAt = 0;
+        ObjectGuid manualPullRequester;
+        uint32 manualPullSpline = 0;
     };
 
     class PullMultiplier : public Multiplier

@@ -3,6 +3,13 @@
 
 namespace ai
 {
+    class PullApproachTrigger : public Trigger
+    {
+    public:
+        PullApproachTrigger(PlayerbotAI* ai) : Trigger(ai, "pull approach") {}
+        bool IsActive() override;
+    };
+
 	class PullStartTrigger : public Trigger
 	{
 	public:

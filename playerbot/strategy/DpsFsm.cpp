@@ -19582,7 +19582,12 @@ namespace ai
             if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
             {
                 Unit* target=opening->GetTarget();
-                if (opening->IsPullPendingToStart() && opening->IsCloseBossPull(target))
+                if (opening->GetManualPullFailure())
+                {
+                    Event event("manual pull expired");
+                    ai->DoSpecificAction("pull end", event, true);
+                }
+                else if (opening->IsPullPendingToStart() && opening->IsCloseBossPull(target))
                 {
                     if (ai::IsTankCombatPickup(ai))
                         (void)ai::ExecuteTankCombatPickup(ai,target);

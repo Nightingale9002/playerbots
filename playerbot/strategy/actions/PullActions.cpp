@@ -9,6 +9,7 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "ReachTargetActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "Movement/MoveSpline.h"
 
 using namespace ai;
 
@@ -19,20 +20,32 @@ namespace
         Player* bot = ai ? ai->GetBot() : nullptr;
         return bot && !ai->IsTank(bot) && !ai->IsHeal(bot);
     }
+
+    bool NeedsPullPosition(PlayerbotAI* ai, PullStrategy* pull, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        float const distance = bot->GetDistance(target);
+        if (distance > pull->GetRange() || !bot->IsWithinLOSInMap(target, true))
+            return true;
+        if (!pull->HasPendingManualPull() || pull->IsCloseBossPull(target))
+            return false;
+        float maximum, minimum;
+        return ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum) && distance < minimum;
+    }
 }
 
 bool ReachPullAction::isUseful()
 {
     PullStrategy* pull = PullStrategy::Get(ai);
     Unit* target = pull ? pull->GetTarget() : nullptr;
-    if (!target || !target->IsAlive() || !bot->IsInMap(target)
+    if (!target || !target->IsAlive() || !bot->IsInMap(target) || !pull->IsPullPendingToStart()
+        || pull->GetManualPullFailure() || IsTankCombatPickup(ai)
         || ai->HasStrategy("stay", ai->GetState())
         || bot->IsNonMeleeSpellCasted(true, false, true))
         return false;
     // Form preparation and movement are separate prerequisites. A not-yet-ready
     // opening spell must not make its own reach prerequisite unusable.
-    return bot->GetDistance(target) > pull->GetRange()
-        || !bot->IsWithinLOSInMap(target, true);
+    return NeedsPullPosition(ai, pull, target);
 }
 
 bool ReachPullAction::Execute(Event& event)
@@ -64,11 +77,27 @@ bool ReachPullAction::Execute(Event& event)
         && ai::dpsfsm::CanExecutePreparedPull(ai,target);
     if (closeBoss && !admittedClose) return trace("prep-pending",false);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
+    if (pull->IsManualPullMoving())
+        return true;
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
-        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false, false, admittedClose))
+        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false,
+        pull->HasPendingManualPull(), admittedClose))
+    {
+        if (pull->HasPendingManualPull())
+        {
+            pull->ReportManualPullFailure("找不到可安全到达的起手位置");
+            PullEndAction end(ai);
+            end.Execute(event);
+        }
         return trace("position-rejected",false);
-    return trace("move-result", MoveTo(bot->GetMapId(), x, y, z, false, IsReaction()));
+    }
+    uint32 const oldSpline = bot->movespline->GetId();
+    bool const moved = MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+    if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
+        && bot->movespline->GetId() != oldSpline)
+        pull->SetManualPullMovement(bot->movespline->GetId());
+    return trace("move-result", moved);
 }
 
 bool ai::IsTankCombatPickup(PlayerbotAI* ai)
@@ -215,7 +244,7 @@ bool PullRequestAction::Execute(Event& event)
 
     if (manualTank)
     {
-        strategy->AllowManualPull(target);
+        strategy->AllowManualPull(target, requester);
         response.strategy = strategy;
     }
     if (IsTankCombatPickup(ai))
@@ -260,7 +289,8 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     };
 
-    if (!PossibleAttackTargetsValue::CanReachTarget(target, bot) || !strategy->CanDoPullAction(target))
+    if (!manualTank && (!PossibleAttackTargetsValue::CanReachTarget(target, bot)
+        || !strategy->CanDoPullAction(target)))
     {
         for (float r : {3.0f, 5.0f, 8.0f, 12.0f})
             if (findPullSpot(r))
@@ -276,7 +306,7 @@ bool PullRequestAction::Execute(Event& event)
         return true;
     }
 
-    //Set position to return to after pulling.
+    // Preserve the original return point while moving to the opening range.
     PositionMap& posMap = AI_VALUE(PositionMap&, "position");
     PositionEntry pullPosition = posMap["pull"];
 
@@ -285,7 +315,9 @@ bool PullRequestAction::Execute(Event& event)
 
     strategy->RequestPull(target);
     response.keepManualTarget = true;
-    reply("已接收拉怪指令，正在准备起手。");
+    reply(manualTank && NeedsPullPosition(ai, strategy, target)
+        ? "已接收拉怪指令，正在寻找起手位置，到位后自动起手。"
+        : "已接收拉怪指令，正在准备起手。");
     bot->GetMotionMaster()->Clear(false);
     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
     ai->StopMoving();
@@ -321,6 +353,9 @@ Unit* PullRTITargetAction::GetTarget(Event& event)
 
 bool PullStartAction::Execute(Event& event)
 {
+    if (PullStrategy* pull = PullStrategy::Get(ai))
+        if (pull->GetManualPullFailure())
+            return false;
     // Actions are cached: a previous form change must not delay a later pull
     // whose opening stance is already ready.
     SetDuration(sPlayerbotAIConfig.reactDelay);
@@ -377,6 +412,9 @@ PullAction::PullAction(PlayerbotAI* ai, std::string name) : CastSpellAction(ai, 
 
 bool PullAction::Execute(Event& event)
 {
+    if (PullStrategy* pull = PullStrategy::Get(ai))
+        if (pull->GetManualPullFailure())
+            return false;
     if (IsTankCombatPickup(ai))
     {
         PullStrategy* pull = PullStrategy::Get(ai);
@@ -436,7 +474,8 @@ bool PullAction::Execute(Event& event)
         {
             // Check if we are on pull range
             const float distanceToTarget = target->GetDistance(bot);
-            if (distanceToTarget <= strategy->GetRange())
+            if (distanceToTarget <= strategy->GetRange()
+                && (!strategy->HasPendingManualPull() || !NeedsPullPosition(ai, strategy, target)))
             {
                 if (sServerFacade.isMoving(bot))
                 {
@@ -511,6 +550,14 @@ namespace
 bool PullAction::isUseful()
 {
     PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->HasPendingManualPull())
+    {
+        if (strategy->GetManualPullFailure())
+            return false;
+        if (!strategy->IsCloseBossPull() && !IsTankCombatPickup(ai)
+            && NeedsPullPosition(ai, strategy, strategy->GetTarget()))
+            return false;
+    }
     if (strategy && strategy->IsCloseBossPull())
     {
         Unit* target = strategy->GetTarget();
@@ -594,9 +641,14 @@ bool PullEndAction::Execute(Event& event)
     PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy)
     {
+        if (char const* reason = strategy->GetManualPullFailure())
+            strategy->ReportManualPullFailure(reason);
+        if (strategy->IsManualPullMoving())
+            ai->StopMoving();
+
         // Restore the pet react state
         Pet* pet = bot->GetPet();
-        if (pet)
+        if (pet && strategy->HasSavedPetReactState())
         {
             UnitAI* creatureAI = ((Creature*)pet)->AI();
             if (creatureAI)

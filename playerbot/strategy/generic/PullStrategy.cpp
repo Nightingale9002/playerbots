@@ -5,8 +5,14 @@
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "Movement/MoveSpline.h"
 
 using namespace ai;
+
+namespace
+{
+    constexpr time_t ManualPullTimeout = 45;
+}
 
 class PullStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -190,12 +196,15 @@ std::string PullStrategy::GetPreActionName() const
 void PullStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode(
+        "pull approach",
+        NextAction::array(0, new NextAction("reach pull", ACTION_MOVE + 1), NULL)));
+    triggers.push_back(new TriggerNode(
         "pull start",
         NextAction::array(0, new NextAction("pull start", ACTION_MOVE), new NextAction("pull action", ACTION_MOVE), NULL)));
 
     triggers.push_back(new TriggerNode(
         "pull end",
-        NextAction::array(0, new NextAction("pull end", ACTION_MOVE), NULL)));
+        NextAction::array(0, new NextAction("pull end", ACTION_MOVE + 2), NULL)));
 }
 
 void PullStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -301,7 +310,7 @@ void PullStrategy::BeginFeedback(Player* requester, Unit* target)
     }
 }
 
-void PullStrategy::AllowManualPull(Unit* target)
+void PullStrategy::AllowManualPull(Unit* target, Player* requester)
 {
     ClearManualPull();
     Player* bot = ai->GetBot();
@@ -309,6 +318,8 @@ void PullStrategy::AllowManualPull(Unit* target)
     {
         manualPullTarget = target->GetObjectGuid();
         manualPullAt = time(0);
+        if (requester)
+            manualPullRequester = requester->GetObjectGuid();
     }
 }
 
@@ -316,14 +327,44 @@ void PullStrategy::ClearManualPull()
 {
     manualPullTarget.Clear();
     manualPullAt = 0;
+    manualPullRequester.Clear();
+    manualPullSpline = 0;
 }
 
 bool PullStrategy::IsManualPullTarget(Unit* target) const
 {
     Player* bot = ai->GetBot();
     return target && manualPullTarget == target->GetObjectGuid() && manualPullAt
-        && time(0) - manualPullAt < GetMaxPullTime() && ai->IsTank(bot) && bot->IsAlive()
+        && time(0) - manualPullAt < (HasPendingManualPull() ? ManualPullTimeout : GetMaxPullTime())
+        && ai->IsTank(bot) && bot->IsAlive()
         && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
+}
+
+char const* PullStrategy::GetManualPullFailure() const
+{
+    if (!HasPendingManualPull())
+        return nullptr;
+    Player* bot = ai->GetBot();
+    Unit* target = GetTarget();
+    if (!bot->IsAlive() || !target || !target->IsAlive() || !target->IsInWorld()
+        || !target->IsInMap(bot) || !bot->CanAttackSpell(target))
+        return "目标或自身状态已失效";
+    if (time(0) - manualPullAt >= ManualPullTimeout)
+        return "等待移动或起手超时";
+    return nullptr;
+}
+
+void PullStrategy::ReportManualPullFailure(char const* reason) const
+{
+    if (Player* requester = sObjectMgr.GetPlayer(manualPullRequester))
+        ai->TellPlayerNoFacing(requester, "[pull] 已取消拉怪：" + std::string(reason) + "。",
+            PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+}
+
+bool PullStrategy::IsManualPullMoving() const
+{
+    auto const* spline = ai->GetBot()->movespline;
+    return manualPullSpline && !spline->Finalized() && spline->GetId() == manualPullSpline;
 }
 
 void PullStrategy::ClearFeedback()
@@ -376,6 +417,8 @@ void PullStrategy::OnPullStarted()
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
     pendingToStart = false;
+    manualPullRequester.Clear();
+    manualPullSpline = 0;
     TraceAdmissionPullState(ai, "started", oldTarget, before, pullStartTime, pendingToStart, pullStartTime);
     TracePull(TRACE_STARTED, GetTarget(), 1, -1, -1, before, pullStartTime);
 }
