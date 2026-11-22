@@ -1153,10 +1153,15 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
 uint8 FixedBotGearPhase(Player* bot)
 {
     uint8 phase = sPlayerbotAIConfig.gearProgressionDefaultPhase;
-    if (bot && bot->GetMap() && bot->GetMap()->IsDungeon())
+    Map const* map = bot ? bot->FindMap() : nullptr;
+    if (map && map->IsDungeon())
     {
         auto found = sPlayerbotAIConfig.gearProgressionInstancePhases.find(bot->GetMapId());
         if (found != sPlayerbotAIConfig.gearProgressionInstancePhases.end()) phase = found->second;
+        // The fixed gear catalog currently contains phases 0 through 3.
+        constexpr uint8 highestFixedGearPhase = 3;
+        if (map->IsNoRaid() && map->GetDifficulty() == DUNGEON_DIFFICULTY_HEROIC && phase < highestFixedGearPhase)
+            ++phase;
     }
     return phase < MAX_GEAR_PROGRESSION_LEVEL ? phase : 0;
 }
