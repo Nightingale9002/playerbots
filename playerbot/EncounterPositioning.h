@@ -1222,9 +1222,19 @@ namespace ai
                 // Use the tank side to orient the rear fan independently of spell facing.
                 Unit* victim = boss->GetVictim();
                 float const front = victim ? boss->GetAngle(victim) : boss->GetOrientation();
+                // The native rain event is the warning 8.5 seconds before the cast.
+                // Compress the entire raid, including both tanks, before the target is chosen.
+                if (eagle && fight.instance->HasAkilzonRain())
+                {
+                    auto const seat = std::find(members.begin(), members.end(), bot);
+                    if (seat == members.end()) return false;
+                    float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
+                    float const radius = 2.75f;
+                    return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
+                }
                 if (tank)
                 {
-                    if (eagle && !fight.instance->HasAkilzonRain()) return false;
+                    if (eagle) return false;
                     float const offset = victim == bot ? 0.0f : 0.25f;
                     float const reach = bot->GetCombinedCombatReach(boss, true) * 0.70f;
                     return ZulAmanGround(bot, boss, x + reach * std::cos(front + offset),
@@ -1242,7 +1252,7 @@ namespace ai
                 float const arc = (eagle || dragonhawk) && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
                 float const angle = (dragonhawk && !melee ? 0.0f : front) + float(M_PI) + (fraction - 0.5f) * arc;
                 float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-                    : dragonhawk ? 16.0f : (eagle && fight.instance->HasAkilzonRain() ? 11.0f : 21.0f);
+                    : dragonhawk ? 16.0f : 21.0f;
                 return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
             }
 

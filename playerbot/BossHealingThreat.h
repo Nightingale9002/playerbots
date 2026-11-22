@@ -1,0 +1,98 @@
+#pragma once
+
+#include "playerbot/DungeonRoute.h"
+#include "Spells/SpellMgr.h"
+
+namespace ai::bosshealing
+{
+    inline bool IsBoss(Creature const* enemy)
+    {
+        if (enemy->IsWorldBoss() || sObjectMgr.IsEncounter(enemy->GetEntry(), enemy->GetMapId()))
+            return true;
+        uint32 const spawn = enemy->GetDbGuid();
+        if (!spawn) return false;
+        CreatureData const* data = sObjectMgr.GetCreatureData(spawn);
+        return dungeonroute::IsRouteBoss(enemy->GetMapId(), spawn)
+            || (data && data->id != enemy->GetEntry() && sObjectMgr.IsEncounter(data->id, enemy->GetMapId()));
+    }
+
+    inline float HealingThreat(Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
+    {
+        float healing = 0;
+        for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
+        {
+            if (!(mask & (1 << index))) continue;
+            auto const effect = SpellEffectIndex(index);
+            switch (spell->Effect[index])
+            {
+                case SPELL_EFFECT_HEAL:
+                case SPELL_EFFECT_HEAL_MECHANICAL:
+                {
+                    int32 const base = caster->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                    uint32 const done = caster->SpellHealingBonusDone(target, spell, effect, base, HEAL);
+                    healing += target->SpellHealingBonusTaken(caster, spell, effect, done, HEAL);
+                    break;
+                }
+                case SPELL_EFFECT_HEAL_PCT:
+                    healing += target->GetMaxHealth() * std::max(0, spell->CalculateSimpleValue(effect)) * 0.01f;
+                    break;
+                case SPELL_EFFECT_HEAL_MAX_HEALTH:
+                    healing += target->GetMaxHealth();
+                    break;
+                default:
+                    if (IsAuraApplyEffect(spell, effect)
+                        && spell->EffectApplyAuraName[index] == SPELL_AURA_PERIODIC_HEAL)
+                    {
+                        int32 const base = caster->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                        uint32 const done = caster->SpellHealingBonusDone(target, spell, effect, base, DOT);
+                        healing += target->SpellHealingBonusTaken(caster, spell, effect, done, DOT);
+                    }
+                    break;
+            }
+        }
+        float const effective = std::min(healing, float(target->GetMaxHealth() - target->GetHealth()));
+        return caster->ApplyTotalThreatModifier(
+            effective * 0.5f * sSpellMgr.GetSpellThreatMultiplier(spell), GetSpellSchoolMask(spell));
+    }
+
+    inline bool Allows(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
+    {
+        if (!target || !spell || !target->IsInWorld() || !target->IsInCombat()
+            || target->GetHealth() >= target->GetMaxHealth()
+            || (target->IsPlayer() && target->GetHealthPercent() <= 35.0f)
+            || !bot->GetGroup() || PlayerbotAI::IsTank(bot)
+            || spell->HasAttribute(SPELL_ATTR_EX2_NO_INITIAL_THREAT)
+            || spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)
+            || spell->HasAttribute(SPELL_ATTR_EX4_NO_HELPFUL_THREAT))
+            return true;
+
+        auto* first = target->getHostileRefManager().getFirst();
+        if (!first) return true;
+        float const projected = HealingThreat(caster, target, spell, mask);
+        if (projected <= 0.0f) return true;
+
+        for (HostileReference* ref = first; ref; ref = ref->next())
+        {
+            auto* boss = dynamic_cast<Creature*>(ref->getSource()->getOwner());
+            if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->IsInMap(target)
+                || boss->IsCrowdControlled() || !boss->CanAttack(caster) || !IsBoss(boss))
+                continue;
+
+            float tankThreat = 0.0f;
+            bool hasTank = false;
+            for (GroupReference* member = bot->GetGroup()->GetFirstMember(); member; member = member->next())
+            {
+                Player* tank = member->getSource();
+                if (!tank || !tank->IsInWorld() || !tank->IsAlive() || !tank->IsInMap(boss)
+                    || !PlayerbotAI::IsTank(tank))
+                    continue;
+                hasTank = true;
+                tankThreat = std::max(tankThreat, boss->getThreatManager().getThreat(tank));
+            }
+            float const current = boss->getThreatManager().getThreat(caster);
+            if (hasTank && current + projected > tankThreat)
+                return false;
+        }
+        return true;
+    }
+}

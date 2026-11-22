@@ -3,6 +3,8 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/JanalaiSlows.h"
+#include "playerbot/AkilzonTactics.h"
+#include "playerbot/BossHealingThreat.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
@@ -2401,6 +2403,8 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     ai::DungeonRouteStrategy::TickGauntletMovement(this);
     UpdateKargathTankPosition(this);
+    if (Creature* akilzon = ai::akilzon::ActiveBoss(bot); akilzon && ai::akilzon::RecoverBoss(this, akilzon))
+        return;
     bool const fsmHandled = dpsfsm::Tick(this);
     // [2026-10-29 实测] 只有"状态机这一 tick 真的放出了技能"才让引擎让位。
     //   否则连走位/追击一起关掉 ⇒ 近战打不到人（fury 40 秒只有 11 次普攻、arms 2 次）。
@@ -5757,7 +5761,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
-    if (healingpause::RestoresHealth(spellInfo) && healingpause::Active(this))
+    if (healingpause::RestoresHealth(spellInfo) && (healingpause::Active(this)
+        || (target && bot->IsFriend(target)
+            && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7))))
     {
         if (checkResult) *checkResult = SPELL_FAILED_NOT_READY;
         return false;

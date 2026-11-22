@@ -6,6 +6,8 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/AkilzonTactics.h"
+#include "playerbot/BossHealingThreat.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -23,7 +25,8 @@ namespace ai { namespace targetadmission {
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct)
     {
         Player* bot = Controller(caster);
-        if (!bot || !spell || !target || bot->IsFriend(target)) return true;
+        if (!bot || !spell || !target) return true;
+        if (bot->IsFriend(target)) return bosshealing::Allows(bot, caster, target, spell, mask);
         bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (mask & (1 << i))
@@ -39,12 +42,19 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
+            && (akilzon::OpeningHeld(bot, target)
+                || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))
+            return false;
         if (!kargath::AllowsTarget(bot, target)) return false;
         if (!janalai::AllowsTarget(bot, target) && (direct || janalai::IsHatcher(target) || taunt)) return false;
         if (taunt && target->GetEntry() == NPC_JANALAI && janalai::ActiveInstance(bot)
             && janalai::AssignTanks(bot).main != bot) return false;
-        if (target->GetMapId() == 568 && target->GetEntry() == 24858
-            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        if (target->GetMapId() == 568 && target->GetEntry() == akilzon::Eagle)
+        {
+            if (bot->getClass() == CLASS_WARLOCK && spell->Id == akilzon::SeedExplosion) return true;
+            if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        }
         if (disruption)
         {
             bool const allowed = encountertactics::InterruptAllowed(target);

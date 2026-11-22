@@ -2,6 +2,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/AkilzonTactics.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -1072,6 +1073,8 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     if (!janalai::AllowsTarget(bot, target)) return false;
+    if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
+        && akilzon::OpeningHeld(bot, target)) return false;
     if (target->GetMapId() == 568 && target->GetEntry() == 24858)
     {
         uint8 const playerClass = bot->getClass();
