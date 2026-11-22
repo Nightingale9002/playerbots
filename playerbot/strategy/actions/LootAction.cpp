@@ -16,10 +16,14 @@ using namespace ai;
 
 bool LootAction::Execute(Event& event)
 {
-    if (!AI_VALUE(bool, "has available loot"))
+    if (bot->IsInCombat() || !AI_VALUE(bool, "has available loot"))
         return false;
 
     LootObject prevLoot = AI_VALUE(LootObject, "loot target");
+    if (prevLoot.IsLootPossible(bot))
+        return false;
+    if (prevLoot.guid.IsCreature())
+        AI_VALUE(LootObjectStack*, "available loot")->Defer(prevLoot.guid);
     LootObject const& lootObject = AI_VALUE(LootObjectStack*, "available loot")->GetLoot(sPlayerbotAIConfig.lootDistance);
 
     if (!prevLoot.IsEmpty() && prevLoot.guid != lootObject.guid)
@@ -52,6 +56,8 @@ enum ProfessionSpells
 
 bool OpenLootAction::Execute(Event& event)
 {
+    if (bot->IsInCombat())
+        return false;
     LootObject lootObject = AI_VALUE(LootObject, "loot target");
     bool result = DoLoot(lootObject);
     if (result)

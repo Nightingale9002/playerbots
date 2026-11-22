@@ -58,6 +58,9 @@ namespace ai
         bool HasTarget() const { return GetTarget() != nullptr; }
 
         bool IsCloseBossPull(Unit* target = nullptr) const;
+        bool IsBossOpening(Unit* target = nullptr) const;
+        enum class OpeningMode { Automatic, Ranged, Push };
+        OpeningMode GetOpeningMode() const { return openingMode; }
         std::string GetPullActionName() const;
         std::string GetSpellName() const;
         float GetRange() const;
@@ -69,7 +72,8 @@ namespace ai
         bool HasPullStarted() const { return pullStartTime > 0; }
         void OnPullStarted();
         void OnPullEnded();
-        void AllowManualPull(Unit* target, Player* requester = nullptr);
+        void AllowManualPull(Unit* target, Player* requester = nullptr,
+            OpeningMode mode = OpeningMode::Automatic);
         void ClearManualPull();
         bool IsManualPullTarget(Unit* target) const;
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
@@ -116,6 +120,7 @@ namespace ai
         time_t manualPullAt = 0;
         ObjectGuid manualPullRequester;
         uint32 manualPullSpline = 0;
+        OpeningMode openingMode = OpeningMode::Automatic;
     };
 
     class PullMultiplier : public Multiplier

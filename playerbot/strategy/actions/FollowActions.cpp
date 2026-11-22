@@ -34,6 +34,15 @@ bool FollowAction::Execute(Event& event)
     else
         moved = Follow(followTarget, 0, 0);
 
+    if (moved && !bot->IsInCombat())
+    {
+        LootObject loot = AI_VALUE(LootObject, "loot target");
+        if (loot.guid.IsCreature())
+        {
+            AI_VALUE(LootObjectStack*, "available loot")->Defer(loot.guid);
+            context->GetValue<LootObject>("loot target")->Set(LootObject());
+        }
+    }
     return moved;
 }
 

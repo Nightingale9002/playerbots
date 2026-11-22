@@ -23,9 +23,19 @@ namespace
 
     bool NeedsPullPosition(PlayerbotAI* ai, PullStrategy* pull, Unit* target)
     {
+        if (!target)
+            return false;
         Player* bot = ai->GetBot();
         if (!bot->IsWithinLOSInMap(target, true))
             return true;
+        if (pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+        {
+            float maximum = 0.0f, minimum = 0.0f;
+            if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum, target))
+                return false;
+            float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+            return distanceSq > maximum * maximum || distanceSq < minimum * minimum;
+        }
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
 
@@ -60,10 +70,13 @@ bool ReachPullAction::Execute(Event& event)
     if (!target) return false;
     float maximum = pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
+    bool const explicitOpening = pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic;
     bool const spellRange = !pull->IsCloseBossPull()
-        && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum) && spellMaximum > 0.0f;
+        && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum,
+            explicitOpening ? target : nullptr) && spellMaximum > 0.0f;
     if (spellRange) maximum = spellMaximum;
-    float const bounds = spellRange ? bot->GetCombatReach() + target->GetCombatReach()
+    float const bounds = explicitOpening && spellRange ? 0.0f
+        : spellRange ? bot->GetCombatReach() + target->GetCombatReach()
         : bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
     // Pull with the ranged opening, even when the puller is a melee tank. In
     // particular, never hand this to ChaseTo's melee-only range calculation.
@@ -80,19 +93,19 @@ bool ReachPullAction::Execute(Event& event)
         }
         return result;
     };
-    bool const closeBoss=pull->IsCloseBossPull();
-    bool const admittedClose=closeBoss && PlayerbotAI::IsTank(bot)
-        && ai::dpsfsm::CanExecutePreparedPull(ai,target);
-    if (closeBoss && !admittedClose) return trace("prep-pending",false);
+    bool const closeBoss = pull->IsCloseBossPull();
+    if ((explicitOpening || closeBoss) && !ai::dpsfsm::CanExecutePreparedPull(ai,target))
+        return trace("prep-pending",false);
+    bool const admittedTarget = closeBoss || pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     if (pull->IsManualPullMoving())
         return true;
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
         std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false,
-        pull->HasPendingManualPull(), admittedClose))
+        pull->HasPendingManualPull(), admittedTarget))
     {
-        if (pull->HasPendingManualPull())
+        if (pull->HasPendingManualPull() && !explicitOpening)
         {
             pull->ReportManualPullFailure("找不到可安全到达的起手位置");
             PullEndAction end(ai);
@@ -161,13 +174,18 @@ bool PullRequestAction::Execute(Event& event)
     ai->TracePullAdmission("pull-request-entry-generic");
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     std::string const source = event.getSource();
+    bool const push = source == "push" || source == "push rti";
+    bool const ranged = source == "pull" || source == "pull rti";
     bool const manual = event.getOwner() && event.getOwner()->isRealPlayer()
-        && (source == "pull" || source == "pull rti" || source == "do");
+        && (ranged || push || source == "do");
     bool const manualTank = manual && ai->IsTank(bot);
+    if (manual && (push || ranged) && !manualTank)
+        return false;
     struct CommandReply
     {
         PlayerbotAI* ai;
         Player* requester;
+        bool push;
         PullStrategy* strategy = nullptr;
         bool keepManualTarget = false;
         std::string text;
@@ -179,10 +197,10 @@ bool PullRequestAction::Execute(Event& event)
             if (!reason.empty())
                 text += (text.empty() ? "" : " ") + reason;
             if (text.empty()) text = "本次拉怪未执行，请检查自身和目标状态。";
-            ai->TellPlayerNoFacing(requester, "[pull] " + text,
+            ai->TellPlayerNoFacing(requester, (push ? "[push] " : "[pull] ") + text,
                 PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
         }
-    } response{ai, manualTank ? requester : nullptr};
+    } response{ai, manualTank ? requester : nullptr, push};
     if (manual)
         if (PullStrategy* previous = PullStrategy::Get(ai)) previous->ClearManualPull();
     auto reply = [&](std::string const& text)
@@ -252,8 +270,19 @@ bool PullRequestAction::Execute(Event& event)
 
     if (manualTank)
     {
-        strategy->AllowManualPull(target, requester);
+        using OpeningMode = PullStrategy::OpeningMode;
+        strategy->AllowManualPull(target, requester, push ? OpeningMode::Push
+            : ranged ? OpeningMode::Ranged : OpeningMode::Automatic);
         response.strategy = strategy;
+        if ((push || ranged) && !IsTankCombatPickup(ai))
+        {
+            float range = 0.0f;
+            if (!ai->GetSpellRange(strategy->GetSpellName(), &range, nullptr, target) || range <= 0.0f)
+            {
+                reply("当前没有可用的起手技能。");
+                return false;
+            }
+        }
     }
     if (IsTankCombatPickup(ai))
     {
@@ -316,10 +345,10 @@ bool PullRequestAction::Execute(Event& event)
 
     // Preserve the original return point while moving to the opening range.
     PositionMap& posMap = AI_VALUE(PositionMap&, "position");
-    PositionEntry pullPosition = posMap["pull"];
-
-    pullPosition.Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
-    posMap["pull"] = pullPosition;
+    if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Automatic)
+        posMap["pull"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+    else
+        posMap.erase("pull");
 
     strategy->RequestPull(target);
     response.keepManualTarget = true;
@@ -432,6 +461,51 @@ bool PullAction::Execute(Event& event)
     InitPullAction();
 
     PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+    {
+        Unit* target = strategy->GetTarget();
+        if (!target || !strategy->IsPullPendingToStart() || !ai::dpsfsm::CanExecutePreparedPull(ai, target))
+            return false;
+        if (NeedsPullPosition(ai, strategy, target))
+        {
+            ReachPullAction reach(ai);
+            return reach.Execute(event);
+        }
+
+        if (bot->IsMoving())
+        {
+            ai->StopMoving();
+            if (bot->IsMoving())
+                return false;
+        }
+        std::string const spell = strategy->GetSpellName();
+        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push && bot->getClass() == CLASS_DRUID)
+        {
+            uint32 const id = context->GetValue<uint32>("spell id", spell)->Get();
+            SpellEntry const* charge = sServerFacade.LookupSpellInfo(id);
+            if (charge && bot->GetPower(POWER_RAGE) < Spell::CalculatePowerCost(charge, bot))
+                return ai->CanCastSpell("enrage", bot, 0) && ai->CastSpell("enrage", bot);
+        }
+        if (!bot->IsStandState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        if (!bot->HasInArc(target))
+            sServerFacade.SetFacingTo(bot, target);
+        if (!ai->CastSpell(spell, target))
+            return false;
+
+        PositionMap& positions = AI_VALUE(PositionMap&, "position");
+        bool const rangedOpening = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Ranged;
+        if (rangedOpening)
+            positions["pull"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+        strategy->RequestPull(target);
+        strategy->OnPullStarted();
+        if (!rangedOpening)
+        {
+            PullEndAction end(ai);
+            end.Execute(event);
+        }
+        return true;
+    }
     if (strategy && strategy->IsCloseBossPull())
     {
         Unit* target = strategy->GetTarget();
@@ -579,6 +653,8 @@ namespace
 bool PullAction::isUseful()
 {
     PullStrategy* strategy = PullStrategy::Get(ai);
+    if (strategy && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+        return strategy->HasPendingManualPull() && !strategy->GetManualPullFailure();
     if (strategy && strategy->HasPendingManualPull())
     {
         if (strategy->GetManualPullFailure())
@@ -599,6 +675,8 @@ bool PullAction::isUseful()
 bool PullAction::isPossible()
 {
     PullStrategy* close = PullStrategy::Get(ai);
+    if (close && close->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+        return close->HasPendingManualPull() && !close->GetManualPullFailure();
     if (close && close->IsCloseBossPull())
     {
         Unit* target = close->GetTarget();

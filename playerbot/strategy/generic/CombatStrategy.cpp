@@ -454,7 +454,13 @@ float DpsOveraggroMultiplier::GetValue(Action* action)
 
     bool threatSensitive = false;
     for (Unit* attacker : bot->getAttackers())
-        if (!encountertactics::IgnoresThreat(attacker)) { threatSensitive = true; break; }
+        if (!encountertactics::IgnoresThreat(attacker)
+            && !targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(attacker))
+            && (attacker->IsIgnoringMisdirection() || !AttackAction::RedirectingThreatToTank(bot)))
+        {
+            threatSensitive = true;
+            break;
+        }
     if (!threatSensitive) return 1.0f;
 
     std::string const name = action->getName();

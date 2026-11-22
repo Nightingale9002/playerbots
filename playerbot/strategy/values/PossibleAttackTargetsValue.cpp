@@ -1312,7 +1312,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
     if (!group) return false;
     Unit* target = ai->GetUnit(group->GetTargetIcon(0));
     if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
-        || IgnoreModeOf(target) == targetpolicy::IgnoreMode::All || StarControlled(target)) return false;
+        || targetpolicy::IgnoresAll(IgnoreModeOf(target)) || StarControlled(target)) return false;
 
     // A party member already casting on the mark gets to finish.
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())

@@ -3,6 +3,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
+#include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
 #include "Movement/MoveSplineInit.h"
 #include "playerbot/playerbot.h"
@@ -502,6 +503,7 @@ namespace
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
+        uint32 shFireCombatAt = 0;
         uint32 bossPullPumpLogAt = 0;
         bool openingHoldThisTick = false;
         ObjectGuid bossPullAdmitted;
@@ -5360,6 +5362,7 @@ namespace ai
             m->shTotemThreatMap = m->shTotemThreatInstance = 0;
             m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
             m->shEarthRescue = m->shFireBurst = false;
+            m->shFireCombatAt = 0;
             m->twistPhase = 0;
             m->twistNextAt = 0;
             m->lastShLog = 0;
@@ -5976,7 +5979,6 @@ namespace ai
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
         if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
-            || AttackAction::RedirectingThreatToTank(s.bot)
             || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
             // 无需控制仇恨的目标可以直接输出。
@@ -6634,9 +6636,8 @@ namespace ai
     //             蓝回到 `burn_mana` 以上（回到无脑奥冲）。
     // --------------------------------------------------------------------------
     // --------------------------------------------------------------------------
-    // 单体奥冰3+3：以目标身上的奥冲debuff层数/剩余时间为唯一节奏依据。
-    // debuff剩余时间小于下一发奥冲实际读条时进入叠层；成功叠到三层后只放三发寒冰箭，
-    // 每次填充前重新检查窗口，不能用填充占掉下一发奥冲。
+    // Arcane Blast applies its stacking aura to the caster. Once the aura can
+    // expire during the next blast, start rebuilding stacks immediately.
 
     ai::dpsfsm::TickResult TickArcaneMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -6696,25 +6697,24 @@ namespace ai
             remain = holder->GetAuraDuration();
         int const abCastMs = CastMsWithMod(ai, m, s, "arcane blast", 2500);
 
-        // 单体3+3唯一的起手信号：当前奥冲debuff剩余时间已经小于下一发奥冲读条。
-        // 起手后锁定叠层阶段，连续补奥冲直到真实debuff层数达到3。
-        if (!m->arc33Stacking && (remain < 0 || remain < abCastMs))
+        bool const blastWindow = remain <= abCastMs;
+        if (!m->arc33Stacking && (stacks < 3 || blastWindow))
         {
             m->arc33Stacking = true;
             m->arc33FrostCount = 0;
         }
-        if (stacks >= 3)
+        if (m->arc33Stacking && stacks >= 3 && !blastWindow)
         {
             m->arc33Stacking = false;
             m->arc33FrostCount = 0;
         }
 
-        if (m->arc33Stacking && stacks < 3)
+        if (m->arc33Stacking)
         {
             m->arcBranch = 'S';
             if (!CastFirst(ai, m, s, { "arcane blast" }))
             {
-                return GcdActive(s.bot, abId) ? TickResult::Hold : TickResult::Decline;
+                return HoldWait(m, "33-blast-pending");
             }
             m->planStep = std::min(3, stacks + 1);
             return TickResult::Acted;
@@ -6722,7 +6722,8 @@ namespace ai
 
         // 3+3固定三发寒冰箭；三发已经完成但奥冲尚未到临界时短暂等待，
         // 不能为了填充多打一发而把下一发奥冲推迟。
-        if (m->arc33FrostCount >= 3 && remain >= abCastMs)
+        int const frostCastMs = CastMsWithMod(ai, m, s, "frostbolt", 2500);
+        if (m->arc33FrostCount >= 3 || frostCastMs > remain)
         {
             m->arcBranch = 'H';
             return HoldWait(m, "33-frost-budget");
@@ -8290,7 +8291,7 @@ namespace ai
 
         for (Unit* victim : blast)
         {
-            if (PossibleAttackTargetsValue::IgnoreModeOf(victim) == targetpolicy::IgnoreMode::All) return false;
+            if (targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(victim))) return false;
             if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
             uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
@@ -10142,6 +10143,10 @@ namespace ai
         m->shTotemThreatInstance = bot->GetInstanceId();
         m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
         m->shEarthRescue = m->shFireBurst = false;
+        if (!bot->IsInCombat())
+            m->shFireCombatAt = 0;
+        else if (!m->shFireCombatAt)
+            m->shFireCombatAt = now;
         if (!bot->IsInCombat() && !s.target) return;
         struct FearData
         {
@@ -10183,12 +10188,19 @@ namespace ai
                 addKnownFoe(member->GetVictim());
                 for (Unit* attacker : member->getAttackers()) addKnownFoe(attacker);
             }
-        int engaged = 0;
+        int firePack = 0;
+        Unit* fireTarget = nullptr;
         for (Unit* foe : foes)
         {
             if (!foe || !foe->IsAlive() || (!PossibleAttackTargetsValue::IsEngagedAttacker(foe, bot)
                 && (bot->IsInCombat() || foe != s.target))) continue;
-            ++engaged;
+            if (bot->GetDistance(foe) <= 20.0f && PossibleAttackTargetsValue::AllowsTarget(foe, bot)
+                && !AttackAction::WaitingForTankThreat(ai, bot, foe))
+            {
+                ++firePack;
+                if (!fireTarget || foe == s.target || (fireTarget != s.target && partypos::IsBossLike(foe)))
+                    fireTarget = foe;
+            }
             auto const known = data.creatures.find(foe->GetEntry());
             if (known != data.creatures.end())
             {
@@ -10215,9 +10227,12 @@ namespace ai
             if (inParty && !PlayerbotAI::IsTank(member) && member->GetHealthPercent() <= 50.0f
                 && !partypos::IsBossLike(foe)) m->shEarthRescue = true;
         }
-        m->shFireBurst = s.target && s.target->IsAlive() && s.target->GetHealthPercent() > 20.0f
-            && (partypos::IsBossLike(s.target) || engaged >= 3)
-            && !AttackAction::WaitingForTankThreat(ai, bot, s.target);
+        if (fireTarget && m->shFireCombatAt && WorldTimer::getMSTimeDiff(m->shFireCombatAt, now) >= 8000)
+        {
+            bool const burst = partypos::IsBossLike(fireTarget)
+                && (bot->HasAura(2825) || bot->HasAura(32182) || fireTarget->GetHealthPercent() <= BurstHp(m));
+            m->shFireBurst = firePack >= int(TP(m, "aoe_pack", 3.0)) || burst;
+        }
         m->shFearFoe = m->shFearFoe || m->shFearCasting;
     }
 
@@ -13446,13 +13461,23 @@ namespace ai
         }
 
         std::vector<Unit*> units;
+        auto addPartyPet = [&](Player* owner)
+        {
+            if (Pet* pet = owner->GetPet())
+                if (pet->getPetType() != MINI_PET && pet->IsInWorld() && pet->IsInMap(bot)
+                    && pet->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100)
+                    units.push_back(pet);
+        };
         if (!ids.empty())
         {
             for (ObjectGuid const& g : ids)
             {
                 Player* p = sObjectMgr.GetPlayer(g);
                 if (p && p->IsInWorld() && p != bot)
+                {
                     units.push_back(p);
+                    addPartyPet(p);
+                }
             }
         }
         else if (Group* group = bot->GetGroup())
@@ -13461,7 +13486,10 @@ namespace ai
             {
                 Player* member = ref->getSource();
                 if (member && member != bot && member->IsInWorld())
+                {
                     units.push_back(member);
+                    addPartyPet(member);
+                }
             }
         }
 
@@ -13486,6 +13514,7 @@ namespace ai
         //      "刚才被打掉多少"抹掉（旧口径用净血量差，自己奶一口就把速率打成 0）。
         if (includeSelf && bot->IsAlive() && bot->IsInWorld())
         {
+            addPartyPet(bot);
             bool seen = false;
             for (Unit* u : units)
                 if (u == bot) { seen = true; break; }
@@ -13509,11 +13538,11 @@ namespace ai
             h.rate = HealSampleRate(m, u, HealSafeNow(), uint32(TP(m, "heal_rate_window_ms", 3000.0)));
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
-                h.tank = (tankGuid && u->GetGUIDLow() == tankGuid)
-                    || (!tankGuid && mp && PlayerbotAI::IsTank(mp))
+                h.tank = mp && ((tankGuid && mp->GetGUIDLow() == tankGuid)
+                    || (!tankGuid && PlayerbotAI::IsTank(mp))
                     // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
                     //   进表：奶德的三花预铺只对 h.tank 生效。
-                    || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient);
+                    || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient));
             }
             bool const inRange = bot->IsWithinDistInMap(u, range);
             bool const inLos = inRange && bot->IsWithinLOSInMap(u, true);
@@ -17626,7 +17655,7 @@ namespace ai
         ai::PullStrategy* pull = ai::PullStrategy::Get(driver->GetPlayerbotAI());
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return false;
-        if (pull->IsCloseBossPull(target)) return true;
+        if (pull->IsBossOpening(target) || pull->HasPendingManualPull()) return true;
         if (!dungeonroute::RouteEnabled()) return false;
         std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
         auto const it = dungeonroute::States().find(driver);
@@ -17689,7 +17718,7 @@ namespace ai
     {
         if (bot && bot->GetPlayerbotAI())
             if (ai::PullStrategy* pull=ai::PullStrategy::Get(bot->GetPlayerbotAI()))
-                if (pull->IsPullPendingToStart() && pull->IsCloseBossPull()
+                if (pull->IsPullPendingToStart() && (pull->IsBossOpening() || pull->HasPendingManualPull())
                     && FsmAdmissionEligible(bot,m)) return true;
         if (!bot || !bot->GetMap() || !bot->GetMap()->IsDungeon() || !dungeonroute::RouteEnabled())
             return false;
@@ -18037,7 +18066,8 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
         uint32 const now = WorldTimer::getMSTime();
         ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
-        if (!CombatPrepActive(bot,m,now ? now : 1) && pull && pull->IsCloseBossPull(target))
+        if (!CombatPrepActive(bot,m,now ? now : 1) && pull
+            && (pull->IsBossOpening(target) || pull->HasPendingManualPull()))
         {
             // Only the preparation of a pull that has not started begins a new plan;
             // a live fight keeps its plan even after the preparation window lapses.
@@ -18061,7 +18091,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-target-mismatch", false, 1, 0, 1);
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return TraceAdmissionDecision(ai, target, "execute-pending-mismatch", false, 1, 0, 1);
-        bool const closeBoss = pull->IsCloseBossPull(target);
+        bool const closeBoss = pull->IsBossOpening(target);
         // Regroup behind the tank before planning combat routes: routes must start
         // from the positions the party actually reaches. BeginPull stays idempotent
         // for this pull (only a new request retries a failed solve) and is called
@@ -20096,7 +20126,24 @@ namespace ai
                     Event event("manual pull expired");
                     ai->DoSpecificAction("pull end", event, true);
                 }
-                else if (opening->IsPullPendingToStart() && opening->IsCloseBossPull(target))
+                else if (opening->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
+                    && opening->HasPullStarted() && !opening->IsPullPendingToStart())
+                {
+                    PullEndTrigger end(ai);
+                    if (end.IsActive())
+                    {
+                        Event event("ranged opening complete");
+                        ai->DoSpecificAction("pull end", event, true);
+                    }
+                    else
+                    {
+                        m->holdThisTick = true;
+                        m->openingHoldThisTick = true;
+                        return true;
+                    }
+                }
+                else if (opening->IsPullPendingToStart() && target
+                    && (opening->IsBossOpening(target) || opening->HasPendingManualPull()))
                 {
                     if (ai::IsTankCombatPickup(ai))
                         (void)ai::ExecuteTankCombatPickup(ai,target);

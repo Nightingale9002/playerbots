@@ -387,6 +387,7 @@ void UpdateBotRecruitment()
         Group* group = bot->GetOriginalGroup();
         if (!group) group = bot->GetGroup();
         if ((group && group->GetId() == it->second) || bot->IsBeingTeleported()
+            || bot->HasPendingBotDungeonExit()
             || bot->GetSession()->isLogingOut())
         {
             ++it;

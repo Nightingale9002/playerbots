@@ -2,33 +2,44 @@
 #include <string_view>
 
 namespace ai { namespace targetpolicy {
-    enum class IgnoreMode { None, Tank, Dps, All };
+    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4 };
 
     inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
-    inline bool ValidIgnore(unsigned value) { return value <= unsigned(IgnoreMode::All); }
+    constexpr bool ValidIgnore(unsigned value) { return value <= 7; }
 
-    // Keep existing persisted 2 (all); persist the new DPS-only mode as 3.
+    // The low two bits use the historical database encoding. Bit 4 is common to both.
     constexpr IgnoreMode FromStorage(unsigned value)
     {
-        return value == 2 ? IgnoreMode::All : value == 3 ? IgnoreMode::Dps : IgnoreMode(value);
+        return IgnoreMode(value ^ ((value & 2) ? 1 : 0));
     }
 
     constexpr unsigned ToStorage(IgnoreMode mode)
     {
-        return mode == IgnoreMode::All ? 2 : mode == IgnoreMode::Dps ? 3 : unsigned(mode);
+        return unsigned(FromStorage(unsigned(mode)));
     }
 
     constexpr int ParseIgnore(std::string_view arg)
     {
-        if (arg == "0") return 0;
-        if (arg == "1" || arg == "t") return int(IgnoreMode::Tank);
-        if (arg == "2" || arg == "dps") return int(IgnoreMode::Dps);
-        if (arg == "3" || arg == "all") return int(IgnoreMode::All);
+        if (arg.size() == 1 && arg[0] >= '0' && arg[0] <= '7') return arg[0] - '0';
+        if (arg == "t") return int(IgnoreMode::Tank);
+        if (arg == "dps") return int(IgnoreMode::Dps);
+        if (arg == "all") return int(IgnoreMode::All);
+        if (arg == "threat") return int(IgnoreMode::Threat);
         return -1;
+    }
+
+    constexpr bool IgnoresAll(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::All)) == unsigned(IgnoreMode::All);
+    }
+
+    constexpr bool IgnoresThreat(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::Threat)) != 0;
     }
 
     constexpr bool Allows(IgnoreMode ignore, bool tank)
     {
-        return ignore != IgnoreMode::All && (tank ? ignore != IgnoreMode::Tank : ignore != IgnoreMode::Dps);
+        return (unsigned(ignore) & unsigned(tank ? IgnoreMode::Tank : IgnoreMode::Dps)) == 0;
     }
 } }

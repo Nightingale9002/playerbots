@@ -26,11 +26,16 @@ bool PullEndTrigger::IsActive()
     const PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy && strategy->GetManualPullFailure())
         return true;
+    if (strategy && strategy->IsPullPendingToStart()
+        && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+        return false;
     if (ai::pullback::Returning(bot))
         return false;
     if (strategy && strategy->HasPullStarted())
     {
         Unit* target = strategy->GetTarget();
+        if (!strategy->IsPullPendingToStart() && (!target || !target->IsAlive()))
+            return true;
         if (target)
         {
             // Check if the pull is taking too long

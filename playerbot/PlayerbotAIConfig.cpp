@@ -337,7 +337,7 @@ bool PlayerbotAIConfig::Initialize()
     LoadListString<std::vector<std::string>>(config.GetStringDefault("AiPlayerbot.PlayerCommandWhitelist",
         "follow,stay,guard,free,wander,flee,runaway,grind,position,formation,stance,move style,"
         "follow target,boost target,max dps,tank attack,"
-        "attack,attack rti,attack rti target,attack my target,pull,pull rti,rti,"
+        "attack,attack rti,attack rti target,attack my target,pull,pull rti,push,push rti,rti,"
         "possible attack targets,attackers,avoid creature,chat,save mana,wait for attack time,"
         "cast,cast custom nc spell,spell,spells,buff,buff target,focus heal,glyph,pet,"
         "release,revive,revive target,self res,spirit healer,repop,"

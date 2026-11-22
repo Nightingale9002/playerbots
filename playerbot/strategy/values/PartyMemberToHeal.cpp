@@ -124,10 +124,11 @@ ObjectGuid PartyMemberToHeal::Calculate()
             }
 
             Pet* pet = player->GetPet();
-            if (pet && CanHealPet(pet))
+            if (pet && CanHealPet(pet) && Check(pet) && pet->IsAlive()
+                && pet->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100)
             {
                 health = pet->GetHealthPercent();
-                if (health < sPlayerbotAIConfig.almostFullHealth || !IsTargetOfSpellCast(player, predicate))
+                if (health < sPlayerbotAIConfig.almostFullHealth && !IsTargetOfSpellCast(pet, predicate))
                 {
                     needHeals.push_back(pet);
                 }

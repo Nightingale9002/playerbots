@@ -78,6 +78,9 @@ namespace
     float ActiveSelfAuraDamageRadius(Unit* enemy, SpellAuraHolder const& holder)
     {
         SpellEntry const* aura = holder.GetSpellProto();
+        if (enemy->GetMapId() == 552 && (enemy->GetEntry() == 20880 || enemy->GetEntry() == 21594)
+            && (aura->Id == 27987 || aura->Id == 38844))
+            return 0.0f;
         float radius = 0.0f;
         for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
         {

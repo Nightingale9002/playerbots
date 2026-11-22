@@ -49,6 +49,11 @@ PullStrategy::PullStrategy(PlayerbotAI* ai, std::string pullAction, std::string 
 
 bool PullStrategy::IsCloseBossPull(Unit* target) const
 {
+    return openingMode == OpeningMode::Automatic && IsBossOpening(target);
+}
+
+bool PullStrategy::IsBossOpening(Unit* target) const
+{
     Player* bot = ai->GetBot();
     if (!target) target = GetTarget();
     return bot && ai->IsTank(bot) && bot->GetMap() && bot->GetMap()->IsDungeon()
@@ -57,6 +62,26 @@ bool PullStrategy::IsCloseBossPull(Unit* target) const
 
 std::string PullStrategy::GetPullActionName() const
 {
+    if (openingMode == OpeningMode::Push)
+    {
+        switch (ai->GetBot()->getClass())
+        {
+            case CLASS_WARRIOR: return "charge";
+            case CLASS_DRUID:
+#ifdef MANGOSBOT_TWO
+                return "feral charge - bear";
+#else
+                return "feral charge";
+#endif
+            case CLASS_PALADIN:
+#ifdef MANGOSBOT_TWO
+                return "judgement of light";
+#else
+                return "judgement";
+#endif
+            default: return "";
+        }
+    }
     if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
     {
         Player* bot = ai->GetBot();
@@ -175,6 +200,8 @@ float PullStrategy::GetRange() const
 
 std::string PullStrategy::GetPreActionName() const
 {
+    if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_WARRIOR)
+        return ai->GetBot()->GetShapeshiftForm() == FORM_BATTLESTANCE ? "" : "battle stance";
     if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return GetPullActionName() == "charge" ? "battle stance" : "defensive stance";
     std::string modPullActionName = preActionName;
@@ -310,7 +337,7 @@ void PullStrategy::BeginFeedback(Player* requester, Unit* target)
     }
 }
 
-void PullStrategy::AllowManualPull(Unit* target, Player* requester)
+void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode mode)
 {
     ClearManualPull();
     Player* bot = ai->GetBot();
@@ -318,6 +345,7 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester)
     {
         manualPullTarget = target->GetObjectGuid();
         manualPullAt = time(0);
+        openingMode = mode;
         if (requester)
             manualPullRequester = requester->GetObjectGuid();
     }
@@ -329,6 +357,7 @@ void PullStrategy::ClearManualPull()
     manualPullAt = 0;
     manualPullRequester.Clear();
     manualPullSpline = 0;
+    openingMode = OpeningMode::Automatic;
 }
 
 bool PullStrategy::IsManualPullTarget(Unit* target) const
@@ -357,7 +386,8 @@ char const* PullStrategy::GetManualPullFailure() const
 void PullStrategy::ReportManualPullFailure(char const* reason) const
 {
     if (Player* requester = sObjectMgr.GetPlayer(manualPullRequester))
-        ai->TellPlayerNoFacing(requester, "[pull] 已取消拉怪：" + std::string(reason) + "。",
+        ai->TellPlayerNoFacing(requester, std::string(openingMode == OpeningMode::Push ? "[push]" : "[pull]")
+            + " 已取消开怪：" + reason + "。",
             PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
 }
 
@@ -412,7 +442,8 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
 void PullStrategy::OnPullStarted()
 {
     if (IsManualPullTarget(GetTarget())) manualPullAt = time(0);
-    ai::pullback::Started(ai->GetBot(), GetTarget());
+    if (openingMode == OpeningMode::Automatic)
+        ai::pullback::Started(ai->GetBot(), GetTarget());
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
@@ -426,6 +457,7 @@ void PullStrategy::OnPullStarted()
 void PullStrategy::OnPullEnded()
 {
     if (pendingToStart) ClearManualPull();
+    openingMode = OpeningMode::Automatic;
     ClearFeedback();
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();

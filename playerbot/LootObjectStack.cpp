@@ -345,6 +345,15 @@ bool LootObject::IsLootPossible(Player* bot)
 
 bool LootObjectStack::Add(ObjectGuid guid)
 {
+    time_t const now = time(nullptr);
+    for (auto it = deferredLoot.begin(); it != deferredLoot.end();)
+        if (it->second <= now)
+            it = deferredLoot.erase(it);
+        else
+            ++it;
+    if (deferredLoot.count(guid))
+        return false;
+
     if (!availableLoot.insert(guid).second)
         return false;
 
@@ -368,6 +377,14 @@ void LootObjectStack::Remove(ObjectGuid guid)
 void LootObjectStack::Clear()
 {
     availableLoot.clear();
+}
+
+void LootObjectStack::Defer(ObjectGuid guid)
+{
+    if (!guid)
+        return;
+    Remove(guid);
+    deferredLoot[guid] = time(nullptr) + 30;
 }
 
 bool LootObjectStack::CanLoot(float maxDistance)

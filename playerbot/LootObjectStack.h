@@ -53,6 +53,7 @@ namespace ai
     public:
         bool Add(ObjectGuid guid);
         void Remove(ObjectGuid guid);
+        void Defer(ObjectGuid guid);
         void Clear();
         bool CanLoot(float maxDistance);
         LootObject GetLoot(float maxDistance = 0);
@@ -63,6 +64,7 @@ namespace ai
     private:
         Player* bot;
         LootTargetList availableLoot;
+        std::map<ObjectGuid, time_t> deferredLoot;
     };
 
 };

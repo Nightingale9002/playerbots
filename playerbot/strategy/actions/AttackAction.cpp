@@ -371,6 +371,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
+    if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
@@ -378,8 +379,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
     if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::CuratorBurnPhase(bot, target)) return false;
-    // A tank-ignored target cannot acquire tank threat through ordinary bot attacks.
-    if (PossibleAttackTargetsValue::IgnoreModeOf(target) == targetpolicy::IgnoreMode::Tank) return false;
+    if (targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     if (PossibleAttackTargetsValue::NoThreatWait(target)
         && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
     if (ai->IsTank(bot)) return false;
@@ -406,7 +406,7 @@ bool AttackAction::RedirectingThreatToTank(Player* bot)
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
-    if (!target || !ShouldControlThreat(ai, bot, target) || RedirectingThreatToTank(bot))
+    if (!target || !ShouldControlThreat(ai, bot, target))
         return false;
 
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());

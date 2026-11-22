@@ -1836,22 +1836,25 @@ void PlayerbotAI::HandleCommands()
             Event event("summon", "", owner);
             summon.Execute(event);
         }
-        else if (command == "pull" || command.compare(0, 5, "pull ") == 0)
+        else if (command == "pull" || command.compare(0, 5, "pull ") == 0
+            || command == "push" || command.compare(0, 5, "push ") == 0)
         {
+            std::string const verb = command.substr(0, 4);
             if (!bot->IsAlive() || bot->IsStunned())
             {
                 if (owner && owner->isRealPlayer() && IsTank(bot))
-                    TellPlayerNoFacing(owner, !bot->IsAlive()
-                        ? "[pull] 未执行：我已死亡，复活后请重新下令。"
-                        : "[pull] 未执行：我正处于昏迷状态，恢复后请重新下令。",
+                    TellPlayerNoFacing(owner, "[" + verb + "] " + (!bot->IsAlive()
+                        ? "未执行：我已死亡，复活后请重新下令。"
+                        : "未执行：我正处于昏迷状态，恢复后请重新下令。"),
                         PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
                 chatCommands.pop();
                 continue;
             }
             // Handle an explicit pull on the owning thread, without waiting
             // for another reaction scan and its find/start round trip.
-            bool const rti = command == "pull rti" || command.compare(0, 9, "pull rti ") == 0;
-            std::string const source = rti ? "pull rti" : "pull";
+            std::string const marked = verb + " rti";
+            bool const rti = command == marked || command.compare(0, 9, marked + " ") == 0;
+            std::string const source = rti ? marked : verb;
             std::string const param = command.size() > source.size() ? command.substr(source.size() + 1) : "";
             Event event(source, param, owner);
             DoSpecificAction(rti ? "pull rti target" : "pull my target", event, true);
@@ -2670,7 +2673,7 @@ static const std::set<std::string>& GetKnownBotChatCommands()
         "ah bid", "keep", "bg free", "cast", "move style", "jump", "doquest", "skill", "faction", "set value",
         "glyph", "speak",
         // ChatCommandHandlerStrategy::InitReactionTriggers 里的命令词
-        "rep", "add all loot", "loot", "items", "inv", "equip", "attack", "attack rti", "pull", "pull rti",
+        "rep", "add all loot", "loot", "items", "inv", "equip", "attack", "attack rti", "pull", "pull rti", "push", "push rti",
         "accept", "follow", "wander", "stay", "guard", "free", "wait for attack time", "pet", "focus heal",
         "follow target", "boost target", "revive target", "buff target", "self res", "flee", "tank attack",
         "grind", "talk", "revive", "runaway", "warning", "max dps", "possible attack targets", "attackers", "ready",
