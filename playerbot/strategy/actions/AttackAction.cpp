@@ -266,6 +266,7 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         //   以前这里无条件朝 `target`（`current target`），坦克切目标就把背后的 boss 露出来。
         Unit* const faceVictim = bot->GetVictim();
         bool const victimUsable = faceVictim && faceVictim->IsAlive() && faceVictim->IsInWorld()
+            && kargath::AllowsTarget(bot, faceVictim)
             && (bot->CanReachWithMeleeAttack(faceVictim) || faceVictim->GetVictim() == bot);
         Unit* const faceAnchor = victimUsable ? faceVictim : target;
         if (ai->CanMove() && !sServerFacade.IsInFront(bot, faceAnchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)

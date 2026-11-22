@@ -1,5 +1,6 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
+#include "playerbot/KargathArena.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -1193,15 +1194,20 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                 //   可用 victim = 活着 + （在我近战距离内 或 正在攻击我）；没有可用 victim 才退回 current target。
                 Unit* victim = bot->GetVictim();
                 bool const victimUsable = victim && victim->IsAlive() && victim->IsInWorld()
-                    && (bot->CanReachWithMeleeAttack(victim) || victim->GetVictim() == bot);
+                    && (bot->CanReachWithMeleeAttack(victim) || victim->GetVictim() == bot)
+                    && ai::kargath::AllowsTarget(bot, victim);
                 Unit* anchor = victimUsable ? victim : target;
+                if (IsTank(bot) && (!anchor || !ai::kargath::AllowsTarget(bot, anchor)))
+                    anchor = ai::kargath::ActiveBoss(bot);
+                if (anchor && !ai::kargath::AllowsTarget(bot, anchor))
+                    anchor = nullptr;
                 if(anchor)
                 {
                     // Do not update the facing while pulling
                     Unit* pullTarget = bot->GetPlayerbotAI()->GetUnit(AI_VALUE(ObjectGuid, "pull target"));
                     if (pullTarget == nullptr)
                     {
-                        bool const facing = victimUsable
+                        bool const facing = victimUsable || anchor != target
                             ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
                             : AI_VALUE2(bool, "facing", "current target");
                         if (!facing && !dpsfsm::KeepTankFacing(bot, anchor))

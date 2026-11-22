@@ -6,6 +6,7 @@
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/KargathArena.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MoveSplineInit.h"
 #include "MotionGenerators/PathFinder.h"
@@ -385,6 +386,9 @@ namespace ai { namespace pullback
     }
     bool PositionSafe(Player* bot, float x, float y, float z)
     {
+        auto const bounds = kargath::OccupiedBounds(bot);
+        if (bounds && !bossarena::Inside(*bounds, x, y))
+            return false;
         Player* owner = Owner(bot);
         return owner ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
             : Clear({x, y, z}, LiveObstacles(bot));
@@ -392,14 +396,18 @@ namespace ai { namespace pullback
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath)
     {
         if (checkedPath) checkedPath->clear();
+        auto const bounds = kargath::OccupiedBounds(bot);
+        if (bounds && !bossarena::Inside(*bounds, x, y)) return false;
         Player* owner = Owner(bot);
-        if (!owner && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
+        if (!owner && !bounds && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
             || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
             return false;
         auto path = finder.getPath();
         if (path.empty()) return false;
+        if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
+            return false;
         std::vector<Obstacle> const live = owner ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
         State const* state = owner ? &OwnState(owner) : nullptr;
         auto const& obstacles = state ? state->obstacles : live;
@@ -423,6 +431,9 @@ namespace ai { namespace pullback
     bool PathAllowed(Player* bot, std::vector<Point> const& points)
     {
         if (!bot || points.size() < 2) return false;
+        auto const bounds = kargath::OccupiedBounds(bot);
+        if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
+            return false;
         Player* owner = Owner(bot);
         if (!owner && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         Movement::PointsArray path;

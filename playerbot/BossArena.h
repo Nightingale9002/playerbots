@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/PullbackSafety.h"
+#include <optional>
 
 // ---------------------------------------------------------------------------
 // [2026-10-21 站长口径] BOSS 场地数据化行为（表：ai_playerbot_boss_arena）
@@ -57,10 +58,10 @@ namespace bossarena
         }
     }
 
-    inline Arena const* Get(uint32 mapId, uint32 bossEntry)
+    inline std::optional<Arena> Get(uint32 mapId, uint32 bossEntry)
     {
         if (!mapId || !bossEntry)
-            return nullptr;
+            return std::nullopt;
         std::scoped_lock lock(Mutex());
         uint64 const key = (uint64)mapId * 100000u + bossEntry;
         if (!LoadedAt() || time(nullptr) - LoadedAt() >= 300)
@@ -69,7 +70,7 @@ namespace bossarena
             Load();
         }
         auto it = Cache().find(key);
-        return it == Cache().end() ? nullptr : &it->second;
+        return it == Cache().end() ? std::nullopt : std::optional<Arena>(it->second);
     }
 
     inline float Dist2d(float x1, float y1, float x2, float y2)
@@ -78,11 +79,9 @@ namespace bossarena
         return sqrtf(dx * dx + dy * dy);
     }
 
-    inline bool Inside(Arena const& a, Unit* u)
+    inline bool Inside(Arena const& a, float x, float y)
     {
-        if (!a.hasBounds || !u)
-            return true;
-        return Dist2d(u->GetPositionX(), u->GetPositionY(), a.bx, a.by) <= a.brad;
+        return !a.hasBounds || Dist2d(x, y, a.bx, a.by) <= a.brad;
     }
 
     // 每个 bot 的低频钩子（挂在 PlayerbotAI 的 boss 策略更新处）：
@@ -113,7 +112,7 @@ namespace bossarena
         Unit* victim = bot->GetVictim();
         if (!victim)
             return;
-        Arena const* a = Get(map->GetId(), victim->GetEntry());
+        auto const a = Get(map->GetId(), victim->GetEntry());
         if (!a || (!a->hasHold && !a->hasBounds))
             return;
 
@@ -122,7 +121,8 @@ namespace bossarena
         if (a->hasBounds)
         {
             // 目标越界 ⇒ 不追
-            if (!Inside(*a, victim))
+            if (!Inside(*a, victim->GetPositionX(), victim->GetPositionY())
+                && !(map->GetId() == 540 && victim->GetEntry() == 16808))
             {
                 bot->AttackStop();
                 bot->SetSelectionGuid(ObjectGuid());

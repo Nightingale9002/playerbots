@@ -4,6 +4,7 @@
 #include "Spells/SpellMgr.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/KargathArena.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -37,6 +38,7 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if (!kargath::AllowsTarget(bot, target)) return false;
         if (disruption)
         {
             bool const allowed = encountertactics::InterruptAllowed(target);

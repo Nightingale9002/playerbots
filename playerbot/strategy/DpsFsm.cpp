@@ -1,4 +1,5 @@
 #include "playerbot/BossOpening.h"
+#include "playerbot/KargathArena.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -14865,6 +14866,13 @@ namespace ai
             return TickResult::Decline;
         }
 
+        // Kargath's opening can cost several healing casts while Restoration
+        // rebuilds its four totems. Cover the tank before optional upkeep.
+        if (cfg->totems && role != 2 && ai::kargath::Active(s.bot))
+            for (HealTgt const& patient : list)
+                if (patient.tank && HealOneTarget(ai, m, s, cfg, patient, tankPct, goalPct, lowMana, State::Tank))
+                    return TickResult::Acted;
+
         if (!emergencyPending && TickUpkeep(ai, m, s) == TickResult::Acted)
             return TickResult::Acted;
 
@@ -15757,6 +15765,8 @@ namespace ai
             return false;
         if (!bot->IsInWorld() || !bot->GetMap() || bot->GetMap() != tgt->GetMap())
             return false;
+        if (!ai::kargath::AllowsTarget(bot, tgt))
+            return false;
 
         s.target = tgt;
         s.targetHp = tgt->GetHealthPercent();
@@ -16059,6 +16069,9 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        if (s.target && !ai::kargath::AllowsTarget(bot, s.target))
+            if (Unit* boss = ai::kargath::ActiveBoss(bot))
+                TankFocusTarget(ai, m, s, boss);
 
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const now = nowMs ? nowMs : 1;

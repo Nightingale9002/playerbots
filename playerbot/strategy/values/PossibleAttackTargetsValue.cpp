@@ -1,5 +1,6 @@
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/KargathArena.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -1063,7 +1064,8 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
-    return targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot)) && !ProtectStar(target, bot);
+    return kargath::AllowsTarget(bot, target)
+        && targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot)) && !ProtectStar(target, bot);
 }
 
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
