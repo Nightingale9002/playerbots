@@ -18506,6 +18506,7 @@ namespace ai
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
+        bool const melee = IsMeleeSpec(m->spec);
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
         for (size_t i=0;i<combatCount;++i)
@@ -18513,7 +18514,7 @@ namespace ai
                 && combat[i].priorityAdd)
             {
                 priorityAdd=combat[i].priorityAdd;
-                inRangeOnly = combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
+                inRangeOnly = combat[i].rangedAddsInRange && !melee;
             }
         std::vector<std::pair<float,float>> attackRanges;
         if (inRangeOnly)
@@ -18535,6 +18536,8 @@ namespace ai
             }
         auto reachable = [&](Unit* add)
         {
+            if (aran && melee)
+                return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
             if (!bot->IsWithinLOSInMap(add,true)) return false;
             // Range is per actor and per learned offensive spell. Do not select
@@ -18556,7 +18559,8 @@ namespace ai
                 && (!priorityAdd || old->GetEntry() == priorityAdd))
                 pick = old;
             bool const oldReachable = pick && reachable(pick);
-            if (!oldReachable)
+            // For Aran, rescore the current target alongside every valid elemental.
+            if (aran || !oldReachable)
             {
                 auto rank = [&](Unit* add, float distance)
                 {
@@ -18583,16 +18587,9 @@ namespace ai
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
             }
         }
-        // Resume the boss immediately after the chains break.
+        // Return to the boss when all eligible encounter adds are gone.
         if (!pick) pick = boss;
-        if (IsMeleeSpec(m->spec) && boss->GetEntry() == 16524)
-        {
-            partypos::Slot dodge;
-            bool affected=false;
-            (void)ai::encounterposition::mechanics::MeleeGroundSlot(bot,dodge,&affected);
-            if (affected) pick=boss;
-        }
-        if (pick == boss && boss->GetEntry() != 15688)
+        if (pick == boss && !aran && boss->GetEntry() != 15688)
             if (Unit* marked = encountertactics::ManualFocus(bot))
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
                     pick = marked;
@@ -18611,10 +18608,10 @@ namespace ai
             if (movement==CHASE_MOTION_TYPE || movement==FOLLOW_MOTION_TYPE)
             { bot->GetMotionMaster()->Clear(false); ai->StopMoving(); }
             behavoraudit::Note(bot, behavoraudit::Kind::Target, "add-focus", "encounter-add", "");
-            if (!bot->Attack(pick,IsMeleeSpec(m->spec)))
+            if (!bot->Attack(pick,melee))
             {
                 bot->AttackStop();
-                if (!bot->Attack(pick,IsMeleeSpec(m->spec))) return true;
+                if (!bot->Attack(pick,melee)) return true;
             }
             m->lastDecisionMs=0;
             sLog.outError("[ENCOUNTER-FOCUS] bot=%s map=%u inst=%u guid=%u entry=%u boss=%u from=%u",
