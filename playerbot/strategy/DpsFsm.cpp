@@ -1604,21 +1604,18 @@ namespace
         }
     }
 
-    // 队伍主坦（与 BuildSnapshot 里那段同一判据：第一个 `PlayerbotAI::IsTank()` 的队员）。
-    Player* GroupTankOf(Player* bot)
+    bool HasGroupTank(Player* bot)
     {
-        if (!bot)
-            return nullptr;
         Group* group = bot->GetGroup();
         if (!group)
-            return nullptr;
+            return false;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (member && member != bot && sServerFacade.IsAlive(member) && PlayerbotAI::IsTank(member))
-                return member;
+            if (member && member != bot && member->IsAlive() && member->IsInMap(bot) && PlayerbotAI::IsTank(member))
+                return true;
         }
-        return nullptr;
+        return false;
     }
 
     // 这只怪的仇恨档位是不是 Open —— 与 EvalThreat 同一份三档口径，只是换成"这只怪"的威胁值。
@@ -1667,7 +1664,7 @@ namespace
 
         char const* dotNames[Snapshot::kNearbyDotMax] = { nullptr, nullptr, nullptr };
         int const nNames = NearbyDotNames(m->spec, dotNames);
-        Player* tank = GroupTankOf(s.bot);
+        bool const tankAlive = HasGroupTank(s.bot);
 
         s.nearby.reserve(list.size());
         for (Unit* u : list)
@@ -1681,8 +1678,9 @@ namespace
             e.dist = s.bot->GetDistance(u);
             // 双方仇恨都从**怪的**威胁表读（读 bot 自己那张表恒 0，见 BuildSnapshot 的修正注释）
             e.myThreat = u->getThreatManager().getThreat(s.bot);
-            e.tankAlive = (tank != nullptr);
-            e.tankThreat = tank ? u->getThreatManager().getThreat(tank) : 0.0f;
+            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
+            e.tankAlive = tankAlive;
+            e.tankThreat = tankAlive ? ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u) : 0.0f;
             int learned = 0;
             int present = 0;
             for (int i = 0; i < nNames; ++i)
@@ -1698,14 +1696,12 @@ namespace
             e.dots = present;
             e.dotFull = (learned > 0 && present >= learned);
             e.threatOpen = NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
             if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
             {
                 if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
                     e.threatOpen = true;
                 else if (rankedTankCeiling)
                 {
-                    e.tankThreat = ThreatValue::GetTankThreat(ai, u, 1);
                     e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u)
                         && NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
                 }
@@ -2179,40 +2175,17 @@ namespace
                 s.engaged30 = 0;
             }
 
-            // [2026-10-31 站长口径] 仇恨三档的输入：自己 / 坦克对**同一个目标**的威胁值。
-            //   坦克认定直接复用 PlayerbotAI::IsTank（与 AttackAction 同一份口径），不自己按职业/天赋猜；
-            //   没有队伍、队伍里没坦克、坦克和我不打同一个目标 ⇒ tankAlive=false / tankThreat=0
-            //   ⇒ EvalThreat 恒 Open（假人场景绝不能因为"没仇恨"把 DPS 卡住）。
+            // Read both threat values on this target. Share tank selection with the attack gate.
             s.myThreat = 0.0f;
             s.tankThreat = 0.0f;
-            s.tankAlive = false;
+            s.tankAlive = s.target && HasGroupTank(bot);
             if (s.target)
             {
-                // [2026-11-01 实测修正] **方向反了**：bot->getThreatManager() 是"我自己的威胁表"
-                //   （玩家侧根本没有条目，恒 0）；正确读法是"目标（怪）的威胁表里我对它的值"。
-                //   旧写法让 myThreat/tankThreat 双双为 0 ⇒ EvalThreat 恒 Open ⇒ 仇恨纪律整段空转。
                 s.myThreat = s.target->getThreatManager().getThreat(bot);
-                if (Group* group = bot->GetGroup())
-                {
-                    Player* tank = nullptr;
-                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    {
-                        Player* member = ref->getSource();
-                        if (member && member != bot && sServerFacade.IsAlive(member) && PlayerbotAI::IsTank(member))
-                        {
-                            tank = member;
-                            break;
-                        }
-                    }
-                    if (tank)
-                    {
-                        s.tankAlive = true;
-                        s.tankThreat = s.target->getThreatManager().getThreat(tank);   // 同一条修正：从怪的威胁表里读
-                    }
-                }
+                if (s.tankAlive)
+                    s.tankThreat = ThreatValue::GetTankThreat(ai, s.target,
+                        AttackAction::UsesRankedTankCeiling(s.target, bot) ? 1u : 0u);
             }
-            if (AttackAction::UsesRankedTankCeiling(s.target, s.bot))
-                s.tankThreat = ThreatValue::GetTankThreat(ai, s.target, 1);
             m->cPack10 = s.pack10;
             m->cPack30 = s.pack30;
             m->cEng10 = s.engaged10;
