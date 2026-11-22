@@ -374,7 +374,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
     if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
-        && bossburst::Evocation(target)) return false;
+        && bossburst::CuratorBurnPhase(bot, target)) return false;
     // A tank-ignored target cannot acquire tank threat through ordinary bot attacks.
     if (PossibleAttackTargetsValue::IgnoreModeOf(target) == targetpolicy::IgnoreMode::Tank) return false;
     if (PossibleAttackTargetsValue::NoThreatWait(target)

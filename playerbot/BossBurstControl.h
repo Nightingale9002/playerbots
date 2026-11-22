@@ -3,6 +3,7 @@
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Entities/Item.h"
@@ -21,6 +22,28 @@ namespace ai { namespace bossburst {
         }
         return false;
     }
+    inline bool CanHitCuratorFlare(Player* bot, Unit* flare, bool melee)
+    {
+        if (!flare || !flare->IsAlive() || !flare->IsInWorld()
+            || flare->GetTypeId() != TYPEID_UNIT || !dpsfsm::policy::IsCuratorFlare(flare->GetEntry())
+            || !bot->CanAttack(flare) || !PossibleAttackTargetsValue::AllowsTarget(flare, bot)
+            || !bot->IsWithinLOSInMap(flare, true)) return false;
+        if (melee) return bot->CanReachWithMeleeAttack(flare);
+        return (bot->getClass() != CLASS_HUNTER || bot->GetDistance(flare) >= 8.0f)
+            && std::sqrt(bot->GetDistance(flare, true, DIST_CALC_NONE))
+                <= partypos::UsableCombatRange(bot, flare, partypos::ROLE_RANGED);
+    }
+    inline bool CuratorBurnPhase(Player* bot, Unit* boss)
+    {
+        if (!boss || boss->GetTypeId() != TYPEID_UNIT || boss->GetEntry() != 15691) return false;
+        if (Evocation(boss)) return true;
+        if (!boss->HasAura(30403) || !bot || !bot->GetPlayerbotAI()) return false; // Arcane Infusion
+        bool const melee = PlayerbotAI::IsTank(bot) || bot->GetPlayerbotAI()->IsMelee(bot);
+        auto& store = boss->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            if (CanHitCuratorFlare(bot, it->second, melee)) return false;
+        return true;
+    }
     inline Decision ForEncounter(Player* bot)
     {
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
@@ -33,7 +56,7 @@ namespace ai { namespace bossburst {
             if (boss->GetEntry() == 15690 && partypos::EngagedByParty(bot, boss))
                 return Decide(true, true, true, PrinceBurstReady(boss->GetHealthPercent()) && !bot->HasAura(30843));
             if (boss->GetEntry() == 15691 && !PlayerbotAI::IsHeal(bot) && partypos::EngagedByParty(bot, boss))
-                return Decide(true, true, true, Evocation(boss));
+                return Decide(true, true, true, CuratorBurnPhase(bot, boss));
         }
         return Decision::Inherit;
     }

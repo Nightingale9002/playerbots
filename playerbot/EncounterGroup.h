@@ -37,6 +37,17 @@ namespace ai { namespace spread {
             return std::find(healers.begin(),healers.end(),guid)!=healers.end();
         }
     };
+
+    using EncounterGroupMembership = std::map<unsigned, unsigned>;
+
+    inline bool WithinEncounterGroupRange(Point const& a, Point const& b,
+        EncounterGroupMembership const& membership, float arrivalTolerance)
+    {
+        auto const first = membership.find(a.tag);
+        auto const second = membership.find(b.tag);
+        return first == membership.end() || second == membership.end() || first->second != second->second
+            || Distance(a, b) + 2 * arrivalTolerance <= 35.0f;
+    }
     // A group is finished once every boss it owns is dead. An empty target list
     // never finishes on its own: a group without targets is a configuration
     // error, not a completed fight.

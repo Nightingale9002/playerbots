@@ -16,13 +16,13 @@
 // each with its own gather point, required class composition, healer count and the
 // boss entries it owns in kill order. A group is NOT a formation: the point says
 // only where that group walks, and no seat, slot, ring or packing is derived from
-// it. The only spatial rule a group ever carries is coverage: its healers have to
-// reach its members (see EncounterGroup.h).
+// it. EncounterSpread uses group membership to check proximity between planned
+// positions. Its formation still comes from the encounter's spread profile.
 //
 // Everything here is pure data and pure predicates - no Map, Unit, spell or
 // movement access - so parsing and the deterministic auto-assignment are testable
-// offline. The database read lives in EncounterSpreadRules.h; it only fills the
-// cache below and no fight consults that cache yet.
+// offline. The database read lives in EncounterSpreadRules.h and fills the cache
+// below.
 namespace ai { namespace spread {
     struct EncounterGroupSpec
     {

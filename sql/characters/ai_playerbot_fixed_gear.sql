@@ -602,18 +602,18 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 
 -- phase 0 (pre-raid 5man/Kara) / class 11 (druid) / tab 3 -- FERAL TANK
 INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item_entry`,`item_name`) VALUES
-(0,11,3,0,28796,'Malefic Mask of the Shadows'),
+(0,11,3,0,28732,'Cowl of Defiance'),
 (0,11,3,1,35511,'Hailstone Pendant'),
-(0,11,3,2,34613,'Shoulderpads of the Silvermoon Retainer'),
+(0,11,3,2,32080,'Mantle of Shadowy Embrace'),
 (0,11,3,3,0,''),
-(0,11,3,4,29096,'Breastplate of Malorne'),
+(0,11,3,4,28601,'Chestguard of the Conniver'),
 (0,11,3,5,29247,'Girdle of the Deathdealer'),
-(0,11,3,6,29099,'Greaves of Malorne'),
-(0,11,3,7,28987,'Marshal''s Leather Boots'),
+(0,11,3,6,30257,'Shattrath Leggings'),
+(0,11,3,7,30674,'Zierhut''s Lost Treads'),
 (0,11,3,8,28171,'Spymistress''s Wristguards'),
-(0,11,3,9,29097,'Gauntlets of Malorne'),
-(0,11,3,10,28792,'A''dal''s Signet of Defense'),
-(0,11,3,11,29278,'Violet Signet'),
+(0,11,3,9,30644,'Grips of Deftness'),
+(0,11,3,10,28649,'Garona''s Signet Ring'),
+(0,11,3,11,31919,'Nexus-Prince''s Ring of Balance'),
 (0,11,3,12,32658,'Badge of Tenacity'),
 (0,11,3,13,28579,'Romulo''s Poison Vial'),
 (0,11,3,14,34810,'Cloak of Blade Turning'),
@@ -2723,5 +2723,38 @@ UPDATE `ai_playerbot_fixed_gear`
 SET `item_entry` = 34998, `item_name` = 'Brutal Gladiator''s Dragonhide Gloves'
 WHERE `phase` = 3 AND `slot` = 9 AND `item_entry` = 33671
   AND `class` = 11 AND `tab` = 3;
+
+-- Karazhan feral tanks use the same 115 item-level cap as other specs.
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 28732, `item_name` = 'Cowl of Defiance'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 0 AND `item_entry` = 28796;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 32080, `item_name` = 'Mantle of Shadowy Embrace'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 2 AND `item_entry` = 34613;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 28601, `item_name` = 'Chestguard of the Conniver'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 4 AND `item_entry` = 29096;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 30257, `item_name` = 'Shattrath Leggings'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 6 AND `item_entry` = 29099;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 30674, `item_name` = 'Zierhut''s Lost Treads'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 7 AND `item_entry` = 28987;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 30644, `item_name` = 'Grips of Deftness'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 9 AND `item_entry` = 29097;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 28649, `item_name` = 'Garona''s Signet Ring'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 10 AND `item_entry` = 28792;
+
+UPDATE `ai_playerbot_fixed_gear`
+SET `item_entry` = 31919, `item_name` = 'Nexus-Prince''s Ring of Balance'
+WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 11 AND `item_entry` = 29278;
 
 COMMIT;

@@ -1817,7 +1817,6 @@ namespace
         m->autoRepeatWasPresent = repeatPresent;
     }
 
-    bool CuratorEvocation(Unit* target);
 
     // Target changes belong to the decision step, never the read-only snapshot.
     // A flare is eligible only when it can be hit from the current position.
@@ -1840,45 +1839,31 @@ namespace
         float nearest = std::numeric_limits<float>::max();
         bool const tank = PlayerbotAI::IsTank(bot);
         bool const melee = tank || ai->IsMelee(bot);
-        bool const evocation = CuratorEvocation(boss);
+        bool const burnPhase = ai::bossburst::CuratorBurnPhase(bot, boss);
         // Stick to the flare already being killed. Re-picking "nearest" every tick
         // abandons a flare sitting at a few hundred HP the moment the next one
         // spawns, so no flare ever dies and its chain damage keeps ticking. The
         // stickiness is dropped as soon as the flare is gone, out of reach or out
         // of line of sight, which keeps the no-chase rule intact.
-        if (!tank && !evocation && !m->curatorPick.IsEmpty())
+        if (!tank && !burnPhase && !m->curatorPick.IsEmpty())
         {
             Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
-            if (sticky && sticky->IsAlive() && sticky->IsInWorld()
-                && ai::dpsfsm::policy::IsCuratorFlare(sticky->GetEntry()) && bot->CanAttack(sticky)
-                && PossibleAttackTargetsValue::AllowsTarget(sticky, bot)
-                && bot->IsWithinLOSInMap(sticky, true))
+            if (ai::bossburst::CanHitCuratorFlare(bot, sticky, melee))
             {
-                float const d = std::sqrt(bot->GetDistance(sticky, true, DIST_CALC_NONE));
-                if (melee ? bot->CanReachWithMeleeAttack(sticky)
-                    : (d <= partypos::UsableCombatRange(bot, sticky, partypos::ROLE_RANGED)
-                        && !(bot->getClass() == CLASS_HUNTER && bot->GetDistance(sticky) < 8.0f)))
-                {
-                    pick = sticky;
-                    nearest = d;
-                }
+                pick = sticky;
+                nearest = std::sqrt(bot->GetDistance(sticky, true, DIST_CALC_NONE));
             }
         }
-        if (!tank && !evocation && pick == boss)
+        if (!tank && !burnPhase && pick == boss)
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* c = it->second;
-            if (!c || !c->IsAlive() || !c->IsInWorld() || !ai::dpsfsm::policy::IsCuratorFlare(c->GetEntry())
-                || !bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c, bot)
-                || !bot->IsWithinLOSInMap(c, true)) continue;
+            if (!ai::bossburst::CanHitCuratorFlare(bot, c, melee)) continue;
             float const distance = std::sqrt(bot->GetDistance(c, true, DIST_CALC_NONE));
-            if (melee ? !bot->CanReachWithMeleeAttack(c)
-                : (distance > partypos::UsableCombatRange(bot, c, partypos::ROLE_RANGED)
-                    || (bot->getClass() == CLASS_HUNTER && bot->GetDistance(c) < 8.0f))) continue;
             if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
             { nearest = distance; pick = c; }
         }
-        if (!tank && !evocation)
+        if (!tank && !burnPhase)
             if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
         if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
             sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
@@ -1892,7 +1877,7 @@ namespace
             // Do not finish an offensive cast at the previous target after a target switch.
             if (bot->IsNonMeleeSpellCasted(false, false, true)) bot->InterruptNonMeleeSpells(false);
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-            behavoraudit::Note(bot, behavoraudit::Kind::Target, evocation && pick == boss ? "curator_evocation" : "curator_nearest", "in_place");
+            behavoraudit::Note(bot, behavoraudit::Kind::Target, burnPhase && pick == boss ? "curator_burn" : "curator_nearest", "in_place");
             if (previous) bot->MeleeAttackStop(previous);
             bot->Attack(pick, melee);
             ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
@@ -1901,7 +1886,7 @@ namespace
         return true;
     }
 
-    // Reuse the class burst actions during Curator's Evocation. The normal
+    // Reuse the class burst actions during Curator's Evocation or enrage. The normal
     // action path still checks resources, cooldowns and target range.
     static std::vector<std::string> const& EncounterBurstActions(PlayerbotAI* ai, BotMem* m)
     {
@@ -1935,7 +1920,7 @@ namespace
         Player* bot = ai->GetBot();
         Unit* target = bot ? bot->GetVictim() : nullptr;
         if (!target || !target->IsAlive() || target->GetTypeId() != TYPEID_UNIT
-            || !CuratorEvocation(target))
+            || !ai::bossburst::CuratorBurnPhase(bot, target))
             return false;
         Creature* boss = bot->GetMap()->GetCreature(target->GetObjectGuid());
         bool const engaged = boss && boss->IsInCombat() && partypos::EngagedByParty(bot, boss);
@@ -2750,9 +2735,6 @@ namespace
         }
         return true;
     }
-
-    bool CuratorEvocation(Unit* target)
-    { return ai::bossburst::Evocation(target); }
 
     bool CuratorBurstHeld(BotMem*, Snapshot& s, char const* name)
     {
@@ -19953,10 +19935,10 @@ namespace ai
 
             bool const curatorFight = TryCuratorFocus(ai, m);
             Unit* curatorTarget = CuratorFocusTarget(bot);
-            bool const curatorEvocation = curatorTarget && CuratorEvocation(curatorTarget);
-            if (curatorEvocation)
+            bool const curatorBurnPhase = ai::bossburst::CuratorBurnPhase(bot, curatorTarget);
+            if (curatorBurnPhase)
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
-            if (curatorFight && !curatorEvocation && !PlayerbotAI::IsTank(bot))
+            if (curatorFight && !curatorBurnPhase && !PlayerbotAI::IsTank(bot))
             {
                 auto& motion = *bot->GetMotionMaster();
                 MotionMaster::MovementScope position(motion, MovementOwner::Seat);
@@ -20139,7 +20121,7 @@ namespace ai
                 }
             }
             bool spreadAssigned = mechanic.ownsPosition;
-            if (!mechanic.ownsPosition && !curatorEvocation)
+            if (!mechanic.ownsPosition && !curatorBurnPhase)
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
@@ -20701,7 +20683,7 @@ namespace ai
                     ManaLogTick(m, bot);
                     return true;
                 }
-                if (curatorEvocation || (s.target && s.target->GetMapId() == 532
+                if (curatorBurnPhase || (s.target && s.target->GetMapId() == 532
                     && (s.target->GetEntry() == 15688 || s.target->GetEntry() == 17248)))
                     s.pack10 = s.pack30 = s.engaged10 = s.engaged30 = 1;
                 // Priority target arbitration already ran before casting/GCD gates.

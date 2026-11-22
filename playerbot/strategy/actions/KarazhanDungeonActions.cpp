@@ -40,93 +40,84 @@ bool ShadeOfAranMoveAwayAction::Execute(Event& event)
     return move.isPossible() && move.Execute(event);
 }
 
-bool ShadeOfAranFirePhaseStartedAction::Execute(Event& event)
+bool ShadeOfAranFirePhaseStartedAction::Execute(Event&)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
 	if (aranStrategy && aranStrategy->GetPhase() != AranPhase::PHASE_FIRE)
 	{
 		aranStrategy->SetPhase(AranPhase::PHASE_FIRE);
-		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
         // The shared movement lock covers every voluntary movement source and
         // expires with the actual wreaths; a persistent stay strategy cannot.
 		if (aranStrategy->GetRangedBot())
 		{
 			ai->ChangeStrategy("+ranged,-close", BotState::BOT_STATE_COMBAT);
 		}
-		ai->TellPlayerNoFacing(requester,BOT_TEXT("Fire phase"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 		return true;
 	}
 	else
 		return false;
 }
 
-bool ShadeOfAranFrostPhaseStartedAction::Execute(Event& event)
+bool ShadeOfAranFrostPhaseStartedAction::Execute(Event&)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
 	if (aranStrategy && aranStrategy->GetPhase() != AranPhase::PHASE_FROST)
 	{
 		aranStrategy->SetPhase(AranPhase::PHASE_FROST);
-		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 		ai->Reset();
 		ai->ChangeStrategy("-stay", BotState::BOT_STATE_COMBAT);
 		if (aranStrategy->GetRangedBot())
 		{
 			ai->ChangeStrategy("-ranged,+close", BotState::BOT_STATE_COMBAT);
 		}
-		ai->TellPlayerNoFacing(requester,BOT_TEXT("Blizzard phase"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 		return true;
 	}
 	else
 		return false;
 }
 
-bool ShadeOfAranArcanePhaseStartedAction::Execute(Event& event)
+bool ShadeOfAranArcanePhaseStartedAction::Execute(Event&)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
 	if (aranStrategy && aranStrategy->GetPhase() != AranPhase::PHASE_ARCANE)
 	{
 		aranStrategy->SetPhase(AranPhase::PHASE_ARCANE);
-		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 		ai->Reset();
 		ai->ChangeStrategy("-stay", BotState::BOT_STATE_COMBAT);
 		if (aranStrategy->GetRangedBot())
 		{
 			ai->ChangeStrategy("+ranged,-close", BotState::BOT_STATE_COMBAT);
 		}
-		ai->TellPlayerNoFacing(requester,BOT_TEXT("Arcane phase"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 		return true;
 	}
 	else
 		return false;
 }
 
-bool ShadeOfAranArcanePhaseEndedAction::Execute(Event& event)
+bool ShadeOfAranArcanePhaseEndedAction::Execute(Event&)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
 	if (aranStrategy && aranStrategy->GetPhase() == AranPhase::PHASE_ARCANE)
 	{
 		aranStrategy->SetPhase(AranPhase::PHASE_NONE);
-		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 		ai->Reset();
 		ai->ChangeStrategy("-stay", BotState::BOT_STATE_COMBAT);
 		if (aranStrategy->GetRangedBot())
 		{
 			ai->ChangeStrategy("+ranged,-close", BotState::BOT_STATE_COMBAT);
 		}
-		ai->TellPlayerNoFacing(requester,BOT_TEXT("Arcane phase ended"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 		return true;
 	}
 	else
 		return false;
 }
 
-bool ShadeOfAranElementalsAction::Execute(Event& event)
+bool ShadeOfAranElementalsAction::Execute(Event&)
 {
 	ShadeOfAranFightStrategy* aranStrategy = ShadeOfAranFightStrategy::Get(ai);
 	if (aranStrategy && !aranStrategy->GetElementals())
 	{
 		aranStrategy->SetElementals(true);
-		Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 		ai->Reset();
         SET_AI_VALUE2(float,"range", "flee", 4.0f);
 		if (aranStrategy->GetPhase() != AranPhase::PHASE_FIRE)
@@ -135,7 +126,6 @@ bool ShadeOfAranElementalsAction::Execute(Event& event)
 		{
 			ai->ChangeStrategy("+ranged,-close", BotState::BOT_STATE_COMBAT);
 		}
-		ai->TellPlayerNoFacing(requester,BOT_TEXT("Elementals are out"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
 		return true;
 	}
 	else

@@ -429,12 +429,17 @@ namespace ai { namespace spread {
         return routed;
     }
     inline void BuildMeleeLatticePlan(Plan& plan,Unit* boss,std::vector<Player*> const& all,
-        std::vector<Player*> const& movable,std::vector<Point> const& fixed)
+        std::vector<Player*> const& movable,std::vector<Point> const& fixed,
+        EncounterGroupMembership const& membership)
     {
         Profile const& profile=plan.profile;
         Rule rule=profile.geometry;
         rule.separation=rule.bounceDistance+0.05f;
         float const tolerance=rule.arrivalTolerance;
+        auto const inGroupRange=[&](Point const& a,Point const& b)
+        {
+            return WithinEncounterGroupRange(a,b,membership,tolerance);
+        };
         std::vector<Player*> melee,healers,ranged;
         std::map<unsigned,Player*> players;
         for(Player* member:all)
@@ -506,6 +511,11 @@ namespace ai { namespace spread {
                 if(role==partypos::ROLE_HEALER)support.push_back(point);
             }
 
+            auto fitsGroup=[&](Point const& point)
+            {
+                return std::all_of(occupied.begin(),occupied.end(),
+                    [&](Point const& other){return inGroupRange(point,other);});
+            };
             auto admit=[&](Player* member,Point& point)
             {
                 point.tag=member->GetGUIDLow();
@@ -514,7 +524,7 @@ namespace ai { namespace spread {
                 ++reject.total;
                 unsigned const stage=Endpoint(member,boss,point,profile,all);
                 if(stage){++reject.stage[stage];return false;}
-                if(SeparatedFromFixed(point,occupied,rule))return true;
+                if(fitsGroup(point) && SeparatedFromFixed(point,occupied,rule))return true;
                 ++reject.stage[0];
                 return false;
             };
@@ -552,6 +562,7 @@ namespace ai { namespace spread {
 
             // Keep the three close positions on the triangle when their actual reach and spacing permit it.
             unsigned inner=0;
+            bool tankInRange=true;
             for(std::size_t i=0;i<limit;++i)
             {
                 Point point=InnerRingPoint(profile.center,radius,bearing,i,3);
@@ -566,10 +577,13 @@ namespace ai { namespace spread {
                     // The live boss is already in reach of the tank that established the anchor.
                     // Keep that point as the tank's actual slot when its triangle vertex
                     // collides with a fixed member. The tank must still own its position.
-                    assign(At(melee[i]),front);
+                    Point const actual=At(melee[i]);
+                    if(!fitsGroup(actual)){tankInRange=false;break;}
+                    assign(actual,front);
                     ++inner;
                 }
             }
+            if(!tankInRange)continue;
             auto const grid=LatticeAroundTriangle(profile.center,lattice,bearing);
             generated+=grid.size();
             std::vector<Point> distinctFront=front;
@@ -588,7 +602,7 @@ namespace ai { namespace spread {
                     Point candidate=existing;
                     candidate.tag=current.tag;
                     candidate.footprint=current.footprint;
-                    if(Endpoint(member,boss,candidate,profile,all)!=0)continue;
+                    if(!fitsGroup(candidate) || Endpoint(member,boss,candidate,profile,all)!=0)continue;
                     Movement::PointsArray path;
                     if(!pathTo(member,candidate,path))continue;
                     candidate.tag=existing.tag;
@@ -628,7 +642,7 @@ namespace ai { namespace spread {
             {
                 std::size_t index;
                 unsigned missed;
-                float gap;
+                float centerDistance;
                 Point point;
                 std::optional<Movement::PointsArray> path;
                 bool routeRejected=false;
@@ -644,12 +658,12 @@ namespace ai { namespace spread {
                     unsigned missed=0;
                     for(Point const& patient:occupied)
                         if(!covered(patient) && !covers(point,patient))++missed;
-                    candidates.push_back({index,missed,gapFromFront(point),point,{}});
+                    candidates.push_back({index,missed,Distance(point,profile.center),point,{}});
                 }
                 std::stable_sort(candidates.begin(),candidates.end(),[](HealSeat const& a,HealSeat const& b)
                 {
                     if(a.missed!=b.missed)return a.missed<b.missed;
-                    return a.gap>b.gap;
+                    return a.centerDistance<b.centerDistance;
                 });
             }
             std::vector<std::size_t> seatOwner(grid.size(),healers.size());
@@ -660,6 +674,12 @@ namespace ai { namespace spread {
                 for(HealSeat& candidate:candidates)
                 {
                     if(tried[candidate.index] || candidate.routeRejected)continue;
+                    bool const inRange=std::all_of(healerSeat.begin(),healerSeat.end(),[&](HealSeat const* seat)
+                    {
+                        return !seat || seat==healerSeat[healer] || seat->index==candidate.index
+                            || inGroupRange(candidate.point,seat->point);
+                    });
+                    if(!inRange)continue;
                     if(!candidate.path)
                     {
                         candidate.path.emplace();
@@ -695,7 +715,7 @@ namespace ai { namespace spread {
 
             auto ordered=grid;
             std::stable_sort(ordered.begin(),ordered.end(),[&](Point const& a,Point const& b)
-                {return gapFromFront(a)>gapFromFront(b);});
+                {return Distance(a,profile.center)<Distance(b,profile.center);});
             for(Player* member:ranged)
                 for(Point point:ordered)
                     if(admit(member,point) && covered(point) && routeTo(member,point))
@@ -703,6 +723,18 @@ namespace ai { namespace spread {
                         assign(point,back);
                         break;
                     }
+
+            if(seats.size()!=movable.size())continue;
+            std::vector<Point> positions=occupied;
+            for(Player* member:all)
+                if(std::none_of(occupied.begin(),occupied.end(),
+                    [&](Point const& point){return point.tag==member->GetGUIDLow();}))
+                    positions.push_back(At(member));
+            bool allInRange=true;
+            for(std::size_t i=0;i<positions.size() && allInRange;++i)
+                for(std::size_t j=0;j<i && allInRange;++j)
+                    allInRange=inGroupRange(positions[i],positions[j]);
+            if(!allInRange)continue;
 
             float gap=lattice.radiusMax*2;
             for(Point const& point:back)gap=std::min(gap,gapFromFront(point));
@@ -748,9 +780,31 @@ namespace ai { namespace spread {
         std::vector<Point> rejected=preserveRejected?std::move(plan.rejectedRoutes):std::vector<Point>{};
         plan=Plan();plan.gate=gate;plan.rejectedRoutes=std::move(rejected);
         plan.entry=boss->GetEntry();plan.anchor=profile.center;plan.profile=profile;plan.roster=roster;plan.builtAt=WorldTimer::getMSTime();
+        EncounterGroupMembership membership;
+        auto const specs=EncounterGroups(bot->GetMapId(),plan.entry);
+        if(specs.empty())
+        {
+            // Single-target encounters have one fighting group.
+            for(unsigned guid:roster)membership.emplace(guid,0);
+        }
+        else
+        {
+            std::vector<GroupMember> members;
+            for(Player* member:all)
+                members.push_back({member->GetGUIDLow(),member->getClass(),partypos::RoleOf(member,boss)==partypos::ROLE_HEALER});
+            std::sort(members.begin(),members.end(),[](GroupMember const& a,GroupMember const& b){return a.guid<b.guid;});
+            GroupAssignment const assignment=AssignByComposition(specs,members);
+            if(!assignment.complete || !assignment.unassigned.empty())
+            {
+                MarkBuilt(plan.gate);
+                return;
+            }
+            for(std::size_t i=0;i<assignment.membersPerGroup.size();++i)
+                for(unsigned guid:assignment.membersPerGroup[i])membership.emplace(guid,specs[i].index);
+        }
         if(profile.layout.liveMelee)
         {
-            BuildMeleeLatticePlan(plan,boss,all,movable,fixed);
+            BuildMeleeLatticePlan(plan,boss,all,movable,fixed,membership);
             for(auto const& [guid,slot]:plan.slots)
                 sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
                     plan.gate.scope.map,plan.gate.scope.instance,plan.entry,guid,slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
@@ -907,6 +961,7 @@ namespace ai { namespace spread {
         auto pairAllowed=[&](Point const& a,Point const& b)
         {
             if(rejectedRoute(a) || rejectedRoute(b))return false;
+            if(!WithinEncounterGroupRange(a,b,membership,profile.geometry.arrivalTolerance))return false;
             bool const healEdge=healer[a.tag] || healer[b.tag];
             if(healEdge)
             {
@@ -989,6 +1044,10 @@ namespace ai { namespace spread {
                 CoverageState const coverage=EvaluateCoverage(groups.front(),positions,healerCovers);
                 if(coverage.uncoveredMembers)return false;
             }
+            for(auto const& p:fixed)positions[p.tag]=p;
+            for(auto a=positions.begin();a!=positions.end();++a)
+                for(auto b=positions.begin();b!=a;++b)
+                    if(!WithinEncounterGroupRange(a->second,b->second,membership,profile.geometry.arrivalTolerance))return false;
             return true;
         };
         Rule solveRule=profile.geometry;

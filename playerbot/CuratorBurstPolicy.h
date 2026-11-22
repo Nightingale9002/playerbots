@@ -3,8 +3,8 @@
 
 // Curator (Karazhan 532 / 15691) burst eligibility.
 //
-// BossBurstControl provides the Evocation timing. Native readiness, threat,
-// range and position checks still apply when that gate releases cooldowns.
+// BossBurstControl opens the burst window during Evocation or after Arcane
+// Infusion when the bot has no attackable Astral Flare in reach.
 namespace ai { namespace curatorburst
 {
     inline bool IsCuratorBoss(uint32_t entry) { return entry == 15691u; }
