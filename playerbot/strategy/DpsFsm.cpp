@@ -1945,12 +1945,20 @@ namespace
                 return true;
             }
         }
-        if (hunter && eagles.size() < ai::akilzon::SeedPackSize)
+        if (hunter && !eagles.empty())
         {
+            // Pick off exposed eagles while the warlock handles the clustered ones.
+            SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
+            float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
             float distance = std::numeric_limits<float>::max();
             for (Creature* eagle : eagles)
             {
                 if (!PossibleAttackTargetsValue::AllowsTarget(eagle, bot)) continue;
+                size_t neighbours = 0;
+                for (Creature* other : eagles)
+                    if (eagle == other || eagle->IsWithinDistInMap(other, radius))
+                        ++neighbours;
+                if (neighbours >= ai::akilzon::SeedPackSize) continue;
                 float const candidate = eagle == previous ? -1.0f : bot->GetDistance(eagle);
                 if (candidate < distance)
                 {
@@ -13043,7 +13051,7 @@ namespace ai
     //   `safety` < 1 = 理论值先打折再比（更保守，宁可高一档）。
     //   没有一档覆盖得住（缺口比满级还大）⇒ 直接用最高 rank。
     static uint32 HealPickRank(PlayerbotAI* ai, BotMem* m, Unit* tgt, char const* name,
-                               int32 deficit, double safety, int32* outTheory)
+                               int32 deficit, double safety, int32* outTheory, bool affordableOnly = false)
     {
         uint32 const top = SpellId(ai, ai->GetBot(), m, name, false);
         if (!top)
@@ -13061,13 +13069,19 @@ namespace ai
         }
 
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
-        uint32 bestId = top;
+        uint32 bestId = affordableOnly ? 0 : top;
         int32 bestTheory = 0;
         for (uint32 rank = 1; rank <= topRank; ++rank)
         {
             uint32 const id = SpellIdAtRank(ai, m, name, rank, false);
             if (!id)
                 continue;
+            if (affordableOnly)
+            {
+                SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+                if (!spell || Spell::CalculatePowerCost(spell, ai->GetBot()) > ai->GetBot()->GetPower(POWER_MANA))
+                    continue;
+            }
             int32 const theory = HealTheory(ai->GetBot(), tgt, id);
             if (theory <= 0)
                 continue;
@@ -13815,7 +13829,12 @@ namespace ai
         //   奶骑：filler = 6 级闪现；奶萨：filler = 次级治疗波（1.5s 抢缺口）。
         bool const smallGap = cfg->filler
             && deficitD < maxHp * TP(m, "filler_deficit_pct", cfg->fillerDeficitPct) / 100.0;
-        if (lowMana)
+        if (st == State::Emergency && h.tank && ai::akilzon::ActiveBoss(s.bot))
+        {
+            id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
+                TP(m, "rank_safety", 1.0), &theory, true);
+        }
+        else if (lowMana)
         {
             id = SpellIdAtRank(ai, m, cfg->bigHeal, 1, false);
         }
@@ -14860,6 +14879,29 @@ namespace ai
         HealLogHps(m, s, now);
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
+
+        if (role != 3)
+            if (Creature* boss = ai::akilzon::ActiveBoss(s.bot))
+                for (HealTgt const& patient : list)
+                {
+                    if (!patient.u || patient.u != boss->GetVictim() || !patient.tank || patient.hpPct > 35.0f)
+                        continue;
+                    if (s.casting)
+                    {
+                        Spell* cast = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        if (!cast || cast->m_targets.getUnitTarget() == patient.u
+                            || !cast->CanBeInterrupted() || cast->GetCastedTime() < 500)
+                            return HoldWait(m, "healing");
+                        s.bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                        m->healPending.active = false;
+                        return TickResult::Acted;
+                    }
+                    if ((cfg->disc && cfg->emergencyA && CastChecked(ai, m, s, cfg->emergencyA, patient.u))
+                        || HealCastNamed(ai, m, s, cfg->flashHeal, patient, State::Emergency)
+                        || HealOneTarget(ai, m, s, cfg, patient, 85.0, 90.0, false, State::Emergency))
+                        return TickResult::Acted;
+                    break;
+                }
 
         // Finish an existing cast; on the next available cast, dispel first.
         // Native silence, stun, range and GCD checks remain in CastChecked.

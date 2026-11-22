@@ -31,6 +31,7 @@
 #include "Entities/DynamicObject.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
+#include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
@@ -1176,12 +1177,44 @@ namespace ai
                 return false;
             }
 
-            inline bool AkilzonStormApproaching(instance_zulaman const* instance)
+            inline Player* AkilzonStormTarget(Creature* boss)
             {
-                // Rain starts 8.5 seconds before the storm. Leave the ring only
-                // when the outer seats are about one run from the centre.
-                return instance->HasAkilzonRain()
-                    && WorldTimer::getMSTimeDiff(instance->GetAkilzonRainStarted(), WorldTimer::getMSTime()) >= 5500;
+                Spell const* storm = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                if (!storm || storm->m_spellInfo->Id != 43648) return nullptr;
+                Player* target = boss->GetMap()->GetPlayer(storm->m_targets.getUnitTargetGuid());
+                return target && target->IsAlive() ? target : nullptr;
+            }
+
+            inline bool AkilzonStormSeat(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
+            {
+                auto* instance = fight.instance;
+                if (!instance->HasAkilzonRain()) return false;
+                Creature* boss = fight.boss;
+                auto const members = ZulAmanMembers(bot);
+                auto const seat = std::find(members.begin(), members.end(), bot);
+                if (seat == members.end()) return false;
+                float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
+                // Seven yards across leaves room for movement error inside the ten-yard eye.
+                float const radius = 3.5f;
+                if (!ZulAmanGround(bot, boss, boss->GetPositionX() + radius * std::cos(angle),
+                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out))
+                    return false;
+                if (instance->IsMovingToAkilzonStorm(bot->GetObjectGuid())) return true;
+
+                uint32 const elapsed = WorldTimer::getMSTimeDiff(instance->GetAkilzonRainStarted(),
+                    WorldTimer::getMSTime());
+                float const speed = bot->GetSpeed(MOVE_RUN);
+                if (speed <= 0.0f) return false;
+                float const remaining = float(8500 - std::min(8500u, elapsed));
+                float const distance = std::sqrt(bot->GetDistance(out.x, out.y, out.z, DIST_CALC_NONE));
+                if (remaining > 1000.0f * distance / speed + 2000.0f) return false;
+                Movement::PointsArray path;
+                float travel = distance;
+                if (distance > 0.5f && !ai::spread::Route(bot, {out.x, out.y, out.z}, path, travel, 0.5f))
+                    return false;
+                if (remaining > 1000.0f * travel / speed + 500.0f) return false;
+                instance->BeginMovingToAkilzonStorm(bot->GetObjectGuid());
+                return true;
             }
 
             inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
@@ -1198,18 +1231,18 @@ namespace ai
 
                 if (eagle)
                 {
-                    for (Player* member : members)
+                    if (Player* target = AkilzonStormTarget(boss))
                     {
-                        if (!member->HasAura(43648)) continue;
-                        if (member == bot) return false; // The native storm owns the airborne target.
-                        return ZulAmanGround(bot, boss, member->GetPositionX(), member->GetPositionY(), z, out);
+                        if (target == bot) return false; // The native storm owns the marked player.
+                        float const dx = bot->GetPositionX() - target->GetPositionX();
+                        float const dy = bot->GetPositionY() - target->GetPositionY();
+                        float const distance = std::hypot(dx, dy);
+                        // Stop just inside the eye on the near side of the marked player.
+                        float const scale = distance > 4.0f ? 4.0f / distance : 1.0f;
+                        return ZulAmanGround(bot, boss, target->GetPositionX() + dx * scale,
+                            target->GetPositionY() + dy * scale, z, out);
                     }
-                    if (!AkilzonStormApproaching(fight.instance)) return false;
-                    auto const seat = std::find(members.begin(), members.end(), bot);
-                    if (seat == members.end()) return false;
-                    float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
-                    float const radius = 2.75f;
-                    return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
+                    return AkilzonStormSeat(bot, fight, out);
                 }
                 else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && ActiveBearCharge(charge))
                 {
@@ -1265,10 +1298,10 @@ namespace ai
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
                         && ActiveBearCharge(fight.instance->GetBearCharge());
-                for (Player* member : ZulAmanMembers(bot))
-                    if (member->HasAura(43648)) return member != bot;
+                if (Player* target = AkilzonStormTarget(fight.boss)) return target != bot;
                 PlayerbotAI* ai = bot->GetPlayerbotAI();
-                return AkilzonStormApproaching(fight.instance) && ai && !ai->IsCurrentHealUseful();
+                partypos::Slot seat;
+                return ai && !ai->IsCurrentHealUseful() && AkilzonStormSeat(bot, fight, seat);
             }
 
             inline bool TryNalorakkTankSwap(PlayerbotAI* ai)
@@ -1331,9 +1364,9 @@ namespace ai
                 }
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_AKILZON)
                 {
-                    for (Player* member : ZulAmanMembers(bot))
-                        if (member->HasAura(43648)) return member != bot;
-                    return AkilzonStormApproaching(zulaman.instance);
+                    if (AkilzonStormTarget(zulaman.boss)) return true;
+                    partypos::Slot slot;
+                    return AkilzonStormSeat(bot, zulaman, slot);
                 }
                 if (zulaman.boss)
                     return zulaman.boss->GetEntry() == NPC_NALORAKK;
