@@ -8395,11 +8395,6 @@ namespace ai
     }
     } // namespace (WarlockSacrificeActive)
 
-    bool InRangedDamageRange(PlayerbotAI* ai, float distance, std::initializer_list<char const*> spells)
-    {
-        return distance <= partypos::MaxSpellRange(ai, spells, 30.0f);
-    }
-
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -8421,7 +8416,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (!InRangedDamageRange(ai, RangedDistance(s), { "shadow bolt", "incinerate", "immolate" }))
+        if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, 30.0f))
             return State::Approach;
 
         // ④ 爆发：仇恨还有余量（贴着 0.95 上限跑）+ burst_interval 到
@@ -8590,7 +8585,7 @@ namespace ai
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
-        if (!InRangedDamageRange(ai, RangedDistance(s), { "shadow bolt", "corruption", "drain life", "unstable affliction" }))
+        if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, 30.0f))
             return State::Approach;
 
         // ④ 爆发：与毁灭同一份判据（仇恨贴着 0.95 上限跑 + burst_interval 到）
@@ -12400,7 +12395,7 @@ namespace ai
 
         ThreatLevel const threat = EvalThreat(m, s);
         int const refresh = int(TP(m, "refresh_dot", 1500.0));
-        bool const reach = InRangedDamageRange(ai, RangedDistance(s), { "starfire", "wrath", "moonfire", "insect swarm" });
+        bool const reach = RangedDistance(s) <= partypos::RangedRotationRange(s.bot, 30.0f);
         bool const burstWindow = (s.targetHp <= float(TP(m, "burst_hp", 20.0)));
 
         State st = State::Maintain;
@@ -18516,36 +18511,16 @@ namespace ai
                 priorityAdd=combat[i].priorityAdd;
                 inRangeOnly = combat[i].rangedAddsInRange && !melee;
             }
-        std::vector<std::pair<float,float>> attackRanges;
-        if (inRangeOnly)
-            for (auto const& known : bot->GetSpellMap())
-            {
-                if (known.second.state==PLAYERSPELL_REMOVED || known.second.disabled) continue;
-                SpellEntry const* spell=sServerFacade.LookupSpellInfo(known.first);
-                if (!spell || IsPassiveSpell(spell) || IsPositiveSpell(spell) || IsAreaOfEffectSpell(spell)
-                    || (!SpellHasDirectDamage(spell) && !SpellHasPeriodicDamage(spell))) continue;
-                SpellRangeEntry const* range=sServerFacade.LookupSpellRangeEntry(spell->rangeIndex);
-                if (!range || range->maxRange<=0 || (range->Flags & SPELL_RANGE_FLAG_MELEE)) continue;
-                float maximum=range->maxRange;
-                if (spell->HasAttribute(SPELL_ATTR_USES_RANGED_SLOT))
-                    if (Item* weapon=bot->GetWeaponForAttack(RANGED_ATTACK))
-                        maximum*=weapon->GetProto()->RangedModRange*.01f;
-                if (Player* owner=bot->GetSpellModOwner())
-                    owner->ApplySpellMod(spell->Id,SPELLMOD_RANGE,maximum);
-                attackRanges.emplace_back(range->minRange,maximum);
-            }
+        float const attackRange = inRangeOnly ? partypos::RangedRotationRange(bot, 0.0f) : 0.0f;
         auto reachable = [&](Unit* add)
         {
             if (aran && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
-            if (!bot->IsWithinLOSInMap(add,true)) return false;
-            // Range is per actor and per learned offensive spell. Do not select
-            // a distant add merely because another party member can reach it.
-            float const distance=bot->GetDistance(add);
-            for (auto const& range : attackRanges)
-                if (distance>=range.first && distance<=range.second) return true;
-            return false;
+            return attackRange > 0.0f
+                && bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) <= attackRange
+                && (bot->getClass() != CLASS_HUNTER || bot->GetDistance(add) >= 8.0f)
+                && bot->IsWithinLOSInMap(add, true);
         };
         auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId(),
             inRangeOnly ? bot->GetGUIDLow() : 0u);

@@ -1818,14 +1818,15 @@ namespace partypos
         return maximum > 0.0f ? maximum : fallback;
     }
 
+    // Position using sustained damage spells. Short finishers and optional fillers
+    // check their own range when cast and do not set the movement distance.
     inline float RangedRotationRange(Player* member, float fallback)
     {
         PlayerbotAI* ai = member->GetPlayerbotAI();
         switch (member->getClass())
         {
             case CLASS_PRIEST:
-                return MaxSpellRange(ai, { "mind flay", "mind blast", "shadow word: pain",
-                    "vampiric touch", "shadow word: death" }, fallback);
+                return MaxSpellRange(ai, { "mind flay" }, fallback);
             case CLASS_MAGE:
             {
                 int const spec = AiFactory::GetPlayerSpecTab(member);
@@ -1834,16 +1835,16 @@ namespace partypos
             case CLASS_WARLOCK:
             {
                 int const spec = AiFactory::GetPlayerSpecTab(member);
-                if (spec == 0)
-                    return MaxSpellRange(ai, { "shadow bolt", "corruption", "drain life", "unstable affliction" }, fallback);
-                return MaxSpellRange(ai, { "shadow bolt", "incinerate", "immolate" }, fallback);
+                if (spec != 2)
+                    return MaxSpellRange(ai, { "shadow bolt", "drain life" }, fallback);
+                return MaxSpellRange(ai, { "shadow bolt", "incinerate" }, fallback);
             }
             case CLASS_SHAMAN:
-                return MaxSpellRange(ai, { "lightning bolt", "chain lightning" }, fallback);
+                return MaxSpellRange(ai, { "lightning bolt" }, fallback);
             case CLASS_DRUID:
-                return MaxSpellRange(ai, { "starfire", "wrath", "moonfire", "insect swarm" }, fallback);
+                return MaxSpellRange(ai, { "starfire", "wrath" }, fallback);
             case CLASS_HUNTER:
-                return MaxSpellRange(ai, { "auto shot", "steady shot", "arcane shot", "multi-shot" }, fallback);
+                return MaxSpellRange(ai, { "auto shot", "steady shot" }, fallback);
             default:
                 return fallback;
         }
@@ -1854,46 +1855,21 @@ namespace partypos
     {
         if (role == ROLE_MELEE || role == ROLE_TANK)
             return member->GetCombinedCombatReach(target, true);
+        if (role != ROLE_HEALER)
+            return RangedRotationRange(member, 30.0f);
         char const* spell = nullptr;
-        int const spec = AiFactory::GetPlayerSpecTab(member);
-        if (role == ROLE_HEALER)
+        switch (member->getClass())
         {
-            switch (member->getClass())
-            {
-                case CLASS_PRIEST: spell = "flash heal"; break;
-                case CLASS_PALADIN: spell = "flash of light"; break;
-                case CLASS_SHAMAN: spell = "healing wave"; break;
-                case CLASS_DRUID: spell = "healing touch"; break;
-            }
-        }
-        else
-        {
-            switch (member->getClass())
-            {
-                case CLASS_PRIEST: spell = "mind flay"; break;
-                case CLASS_MAGE: spell = spec == 0 ? "arcane blast" : spec == 1 ? "fireball" : "frostbolt"; break;
-                case CLASS_WARLOCK: spell = "shadow bolt"; break;
-                case CLASS_SHAMAN: spell = "lightning bolt"; break;
-                case CLASS_DRUID: spell = "wrath"; break;
-                case CLASS_HUNTER: spell = "steady shot"; break;
-            }
+            case CLASS_PRIEST: spell = "flash heal"; break;
+            case CLASS_PALADIN: spell = "flash of light"; break;
+            case CLASS_SHAMAN: spell = "healing wave"; break;
+            case CLASS_DRUID: spell = "healing touch"; break;
         }
         float maximum = 0.0f;
         PlayerbotAI* ai = member->GetPlayerbotAI();
         if (!(spell && ai && ai->GetSpellRange(spell, &maximum) && maximum > 0.0f))
             maximum = 30.0f;
-        if (member->getClass() == CLASS_WARLOCK)
-        {
-            // The filler may have less reach than Shadow Bolt's talented range.
-            for (char const* needed : { spec == 0 ? "drain life" : "shadow bolt",
-                spec == 2 ? "immolate" : "corruption", spec == 2 ? "incinerate" : "shadow bolt" })
-            {
-                float range = 0.0f;
-                if (ai && ai->GetSpellRange(needed, &range) && range > 0.0f)
-                    maximum = std::min(maximum, range);
-            }
-        }
-        if (capSupport && (role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK))
+        if (capSupport)
             return std::min(35.0f, std::max(0.0f, maximum - 0.75f));
         return maximum;
     }

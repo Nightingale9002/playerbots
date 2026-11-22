@@ -3037,19 +3037,12 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         if (bot->HasAura(29768)) return false;
         bool const ranged = ai->IsRanged(bot) && !PlayerbotAI::IsTank(bot);
         float attackRange = std::max(8.0f, distance);
-        char const* primary = nullptr;
-        switch (bot->getClass())
+        if (ranged && !PlayerbotAI::IsHeal(bot))
         {
-            case CLASS_WARLOCK: primary = "shadow bolt"; break;
-            case CLASS_MAGE: primary = "frostbolt"; break;
-            case CLASS_PRIEST: primary = "mind flay"; break;
-            case CLASS_DRUID: if (ranged) primary = "wrath"; break;
-            case CLASS_SHAMAN: if (ranged) primary = "lightning bolt"; break;
-            case CLASS_HUNTER: primary = "auto shot"; break;
+            float const spellRange = partypos::RangedRotationRange(bot, 0.0f);
+            if (spellRange > 0.0f)
+                attackRange = std::max(8.0f, spellRange - 0.75f);
         }
-        float spellRange = 0.0f;
-        if (primary && ai->GetSpellRange(primary, &spellRange) && spellRange > 0.0f)
-            attackRange = std::min(attackRange, std::max(8.0f, spellRange - 0.75f));
         float const maximum = ranged ? attackRange + bounds
             : bot->GetCombinedCombatReach(target, true) * 0.9f;
         float const minimum = bot->getClass() == CLASS_HUNTER ? 8.75f + bounds : 0.0f;

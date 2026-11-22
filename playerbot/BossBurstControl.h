@@ -30,7 +30,7 @@ namespace ai { namespace bossburst {
             || !bot->IsWithinLOSInMap(flare, true)) return false;
         if (melee) return bot->CanReachWithMeleeAttack(flare);
         return (bot->getClass() != CLASS_HUNTER || bot->GetDistance(flare) >= 8.0f)
-            && std::sqrt(bot->GetDistance(flare, true, DIST_CALC_NONE))
+            && bot->GetDistance(flare, true, DIST_CALC_COMBAT_REACH)
                 <= partypos::UsableCombatRange(bot, flare, partypos::ROLE_RANGED);
     }
     inline bool CuratorBurnPhase(Player* bot, Unit* boss)
