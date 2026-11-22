@@ -503,7 +503,6 @@ namespace
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
-        uint32 shFireCombatAt = 0;
         uint32 bossPullPumpLogAt = 0;
         bool openingHoldThisTick = false;
         ObjectGuid bossPullAdmitted;
@@ -5362,7 +5361,6 @@ namespace ai
             m->shTotemThreatMap = m->shTotemThreatInstance = 0;
             m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
             m->shEarthRescue = m->shFireBurst = false;
-            m->shFireCombatAt = 0;
             m->twistPhase = 0;
             m->twistNextAt = 0;
             m->lastShLog = 0;
@@ -10143,10 +10141,6 @@ namespace ai
         m->shTotemThreatInstance = bot->GetInstanceId();
         m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
         m->shEarthRescue = m->shFireBurst = false;
-        if (!bot->IsInCombat())
-            m->shFireCombatAt = 0;
-        else if (!m->shFireCombatAt)
-            m->shFireCombatAt = now;
         if (!bot->IsInCombat() && !s.target) return;
         struct FearData
         {
@@ -10227,7 +10221,7 @@ namespace ai
             if (inParty && !PlayerbotAI::IsTank(member) && member->GetHealthPercent() <= 50.0f
                 && !partypos::IsBossLike(foe)) m->shEarthRescue = true;
         }
-        if (fireTarget && m->shFireCombatAt && WorldTimer::getMSTimeDiff(m->shFireCombatAt, now) >= 8000)
+        if (fireTarget && bot->IsInCombat())
         {
             bool const burst = partypos::IsBossLike(fireTarget)
                 && (bot->HasAura(2825) || bot->HasAura(32182) || fireTarget->GetHealthPercent() <= BurstHp(m));
