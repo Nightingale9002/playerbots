@@ -977,8 +977,9 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         if (mode == "stop") { Cleanup(bot); return "mechanic fixture cleaned"; }
         if (mode == "stopgroup" || mode == "resetgroup")
         {
+            uint32 const expected = (bot->GetMapId() == 532 || bot->GetMapId() == 568) ? 10u : 5u;
             auto root = Probes().find(bot->GetGUIDLow());
-            if (root == Probes().end() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != (bot->GetMapId() == 532 ? 10u : 5u))
+            if (root == Probes().end() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != expected)
                 return "boss scene stop/reset requires its complete tracked party";
             ObjectGuid const bossGuid = root->second.boss;
             std::vector<std::pair<Player*, Probe>> members;
@@ -991,10 +992,10 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 auto p = Probes().find(member->GetGUIDLow());
                 if (p == Probes().end() || p->second.boss != bossGuid) return "boss scene stop/reset refuses mixed or untracked party";
                 if (mode == "resetgroup" && (!member->IsAlive() || !member->IsInMap(bot)))
-                    return "boss scene reset requires five alive members here; no silent fixture resurrection";
+                    return "boss scene reset requires all tracked members alive in this instance";
                 members.push_back({member, p->second});
             }
-            if (members.size() != (bot->GetMapId() == 532 ? 10u : 5u)) return "boss scene stop/reset needs all actual members";
+            if (members.size() != expected) return "boss scene stop/reset needs all actual members";
             for (auto const& member : members)
             {
                 Cleanup(member.first);
@@ -1006,7 +1007,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                         return "boss scene reset core teleport refused";
                 }
             }
-            sLog.outError("[BOSS-SCENE-RESET] leader=%u members=5 reset=%u resurrected=0", bot->GetGUIDLow(), uint32(mode == "resetgroup"));
+            sLog.outError("[BOSS-SCENE-RESET] leader=%u members=%u reset=%u resurrected=0",
+                bot->GetGUIDLow(), expected, uint32(mode == "resetgroup"));
             return mode == "resetgroup" ? "boss scene reset ready after teleport acknowledgments" : "boss scene party stopped";
         }
         if (mode == "room" || mode == "gather" || mode == "roomkeep" || mode == "roomkeepwide" || mode == "roomauditwide")
