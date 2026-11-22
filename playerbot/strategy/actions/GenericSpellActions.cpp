@@ -1,7 +1,9 @@
 
 #include "playerbot/playerbot.h"
 #include "GenericActions.h"
+#include "ReachTargetActions.h"
 #include "UseItemAction.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
 
@@ -145,14 +147,20 @@ bool CastSpellAction::isPossible()
 	return ai->CanCastSpell(spellName, spellTarget, 0, nullptr, true);
 }
 
+bool ResurrectPartyMemberAction::isUseful()
+{
+    Unit* target = GetTarget();
+    return !bot->IsInCombat() && target && target->IsInWorld() && bot->IsInMap(target)
+        && target->GetDeathState() == CORPSE && (!ai->IsInVehicle() || ai->IsInVehicle(false, false, true))
+        && AI_VALUE2(bool, "spell cast useful", GetSpellName());
+}
+
 bool ResurrectPartyMemberAction::isPossible()
 {
-    if (!bot->IsMounted())
-        return CastSpellAction::isPossible();
     Unit* target = GetTarget();
-    // A mount is a removable prerequisite, not a reason to discard resurrection.
-    // All normal range, combat, mana, cooldown and spell checks remain enabled.
-    return target && ai->CanCastSpell(GetSpellName(), target, 0, nullptr, false, false, true);
+    // Check actual LOS here, after the engine has had a chance to run the reach prerequisite.
+    return target && bot->IsWithinLOSInMap(target)
+        && ai->CanCastSpell(GetSpellName(), target, 0, nullptr, false, false, true);
 }
 
 bool ResurrectPartyMemberAction::Execute(Event& event)
@@ -160,6 +168,26 @@ bool ResurrectPartyMemberAction::Execute(Event& event)
     if (bot->IsMounted())
         ai->Unmount();
     return CastSpellAction::Execute(event);
+}
+
+bool ReachPartyMemberToResurrectAction::Execute(Event& event)
+{
+    Unit* target = GetTarget();
+    if (bot->IsInCombat() || !target || !target->IsInWorld() || !bot->IsInMap(target)
+        || target->GetDeathState() != CORPSE || !ai->CanMove())
+        return false;
+
+    float maximum = 0.0f;
+    if (!ai->GetSpellRange(GetSpellName(), &maximum, nullptr, target) || maximum <= 0.0f)
+        return false;
+
+    float x, y, z;
+    if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, std::max(0.0f, maximum - 0.5f),
+        x, y, z, false, true))
+        return false;
+
+    return bot->GetDistance(x, y, z, DIST_CALC_NONE) > 0.25f
+        && MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
 }
 
 bool CastSpellAction::isUseful()

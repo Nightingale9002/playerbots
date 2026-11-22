@@ -1117,7 +1117,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
 bool PlayerbotAI::CanMoveDuringFsmCast()
 {
-    if (!bot->IsNonMeleeSpellCasted(false, false, true) || !dpsfsm::OwnsMaintenance(this))
+    if (!IsResurrectingPartyMember()
+        && (!bot->IsNonMeleeSpellCasted(false, false, true) || !dpsfsm::OwnsMaintenance(this)))
         return true;
     Reaction const* reaction = reactionEngine ? reactionEngine->GetReaction() : nullptr;
     return reaction && reaction->ShouldInterruptMovement();
@@ -2224,6 +2225,10 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             }
         }
     }
+
+    // Let the active resurrection finish before resuming ordinary buffs and travel.
+    if (IsResurrectingPartyMember())
+        return;
 
     // [2026-10-29 站长口径] DPS 技能释放状态机：开启时先由状态机决策本 GCD 的施法，
     //   再走原引擎（其他动作/走位/打断保持不动）。默认关。
@@ -3648,7 +3653,8 @@ void PlayerbotAI::ReInitCurrentEngine()
     //   （观感就是"治疗自己打断自己、加不上血"）。
     //   注意：这**不影响**预读打断 —— 那是由策略 HealInterruptStrategy + HealTargetFullHealthTrigger
     //   主动判定的（目标已满 / 这一发只会溢出），优先级和判据都不动。
-    InterruptSpell(true, /*keepUsefulHeals*/ true);
+    if (!IsResurrectingPartyMember())
+        InterruptSpell(true, /*keepUsefulHeals*/ true);
     currentEngine->Init();
 }
 
@@ -7095,6 +7101,22 @@ void PlayerbotAI::WaitForSpellCast(Spell *spell)
 bool PlayerbotAI::IsOpeningPrecast()
 {
     return dpsfsm::IsOpeningHealCast(bot);
+}
+
+bool PlayerbotAI::IsResurrectingPartyMember()
+{
+    if (bot->IsInCombat() || !bot->GetGroup())
+        return false;
+    Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!spell || spell->getState() == SPELL_STATE_FINISHED)
+        return false;
+    for (uint32 effect : spell->m_spellInfo->Effect)
+        if (effect == SPELL_EFFECT_RESURRECT || effect == SPELL_EFFECT_RESURRECT_NEW)
+        {
+            Unit* target = GetUnit(spell->m_targets.getUnitTargetGuid());
+            return target && bot->IsInGroup(target) && target->IsInMap(bot) && target->GetDeathState() == CORPSE;
+        }
+    return false;
 }
 
 bool PlayerbotAI::IsCurrentHealUseful()

@@ -228,6 +228,14 @@ namespace ai
         virtual std::string GetTargetName() override { return "party member to heal"; }
     };
 
+    class ReachPartyMemberToResurrectAction : public ReachTargetAction
+    {
+    public:
+        ReachPartyMemberToResurrectAction(PlayerbotAI* ai) : ReachTargetAction(ai, "reach party member to resurrect") {}
+        bool Execute(Event& event) override;
+        std::string GetTargetName() override { return "party member to resurrect"; }
+    };
+
     class ReachPartyMemberForTotemAction : public ReachTargetAction
     {
     public:

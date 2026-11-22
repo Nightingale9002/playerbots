@@ -565,6 +565,7 @@ public:
     void InterruptSpell(bool withMeleeAndAuto = true, bool keepUsefulHeals = false);
     // 当前正在读的治疗是否仍然有用（目标未满血且这一发不会完全溢出）
     bool IsCurrentHealUseful();
+    bool IsResurrectingPartyMember();
     // [2026-11-08] 当前这一发是不是 FSM 的开场预读（满血目标、pull/接战信号触发）。
     //   旧引擎的满血打断触发器必须放行它，取消时机由 FSM 的落地前判定统一处理。
     bool IsOpeningPrecast();

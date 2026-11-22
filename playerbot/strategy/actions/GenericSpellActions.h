@@ -263,12 +263,13 @@ namespace ai
 	{
 	public:
 		ResurrectPartyMemberAction(PlayerbotAI* ai, std::string spell) : CastSpellAction(ai, spell) {}
+        bool isUseful() override;
         bool isPossible() override;
         bool Execute(Event& event) override;
 		
     protected:
         virtual std::string GetTargetName() override { return "party member to resurrect"; }
-        virtual std::string GetReachActionName() override { return "reach party member to heal"; }
+        virtual std::string GetReachActionName() override { return "reach party member to resurrect"; }
 	};
     //---------------------------------------------------------------------------------------------------------------------
 
