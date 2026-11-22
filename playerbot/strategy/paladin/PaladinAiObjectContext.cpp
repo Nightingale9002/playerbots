@@ -28,7 +28,7 @@ namespace ai
 #endif
 #ifdef MANGOSBOT_ONE
                     if (ai->HasSpell(31935))
-                        return new PullStrategy(ai, "avenger's shield", "seal of wisdom"); 
+                        return new PullStrategy(ai, "avenger's shield");
                     else
                         return new PullStrategy(ai, "judgement", "seal of righteousness");
 #endif

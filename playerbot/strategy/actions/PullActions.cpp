@@ -505,6 +505,13 @@ bool PullAction::Execute(Event& event)
                 // Admission remains live until the native action, not just RequestPull.
                 if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
                     return false;
+                if (manual)
+                {
+                    if (!bot->IsStandState())
+                        bot->SetStandState(UNIT_STAND_STATE_STAND);
+                    if (!bot->HasInArc(target))
+                        sServerFacade.SetFacingTo(bot, target);
+                }
                 SET_AI_VALUE(ObjectGuid, "current target", GetTarget()->GetObjectGuid());
                 uint64 const primaryCall = ai->TracePullAdmission("native-primary-call", target);
                 bool pulled = ai->DoSpecificAction(actionName, event, true);
