@@ -2,6 +2,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
+#include "playerbot/strategy/paladin/PaladinActions.h"
 #include "Movement/MoveSplineInit.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -14096,6 +14097,7 @@ namespace ai
     }
 
     // Prep：没人需要治疗时补自身/团队 buff（低优先，绝不抢治疗的 GCD）。
+#ifndef MANGOSBOT_ONE
     // [2026-11-17 站长口径] **骑士祝福按职责重新分配**：给每个人一个对他真有用的祝福。
     //   坦克 → 庇护（学会就优先）/ 王者；治疗 → 智慧；近战 → 力量；远程法系 → 智慧。
     //   每人只补"缺的那一个"；一次 tick 只发一个（占一个 GCD）。
@@ -14117,6 +14119,7 @@ namespace ai
         return firstKnown({ "blessing of wisdom", "blessing of kings" });
     }
 
+#endif
     static bool PalAssignBlessing(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -14124,6 +14127,12 @@ namespace ai
             return false;
         if (TP(m, "pal_blessings", 1.0) < 1.0)
             return false;
+#ifdef MANGOSBOT_ONE
+        for (auto const& cast : ai::PlanPaladinBlessings(ai))
+            for (char const* name : { cast.greaterSpell, cast.spell })
+                if (name && ai->CanCastSpell(name, cast.target, 0) && TryCast(ai, m, s, name, cast.target))
+                    return true;
+#else
         Group* group = bot->GetGroup();
         if (!group)
             return false;
@@ -14166,12 +14175,12 @@ namespace ai
             if (TryCast(ai, m, s, want, member))
                 return true;
         }
+#endif
         return false;
     }
 
     static bool HealPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg)
     {
-        // [2026-11-17 站长口径] 骑士祝福重新分配（坦克庇护 / 治疗智慧 / 近战力量 / 法系智慧）。
         if (s.bot->getClass() == CLASS_PALADIN && PalAssignBlessing(ai, m, s))
         {
             m->state = State::Prep;
@@ -14196,7 +14205,11 @@ namespace ai
                 return true;
             }
         }
-        if (cfg->selfBuffA && AuraStacks(ai, s.bot, m, cfg->selfBuffA, s.bot) == 0)
+        if (cfg->selfBuffA
+#ifdef MANGOSBOT_ONE
+            && s.bot->getClass() != CLASS_PALADIN
+#endif
+            && AuraStacks(ai, s.bot, m, cfg->selfBuffA, s.bot) == 0)
         {
             if (TryCastSelf(ai, m, s, cfg->selfBuffA))
             {
@@ -17162,6 +17175,10 @@ namespace ai
                     return TickResult::Acted;
                 else if (!learned("devotion aura"))
                     prepLog("devotion aura", "notlearned");
+#ifdef MANGOSBOT_ONE
+                if ((!inCombat || !bot->GetGroup()) && PalAssignBlessing(ai, m, s))
+                    return TickResult::Acted;
+#else
                 char const* const blessing = (m->spec == Spec::Holy)
                     ? "blessing of wisdom" : "blessing of might";
                 if (bot->GetGroup() && !inCombat)
@@ -17171,6 +17188,7 @@ namespace ai
                 }
                 else if (prepBuff(blessing))
                     return TickResult::Acted;
+#endif
                 break;
             }
 

@@ -1201,20 +1201,8 @@ void PaladinBlessingPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
 void PaladinBlessingPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode(
-        "greater blessing on party",
-        NextAction::array(0, new NextAction("pve greater blessing on party", ACTION_NORMAL + 3), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "blessing on party",
-        NextAction::array(0, new NextAction("pve blessing on party", ACTION_NORMAL + 2), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "greater blessing",
-        NextAction::array(0, new NextAction("pve greater blessing", ACTION_NORMAL + 1), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "blessing",
-        NextAction::array(0, new NextAction("pve blessing", ACTION_NORMAL), NULL)));
+        "often",
+        NextAction::array(0, new NextAction("assign paladin blessing", ACTION_NORMAL + 2), NULL)));
 }
 
 void PaladinBlessingRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1225,20 +1213,8 @@ void PaladinBlessingRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& tr
 void PaladinBlessingRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode(
-        "greater blessing on party",
-        NextAction::array(0, new NextAction("raid greater blessing on party", ACTION_NORMAL + 3), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "blessing on party",
-        NextAction::array(0, new NextAction("raid blessing on party", ACTION_NORMAL + 2), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "greater blessing",
-        NextAction::array(0, new NextAction("raid greater blessing", ACTION_NORMAL + 1), NULL)));
-
-    triggers.push_back(new TriggerNode(
-        "blessing",
-        NextAction::array(0, new NextAction("raid blessing", ACTION_NORMAL), NULL)));
+        "often",
+        NextAction::array(0, new NextAction("assign paladin blessing", ACTION_NORMAL + 2), NULL)));
 }
 
 #endif

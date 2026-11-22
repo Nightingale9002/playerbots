@@ -379,6 +379,9 @@ namespace ai
                 creators["purify poison on party"] = [](PlayerbotAI* ai) { return new CastPurifyPoisonOnPartyAction(ai); };
                 creators["purify disease on party"] = [](PlayerbotAI* ai) { return new CastPurifyDiseaseOnPartyAction(ai); };
                 creators["seal of wisdom"] = [](PlayerbotAI* ai) { return new CastSealOfWisdomAction(ai); };
+#ifdef MANGOSBOT_ONE
+                creators["assign paladin blessing"] = [](PlayerbotAI* ai) { return new AssignPaladinBlessingAction(ai); };
+#endif
                 creators["seal of justice"] = [](PlayerbotAI* ai) { return new CastSealOfJusticeAction(ai); };
                 creators["seal of righteousness"] = [](PlayerbotAI* ai) { return new CastSealOfRighteousnessAction(ai); };
                 creators["flash of light"] = [](PlayerbotAI* ai) { return new CastFlashOfLightAction(ai); };

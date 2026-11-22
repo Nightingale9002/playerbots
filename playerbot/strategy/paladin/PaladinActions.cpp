@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PaladinActions.h"
+#include <array>
 
 using namespace ai;
 
@@ -24,6 +25,187 @@ namespace
         return false;
     }
 }
+
+#ifdef MANGOSBOT_ONE
+namespace
+{
+    enum Blessing : uint8 { Sanctuary, Salvation, Wisdom, Kings, Might, BlessingCount };
+    struct BlessingSpells { char const* normal; char const* greater; };
+    constexpr BlessingSpells blessingSpells[] = {
+        { "blessing of sanctuary", "greater blessing of sanctuary" },
+        { "blessing of salvation", "greater blessing of salvation" },
+        { "blessing of wisdom", "greater blessing of wisdom" },
+        { "blessing of kings", "greater blessing of kings" },
+        { "blessing of might", "greater blessing of might" }
+    };
+
+    std::array<Blessing, 3> BlessingPriorities(PlayerbotAI* ai, Player* member)
+    {
+        bool const physical = member->getClass() == CLASS_HUNTER || ai->IsMelee(member);
+        if (ai->IsTank(member))
+            return { Sanctuary, Kings, physical ? Might : Wisdom };
+        if (ai->IsHeal(member))
+            return { Wisdom, Kings, BlessingCount };
+        return { Salvation, Kings, physical ? Might : Wisdom };
+    }
+
+    struct BlessingCaster
+    {
+        Player* player;
+        std::array<float, BlessingCount> range;
+    };
+
+    bool CanBless(BlessingCaster const& caster, Player* member, Blessing blessing)
+    {
+        float const range = caster.range[blessing];
+        return range > 0.0f && (caster.player == member
+            || (caster.player->IsInMap(member) && caster.player->IsWithinLOSInMap(member)
+                && caster.player->GetDistance(member, true, DIST_CALC_COMBAT_REACH) <= range));
+    }
+
+    struct BlessingAssignment
+    {
+        std::array<Player*, 3> casters{};
+        int retained = -1;
+    };
+
+    // Each paladin can supply one blessing per recipient. Optimize the first,
+    // second and third slots in that order, then preserve existing assignments.
+    BlessingAssignment AssignBlessings(std::vector<BlessingCaster> const& casters, Player* member,
+        std::array<Blessing, 3> const& priorities, std::array<ObjectGuid, 3> const& existing)
+    {
+        std::array<BlessingAssignment, 8> plans{};
+        unsigned provided = 0;
+        for (unsigned i = 0; i < priorities.size(); ++i)
+            if (existing[i] && std::none_of(casters.begin(), casters.end(), [&](BlessingCaster const& caster)
+                { return caster.player->GetObjectGuid() == existing[i] && CanBless(caster, member, priorities[i]); }))
+                provided |= 4u >> i;
+        plans[provided].retained = 0;
+        for (auto const& caster : casters)
+        {
+            auto next = plans;
+            std::array<bool, 3> usable{};
+            for (unsigned i = 0; i < priorities.size(); ++i)
+                usable[i] = priorities[i] != BlessingCount && CanBless(caster, member, priorities[i]);
+            for (unsigned mask = 0; mask < plans.size(); ++mask)
+            {
+                if (plans[mask].retained < 0)
+                    continue;
+                for (unsigned i = 0; i < priorities.size(); ++i)
+                {
+                    unsigned const bit = 4u >> i;
+                    if ((mask & bit) || !usable[i])
+                        continue;
+                    int const retained = plans[mask].retained + (existing[i] == caster.player->GetObjectGuid());
+                    if (retained <= next[mask | bit].retained)
+                        continue;
+                    next[mask | bit] = plans[mask];
+                    next[mask | bit].casters[i] = caster.player;
+                    next[mask | bit].retained = retained;
+                }
+            }
+            plans = next;
+        }
+        return *std::find_if(plans.rbegin(), plans.rend(), [](BlessingAssignment const& plan) { return plan.retained >= 0; });
+    }
+}
+
+std::vector<PaladinBlessingCast> ai::PlanPaladinBlessings(PlayerbotAI* ai)
+{
+    Player* bot = ai->GetBot();
+    if (!bot->IsAlive() || !bot->IsInWorld())
+        return {};
+    std::vector<Player*> members{bot};
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member != bot && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot))
+                members.push_back(member);
+        }
+    std::sort(members.begin(), members.end(), [](Player* a, Player* b) { return a->GetGUIDLow() < b->GetGUIDLow(); });
+    std::vector<BlessingCaster> casters;
+    for (Player* member : members)
+        if (PlayerbotAI* other = member->GetPlayerbotAI(); other && !other->IsRealPlayer() && member->getClass() == CLASS_PALADIN)
+        {
+            BlessingCaster caster{member, {}};
+            bool const reagents = member->HasItemCount(21177, 1);
+            for (unsigned i = 0; i < BlessingCount; ++i)
+            {
+                float greaterRange = 0.0f;
+                other->GetSpellRange(blessingSpells[i].normal, &caster.range[i]);
+                if (reagents && other->GetSpellRange(blessingSpells[i].greater, &greaterRange))
+                    caster.range[i] = std::max(caster.range[i], greaterRange);
+            }
+            casters.push_back(caster);
+        }
+
+    struct Recipient
+    {
+        Player* member;
+        std::array<Blessing, 3> priorities;
+        std::array<ObjectGuid, 3> existing{};
+        BlessingAssignment plan;
+    };
+    std::vector<Recipient> recipients;
+    for (Player* member : members)
+    {
+        Recipient entry{member, BlessingPriorities(ai, member), {}, {}};
+        for (unsigned i = 0; i < entry.priorities.size(); ++i)
+            if (entry.priorities[i] != BlessingCount)
+            {
+                auto const& spells = blessingSpells[entry.priorities[i]];
+                Aura* aura = ai->GetAura(spells.greater, member);
+                if (!aura)
+                    aura = ai->GetAura(spells.normal, member);
+                if (aura)
+                    entry.existing[i] = aura->GetCasterGuid();
+            }
+        entry.plan = AssignBlessings(casters, member, entry.priorities, entry.existing);
+        recipients.push_back(entry);
+    }
+
+    std::vector<PaladinBlessingCast> result;
+    for (unsigned i = 0; i < 3; ++i)
+        for (Recipient const& entry : recipients)
+        {
+            if (entry.plan.casters[i] != bot || entry.existing[i] == bot->GetObjectGuid())
+                continue;
+            Blessing const blessing = entry.priorities[i];
+            // Greater blessings can replace this caster's blessing on every
+            // member of the target's class, including other subgroups.
+            bool const classAgrees = std::all_of(recipients.begin(), recipients.end(), [&](Recipient const& other)
+            {
+                if (other.member->getClass() != entry.member->getClass())
+                    return true;
+                for (unsigned j = 0; j < other.priorities.size(); ++j)
+                    if (other.priorities[j] == blessing && other.plan.casters[j] == bot)
+                        return true;
+                return false;
+            });
+            result.push_back({entry.member, blessingSpells[blessing].normal,
+                classAgrees ? blessingSpells[blessing].greater : nullptr});
+        }
+    return result;
+}
+
+bool AssignPaladinBlessingAction::isPossible()
+{
+    for (auto const& cast : PlanPaladinBlessings(ai))
+    {
+        recipient = cast.target;
+        for (char const* name : { cast.greaterSpell, cast.spell })
+            if (name && ai->CanCastSpell(name, recipient, 0))
+            {
+                SetSpellName(name, "spell id", true);
+                if (CastSpellAction::isPossible())
+                    return true;
+            }
+    }
+    recipient = nullptr;
+    return false;
+}
+#endif
 
 bool CastDivineShieldAction::isUseful()
 {

@@ -3,6 +3,29 @@
 
 namespace ai
 {
+#ifdef MANGOSBOT_ONE
+    struct PaladinBlessingCast
+    {
+        Player* target;
+        char const* spell;
+        char const* greaterSpell;
+    };
+
+    std::vector<PaladinBlessingCast> PlanPaladinBlessings(PlayerbotAI* ai);
+
+    class AssignPaladinBlessingAction : public CastSpellAction
+    {
+    public:
+        AssignPaladinBlessingAction(PlayerbotAI* ai) : CastSpellAction(ai, "assign paladin blessing") {}
+        bool isPossible() override;
+        bool isUseful() override { return true; }
+        Unit* GetTarget() override { return recipient; }
+
+    private:
+        Player* recipient = nullptr;
+    };
+#endif
+
 	// seals
 	BUFF_ACTION(CastSealOfRighteousnessAction, "seal of righteousness");
 	BUFF_ACTION(CastSealOfJusticeAction, "seal of justice");
