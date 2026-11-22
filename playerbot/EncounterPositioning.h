@@ -1,6 +1,7 @@
 #pragma once
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
+#include "playerbot/JanalaiTactics.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -1051,9 +1052,10 @@ namespace ai
                     return {};
                 auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
                 if (!instance) return {};
-                for (uint32 entry : {uint32(NPC_AKILZON), uint32(NPC_NALORAKK)})
+                for (uint32 entry : {uint32(NPC_AKILZON), uint32(NPC_NALORAKK), uint32(NPC_JANALAI)})
                 {
-                    uint32 const type = entry == NPC_AKILZON ? TYPE_AKILZON : TYPE_NALORAKK;
+                    uint32 const type = entry == NPC_AKILZON ? TYPE_AKILZON
+                        : entry == NPC_NALORAKK ? TYPE_NALORAKK : TYPE_JANALAI;
                     if (instance->GetData(type) != IN_PROGRESS) continue;
                     Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
                     if (partypos::EngagedByParty(bot, boss) && bot->GetDistance(boss) < 65.0f)
@@ -1091,7 +1093,8 @@ namespace ai
             inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out)
             {
                 if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
-                    || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f))
+                    || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f)
+                    || (boss->GetEntry() == NPC_JANALAI && (x < -56.0f || x > -9.0f)))
                     return false;
                 float const floor = z;
                 bot->UpdateGroundPositionZ(x, y, z);
@@ -1127,11 +1130,21 @@ namespace ai
                 return best;
             }
 
+            inline bool JanalaiRingActive(Player* bot, Creature* boss)
+            {
+                if (PlayerbotAI::IsTank(bot)) return false;
+                Unit* target = bot->GetVictim();
+                return partypos::RoleOf(bot, boss) != partypos::ROLE_MELEE || !target
+                    || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
+            }
+
             inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
             {
                 Creature* boss = fight.boss;
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
+                bool const dragonhawk = boss->GetEntry() == NPC_JANALAI;
+                if (dragonhawk && !JanalaiRingActive(bot, boss)) return false;
                 bool const tank = PlayerbotAI::IsTank(bot);
                 bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
                 float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
@@ -1145,7 +1158,7 @@ namespace ai
                         return ZulAmanGround(bot, boss, member->GetPositionX(), member->GetPositionY(), z, out);
                     }
                 }
-                else if (auto const& charge = fight.instance->GetBearCharge(); ActiveBearCharge(charge))
+                else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && ActiveBearCharge(charge))
                 {
                     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
                     if (melee && !tank && charge.target != bot->GetObjectGuid())
@@ -1187,15 +1200,16 @@ namespace ai
                 auto const seat = std::find(members.begin(), members.end(), bot);
                 if (seat == members.end()) return false;
                 float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
-                float const arc = eagle && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
-                float const angle = front + float(M_PI) + (fraction - 0.5f) * arc;
+                float const arc = (eagle || dragonhawk) && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
+                float const angle = (dragonhawk && !melee ? 0.0f : front) + float(M_PI) + (fraction - 0.5f) * arc;
                 float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-                    : ((eagle && fight.instance->HasAkilzonRain()) ? 11.0f : 21.0f);
+                    : dragonhawk ? 16.0f : (eagle && fight.instance->HasAkilzonRain() ? 11.0f : 21.0f);
                 return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
             }
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
+                if (fight.boss->GetEntry() == NPC_JANALAI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
                         && ActiveBearCharge(fight.instance->GetBearCharge());
@@ -1255,6 +1269,8 @@ namespace ai
             inline bool MechanicActive(Player* bot)
             {
                 auto const zulaman = FindZulAmanFight(bot);
+                if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+                    return JanalaiRingActive(bot, zulaman.boss);
                 if (zulaman.boss)
                     return zulaman.boss->GetEntry() == NPC_NALORAKK || !PlayerbotAI::IsTank(bot)
                         || zulaman.instance->HasAkilzonRain() || ZulAmanMayInterrupt(bot, zulaman);

@@ -1,6 +1,7 @@
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
+#include "playerbot/JanalaiTactics.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -1070,6 +1071,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    if (!janalai::AllowsTarget(bot, target)) return false;
     if (target->GetMapId() == 568 && target->GetEntry() == 24858)
     {
         uint8 const playerClass = bot->getClass();
@@ -1093,6 +1095,11 @@ bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
     if (target->GetMapId() == 568 && target->GetEntry() == 24858) return true;
+    if (target->GetMapId() == 568 && janalai::IsHatcher(target))
+    {
+        auto* instance = dynamic_cast<instance_zulaman*>(target->GetMap()->GetInstanceData());
+        if (instance && instance->GetData(TYPE_JANALAI) == IN_PROGRESS) return true;
+    }
     if (encountertactics::IgnoresThreat(target)) return true;
     // Same refresh and authoritative snapshot as signed target priority.
     PriorityTargetRank(target);
@@ -1357,6 +1364,9 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
 int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
     if (!AllowsTarget(target, bot)) return -1;
+    if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
+        && janalai::ActiveInstance(bot))
+        return 5;
     return PriorityTargetRank(target);
 }
 

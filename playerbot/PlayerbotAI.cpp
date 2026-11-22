@@ -2,6 +2,7 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/JanalaiSlows.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
@@ -3545,6 +3546,12 @@ void PlayerbotAI::DoNextAction(bool min)
 
     if (bot->GetMapId() == 568 && ai::encounterposition::mechanics::TryNalorakkTankSwap(this))
         return;
+    if (auto* instance = ai::janalai::ActiveInstance(bot); instance
+        && (PlayerbotAI::IsTank(bot) || bot->getClass() == CLASS_MAGE || bot->getClass() == CLASS_HUNTER))
+    {
+        auto const adds = ai::janalai::Hatchlings(bot);
+        if (ai::janalai::TryPickup(this, instance, adds) || ai::janalai::TryAreaSlow(this, adds)) return;
+    }
 
     currentEngine->DoNextAction(NULL, 0, (minimal || min), bot->IsTaxiFlying());
 

@@ -5,6 +5,7 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
+#include "playerbot/JanalaiTactics.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -39,6 +40,9 @@ namespace ai { namespace targetadmission {
             }
         if (!hostile) return true;
         if (!kargath::AllowsTarget(bot, target)) return false;
+        if (!janalai::AllowsTarget(bot, target) && (direct || janalai::IsHatcher(target) || taunt)) return false;
+        if (taunt && target->GetEntry() == NPC_JANALAI && janalai::ActiveInstance(bot)
+            && janalai::AssignTanks(bot).main != bot) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == 24858
             && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         if (disruption)
