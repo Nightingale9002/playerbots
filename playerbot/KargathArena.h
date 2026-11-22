@@ -94,7 +94,7 @@ namespace ai::kargath
     inline bool NeedsImmediatePickup(Player* tank, Unit* target)
     {
         return target && (IsRescueTarget(tank, target) || (target->GetVictim() == tank
-            && target->getThreatManager().getThreat(tank) < tanksplit::kMinimumThreat));
+            && tanksplit::ThreatLead(*target, *tank) < tanksplit::kMinimumThreatLead));
     }
 
     inline bool DeferRearPickup(Player* tank, Unit* target)

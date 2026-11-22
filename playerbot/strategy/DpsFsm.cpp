@@ -16116,7 +16116,7 @@ namespace ai
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
         Unit* rescue = nullptr;     // 正在打队友、却不在我身上的怪（优先接管）
         Unit* lowThreat = nullptr;
-        float lowestThreat = tanksplit::kMinimumThreat;
+        float lowestLead = 0.0f;
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
         // [2026-11-08 站长口径] 坦克接管目标**按优先级表排序**，不能只看距离：
         //   实测 557：召唤者 18313(priority=3) 站在坦克 2 码外 962 秒没被选中，
@@ -16127,12 +16127,15 @@ namespace ai
             if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
                 continue;
             float const mine = u->getThreatManager().getThreat(bot);
-            if (mine < lowestThreat && partypos::EngagedByParty(bot, u)
-                && tanksplit::Decide(bot, u).take
-                && (u->GetVictim() == bot || !tanksplit::GiveWayToIdlePeer(bot, u)))
+            if (partypos::EngagedByParty(bot, u) && tanksplit::Decide(bot, u).take)
             {
-                lowThreat = u;
-                lowestThreat = mine;
+                float const lead = tanksplit::ThreatLead(*u, *bot);
+                if ((!lowThreat || lead < lowestLead) && !tanksplit::HasSecuredMob(*u, *bot, lead)
+                    && (u->GetVictim() == bot || !tanksplit::GiveWayToIdlePeer(bot, u)))
+                {
+                    lowThreat = u;
+                    lowestLead = lead;
+                }
             }
             if (u->GetVictim() == bot)
             {

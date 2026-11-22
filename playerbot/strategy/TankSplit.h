@@ -27,11 +27,30 @@
 
 namespace tanksplit
 {
-    constexpr float kMinimumThreat = 500.0f;
+    constexpr float kMinimumThreatLead = 500.0f;
     constexpr float  kPeerRange     = 45.0f;     // "队友坦在附近"的半径（计数与让位用）
     constexpr int    kOverload      = 2;         // 一个坦同时拉着 >=2 只 ⇒ 该分一只出去
     constexpr uint32 kGiveWayMs     = 8000;      // 空着的队友坦最多等这么久，超时我自己上
     constexpr uint32 kLogIntervalMs = 10000;     // [TANK-SPLIT] 同一 (bot,target) 的节流
+
+    inline float ThreatLead(Unit const& mob, Unit const& tank)
+    {
+        float ownThreat = 0.0f;
+        float rivalThreat = 0.0f;
+        for (HostileReference const* ref : mob.getThreatManager().getThreatList())
+        {
+            if (ref->getUnitGuid() == tank.GetObjectGuid())
+                ownThreat = ref->getThreat();
+            else if (ref->getThreat() > rivalThreat)
+                rivalThreat = ref->getThreat();
+        }
+        return ownThreat - rivalThreat;
+    }
+
+    inline bool HasSecuredMob(Unit const& mob, Unit const& tank, float lead)
+    {
+        return mob.GetVictim() == &tank && lead >= kMinimumThreatLead;
+    }
 
     // 一只目标该不该由我去拉；以及"该由谁拉"。
     //   take  = true  ⇒ 我可以去拉 / 继续拉（why = assigned，owner = 我从谁手里接的，0 = 无）
