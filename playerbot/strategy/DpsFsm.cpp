@@ -15793,6 +15793,27 @@ namespace ai
         return bot->Attack(tgt, melee);
     }
 
+#ifdef MANGOSBOT_TWO
+    static constexpr char BearChargeSpell[] = "feral charge - bear";
+#else
+    static constexpr char BearChargeSpell[] = "feral charge";
+#endif
+
+    static bool TankChargeInRange(PlayerbotAI* ai, Unit* target, char const* spell)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->getClass() == CLASS_DRUID)
+        {
+            float maximum = 0.0f, minimum = 0.0f;
+            if (!ai->GetSpellRange(spell, &maximum, &minimum, target))
+                return false;
+            float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+            return distanceSq >= minimum * minimum && distanceSq <= maximum * maximum;
+        }
+        float const distance = bot->GetDistance(target);
+        return distance >= 8.0f && distance <= 25.0f;
+    }
+
     static Unit* TankInterceptPending(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m || !m->tankInterceptStartedAt)
@@ -15806,7 +15827,7 @@ namespace ai
             && PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)
             && !PlayerbotAI::IsTank(static_cast<Player*>(victim))
-            && bot->GetDistance(target) >= 8.0f && bot->GetDistance(target) <= 25.0f
+            && TankChargeInRange(ai, target, bot->getClass() == CLASS_DRUID ? BearChargeSpell : "intercept")
             && WorldTimer::getMSTimeDiff(m->tankInterceptStartedAt, now) < 2500;
         if (valid)
             return target;
@@ -15833,7 +15854,7 @@ namespace ai
         if (kind == TankKind::Bear && !TankIsBearForm(s.bot))
             return release();
 
-        char const* const spell = (kind == TankKind::Bear) ? "feral charge - bear" : "intercept";
+        char const* const spell = kind == TankKind::Bear ? BearChargeSpell : "intercept";
         uint32 const spellId = SpellId(ai, s.bot, m, spell, false);
         SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
         Unit* victim = target->GetVictim();
@@ -15843,8 +15864,7 @@ namespace ai
             || !target->IsInCombat() || !victim || victim == s.bot
             || victim->GetTypeId() != TYPEID_PLAYER || !s.bot->IsFriend(victim)
             || PlayerbotAI::IsTank(static_cast<Player*>(victim))
-            || s.bot->GetDistance(target) < 8.0f || s.bot->GetDistance(target) > 25.0f
-            || !s.bot->IsWithinLOSInMap(target, true) || !spellInfo
+            || !spellInfo || !TankChargeInRange(ai, target, spell) || !s.bot->IsWithinLOSInMap(target, true)
             || target->IsImmuneToSpell(spellInfo, false, 0, s.bot)
             || s.rage < SpellCost(ai, m, spell))
             return release();
@@ -15904,16 +15924,13 @@ namespace ai
             return false;
         if (target->GetVictim() == s.bot)                       // 已经在打我：正常贴身，不需要冲
             return false;
-        float const d = s.bot->GetDistance(target);
-        if (d < 8.0f || d > 25.0f)                              // 冲锋的有效距离
-            return false;
-        if (!s.bot->IsWithinLOSInMap(target, true))
-            return false;
         // Out of combat warriors use Charge in Battle Stance; in-combat
         // engagement uses Intercept in Berserker Stance. Costs, cooldowns and
         // the core spell/path checks remain authoritative.
-        char const* const spell = kind == TankKind::Bear ? "feral charge - bear"
+        char const* const spell = kind == TankKind::Bear ? BearChargeSpell
             : (s.bot->IsInCombat() ? "intercept" : "charge");
+        if (!TankChargeInRange(ai, target, spell) || !s.bot->IsWithinLOSInMap(target, true))
+            return false;
         uint32 const id = SpellId(ai, s.bot, m, spell, false);
         if (!id || !Ready(s.bot, id))
             return false;
