@@ -1201,3 +1201,16 @@ AiPlayerbot.LLMDefaultPromptsFile = llm_character_card.txt
 
 # Mystery config value. Currently enables async bot pathfinding. Rarely crashes the server.
 # AiPlayerbot.TweakValue = 0
+
+# Level-70 gear progression and fixed-loadout phase mapping.
+AiPlayerbot.GearProgressionSystem.Enable = 0
+AiPlayerbot.GearProgressionSystem.DefaultPhase = 0
+AiPlayerbot.GearProgressionSystem.InstancePhases = 540:0,542:0,543:0,545:0,546:0,547:0,552:0,553:0,554:0,555:0,556:0,557:0,558:0,585:0,532:0,544:0,565:0,548:1,550:1,568:1,534:2,564:2,580:3
+AiPlayerbot.GearProgressionSystem.0.MinItemLevel = 100
+AiPlayerbot.GearProgressionSystem.0.MaxItemLevel = 115
+AiPlayerbot.GearProgressionSystem.1.MinItemLevel = 115
+AiPlayerbot.GearProgressionSystem.1.MaxItemLevel = 128
+AiPlayerbot.GearProgressionSystem.2.MinItemLevel = 128
+AiPlayerbot.GearProgressionSystem.2.MaxItemLevel = 141
+AiPlayerbot.GearProgressionSystem.3.MinItemLevel = 141
+AiPlayerbot.GearProgressionSystem.3.MaxItemLevel = 154

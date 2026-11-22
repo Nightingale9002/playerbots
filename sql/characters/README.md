@@ -42,7 +42,7 @@
 | [音爆避让清理](<ai_playerbot_avoid_spell_cleanup_555.sql>) | 当前代码规则接管对应音爆跑位；删除两条castavoid重复来源仍有效，精确删除可复跑。 |
 | [boss_point](<ai_playerbot_boss_point.sql>) | 当前加载器与 `SimScenario.cpp` 的pullhere命令读写；INSERT IGNORE保留已有坐标。 |
 | [encounter_group](<ai_playerbot_encounter_group.sql>) | **仅缓存/草案**。加载器会缓存，尚无战斗逻辑按该表拆组；不能用这份SQL证明莫加尔议会已支持。重跑会覆盖四条草案。 |
-| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取；2128行/112套。补齐缺行，已有行只按旧物品 ID 定向替换。新服务端每 60 秒按需刷新，无有效套装时保留已穿装备。 |
+| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取，共 2128 行、112 套。四档单件上限为 115、128、141、154，涵盖套装和熊坦。补齐缺行，已有行只按旧物品 ID 定向替换。服务端每 60 秒按需刷新。 |
 
 ### 手动建库及禁用归档
 
