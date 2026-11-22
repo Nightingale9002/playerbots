@@ -6362,7 +6362,7 @@ uint32 stuckFightCleared = 0;
                 if (args.size() != end + (clean ? 1u : 0u) || (clean && !atoi(args[end].c_str()))
                     || (args[4] != "normal" && args[4] != "heroic")
                     || (raid && (args[3] != "532" || args[4] != "normal"
-                        || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690"))))
+                        || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688"))))
                     messages.push_back("mechcheck leader stage[clean]|raidstageclean map normal|heroic x y z remaining_members [boss]");
                 else
                 {

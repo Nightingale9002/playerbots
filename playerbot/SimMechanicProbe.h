@@ -248,14 +248,15 @@ namespace simmechanic
         uint32 const entry = data ? data->id : creature->GetEntry();
         // Aran's original blizzard target and eight teleport/berserk actors.
         return (boss == 16524 && (entry == 17161 || (entry >= 17168 && entry <= 17175)))
-            || (boss == 15690 && entry == 17645);
+            || (boss == 15690 && entry == 17645)
+            || (boss == 15688 && entry == 17229);
     }
 
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
         bool const raid = map == 532 && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL
-            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690);
+            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688);
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
             return "mechanic stage requires five dungeon members or ten supported Karazhan members";
