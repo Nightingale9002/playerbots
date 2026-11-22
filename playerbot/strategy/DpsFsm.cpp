@@ -19910,9 +19910,10 @@ namespace ai
             bool const curatorFight = TryCuratorFocus(ai, m);
             Unit* curatorTarget = CuratorFocusTarget(bot);
             bool const curatorBurnPhase = ai::bossburst::CuratorBurnPhase(bot, curatorTarget);
-            if (curatorBurnPhase)
+            bool const curatorSeat = curatorFight && spread::OwnsPosition(bot);
+            if (curatorFight && (curatorBurnPhase || !curatorSeat))
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
-            if (curatorFight && !curatorBurnPhase && !PlayerbotAI::IsTank(bot))
+            if (curatorSeat && !curatorBurnPhase && !PlayerbotAI::IsTank(bot))
             {
                 auto& motion = *bot->GetMotionMaster();
                 MotionMaster::MovementScope position(motion, MovementOwner::Seat);
@@ -20099,7 +20100,7 @@ namespace ai
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
-                spreadAssigned = base.ownsPosition || curatorFight;
+                spreadAssigned = base.ownsPosition;
                 if (base.consumesTick)
                 {
                     m->holdThisTick = true;

@@ -26,6 +26,7 @@ namespace ai { namespace spread {
         std::vector<uint32> roster;
         std::map<uint32,Point> slots;
         std::map<uint32,Movement::PointsArray> routes;
+        std::set<uint32> temporarySlots;
         std::vector<Point> rejectedRoutes;
         Status status=Status::NoSolution;
     };
@@ -495,6 +496,7 @@ namespace ai { namespace spread {
         unsigned bestPreferred=0;
         unsigned generated=0;
         float bestGap=-1.0f;
+        bool bestComplete=false;
         std::map<uint32,Reject> bestRejects;
         for(int turn:{0,1,-1,2,-2,3,-3,4,-4,5,-5,6})
         {
@@ -724,12 +726,13 @@ namespace ai { namespace spread {
                         break;
                     }
 
-            if(seats.size()!=movable.size())continue;
             std::vector<Point> positions=occupied;
-            for(Player* member:all)
-                if(std::none_of(occupied.begin(),occupied.end(),
-                    [&](Point const& point){return point.tag==member->GetGUIDLow();}))
-                    positions.push_back(At(member));
+            bool const complete=seats.size()==movable.size();
+            if(complete)
+                for(Player* member:all)
+                    if(std::none_of(occupied.begin(),occupied.end(),
+                        [&](Point const& point){return point.tag==member->GetGUIDLow();}))
+                        positions.push_back(At(member));
             bool allInRange=true;
             for(std::size_t i=0;i<positions.size() && allInRange;++i)
                 for(std::size_t j=0;j<i && allInRange;++j)
@@ -741,17 +744,97 @@ namespace ai { namespace spread {
             unsigned preferred=0;
             for(Point const& point:front)
                 if(seats.count(point.tag) && preferredSide(players.at(point.tag),point))++preferred;
-            // Evaluate complete layouts by coverage, then near-group alignment and separation.
-            if(std::make_tuple(seats.size(),preferred,inner,assignedHealers,gap)
-                <=std::make_tuple(plan.slots.size(),bestPreferred,bestInner,bestHealers,bestGap))
+            if(std::make_tuple(complete,seats.size(),preferred,inner,assignedHealers,gap)
+                <=std::make_tuple(bestComplete,plan.slots.size(),bestPreferred,bestInner,bestHealers,bestGap))
                 continue;
             plan.slots=std::move(seats);
             plan.routes=std::move(routes);
+            bestComplete=complete;
             bestInner=inner;
             bestPreferred=preferred;
             bestHealers=assignedHealers;
             bestRejects=std::move(rejects);
             bestGap=gap;
+        }
+
+        if(!bestComplete)
+        {
+            std::vector<Point> occupied=fixed;
+            for(auto const& [guid,point]:plan.slots)occupied.push_back(point);
+            auto positionOf=[&](Player* member)
+            {
+                auto const slot=plan.slots.find(member->GetGUIDLow());
+                return slot==plan.slots.end()?At(member):slot->second;
+            };
+            LatticeConfig temporary=lattice;
+            temporary.spacing=std::max(1.0f,lattice.spacing/3.0f);
+            auto const grid=LatticeAroundTriangle(profile.center,temporary,profile.tankBearing);
+            float const preferredSpacing=PackSpacing(rule);
+            struct TemporaryOption
+            {
+                Point point;
+                float clearance;
+                float travel;
+            };
+            auto addTemporarySeat=[&](Player* member)
+            {
+                uint32 const guid=member->GetGUIDLow();
+                if(plan.slots.count(guid))return;
+                Point const current=At(member);
+                bool const isHealer=partypos::RoleOf(member,boss)==partypos::ROLE_HEALER;
+                auto const tank=players.find(profile.mainTank);
+                std::vector<TemporaryOption> options;
+                auto consider=[&](Point point)
+                {
+                    point.tag=guid;
+                    point.footprint=current.footprint;
+                    if(Endpoint(member,boss,point,profile,all))return;
+                    float gap=preferredSpacing;
+                    for(Point const& other:occupied)
+                    {
+                        float const distance=Distance(point,other);
+                        if(!inGroupRange(point,other) || distance<point.footprint+other.footprint)return;
+                        gap=std::min(gap,distance);
+                    }
+                    if(isHealer)
+                    {
+                        if(tank==players.end() || !covers(point,positionOf(tank->second)))return;
+                    }
+                    else if(!std::any_of(all.begin(),all.end(),[&](Player* healer)
+                    {
+                        return partypos::RoleOf(healer,boss)==partypos::ROLE_HEALER
+                            && covers(positionOf(healer),point);
+                    }))return;
+                    options.push_back({point,gap,Distance(current,point)});
+                };
+                consider(current);
+                for(Point const& point:grid)consider(point);
+                std::stable_sort(options.begin(),options.end(),[](TemporaryOption const& a,TemporaryOption const& b)
+                {
+                    if(a.clearance!=b.clearance)return a.clearance>b.clearance;
+                    return a.travel<b.travel;
+                });
+                unsigned pathAttempts=0;
+                for(TemporaryOption const& option:options)
+                {
+                    if(++pathAttempts>16)break;
+                    Movement::PointsArray path;
+                    float cost=0;
+                    Point const& point=option.point;
+                    if(Distance(current,point)>tolerance && !Route(member,point,path,cost,tolerance))continue;
+                    plan.slots.emplace(guid,point);
+                    plan.routes.emplace(guid,std::move(path));
+                    plan.temporarySlots.insert(guid);
+                    occupied.push_back(point);
+                    return;
+                }
+            };
+            for(Player* member:healers)addTemporarySeat(member);
+            for(Player* member:melee)addTemporarySeat(member);
+            for(Player* member:ranged)addTemporarySeat(member);
+            sLog.outError("[SPREAD-FALLBACK] inst=%u entry=%u normal=%u temporary=%u unassigned=%u",
+                boss->GetInstanceId(),plan.entry,uint32(plan.slots.size()-plan.temporarySlots.size()),
+                uint32(plan.temporarySlots.size()),uint32(movable.size()-plan.slots.size()));
         }
         if(!plan.slots.empty())plan.status=Status::Solved;
         sLog.outError("[SPREAD-LATTICE] inst=%u entry=%u inner=%u points=%u slots=%u groupGap=%.2f spacing=%.2f preferred=%u bossRadius=%.2f meleeRadius=%.2f",
@@ -806,8 +889,9 @@ namespace ai { namespace spread {
         {
             BuildMeleeLatticePlan(plan,boss,all,movable,fixed,membership);
             for(auto const& [guid,slot]:plan.slots)
-                sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f",
-                    plan.gate.scope.map,plan.gate.scope.instance,plan.entry,guid,slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z);
+                sLog.outError("[SPREAD-SLOT] map=%u inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f centerX=%.3f centerY=%.3f centerZ=%.3f temporary=%u",
+                    plan.gate.scope.map,plan.gate.scope.instance,plan.entry,guid,slot.x,slot.y,slot.z,plan.anchor.x,plan.anchor.y,plan.anchor.z,
+                    uint32(plan.temporarySlots.count(guid)));
             sLog.outError("[SPREAD-PLAN] map=%u inst=%u entry=%u group=%u status=%u slots=%u layout=melee_lattice",
                 plan.gate.scope.map,plan.gate.scope.instance,plan.entry,bot->GetGroup()->GetId(),uint32(plan.status),uint32(plan.slots.size()));
             MarkBuilt(plan.gate);
