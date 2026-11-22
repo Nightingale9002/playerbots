@@ -240,6 +240,11 @@ void AutoLearnSpellAction::LearnDroppedSpells(std::ostringstream* out)
     spellList[CLASS_WARLOCK][60] = { 18540, 25311, 25309, 25307, 28610 };
     spellList[CLASS_DRUID][50] = { 21849 };
     spellList[CLASS_DRUID][60] = { 31018, 25297, 25299, 25298, 21850 };
+#ifdef MANGOSBOT_ONE
+    spellList[CLASS_PRIEST][70] = { 25392 }; // Prayer of Fortitude
+    spellList[CLASS_MAGE][70] = { 27127 };   // Arcane Brilliance
+    spellList[CLASS_DRUID][70] = { 26991 };  // Gift of the Wild
+#endif
     
     for (const auto& levelSpells : spellList[bot->getClass()])
     {

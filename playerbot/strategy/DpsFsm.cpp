@@ -588,6 +588,7 @@ namespace
         uint8 prepRole = 0;
         uint8 prepOrigForm = 0;
         std::map<std::string, uint32> prepFailAt;
+        uint32 lastCombatUpkeepAt = 0;
         std::map<std::string, uint32> prepSkipLogAt;
         // [2026-11-02 站长口径·不许兜底] 准备项的**累计失败次数**：只用于 `[DPSFSM-PREP-FAIL]`
         //   日志的 fails=<n> 字段（10 秒一条，带 id/ready/can/res/form/mana/auras 根因判据）。
@@ -947,7 +948,7 @@ namespace
     //   （实测：狂暴战整场 0 次旋风斩，日志只有一句"没有可用技能 'berserker stance'"）。
     uint32 ScanSpellbookByName(Player* bot, char const* name)
     {
-        uint32 best = 0;
+        SpellEntry const* best = nullptr;
         for (PlayerSpellMap::const_iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
         {
             uint32 const id = itr->first;
@@ -958,10 +959,11 @@ namespace
                 continue;
             if (stricmp(entry->SpellName[0], name) != 0)
                 continue;
-            if (!best || sSpellMgr.IsSpellHigherRankOfSpell(id, best))
-                best = id;
+            if (!best || sSpellMgr.IsSpellHigherRankOfSpell(id, best->Id)
+                || (!sSpellMgr.IsSpellHigherRankOfSpell(best->Id, id) && entry->spellLevel > best->spellLevel))
+                best = entry;
         }
-        return best;
+        return best ? best->Id : 0;
     }
 
     // ==================================================================================
@@ -1043,9 +1045,13 @@ namespace
             IdsNoteReparse(m, bot, name, safeNow);
         }
 
-        uint32 id = 0;
-        if (auto* value = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name))
-            id = value->Get();
+        bool const groupBuff = strncmp(name, "greater blessing of ", 20) == 0
+            || strcmp(name, "prayer of fortitude") == 0 || strcmp(name, "gift of the wild") == 0
+            || strcmp(name, "arcane brilliance") == 0;
+        uint32 id = groupBuff ? ScanSpellbookByName(bot, name) : 0;
+        if (!id)
+            if (auto* value = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name))
+                id = value->Get();
 
         if (!id)
             id = ScanSpellbookByName(bot, name);
@@ -14652,7 +14658,7 @@ namespace ai
     // ==========================================================================
     ai::dpsfsm::TickResult TickPrepCore(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool inCombat,
         bool combatWindow = false, bool* pending = nullptr);
-    ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s);
+    ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool requiresTankForm = false);
 
     // ==========================================================================
     // HealCore 主入口（mode=5：神圣牧 / 戒律牧 / 神圣骑 / 恢复萨 / 恢复德）
@@ -14844,6 +14850,10 @@ namespace ai
 
         if (list.empty())
         {
+            if (s.casting)
+                return HoldWait(m, "healing");
+            if (lowMana && UseManaPotion(m, s))
+                return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted)
                 return TickResult::Acted;
             // 没有病人：先补图腾/形态/自身 HoT，再补 buff；蓝紧就喝药，然后交回引擎（喝水/魔杖归它）
@@ -14858,9 +14868,7 @@ namespace ai
                     return TickResult::Acted;
                 }
             }
-            if (HealPrep(ai, m, s, cfg))
-                return TickResult::Acted;
-            if (lowMana && UseManaPotion(m, s))
+            if (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg))
                 return TickResult::Acted;
             m->state = State::Idle;
             return TickResult::Decline;
@@ -14928,14 +14936,6 @@ namespace ai
             for (HealTgt const& patient : list)
                 if (patient.tank && HealOneTarget(ai, m, s, cfg, patient, tankPct, goalPct, lowMana, State::Tank))
                     return TickResult::Acted;
-
-        if (!emergencyPending && TickUpkeep(ai, m, s) == TickResult::Acted)
-            return TickResult::Acted;
-
-        // ---- ②.5 图腾（恢复萨）：空槽/快到期就补一个，占一个 GCD ----
-        //   排在这里（救急之后、主坦维护之前）：救急永远先；图腾是"顺手补"，一次 tick 最多一个。
-        if (!emergencyPending && cfg->totems && HealTickTotems(ai, m, s))
-            return TickResult::Acted;
 
         // ---- ③ 主坦维护（只盯"分配的主坦"）----
         if (role != 2)
@@ -15082,11 +15082,23 @@ namespace ai
                 }
             }
 
-        // ---- ⑤ 没人需要治疗：buff / 蓝 -----
-        if (HealPrep(ai, m, s, cfg))
-            return TickResult::Acted;
+        // Leave the next GCD available if a patient still needs care.
+        bool const healingPending = std::any_of(list.begin(), list.end(), [&](HealTgt const& patient)
+        {
+            if ((patient.tank && role == 2) || (!patient.tank && role == 1 && patient.u != s.bot))
+                return false;
+            return patient.hpPct < (patient.tank ? tankPct : raidPct);
+        });
         if (lowMana && UseManaPotion(m, s))
             return TickResult::Acted;
+        if (!emergencyPending && !healingPending)
+        {
+            if (cfg->totems && HealTickTotems(ai, m, s))
+                return TickResult::Acted;
+            if (TickUpkeep(ai, m, s) == TickResult::Acted
+                || (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg)))
+                return TickResult::Acted;
+        }
 
         m->state = lowMana ? State::Recover : State::Idle;
         return TickResult::Decline;
@@ -16300,7 +16312,7 @@ namespace ai
         else if (lost)
             st = State::Taunt;
 
-        if (st == State::Prep && TickUpkeep(ai, m, s) == TickResult::Acted)
+        if (st == State::Prep && TickUpkeep(ai, m, s, /*requiresTankForm=*/true) == TickResult::Acted)
             return TickResult::Acted;
 
         if (st == State::Maintain && adds.size() == 1)
@@ -17033,7 +17045,8 @@ namespace ai
             {
                 return member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
                     && bot->GetDistance(member) <= 30.0f && bot->IsWithinLOSInMap(member)
-                    && !prepAuraUp(single, member) && !prepAuraUp(party, member)
+                    && !prepAuraUp(single, member)
+                    && (!partyId ? !prepAuraUp(party, member) : !member->HasAura(partyId))
                     && (!partyId || ai->CanCastSpell(partyId, member, 0));
             };
             if (needsBuff(bot))
@@ -17049,12 +17062,9 @@ namespace ai
             bool const singleKnown = learned(single);
             if ((!singleKnown && !learned(party)) || !admitted(singleKnown ? single : party))
                 return false;
-            Player* target = findBuffTarget(single, party);
-            if (!target)
-                return false;
-
             char const* item = single;
-            if (bot->GetGroup() && !blocked(party))
+            Player* target = nullptr;
+            if (bot->GetGroup() && admitted(party) && !blocked(party))
             {
                 uint32 const partyId = SpellId(ai, bot, m, party, false);
                 if (partyId && Ready(bot, partyId))
@@ -17066,6 +17076,10 @@ namespace ai
                     }
                 }
             }
+            if (!target)
+                target = findBuffTarget(single, party);
+            if (!target)
+                return false;
             if (!learned(item))
                 return false;
             if (blocked(item))
@@ -18255,7 +18269,7 @@ namespace ai
         return false;
     }
 
-    ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    ai::dpsfsm::TickResult TickUpkeep(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool requiresTankForm)
     {
         using ai::dpsfsm::TickResult;
         if (!ai || !m || !s.bot)
@@ -18269,7 +18283,15 @@ namespace ai
             default:
                 break;
         }
-        return TickPrepCore(ai, m, s, true);
+        uint32 const now = WorldTimer::getMSTime();
+        if (!requiresTankForm && m->lastCombatUpkeepAt
+            && WorldTimer::getMSTimeDiff(m->lastCombatUpkeepAt, now) < 4000)
+            return TickResult::Decline;
+
+        TickResult const result = TickPrepCore(ai, m, s, true);
+        if (result == TickResult::Acted)
+            m->lastCombatUpkeepAt = now ? now : 1;
+        return result;
     }
 
     // Emergency skills formerly lived in unrelated legacy trigger queues or inside
@@ -20490,8 +20512,8 @@ namespace ai
                 {
                     uint32 const prepNowMs = WorldTimer::getMSTime();
                     uint32 const prepSafeNow = prepNowMs ? prepNowMs : 1;
-                    if (prepUntil && prepSafeNow >= prepUntil)
-                        ai::dpsfsm::ClearScenarioPrep(bot->GetGUIDLow());   // 到点：落回正常战斗派发
+                    if (PartyInCombat(bot, false) || (prepUntil && prepSafeNow >= prepUntil))
+                        ai::dpsfsm::ClearScenarioPrep(bot->GetGUIDLow());
                     else
                     {
                         bool prepDerived = false;
@@ -20546,6 +20568,7 @@ namespace ai
             }
             else
             {
+                m->lastCombatUpkeepAt = 0;
                 bool prepDerived = false;
                 if (ResolveMode(m, prepDerived) == DecisionMode::Fsm)
                 {
