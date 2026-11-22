@@ -7,6 +7,7 @@
 #include "strategy/DpsFsm.h"
 #include "Entities/Bag.h"
 #include "Entities/Pet.h"
+#include "Quests/QuestDef.h"
 #include <algorithm>
 #include <array>
 #include <ctime>
@@ -398,12 +399,12 @@ private:
         ItemPrototype const* main = newGear[EQUIPMENT_SLOT_MAINHAND]->GetProto();
         if ((main->InventoryType == INVTYPE_2HWEAPON) == bool(newGear[EQUIPMENT_SLOT_OFFHAND]))
         { error = "固定装备主副手组合不完整"; return false; }
-        auto free = FreeStorage();
         std::size_t required = 0;
         for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
             if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD
                 && !retainedGear[slot] && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)) ++required;
-        if (required && free.size() < required + 6) { error = "背包空间不足，固定换装未开始"; return false; }
+        std::vector<uint16> free;
+        if (!PrepareStorage(required ? required + 6 : 0, free, error)) return false;
         std::size_t pos=0;
         for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
             if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
@@ -493,6 +494,73 @@ private:
                         if (!container->GetItemByPos(slot)) free.push_back(uint16(bag)<<8|slot);
         return free;
     }
+    bool PrepareStorage(std::size_t required, std::vector<uint16>& free, std::string& error)
+    {
+        free = FreeStorage();
+        if (free.size() >= required) return true;
+
+        struct Candidate { InventorySnapshot slot; bool retired; uint64 value; };
+        std::vector<Candidate> candidates;
+        bool const fixedGear = UsesFixedBotGear(bot);
+        std::set<uint32> questItems;
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            if (Quest const* quest = sObjectMgr.GetQuestTemplate(bot->GetQuestSlotQuestId(slot)))
+            {
+                questItems.insert(quest->GetSrcItemId());
+                questItems.insert(std::begin(quest->ReqItemId), std::end(quest->ReqItemId));
+                questItems.insert(std::begin(quest->ReqSourceId), std::end(quest->ReqSourceId));
+            }
+        for (auto const& slot : originalInventory)
+        {
+            Item* item = slot.item;
+            ItemPrototype const* proto = item->GetProto();
+            if (slot.bag != INVENTORY_SLOT_BAG_0
+                && bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot.bag)->GetProto()->BagFamily)
+                continue;
+            if (item->IsBag() || item->IsInTrade() || item->HasFlag(ITEM_FIELD_FLAGS, ITEM_DYNFLAG_WRAPPED)
+                || (proto->Flags & ITEM_FLAG_NO_USER_DESTROY) || proto->Class == ITEM_CLASS_QUEST
+                || proto->Bonding == BIND_QUEST_ITEM || proto->StartQuest || questItems.count(item->GetEntry()))
+                continue;
+            bool const retired = fixedGear && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
+                && sRandomPlayerbotMgr.GetValue(bot, "specRetired:" + std::to_string(item->GetGUIDLow()));
+            if (retired && std::any_of(newGear.begin(), newGear.end(), [&](auto const& planned)
+                { return planned && planned->GetEntry() == item->GetEntry(); }))
+                continue;
+            if (retired || proto->Quality == ITEM_QUALITY_POOR)
+                candidates.push_back({slot, retired, uint64(proto->SellPrice) * item->GetCount()});
+        }
+        std::size_t const missing = required - free.size();
+        if (candidates.size() < missing)
+        {
+            error = "背包空间不足，安全清理后仍缺" + std::to_string(missing - candidates.size()) + "格通用背包空间";
+            return false;
+        }
+
+        std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+        {
+            if (a.retired != b.retired) return a.retired;
+            return a.value < b.value;
+        });
+        for (std::size_t i = 0; i < missing; ++i)
+        {
+            Candidate const& entry = candidates[i];
+            Item* item = entry.slot.item;
+            if (entry.retired)
+                sRandomPlayerbotMgr.SetValue(bot, "specRetired:" + std::to_string(item->GetGUIDLow()), 0);
+            originalInventory.erase(std::remove_if(originalInventory.begin(), originalInventory.end(),
+                [item](InventorySnapshot const& old) { return old.item == item; }), originalInventory.end());
+            bot->DestroyItem(entry.slot.bag, entry.slot.slot, true);
+        }
+        free = FreeStorage();
+        if (free.size() < required)
+        {
+            error = "自动清理后通用背包空间仍不足";
+            return false;
+        }
+        bot->SaveToDB();
+        sLog.outString("[BOTSPEC] cleared %u bag slots guid=%u spec=%s", uint32(missing), bot->GetGUIDLow(), spec.key);
+        return true;
+    }
     bool PlanGear(std::string& error)
     {
         if (UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL)
@@ -529,11 +597,11 @@ private:
             newGear[slot].reset(item);
             if (item->GetProto()->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) unique.insert(best);
         }
-        auto free = FreeStorage();
         std::size_t required = 0;
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
             if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD && bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot)) ++required;
-        if (free.size() < required + 6) { error = "背包空间不足：需保存整套旧装备并预留6格职业物资空间"; return false; }
+        std::vector<uint16> free;
+        if (!PrepareStorage(required + 6, free, error)) return false;
         std::size_t pos = 0;
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
             if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
