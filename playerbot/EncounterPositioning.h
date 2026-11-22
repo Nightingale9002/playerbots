@@ -1254,7 +1254,8 @@ namespace ai
                         && ActiveBearCharge(fight.instance->GetBearCharge());
                 for (Player* member : ZulAmanMembers(bot))
                     if (member->HasAura(43648)) return member != bot;
-                return false;
+                PlayerbotAI* ai = bot->GetPlayerbotAI();
+                return fight.instance->HasAkilzonRain() && ai && !ai->IsCurrentHealUseful();
             }
 
             inline bool TryNalorakkTankSwap(PlayerbotAI* ai)

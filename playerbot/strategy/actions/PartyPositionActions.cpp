@@ -91,7 +91,22 @@ bool MoveToPartySlotAction::Execute(Event& event)
         ai::spread::Point goal;
         goal.x=slot.x; goal.y=slot.y; goal.z=slot.z;
         Unit* prince = encounterposition::mechanics::PrinceTankWallTarget(bot);
-        return encounterposition::mechanics::MoveToPoint(bot, goal, prince, 0.5f, prince != nullptr);
+        bool const moved = encounterposition::mechanics::MoveToPoint(bot, goal, prince, 0.5f, prince != nullptr);
+        if (moved && bot->GetMapId() == 568 && mayCast && mayCast(bot))
+        {
+            auto const fight = encounterposition::mechanics::FindZulAmanFight(bot);
+            if (fight.boss && fight.boss->GetEntry() == NPC_AKILZON)
+            {
+                for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                    if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())
+                    {
+                        uint32 const spell = cast->m_spellInfo->Id;
+                        bot->InterruptSpell(type);
+                        ai->SpellInterrupted(spell);
+                    }
+            }
+        }
+        return moved;
     }
     else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
         return false;
