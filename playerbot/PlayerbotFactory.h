@@ -57,7 +57,7 @@ public:
     //                       （老 bot 一次性补插 / 每次换装后补插都用这个）
     //   onlyEmpty = false ⇒ 建号与全套换装用（与原 InitGems() 一致：按专精权重重选并纠正插错的槽）
     // 返回值 = 本次真正写入的宝石颗数（0 表示什么都没动，调用方据此决定是否打日志）。
-    static uint32 FillGems(Player* bot, bool onlyEmpty = true);
+    static uint32 FillGems(Player* bot, bool onlyEmpty = true, bool replanMeta = false);
     void Refresh();
     void Randomize(bool incremental, bool syncWithMaster);
     static std::list<uint32> classQuestIds;

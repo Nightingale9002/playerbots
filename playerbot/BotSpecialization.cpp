@@ -1207,11 +1207,13 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     if (matches)
     {
         RandomItemMgr::SpecScope const scope(bot, weight);
-        if (!PlayerbotFactory::FillGems(bot, true))
-            return false;
-
-        bot->SaveToDB();
-        return true;
+        bool const replanMeta = !sRandomPlayerbotMgr.GetValue(bot, "metaGemColorsPlanned");
+        bool const changed = PlayerbotFactory::FillGems(bot, true, replanMeta) != 0;
+        if (changed)
+            bot->SaveToDB();
+        if (replanMeta)
+            sRandomPlayerbotMgr.SetValue(bot, "metaGemColorsPlanned", 1, "", INT32_MAX);
+        return changed;
     }
     SpecializationTransaction transaction(bot,*spec,weight,"");
     return transaction.RunGear(error);
