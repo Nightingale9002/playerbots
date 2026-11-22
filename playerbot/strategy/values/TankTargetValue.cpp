@@ -3,6 +3,7 @@
 #include "TankTargetValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "LeastHpTargetValue.h"
+#include "playerbot/KargathArena.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 
@@ -38,7 +39,8 @@ public:
         Player* bot = ai->GetBot();
         AiObjectContext* context = ai->GetAiObjectContext();
 
-        if (!PossibleAttackTargetsValue::AllowsTarget(creature, bot)) return;
+        if (!PossibleAttackTargetsValue::AllowsTarget(creature, bot)
+            || kargath::DeferRearPickup(bot, creature)) return;
         PullStrategy* pull = PullStrategy::Get(ai);
         if (!(pull && pull->IsManualPullTarget(creature)) && IsCcTarget(creature)) return;
 
@@ -125,6 +127,8 @@ ObjectGuid TankTargetValue::Calculate()
     FindTargetForTankStrategy strategy(ai);
     Unit* target = FindTarget(&strategy);
     if (target && strategy.NeedsPickup()) return target->GetObjectGuid();
-    if (rti && PossibleAttackTargetsValue::AllowsTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
+    Unit* marked = ai->GetUnit(rti);
+    if (marked && PossibleAttackTargetsValue::AllowsTarget(marked, ai->GetBot())
+        && !kargath::DeferRearPickup(ai->GetBot(), marked)) return rti;
     return target ? target->GetObjectGuid() : ObjectGuid();
 }

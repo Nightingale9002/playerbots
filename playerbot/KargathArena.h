@@ -28,24 +28,67 @@ namespace ai::kargath
         return std::nullopt;
     }
 
-    inline bool AllowsTarget(Player const* bot, Unit const* target)
-    {
-        if (!target || !target->IsCreature() || target->GetEntry() == NPC_KARGATH_BLADEFIST || !Active(bot))
-            return true;
-        auto const bounds = Bounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, target->GetPositionX(), target->GetPositionY()))
-            return false;
-        // Only engage an assassin that has already joined the fight inside the room.
-        bool const assassin = target->GetEntry() == 17695 || target->GetEntry() == 20580;
-        return !assassin || target->IsInCombat();
-    }
-
-    inline Unit* ActiveBoss(Player* bot)
+    inline Unit* ActiveBoss(Player const* bot)
     {
         if (!Active(bot))
             return nullptr;
         auto const* instance = dynamic_cast<ScriptedInstance const*>(bot->GetMap()->GetInstanceData());
         Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_KARGATH_BLADEFIST, true) : nullptr;
         return boss && boss->IsAlive() && boss->IsInCombat() ? boss : nullptr;
+    }
+
+    inline void TankPoint(Player* tank, Unit* boss, float& x, float& y, float& z)
+    {
+        float const offset = 0.5f * boss->GetCombinedCombatReach(tank, true)
+            + boss->GetObjectBoundingRadius() + tank->GetObjectBoundingRadius();
+        x = BossX + offset * std::cos(BossOrientation);
+        y = BossY + offset * std::sin(BossOrientation);
+        z = BossZ;
+        tank->UpdateAllowedPositionZ(x, y, z);
+    }
+
+    inline bool IsEncounterSummon(Player const* bot, Unit const* target)
+    {
+        ObjectGuid source = target->GetSpawnerGuid();
+        if (!source) source = target->GetOwnerGuid();
+        if (!source) return false;
+        if (Unit* boss = ActiveBoss(bot))
+            if (source == boss->GetObjectGuid()) return true;
+        // The three guard spells are cast by the encounter's portal.
+        Creature* portal = bot->GetMap()->GetCreature("SHH_WARCHIEFS_PORTAL");
+        return portal && source == portal->GetObjectGuid();
+    }
+
+    inline bool AllowsTarget(Player const* bot, Unit const* target)
+    {
+        if (!bot || !target || !target->IsCreature() || bot->GetMapId() != 540
+            || target->GetEntry() == NPC_KARGATH_BLADEFIST)
+            return true;
+
+        bool const assassin = target->GetEntry() == 17695 || target->GetEntry() == 20580;
+        if (assassin && !target->IsInCombat())
+        {
+            auto const room = bossarena::Get(540, NPC_KARGATH_BLADEFIST);
+            if (room && bossarena::Inside(*room, bot->GetPositionX(), bot->GetPositionY()))
+                return false;
+        }
+
+        if (!Active(bot)) return true;
+        Player* player = const_cast<Player*>(bot);
+        if (IsEncounterSummon(bot, target) && !PlayerbotAI::IsTank(player) && !PlayerbotAI::IsHeal(player))
+            return false;
+        auto const bounds = Bounds(bot);
+        if (bounds && !bossarena::Inside(*bounds, target->GetPositionX(), target->GetPositionY()))
+            return false;
+        return !assassin || target->IsInCombat();
+    }
+
+    inline bool DeferRearPickup(Player* tank, Unit const* target)
+    {
+        if (!target) return false;
+        Unit* boss = ActiveBoss(tank);
+        return boss && boss != target && boss->GetVictim() == tank
+            && (!tank->HasInArc(target)
+                || !tank->HasInArcAt(tank->GetPositionX(), tank->GetPositionY(), tank->GetAngle(target), boss));
     }
 }

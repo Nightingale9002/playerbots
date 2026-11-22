@@ -3,6 +3,7 @@
 #include "playerbot/EncounterSpreadLifecycle.h"
 #include "playerbot/EncounterGroup.h"
 #include "playerbot/GroundPacking.h"
+#include "playerbot/KargathArena.h"
 #include "playerbot/SlotDistribution.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
@@ -173,6 +174,8 @@ namespace ai { namespace spread {
     inline unsigned Endpoint(Player* member,Unit* boss,Point& p,Profile const& profile,std::vector<Player*> const& patients,bool worldValidated=false)
     {
         Map* map=member->GetMap();
+        if (auto const bounds = kargath::Bounds(member))
+            if (!bossarena::Inside(*bounds, p.x, p.y)) return 2;
         if(!worldValidated)
         {
             float const referenceZ=profile.layout.liveMelee?profile.center.z:member->GetPositionZ();
@@ -288,7 +291,9 @@ namespace ai { namespace spread {
             else if(profile.countMask&mask)
             {
                 Point point=At(p);
-                if(!unified && preparedBoss && (PlayerbotAI::IsTank(p) || partypos::RoleOf(p,boss)==partypos::ROLE_MELEE))
+                if (p->GetPlayerbotAI() && PlayerbotAI::IsTank(p) && boss == kargath::ActiveBoss(p))
+                    kargath::TankPoint(p, boss, point.x, point.y, point.z);
+                else if(!unified && preparedBoss && (PlayerbotAI::IsTank(p) || partypos::RoleOf(p,boss)==partypos::ROLE_MELEE))
                 {
                     float const reach=std::max(1.0f,boss->GetCombinedCombatReach(p));
                     point.x=profile.center.x+reach*std::cos(profile.tankBearing);
@@ -428,7 +433,8 @@ namespace ai { namespace spread {
     {
         Profile const& profile=plan.profile;
         Rule rule=profile.geometry;
-        rule.separation=rule.bounceDistance+0.05f;
+        if (boss->GetMapId() != 540 || boss->GetEntry() != NPC_KARGATH_BLADEFIST)
+            rule.separation=rule.bounceDistance+0.05f;
         float const tolerance=rule.arrivalTolerance;
         auto const inGroupRange=[&](Point const& a,Point const& b)
         {
@@ -1368,7 +1374,7 @@ namespace ai { namespace spread {
         scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
         scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=plan.gate.scope.request;
         bool sameScope=plan.gate.scope.SamePull(scope);
-        if(profile.layout.liveMelee)
+        if(profile.layout.liveMelee && boss != kargath::ActiveBoss(bot))
         {
             if(!sameScope || plan.status!=Status::Solved)
             {

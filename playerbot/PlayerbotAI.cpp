@@ -85,6 +85,8 @@
 
 using namespace ai;
 
+static bool EnterKargathArena(PlayerbotAI* ai);
+
 // [2026-10-31 假人测量台] 前向声明：UpdateAIInternal 在文件前部就要用，定义在 CastSpell 附近。
 static void NoteEngineCastGateArmed(Player* bot);
 
@@ -1087,7 +1089,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 #endif
 
     // Only update the internal ai when no reaction is running and the internal ai can be updated
-    if(!UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying()) && CanUpdateAIInternal())
+    if (!UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying())
+        && !EnterKargathArena(this) && CanUpdateAIInternal())
     {
         // Update the delay with the spell cast time
         Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -1176,6 +1179,79 @@ static void NoteTankFacing(Player* bot, bool anchorVictim, Unit* victim, Unit* c
         victim && bot->CanReachWithMeleeAttack(victim) ? 1 : 0);
 }
 
+static bool EnterKargathArena(PlayerbotAI* ai)
+{
+    Player* bot = ai->GetBot();
+    if (!ai::kargath::Active(bot) || !bot->IsAlive() || PlayerbotAI::IsTank(bot)) return false;
+    auto const bounds = ai::kargath::Bounds(bot);
+    if (!bounds || !bounds->hasBounds) return false;
+
+    float const px = bot->GetPositionX(), py = bot->GetPositionY();
+    float const distance = bossarena::Dist2d(px, py, bounds->bx, bounds->by);
+    if (distance <= bounds->brad || !ai->CanMove()) return false;
+
+    auto& motion = *bot->GetMotionMaster();
+    MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
+    if (!motion.CanChangeMovement()) return false;
+    if (motion.OwnsBotMovement(MovementOwner::Arena)) return true;
+    if (ai->IsResurrectingPartyMember() || ai->IsCurrentHealUseful()) return false;
+
+    // Enter at the nearby edge with enough room for the regular combat positioning.
+    float const fraction = std::max(0.0f, bounds->brad - 4.0f) / distance;
+    float x = bounds->bx + (px - bounds->bx) * fraction;
+    float y = bounds->by + (py - bounds->by) * fraction;
+    float z = bot->GetPositionZ();
+    ai::spread::Point seat;
+    ai::spread::Profile profile;
+    if (Unit* boss = ai::kargath::ActiveBoss(bot); boss && ai::spread::Slot(bot, seat, profile, boss))
+    {
+        x = seat.x;
+        y = seat.y;
+        z = seat.z;
+    }
+    else
+        bot->UpdateAllowedPositionZ(x, y, z);
+    std::vector<ai::pullback::Point> checked;
+    if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2
+        || !bossarena::Inside(*bounds, checked.back().x, checked.back().y)) return false;
+
+    ai->InterruptSpell(false, true);
+    if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+    Movement::PointsArray path;
+    for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+    motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+    return motion.OwnsBotMovement(MovementOwner::Arena);
+}
+
+static void UpdateKargathTankPosition(PlayerbotAI* ai)
+{
+    using namespace ai::kargath;
+    Player* bot = ai->GetBot();
+    if (!bot->IsAlive() || !PlayerbotAI::IsTank(bot) || !ai->CanMove() || !ai->CanMoveDuringFsmCast()) return;
+    Unit* boss = ActiveBoss(bot);
+    if (!boss || boss->GetVictim() != bot) return;
+
+    auto& motion = *bot->GetMotionMaster();
+    MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
+    if (motion.OwnsBotMovement(MovementOwner::Arena) || !motion.CanChangeMovement()) return;
+
+    auto const bounds = Bounds(bot);
+    if (!bounds || !bounds->hasBounds) return;
+    // Match the native melee chase offset on the boss's facing side of the point.
+    float x, y, z;
+    TankPoint(bot, boss, x, y, z);
+    if (bossarena::Dist2d(bot->GetPositionX(), bot->GetPositionY(), x, y) <= 0.75f)
+    {
+        if (motion.HoldBotPosition(MovementOwner::Arena) && !bot->HasInArc(boss))
+            bot->SetFacingToObject(boss);
+        return;
+    }
+
+    std::vector<ai::pullback::Point> checked;
+    if (bossarena::Inside(*bounds, x, y) && ai::pullback::MoveAllowed(bot, x, y, z, &checked))
+        ai::pullback::MoveFacingEnemy(bot, checked, boss);
+}
+
 void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
 {
     faceTargetUpdateDelay = faceTargetUpdateDelay > elapsed ? faceTargetUpdateDelay - elapsed : 0U;
@@ -1197,8 +1273,11 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                     && (bot->CanReachWithMeleeAttack(victim) || victim->GetVictim() == bot)
                     && ai::kargath::AllowsTarget(bot, victim);
                 Unit* anchor = victimUsable ? victim : target;
-                if (IsTank(bot) && (!anchor || !ai::kargath::AllowsTarget(bot, anchor)))
-                    anchor = ai::kargath::ActiveBoss(bot);
+                if (IsTank(bot))
+                    if (Unit* boss = ai::kargath::ActiveBoss(bot))
+                        if (!anchor || !ai::kargath::AllowsTarget(bot, anchor)
+                            || ai::kargath::DeferRearPickup(bot, anchor))
+                            anchor = boss;
                 if (anchor && !ai::kargath::AllowsTarget(bot, anchor))
                     anchor = nullptr;
                 if(anchor)
@@ -2315,6 +2394,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     }
 
     ai::DungeonRouteStrategy::TickGauntletMovement(this);
+    UpdateKargathTankPosition(this);
     bool const fsmHandled = dpsfsm::Tick(this);
     // [2026-10-29 实测] 只有"状态机这一 tick 真的放出了技能"才让引擎让位。
     //   否则连走位/追击一起关掉 ⇒ 近战打不到人（fury 40 秒只有 11 次普攻、arms 2 次）。
@@ -3649,7 +3729,8 @@ void PlayerbotAI::DoNextAction(bool min)
 
     // [BOSS 战策略 2026-10-16] 按队伍正在打的 BOSS 自动挂载 / 卸载 custom::boss_*（见 BossStrategyHook.h）
     bossstrategy::Update(this);
-    bossarena::Tick(this);            // Arena movement retains its existing ordinary-engine arbitration.
+    if (!ai::kargath::Active(bot))
+        bossarena::Tick(this);
 }
 
 void PlayerbotAI::ReInitCurrentEngine()

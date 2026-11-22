@@ -258,7 +258,7 @@ namespace ai { namespace pullback
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-            if (!ai || !bot->IsInWorld() || !bot->IsInCombat()
+            if (!ai || !bot->IsInWorld() || (!bot->IsInCombat() && !kargath::Active(bot))
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled) return obstacles;
             struct Nearby
             {
@@ -399,8 +399,9 @@ namespace ai { namespace pullback
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return false;
         Player* owner = Owner(bot);
-        if (!owner && !bounds && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
-            || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
+        if (!owner && !bounds && !kargath::Active(bot)
+            && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
+                || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
             return false;

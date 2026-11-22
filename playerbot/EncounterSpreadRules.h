@@ -188,6 +188,24 @@ namespace ai { namespace spread {
             if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
             next[{map,entry}]=p;
         } while(rows->NextRow());
+
+        // Kargath shares the Curator seat solver around the prescribed fight point.
+        // His tank uses the separate arena movement so it can keep facing him.
+        Profile kargath;
+        kargath.center = {ai::kargath::BossX, ai::kargath::BossY, ai::kargath::BossZ};
+        kargath.centerSet = true;
+        kargath.tankBearing = ai::kargath::BossOrientation;
+        kargath.geometry.distanceMode = true;
+        kargath.geometry.radiusMin = 10.0f;
+        kargath.geometry.radiusMax = 20.0f;
+        kargath.geometry.separation = 7.0f;
+        kargath.geometry.pairDistanceMax = 35.0f;
+        kargath.moveMask = 30u;
+        kargath.countMask = 31u;
+        kargath.layout.unified = true;
+        kargath.layout.liveMelee = true;
+        kargath.layout.innerRoleMask = 3u;
+        next[{540, 16808}] = kargath;
         snapshot.swap(next);return snapshot;
     }
 } }

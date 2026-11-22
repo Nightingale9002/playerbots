@@ -85,8 +85,10 @@ namespace ai
 
         bool KeepTankFacing(Player* bot, Unit* target)
         {
-            if (!bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->HasInArc(target))
+            if (!bot->IsInCombat() || !PlayerbotAI::IsTank(bot))
                 return false;
+            if (ai::kargath::DeferRearPickup(bot, target)) return true;
+            if (!bot->HasInArc(target)) return false;
 
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
             float const facingTarget = bot->GetAngle(target);
@@ -912,15 +914,21 @@ namespace
     }
 
     int   AoEPack(BotMem* m)  { return int(TP(m, "aoe_pack", 3.0)); }
+    bool KargathSingleTarget(Player* bot)
+    {
+        return ai::kargath::Active(bot) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot);
+    }
     // [2026-11-02 修·副本拉整间房] AoE 判据读哪一列：
     //   `aoe_require_engaged`（默认 1）= 只数**已进战**；设 0 = 回旧行为（pack，含站桩怪）。
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
+        if (KargathSingleTarget(s.bot)) return 0;
         return (TP(m, "aoe_require_engaged", 1.0) >= 1.0) ? s.engaged10 : s.pack10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
+        if (KargathSingleTarget(s.bot)) return 0;
         return (TP(m, "aoe_require_engaged", 1.0) >= 1.0) ? s.engaged30 : s.pack30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
@@ -7064,7 +7072,7 @@ namespace ai
             if (range <= 0.0f) return false;
             maximum = range + bot->GetCombatReach() + target->GetCombatReach();
 
-            if (bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost
+            if (bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost && !KargathSingleTarget(bot)
                 && TP(m, "aoe_blizzard", 1.0) >= 1.0
                 && CountEngagedHostilesNear(ai, bot, 30.0f) >= AoEPack(m))
                 minimum = std::min(maximum - 1.0f, 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius());
@@ -8505,7 +8513,7 @@ namespace ai
         outCount = 1;
         int const cap = int(TP(m, "multidot_max", 5.0));
         int const minTargets = int(TP(m, "multidot_min_targets", 2.0));
-        if (cap <= 1 || minTargets <= 1 || s.pack30 < minTargets)
+        if (cap <= 1 || minTargets <= 1 || s.pack30 < minTargets || KargathSingleTarget(s.bot))
             return false;
         if (s.nearby.empty())           // 没有列表（非多目标专精/视野里没敌人）⇒ 不做
             return false;
@@ -11322,7 +11330,7 @@ namespace ai
     {
         int const cap = int(TP(m, "multidot_max", 5.0));
         float const fillTicks = float(TP(m, "multidot_fill_ticks", 4.0));
-        if (cap <= 1 || !s.target)
+        if (cap <= 1 || !s.target || KargathSingleTarget(s.bot))
             return false;
         if (s.pack30 < 2)               // 单目标不谈多目标：那条路归时间轮
             return false;
@@ -15765,7 +15773,7 @@ namespace ai
             return false;
         if (!bot->IsInWorld() || !bot->GetMap() || bot->GetMap() != tgt->GetMap())
             return false;
-        if (!ai::kargath::AllowsTarget(bot, tgt))
+        if (!ai::kargath::AllowsTarget(bot, tgt) || ai::kargath::DeferRearPickup(bot, tgt))
             return false;
 
         s.target = tgt;
@@ -15858,6 +15866,7 @@ namespace ai
         };
         TankKind const kind = TankKindOf(ai, m);
         if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
+            || ai::kargath::DeferRearPickup(s.bot, target)
             || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
             return release();
@@ -16069,7 +16078,7 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
-        if (s.target && !ai::kargath::AllowsTarget(bot, s.target))
+        if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
             if (Unit* boss = ai::kargath::ActiveBoss(bot))
                 TankFocusTarget(ai, m, s, boss);
 
@@ -16116,6 +16125,7 @@ namespace ai
                 ++onMe;
                 continue;
             }
+            if (ai::kargath::DeferRearPickup(bot, u)) continue;
             // [2026-11-20 站长口径·双坦分流] 归属判据统一在 `tanksplit::Decide()`（见 TankSplit.h）：
             //   队友坦只拉着 1 只 ⇒ 继续跳过（[2026-11-17] 的"不抢"口径不变）；
             //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
