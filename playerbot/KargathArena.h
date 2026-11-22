@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/BossArena.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "AI/ScriptDevAI/include/sc_creature.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/outland/hellfire_citadel/shattered_halls/shattered_halls.h"
@@ -83,11 +84,24 @@ namespace ai::kargath
         return !assassin || target->IsInCombat();
     }
 
-    inline bool DeferRearPickup(Player* tank, Unit const* target)
+    inline bool IsRescueTarget(Player* tank, Unit const* target)
+    {
+        Unit* victim = target ? target->GetVictim() : nullptr;
+        return victim && victim != tank && target->IsInCombat() && tank->IsInGroup(victim)
+            && (victim->GetTypeId() != TYPEID_PLAYER || !PlayerbotAI::IsTank(static_cast<Player*>(victim)));
+    }
+
+    inline bool NeedsImmediatePickup(Player* tank, Unit* target)
+    {
+        return target && (IsRescueTarget(tank, target) || (target->GetVictim() == tank
+            && target->getThreatManager().getThreat(tank) < tanksplit::kMinimumThreat));
+    }
+
+    inline bool DeferRearPickup(Player* tank, Unit* target)
     {
         if (!target) return false;
         Unit* boss = ActiveBoss(tank);
-        return boss && boss != target && boss->GetVictim() == tank
+        return boss && boss != target && boss->GetVictim() == tank && !NeedsImmediatePickup(tank, target)
             && (!tank->HasInArc(target)
                 || !tank->HasInArcAt(tank->GetPositionX(), tank->GetPositionY(), tank->GetAngle(target), boss));
     }

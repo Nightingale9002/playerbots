@@ -87,6 +87,7 @@ namespace ai
         {
             if (!bot->IsInCombat() || !PlayerbotAI::IsTank(bot))
                 return false;
+            if (ai::kargath::Active(bot) && ai::kargath::NeedsImmediatePickup(bot, target)) return false;
             if (ai::kargath::DeferRearPickup(bot, target)) return true;
             if (!bot->HasInArc(target)) return false;
 
@@ -15978,6 +15979,9 @@ namespace ai
             return false;
         }
         auto& motion = *bot->GetMotionMaster();
+        MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
+            ? MovementOwner::Arena : MovementOwner::Combat;
+        MotionMaster::MovementScope movementOwner(motion, moveOwner);
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
             || ai::spread::OwnsPosition(bot) || !motion.CanChangeMovement()
             || partypos::TankWallAssigned(bot) || partypos::TrackedConeEnemy(bot)
@@ -15987,7 +15991,7 @@ namespace ai
         uint32 const now = WorldTimer::getMSTime();
         bool const followingTarget = m->tankApproachTarget == guid
             && m->tankApproachSpline == bot->movespline->GetId()
-            && motion.OwnsBotMovement(MovementOwner::Combat) && !bot->movespline->Finalized();
+            && motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
         if (m->tankApproachTarget == guid && m->tankApproachAt
             && WorldTimer::getMSTimeDiff(m->tankApproachAt, now) < 750)
             return followingTarget;
@@ -16008,7 +16012,7 @@ namespace ai
         {
             uint32 const previousSpline = bot->movespline->GetId();
             motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
-            moving = motion.OwnsBotMovement(MovementOwner::Combat) && !bot->movespline->Finalized()
+            moving = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized()
                 && (followingTarget || previousSpline != bot->movespline->GetId());
             if (moving)
                 m->tankApproachSpline = bot->movespline->GetId();
@@ -16111,6 +16115,8 @@ namespace ai
         Unit* lost = nullptr;       // 已经有我的仇恨、但 victim 确实在打别人（丢仇恨）
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
         Unit* rescue = nullptr;     // 正在打队友、却不在我身上的怪（优先接管）
+        Unit* lowThreat = nullptr;
+        float lowestThreat = tanksplit::kMinimumThreat;
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
         // [2026-11-08 站长口径] 坦克接管目标**按优先级表排序**，不能只看距离：
         //   实测 557：召唤者 18313(priority=3) 站在坦克 2 码外 962 秒没被选中，
@@ -16120,6 +16126,14 @@ namespace ai
         {
             if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
                 continue;
+            float const mine = u->getThreatManager().getThreat(bot);
+            if (mine < lowestThreat && partypos::EngagedByParty(bot, u)
+                && tanksplit::Decide(bot, u).take
+                && (u->GetVictim() == bot || !tanksplit::GiveWayToIdlePeer(bot, u)))
+            {
+                lowThreat = u;
+                lowestThreat = mine;
+            }
             if (u->GetVictim() == bot)
             {
                 ++onMe;
@@ -16134,7 +16148,6 @@ namespace ai
             if ((u == sharedBoss && tanksplit::HeldByPeer(bot, u)) || !tanksplit::Decide(bot, u).take)
                 continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
-            float const mine = u->getThreatManager().getThreat(bot);
             float const d = bot->GetDistance(u);
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             // [2026-11-02 修] victim 是队友（友方玩家）且不是我 ⇒ 这只怪正在打队友。
@@ -16466,6 +16479,9 @@ namespace ai
                 return HoldWait(m, "tanking");
             }
 
+            if (lowThreat && !rescue && bot->CanReachWithMeleeAttack(lowThreat))
+                TankFocusTarget(ai, m, s, lowThreat);
+
             int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));
             // [2026-11-02 修] 群拉判据同样只看"已进战"（原来 adds.size() 把站桩怪也算进来）。
             bool const aoe = (AoeCount10(s, m) >= aoePack) || (AoeCount30(s, m) >= aoePack);
@@ -16506,6 +16522,9 @@ namespace ai
                     acted = true;
                 else if (needDemo && rage >= SpellCost(ai, m, "demoralizing shout")
                     && CastSelfCentered(ai, m, s, "demoralizing shout"))
+                    acted = true;
+                else if (aoe && lowThreat && rage >= SpellCost(ai, m, "thunder clap")
+                    && CastSelfCentered(ai, m, s, "thunder clap"))
                     acted = true;
                 else if (aoe && rage >= SpellCost(ai, m, "cleave") && TrySwing(ai, m, s, "cleave"))
                     acted = true;
@@ -16572,6 +16591,8 @@ namespace ai
                 if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                     && CastSelfCentered(ai, m, s, "demoralizing roar"))
                     acted = true;
+                else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
+                    acted = true;
                 // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
                 //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
                 //   `SpellId()` 的名字兜底一旦命中它，就变成每 tick 都放得出来
@@ -16625,7 +16646,7 @@ namespace ai
         // [2026-11-17 站长口径] 接战先用冲锋（熊/防战），冲到再进正常循环。
         if (st == State::Maintain && !rescue && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
-        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, s.target, false))
+        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是

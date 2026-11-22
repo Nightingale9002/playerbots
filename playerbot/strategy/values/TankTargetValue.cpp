@@ -79,7 +79,7 @@ public:
             && tanksplit::GiveWayToIdlePeer(bot, creature))
             return;
         bool const engaged = PossibleAttackTargetsValue::IsEngagedAttacker(creature, bot);
-        int const duty = attackingFriend ? 2 : (engaged && !otherTank && threat <= 0.0f ? 1 : 0);
+        int const duty = attackingFriend ? 2 : (engaged && !otherTank && threat < tanksplit::kMinimumThreat ? 1 : 0);
 
         if (IsBetter(duty, tier, melee, distance, threat))
         {
