@@ -3577,4 +3577,1555 @@ WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 14 AND item_entry = 34190;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 30883, item_name = 'Pillar of Ferocity'
 WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 15 AND item_entry = 34198;
 
+-- Whole-loadout mixed-integer optimization using stat weights and marginal rating caps.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33173, item_name = 'Ragesteel Shoulders'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 2 AND item_entry = 30705;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30258, item_name = 'Chestplate of A''dal'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 4 AND item_entry = 31320;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30962, item_name = 'Borak''s Belt of Bravery'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 5 AND item_entry = 28375;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31180, item_name = 'Gauntlets of the Skullsplitter'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 9 AND item_entry = 23520;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29281, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 10 AND item_entry = 31920;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32942, item_name = 'Ring of the Overseer'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 11 AND item_entry = 28730;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32540, item_name = 'Terokk''s Might'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23543, item_name = 'Felsteel Reaper'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 15 AND item_entry = 30009;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28504, item_name = 'Steelhawk Crossbow'
+WHERE phase = 0 AND class = 1 AND tab = 0 AND slot = 17 AND item_entry = 28397;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33173, item_name = 'Ragesteel Shoulders'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 2 AND item_entry = 30705;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30258, item_name = 'Chestplate of A''dal'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 4 AND item_entry = 31320;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30962, item_name = 'Borak''s Belt of Bravery'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 5 AND item_entry = 28375;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31180, item_name = 'Gauntlets of the Skullsplitter'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 9 AND item_entry = 23520;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29281, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 10 AND item_entry = 31920;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32942, item_name = 'Ring of the Overseer'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 11 AND item_entry = 28730;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32540, item_name = 'Terokk''s Might'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29360, item_name = 'Vileblade of the Betrayer'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 15 AND item_entry = 31492;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23544, item_name = 'Runic Hammer'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 16 AND item_entry = 28657;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28504, item_name = 'Steelhawk Crossbow'
+WHERE phase = 0 AND class = 1 AND tab = 1 AND slot = 17 AND item_entry = 28397;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23535, item_name = 'Helm of the Stalwart Defender'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 0 AND item_entry = 32083;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28674, item_name = 'Saberclaw Talisman'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 1 AND item_entry = 28516;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28743, item_name = 'Mantle of Abrahmis'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 2 AND item_entry = 32073;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28566, item_name = 'Crimson Girdle of the Indomitable'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 5 AND item_entry = 31460;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28621, item_name = 'Wrynn Dynasty Greaves'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 6 AND item_entry = 28175;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 10 AND item_entry = 31319;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29277, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 11 AND item_entry = 27822;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31858, item_name = 'Darkmoon Card: Vengeance'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 13 AND item_entry = 29387;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 0 AND class = 1 AND tab = 2 AND slot = 14 AND item_entry = 27804;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28731, item_name = 'Shining Chain of the Afterworld'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 1 AND item_entry = 28609;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27748, item_name = 'Cassock of the Loyal'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 6 AND item_entry = 28748;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28512, item_name = 'Bracers of Justice'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 8 AND item_entry = 23539;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29289, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 10 AND item_entry = 31923;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28661, item_name = 'Mender''s Heart-Ring'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 11 AND item_entry = 29373;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28727, item_name = 'Pendant of the Violet Eye'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 13 AND item_entry = 38288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31465, item_name = 'Sha''tari Anchorite''s Cloak'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 14 AND item_entry = 28582;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29267, item_name = 'Light-Bearer''s Faith Shield'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 16 AND item_entry = 28754;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28592, item_name = 'Libram of Souls Redeemed'
+WHERE phase = 0 AND class = 2 AND tab = 0 AND slot = 17 AND item_entry = 23201;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23535, item_name = 'Helm of the Stalwart Defender'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 0 AND item_entry = 32083;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29253, item_name = 'Girdle of Valorous Deeds'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 5 AND item_entry = 31460;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30766, item_name = 'Inferno Tempered Leggings'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 6 AND item_entry = 27839;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29252, item_name = 'Bracers of Dignity'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 8 AND item_entry = 23538;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27535, item_name = 'Gauntlets of the Righteous'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 9 AND item_entry = 28518;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29277, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 10 AND item_entry = 29323;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 11 AND item_entry = 31319;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31858, item_name = 'Darkmoon Card: Vengeance'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 12 AND item_entry = 27529;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 13 AND item_entry = 24125;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 14 AND item_entry = 27550;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28749, item_name = 'King''s Defender'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 32660;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28592, item_name = 'Libram of Souls Redeemed'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 17 AND item_entry = 29388;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23521, item_name = 'Ragesteel Helm'
+WHERE phase = 0 AND class = 2 AND tab = 2 AND slot = 0 AND item_entry = 19372;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31180, item_name = 'Gauntlets of the Skullsplitter'
+WHERE phase = 0 AND class = 2 AND tab = 2 AND slot = 9 AND item_entry = 23520;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32942, item_name = 'Ring of the Overseer'
+WHERE phase = 0 AND class = 2 AND tab = 2 AND slot = 11 AND item_entry = 28649;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29356, item_name = 'Quantum Blade'
+WHERE phase = 0 AND class = 2 AND tab = 2 AND slot = 15 AND item_entry = 23541;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28592, item_name = 'Libram of Souls Redeemed'
+WHERE phase = 0 AND class = 2 AND tab = 2 AND slot = 17 AND item_entry = 27484;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27801, item_name = 'Beast Lord Mantle'
+WHERE phase = 0 AND class = 3 AND tab = 0 AND slot = 2 AND item_entry = 28344;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34799, item_name = 'Hauberk of the War Bringer'
+WHERE phase = 0 AND class = 3 AND tab = 0 AND slot = 4 AND item_entry = 28228;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27450, item_name = 'Wild Stalker Boots'
+WHERE phase = 0 AND class = 3 AND tab = 0 AND slot = 7 AND item_entry = 28746;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34799, item_name = 'Hauberk of the War Bringer'
+WHERE phase = 0 AND class = 3 AND tab = 1 AND slot = 4 AND item_entry = 31286;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30948, item_name = 'Sunfury Legguards'
+WHERE phase = 0 AND class = 3 AND tab = 1 AND slot = 6 AND item_entry = 28173;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27450, item_name = 'Wild Stalker Boots'
+WHERE phase = 0 AND class = 3 AND tab = 1 AND slot = 7 AND item_entry = 28746;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30951, item_name = 'Ar''tor''s Mainstay'
+WHERE phase = 0 AND class = 3 AND tab = 1 AND slot = 9 AND item_entry = 32076;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34799, item_name = 'Hauberk of the War Bringer'
+WHERE phase = 0 AND class = 3 AND tab = 2 AND slot = 4 AND item_entry = 31286;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30948, item_name = 'Sunfury Legguards'
+WHERE phase = 0 AND class = 3 AND tab = 2 AND slot = 6 AND item_entry = 28173;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27450, item_name = 'Wild Stalker Boots'
+WHERE phase = 0 AND class = 3 AND tab = 2 AND slot = 7 AND item_entry = 28746;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30951, item_name = 'Ar''tor''s Mainstay'
+WHERE phase = 0 AND class = 3 AND tab = 2 AND slot = 9 AND item_entry = 32076;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34701, item_name = 'Leggings of the Betrayed'
+WHERE phase = 0 AND class = 4 AND tab = 0 AND slot = 6 AND item_entry = 28741;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28669, item_name = 'Rapscallion Boots'
+WHERE phase = 0 AND class = 4 AND tab = 0 AND slot = 7 AND item_entry = 31288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30860, item_name = 'Kaylaan''s Signet'
+WHERE phase = 0 AND class = 4 AND tab = 0 AND slot = 10 AND item_entry = 28649;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32540, item_name = 'Terokk''s Might'
+WHERE phase = 0 AND class = 4 AND tab = 0 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29360, item_name = 'Vileblade of the Betrayer'
+WHERE phase = 0 AND class = 4 AND tab = 0 AND slot = 16 AND item_entry = 30013;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28669, item_name = 'Rapscallion Boots'
+WHERE phase = 0 AND class = 4 AND tab = 1 AND slot = 7 AND item_entry = 31288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 22961, item_name = 'Band of Reanimation'
+WHERE phase = 0 AND class = 4 AND tab = 1 AND slot = 10 AND item_entry = 28649;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32540, item_name = 'Terokk''s Might'
+WHERE phase = 0 AND class = 4 AND tab = 1 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34701, item_name = 'Leggings of the Betrayed'
+WHERE phase = 0 AND class = 4 AND tab = 2 AND slot = 6 AND item_entry = 28741;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28669, item_name = 'Rapscallion Boots'
+WHERE phase = 0 AND class = 4 AND tab = 2 AND slot = 7 AND item_entry = 31288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30860, item_name = 'Kaylaan''s Signet'
+WHERE phase = 0 AND class = 4 AND tab = 2 AND slot = 10 AND item_entry = 28649;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32540, item_name = 'Terokk''s Might'
+WHERE phase = 0 AND class = 4 AND tab = 2 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29360, item_name = 'Vileblade of the Betrayer'
+WHERE phase = 0 AND class = 4 AND tab = 2 AND slot = 16 AND item_entry = 30013;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28230, item_name = 'Hallowed Garments'
+WHERE phase = 0 AND class = 5 AND tab = 0 AND slot = 4 AND item_entry = 27506;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31343, item_name = 'Kamaei''s Cerulean Skirt'
+WHERE phase = 0 AND class = 5 AND tab = 0 AND slot = 6 AND item_entry = 27875;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29251, item_name = 'Boots of the Pious'
+WHERE phase = 0 AND class = 5 AND tab = 0 AND slot = 7 AND item_entry = 28663;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32535, item_name = 'Gift of the Talonpriests'
+WHERE phase = 0 AND class = 5 AND tab = 0 AND slot = 10 AND item_entry = 28661;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34625, item_name = 'Kharmaa''s Ring of Fate'
+WHERE phase = 0 AND class = 5 AND tab = 0 AND slot = 11 AND item_entry = 29289;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28230, item_name = 'Hallowed Garments'
+WHERE phase = 0 AND class = 5 AND tab = 1 AND slot = 4 AND item_entry = 27506;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31343, item_name = 'Kamaei''s Cerulean Skirt'
+WHERE phase = 0 AND class = 5 AND tab = 1 AND slot = 6 AND item_entry = 27875;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29251, item_name = 'Boots of the Pious'
+WHERE phase = 0 AND class = 5 AND tab = 1 AND slot = 7 AND item_entry = 28663;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32535, item_name = 'Gift of the Talonpriests'
+WHERE phase = 0 AND class = 5 AND tab = 1 AND slot = 10 AND item_entry = 28661;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34625, item_name = 'Kharmaa''s Ring of Fate'
+WHERE phase = 0 AND class = 5 AND tab = 1 AND slot = 11 AND item_entry = 29289;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31297, item_name = 'Robe of the Crimson Order'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 4 AND item_entry = 31340;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29241, item_name = 'Belt of Depravity'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 5 AND item_entry = 28654;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30709, item_name = 'Pantaloons of Flaming Wrath'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 6 AND item_entry = 28594;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28585, item_name = 'Ruby Slippers'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 7 AND item_entry = 27848;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27462, item_name = 'Crimson Bracers of Gloom'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 8 AND item_entry = 34697;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34808, item_name = 'Gloves of Arcane Acuity'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 9 AND item_entry = 27889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28227, item_name = 'Sparking Arcanite Ring'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 10 AND item_entry = 34704;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28753, item_name = 'Ring of Recurrence'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 11 AND item_entry = 29352;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 13 AND item_entry = 38290;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 14 AND item_entry = 28570;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28734, item_name = 'Jewel of Infinite Possibilities'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 16 AND item_entry = 29272;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28673, item_name = 'Tirisfal Wand of Ascendancy'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 17 AND item_entry = 29350;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28134, item_name = 'Brooch of Heightened Potential'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29244, item_name = 'Wave-Song Girdle'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 5 AND item_entry = 27743;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32941, item_name = 'Corruptor''s Signet'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28523, item_name = 'Totem of Healing Rains'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 17 AND item_entry = 28248;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 25683, item_name = 'Stylin'' Crimson Hat'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 0 AND item_entry = 27888;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27450, item_name = 'Wild Stalker Boots'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 7 AND item_entry = 28746;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30951, item_name = 'Ar''tor''s Mainstay'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 9 AND item_entry = 29509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 12 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 24259, item_name = 'Vengeance Wrap'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34699, item_name = 'Sun-forged Cleaver'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 15 AND item_entry = 27490;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34699, item_name = 'Sun-forged Cleaver'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 16 AND item_entry = 27490;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28523, item_name = 'Totem of Healing Rains'
+WHERE phase = 0 AND class = 7 AND tab = 1 AND slot = 17 AND item_entry = 27815;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 22819, item_name = 'Shield of Condemnation'
+WHERE phase = 0 AND class = 7 AND tab = 2 AND slot = 16 AND item_entry = 28754;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28530, item_name = 'Brooch of Unquenchable Fury'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 1 AND item_entry = 27758;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27778, item_name = 'Spaulders of Oblivion'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 2 AND item_entry = 27994;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31340, item_name = 'Will of Edward the Odd'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 4 AND item_entry = 31297;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30673, item_name = 'Inferno Waist Cord'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 5 AND item_entry = 28654;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28670, item_name = 'Boots of the Infernal Coven'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 7 AND item_entry = 28585;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28515, item_name = 'Bands of Nefarious Deeds'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 8 AND item_entry = 27462;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30668, item_name = 'Grasp of the Dead'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 9 AND item_entry = 27537;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30859, item_name = 'Wand of the Seer'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 17 AND item_entry = 28673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30925, item_name = 'Spaulders of the Torn-heart'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 2 AND item_entry = 27994;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30668, item_name = 'Grasp of the Dead'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 9 AND item_entry = 34808;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30925, item_name = 'Spaulders of the Torn-heart'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 2 AND item_entry = 34607;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30673, item_name = 'Inferno Waist Cord'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 5 AND item_entry = 29241;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 13 AND item_entry = 38290;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30673, item_name = 'Inferno Waist Cord'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 5 AND item_entry = 28654;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34697, item_name = 'Bindings of Raging Fire'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 8 AND item_entry = 27462;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32941, item_name = 'Corruptor''s Signet'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 13 AND item_entry = 38290;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30925, item_name = 'Spaulders of the Torn-heart'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 2 AND item_entry = 27994;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30673, item_name = 'Inferno Waist Cord'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 5 AND item_entry = 28654;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34697, item_name = 'Bindings of Raging Fire'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 8 AND item_entry = 27462;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32941, item_name = 'Corruptor''s Signet'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30925, item_name = 'Spaulders of the Torn-heart'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 2 AND item_entry = 27994;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30673, item_name = 'Inferno Waist Cord'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 5 AND item_entry = 28654;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34697, item_name = 'Bindings of Raging Fire'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 8 AND item_entry = 27462;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32941, item_name = 'Corruptor''s Signet'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 10 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28753, item_name = 'Ring of Recurrence'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 11 AND item_entry = 34704;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 14 AND item_entry = 34792;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28134, item_name = 'Brooch of Heightened Potential'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27492, item_name = 'Moonchild Leggings'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 6 AND item_entry = 29314;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28227, item_name = 'Sparking Arcanite Ring'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 11 AND item_entry = 32941;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 12 AND item_entry = 29370;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29369, item_name = 'Shawl of Shifting Probabilities'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 28570;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28633, item_name = 'Staff of Infinite Mysteries'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 15 AND item_entry = 35514;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28568, item_name = 'Idol of the Avian Heart'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 17 AND item_entry = 27518;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 0 AND item_entry = 8345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28674, item_name = 'Saberclaw Talisman'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 1 AND item_entry = 29381;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32080, item_name = 'Mantle of Shadowy Embrace'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 2 AND item_entry = 25790;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23226, item_name = 'Ghoul Skin Tunic'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 4 AND item_entry = 28601;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32769, item_name = 'Belt of the Raven Lord'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 5 AND item_entry = 29247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28741, item_name = 'Skulker''s Greaves'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 6 AND item_entry = 31544;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30674, item_name = 'Zierhut''s Lost Treads'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 7 AND item_entry = 28545;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30944, item_name = 'Umberhowl''s Collar'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 8 AND item_entry = 29246;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30943, item_name = 'Verdant Gloves'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 9 AND item_entry = 30644;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29277, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 10 AND item_entry = 28649;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 11 AND item_entry = 32942;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31859, item_name = 'Darkmoon Card: Madness'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 12 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 13 AND item_entry = 29383;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34810, item_name = 'Cloak of Blade Turning'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 14 AND item_entry = 28672;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31186, item_name = 'Braxxis'' Staff of Slumber'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 15 AND item_entry = 28658;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28568, item_name = 'Idol of the Avian Heart'
+WHERE phase = 0 AND class = 11 AND tab = 1 AND slot = 17 AND item_entry = 29390;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31383, item_name = 'Spiritualist''s Mark of the Sha''tar'
+WHERE phase = 0 AND class = 11 AND tab = 2 AND slot = 10 AND item_entry = 29322;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27780, item_name = 'Ring of Fabled Hope'
+WHERE phase = 0 AND class = 11 AND tab = 2 AND slot = 11 AND item_entry = 28661;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31329, item_name = 'Lifegiving Cloak'
+WHERE phase = 0 AND class = 11 AND tab = 2 AND slot = 14 AND item_entry = 27946;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28568, item_name = 'Idol of the Avian Heart'
+WHERE phase = 0 AND class = 11 AND tab = 2 AND slot = 17 AND item_entry = 27886;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 0 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry = 29502;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 0 AND class = 11 AND tab = 3 AND slot = 10 AND item_entry = 29277;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29277, item_name = 'Violet Signet'
+WHERE phase = 0 AND class = 11 AND tab = 3 AND slot = 11 AND item_entry = 29384;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 1 AND tab = 0 AND slot = 1 AND item_entry = 30022;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30052, item_name = 'Ring of Lethality'
+WHERE phase = 1 AND class = 1 AND tab = 0 AND slot = 10 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 1 AND tab = 0 AND slot = 13 AND item_entry = 30627;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29356, item_name = 'Quantum Blade'
+WHERE phase = 1 AND class = 1 AND tab = 0 AND slot = 15 AND item_entry = 24550;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 1 AND tab = 1 AND slot = 1 AND item_entry = 30022;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30052, item_name = 'Ring of Lethality'
+WHERE phase = 1 AND class = 1 AND tab = 1 AND slot = 10 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29383, item_name = 'Bloodlust Brooch'
+WHERE phase = 1 AND class = 1 AND tab = 1 AND slot = 13 AND item_entry = 30627;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23544, item_name = 'Runic Hammer'
+WHERE phase = 1 AND class = 1 AND tab = 1 AND slot = 15 AND item_entry = 28657;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23544, item_name = 'Runic Hammer'
+WHERE phase = 1 AND class = 1 AND tab = 1 AND slot = 16 AND item_entry = 28657;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23535, item_name = 'Helm of the Stalwart Defender'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 0 AND item_entry = 31371;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28674, item_name = 'Saberclaw Talisman'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 1 AND item_entry = 33296;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33279, item_name = 'Iron-tusk Girdle'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 5 AND item_entry = 30096;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32267, item_name = 'Boots of the Resilient'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 7 AND item_entry = 33191;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32515, item_name = 'Wristguards of Determination'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 8 AND item_entry = 33516;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 10 AND item_entry = 29294;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29278, item_name = 'Violet Signet'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 11 AND item_entry = 30028;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31858, item_name = 'Darkmoon Card: Vengeance'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 13 AND item_entry = 35693;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 14 AND item_entry = 29925;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28749, item_name = 'King''s Defender'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 15 AND item_entry = 34609;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30048, item_name = 'Brighthelm of Justice'
+WHERE phase = 1 AND class = 2 AND tab = 0 AND slot = 0 AND item_entry = 29061;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29064, item_name = 'Justicar Pauldrons'
+WHERE phase = 1 AND class = 2 AND tab = 0 AND slot = 2 AND item_entry = 30084;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28727, item_name = 'Pendant of the Violet Eye'
+WHERE phase = 1 AND class = 2 AND tab = 0 AND slot = 12 AND item_entry = 27828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38288, item_name = 'Direbrew Hops'
+WHERE phase = 1 AND class = 2 AND tab = 0 AND slot = 13 AND item_entry = 28590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29267, item_name = 'Light-Bearer''s Faith Shield'
+WHERE phase = 1 AND class = 2 AND tab = 0 AND slot = 16 AND item_entry = 29458;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 23535, item_name = 'Helm of the Stalwart Defender'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 0 AND item_entry = 30731;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33296, item_name = 'Brooch of Deftness'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 1 AND item_entry = 28516;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33522, item_name = 'Chestguard of the Stoic Guardian'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 4 AND item_entry = 28597;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33524, item_name = 'Girdle of the Protector'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 5 AND item_entry = 31460;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33515, item_name = 'Unwavering Legguards'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 6 AND item_entry = 29069;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33523, item_name = 'Sabatons of the Righteous Defender'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 7 AND item_entry = 33191;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29067, item_name = 'Justicar Handguards'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 9 AND item_entry = 28518;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33054, item_name = 'The Seal of Danzalar'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 10 AND item_entry = 30028;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29278, item_name = 'Violet Signet'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 11 AND item_entry = 30083;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31859, item_name = 'Darkmoon Card: Madness'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 12 AND item_entry = 35693;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 13 AND item_entry = 27529;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 1 AND class = 2 AND tab = 1 AND slot = 14 AND item_entry = 29925;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 2 AND tab = 2 AND slot = 1 AND item_entry = 33296;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 2 AND tab = 2 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30729, item_name = 'Black-Iron Battlecloak'
+WHERE phase = 1 AND class = 2 AND tab = 2 AND slot = 14 AND item_entry = 33590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28794, item_name = 'Axe of the Gronn Lords'
+WHERE phase = 1 AND class = 2 AND tab = 2 AND slot = 15 AND item_entry = 28773;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29381, item_name = 'Choker of Vile Intent'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 27801, item_name = 'Beast Lord Mantle'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 2 AND item_entry = 33206;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34614, item_name = 'Tunic of the Ranger Lord'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 4 AND item_entry = 28228;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 25789, item_name = 'Rune-Engraved Belt'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 5 AND item_entry = 28656;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29383, item_name = 'Bloodlust Brooch'
+WHERE phase = 1 AND class = 3 AND tab = 0 AND slot = 13 AND item_entry = 28288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29381, item_name = 'Choker of Vile Intent'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30085, item_name = 'Mantle of the Tireless Tracker'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 2 AND item_entry = 33206;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34614, item_name = 'Tunic of the Ranger Lord'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 4 AND item_entry = 33328;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 25789, item_name = 'Rune-Engraved Belt'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 5 AND item_entry = 28656;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 3 AND tab = 1 AND slot = 13 AND item_entry = 28288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29381, item_name = 'Choker of Vile Intent'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30085, item_name = 'Mantle of the Tireless Tracker'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 2 AND item_entry = 33206;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34614, item_name = 'Tunic of the Ranger Lord'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 4 AND item_entry = 33328;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 25789, item_name = 'Rune-Engraved Belt'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 5 AND item_entry = 28656;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 3 AND tab = 2 AND slot = 13 AND item_entry = 28288;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 0 AND item_entry = 29044;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30055, item_name = 'Shoulderpads of the Stranger'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 2 AND item_entry = 34613;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29045, item_name = 'Netherblade Chestpiece'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 4 AND item_entry = 28601;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33538, item_name = 'Shallow-grave Trousers'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 6 AND item_entry = 29046;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29048, item_name = 'Netherblade Gloves'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 9 AND item_entry = 33539;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 13 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29360, item_name = 'Vileblade of the Betrayer'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 15 AND item_entry = 28768;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31492, item_name = 'Claw of the Netherwing Flight'
+WHERE phase = 1 AND class = 4 AND tab = 0 AND slot = 16 AND item_entry = 28524;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 0 AND item_entry = 29044;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30055, item_name = 'Shoulderpads of the Stranger'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 2 AND item_entry = 34613;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30060, item_name = 'Boots of Effortless Striking'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 7 AND item_entry = 33222;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29048, item_name = 'Netherblade Gloves'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 9 AND item_entry = 33539;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 4 AND tab = 1 AND slot = 13 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 4 AND tab = 2 AND slot = 1 AND item_entry = 28509;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 4 AND tab = 2 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 4 AND tab = 2 AND slot = 13 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29054, item_name = 'Light-Mantle of the Incarnate'
+WHERE phase = 1 AND class = 5 AND tab = 0 AND slot = 2 AND item_entry = 28612;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33585, item_name = 'Achromic Trousers of the Naaru'
+WHERE phase = 1 AND class = 5 AND tab = 0 AND slot = 6 AND item_entry = 29053;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34625, item_name = 'Kharmaa''s Ring of Fate'
+WHERE phase = 1 AND class = 5 AND tab = 0 AND slot = 11 AND item_entry = 29920;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38288, item_name = 'Direbrew Hops'
+WHERE phase = 1 AND class = 5 AND tab = 0 AND slot = 12 AND item_entry = 28590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29376, item_name = 'Essence of the Martyr'
+WHERE phase = 1 AND class = 5 AND tab = 0 AND slot = 13 AND item_entry = 28190;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29054, item_name = 'Light-Mantle of the Incarnate'
+WHERE phase = 1 AND class = 5 AND tab = 1 AND slot = 2 AND item_entry = 28612;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33585, item_name = 'Achromic Trousers of the Naaru'
+WHERE phase = 1 AND class = 5 AND tab = 1 AND slot = 6 AND item_entry = 29053;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34625, item_name = 'Kharmaa''s Ring of Fate'
+WHERE phase = 1 AND class = 5 AND tab = 1 AND slot = 11 AND item_entry = 29920;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38288, item_name = 'Direbrew Hops'
+WHERE phase = 1 AND class = 5 AND tab = 1 AND slot = 12 AND item_entry = 28590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29376, item_name = 'Essence of the Martyr'
+WHERE phase = 1 AND class = 5 AND tab = 1 AND slot = 13 AND item_entry = 28190;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29986, item_name = 'Cowl of the Grand Engineer'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 0 AND item_entry = 28804;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28762, item_name = 'Adornment of Stolen Souls'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 1 AND item_entry = 30666;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30024, item_name = 'Mantle of the Elven Kings'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 2 AND item_entry = 33489;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30734, item_name = 'Leggings of the Seventh Circle'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 6 AND item_entry = 33584;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30050, item_name = 'Boots of the Shifting Nightmare'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 7 AND item_entry = 33357;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29918, item_name = 'Mindstorm Wristbands'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 8 AND item_entry = 33588;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30725, item_name = 'Anger-Spark Gloves'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 9 AND item_entry = 33586;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28753, item_name = 'Ring of Recurrence'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 10 AND item_entry = 34704;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 11 AND item_entry = 29922;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28766, item_name = 'Ruby Drape of the Mysticant'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 14 AND item_entry = 33591;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28673, item_name = 'Tirisfal Wand of Ascendancy'
+WHERE phase = 1 AND class = 5 AND tab = 2 AND slot = 17 AND item_entry = 28783;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29035, item_name = 'Cyclone Faceguard'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 0 AND item_entry = 28583;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28762, item_name = 'Adornment of Stolen Souls'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33965, item_name = 'Hauberk of the Furious Elements'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 4 AND item_entry = 29033;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33536, item_name = 'Stormwrap'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 5 AND item_entry = 30044;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33537, item_name = 'Treads of Booming Thunder'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 7 AND item_entry = 28810;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28753, item_name = 'Ring of Recurrence'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 10 AND item_entry = 28793;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30735, item_name = 'Ancient Spellcloak of the Highborne'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29268, item_name = 'Mazthoril Honor Shield'
+WHERE phase = 1 AND class = 7 AND tab = 0 AND slot = 16 AND item_entry = 28611;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30059, item_name = 'Choker of Animalistic Fury'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 1 AND item_entry = 30022;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34614, item_name = 'Tunic of the Ranger Lord'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 4 AND item_entry = 33328;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30046, item_name = 'Belt of the Black Eagle'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 5 AND item_entry = 30068;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30738, item_name = 'Ring of Reciprocity'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 11 AND item_entry = 28757;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38287, item_name = 'Empty Mug of Direbrew'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 13 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34616, item_name = 'Breeching Comet'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 15 AND item_entry = 27490;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34616, item_name = 'Breeching Comet'
+WHERE phase = 1 AND class = 7 AND tab = 1 AND slot = 16 AND item_entry = 27490;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28735, item_name = 'Earthblood Chestguard'
+WHERE phase = 1 AND class = 7 AND tab = 2 AND slot = 4 AND item_entry = 29921;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29030, item_name = 'Cyclone Kilt'
+WHERE phase = 1 AND class = 7 AND tab = 2 AND slot = 6 AND item_entry = 33530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29032, item_name = 'Cyclone Gloves'
+WHERE phase = 1 AND class = 7 AND tab = 2 AND slot = 9 AND item_entry = 33531;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38288, item_name = 'Direbrew Hops'
+WHERE phase = 1 AND class = 7 AND tab = 2 AND slot = 12 AND item_entry = 28590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29376, item_name = 'Essence of the Martyr'
+WHERE phase = 1 AND class = 7 AND tab = 2 AND slot = 13 AND item_entry = 27828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28762, item_name = 'Adornment of Stolen Souls'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 1 AND item_entry = 27758;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33489, item_name = 'Mantle of Ill Intent'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 2 AND item_entry = 29079;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33317, item_name = 'Robe of Departed Spirits'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 4 AND item_entry = 27799;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30020, item_name = 'Fire-Cord of the Magus'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 5 AND item_entry = 30064;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30067, item_name = 'Velvet Boots of the Guardian'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 7 AND item_entry = 28585;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29918, item_name = 'Mindstorm Wristbands'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 8 AND item_entry = 27462;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29080, item_name = 'Gloves of the Aldor'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 9 AND item_entry = 21585;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 10 AND item_entry = 28793;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 13 AND item_entry = 30720;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30735, item_name = 'Ancient Spellcloak of the Highborne'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 24557, item_name = 'Gladiator''s War Staff'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 15 AND item_entry = 28633;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28783, item_name = 'Eredar Wand of Obliteration'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 17 AND item_entry = 28673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28762, item_name = 'Adornment of Stolen Souls'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30734, item_name = 'Leggings of the Seventh Circle'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 6 AND item_entry = 33584;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30067, item_name = 'Velvet Boots of the Guardian'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 7 AND item_entry = 33357;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29918, item_name = 'Mindstorm Wristbands'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 8 AND item_entry = 33588;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30668, item_name = 'Grasp of the Dead'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 9 AND item_entry = 28780;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33317, item_name = 'Robe of Departed Spirits'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 4 AND item_entry = 34610;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30038, item_name = 'Belt of Blasting'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 5 AND item_entry = 33291;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30668, item_name = 'Grasp of the Dead'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 9 AND item_entry = 31149;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 11 AND item_entry = 29302;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34470, item_name = 'Timbal''s Focusing Crystal'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28673, item_name = 'Tirisfal Wand of Ascendancy'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 17 AND item_entry = 28783;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30024, item_name = 'Mantle of the Elven Kings'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 2 AND item_entry = 28967;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28968, item_name = 'Voidheart Gloves'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 9 AND item_entry = 30725;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30449, item_name = 'Void Star Talisman'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33591, item_name = 'Shadowcaster''s Drape'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28783, item_name = 'Eredar Wand of Obliteration'
+WHERE phase = 1 AND class = 9 AND tab = 0 AND slot = 17 AND item_entry = 28673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30024, item_name = 'Mantle of the Elven Kings'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 2 AND item_entry = 28967;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28968, item_name = 'Voidheart Gloves'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 9 AND item_entry = 30725;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30449, item_name = 'Void Star Talisman'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33591, item_name = 'Shadowcaster''s Drape'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28783, item_name = 'Eredar Wand of Obliteration'
+WHERE phase = 1 AND class = 9 AND tab = 1 AND slot = 17 AND item_entry = 28673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30666, item_name = 'Ritssyn''s Lost Pendant'
+WHERE phase = 1 AND class = 9 AND tab = 2 AND slot = 1 AND item_entry = 28530;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29302, item_name = 'Band of Eternity'
+WHERE phase = 1 AND class = 9 AND tab = 2 AND slot = 11 AND item_entry = 28227;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30449, item_name = 'Void Star Talisman'
+WHERE phase = 1 AND class = 9 AND tab = 2 AND slot = 12 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33591, item_name = 'Shadowcaster''s Drape'
+WHERE phase = 1 AND class = 9 AND tab = 2 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28783, item_name = 'Eredar Wand of Obliteration'
+WHERE phase = 1 AND class = 9 AND tab = 2 AND slot = 17 AND item_entry = 28673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29093, item_name = 'Antlers of Malorne'
+WHERE phase = 1 AND class = 11 AND tab = 0 AND slot = 0 AND item_entry = 29504;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33973, item_name = 'Pauldrons of Tribal Fury'
+WHERE phase = 1 AND class = 11 AND tab = 0 AND slot = 2 AND item_entry = 29095;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28753, item_name = 'Ring of Recurrence'
+WHERE phase = 1 AND class = 11 AND tab = 0 AND slot = 11 AND item_entry = 29286;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30626, item_name = 'Sextant of Unstable Currents'
+WHERE phase = 1 AND class = 11 AND tab = 0 AND slot = 13 AND item_entry = 28223;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28766, item_name = 'Ruby Drape of the Mysticant'
+WHERE phase = 1 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 30735;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 0 AND item_entry = 8345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30674, item_name = 'Zierhut''s Lost Treads'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 7 AND item_entry = 30060;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30944, item_name = 'Umberhowl''s Collar'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 8 AND item_entry = 29966;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30943, item_name = 'Verdant Gloves'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 9 AND item_entry = 29947;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29384, item_name = 'Ring of Unyielding Force'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 10 AND item_entry = 29298;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29278, item_name = 'Violet Signet'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 11 AND item_entry = 30052;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 12 AND item_entry = 37127;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31858, item_name = 'Darkmoon Card: Vengeance'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 13 AND item_entry = 34472;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34810, item_name = 'Cloak of Blade Turning'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 14 AND item_entry = 33590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31186, item_name = 'Braxxis'' Staff of Slumber'
+WHERE phase = 1 AND class = 11 AND tab = 1 AND slot = 15 AND item_entry = 28658;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30075, item_name = 'Gnarled Chestpiece of the Ancients'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 4 AND item_entry = 33322;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28763, item_name = 'Jade Ring of the Everliving'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 10 AND item_entry = 29920;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30736, item_name = 'Ring of Flowing Light'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 11 AND item_entry = 28790;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29376, item_name = 'Essence of the Martyr'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 12 AND item_entry = 27828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 38288, item_name = 'Direbrew Hops'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 13 AND item_entry = 28590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33592, item_name = 'Cloak of Ancient Rituals'
+WHERE phase = 1 AND class = 11 AND tab = 2 AND slot = 14 AND item_entry = 28765;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28796, item_name = 'Malefic Mask of the Shadows'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry = 28732;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33296, item_name = 'Brooch of Deftness'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 1 AND item_entry = 24106;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28986, item_name = 'Marshal''s Leather Belt'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 5 AND item_entry = 33583;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29099, item_name = 'Greaves of Malorne'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 6 AND item_entry = 25690;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28987, item_name = 'Marshal''s Leather Boots'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 7 AND item_entry = 25691;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33580, item_name = 'Band of the Swift Paw'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 8 AND item_entry = 30944;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29097, item_name = 'Gauntlets of Malorne'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 9 AND item_entry = 30943;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29278, item_name = 'Violet Signet'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 10 AND item_entry = 29384;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33054, item_name = 'The Seal of Danzalar'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 11 AND item_entry = 29278;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32658, item_name = 'Badge of Tenacity'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 12 AND item_entry = 34473;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 13 AND item_entry = 32658;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30120, item_name = 'Destroyer Battle-Helm'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 0 AND item_entry = 32373;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30866, item_name = 'Blood-stained Pauldrons'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 2 AND item_entry = 30122;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30081, item_name = 'Warboots of Obliteration'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 7 AND item_entry = 32345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 1 AND tab = 0 AND slot = 13 AND item_entry = 35702;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30120, item_name = 'Destroyer Battle-Helm'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 0 AND item_entry = 32373;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30866, item_name = 'Blood-stained Pauldrons'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 2 AND item_entry = 30122;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30081, item_name = 'Warboots of Obliteration'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 7 AND item_entry = 32345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 13 AND item_entry = 35702;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30103, item_name = 'Fang of Vashj'
+WHERE phase = 2 AND class = 1 AND tab = 1 AND slot = 16 AND item_entry = 30865;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30115, item_name = 'Destroyer Greathelm'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 0 AND item_entry = 33421;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30017, item_name = 'Telonicus''s Pendant of Mayhem'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 1 AND item_entry = 32362;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30896, item_name = 'Glory of the Defender'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 4 AND item_entry = 30113;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34941, item_name = 'Girdle of the Fearless'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 5 AND item_entry = 32333;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 10 AND item_entry = 32261;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 11 AND item_entry = 33499;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 12 AND item_entry = 35693;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 13 AND item_entry = 32501;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 2 AND class = 1 AND tab = 2 AND slot = 14 AND item_entry = 34010;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30048, item_name = 'Brighthelm of Justice'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 0 AND item_entry = 30136;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 1 AND item_entry = 32370;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30138, item_name = 'Crystalforge Pauldrons'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 2 AND item_entry = 30084;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32571, item_name = 'Dawnsteel Bracers'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 8 AND item_entry = 30862;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29920, item_name = 'Phoenix-Ring of Rebirth'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 10 AND item_entry = 33498;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28727, item_name = 'Pendant of the Violet Eye'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 12 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29989, item_name = 'Sunshower Light Cloak'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 14 AND item_entry = 34012;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30882, item_name = 'Bastion of Light'
+WHERE phase = 2 AND class = 2 AND tab = 0 AND slot = 16 AND item_entry = 32255;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34945, item_name = 'Shattrath Protectorate''s Breastplate'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 4 AND item_entry = 34939;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34946, item_name = 'Inscribed Legplates of the Aldor'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 6 AND item_entry = 33515;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34947, item_name = 'Blue''s Greaves of the Righteous Guardian'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 7 AND item_entry = 30031;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 10 AND item_entry = 33499;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 11 AND item_entry = 30083;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 12 AND item_entry = 35693;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 37128, item_name = 'Balebrew Charm'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 13 AND item_entry = 32501;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 14 AND item_entry = 29925;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30874, item_name = 'The Unbreakable Will'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 33467;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34011, item_name = 'Illidari Runeshield'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 16 AND item_entry = 33326;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32266, item_name = 'Ring of Deceitful Intent'
+WHERE phase = 2 AND class = 2 AND tab = 2 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 2 AND tab = 2 AND slot = 13 AND item_entry = 35702;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 3 AND tab = 0 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 3 AND tab = 0 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 3 AND tab = 0 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 3 AND tab = 1 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 3 AND tab = 1 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 3 AND tab = 1 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 3 AND tab = 2 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 3 AND tab = 2 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 3 AND tab = 2 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32366, item_name = 'Shadowmaster''s Boots'
+WHERE phase = 2 AND class = 4 AND tab = 0 AND slot = 7 AND item_entry = 30891;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32580, item_name = 'Swiftstrike Bracers'
+WHERE phase = 2 AND class = 4 AND tab = 0 AND slot = 8 AND item_entry = 32324;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 4 AND tab = 0 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 4 AND tab = 0 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32366, item_name = 'Shadowmaster''s Boots'
+WHERE phase = 2 AND class = 4 AND tab = 1 AND slot = 7 AND item_entry = 30891;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32580, item_name = 'Swiftstrike Bracers'
+WHERE phase = 2 AND class = 4 AND tab = 1 AND slot = 8 AND item_entry = 32324;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 4 AND tab = 1 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30881, item_name = 'Blade of Infamy'
+WHERE phase = 2 AND class = 4 AND tab = 1 AND slot = 15 AND item_entry = 30082;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 4 AND tab = 1 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28732, item_name = 'Cowl of Defiance'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 0 AND item_entry = 28796;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29995, item_name = 'Leggings of Murderous Intent'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 6 AND item_entry = 34928;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32366, item_name = 'Shadowmaster''s Boots'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 7 AND item_entry = 30891;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32580, item_name = 'Swiftstrike Bracers'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 8 AND item_entry = 32324;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29994, item_name = 'Thalassian Wildercloak'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 14 AND item_entry = 32323;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30881, item_name = 'Blade of Infamy'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 15 AND item_entry = 30082;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33491, item_name = 'Tuskbreaker'
+WHERE phase = 2 AND class = 4 AND tab = 2 AND slot = 17 AND item_entry = 29949;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33585, item_name = 'Achromic Trousers of the Naaru'
+WHERE phase = 2 AND class = 5 AND tab = 0 AND slot = 6 AND item_entry = 34925;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30110, item_name = 'Coral Band of the Revived'
+WHERE phase = 2 AND class = 5 AND tab = 0 AND slot = 11 AND item_entry = 32238;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34580, item_name = 'Battlemaster''s Perseverance'
+WHERE phase = 2 AND class = 5 AND tab = 0 AND slot = 12 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30152, item_name = 'Cowl of the Avatar'
+WHERE phase = 2 AND class = 5 AND tab = 1 AND slot = 0 AND item_entry = 27410;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33585, item_name = 'Achromic Trousers of the Naaru'
+WHERE phase = 2 AND class = 5 AND tab = 1 AND slot = 6 AND item_entry = 30153;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30110, item_name = 'Coral Band of the Revived'
+WHERE phase = 2 AND class = 5 AND tab = 1 AND slot = 11 AND item_entry = 32238;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34580, item_name = 'Battlemaster''s Perseverance'
+WHERE phase = 2 AND class = 5 AND tab = 1 AND slot = 12 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33453, item_name = 'Hood of Hexing'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 0 AND item_entry = 28804;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32349, item_name = 'Translucent Spellthread Necklace'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 1 AND item_entry = 33466;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32338, item_name = 'Blood-cursed Shoulderpads'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 2 AND item_entry = 33489;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34936, item_name = 'Tormented Demonsoul Robes'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 4 AND item_entry = 33317;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30916, item_name = 'Leggings of Channeled Elements'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 6 AND item_entry = 33584;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30050, item_name = 'Boots of the Shifting Nightmare'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 7 AND item_entry = 33357;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29982, item_name = 'Wand of the Forgotten Star'
+WHERE phase = 2 AND class = 5 AND tab = 2 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30173, item_name = 'Cataclysm Shoulderpads'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 2 AND item_entry = 33970;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32592, item_name = 'Chestguard of Relentless Storms'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 4 AND item_entry = 30169;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32242, item_name = 'Boots of Oceanic Fury'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 7 AND item_entry = 28810;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 35282, item_name = 'Sin''dorei Band of Dominance'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32237, item_name = 'The Maelstrom''s Fury'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 15 AND item_entry = 33354;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29268, item_name = 'Mazthoril Honor Shield'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 16 AND item_entry = 34011;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30194, item_name = 'Cataclysm Shoulderplates'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 2 AND item_entry = 32264;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34912, item_name = 'Scaled Drakeskin Chestguard'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 4 AND item_entry = 30185;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30919, item_name = 'Valestalker Girdle'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 5 AND item_entry = 32346;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34887, item_name = 'Angelista''s Revenge'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29300, item_name = 'Band of Eternity'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 7 AND tab = 1 AND slot = 13 AND item_entry = 35702;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34580, item_name = 'Battlemaster''s Perseverance'
+WHERE phase = 2 AND class = 7 AND tab = 2 AND slot = 12 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29458, item_name = 'Aegis of the Vindicator'
+WHERE phase = 2 AND class = 7 AND tab = 2 AND slot = 16 AND item_entry = 32255;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30206, item_name = 'Cowl of Tirisfal'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 0 AND item_entry = 27488;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 1 AND item_entry = 32349;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32327, item_name = 'Robe of the Shadow Council'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 4 AND item_entry = 30196;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30020, item_name = 'Fire-Cord of the Magus'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 5 AND item_entry = 30064;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33497, item_name = 'Mana Attuned Band'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 10 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 11 AND item_entry = 32247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 12 AND item_entry = 30720;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28783, item_name = 'Eredar Wand of Obliteration'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 1 AND item_entry = 32349;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34936, item_name = 'Tormented Demonsoul Robes'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 4 AND item_entry = 30107;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 1 AND item_entry = 32349;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34936, item_name = 'Tormented Demonsoul Robes'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 4 AND item_entry = 30107;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30038, item_name = 'Belt of Blasting'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 5 AND item_entry = 33291;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30894, item_name = 'Blue Suede Shoes'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 7 AND item_entry = 30037;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 11 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30107, item_name = 'Vestments of the Sea-Witch'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 4 AND item_entry = 34917;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32256, item_name = 'Waistwrap of Infinity'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 5 AND item_entry = 30038;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 6 AND item_entry = 30916;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33357, item_name = 'Footpads of Madness'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 7 AND item_entry = 30050;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32586, item_name = 'Bracers of Nimble Thought'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34938, item_name = 'Enslaved Doomguard Soulgrips'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 9 AND item_entry = 29987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 9 AND tab = 0 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30107, item_name = 'Vestments of the Sea-Witch'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 4 AND item_entry = 34917;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32256, item_name = 'Waistwrap of Infinity'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 5 AND item_entry = 30038;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 6 AND item_entry = 30916;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33357, item_name = 'Footpads of Madness'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 7 AND item_entry = 34919;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32586, item_name = 'Bracers of Nimble Thought'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34938, item_name = 'Enslaved Doomguard Soulgrips'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 9 AND item_entry = 29987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 9 AND tab = 1 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30107, item_name = 'Vestments of the Sea-Witch'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 4 AND item_entry = 34917;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32256, item_name = 'Waistwrap of Infinity'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 5 AND item_entry = 30038;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 6 AND item_entry = 34918;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33357, item_name = 'Footpads of Madness'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 7 AND item_entry = 30894;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32586, item_name = 'Bracers of Nimble Thought'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34938, item_name = 'Enslaved Doomguard Soulgrips'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 9 AND item_entry = 29987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32247, item_name = 'Ring of Captured Storms'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 11 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32590, item_name = 'Nethervoid Cloak'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 14 AND item_entry = 28766;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29988, item_name = 'The Nexus Key'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 15 AND item_entry = 32055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29982, item_name = 'Wand of the Forgotten Star'
+WHERE phase = 2 AND class = 9 AND tab = 2 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33973, item_name = 'Pauldrons of Tribal Fury'
+WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 2 AND item_entry = 30235;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30231, item_name = 'Nordrassil Chestpiece'
+WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 4 AND item_entry = 34903;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32055, item_name = 'Merciless Gladiator''s War Staff'
+WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 15 AND item_entry = 29988;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33479, item_name = 'Grimgrin Faceguard'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 0 AND item_entry = 8345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32362, item_name = 'Pendant of Titans'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 1 AND item_entry = 30017;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33300, item_name = 'Shoulderpads of Dancing Blades'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 2 AND item_entry = 34613;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33583, item_name = 'Waistguard of the Great Beast'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 5 AND item_entry = 30106;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30898, item_name = 'Shady Dealer''s Pantaloons'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 6 AND item_entry = 34928;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30674, item_name = 'Zierhut''s Lost Treads'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 7 AND item_entry = 30891;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30944, item_name = 'Umberhowl''s Collar'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 8 AND item_entry = 32580;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30943, item_name = 'Verdant Gloves'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 9 AND item_entry = 29947;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 11 AND item_entry = 33496;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 37128, item_name = 'Balebrew Charm'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 12 AND item_entry = 33831;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 13 AND item_entry = 32505;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34810, item_name = 'Cloak of Blade Turning'
+WHERE phase = 2 AND class = 11 AND tab = 1 AND slot = 14 AND item_entry = 29994;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30111, item_name = 'Runetotem''s Mantle'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 2 AND item_entry = 30221;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30216, item_name = 'Nordrassil Chestguard'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 4 AND item_entry = 30899;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32339, item_name = 'Belt of Primal Majesty'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 5 AND item_entry = 33483;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33498, item_name = 'Signet of the Quiet Forest'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 11 AND item_entry = 34890;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34580, item_name = 'Battlemaster''s Perseverance'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 12 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32337, item_name = 'Shroud of Forgiveness'
+WHERE phase = 2 AND class = 11 AND tab = 2 AND slot = 14 AND item_entry = 29989;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32362, item_name = 'Pendant of Titans'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 1 AND item_entry = 30099;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30917, item_name = 'Razorfury Mantle'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 2 AND item_entry = 33300;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34906, item_name = 'Embrace of Everlasting Prowess'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 4 AND item_entry = 34927;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32802, item_name = 'Veteran''s Leather Belt'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 5 AND item_entry = 33583;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30229, item_name = 'Nordrassil Feral-Kilt'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 6 AND item_entry = 30898;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32790, item_name = 'Veteran''s Leather Boots'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 7 AND item_entry = 30674;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33893, item_name = 'Vindicator''s Leather Bracers'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 8 AND item_entry = 33887;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30223, item_name = 'Nordrassil Handgrips'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 9 AND item_entry = 30943;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 10 AND item_entry = 34888;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 11 AND item_entry = 29279;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 12 AND item_entry = 32658;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 13 AND item_entry = 25829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33593, item_name = 'Slikk''s Cloak of Placation'
+WHERE phase = 2 AND class = 11 AND tab = 3 AND slot = 14 AND item_entry = 34810;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30972, item_name = 'Onslaught Battle-Helm'
+WHERE phase = 3 AND class = 1 AND tab = 0 AND slot = 0 AND item_entry = 32373;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34177, item_name = 'Clutch of Demise'
+WHERE phase = 3 AND class = 1 AND tab = 0 AND slot = 1 AND item_entry = 32260;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32608, item_name = 'Pillager''s Gauntlets'
+WHERE phase = 3 AND class = 1 AND tab = 0 AND slot = 9 AND item_entry = 30969;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32526, item_name = 'Band of Devastation'
+WHERE phase = 3 AND class = 1 AND tab = 0 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 1 AND tab = 0 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30972, item_name = 'Onslaught Battle-Helm'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 0 AND item_entry = 32373;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34177, item_name = 'Clutch of Demise'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 1 AND item_entry = 32260;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30979, item_name = 'Onslaught Shoulderblades'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 2 AND item_entry = 30866;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32568, item_name = 'Swiftsteel Bracers'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 8 AND item_entry = 34441;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32608, item_name = 'Pillager''s Gauntlets'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 9 AND item_entry = 30969;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32526, item_name = 'Band of Devastation'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 1 AND tab = 1 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30976, item_name = 'Onslaught Chestguard'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 4 AND item_entry = 34939;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30977, item_name = 'Onslaught Greaves'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 6 AND item_entry = 30978;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30969, item_name = 'Onslaught Gauntlets'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 9 AND item_entry = 32280;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 10 AND item_entry = 34213;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 11 AND item_entry = 29297;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 12 AND item_entry = 32501;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 13 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 3 AND class = 1 AND tab = 2 AND slot = 14 AND item_entry = 34190;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30048, item_name = 'Brighthelm of Justice'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 0 AND item_entry = 33327;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 1 AND item_entry = 32370;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30084, item_name = 'Pauldrons of the Argent Sentinel'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 2 AND item_entry = 30996;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30994, item_name = 'Lightbringer Leggings'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 6 AND item_entry = 34922;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34559, item_name = 'Lightbringer Treads'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 7 AND item_entry = 32243;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32571, item_name = 'Dawnsteel Bracers'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 8 AND item_entry = 34432;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32238, item_name = 'Ring of Calming Waves'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 11 AND item_entry = 32528;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28727, item_name = 'Pendant of the Violet Eye'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 13 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29989, item_name = 'Sunshower Light Cloak'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 14 AND item_entry = 34205;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30882, item_name = 'Bastion of Light'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 16 AND item_entry = 34231;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33950, item_name = 'Vengeful Gladiator''s Libram of Vengeance'
+WHERE phase = 3 AND class = 2 AND tab = 0 AND slot = 17 AND item_entry = 23201;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32521, item_name = 'Faceplate of the Impenetrable'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 0 AND item_entry = 23535;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34178, item_name = 'Collar of the Pit Lord'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 1 AND item_entry = 30007;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33699, item_name = 'Vengeful Gladiator''s Lamellar Shoulders'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 2 AND item_entry = 32250;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34945, item_name = 'Shattrath Protectorate''s Breastplate'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 4 AND item_entry = 30991;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33698, item_name = 'Vengeful Gladiator''s Lamellar Legguards'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 6 AND item_entry = 30995;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34560, item_name = 'Lightbringer Stompers'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 7 AND item_entry = 34947;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34433, item_name = 'Lightbringer Wristguards'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 8 AND item_entry = 32279;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 10 AND item_entry = 33499;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 11 AND item_entry = 34213;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 12 AND item_entry = 32501;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 14 AND item_entry = 34190;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33950, item_name = 'Vengeful Gladiator''s Libram of Vengeance'
+WHERE phase = 3 AND class = 2 AND tab = 1 AND slot = 17 AND item_entry = 29388;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32497, item_name = 'Stormrage Signet Ring'
+WHERE phase = 3 AND class = 2 AND tab = 2 AND slot = 11 AND item_entry = 32335;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 2 AND tab = 2 AND slot = 13 AND item_entry = 33831;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33950, item_name = 'Vengeful Gladiator''s Libram of Vengeance'
+WHERE phase = 3 AND class = 2 AND tab = 2 AND slot = 17 AND item_entry = 27484;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32264, item_name = 'Shoulders of the Hidden Predator'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 2 AND item_entry = 32575;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30907, item_name = 'Mail of Fevered Pursuit'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 4 AND item_entry = 30139;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32346, item_name = 'Boneweave Girdle'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 5 AND item_entry = 34549;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34443, item_name = 'Gronnstalker''s Bracers'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 8 AND item_entry = 32574;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30140, item_name = 'Rift Stalker Gauntlets'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 9 AND item_entry = 32234;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 11 AND item_entry = 32526;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 3 AND tab = 0 AND slot = 12 AND item_entry = 34427;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32260, item_name = 'Choker of Endless Nightmares'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 1 AND item_entry = 34177;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32264, item_name = 'Shoulders of the Hidden Predator'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 2 AND item_entry = 32575;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30907, item_name = 'Mail of Fevered Pursuit'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 4 AND item_entry = 34912;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32346, item_name = 'Boneweave Girdle'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 5 AND item_entry = 34549;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30900, item_name = 'Bow-stitched Leggings'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 6 AND item_entry = 34914;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34443, item_name = 'Gronnstalker''s Bracers'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 8 AND item_entry = 32574;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29997, item_name = 'Band of the Ranger-General'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 11 AND item_entry = 32526;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 3 AND tab = 1 AND slot = 12 AND item_entry = 34427;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32260, item_name = 'Choker of Endless Nightmares'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 1 AND item_entry = 34177;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32264, item_name = 'Shoulders of the Hidden Predator'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 2 AND item_entry = 32575;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30907, item_name = 'Mail of Fevered Pursuit'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 4 AND item_entry = 34912;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32346, item_name = 'Boneweave Girdle'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 5 AND item_entry = 34549;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30900, item_name = 'Bow-stitched Leggings'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 6 AND item_entry = 34914;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34443, item_name = 'Gronnstalker''s Bracers'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 8 AND item_entry = 32574;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29997, item_name = 'Band of the Ranger-General'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 11 AND item_entry = 32526;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 3 AND tab = 2 AND slot = 12 AND item_entry = 34427;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31027, item_name = 'Slayer''s Helm'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 0 AND item_entry = 30146;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30149, item_name = 'Deathmantle Shoulderpads'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 2 AND item_entry = 31030;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32526, item_name = 'Band of Devastation'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 12 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29994, item_name = 'Thalassian Wildercloak'
+WHERE phase = 3 AND class = 4 AND tab = 0 AND slot = 14 AND item_entry = 32323;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31027, item_name = 'Slayer''s Helm'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 0 AND item_entry = 30146;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30149, item_name = 'Deathmantle Shoulderpads'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 2 AND item_entry = 31030;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32526, item_name = 'Band of Devastation'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 12 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29994, item_name = 'Thalassian Wildercloak'
+WHERE phase = 3 AND class = 4 AND tab = 1 AND slot = 14 AND item_entry = 32323;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31028, item_name = 'Slayer''s Chestguard'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 4 AND item_entry = 34927;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29995, item_name = 'Leggings of Murderous Intent'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 6 AND item_entry = 34928;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32347, item_name = 'Grips of Damnation'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 9 AND item_entry = 31026;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32526, item_name = 'Band of Devastation'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 11 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 12 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29994, item_name = 'Thalassian Wildercloak'
+WHERE phase = 3 AND class = 4 AND tab = 2 AND slot = 14 AND item_entry = 32323;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31063, item_name = 'Cowl of Absolution'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 0 AND item_entry = 29990;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 1 AND item_entry = 32370;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30895, item_name = 'Angelista''s Sash'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 5 AND item_entry = 34527;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33585, item_name = 'Achromic Trousers of the Naaru'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 6 AND item_entry = 34925;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34166, item_name = 'Band of Lucent Beams'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 10 AND item_entry = 32528;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32496, item_name = 'Memento of Tyrande'
+WHERE phase = 3 AND class = 5 AND tab = 0 AND slot = 13 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 3 AND class = 5 AND tab = 1 AND slot = 1 AND item_entry = 32370;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30154, item_name = 'Mantle of the Avatar'
+WHERE phase = 3 AND class = 5 AND tab = 1 AND slot = 2 AND item_entry = 31069;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31068, item_name = 'Breeches of Absolution'
+WHERE phase = 3 AND class = 5 AND tab = 1 AND slot = 6 AND item_entry = 30153;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34166, item_name = 'Band of Lucent Beams'
+WHERE phase = 3 AND class = 5 AND tab = 1 AND slot = 11 AND item_entry = 33498;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32496, item_name = 'Memento of Tyrande'
+WHERE phase = 3 AND class = 5 AND tab = 1 AND slot = 13 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32338, item_name = 'Blood-cursed Shoulderpads'
+WHERE phase = 3 AND class = 5 AND tab = 2 AND slot = 2 AND item_entry = 32587;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32247, item_name = 'Ring of Captured Storms'
+WHERE phase = 3 AND class = 5 AND tab = 2 AND slot = 11 AND item_entry = 32527;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 5 AND tab = 2 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29982, item_name = 'Wand of the Forgotten Star'
+WHERE phase = 3 AND class = 5 AND tab = 2 AND slot = 17 AND item_entry = 34347;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31014, item_name = 'Skyshatter Headguard'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 0 AND item_entry = 12549;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32349, item_name = 'Translucent Spellthread Necklace'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 1 AND item_entry = 34204;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33970, item_name = 'Pauldrons of the Furious Elements'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 2 AND item_entry = 31294;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32592, item_name = 'Chestguard of Relentless Storms'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 4 AND item_entry = 24357;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34542, item_name = 'Skyshatter Cord'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 5 AND item_entry = 29244;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34934, item_name = 'Rushing Storm Kilt'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 6 AND item_entry = 31020;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34350, item_name = 'Gauntlets of the Ancient Shadowmoon'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 9 AND item_entry = 31008;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34176, item_name = 'Reign of Misery'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 15 AND item_entry = 35014;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33953, item_name = 'Vengeful Gladiator''s Totem of Survival'
+WHERE phase = 3 AND class = 7 AND tab = 0 AND slot = 17 AND item_entry = 28248;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31015, item_name = 'Skyshatter Cover'
+WHERE phase = 3 AND class = 7 AND tab = 1 AND slot = 0 AND item_entry = 25683;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34914, item_name = 'Leggings of the Pursuit'
+WHERE phase = 3 AND class = 7 AND tab = 1 AND slot = 6 AND item_entry = 31021;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34189, item_name = 'Band of Ruinous Delight'
+WHERE phase = 3 AND class = 7 AND tab = 1 AND slot = 10 AND item_entry = 29997;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 7 AND tab = 1 AND slot = 12 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33953, item_name = 'Vengeful Gladiator''s Totem of Survival'
+WHERE phase = 3 AND class = 7 AND tab = 1 AND slot = 17 AND item_entry = 27815;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32241, item_name = 'Helm of Soothing Currents'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 0 AND item_entry = 31012;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 1 AND item_entry = 37929;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33469, item_name = 'Hauberk of the Empire''s Champion'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 4 AND item_entry = 30887;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34438, item_name = 'Skyshatter Bracers'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 8 AND item_entry = 32577;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34166, item_name = 'Band of Lucent Beams'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 11 AND item_entry = 32528;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32496, item_name = 'Memento of Tyrande'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 13 AND item_entry = 34429;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33953, item_name = 'Vengeful Gladiator''s Totem of Survival'
+WHERE phase = 3 AND class = 7 AND tab = 2 AND slot = 17 AND item_entry = 28523;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 1 AND item_entry = 34204;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31058, item_name = 'Leggings of the Tempest'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 6 AND item_entry = 30207;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34574, item_name = 'Boots of the Tempest'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 7 AND item_entry = 30894;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34447, item_name = 'Bracers of the Tempest'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30205, item_name = 'Gloves of Tirisfal'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 9 AND item_entry = 31055;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 10 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 11 AND item_entry = 32247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 13 AND item_entry = 30720;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34347, item_name = 'Wand of the Demonsoul'
+WHERE phase = 3 AND class = 8 AND tab = 0 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 1 AND item_entry = 34204;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34557, item_name = 'Belt of the Tempest'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 5 AND item_entry = 29241;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30916, item_name = 'Leggings of Channeled Elements'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 6 AND item_entry = 31058;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29982, item_name = 'Wand of the Forgotten Star'
+WHERE phase = 3 AND class = 8 AND tab = 1 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32589, item_name = 'Hellfire-Encased Pendant'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 1 AND item_entry = 32349;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30916, item_name = 'Leggings of Channeled Elements'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 6 AND item_entry = 31058;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34447, item_name = 'Bracers of the Tempest'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 10 AND item_entry = 32247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32779, item_name = 'Band of Frigid Elements'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 11 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29982, item_name = 'Wand of the Forgotten Star'
+WHERE phase = 3 AND class = 8 AND tab = 2 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 6 AND item_entry = 30916;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32527, item_name = 'Ring of Ancient Knowledge'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 11 AND item_entry = 32247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34429, item_name = 'Shifting Naaru Sliver'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34347, item_name = 'Wand of the Demonsoul'
+WHERE phase = 3 AND class = 9 AND tab = 0 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 6 AND item_entry = 30916;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32527, item_name = 'Ring of Ancient Knowledge'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 11 AND item_entry = 32247;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34429, item_name = 'Shifting Naaru Sliver'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34347, item_name = 'Wand of the Demonsoul'
+WHERE phase = 3 AND class = 9 AND tab = 1 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32525, item_name = 'Cowl of the Illidari High Lord'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 0 AND item_entry = 27466;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32338, item_name = 'Blood-cursed Shoulderpads'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 2 AND item_entry = 34607;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30913, item_name = 'Robes of Rhonin'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 4 AND item_entry = 31052;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33584, item_name = 'Pantaloons of Arcane Annihilation'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 6 AND item_entry = 34918;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34436, item_name = 'Bracers of the Malefic'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 8 AND item_entry = 32270;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32527, item_name = 'Ring of Ancient Knowledge'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 10 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34230, item_name = 'Ring of Omnipotence'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 11 AND item_entry = 34889;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34429, item_name = 'Shifting Naaru Sliver'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32374, item_name = 'Zhar''doom, Greatstaff of the Devourer'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 15 AND item_entry = 34987;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34347, item_name = 'Wand of the Demonsoul'
+WHERE phase = 3 AND class = 9 AND tab = 2 AND slot = 17 AND item_entry = 32343;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32349, item_name = 'Translucent Spellthread Necklace'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 1 AND item_entry = 34204;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31049, item_name = 'Thunderheart Shoulderpads'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 2 AND item_entry = 30235;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30232, item_name = 'Nordrassil Gauntlets'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 9 AND item_entry = 31035;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32247, item_name = 'Ring of Captured Storms'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 11 AND item_entry = 33497;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28789, item_name = 'Eye of Magtheridon'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 13 AND item_entry = 33829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33947, item_name = 'Vengeful Gladiator''s Idol of Resolve'
+WHERE phase = 3 AND class = 11 AND tab = 0 AND slot = 17 AND item_entry = 27518;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33479, item_name = 'Grimgrin Faceguard'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 0 AND item_entry = 8345;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33583, item_name = 'Waistguard of the Great Beast'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 5 AND item_entry = 34929;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30898, item_name = 'Shady Dealer''s Pantaloons'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 6 AND item_entry = 34928;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30674, item_name = 'Zierhut''s Lost Treads'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 7 AND item_entry = 30891;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29279, item_name = 'Violet Signet of the Great Protector'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 10 AND item_entry = 32266;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 11 AND item_entry = 29301;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 12 AND item_entry = 34428;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 13 AND item_entry = 33831;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28660, item_name = 'Gilded Thorium Cloak'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 14 AND item_entry = 34190;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30883, item_name = 'Pillar of Ferocity'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 15 AND item_entry = 34198;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33947, item_name = 'Vengeful Gladiator''s Idol of Resolve'
+WHERE phase = 3 AND class = 11 AND tab = 1 AND slot = 17 AND item_entry = 29390;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33281, item_name = 'Brooch of Nature''s Mercy'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 1 AND item_entry = 30018;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30111, item_name = 'Runetotem''s Mantle'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 2 AND item_entry = 32518;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34901, item_name = 'Grovewalker''s Leggings'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 6 AND item_entry = 31045;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34445, item_name = 'Thunderheart Bracers'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 8 AND item_entry = 30868;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32528, item_name = 'Blessed Band of Karabor'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 11 AND item_entry = 30110;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32496, item_name = 'Memento of Tyrande'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 13 AND item_entry = 33828;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32337, item_name = 'Shroud of Forgiveness'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 14 AND item_entry = 34205;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33947, item_name = 'Vengeful Gladiator''s Idol of Resolve'
+WHERE phase = 3 AND class = 11 AND tab = 2 AND slot = 17 AND item_entry = 27886;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32235, item_name = 'Cursed Vision of Sargeras'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry = 33479;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33674, item_name = 'Vengeful Gladiator''s Dragonhide Spaulders'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 2 AND item_entry = 33300;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33891, item_name = 'Vindicator''s Leather Belt'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 5 AND item_entry = 33583;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 31044, item_name = 'Thunderheart Leggings'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 6 AND item_entry = 30898;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34573, item_name = 'Thunderheart Treads'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 7 AND item_entry = 30674;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 35167, item_name = 'Guardian''s Dragonhide Bracers'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 8 AND item_entry = 30944;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33671, item_name = 'Vengeful Gladiator''s Dragonhide Gloves'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 9 AND item_entry = 30943;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34213, item_name = 'Ring of Hardened Resolve'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 10 AND item_entry = 29279;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34888, item_name = 'Ring of the Stalwart Protector'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 11 AND item_entry = 34213;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32505, item_name = 'Madness of the Betrayer'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 12 AND item_entry = 32658;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation of Kael''thas'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 13 AND item_entry = 25829;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33593, item_name = 'Slikk''s Cloak of Placation'
+WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 14 AND item_entry = 34810;
 COMMIT;
