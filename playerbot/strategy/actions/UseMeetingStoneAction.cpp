@@ -11,6 +11,8 @@
 
 #include "playerbot/strategy/values/PositionValue.h"
 #include "Entities/Transports.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 
 #include <mutex>
 #include <string>
@@ -20,6 +22,9 @@ using namespace MaNGOS;
 
 namespace
 {
+    constexpr uint32 MEETING_STONE_PORTAL_ENTRY = 179944;
+    constexpr uint32 ZUL_AMAN_MAP = 568;
+
     // [2026-11-07] summon 静默失败诊断（站长报：对机器人喊 summon，有时它原地不动、也不回话）。
     //   云端 `AiPlayerbot.NonGmFreeSummon = 1` ⇒ 走 Execute() 的第一分支，**成功/失败都不说话**，
     //   所以"不回话"本身不能区分原因，只能在动作层留痕：
@@ -91,8 +96,8 @@ bool UseMeetingStoneAction::Execute(Event& event)
     if (!gameObject)
         return false;
 
-	const GameObjectInfo* goInfo = gameObject->GetGOInfo();
-	if (!goInfo || goInfo->type != GAMEOBJECT_TYPE_SUMMONING_RITUAL)
+    const GameObjectInfo* goInfo = gameObject->GetGOInfo();
+    if (!goInfo || goInfo->type != GAMEOBJECT_TYPE_SUMMONING_RITUAL || gameObject->GetEntry() != MEETING_STONE_PORTAL_ENTRY)
         return false;
 
     return Teleport(requester, requester, bot);
@@ -120,7 +125,6 @@ namespace
 {
     // 集合石召唤门（客户端名称就是“集合石召唤门”），由集合石使用技能 23598 动态生成。
     // 它不是普通可交互物：核心只接受“同一队伍、且发起者仍在引导”的第二个参与者。
-    uint32 const MEETING_STONE_PORTAL_ENTRY = 179944;
     uint32 const MEETING_STONE_SUMMON_SPELL = 23598;
     float const PORTAL_HELPER_DISTANCE_EPSILON = 0.05f;
 
@@ -264,6 +268,68 @@ namespace
         }
         return true;
     }
+
+    bool CanHelpRitual(Player* bot, GameObject* ritual)
+    {
+        return bot->GetPlayerbotAI() && !bot->GetPlayerbotAI()->IsRealPlayer()
+            && bot->IsInWorld() && bot->IsAlive() && !bot->IsInCombat() && !bot->IsBeingTeleported()
+            && bot->IsInMap(ritual) && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !ritual->HasUniqueUser(bot->GetObjectGuid()) && ritual->CanUseNow(bot)
+            && bot->IsWithinDistInMap(ritual, sPlayerbotAIConfig.sightDistance)
+            && (ritual->IsAtInteractDistance(bot)
+                || (!bot->GetPlayerbotAI()->HasStrategy("stay", bot->GetPlayerbotAI()->GetState())
+                    && bot->GetPlayerbotAI()->CanMove()));
+    }
+
+    bool IsRitualHelper(Player* bot, GameObject* ritual)
+    {
+        if (!ritual || ritual->GetGoType() != GAMEOBJECT_TYPE_SUMMONING_RITUAL || !ritual->IsSpawned()
+            || ritual->GetLootState() == GO_JUST_DEACTIVATED
+            || ritual->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NO_INTERACT | GO_FLAG_IN_USE)) return false;
+        uint32 const participants = ritual->GetGOInfo()->summoningRitual.reqParticipants;
+        if (ritual->GetUniqueUseCount() >= participants || !CanHelpRitual(bot, ritual)) return false;
+
+        uint32 const remaining = participants - ritual->GetUniqueUseCount();
+        float const distance = PortalDistance(bot, ritual);
+        uint32 ahead = 0;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); member && member != bot && CanHelpRitual(member, ritual))
+            {
+                float const otherDistance = PortalDistance(member, ritual);
+                if ((otherDistance < distance || (otherDistance == distance && member->GetObjectGuid() < bot->GetObjectGuid()))
+                    && ++ahead >= remaining) return false;
+            }
+        return true;
+    }
+
+    GameObject* FindPlayerRitual(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->IsInWorld() || !bot->GetGroup()) return nullptr;
+
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->isRealPlayer() || !member->IsInWorld() || !member->IsInMap(bot)
+                || member->IsBeingTeleported()) continue;
+            if (Spell* channel = member->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            {
+                GameObject* ritual = member->GetGameObject(channel->m_spellInfo->Id);
+                if (ritual && ritual->GetEntry() != MEETING_STONE_PORTAL_ENTRY
+                    && ritual->GetOwnerGuid() == member->GetObjectGuid() && IsRitualHelper(bot, ritual)) return ritual;
+            }
+        }
+        if (bot->GetMapId() != ZUL_AMAN_MAP) return nullptr;
+
+        auto const nearby = AiValue2Or<std::list<ObjectGuid>>(ai->GetAiObjectContext(),
+            "nearest game objects no los", std::to_string(GO_STRANGE_GONG));
+        for (ObjectGuid const& guid : nearby)
+            if (GameObject* gong = bot->GetMap()->GetGameObject(guid))
+                if (Player* starter = bot->GetMap()->GetPlayer(gong->GetFirstUserGuid()); starter && starter->isRealPlayer()
+                    && starter->IsAlive() && gong->IsAtInteractDistance(starter) && bot->IsInGroup(starter)
+                    && IsRitualHelper(bot, gong)) return gong;
+        return nullptr;
+    }
 }
 
 bool MeetingStonePortalTrigger::IsActive()
@@ -271,11 +337,10 @@ bool MeetingStonePortalTrigger::IsActive()
     if (!bot || !bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
         return false;
 
-    if (!FindMeetingStoneChanneler(bot))
-        return false;
-
-    GameObject* portal = FindUsableMeetingStonePortal(ai);
-    return portal && IsNearestPortalHelper(bot, portal);
+    if (FindMeetingStoneChanneler(bot))
+        if (GameObject* portal = FindUsableMeetingStonePortal(ai); portal && IsNearestPortalHelper(bot, portal))
+            return true;
+    return FindPlayerRitual(ai) != nullptr;
 }
 
 bool UseMeetingStonePortalAction::isUseful()
@@ -285,19 +350,21 @@ bool UseMeetingStonePortalAction::isUseful()
 
 bool UseMeetingStonePortalAction::Execute(Event& /*event*/)
 {
-    GameObject* portal = FindUsableMeetingStonePortal(ai);
+    GameObject* portal = FindMeetingStoneChanneler(bot) ? FindUsableMeetingStonePortal(ai) : nullptr;
+    if (!portal || !IsNearestPortalHelper(bot, portal)) portal = FindPlayerRitual(ai);
     if (!portal)
         return false;
 
-    if (!bot->IsWithinDistInMap(portal, INTERACTION_DISTANCE))
+    if (!portal->IsAtInteractDistance(bot))
     {
         // stay 点的机器人不为了点门离开原位；够得着时仍然可以帮点。
         if (ai->HasStrategy("stay", ai->GetState()))
             return false;
 
-        return MoveNear(portal, 4.0f);
+        return MoveNear(portal, 3.0f);
     }
 
+    ai->StopMoving();
     std::unique_ptr<WorldPacket> packet(new WorldPacket(CMSG_GAMEOBJ_USE));
     *packet << portal->GetObjectGuid();
     bot->GetSession()->QueuePacket(std::move(packet));
