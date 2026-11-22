@@ -39,6 +39,8 @@ namespace ai { namespace targetadmission {
             }
         if (!hostile) return true;
         if (!kargath::AllowsTarget(bot, target)) return false;
+        if (target->GetMapId() == 568 && target->GetEntry() == 24858
+            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         if (disruption)
         {
             bool const allowed = encountertactics::InterruptAllowed(target);

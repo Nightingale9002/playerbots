@@ -255,11 +255,13 @@ namespace simmechanic
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
-        bool const raid = map == 532 && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL
-            && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688);
+        bool const karazhan = map == 532 && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688);
+        // The Zul'Aman gauntlets depend on their original spawns and instance callbacks.
+        bool const zulAman = map == 568 && !onlyBoss;
+        bool const raid = (karazhan || zulAman) && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL;
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-            return "mechanic stage requires five dungeon members or ten supported Karazhan members";
+            return "mechanic stage requires five dungeon members or ten members for a supported raid";
         std::set<uint32> unique;
         for (Player* member : members)
         {
@@ -281,7 +283,7 @@ namespace simmechanic
             group = new Group();
             bool ok = group->AddLeaderInvite(leader);
             if (ok) { group->RemoveInvite(leader); ok = group->Create(leader->GetObjectGuid(), leader->GetName()); }
-            if (!ok) { delete group; return "mechanic five-member group creation failed"; }
+            if (!ok) { delete group; return "mechanic group creation failed"; }
             sObjectMgr.AddGroup(group);
             if (raid) group->ConvertToRaid();
             for (size_t i = 1; i < members.size(); ++i)
@@ -384,7 +386,7 @@ namespace simmechanic
     inline std::vector<Player*> NativeRoster(Player* observer)
     {
         std::vector<Player*> members;
-        bool const raid = observer->GetMapId() == 532;
+        bool const raid = observer->GetMapId() == 532 || observer->GetMapId() == 568;
         uint32 const expected = raid ? 10 : 5;
         if (!observer->GetMap()->IsDungeon() || (observer->GetMap()->IsRaid() && !raid)
             || !observer->GetGroup() || observer->GetGroup()->GetMembersCount() != expected
@@ -430,7 +432,7 @@ namespace simmechanic
     inline std::string NativeScene(Player* bot, std::vector<std::string> const& args)
     {
         auto members = NativeRoster(bot);
-        if (members.empty()) return "native scene requires the complete public living dungeon/ten-member Karazhan roster";
+        if (members.empty()) return "native scene requires the complete living public dungeon or supported raid roster";
         std::string const& mode = args[2];
         if (args.size() < 4) return "native scene requires a positive creature or gameobject entry";
         uint32 const entry = uint32(atoi(args[3].c_str()));

@@ -1052,7 +1052,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
-    if (bot->IsInWorld() && bot->IsAlive() && (bot->GetMapId() == 532 || bot->GetMapId() == 555))
+    if (bot->IsInWorld() && bot->IsAlive()
+        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568))
     {
         ai::encounterposition::UpdateExplosionSlots(this);
         auto const interrupt = partypos::MechanicInterruptProvider();
@@ -1060,15 +1061,16 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         {
             ai::MoveToPartySlotAction move(this);
             Event event;
-            if (move.isPossible() && move.Execute(event)) return;
+            if ((bot->GetMapId() == 568 || move.isPossible()) && move.Execute(event)) return;
         }
     }
     if (dpsfsm::TickSurvival(this)
         || (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this)))
         return;
 
-    if (bot->IsInWorld() && bot->GetMapId() == 532
-        && ai::encounterposition::mechanics::PrincePositionActive(bot)
+    if (bot->IsInWorld()
+        && ((bot->GetMapId() == 532 && ai::encounterposition::mechanics::PrincePositionActive(bot))
+            || (bot->GetMapId() == 568 && partypos::MechanicOwnsPosition(bot)))
         && !bot->IsNonMeleeSpellCasted(false, false, true))
     {
         ai::MoveToPartySlotAction move(this);
@@ -3540,6 +3542,9 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 
     bool minimal = !AllowActivity();
+
+    if (bot->GetMapId() == 568 && ai::encounterposition::mechanics::TryNalorakkTankSwap(this))
+        return;
 
     currentEngine->DoNextAction(NULL, 0, (minimal || min), bot->IsTaxiFlying());
 

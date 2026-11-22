@@ -1,5 +1,6 @@
 #pragma once
 #include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -1037,8 +1038,226 @@ namespace ai
                 return false;
             }
 
+            struct ZulAmanFight
+            {
+                instance_zulaman* instance = nullptr;
+                Creature* boss = nullptr;
+            };
+
+            inline ZulAmanFight FindZulAmanFight(Player* bot)
+            {
+                if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
+                    || !bot->IsInCombat() || bot->GetMapId() != 568)
+                    return {};
+                auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
+                if (!instance) return {};
+                for (uint32 entry : {uint32(NPC_AKILZON), uint32(NPC_NALORAKK)})
+                {
+                    uint32 const type = entry == NPC_AKILZON ? TYPE_AKILZON : TYPE_NALORAKK;
+                    if (instance->GetData(type) != IN_PROGRESS) continue;
+                    Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
+                    if (partypos::EngagedByParty(bot, boss) && bot->GetDistance(boss) < 65.0f)
+                        return { instance, boss };
+                }
+                return {};
+            }
+
+            inline std::vector<Player*> ZulAmanMembers(Player* bot)
+            {
+                Group* group = bot->GetGroup();
+                std::vector<Player*> members;
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (member && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot))
+                        members.push_back(member);
+                }
+                std::sort(members.begin(), members.end(), [group](Player* lhs, Player* rhs)
+                {
+                    bool const lhsLeader = group->IsLeader(lhs->GetObjectGuid());
+                    bool const rhsLeader = group->IsLeader(rhs->GetObjectGuid());
+                    if (lhsLeader != rhsLeader) return lhsLeader;
+                    return lhs->GetGUIDLow() < rhs->GetGUIDLow();
+                });
+                return members;
+            }
+
+            inline bool ActiveBearCharge(instance_zulaman::BearCharge const& charge)
+            {
+                return charge.path.size() >= 2
+                    && WorldTimer::getMSTimeDiff(charge.started, WorldTimer::getMSTime()) <= charge.duration + 1000;
+            }
+
+            inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out)
+            {
+                if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
+                    || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f))
+                    return false;
+                float const floor = z;
+                bot->UpdateGroundPositionZ(x, y, z);
+                if (std::abs(z - floor) > 3.0f || !bot->IsWithinLOS(x, y, z))
+                    return false;
+                out.guid = bot->GetGUIDLow();
+                out.role = partypos::RoleOf(bot, boss);
+                out.x = x;
+                out.y = y;
+                out.z = z;
+                return true;
+            }
+
+            inline float BearChargeDistance(instance_zulaman::BearCharge const& charge,
+                float x, float y, G3D::Vector3* closest = nullptr, G3D::Vector3* direction = nullptr)
+            {
+                float best = std::numeric_limits<float>::max();
+                for (size_t i = 1; i < charge.path.size(); ++i)
+                {
+                    auto const& start = charge.path[i - 1];
+                    auto const segment = charge.path[i] - start;
+                    float const length = std::hypot(segment.x, segment.y);
+                    if (length < 0.01f) continue;
+                    float const t = std::clamp(((x - start.x) * segment.x + (y - start.y) * segment.y)
+                        / (length * length), 0.0f, 1.0f);
+                    auto const projected = start + segment * t;
+                    float const distance = std::hypot(x - projected.x, y - projected.y);
+                    if (distance >= best) continue;
+                    best = distance;
+                    if (closest) *closest = projected;
+                    if (direction) *direction = segment / length;
+                }
+                return best;
+            }
+
+            inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
+            {
+                Creature* boss = fight.boss;
+                auto members = ZulAmanMembers(bot);
+                bool const eagle = boss->GetEntry() == NPC_AKILZON;
+                bool const tank = PlayerbotAI::IsTank(bot);
+                bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
+                float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
+
+                if (eagle)
+                {
+                    for (Player* member : members)
+                    {
+                        if (!member->HasAura(43648)) continue;
+                        if (member == bot) return false; // The native storm owns the airborne target.
+                        return ZulAmanGround(bot, boss, member->GetPositionX(), member->GetPositionY(), z, out);
+                    }
+                }
+                else if (auto const& charge = fight.instance->GetBearCharge(); ActiveBearCharge(charge))
+                {
+                    float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
+                    if (melee && !tank && charge.target != bot->GetObjectGuid())
+                    {
+                        G3D::Vector3 nearest, direction;
+                        if (BearChargeDistance(charge, bx, by, &nearest, &direction) < 3.0f)
+                        {
+                            float const side = (bx - nearest.x) * -direction.y + (by - nearest.y) * direction.x;
+                            for (float sign : {side < 0.0f ? -1.0f : 1.0f, side < 0.0f ? 1.0f : -1.0f})
+                            {
+                                float const sx = nearest.x - direction.y * sign * 4.5f;
+                                float const sy = nearest.y + direction.x * sign * 4.5f;
+                                if (BearChargeDistance(charge, sx, sy) >= 3.0f
+                                    && ZulAmanGround(bot, boss, sx, sy, bz, out))
+                                    return true;
+                            }
+                        }
+                    }
+                    return ZulAmanGround(bot, boss, bx, by, bz, out);
+                }
+
+                // Use the tank side to orient the rear fan independently of spell facing.
+                Unit* victim = boss->GetVictim();
+                float const front = victim ? boss->GetAngle(victim) : boss->GetOrientation();
+                if (tank)
+                {
+                    if (eagle && !fight.instance->HasAkilzonRain()) return false;
+                    float const offset = victim == bot ? 0.0f : 0.25f;
+                    float const reach = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                    return ZulAmanGround(bot, boss, x + reach * std::cos(front + offset),
+                        y + reach * std::sin(front + offset), z, out);
+                }
+
+                members.erase(std::remove_if(members.begin(), members.end(), [melee, boss](Player* member)
+                {
+                    auto const role = partypos::RoleOf(member, boss);
+                    return role == partypos::ROLE_TANK || (role == partypos::ROLE_MELEE) != melee;
+                }), members.end());
+                auto const seat = std::find(members.begin(), members.end(), bot);
+                if (seat == members.end()) return false;
+                float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
+                float const arc = eagle && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
+                float const angle = front + float(M_PI) + (fraction - 0.5f) * arc;
+                float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
+                    : ((eagle && fight.instance->HasAkilzonRain()) ? 11.0f : 21.0f);
+                return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
+            }
+
+            inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
+            {
+                if (fight.boss->GetEntry() == NPC_NALORAKK)
+                    return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
+                        && ActiveBearCharge(fight.instance->GetBearCharge());
+                for (Player* member : ZulAmanMembers(bot))
+                    if (member->HasAura(43648)) return member != bot;
+                return false;
+            }
+
+            inline bool TryNalorakkTankSwap(PlayerbotAI* ai)
+            {
+                Player* bot = ai->GetBot();
+                if (!PlayerbotAI::IsTank(bot)) return false;
+                auto const fight = FindZulAmanFight(bot);
+                if (!fight.boss || fight.boss->GetEntry() != NPC_NALORAKK
+                    || ActiveBearCharge(fight.instance->GetBearCharge()))
+                    return false;
+
+                Unit* victim = fight.boss->GetVictim();
+                if (!victim || victim == bot || !victim->IsPlayer()
+                    || !bot->GetGroup()->IsMember(victim->GetObjectGuid()))
+                    return false;
+
+                bool const bear = fight.boss->HasAura(42377);
+                auto const members = ZulAmanMembers(bot);
+                std::vector<Player*> tanks;
+                for (Player* member : members)
+                    if (PlayerbotAI::IsTank(member)) tanks.push_back(member);
+                if (tanks.size() < 2 || bot != tanks[bear ? 1 : 0]) return false;
+
+                if (bear ? bot->HasAura(42389) : (bot->HasAura(42395) || bot->HasAura(42397)))
+                    return false;
+
+                uint32 spell = 0;
+                Unit* target = fight.boss;
+                switch (bot->getClass())
+                {
+                    case CLASS_DRUID: spell = 6795; break;
+                    case CLASS_WARRIOR: spell = 355; break;
+                    case CLASS_PALADIN: spell = 31789; target = victim; break;
+                    default: return false;
+                }
+                if (!sServerFacade.IsSpellReady(bot, spell) || !ai->CanCastSpell(spell, target, 0))
+                    return false;
+                bool const cast = ai->CastSpell(spell, target);
+                if (cast)
+                    sLog.outDebug("[ZA] Nalorakk taunt instance=%u tank=%s from=%s form=%s",
+                        bot->GetInstanceId(), bot->GetName(), victim->GetName(), bear ? "bear" : "troll");
+                return cast;
+            }
+
+            inline bool EncounterMayMoveWhileCasting(Player* bot)
+            {
+                auto const fight = FindZulAmanFight(bot);
+                return fight.boss ? ZulAmanMayInterrupt(bot, fight) : MurmurMayMoveWhileCasting(bot);
+            }
+
             inline bool MechanicActive(Player* bot)
             {
+                auto const zulaman = FindZulAmanFight(bot);
+                if (zulaman.boss)
+                    return zulaman.boss->GetEntry() == NPC_NALORAKK || !PlayerbotAI::IsTank(bot)
+                        || zulaman.instance->HasAkilzonRain() || ZulAmanMayInterrupt(bot, zulaman);
                 partypos::Slot slot;
                 return DoorBacklineSlot(bot, slot, true) || MeleeGroundSlot(bot, slot)
                     || MurmurActive(bot) || DoorBacklineSlot(bot, slot);
@@ -1046,6 +1265,8 @@ namespace ai
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
+                auto const zulaman = FindZulAmanFight(bot);
+                if (zulaman.boss) return ZulAmanSlot(bot, zulaman, out);
                 // Emergency backline escape wins over a local melee sidestep.
                 // Movement constraints still apply above every mechanic slot.
                 if (DoorBacklineSlot(bot, out, true) || MeleeGroundSlot(bot, out)) return true;
@@ -1057,7 +1278,7 @@ namespace ai
                 static bool done = false;
                 if (done) return;
                 done = true;
-                partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &MurmurMayMoveWhileCasting);
+                partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &EncounterMayMoveWhileCasting);
             }
         }
 

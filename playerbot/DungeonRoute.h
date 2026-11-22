@@ -5251,7 +5251,7 @@ namespace dungeonroute
                     if (d < nearestHostileDist) { nearestHostileDist = d; nearestHostile = c; }
                 }
 
-                if (cur->countLimit && crowd >= cur->countLimit && nearestHostile)
+                if (!bot->IsInCombat() && cur->countLimit && crowd >= cur->countLimit && nearestHostile)
                 {
                     out = Target();
                     out.gauntlet = true;
@@ -6621,10 +6621,14 @@ namespace dungeonroute
         return false;
     }
 
+    bool ZulAmanGauntletActive(Player* bot);
+
     inline bool GauntletActive(Player* bot)
     {
-        return bot && bot->IsInWorld() && bot->GetMapId() == 540
-            && RouteEnabled() && StageKindIs(bot, "gauntlet");
+        if (!bot || !bot->IsInWorld() || !RouteEnabled())
+            return false;
+        if (bot->GetMapId() == 568) return ZulAmanGauntletActive(bot);
+        return bot->GetMapId() == 540 && StageKindIs(bot, "gauntlet");
     }
 
     // [2026-11-03 站长口径] event_guard（269 黑色沼泽）的"主动拦截"查询：**只读、无副作用**。

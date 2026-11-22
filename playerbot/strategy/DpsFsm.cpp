@@ -1905,6 +1905,53 @@ namespace
         return true;
     }
 
+    static bool TrySoaringEagleFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->GetMapId() != 568 || !bot->IsInCombat()
+            || (bot->getClass() != CLASS_HUNTER && bot->getClass() != CLASS_WARLOCK))
+            return false;
+
+        Unit* previous = bot->GetVictim();
+        Creature* boss = nullptr;
+        Creature* eagle = nullptr;
+        float eagleDistance = std::numeric_limits<float>::max();
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* creature = it->second;
+            if (!creature) continue;
+            if (creature->GetEntry() == 23574 && partypos::EngagedByParty(bot, creature))
+                boss = creature;
+            if (creature->GetEntry() != 24858 || !PossibleAttackTargetsValue::AllowsTarget(creature, bot))
+                continue;
+
+            // Keep a hittable eagle until it leaves range or dies.
+            float const distance = creature == previous ? -1.0f : bot->GetDistance(creature);
+            if (distance < eagleDistance)
+            {
+                eagle = creature;
+                eagleDistance = distance;
+            }
+        }
+        if (!boss) return false;
+
+        Unit* target = eagle ? eagle : boss;
+        auto* context = ai->GetAiObjectContext();
+        if (previous != target)
+        {
+            if (!bot->CanAttack(target) || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+            for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+                if (Spell const* cast = bot->GetCurrentSpell(type))
+                    if (!IsPositiveSpell(cast->m_spellInfo)) bot->InterruptSpell(type, false);
+            if (!bot->Attack(target, false)) return false;
+            context->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        context->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+
     // Reuse the class burst actions during Curator's Evocation or enrage. The normal
     // action path still checks resources, cooldowns and target range.
     static std::vector<std::string> const& EncounterBurstActions(PlayerbotAI* ai, BotMem* m)
@@ -20147,7 +20194,8 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !encounteradds::PolicyBoss(bot)) (void)TryPriorityPreempt(ai, m, priority);
+                if (!curatorFight && !ozFire && !loversFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
+                    (void)TryPriorityPreempt(ai, m, priority);
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue

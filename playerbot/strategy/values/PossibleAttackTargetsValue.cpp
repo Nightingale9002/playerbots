@@ -1070,6 +1070,21 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    if (target->GetMapId() == 568 && target->GetEntry() == 24858)
+    {
+        uint8 const playerClass = bot->getClass();
+        if ((playerClass != CLASS_HUNTER && playerClass != CLASS_WARLOCK)
+            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !bot->CanAttack(target) || !bot->IsWithinLOSInMap(target, true)
+            || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
+                > partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED))
+            return false;
+
+        float const minRange = playerClass == CLASS_HUNTER
+            ? partypos::HunterMinimumShotCenterRange(bot, target) : 0.0f;
+        if (bot->GetDistance(target, true, DIST_CALC_NONE) < minRange * minRange)
+            return false;
+    }
     return kargath::AllowsTarget(bot, target)
         && targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot)) && !ProtectStar(target, bot);
 }
@@ -1077,6 +1092,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+    if (target->GetMapId() == 568 && target->GetEntry() == 24858) return true;
     if (encountertactics::IgnoresThreat(target)) return true;
     // Same refresh and authoritative snapshot as signed target priority.
     PriorityTargetRank(target);

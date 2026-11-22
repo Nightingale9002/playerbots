@@ -6354,16 +6354,18 @@ uint32 stuckFightCleared = 0;
             if (master || !actor || !actor->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(actor)
                 || actor->GetPlayerbotAI()->HasRealPlayerMaster() || actor->IsBeingTeleported())
                 messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
-            else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstageclean")
+            else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstage" || args[2] == "raidstageclean")
             {
-                bool const raid = args[2] == "raidstageclean";
-                bool const clean = args[2] != "stage";
-                size_t const end = raid ? 17u : 12u;
+                bool const karazhan = args[2] == "raidstageclean";
+                bool const zulAman = args[2] == "raidstage";
+                bool const clean = args[2] == "stageclean" || karazhan;
+                size_t const end = (karazhan || zulAman) ? 17u : 12u;
                 if (args.size() != end + (clean ? 1u : 0u) || (clean && !atoi(args[end].c_str()))
                     || (args[4] != "normal" && args[4] != "heroic")
-                    || (raid && (args[3] != "532" || args[4] != "normal"
+                    || (zulAman && (args[3] != "568" || args[4] != "normal"))
+                    || (karazhan && (args[3] != "532" || args[4] != "normal"
                         || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688"))))
-                    messages.push_back("mechcheck leader stage[clean]|raidstageclean map normal|heroic x y z remaining_members [boss]");
+                    messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean map normal|heroic x y z remaining_members [boss]");
                 else
                 {
                     std::vector<Player*> members = { actor };
