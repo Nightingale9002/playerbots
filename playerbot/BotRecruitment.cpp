@@ -38,6 +38,7 @@ struct Pending
 };
 RecruitmentState state;
 std::map<uint32, Pending> pending;
+std::map<uint32, uint32> recruitedGroups;
 ObjectGuid Guid(uint32 guid) { return ObjectGuid(HIGHGUID_PLAYER, guid); }
 void Tell(Player* player, std::string const& text)
 { if (player && player->GetSession()) ChatHandler(player->GetSession()).PSendSysMessage("%s", text.c_str()); }
@@ -340,7 +341,7 @@ int FinishBotRecruitment(Player* bot)
     bot->GetPlayerbotAI()->InitializeGroupBehavior(master);
     bot->GetPlayerbotAI()->DoSpecificAction("reset raids", Event("recruitment", "", master), true);
     // The atomic profile already verified equipment; do not rerandomize it here.
-    // After acceptance this is an ordinary public bot, not a second lifecycle.
+    recruitedGroups[bot->GetGUIDLow()] = offeredId;
     state.Release(request); pending.erase(request->master);
     Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
     if (task.preset) Tell(master, Continue10p(master));
@@ -373,6 +374,30 @@ void UpdateBotRecruitment()
         if (!CurrentMaster(item.second) || !sRandomPlayerbotMgr.HasPendingBotLogin(item.second.request->bot)) expired.push_back(item.first);
     for (uint32 master : expired) Drop(master, "招募已取消或超时：玩家、队伍或登录请求状态已变化。");
 
+    // This runs on the world thread, before the random bot holder traverses its sessions.
+    for (auto it = recruitedGroups.begin(); it != recruitedGroups.end();)
+    {
+        Player* bot = sRandomPlayerbotMgr.GetPlayerBot(it->first);
+        if (!bot || !bot->GetSession() || !bot->GetPlayerbotAI())
+        {
+            it = recruitedGroups.erase(it);
+            continue;
+        }
+
+        Group* group = bot->GetOriginalGroup();
+        if (!group) group = bot->GetGroup();
+        if ((group && group->GetId() == it->second) || bot->IsBeingTeleported()
+            || bot->GetSession()->isLogingOut())
+        {
+            ++it;
+            continue;
+        }
+
+        uint32 const guid = it->first;
+        it = recruitedGroups.erase(it);
+        bot->GetPlayerbotAI()->SetMaster(nullptr);
+        sRandomPlayerbotMgr.LogoutPlayerBot(guid);
+    }
 }
 void CancelBotRecruitmentForMaster(unsigned int masterGuid, Player* /*master*/)
 {

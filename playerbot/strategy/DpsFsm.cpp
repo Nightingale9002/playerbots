@@ -18505,6 +18505,7 @@ namespace ai
         Unit* pick=nullptr;
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
+        bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
         for (size_t i=0;i<combatCount;++i)
@@ -18512,7 +18513,7 @@ namespace ai
                 && combat[i].priorityAdd)
             {
                 priorityAdd=combat[i].priorityAdd;
-                inRangeOnly = boss->GetEntry() != 16524 && combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
+                inRangeOnly = combat[i].rangedAddsInRange && !IsMeleeSpec(m->spec);
             }
         std::vector<std::pair<float,float>> attackRanges;
         if (inRangeOnly)
@@ -18557,8 +18558,12 @@ namespace ai
             bool const oldReachable = pick && reachable(pick);
             if (!oldReachable)
             {
-                float nearest = pick ? oldRange.distance : 0.0f;
-                bool pickReachable = false;
+                auto rank = [&](Unit* add, float distance)
+                {
+                    return std::make_tuple(!reachable(add), aran ? add->GetHealth() : 0u,
+                        distance, add->GetObjectGuid());
+                };
+                auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
                 auto& store=bot->GetMap()->GetObjectsStore();
                 for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
                 {
@@ -18568,14 +18573,11 @@ namespace ai
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
                         || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) continue;
-                    bool const addReachable = reachable(add);
-                    if (!pick || (addReachable && !pickReachable)
-                        || (addReachable == pickReachable && (range.distance < nearest
-                            || (range.distance == nearest && add->GetObjectGuid() < pick->GetObjectGuid()))))
+                    auto const candidate = rank(add, range.distance);
+                    if (!pick || candidate < best)
                     {
                         pick = add;
-                        nearest = range.distance;
-                        pickReachable = addReachable;
+                        best = candidate;
                     }
                 }
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
