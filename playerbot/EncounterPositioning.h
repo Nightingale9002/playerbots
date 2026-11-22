@@ -1052,12 +1052,16 @@ namespace ai
                     return {};
                 auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
                 if (!instance) return {};
-                for (uint32 entry : {uint32(NPC_AKILZON), uint32(NPC_NALORAKK), uint32(NPC_JANALAI)})
+                constexpr std::pair<uint32, uint32> encounters[] = {
+                    { NPC_AKILZON, TYPE_AKILZON }, { NPC_NALORAKK, TYPE_NALORAKK },
+                    { NPC_JANALAI, TYPE_JANALAI }, { NPC_HALAZZI, TYPE_HALAZZI },
+                };
+                for (auto const& [entry, type] : encounters)
                 {
-                    uint32 const type = entry == NPC_AKILZON ? TYPE_AKILZON
-                        : entry == NPC_NALORAKK ? TYPE_NALORAKK : TYPE_JANALAI;
                     if (instance->GetData(type) != IN_PROGRESS) continue;
                     Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
+                    // Split Halazzi uses the same encounter with a different creature entry.
+                    if (entry == NPC_HALAZZI && boss && boss->GetEntry() != NPC_HALAZZI) continue;
                     if (partypos::EngagedByParty(bot, boss) && bot->GetDistance(boss) < 65.0f)
                         return { instance, boss };
                 }
@@ -1094,7 +1098,8 @@ namespace ai
             {
                 if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
                     || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f)
-                    || (boss->GetEntry() == NPC_JANALAI && (x < -56.0f || x > -9.0f)))
+                    || (boss->GetEntry() == NPC_JANALAI && (x < -56.0f || x > -9.0f))
+                    || (boss->GetEntry() == NPC_HALAZZI && (x < 307.0f || y < 1055.0f)))
                     return false;
                 float const floor = z;
                 bot->UpdateGroundPositionZ(x, y, z);
@@ -1138,9 +1143,43 @@ namespace ai
                     || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
             }
 
+            inline bool HalazziLashSlot(Player* bot, Creature* boss, partypos::Slot& out)
+            {
+                auto* mainTank = dynamic_cast<Player*>(boss->GetVictim());
+                if (!mainTank || mainTank == bot || !PlayerbotAI::IsTank(mainTank)
+                    || !bot->GetGroup()->IsMember(mainTank->GetObjectGuid()))
+                    return false;
+
+                float const front = boss->GetAngle(mainTank);
+                float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
+                if (!PlayerbotAI::IsTank(bot))
+                {
+                    if (!boss->HasInArc(bot) || boss->GetDistance(bot) > 8.0f)
+                        return false;
+                    float const rear = front + float(M_PI);
+                    float const reach = bot->GetCombinedCombatReach(boss, true) * 0.8f;
+                    float const radius = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE ? reach : 10.0f;
+                    return ZulAmanGround(bot, boss, x + radius * std::cos(rear), y + radius * std::sin(rear), z, out);
+                }
+
+                for (Player* member : ZulAmanMembers(bot))
+                {
+                    if (member == mainTank || !PlayerbotAI::IsTank(member)) continue;
+                    if (member != bot) return false;
+                    break;
+                }
+                float const reach = std::min(3.0f, bot->GetCombinedCombatReach(boss, true) * 0.8f);
+                for (float offset : {0.16f, -0.16f, 0.0f})
+                    if (ZulAmanGround(bot, boss, x + reach * std::cos(front + offset),
+                            y + reach * std::sin(front + offset), z, out))
+                        return true;
+                return false;
+            }
+
             inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
             {
                 Creature* boss = fight.boss;
+                if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
                 bool const dragonhawk = boss->GetEntry() == NPC_JANALAI;
@@ -1209,7 +1248,7 @@ namespace ai
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
-                if (fight.boss->GetEntry() == NPC_JANALAI) return false;
+                if (fight.boss->GetEntry() == NPC_JANALAI || fight.boss->GetEntry() == NPC_HALAZZI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
                         && ActiveBearCharge(fight.instance->GetBearCharge());
@@ -1271,6 +1310,11 @@ namespace ai
                 auto const zulaman = FindZulAmanFight(bot);
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
                     return JanalaiRingActive(bot, zulaman.boss);
+                if (zulaman.boss && zulaman.boss->GetEntry() == NPC_HALAZZI)
+                {
+                    partypos::Slot slot;
+                    return HalazziLashSlot(bot, zulaman.boss, slot);
+                }
                 if (zulaman.boss)
                     return zulaman.boss->GetEntry() == NPC_NALORAKK || !PlayerbotAI::IsTank(bot)
                         || zulaman.instance->HasAkilzonRain() || ZulAmanMayInterrupt(bot, zulaman);
