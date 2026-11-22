@@ -122,7 +122,13 @@ bool CastSpellAction::isPossible()
             if (range != ATTACK_DISTANCE && pSpellInfo->rangeIndex != SPELL_RANGE_IDX_COMBAT && pSpellInfo->rangeIndex != SPELL_RANGE_IDX_SELF_ONLY && pSpellInfo->rangeIndex != SPELL_RANGE_IDX_ANYWHERE)
             {
                 float max_range, min_range;
-                if (ai->GetSpellRange(GetSpellName(), &max_range, &min_range))
+                if (bot->getClass() == CLASS_HUNTER
+                    && ai->GetSpellRange(GetSpellName(), &max_range, &min_range, spellTarget))
+                {
+                    float const centerSq = bot->GetDistance(spellTarget, true, DIST_CALC_NONE);
+                    canReach = centerSq <= max_range * max_range && centerSq >= min_range * min_range;
+                }
+                else if (ai->GetSpellRange(GetSpellName(), &max_range, &min_range))
                 {
                     canReach = dist < max_range && dist >= min_range;
                 }

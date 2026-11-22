@@ -29,7 +29,9 @@ namespace ai { namespace bossburst {
             || !bot->CanAttack(flare) || !PossibleAttackTargetsValue::AllowsTarget(flare, bot)
             || !bot->IsWithinLOSInMap(flare, true)) return false;
         if (melee) return bot->CanReachWithMeleeAttack(flare);
-        return (bot->getClass() != CLASS_HUNTER || bot->GetDistance(flare) >= 8.0f)
+        float const minRange = bot->getClass() == CLASS_HUNTER
+            ? partypos::HunterMinimumShotCenterRange(bot, flare) : 0.0f;
+        return bot->GetDistance(flare, true, DIST_CALC_NONE) >= minRange * minRange
             && bot->GetDistance(flare, true, DIST_CALC_COMBAT_REACH)
                 <= partypos::UsableCombatRange(bot, flare, partypos::ROLE_RANGED);
     }

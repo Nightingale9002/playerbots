@@ -199,7 +199,8 @@ namespace ai { namespace spread {
             Point const& center=profile.center;
             float const d=Distance(p,center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
-            if(member->getClass()==CLASS_HUNTER && d-profile.geometry.arrivalTolerance<8)return 5;
+            if(member->getClass()==CLASS_HUNTER
+                && d-profile.geometry.arrivalTolerance<partypos::HunterMinimumShotCenterRange(member,boss))return 5;
             float const range=partypos::UsableCombatCenterRange(member,boss,role);
             return d+profile.geometry.arrivalTolerance<=range
                 && map->IsInLineOfSight(p.x,p.y,p.z+1.5f,center.x,center.y,center.z+1.5f,false) ? 0u : 5u;

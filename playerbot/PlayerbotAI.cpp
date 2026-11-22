@@ -5403,7 +5403,7 @@ bool PlayerbotAI::HasAnyAuraOf(Unit* player, ...)
     return false;
 }
 
-bool PlayerbotAI::GetSpellRange(std::string name, float* maxRange, float* minRange)
+bool PlayerbotAI::GetSpellRange(std::string name, float* maxRange, float* minRange, Unit const* target)
 {
     // Copied from Spell::GetMinMaxRange
     const uint32 spellId = aiObjectContext->GetValue<uint32>("spell id", name)->Get();
@@ -5418,18 +5418,24 @@ bool PlayerbotAI::GetSpellRange(std::string name, float* maxRange, float* minRan
                 float spellMinRange = 0.0f, spellMaxRange = 0.0f, rangeMod = 0.0f;
                 if (spellRangeEntry->Flags & SPELL_RANGE_FLAG_MELEE)
                 {
-                    rangeMod = bot->GetCombinedCombatReach(bot, true, 0.f);
+                    rangeMod = bot->GetCombinedCombatReach(target ? target : bot, true);
                 }
                 else
                 {
                     float meleeRange = 0.0f;
                     if (spellRangeEntry->Flags & SPELL_RANGE_FLAG_RANGED)
                     {
-                        meleeRange = bot->GetCombinedCombatReach(bot, true, 0.f);
+                        meleeRange = bot->GetCombinedCombatReach(target ? target : bot, true);
                     }
 
                     spellMinRange = spellRangeEntry->minRange + meleeRange;
                     spellMaxRange = spellRangeEntry->maxRange;
+                    if (target)
+                    {
+                        rangeMod = bot->GetCombinedCombatReach(target, false);
+                        if (spellMinRange > 0.0f && !(spellRangeEntry->Flags & SPELL_RANGE_FLAG_RANGED))
+                            spellMinRange += rangeMod;
+                    }
                 }
 
                 if (spellInfo->HasAttribute(SPELL_ATTR_USES_RANGED_SLOT))

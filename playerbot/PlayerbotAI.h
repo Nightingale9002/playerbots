@@ -592,7 +592,7 @@ public:
     void EnchantItemT(uint32 spellid, uint8 slot, Item* item = nullptr);
     uint32 GetBuffedCount(Player* player, std::string spellname);
 
-    bool GetSpellRange(std::string name, float* maxRange, float* minRange = nullptr);
+    bool GetSpellRange(std::string name, float* maxRange, float* minRange = nullptr, Unit const* target = nullptr);
     uint32 GetSpellCastDuration(Spell* spell);
 
     virtual bool HasAura(std::string spellName, Unit* player, bool maxStack = false, bool checkIsOwner = false, int maxAmount = -1, bool hasMyAura = false, int minDuration = 0, int auraTypeId = TOTAL_AURAS);

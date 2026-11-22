@@ -3036,26 +3036,25 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
         if (bot->HasAura(29768)) return false;
         bool const ranged = ai->IsRanged(bot) && !PlayerbotAI::IsTank(bot);
-        float rangeOffset = bounds;
+        bool const rangedDps = ranged && !PlayerbotAI::IsHeal(bot);
+        float const rangeOffset = rangedDps ? bot->GetCombinedCombatReach(target, false) : bounds;
         float attackRange = std::max(8.0f, distance);
-        if (ranged && !PlayerbotAI::IsHeal(bot))
+        if (rangedDps)
         {
             float const spellRange = partypos::RangedRotationRange(bot, 0.0f);
             if (spellRange > 0.0f)
-            {
                 attackRange = std::max(8.0f, spellRange - 0.75f);
-                rangeOffset = bot->GetCombinedCombatReach(target, false);
-            }
         }
         float const maximum = ranged ? attackRange + rangeOffset
             : bot->GetCombinedCombatReach(target, true) * 0.9f;
-        float const minimum = bot->getClass() == CLASS_HUNTER ? 8.75f + bounds : 0.0f;
+        float const minimum = bot->getClass() == CLASS_HUNTER
+            ? partypos::HunterMinimumShotCenterRange(bot, target) + 0.75f : 0.0f;
         float x, y, z;
         // [2026-11-19 站长口径·S1] 目标自己不是 idle 禁区（只放宽这一只，其它未参战怪照旧）；
         //   求解器内部仍然逐点过地形/LOS/hazard/`pullback::MoveAllowed`。
         bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
-            false, false, admittedTarget))
+            false, rangedDps, admittedTarget))
             return false;
         if (bot->GetDistance(x, y, z) <= 0.5f) return false;
 

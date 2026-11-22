@@ -4380,11 +4380,12 @@ namespace
 
         
 
-        // 8 码内是猎人死角：移动交给引擎（它现在会按射程停住，见 GetRange("attack")），
-        //   状态机这里只判断"能不能打"。
-        if (s.dist < 8.0f)
+        float const distanceSq = s.bot->GetDistance(s.target, true, DIST_CALC_NONE);
+        float const minimum = partypos::HunterMinimumShotCenterRange(s.bot, s.target);
+        if (distanceSq < minimum * minimum)
             return false;
-        bool const inRange = s.dist <= 35.0f;
+        float const maximum = partypos::UsableCombatCenterRange(s.bot, s.target, partypos::ROLE_RANGED);
+        bool const inRange = distanceSq <= maximum * maximum;
         bool const executeWindow = s.targetHp <= BurstHp(m);
 
         // [2026-10-29 站长口径] 猎人的"自动射击时间"本身就是一个状态：
@@ -4506,7 +4507,7 @@ namespace
         //   所以每放一发稳固/奥术/多重，自动射击就会被顶掉；只在"没登记时"补挂的话，
         //   中间那 0.5 秒起手（m_AutoRepeatFirstCast）会把自动射击饿死（实测 40 秒只出 1 发）。
         //   正确做法：**每发技能之后立刻重新挂自动射击**（Auto Shot 不吃 GCD，已在 NoGcd 白名单）。
-        if (!s.bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && !s.moving && s.dist >= 8.0f)
+        if (!s.bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && !s.moving && inRange)
         {
             if (!TryCast(ai, m, s, "auto shot", s.target))
                 ai->DoSpecificAction("auto shot", Event(), true);
@@ -7141,22 +7142,24 @@ namespace ai
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
-        float const distance = bot->GetDistance(target);
-        // [2026-11-17] 开战窗口同样适用猎人：前 10 秒先退到 15 码再输出，之后 8 码。
+        float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         uint32 const nowWindow = WorldTimer::getMSTime();
-        float const minimum = RangedOpeningWindow(bot, nowWindow) ? 15.0f : 8.0f;
-        float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)));
+        float const shotMinimum = partypos::HunterMinimumShotCenterRange(bot, target);
+        float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)))
+            + bot->GetCombinedCombatReach(target, false);
+        float const openingDistance = 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        float const minimum = RangedOpeningWindow(bot, nowWindow) && openingDistance < maximum
+            ? std::max(openingDistance, shotMinimum) : shotMinimum;
+        if (minimum > maximum) return false;
         if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
             || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
         {
-            float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-            return MoveIntoAranAttackRange(ai, m, bot, target, minimum + bounds,
-                maximum + bot->GetCombatReach() + target->GetCombatReach());
+            return MoveIntoAranAttackRange(ai, m, bot, target, minimum, maximum);
         }
         // tracked_cone 在场时只处理"太近"，不参与超距后撤与换位。
-        if (coneOwns && distance >= minimum) return false;
+        if (coneOwns && distanceSq >= minimum * minimum) return false;
         bot->MeleeAttackStop(target);
-        if (distance >= minimum && bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) <= maximum
+        if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
         {
             MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
@@ -7173,7 +7176,7 @@ namespace ai
         m->hunterRangeMoveAt = now ? now : 1;
         auto const hostiles = MovementAction::GetNearbyCombatHostiles(ai);
         float const cx = bot->GetPositionX(), cy = bot->GetPositionY(), cz = bot->GetPositionZ();
-        float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        float const margin = std::min(0.75f, (maximum - minimum) * 0.25f);
         for (float step = 0.75f; step <= 40.0f; step += 0.75f)
             for (int direction = 0; direction < 24; ++direction)
             {
@@ -7181,11 +7184,10 @@ namespace ai
                 float const x = cx + cosf(angle) * step;
                 float const y = cy + sinf(angle) * step;
                 float z = cz;
-                float const dx = x - target->GetPositionX(), dy = y - target->GetPositionY();
-                float const range = sqrtf(dx * dx + dy * dy) - bounds;
-                float const maxCenter = maximum + bot->GetCombatReach() + target->GetCombatReach();
-                if (range < minimum + 0.75f || std::hypot(dx, dy) > maxCenter - 0.75f) continue;
                 bot->UpdateGroundPositionZ(x, y, z);
+                float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
+                if (candidateDistanceSq < (minimum + margin) * (minimum + margin)
+                    || candidateDistanceSq > (maximum - margin) * (maximum - margin)) continue;
                 if (partypos::EpochBreathUnsafe(target, x, y)
                     || !partypos::SafeFromHazards(bot, x, y)
                     || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
@@ -7216,7 +7218,8 @@ namespace ai
         //   真的绕不过去才走上去（下一段）。
         {
             float ax = 0.0f, ay = 0.0f, az = 0.0f;
-            if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az)
+            if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az,
+                    partypos::AdmitApproachTarget(bot, target), true)
                 && partypos::TcMayMoveTo(bot, ax, ay, az)
                 && ai::pullback::MoveAllowed(bot, ax, ay, az))
             {
@@ -7227,11 +7230,9 @@ namespace ai
                 return true;
             }
         }
-        // [2026-11-17 站长口径] 被拉怪位挡住视线、又找不到有视线的射程点 ⇒ **直接走上去**
-        //   （近距离必然有视线），不要站在原地空拉弓。判据与上面同一条安全检查链。
+        // Keep the direct approach inside the shooting interval as well.
         {
-            float const reach = bot->GetCombinedCombatReach(target, true);
-            float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
+            float const want = minimum + margin;
             float const dx = cx - target->GetPositionX(), dy = cy - target->GetPositionY();
             float const len = sqrtf(dx * dx + dy * dy);
             if (len >= 0.05f)
@@ -7240,7 +7241,10 @@ namespace ai
                 float const y = target->GetPositionY() + dy / len * want;
                 float z = target->GetPositionZ();
                 bot->UpdateGroundPositionZ(x, y, z);
-                if (!partypos::EpochBreathUnsafe(target, x, y)
+                float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
+                if (candidateDistanceSq >= minimum * minimum && candidateDistanceSq <= maximum * maximum
+                    && partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
+                    && !partypos::EpochBreathUnsafe(target, x, y)
                     && partypos::SafeFromHazards(bot, x, y)
                     && partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
                     && MovementAction::IsCombatMovePointSafe(ai, hostiles,
@@ -7375,10 +7379,15 @@ namespace ai
         if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
             return true;
 
-        // 8 码内是猎人死角；移动中/读条中挂上也立即被核心打断
-        if (s.dist < 8.0f || bot->IsMoving())
+        if (bot->IsMoving())
             return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true))
+            return false;
+        float minimum, maximum;
+        if (!ai->GetSpellRange("auto shot", &maximum, &minimum, s.target))
+            return false;
+        float const distanceSq = bot->GetDistance(s.target, true, DIST_CALC_NONE);
+        if (distanceSq < minimum * minimum || distanceSq > maximum * maximum)
             return false;
 
         // 战斗中保持对准 victim（见上面第 1 条前提）
@@ -18520,9 +18529,11 @@ namespace ai
             if (aran && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
+            float const minimum = bot->getClass() == CLASS_HUNTER
+                ? partypos::HunterMinimumShotCenterRange(bot, add) : 0.0f;
             return attackRange > 0.0f
                 && bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) <= attackRange
-                && (bot->getClass() != CLASS_HUNTER || bot->GetDistance(add) >= 8.0f)
+                && bot->GetDistance(add, true, DIST_CALC_NONE) >= minimum * minimum
                 && bot->IsWithinLOSInMap(add, true);
         };
         auto const key=std::make_tuple(bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId(),
