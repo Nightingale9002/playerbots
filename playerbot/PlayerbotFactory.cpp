@@ -5851,10 +5851,43 @@ void PlayerbotFactory::LoadEnchantContainer()
 #endif
 }*/
 
-// [gems 2026-10-17 站长口径] InitGems() 的"给 bot 身上装备补插宝石"抽成可复用的静态函数：
-//   老 bot 一次性补插（RandomPlayerbotMgr::ProcessBot 空闲分支）+ 每次换装后补插（UpdateGearAction /
-//   EquipAction / PlayerbotFactory 的换装包装）都调它；装备创建期的 InitGems() 变成 FillGems(bot,false) 的薄壳。
-//   onlyEmpty=true 时天然幂等：整件已插满 → 跳过；单个槽已有宝石 → 跳过；只有"空槽"才会写。
+namespace
+{
+bool IsProtectionPaladinGem(SpellItemEnchantmentEntry const* enchant)
+{
+    if (!enchant)
+        return false;
+
+    for (uint32 effect = 0; effect < 3; ++effect)
+    {
+        uint32 const id = enchant->spellid[effect];
+        if (enchant->type[effect] == ITEM_ENCHANTMENT_TYPE_STAT &&
+            (id == ITEM_MOD_STAMINA || id == ITEM_MOD_DEFENSE_SKILL_RATING ||
+             id == ITEM_MOD_DODGE_RATING || id == ITEM_MOD_PARRY_RATING ||
+             id == ITEM_MOD_BLOCK_RATING || id == ITEM_MOD_RESILIENCE_RATING ||
+             id == ITEM_MOD_HIT_SPELL_RATING || id == ITEM_MOD_HIT_RATING))
+            return true;
+
+        if (enchant->type[effect] != ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL)
+            continue;
+
+        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
+        if (!spell)
+            continue;
+        for (uint32 aura = 0; aura < MAX_EFFECT_INDEX; ++aura)
+        {
+            if (spell->Effect[aura] != SPELL_EFFECT_APPLY_AURA)
+                continue;
+            if ((spell->EffectApplyAuraName[aura] == SPELL_AURA_MOD_STAT && spell->EffectMiscValue[aura] == STAT_STAMINA) ||
+                (spell->EffectApplyAuraName[aura] == SPELL_AURA_MOD_DAMAGE_DONE && (spell->EffectMiscValue[aura] & SPELL_SCHOOL_MASK_HOLY)))
+                return true;
+        }
+    }
+    return false;
+}
+}
+
+// Fill ordinary sockets before evaluating any meta gem's color requirements.
 uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
 {
     // [gems 2026-10-16] 站长口径：**按插槽颜色 + 职业/专精属性**选宝石（黄=命中/暴击/急速+法伤，
@@ -5871,60 +5904,64 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
     if (cls >= MAX_CLASSES)
         return 0;
 
-    // ── 第一遍：只挑"有插槽且需要补"的装备（不建宝石表、不算专精权重 ⇒ 幂等空跑/满身插满时极便宜）──
-    std::vector<uint8> slotsToFill;
-    uint32 scannedItems = 0;                                // 有插槽、被检查过的装备件数
-    uint32 alreadyFullItems = 0;                            // onlyEmpty 下被幂等跳过的"已插满"件数
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item)
-            continue;
-
-        ItemPrototype const* proto = item->GetProto();
-        if (!proto)
-            continue;
-
-        // 这件装备有没有插槽 / 还有没有空槽：全满 ⇒ 整件跳过；没插槽 ⇒ 直接忽略，不算"已插满"
-        uint32 socketCount = 0;
-        bool hasEmptySocket = false;
-        for (uint32 i = 0; i < MAX_GEM_SOCKETS; ++i)
-        {
-            if (!proto->Socket[i].Color)
-                continue;
-
-            socketCount++;
-            if (!item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i)))
-                hasEmptySocket = true;
-        }
-
-        if (!socketCount)
-            continue;
-
-        scannedItems++;
-
-        if (onlyEmpty && !hasEmptySocket)
-        {
-            alreadyFullItems++;
-            if (gemLog)
-                sLog.outString("[GEM] %s slot %u 的 %u 个插槽已插满，跳过（onlyEmpty 幂等）", bot->GetName(), slot, socketCount);
-            continue;
-        }
-
-        slotsToFill.push_back(slot);
-    }
-
-    if (slotsToFill.empty())
-        return 0;                                           // 幂等快路径：身上没有空槽 ⇒ 连宝石表和权重都不碰
-
     uint32 specId = sRandomItemMgr.GetPlayerSpecId(bot);
     if (!specId)
         specId = sRandomItemMgr.GetDefaultSpecIdForClass(cls);
     if (!specId)
         return 0;
 
+    bool const fixedGear = playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL;
+    bool const protectionPaladin = cls == CLASS_PALADIN && specId == sRandomItemMgr.GetSpecId(cls, "prot");
+
+    auto needsGem = [&](Item const* item, uint32 index, bool meta)
+    {
+        uint32 const id = item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + index));
+        if (!onlyEmpty || !id)
+            return true;
+        if (!fixedGear)
+            return false;
+
+        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(id);
+        if (meta)
+            return !enchant || !bot->EnchantmentFitsRequirements(enchant->EnchantmentCondition, -1);
+
+        return protectionPaladin && !IsProtectionPaladinGem(enchant);
+    };
+
+    std::vector<uint8> ordinarySlots;
+    std::vector<uint8> metaSlots;
+    bool needsMeta = false;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || item->IsBroken())
+            continue;
+
+        bool needsOrdinary = false;
+        bool hasMeta = false;
+        for (uint32 i = 0; i < MAX_GEM_SOCKETS; ++i)
+        {
+            uint32 const color = item->GetProto()->Socket[i].Color;
+            if (color & SOCKET_COLOR_META)
+            {
+                hasMeta = true;
+                needsMeta |= needsGem(item, i, true);
+            }
+            else if (color)
+                needsOrdinary |= needsGem(item, i, false);
+        }
+
+        if (needsOrdinary)
+            ordinarySlots.push_back(slot);
+        if (hasMeta)
+            metaSlots.push_back(slot);
+    }
+
+    if (ordinarySlots.empty() && !needsMeta)
+        return 0;
+
     // 宝石候选表（物品id / 附魔id / 颜色掩码 / 物品等级），只建一次
-    struct GemCandidate { uint32 itemId; uint32 enchantId; uint32 color; uint32 itemLevel; };
+    struct GemCandidate { uint32 itemId; uint32 enchantId; uint32 color; uint32 itemLevel; uint32 condition; bool protectionPaladin; };
     // [2026-10-22 崩溃修] 这张表和下面的 weightCache / loggedWeightSpecs 都是懒构建的 static，
     //   而 FillGems 会被多个 map 线程同时调用（多副本同时进本换装）⇒ 两个线程同时
     //   `if (empty()) push_back` 会把 vector 写坏：实测 `[GEMS] 宝石候选表：4294964818 个`
@@ -5946,11 +5983,12 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
                 if (!gemProp || !gemProp->spellitemenchantement || !gemProp->color)
                     continue;
 
-                if (!sSpellItemEnchantmentStore.LookupEntry(gemProp->spellitemenchantement))
+                SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(gemProp->spellitemenchantement);
+                if (!enchant)
                     continue;
 
-                GemCandidate candidate = { itemId, gemProp->spellitemenchantement, gemProp->color, proto->ItemLevel };
-                gemCandidates.push_back(candidate);
+                gemCandidates.push_back({ itemId, gemProp->spellitemenchantement, gemProp->color, proto->ItemLevel,
+                    enchant->EnchantmentCondition, IsProtectionPaladinGem(enchant) });
             }
             sLog.outError("[GEMS] 宝石候选表：%u 个", uint32(gemCandidates.size()));
         }
@@ -5964,7 +6002,6 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
     static std::map<uint32, std::vector<uint32> > weightCache;
     // 缓存里的 vector 不能被别的线程边写边读 ⇒ 取用时一律拷贝到局部（候选表只有几百条，拷贝很便宜）。
     std::vector<uint32> weights;
-    bool const fixedGear = playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL;
     bool const capAware = !fixedGear && sRandomItemMgr.HasWeightCaps(specId);
     uint32 const gemCacheKey = specId + (fixedGear ? 256 : 0);
     if (!capAware)
@@ -6009,32 +6046,18 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
     }
 
     // 配置里点名要用的宝石（AiPlayerbot.Gems.<职业>）优先；配置为空的职业直接用全表
-    std::vector<uint32> preferred;
-    for (uint32 gemId : sPlayerbotAIConfig.gemIds[cls])
-    {
-        for (size_t i = 0; i < gemCandidates.size(); ++i)
-        {
-            if (gemCandidates[i].itemId == gemId)
-            {
-                preferred.push_back(gemId);
-                break;
-            }
-        }
-    }
+    std::vector<uint32> const& preferred = sPlayerbotAIConfig.gemIds[cls];
 
-    uint32 insertedGems = 0;                                // 本次真正写入的宝石颗数
+    uint32 insertedGems = 0;
+    bool refreshMetaEffects = false;
 
-    // ── 第二遍：只对第一遍挑出来的"有空槽"装备挑宝石并写入 ──
-    for (size_t s = 0; s < slotsToFill.size(); ++s)
+    auto fillItem = [&](uint8 slot, bool meta)
     {
-        uint8 const slot = slotsToFill[s];
         Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if (!item)
-            continue;
+            return;
 
         ItemPrototype const* proto = item->GetProto();
-        if (!proto)
-            continue;
 
         // 插槽奖励的状态要在改动前先记下来（core 里的 HandleSocketOpcode 就是这么比的），
         // 只有真正发生变化时才写 BONUS_ENCHANTMENT_SLOT 并(去)应用，避免重复叠加属性。
@@ -6044,14 +6067,10 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
         for (uint32 i = 0; i < MAX_GEM_SOCKETS; ++i)
         {
             uint32 const socketColor = proto->Socket[i].Color;
-            if (!socketColor)
-                continue;                                   // 该物品没这个插槽
+            if (!socketColor || bool(socketColor & SOCKET_COLOR_META) != meta || !needsGem(item, i, meta))
+                continue;
 
             EnchantmentSlot const enchantSlot = EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i);
-
-            // [gems 2026-10-17] 幂等：这个槽已经有宝石 ⇒ "只补空槽"模式跳过（绝不拆掉站长/系统已插好的宝石）
-            if (onlyEmpty && item->GetEnchantmentId(enchantSlot))
-                continue;
 
             // 挑宝石：第 0 轮 = 配置点名 且 颜色匹配；第 1 轮 = 颜色匹配 + 阶段区间内；
             // 第 2 轮 = 颜色匹配（不限阶段）；第 3 轮 = 放宽颜色
@@ -6059,11 +6078,18 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
             uint32 bestItemId = 0;
             uint32 bestWeight = 0;
             uint32 bestItemLevel = 0;
-            for (int pass = 0; pass < 4 && !bestEnchant; ++pass)
+            for (int pass = protectionPaladin ? 1 : 0; pass < 4 && !bestEnchant; ++pass)
             {
                 for (size_t g = 0; g < gemCandidates.size(); ++g)
                 {
                     GemCandidate const& gem = gemCandidates[g];
+                    if (bool(gem.color & SOCKET_COLOR_META) != meta || (pass <= 2 && !(gem.color & socketColor)))
+                        continue;
+                    if (!meta && protectionPaladin && !gem.protectionPaladin)
+                        continue;
+                    if (meta && !bot->EnchantmentFitsRequirements(gem.condition, -1))
+                        continue;
+
                     ItemPrototype const* gemProto = ObjectMgr::GetItemPrototype(gem.itemId);
                     if (!gemProto || bot->CanUseItem(gemProto) != EQUIP_ERR_OK)
                         continue;
@@ -6080,12 +6106,6 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
                         if (duplicate)
                             continue;
                     }
-
-                    // Meta gems must never enter ordinary sockets (or vice versa), even on fallback.
-                    if (bool(gem.color & SOCKET_COLOR_META) != bool(socketColor & SOCKET_COLOR_META))
-                        continue;
-                    if (pass <= 2 && !(gem.color & socketColor))
-                        continue;
 
                     if (pass == 0 &&
                         std::find(preferred.begin(), preferred.end(), gem.itemId) == preferred.end())
@@ -6125,6 +6145,13 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
             if (item->GetEnchantmentId(enchantSlot) == bestEnchant)
                 continue;                                   // 已经插对，不重复写库
 
+            // The socket packet handler also removes conditional effects before changing the color counts.
+            if (!meta && !refreshMetaEffects)
+            {
+                bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, false);
+                refreshMetaEffects = true;
+            }
+
             changed = true;
             insertedGems++;
             bot->ApplyEnchantment(item, enchantSlot, false);
@@ -6133,7 +6160,7 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
         }
 
         if (!changed)
-            continue;
+            return;
 
         item->SetState(ITEM_CHANGED, bot);
 
@@ -6145,12 +6172,17 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty)
             item->SetEnchantment(BONUS_ENCHANTMENT_SLOT, socketBonusAfter ? proto->socketBonus : 0, 0, 0, bot->GetObjectGuid());
             bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, true);
         }
-    }
+    };
 
-    // [GEMS] 汇总：只在本轮真的插了东西时输出（站长在 Server.log 里按 [GEMS] 验收）
+    for (uint8 slot : ordinarySlots)
+        fillItem(slot, false);
+    if (refreshMetaEffects)
+        bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, true);
+    for (uint8 slot : metaSlots)
+        fillItem(slot, true);
+
     if (insertedGems)
-        sLog.outError("[GEMS] %s 插槽补插 %u 颗（扫描 %u 件带插槽装备，跳过已插满 %u 件，onlyEmpty=%u）",
-            bot->GetName(), insertedGems, scannedItems, alreadyFullItems, onlyEmpty ? 1 : 0);
+        sLog.outError("[GEMS] %s 更新 %u 颗宝石（补插模式=%u）", bot->GetName(), insertedGems, onlyEmpty ? 1 : 0);
 
     return insertedGems;
 }

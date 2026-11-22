@@ -5128,4 +5128,9 @@ UPDATE ai_playerbot_fixed_gear SET item_entry = 34473, item_name = 'Commendation
 WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 13 AND item_entry = 25829;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 33593, item_name = 'Slikk''s Cloak of Placation'
 WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 14 AND item_entry = 34810;
+-- Protection paladin threat weapons must grant spell damage.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32660, item_name = 'Crystalforged Sword'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 28749;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34009, item_name = 'Hammer of Judgement'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 30874;
 COMMIT;

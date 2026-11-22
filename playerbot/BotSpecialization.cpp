@@ -1202,9 +1202,17 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
         Item* actual=bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot);
         if (entry < 0 || uint32(entry) != (actual ? actual->GetEntry() : 0)) matches=false;
     }
-    if (matches) return false; // no new items, bag usage, retirement markers, or DB save
     uint32 const weight=sRandomItemMgr.GetSpecId(spec->classId,spec->gearName);
     if (!weight) { error="缺少固定专精权重"; return false; }
+    if (matches)
+    {
+        RandomItemMgr::SpecScope const scope(bot, weight);
+        if (!PlayerbotFactory::FillGems(bot, true))
+            return false;
+
+        bot->SaveToDB();
+        return true;
+    }
     SpecializationTransaction transaction(bot,*spec,weight,"");
     return transaction.RunGear(error);
 }
