@@ -5979,7 +5979,7 @@ namespace ai
             || AttackAction::RedirectingThreatToTank(s.bot)
             || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
-            // 假人 / 单人 / 野外：保持旧的"恒放开"行为，绝不因为威胁把 DPS 卡死
+            // 无需控制仇恨的目标可以直接输出。
             level = ThreatLevel::Open;
         }
         else if (s.tankThreat <= 0.0f)
@@ -20288,7 +20288,7 @@ namespace ai
             // ==================================================================
             // [2026-11-08] **早期收手门（有效 Hold）**：把仇恨门移到 casting/GCD
             //   早退之前 —— 否则读条中的 DPS 永远不会被停，等门轮到已经晚了一手。
-            //   `WaitingForTankThreat()` 内部已排除治疗/坦克/野外/无坦克；`SuspendOffense()`
+            //   `WaitingForTankThreat()` 只限制有坦克在场的 DPS；`SuspendOffense()`
             //   只停挥砍/宠物/敌对读条，保留 victim，且不会碰治疗友方动作。
             // ==================================================================
             if (!healSpec && !dpsfsm::SkipEngine(bot->GetGUIDLow()) && bot->GetVictim()
@@ -20619,7 +20619,7 @@ namespace ai
             //   会一直为真 ⇒ 状态机 return false、引擎的 AttackAction 也在等 ⇒ **互相推诿的死锁**。
             //   实测表现：bot 有目标、canattack=1、站 17.4 码，但 40 秒 0 施法 0 伤害（约 1/3 轮次）。
             // [2026-11-08 站长口径·收手] 门命中时**要真的停手**：停已有的本体挥砍 + 宠物攻击 +
-            //   敌对读条，但**保留目标**（`SuspendOffense()`，见函数注释）；治疗/坦克/野外/无坦克
+            //   敌对读条，但**保留目标**（`SuspendOffense()`，见函数注释）；治疗/坦克/无坦克
             //   在 `WaitingForTankThreat()` 里已经排除，所以这里不会打断治疗友方动作。
             if (!dpsfsm::SkipEngine(bot->GetGUIDLow())
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))

@@ -140,7 +140,7 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         bool isWaitingForAttack = false;
         Pet* pet = bot->GetPet();
 
-        // [threat 2026-10-17 站长口径] 副本/团本专用门禁（野外恒为 false）：
+        // [threat] DPS 仇恨门覆盖副本和大世界精英：
         //   非坦克 + 队里有活着的坦克 ⇒ 只打"坦克已经有仇恨的目标"或"正在攻击队友的目标"。
         //   放在这里是为了盖住**所有** AttackAction 派生动作（melee / attack anything / dps assist /
         //   attack least hp target / attack rti target ...）—— WaitForAttackMultiplier 的豁免名单
@@ -370,10 +370,12 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
 {
     if (encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
-    if (!ai || !bot || !bot->IsInWorld() || !bot->GetMap()
-        || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid())) return false;
+    if (!ai || !bot || !bot->IsInWorld()) return false;
+    Map const* map = bot->GetMap();
+    if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
-    if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot))) return false;
+    if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot)
+        || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
     if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::CuratorBurnPhase(bot, target)) return false;
     // A tank-ignored target cannot acquire tank threat through ordinary bot attacks.
