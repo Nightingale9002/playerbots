@@ -1027,6 +1027,12 @@ bool PossibleAttackTargetsValue::IsSkullMarked(Unit* target, Player* bot)
     return group->GetTargetIcon(RtiTargetValue::GetRtiIndex("skull")) == target->GetObjectGuid();
 }
 
+bool PossibleAttackTargetsValue::IsPlayerSkullMarked(Unit* target, Player* bot)
+{
+    return IsSkullMarked(target, bot)
+        && bot->GetGroup()->IsPlayerTargetIcon(RtiTargetValue::GetRtiIndex("skull"));
+}
+
 // [aggro 2026-10-17 站长口径] 威胁分级（定义见头文件注释）。
 //   第 0 步是**数据优先**：攻略点名的重点小怪（dev/179）直接压过所有启发式判定。
 //   站长口径："并不是每个有技能的怪都是高威胁" ⇒ 名单只认人工校订的攻略表；
@@ -1339,13 +1345,13 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 }
 
 // [pull 2026-10-18 站长口径] 坦克拿怪排序：先近战怪、再距离近的（见 TankTargetValue.cpp 的排序）。
-bool PossibleAttackTargetsValue::IsMeleeAttacker(Unit* target)
+bool PossibleAttackTargetsValue::IsMeleeAttacker(Unit* target, bool ignoreCurrentCast)
 {
     if (!target || !target->IsInWorld())
         return false;
 
     // 正在吟唱/引导非近战法术 ⇒ 远程 / 法系怪
-    if (target->IsNonMeleeSpellCasted(true))
+    if (!ignoreCurrentCast && target->IsNonMeleeSpellCasted(true))
         return false;
 
     // 正在贴身打它的目标 ⇒ 近战怪（"贴身威胁"，坦克该先拉开）

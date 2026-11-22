@@ -1579,8 +1579,7 @@ namespace partypos
     // [2026-11-19 站长口径·S1] 「目标自己不是 idle 禁区」的唯一判据。
     //   `FindNearestCombatPosition(..., admittedPullTarget)` 的真实语义就是
     //   `hostiles.remove(target)`：**只把这一只目标**从 `ScanHostiles()` 的未参战敌对怪名单里摘掉
-    //   （因此 `SafeFromIdleHostiles()` 的 `GetCombatReach() + IDLE_MOB_MARGIN` 包络、
-    //   非坦克的 `MeleeFrontUnsafe`、以及直线/寻路沿线的包络采样都只对它放行）。
+    //   `SafeFromIdleHostiles()` 的仇恨圈检查对该目标放行，包括直线和寻路沿线采样。
     //   其它 idle 怪一个都不摘；地形/LOS/hazard/`pullback::MoveAllowed` 一个都不省。
     //   只对**坦克**、且目标就是它正在打的 victim、或 AI 选中的当前目标（且可攻击）时放宽，
     //   不改远程/近战 DPS 的站位口径。
@@ -1598,29 +1597,36 @@ namespace partypos
         return current == target;
     }
 
+    inline bool IsBehindTarget(Unit* target, float x, float y)
+    {
+        return (x - target->GetPositionX()) * cosf(target->GetOrientation())
+            + (y - target->GetPositionY()) * sinf(target->GetOrientation()) < -0.1f;
+    }
+
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false, bool center3d = false);
+        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false,
+        bool center3d = false, bool requireBehind = false, bool playerDirected = false);
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
-        bool admittedPullTarget = false)
+        bool admittedPullTarget = false, bool playerDirected = false)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
-        std::list<Unit*> hostiles = ScanHostiles(member, 40.0f);
+        std::list<Unit*> hostiles;
+        if (!playerDirected) hostiles = ScanHostiles(member, 40.0f);
         if (admittedPullTarget) hostiles.remove(target);
         unsigned detourChecks = 0;
         auto usable = [&](float px, float py, float& pz) -> bool
         {
             float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
             if (!center3d && (distance < minCenterRange || distance > maxCenterRange)) return false;
-            if (requireBehind && (px - target->GetPositionX()) * cosf(target->GetOrientation())
-                + (py - target->GetPositionY()) * sinf(target->GetOrientation()) >= -0.1f) return false;
+            if (requireBehind && !IsBehindTarget(target, px, py)) return false;
             if (!TerrainOK(member->GetMap(), cz, px, py, pz)
-                || !SlotHasLosTo(target, member->GetMap(), px, py, pz)
-                || !SafeFromIdleHostiles(member, px, py, hostiles)
+                || !SlotHasLosTo(target, member->GetMap(), px, py, pz)) return false;
+            if (!playerDirected && (!SafeFromIdleHostiles(member, px, py, hostiles)
                 || !SafeFromHazards(member, px, py)
-                || !ai::pullback::MoveAllowed(member, px, py, pz)) return false;
+                || !ai::pullback::MoveAllowed(member, px, py, pz))) return false;
             if (center3d)
             {
                 float const dz = pz - target->GetPositionZ();
@@ -1628,19 +1634,20 @@ namespace partypos
                 if (distanceSq < minCenterRange * minCenterRange || distanceSq > maxCenterRange * maxCenterRange)
                     return false;
             }
-            if (!PlayerbotAI::IsTank(member))
+            if (!playerDirected && !PlayerbotAI::IsTank(member))
             {
+                if (MeleeFrontUnsafe(member, target, px, py)) return false;
                 for (Unit* enemy : hostiles)
-                    if (MeleeFrontUnsafe(member, enemy, px, py)) return false;
+                    if (enemy != target && MeleeFrontUnsafe(member, enemy, px, py)) return false;
                 if (EpochBreathUnsafe(target, px, py)) return false;
                 float sx = px, sy = py;
                 EnforceSectors(target->GetPositionX(), target->GetPositionY(), target->GetOrientation(),
                     AvoidMaskFor(target->GetEntry()), sx, sy);
                 if (Dist2d(px, py, sx, sy) > 0.05f) return false;
             }
-            bool straightSafe = PathSafeFromHazards(member, cx, cy, cz, px, py, pz)
-                && PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz);
-            for (int sample = 1; sample <= 8 && straightSafe; ++sample)
+            bool straightSafe = PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
+                && (playerDirected || PathSafeFromHazards(member, cx, cy, cz, px, py, pz));
+            for (int sample = 1; !playerDirected && sample <= 8 && straightSafe; ++sample)
             {
                 float const fraction = float(sample) / 8.0f;
                 straightSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
@@ -1655,6 +1662,7 @@ namespace partypos
                 || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             auto const& path = finder.getPath();
             if (path.size() < 2 || (path.back() - G3D::Vector3(px, py, pz)).squaredLength() > 0.25f) return false;
+            if (playerDirected) return true;
             for (size_t i = 1; i < path.size(); ++i)
             {
                 auto const& a = path[i - 1];
@@ -1683,6 +1691,17 @@ namespace partypos
                 auto const& path = finder.getPath();
                 for (size_t i = 0; i < path.size(); ++i)
                 {
+                    if (playerDirected && i)
+                    {
+                        G3D::Vector3 const delta = path[i] - path[i - 1];
+                        unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length())));
+                        for (unsigned n = 1; n < samples; ++n)
+                        {
+                            G3D::Vector3 const point = path[i - 1] + delta * (float(n) / samples);
+                            float pz = point.z;
+                            if (usable(point.x, point.y, pz)) { x = point.x; y = point.y; z = pz; return true; }
+                        }
+                    }
                     float pz = path[i].z;
                     if (usable(path[i].x, path[i].y, pz))
                     {
@@ -1693,9 +1712,8 @@ namespace partypos
             }
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
-        if (FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange, x, y, z, admittedPullTarget, center3d))
-            return true;
-        return false;
+        return FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
+            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected);
     }
 
     // [2026-11-17 站长口径] 原地附近找不到站位时，**绕到目标周围换方向找**（360° × 多半径）。
@@ -1704,11 +1722,13 @@ namespace partypos
     //   判据与 `FindNearestCombatPosition()` 同一条安全链（地形/LOS/仇恨圈/危险区/可走），
     //   只把采样中心从"自己"换成"目标"，并按"离自己最近"挑第一个可用点。
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
-        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d)
+        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,
+        bool requireBehind, bool playerDirected)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
-        std::list<Unit*> hostiles = ScanHostiles(member, 40.0f);
+        std::list<Unit*> hostiles;
+        if (!playerDirected) hostiles = ScanHostiles(member, 40.0f);
         if (admittedPullTarget) hostiles.remove(target);
         float const tx = target->GetPositionX(), ty = target->GetPositionY();
         float bestDist = 1.0e18f;
@@ -1720,12 +1740,14 @@ namespace partypos
                 float const angle = float(direction) * float(M_PI) / 12.0f;
                 float const px = tx + radius * cosf(angle);
                 float const py = ty + radius * sinf(angle);
+                if (requireBehind && !IsBehindTarget(target, px, py)) continue;
                 float pz = cz;
                 if (!TerrainOK(member->GetMap(), cz, px, py, pz)
-                    || !SlotHasLosTo(target, member->GetMap(), px, py, pz)
-                    || !SafeFromIdleHostiles(member, px, py, hostiles)
+                    || !SlotHasLosTo(target, member->GetMap(), px, py, pz))
+                    continue;
+                if (!playerDirected && (!SafeFromIdleHostiles(member, px, py, hostiles)
                     || !SafeFromHazards(member, px, py)
-                    || !ai::pullback::MoveAllowed(member, px, py, pz))
+                    || !ai::pullback::MoveAllowed(member, px, py, pz)))
                     continue;
                 if (center3d)
                 {
@@ -1733,18 +1755,19 @@ namespace partypos
                     if (distanceSq < minCenterRange * minCenterRange || distanceSq > maxCenterRange * maxCenterRange)
                         continue;
                 }
-                if (!PlayerbotAI::IsTank(member))
+                if (!playerDirected && !PlayerbotAI::IsTank(member))
                 {
-                    bool unsafe = EpochBreathUnsafe(target, px, py);
+                    if (MeleeFrontUnsafe(member, target, px, py) || EpochBreathUnsafe(target, px, py)) continue;
+                    bool unsafe = false;
                     for (Unit* enemy : hostiles)
-                        if (MeleeFrontUnsafe(member, enemy, px, py)) { unsafe = true; break; }
+                        if (enemy != target && MeleeFrontUnsafe(member, enemy, px, py)) { unsafe = true; break; }
                     if (unsafe) continue;
                 }
                 if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
-                    || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz))
+                    || (!playerDirected && !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)))
                     continue;
                 bool routeSafe = true;
-                for (int sample = 1; sample <= 8 && routeSafe; ++sample)
+                for (int sample = 1; !playerDirected && sample <= 8 && routeSafe; ++sample)
                 {
                     float const fraction = float(sample) / 8.0f;
                     routeSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,

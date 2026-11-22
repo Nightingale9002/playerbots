@@ -18,6 +18,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/actions/DungeonActions.h"
+#include "playerbot/strategy/actions/OffensiveDispelActions.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/strategy/actions/PositionAction.h"
 #include "playerbot/strategy/values/AoeValues.h"
@@ -4022,17 +4023,19 @@ namespace
         if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
         if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
             || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
-            || !s.target || s.dist > 15.0f || !ai->IsMelee(s.bot)) return false;
+            || !s.target || !ai->IsMelee(s.bot)
+            || (s.dist > 15.0f && !partypos::MeleeFrontUnsafe(s.bot, s.target,
+                s.bot->GetPositionX(), s.bot->GetPositionY()))) return false;
         bool const skillRequiresBack = s.target->GetVictim() != s.bot
             && ((s.bot->getClass() == CLASS_ROGUE && m->spec == Spec::Assassination)
                 || (s.bot->getClass() == CLASS_DRUID && s.bot->GetShapeshiftForm() == FORM_CAT));
         std::list<Unit*> const hostiles = partypos::ScanHostiles(s.bot, 15.0f);
         auto safeFacing = [&](float x, float y) -> bool
         {
-            if (skillRequiresBack && (x - s.target->GetPositionX()) * cosf(s.target->GetOrientation())
-                + (y - s.target->GetPositionY()) * sinf(s.target->GetOrientation()) >= -0.1f) return false;
+            if ((skillRequiresBack && !partypos::IsBehindTarget(s.target, x, y))
+                || partypos::MeleeFrontUnsafe(s.bot, s.target, x, y)) return false;
             for (Unit* enemy : hostiles)
-                if (partypos::MeleeFrontUnsafe(s.bot, enemy, x, y)) return false;
+                if (enemy != s.target && partypos::MeleeFrontUnsafe(s.bot, enemy, x, y)) return false;
             return true;
         };
         if (safeFacing(s.bot->GetPositionX(), s.bot->GetPositionY())) return false;
@@ -4098,6 +4101,9 @@ namespace
         float x = s.target->GetPositionX() + dx / len * want;
         float y = s.target->GetPositionY() + dy / len * want;
         float z = s.target->GetPositionZ();
+        if (partypos::MeleeFrontUnsafe(s.bot, s.target, x, y)
+            && !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, reach * 0.9f, x, y, z))
+            return false;
         s.bot->UpdateGroundPositionZ(x, y, z);
         if (partypos::EpochBreathUnsafe(s.target, x, y)
             || !partypos::SafeFromHazards(s.bot, x, y)
@@ -7002,6 +7008,7 @@ namespace ai
     {
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+            && !partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(target, true))
         {
             if (!bot->movespline->Finalized()
@@ -7084,7 +7091,8 @@ namespace ai
         }
         bool const tooClose = minimum > 0.0f
             && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
-        if (coneOwns && !tooClose) return false;
+        bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
+        if (coneOwns && !tooClose && !inMeleeFront) return false;
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
             : bot->GetDistance(target, true, DIST_CALC_NONE) <= maximum * maximum;
         if (!inRange || !bot->IsWithinLOSInMap(target, true))
@@ -7097,7 +7105,7 @@ namespace ai
             position.dist = bot->GetDistance(target);
             return GetBehind(ai, m, position);
         }
-        if (!tooClose) return false;
+        if (!tooClose && !inMeleeFront) return false;
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
@@ -7122,6 +7130,7 @@ namespace ai
             z = target->GetPositionZ();
             bot->UpdateGroundPositionZ(x, y, z);
             if (partypos::EpochBreathUnsafe(target, x, y)
+                || partypos::MeleeFrontUnsafe(bot, target, x, y)
                 || !partypos::SafeFromHazards(bot, x, y)
                 || !partypos::PathSafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z)
                 || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
@@ -7169,11 +7178,12 @@ namespace ai
         {
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
         }
-        if (coneOwns && distanceSq >= minimum * minimum) return false;
+        bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
+        if (coneOwns && distanceSq >= minimum * minimum && !inMeleeFront) return false;
         bot->MeleeAttackStop(target);
         if (distanceSq > maximum * maximum || !bot->IsWithinLOSInMap(target, true))
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
-        if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+        if (!inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
         {
             MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
@@ -7203,6 +7213,7 @@ namespace ai
                 if (candidateDistanceSq < (minimum + margin) * (minimum + margin)
                     || candidateDistanceSq > (maximum - margin) * (maximum - margin)) continue;
                 if (partypos::EpochBreathUnsafe(target, x, y)
+                    || partypos::MeleeFrontUnsafe(bot, target, x, y)
                     || !partypos::SafeFromHazards(bot, x, y)
                     || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
                     || !partypos::PathLooksWalkable(bot->GetMap(), cx, cy, cz, x, y, z)
@@ -7259,6 +7270,7 @@ namespace ai
                 if (candidateDistanceSq >= minimum * minimum && candidateDistanceSq <= maximum * maximum
                     && partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
                     && !partypos::EpochBreathUnsafe(target, x, y)
+                    && !partypos::MeleeFrontUnsafe(bot, target, x, y)
                     && partypos::SafeFromHazards(bot, x, y)
                     && partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
                     && MovementAction::IsCombatMovePointSafe(ai, hostiles,
@@ -7450,6 +7462,14 @@ namespace ai
         // [2026-11-01 站长口径] 任务 A：自动射击优先级最高（= 猎人的平砍）。
         //   每 tick 先确保它在飞；它不占 GCD、不结束本 tick（挂上之后照样可以放稳固/多重/奥射）。
         HunterEnsureAutoShot(ai, m, s);
+
+        if (Ready(s.bot, SpellId(ai, s.bot, m, "tranquilizing shot")))
+        {
+            std::string dispelSpell;
+            if (Unit* enemy = ai::FindDispelEnemy(ai, dispelSpell, /*requireCastable=*/true))
+                if (TryCast(ai, m, s, dispelSpell.c_str(), enemy))
+                    return TickResult::Acted;
+        }
 
         // [2026-10-31 站长口径] **宠物生命周期守卫放在状态机之前**：宠物在不在，直接决定
         //   兽王的杀戮命令能不能出现（`[DUMMY] ... pet=0` 就是这条链断了）。
@@ -15821,13 +15841,12 @@ namespace ai
         ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", tgt->GetObjectGuid());
         bot->SetSelectionGuid(tgt->GetObjectGuid());
 
-        if (bot->GetVictim() == tgt)
+        if (bot->GetVictim() == tgt && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
             return true;
         if (bot->IsMounted())
             return false;
 
-        bool const melee = IsMeleeSpec(m->spec);
-        if (bot->Attack(tgt, melee))
+        if (bot->Attack(tgt, true))
             return true;
 
         if (Unit* old = bot->GetVictim())
@@ -15836,7 +15855,7 @@ namespace ai
             bot->AttackStop();
         }
         tgt->_removeAttacker(bot);
-        return bot->Attack(tgt, melee);
+        return bot->Attack(tgt, true);
     }
 
 #ifdef MANGOSBOT_TWO
@@ -16000,6 +16019,9 @@ namespace ai
         Player* bot = s.bot;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        PullStrategy* pull = PullStrategy::Get(ai);
+        bool const playerDirected = PossibleAttackTargetsValue::IsPlayerSkullMarked(target, bot)
+            || (pull && pull->IsPlayerRangedPullTarget(target));
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
@@ -16010,9 +16032,10 @@ namespace ai
             ? MovementOwner::Arena : MovementOwner::Combat;
         MotionMaster::MovementScope movementOwner(motion, moveOwner);
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
-            || ai::spread::OwnsPosition(bot) || !motion.CanChangeMovement()
-            || partypos::TankWallAssigned(bot) || partypos::TrackedConeEnemy(bot)
-            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || bot->HasAura(29768)) return false;
+            || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
+        if (!playerDirected && (ai::spread::OwnsPosition(bot) || partypos::TankWallAssigned(bot)
+            || partypos::TrackedConeEnemy(bot) || partypos::CastCoverActive(bot) || aurahazard::Active(bot)))
+            return false;
 
         ObjectGuid const guid = target->GetObjectGuid();
         uint32 const now = WorldTimer::getMSTime();
@@ -16032,8 +16055,8 @@ namespace ai
         //   ⇒ `phase=no-safe-position` 自锁（只转身不走）。只放宽目标本身，其余检查全保留。
         bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
-            false, false, admittedTarget);
-        bool const moveOk = solverOk && ai::pullback::MoveAllowed(bot, x, y, z);
+            false, playerDirected, admittedTarget, playerDirected);
+        bool const moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z));
         bool moving = false;
         if (moveOk)
         {
@@ -16083,19 +16106,31 @@ namespace ai
     {
         Player* bot = s.bot;
         Group* group = bot->GetGroup();
-        if (!group || !bot->IsInCombat()) return false;
+        if (!group) return false;
 
-        ObjectGuid const skullGuid = group->GetTargetIcon(RtiTargetValue::GetRtiIndex("skull"));
+        int const skullIndex = RtiTargetValue::GetRtiIndex("skull");
+        ObjectGuid const skullGuid = group->GetTargetIcon(skullIndex);
         if (!skullGuid) return false;
         Unit* skull = ai->GetUnit(skullGuid);
-        if (!partypos::EngagedByParty(bot, skull) || !bot->CanAttack(skull)
+        bool const playerMarked = group->IsPlayerTargetIcon(skullIndex);
+        if (!skull || !bot->CanAttack(skull)
+            || (!playerMarked && (!bot->IsInCombat() || !partypos::EngagedByParty(bot, skull)))
+            || ai::kargath::DeferRearPickup(bot, skull)
             || !PossibleAttackTargetsValue::IsPossibleTarget(skull, bot, sPlayerbotAIConfig.sightDistance, false)) return false;
 
         // Follow an already selected skull, or switch to one this tank is holding.
         Unit* victim = skull->GetVictim();
-        if (skull != s.target && victim != bot) return false;
+        Unit* selected = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        if (!playerMarked && skull != s.target && skull != selected && victim != bot) return false;
         if (victim && victim != bot && victim->GetTypeId() == TYPEID_PLAYER
             && bot->IsFriend(victim) && PlayerbotAI::IsTank(static_cast<Player*>(victim))) return false;
+
+        if (bot->CanReachWithMeleeAttack(skull) && bot->IsWithinLOSInMap(skull, true))
+        {
+            if (bot->GetVictim() != skull || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                return TankFocusTarget(ai, m, s, skull);
+            return false;
+        }
 
         if (!TankApproach(ai, m, s, skull, false)) return false;
         if (bot->GetVictim() != skull)
@@ -18055,11 +18090,13 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
+        ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
+        if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
+            return TraceAdmissionDecision(ai, target, "execute-player-ranged-pull", true, 1);
         // Victim selection and engine state are not evidence of an existing fight.
         if (PartyInCombat(bot, false))
             return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
         uint32 const now = WorldTimer::getMSTime();
-        ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
         if (!CombatPrepActive(bot,m,now ? now : 1) && pull
             && (pull->IsBossOpening(target) || pull->HasPendingManualPull()))
         {
@@ -19092,6 +19129,7 @@ namespace ai
         float const dy = bot->GetPositionY() - tank->GetPositionY();
         float const dz = bot->GetPositionZ() - tank->GetPositionZ();
         if (dx * dx + dy * dy + dz * dz <= range * range
+            && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(tank, true)) return false;
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
             return bot->IsMoving();
@@ -20483,6 +20521,21 @@ namespace ai
             // real party combat must release recovery/preparation immediately for rescue.
             uint32 const reservationNow = WorldTimer::getMSTime();
             bool const nativeReservation = NativePullReservation(bot, m, reservationNow ? reservationNow : 1);
+            if (!bot->IsInCombat() && ai->IsTank(bot) && TankKindOf(ai, m) != TankKind::None)
+            {
+                PullStrategy* pull = PullStrategy::Get(ai);
+                if (!pull || !pull->HasPendingManualPull())
+                {
+                    Snapshot opening;
+                    opening.bot = bot;
+                    opening.target = bot->GetVictim();
+                    if (TryTankSkullApproach(ai, m, opening))
+                    {
+                        m->holdThisTick = true;
+                        return true;
+                    }
+                }
+            }
             // A teammate's real combat releases preparation on every map, not only
             // verified dungeon routes. Target discovery/AttackAction still owns engage;
             // do not manufacture a victim or set the core combat flag here.

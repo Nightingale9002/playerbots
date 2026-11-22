@@ -239,22 +239,6 @@ namespace hazard
             return ai ? ai->GetUnit(value.source) : nullptr;
         }
 
-        bool CanChaseTank(Unit* source, Player* tank)
-        {
-            // Mirror the movement restrictions of the native chase generator.
-            if (!source->IsCreature() || source->GetVictim() != tank || source->IsImmobilizedState()
-                || source->hasUnitState(UNIT_STAT_NOT_MOVE | UNIT_STAT_NO_COMBAT_MOVEMENT)
-                || source->IsNonMeleeSpellCasted(false, false, true, true))
-                return false;
-
-            MovementGenerator const* movement = source->GetMotionMaster()->GetCurrent();
-            if (!movement || movement->GetMovementGeneratorType() != CHASE_MOTION_TYPE)
-                return false;
-
-            auto const* chase = static_cast<ChaseMovementGenerator const*>(movement);
-            return chase->GetCurrentTarget() == tank && chase->IsReachable();
-        }
-
         bool FrontConeBlocks(Player* bot, Hazard const& value, Unit* source, float x, float y)
         {
             (void)bot;
@@ -298,10 +282,19 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // The aura moves with its owner. Backing up from a creature that
-        // chases this tank just moves the same danger circle with the tank.
-        if ((roles & DODGE_TANK) && PlayerbotAI::IsTank(bot) && CanChaseTank(source, bot))
-            return roles & ~DODGE_TANK;
+        if (source->IsCreature() && source->GetVictim() == bot && PlayerbotAI::IsTank(bot))
+        {
+            if (!source->hasUnitState(UNIT_STAT_NO_COMBAT_MOVEMENT))
+                return roles & ~DODGE_TANK;
+
+            // A scripted charge can suspend combat movement over an existing
+            // chase. A creature with combat movement disabled and no chase
+            // remains a stationary source.
+            for (MovementGenerator const* movement : *source->GetMotionMaster())
+                if (movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
+                    && static_cast<ChaseMovementGenerator const*>(movement)->GetCurrentTarget() == bot)
+                    return roles & ~DODGE_TANK;
+        }
         return roles;
     }
 
@@ -411,9 +404,10 @@ namespace hazard
 
     bool FrontConeHazard(Player* bot, Unit* enemy, Hazard& out)
     {
-        if (!bot || !enemy || PlayerbotAI::IsTank(bot) || !enemy->IsAlive()
+        if (!bot || !enemy || PlayerbotAI::IsTank(bot) || !enemy->IsInMap(bot)
+            || !enemy->IsAlive() || !bot->CanAttackSpell(enemy)
             || !enemy->IsInCombat() || enemy->GetVictim() == bot
-            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy))
+            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy, /*ignoreCurrentCast=*/true))
             return false;
         out = Hazard();
         out.kind = HazardKind::FrontCone;

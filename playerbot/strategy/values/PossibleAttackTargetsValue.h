@@ -27,7 +27,7 @@ namespace ai
         // [pull 2026-10-18 站长口径] 坦克拿怪排序用：这只怪算不算"近战怪"（优先拉）。
         //   判据：正在吟唱非近战法术 ⇒ 远程/法系；否则看它有没有贴身打它的目标；否则回落到
         //   creature_template 的"只有远程伤害/远程攻击间隔"静态数据。无法判定时按近战算。
-        static bool IsMeleeAttacker(Unit* target);
+        static bool IsMeleeAttacker(Unit* target, bool ignoreCurrentCast = false);
         // [aggro 2026-10-17 站长口径] 共享的"交战"判定：这只怪是否已经在打人（自己/队友/盟友）。
         //   坦克与 DPS 两条选目标链都用它当第一判据，避免两处口径漂移。
         static bool IsEngagedAttacker(Unit* target, Player* bot);
@@ -46,6 +46,7 @@ namespace ai
         static bool IsInterruptibleCaster(Unit* target);
         // [aggro 2026-10-17] 带**骷髅标记**（RTI 0 = skull）的目标：全队约定的第一集火目标，最高优先。
         static bool IsSkullMarked(Unit* target, Player* bot);
+        static bool IsPlayerSkullMarked(Unit* target, Player* bot);
         // [2026-10-18 站长口径] "把星星标记作为控制标记，和骷髅头一致"
         //   队伍标记 index 0 = 星星（星形）= **控制标记**；与骷髅（index 7 = 击杀标记）同一套读法：
         //   标记是对象上的事实（group->GetTargetIcon），谁设的都算。

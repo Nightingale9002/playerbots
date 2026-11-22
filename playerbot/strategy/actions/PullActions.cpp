@@ -97,24 +97,34 @@ bool ReachPullAction::Execute(Event& event)
     if ((explicitOpening || closeBoss) && !ai::dpsfsm::CanExecutePreparedPull(ai,target))
         return trace("prep-pending",false);
     bool const admittedTarget = closeBoss || pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
+    bool const playerPull = pull->IsPlayerRangedPullTarget(target);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     if (pull->IsManualPullMoving())
         return true;
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
         std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false,
-        pull->HasPendingManualPull(), admittedTarget))
+        pull->HasPendingManualPull(), admittedTarget, playerPull))
     {
-        if (pull->HasPendingManualPull() && !explicitOpening)
+        if (playerPull || (pull->HasPendingManualPull() && !explicitOpening))
         {
-            pull->ReportManualPullFailure("找不到可安全到达的起手位置");
+            pull->ReportManualPullFailure(playerPull ? "地图寻路无法到达起手范围" : "找不到可安全到达的起手位置");
             PullEndAction end(ai);
             end.Execute(event);
         }
         return trace("position-rejected",false);
     }
     uint32 const oldSpline = bot->movespline->GetId();
-    bool const moved = MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+    bool moved;
+    if (playerPull)
+    {
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
+        motion.MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        moved = !bot->movespline->Finalized() && bot->movespline->GetId() != oldSpline;
+    }
+    else
+        moved = MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)
         pull->SetManualPullMovement(bot->movespline->GetId());
@@ -152,10 +162,13 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     // Release the ranged opener's multiplier, return position and pet state.
     PullStrategy* pull = PullStrategy::Get(ai);
     bool const manualTarget = pull && pull->IsManualPullTarget(target);
+    bool const playerPull = pull && pull->IsPlayerRangedPullTarget(target);
     PullEndAction end(ai);
     Event event;
     end.Execute(event);
-    if (manualTarget) pull->AllowManualPull(target);
+    if (manualTarget)
+        pull->AllowManualPull(target, playerPull ? requester : nullptr,
+            playerPull ? PullStrategy::OpeningMode::Ranged : PullStrategy::OpeningMode::Automatic);
     class PickupAttack : public AttackAction
     {
     public:
@@ -298,7 +311,7 @@ bool PullRequestAction::Execute(Event& event)
         strategy->BeginFeedback(requester, target);
         response.strategy = strategy;
     }
-    if (!ai::dpsfsm::CanRequestPreparedPull(ai, target))
+    if (!strategy->IsPlayerRangedPullTarget(target) && !ai::dpsfsm::CanRequestPreparedPull(ai, target))
     {
         return false;
     }
@@ -353,7 +366,7 @@ bool PullRequestAction::Execute(Event& event)
     strategy->RequestPull(target);
     response.keepManualTarget = true;
     reply(manualTank && NeedsPullPosition(ai, strategy, target)
-        ? "已接收拉怪指令，正在寻找起手位置，到位后自动起手。"
+        ? "已接收拉怪指令，正在向起手距离移动，到位后自动起手。"
         : "已接收拉怪指令，正在准备起手。");
     bot->GetMotionMaster()->Clear(false);
     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);

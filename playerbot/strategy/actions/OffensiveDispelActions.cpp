@@ -3,6 +3,7 @@
 #include "Spells/SpellAuras.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "AttackAction.h"
 
 #include "playerbot/strategy/values/AttackersValue.h"
 
@@ -23,14 +24,12 @@ namespace
         }
     }
 
-    // 单位身上是否有"可被魔法驱散的增益"。
-    // mageSteal=true 时排除站长点名要移除的"野兽之形"（谓词见 OffensiveDispelActions.h），
-    // 仅影响法师的 spellsteal 分支，其它职业的原判定不变。
-    bool HasMagicBuff(Unit* unit, bool mageSteal)
+    unsigned CountDispellableBuffs(Unit* unit, DispelType dispelType, bool mageSteal)
     {
         if (!unit || !unit->IsInWorld() || !unit->IsAlive())
-            return false;
+            return 0;
 
+        unsigned count = 0;
         for (auto const& entry : unit->GetSpellAuraHolderMap())
         {
             SpellAuraHolder* holder = entry.second;
@@ -38,7 +37,7 @@ namespace
                 continue;
 
             SpellEntry const* spell = holder->GetSpellProto();
-            if (!spell || !(spell->Dispel & DISPEL_MAGIC))
+            if (!spell || spell->Dispel != dispelType)
                 continue;
 
             if (!holder->IsPositive())
@@ -47,9 +46,9 @@ namespace
             if (mageSteal && ai::mage::IsExcludedStealableMagicBuff(spell->Id))
                 continue;
 
-            return true;
+            ++count;
         }
-        return false;
+        return count;
     }
 }
 
@@ -68,6 +67,8 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
         return nullptr;
 
     spellName = name;
+    bool const hunter = bot->getClass() == CLASS_HUNTER;
+    DispelType const dispelType = hunter ? DISPEL_ENRAGE : DISPEL_MAGIC;
     // 法师的 spellsteal 是随机偷一个正面魔法增益：带"野兽之形"的目标整体跳过。
     bool const mageSteal = bot->getClass() == CLASS_MAGE;
 
@@ -84,7 +85,8 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
     for (std::list<ObjectGuid>::const_iterator i = targets.begin(); i != targets.end(); ++i)
     {
         Unit* unit = ai->GetUnit(*i);
-        if (!unit || !HasMagicBuff(unit, mageSteal))
+        unsigned const buffCount = CountDispellableBuffs(unit, dispelType, mageSteal);
+        if (!buffCount)
             continue;
 
         // 站长要求（2026-11-19）：目标带"野兽之形"（33499/33949）时整体跳过，
@@ -92,19 +94,12 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
         if (mageSteal && ai::mage::HasExcludedStealableMagicBuff(unit))
             continue;
 
-        if (requireCastable && !ai->CanCastSpell(spellName, unit, EFFECT_MASK_ALL))
+        if (hunter && (!PossibleAttackTargetsValue::IsEngagedAttacker(unit, bot)
+            || AttackAction::WaitingForTankThreat(ai, bot, unit)))
             continue;
 
-        int buffCount = 0;
-        for (auto const& entry : unit->GetSpellAuraHolderMap())
-        {
-            SpellAuraHolder* holder = entry.second;
-            if (!holder) continue;
-            SpellEntry const* spell = holder->GetSpellProto();
-            if (spell && (spell->Dispel & DISPEL_MAGIC) && holder->IsPositive()
-                && !(mageSteal && ai::mage::IsExcludedStealableMagicBuff(spell->Id)))
-                ++buffCount;
-        }
+        if (requireCastable && !ai->CanCastSpell(spellName, unit, EFFECT_MASK_ALL))
+            continue;
 
         float score = dw::Get("dispel.buff_count") * float(buffCount)
                     + dw::Get("dispel.priority_rank") * float(PossibleAttackTargetsValue::PriorityRankOf(unit))

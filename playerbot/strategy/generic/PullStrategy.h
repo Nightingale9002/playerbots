@@ -76,6 +76,10 @@ namespace ai
             OpeningMode mode = OpeningMode::Automatic);
         void ClearManualPull();
         bool IsManualPullTarget(Unit* target) const;
+        bool IsPlayerRangedPullTarget(Unit* target) const
+        {
+            return openingMode == OpeningMode::Ranged && manualPullRequester && IsManualPullTarget(target);
+        }
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
         char const* GetManualPullFailure() const;
         void ReportManualPullFailure(char const* reason) const;
