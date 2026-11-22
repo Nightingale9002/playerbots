@@ -2205,7 +2205,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
         if (time(nullptr) >= m_manualPartyHasteUntil || !bot->IsAlive()
             || bot->GetMapId() != m_manualPartyHasteMap
             || bot->GetInstanceId() != m_manualPartyHasteInstance
-            || (m_manualPartyHasteInCombat && !bot->IsInCombat())
+            || !bot->IsInCombat()
             || !bot->GetGroup() || !bot->GetGroup()->IsMember(m_manualPartyHasteOwner)
             || bot->HasAura(2825) || bot->HasAura(32182))
             m_manualPartyHasteUntil = 0;
@@ -2666,10 +2666,31 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
             && (!fromPlayer.GetPlayerbotAI() || fromPlayer.GetPlayerbotAI()->IsRealPlayer()))
         {
+            if (!bot->IsInCombat())
+            {
+                m_manualPartyHasteUntil = 0;
+                for (uint32 spellId : { 32182u, 2825u })
+                {
+                    if (!bot->HasSpell(spellId))
+                        continue;
+                    SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
+                    if (!spell)
+                        continue;
+
+                    uint32 const remainingMs = bot->GetSpellCooldownLeftMs(*spell);
+                    uint32 const remainingSeconds = (remainingMs + 999) / 1000;
+                    std::string const name = spellId == 32182u ? "英勇" : "嗜血";
+                    TellPlayerNoFacing(&fromPlayer, name + (remainingSeconds
+                        ? "冷却剩余 " + std::to_string(remainingSeconds) + " 秒。"
+                        : "已就绪。"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false, true);
+                    break;
+                }
+                return;
+            }
+
             m_manualPartyHasteOwner = fromPlayer.GetObjectGuid();
             m_manualPartyHasteMap = bot->GetMapId();
             m_manualPartyHasteInstance = bot->GetInstanceId();
-            m_manualPartyHasteInCombat = bot->IsInCombat();
             m_manualPartyHasteUntil = time(nullptr) + 10;
         }
         return;

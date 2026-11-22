@@ -885,7 +885,6 @@ protected:
     ObjectGuid m_manualPartyHasteOwner;
     uint32 m_manualPartyHasteMap = 0;
     uint32 m_manualPartyHasteInstance = 0;
-    bool m_manualPartyHasteInCombat = false;
     time_t m_manualInnervateUntil = 0;
     ObjectGuid m_manualInnervateOwner;
     uint32 m_manualInnervateMap = 0;
