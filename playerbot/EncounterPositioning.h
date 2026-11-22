@@ -1176,6 +1176,14 @@ namespace ai
                 return false;
             }
 
+            inline bool AkilzonStormApproaching(instance_zulaman const* instance)
+            {
+                // Rain starts 8.5 seconds before the storm. Leave the ring only
+                // when the outer seats are about one run from the centre.
+                return instance->HasAkilzonRain()
+                    && WorldTimer::getMSTimeDiff(instance->GetAkilzonRainStarted(), WorldTimer::getMSTime()) >= 5500;
+            }
+
             inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
             {
                 Creature* boss = fight.boss;
@@ -1196,6 +1204,12 @@ namespace ai
                         if (member == bot) return false; // The native storm owns the airborne target.
                         return ZulAmanGround(bot, boss, member->GetPositionX(), member->GetPositionY(), z, out);
                     }
+                    if (!AkilzonStormApproaching(fight.instance)) return false;
+                    auto const seat = std::find(members.begin(), members.end(), bot);
+                    if (seat == members.end()) return false;
+                    float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
+                    float const radius = 2.75f;
+                    return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
                 }
                 else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && ActiveBearCharge(charge))
                 {
@@ -1222,19 +1236,8 @@ namespace ai
                 // Use the tank side to orient the rear fan independently of spell facing.
                 Unit* victim = boss->GetVictim();
                 float const front = victim ? boss->GetAngle(victim) : boss->GetOrientation();
-                // The native rain event is the warning 8.5 seconds before the cast.
-                // Compress the entire raid, including both tanks, before the target is chosen.
-                if (eagle && fight.instance->HasAkilzonRain())
-                {
-                    auto const seat = std::find(members.begin(), members.end(), bot);
-                    if (seat == members.end()) return false;
-                    float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
-                    float const radius = 2.75f;
-                    return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
-                }
                 if (tank)
                 {
-                    if (eagle) return false;
                     float const offset = victim == bot ? 0.0f : 0.25f;
                     float const reach = bot->GetCombinedCombatReach(boss, true) * 0.70f;
                     return ZulAmanGround(bot, boss, x + reach * std::cos(front + offset),
@@ -1249,7 +1252,7 @@ namespace ai
                 auto const seat = std::find(members.begin(), members.end(), bot);
                 if (seat == members.end()) return false;
                 float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
-                float const arc = (eagle || dragonhawk) && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
+                float const arc = dragonhawk && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
                 float const angle = (dragonhawk && !melee ? 0.0f : front) + float(M_PI) + (fraction - 0.5f) * arc;
                 float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
                     : dragonhawk ? 16.0f : 21.0f;
@@ -1265,7 +1268,7 @@ namespace ai
                 for (Player* member : ZulAmanMembers(bot))
                     if (member->HasAura(43648)) return member != bot;
                 PlayerbotAI* ai = bot->GetPlayerbotAI();
-                return fight.instance->HasAkilzonRain() && ai && !ai->IsCurrentHealUseful();
+                return AkilzonStormApproaching(fight.instance) && ai && !ai->IsCurrentHealUseful();
             }
 
             inline bool TryNalorakkTankSwap(PlayerbotAI* ai)
@@ -1326,9 +1329,14 @@ namespace ai
                     partypos::Slot slot;
                     return HalazziLashSlot(bot, zulaman.boss, slot);
                 }
+                if (zulaman.boss && zulaman.boss->GetEntry() == NPC_AKILZON)
+                {
+                    for (Player* member : ZulAmanMembers(bot))
+                        if (member->HasAura(43648)) return member != bot;
+                    return AkilzonStormApproaching(zulaman.instance);
+                }
                 if (zulaman.boss)
-                    return zulaman.boss->GetEntry() == NPC_NALORAKK || !PlayerbotAI::IsTank(bot)
-                        || zulaman.instance->HasAkilzonRain() || ZulAmanMayInterrupt(bot, zulaman);
+                    return zulaman.boss->GetEntry() == NPC_NALORAKK;
                 partypos::Slot slot;
                 return DoorBacklineSlot(bot, slot, true) || MeleeGroundSlot(bot, slot)
                     || MurmurActive(bot) || DoorBacklineSlot(bot, slot);
@@ -1377,7 +1385,10 @@ namespace ai
             ai::spread::Profile profile;
             Unit* boss = nullptr;
             if (!ai::spread::Slot(bot,destination,profile,nullptr,&boss)) return false;
-            if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst)
+            bool const akilzon = boss && boss->GetMapId() == 568 && boss->GetEntry() == NPC_AKILZON;
+            bool const drivesBoss = PlayerbotAI::IsTank(bot)
+                && (!akilzon || boss->GetVictim() == bot);
+            if (drivesBoss && profile.layout.slotFirst)
             {
                 DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt);
                 return false;
@@ -1403,7 +1414,7 @@ namespace ai
                 return false;
             }
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return false;}
-            bool const tank = PlayerbotAI::IsTank(bot) && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
+            bool const tank = drivesBoss && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
             if(!tank && bot->IsMoving() && !bot->movespline->Finalized()
                 && (bot->movespline->FinalDestination()-G3D::Vector3(destination.x,destination.y,destination.z)).squaredLength()
                     <=profile.geometry.arrivalTolerance*profile.geometry.arrivalTolerance)

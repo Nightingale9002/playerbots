@@ -1073,7 +1073,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     if (bot->IsInWorld()
         && ((bot->GetMapId() == 532 && ai::encounterposition::mechanics::PrincePositionActive(bot))
-            || (bot->GetMapId() == 568 && partypos::MechanicOwnsPosition(bot)))
+            || (bot->GetMapId() == 568 && (partypos::MechanicOwnsPosition(bot)
+                || ai::akilzon::ActiveBoss(bot))))
         && !bot->IsNonMeleeSpellCasted(false, false, true))
     {
         ai::MoveToPartySlotAction move(this);

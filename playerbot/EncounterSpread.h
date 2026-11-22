@@ -975,6 +975,9 @@ namespace ai { namespace spread {
             for(Player* member:all)byGuid[member->GetGUIDLow()]=member;
             for(auto const& seat:plan.slots)
             {
+                if (plan.entry == 23574 && std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[SPREAD-SEAT] inst=%u entry=%u guid=%u x=%.3f y=%.3f z=%.3f",
+                        bot->GetInstanceId(), plan.entry, seat.first, seat.second.x, seat.second.y, seat.second.z);
                 auto const member=byGuid.find(seat.first);
                 Movement::PointsArray path;float cost=0;char const* failure="route";
                 bool const routed=member!=byGuid.end()

@@ -61,7 +61,21 @@ namespace ai { namespace spread {
         static std::mutex mutex;
         static uint32 checked=0;
         static bool loaded=false;
-        static std::map<std::pair<uint32,uint32>,Profile> snapshot;
+        // Akil'zon uses Maiden's fixed inner/outer seats on the native platform.
+        static Profile const akilzon = []
+        {
+            Profile p;
+            p.center = {376.353f, 1407.340f, 75.531f};
+            p.centerSet = true;
+            p.layout = SplitMeleeRing(3, 0);
+            p.layout.outerSlots = 8;
+            p.layout.outerRadius = 18.0f;
+            p.geometry.arrivalTolerance = 0.5f;
+            p.geometry.maxOccupants = 1;
+            p.moveMask = p.countMask = 31u;
+            return p;
+        }();
+        static std::map<std::pair<uint32,uint32>,Profile> snapshot{{{568, 23574}, akilzon}};
         std::lock_guard<std::mutex> lock(mutex);
         uint32 const now=WorldTimer::getMSTime();
         if (loaded && WorldTimer::getMSTimeDiff(checked,now)<5000) return snapshot;
@@ -206,6 +220,7 @@ namespace ai { namespace spread {
         kargath.layout.liveMelee = true;
         kargath.layout.innerRoleMask = 3u;
         next[{540, 16808}] = kargath;
+        next[{568, 23574}] = akilzon;
         snapshot.swap(next);return snapshot;
     }
 } }
