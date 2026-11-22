@@ -1991,9 +1991,12 @@ namespace
             return cast("heroism") || cast("bloodlust");
         }
 
+        bool const melee = ai->IsMelee(bot);
         float const range = partypos::UsableCombatRange(bot, prince,
-            ai->IsMelee(bot) ? partypos::ROLE_MELEE : partypos::ROLE_RANGED, false);
-        if (!bot->IsWithinDistInMap(prince, range) || !bot->IsWithinLOSInMap(prince)
+            melee ? partypos::ROLE_MELEE : partypos::ROLE_RANGED, false);
+        bool const inRange = melee ? bot->IsWithinDistInMap(prince, range)
+            : bot->IsInMap(prince) && bot->GetDistance(prince, true, DIST_CALC_COMBAT_REACH) <= range;
+        if (!inRange || !bot->IsWithinLOSInMap(prince)
             || AttackAction::WaitingForTankThreat(ai, bot, prince)) return false;
         for (std::string const& name : EncounterBurstActions(ai, m))
             if (cast(name)) return true;

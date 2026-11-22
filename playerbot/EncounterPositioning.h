@@ -554,7 +554,7 @@ namespace ai
                 uint8 const role = PlayerbotAI::IsHeal(bot)
                     ? partypos::ROLE_HEALER
                     : (melee ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
-                float const usable = partypos::UsableCombatRange(bot, boss, role);
+                float const usable = partypos::UsableCombatCenterRange(bot, boss, role);
                 float const innerTarget = rule.innerRadius - rule.innerMargin;
                 float const insideTarget = usable > 0.0f ? std::min(innerTarget, usable) : innerTarget;
                 float const target = boom ? (MurmurBoomRadius() + rule.boomMargin) : insideTarget;

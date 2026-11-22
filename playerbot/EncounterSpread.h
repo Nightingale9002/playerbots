@@ -194,23 +194,15 @@ namespace ai { namespace spread {
         }
         if(!InRange(p,profile.center,radial)) return 2;
         if(profile.layout.liveMelee && inner)return 0;
-        auto reachable=[&](Unit* target,uint8 role)
-        {
-            Point position=profile.center;
-            if(target!=boss)
-            {
-                float const reach=std::max(1.0f,boss->GetCombinedCombatReach(target));
-                position.x+=reach*std::cos(profile.tankBearing);position.y+=reach*std::sin(profile.tankBearing);
-            }
-            return Distance(p,position)+profile.geometry.arrivalTolerance<=partypos::UsableCombatRange(member,target,role)
-                && map->IsInLineOfSight(p.x,p.y,p.z+1.5f,position.x,position.y,position.z+1.5f,false);
-        };
         if(role!=partypos::ROLE_HEALER)
         {
-            float const d=Distance(p,profile.center);
+            Point const& center=profile.center;
+            float const d=Distance(p,center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
             if(member->getClass()==CLASS_HUNTER && d-profile.geometry.arrivalTolerance<8)return 5;
-            return reachable(boss,role) ? 0u : 5u;
+            float const range=partypos::UsableCombatCenterRange(member,boss,role);
+            return d+profile.geometry.arrivalTolerance<=range
+                && map->IsInLineOfSight(p.x,p.y,p.z+1.5f,center.x,center.y,center.z+1.5f,false) ? 0u : 5u;
         }
         if(profile.layout.liveMelee)return 0; // Validate shared coverage after placing healers.
         for(Player* patient:patients)

@@ -1874,6 +1874,15 @@ namespace partypos
         return maximum;
     }
 
+    // Planned positions use center distances. Unit-targeted ranged spells include both combat reaches.
+    inline float UsableCombatCenterRange(Player* member, Unit* target, uint8 role, bool capSupport = true)
+    {
+        float const range = UsableCombatRange(member, target, role, capSupport);
+        if (role == ROLE_MID || role == ROLE_RANGED)
+            return range + member->GetCombinedCombatReach(target, false);
+        return range;
+    }
+
     // =======================================================================
     // [2026-11-17 锥容量] 有界 beam 分配（DESIGN.md §4）
     //
@@ -2120,13 +2129,7 @@ namespace partypos
             }
             Unit* anchor = role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
             float const ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
-            float maximum = 0.0f;
-            if (!channel)
-            {
-                maximum = UsableCombatRange(member, anchor, role, false);
-                if (role != ROLE_HEALER && role != ROLE_TANK && role != ROLE_MELEE)
-                    maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
-            }
+            float const maximum = channel ? 0.0f : UsableCombatCenterRange(member, anchor, role, false);
             auto validate = [&](float px, float py, float zRef, TcCandidate& out) -> bool
             {
                 float pz = zRef;
@@ -2267,9 +2270,7 @@ namespace partypos
                 Unit* anchor = role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
                 float ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
                 if (anchor == tank) positionIn(node, tank->GetGUIDLow(), ax, ay, az);
-                float maximum = UsableCombatRange(member, anchor, role, false);
-                if (role != ROLE_HEALER && role != ROLE_TANK && role != ROLE_MELEE)
-                    maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
+                float const maximum = UsableCombatCenterRange(member, anchor, role, false);
                 if ((px-ax)*(px-ax) + (py-ay)*(py-ay) + (pz-az)*(pz-az) > maximum * maximum) return false;
                 if (member->getClass() == CLASS_HUNTER && Dist2d(px, py, bx, by) < 8.0f) return false;
                 if (!map->IsInLineOfSight(px, py, pz + member->GetCollisionHeight(),
@@ -2849,9 +2850,7 @@ namespace partypos
                         Unit* anchor = slot.role == ROLE_HEALER && tank ? static_cast<Unit*>(tank) : boss;
                         float ax = anchor->GetPositionX(), ay = anchor->GetPositionY(), az = anchor->GetPositionZ();
                         if (anchor == tank) positionOf(tank, ax, ay, az);
-                        float maximum = UsableCombatRange(member, anchor, slot.role, false);
-                        if (slot.role != ROLE_HEALER && slot.role != ROLE_TANK && slot.role != ROLE_MELEE)
-                            maximum += member->GetObjectBoundingRadius() + anchor->GetObjectBoundingRadius();
+                        float const maximum = UsableCombatCenterRange(member, anchor, slot.role, false);
                         if ((px-ax)*(px-ax)+(py-ay)*(py-ay)+(pz-az)*(pz-az) > maximum*maximum
                             || (member->getClass() == CLASS_HUNTER && dx*dx+dy*dy < 64.0f)
                             || !map->IsInLineOfSight(px, py, pz+member->GetCollisionHeight(), ax, ay, az+anchor->GetCollisionHeight(), true)) return false;
@@ -3057,7 +3056,7 @@ namespace partypos
                 float tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
                 if (role == ROLE_HEALER && tank)
                 { Slot const s = position(tank); tx = s.x; ty = s.y; tz = s.z; }
-                float const range = UsableCombatRange(member, target, role);
+                float const range = UsableCombatCenterRange(member, target, role);
                 float const dx = x-tx, dy = y-ty, dz = z-tz;
                 if (dx*dx+dy*dy+dz*dz > range*range
                     || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false)) return reject(2);
@@ -3518,7 +3517,7 @@ namespace partypos
                 float const currentX = member->GetPositionX();
                 float const currentY = member->GetPositionY();
                 float const currentZ = member->GetPositionZ();
-                float const usableRange = UsableCombatRange(member, danger, role);
+                float const usableRange = UsableCombatCenterRange(member, danger, role);
                 auto usable = [&](float px, float py, float& pz) -> bool
                 {
                     float const distance = Dist2d(px, py, bx, by);
@@ -3676,7 +3675,7 @@ namespace partypos
                 if (member == members.end()) continue;
                 Unit* target = slot.role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(*member,danger);
                 if (!target) continue;
-                float const range = UsableCombatRange(*member,target,slot.role);
+                float const range = UsableCombatCenterRange(*member,target,slot.role);
                 auto const current = (*member)->GetPosition();
                 auto nearest = grid;
                 std::stable_sort(nearest.begin(),nearest.end(),[&](auto const& a,auto const& b)
@@ -3722,9 +3721,9 @@ namespace partypos
                 && (mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL || mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
             {
                 Unit* const anchor = s.role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, danger);
-                float const range = UsableCombatRange(member, anchor, s.role);
                 if (!TerrainOK(map, bz, s.x, s.y, gz)) { plan.slots[i] = beforeSpacing[i]; continue; }
                 if (!anchor) continue;
+                float const range = UsableCombatCenterRange(member, anchor, s.role);
                 float const dx = s.x - anchor->GetPositionX(), dy = s.y - anchor->GetPositionY();
                 float const dz = gz - anchor->GetPositionZ();
                 workingRangeOK = dx * dx + dy * dy + dz * dz <= range * range
@@ -3774,7 +3773,7 @@ namespace partypos
             for (Player* member : members)
             {
                 uint8 const role = member == tank ? ROLE_TANK : RoleOf(member, danger);
-                float const maxRange = UsableCombatRange(member, danger, role);
+                float const maxRange = UsableCombatCenterRange(member, danger, role);
                 auto healerWorking = [&](float px, float py, float pz, std::vector<Slot> const& slots) -> bool
                 {
                     if (role != ROLE_HEALER || !tank) return true;
@@ -3801,7 +3800,7 @@ namespace partypos
                     if (warlock)
                     {
                         Unit* target = CombatRangeTarget(member, danger);
-                        float const range = UsableCombatRange(member, target, role);
+                        float const range = UsableCombatCenterRange(member, target, role);
                         float const dx = px-target->GetPositionX(), dy = py-target->GetPositionY(), dz = pz-target->GetPositionZ();
                         if (dx*dx + dy*dy + dz*dz > range*range) return false;
                     }

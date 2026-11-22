@@ -3036,14 +3036,18 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         float const bounds = bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
         if (bot->HasAura(29768)) return false;
         bool const ranged = ai->IsRanged(bot) && !PlayerbotAI::IsTank(bot);
+        float rangeOffset = bounds;
         float attackRange = std::max(8.0f, distance);
         if (ranged && !PlayerbotAI::IsHeal(bot))
         {
             float const spellRange = partypos::RangedRotationRange(bot, 0.0f);
             if (spellRange > 0.0f)
+            {
                 attackRange = std::max(8.0f, spellRange - 0.75f);
+                rangeOffset = bot->GetCombinedCombatReach(target, false);
+            }
         }
-        float const maximum = ranged ? attackRange + bounds
+        float const maximum = ranged ? attackRange + rangeOffset
             : bot->GetCombinedCombatReach(target, true) * 0.9f;
         float const minimum = bot->getClass() == CLASS_HUNTER ? 8.75f + bounds : 0.0f;
         float x, y, z;
