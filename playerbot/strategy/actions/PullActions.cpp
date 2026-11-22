@@ -486,7 +486,11 @@ bool PullAction::Execute(Event& event)
                 : target->GetDistance(bot) <= strategy->GetRange();
             if (atPullRange)
             {
-                if (sServerFacade.isMoving(bot))
+                std::string const actionName = strategy->GetPullActionName();
+                // Faerie Fire (Feral) is instant even with a follow spline active.
+                // Keep the standstill prerequisite for pull spells with a cast time.
+                bool const canPullMoving = manual && actionName == "faerie fire (feral)";
+                if (sServerFacade.isMoving(bot) && !canPullMoving)
                 {
                     // Force stop
                     strategy->TracePull(PullStrategy::TRACE_EXIT, target, 0, 1);
@@ -499,8 +503,6 @@ bool PullAction::Execute(Event& event)
                     if (sServerFacade.isMoving(bot))
                         return false;
                 }
-
-                std::string actionName = strategy->GetPullActionName();
 
                 // Admission remains live until the native action, not just RequestPull.
                 if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
@@ -531,6 +533,8 @@ bool PullAction::Execute(Event& event)
             }
             if (pulled)
                 {
+                    if (canPullMoving)
+                        ai->StopMoving();
                     strategy->RequestPull(target); //extend pull timer to walk back.
                     strategy->OnPullStarted(); // Acknowledge only the successful primary or shoot fallback.
                     return true;
