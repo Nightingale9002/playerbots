@@ -6998,7 +6998,7 @@ namespace ai
         return WorldTimer::getMSTimeDiff(it->second, now ? now : 1) < 10000;
     }
 
-    bool MoveIntoAranAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
+    bool MoveIntoAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
         float minimum, float maximum)
     {
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
@@ -7010,23 +7010,28 @@ namespace ai
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
             return false;
         }
-        if (!ai->CanMove()) return false;
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
-            return true;
+            return !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat);
         m->hunterRangeMoveAt = now ? now : 1;
         spread::Point goal;
         if (partypos::FindNearestCombatPosition(bot, target, minimum,
-            std::max(minimum, maximum - 0.5f), goal.x, goal.y, goal.z, false, true))
+            std::max(minimum, maximum - 0.5f), goal.x, goal.y, goal.z, false, true,
+            partypos::AdmitApproachTarget(bot, target))
+            && partypos::TcMayMoveTo(bot, goal.x, goal.y, goal.z))
         {
             G3D::Vector3 const end(goal.x, goal.y, goal.z);
-            if ((!bot->movespline->Finalized() && (bot->movespline->FinalDestination() - end).squaredLength() <= 0.25f)
-                || encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f))
+            if (!bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat)
+                && (bot->movespline->FinalDestination() - end).squaredLength() <= 0.25f)
+                return true;
+            if (encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f))
                 return true;
         }
-        // Keep the retry with the shared combat-position search, even when it found no route this tick.
-        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Combat);
-        return true;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+        return false;
     }
 
     bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
@@ -7041,11 +7046,8 @@ namespace ai
             || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        // [2026-11-17] tracked_cone 只接管"站位", 不接管"离 boss 太近就退": 以前这里整段
-        //   被 TrackedConeEnemy 挡掉 ⇒ 夸格米拉场上远程永远不做最小距离修正, 只能看着
-        //   boss 压进来(四轮实测最小 2.46~2.91 码)。现在只放行"太近后退"这一种修正,
-        //   出射程/换位仍交给 tracked_cone。
-        bool const coneOwns = partypos::TrackedConeEnemy(bot);
+        // A cone hold protects the assigned safe spot until the cast ends.
+        bool const coneOwns = partypos::TcHoldsSlot(bot);
         bool const melee = ai->IsMelee(bot);
         if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
             || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
@@ -7054,18 +7056,10 @@ namespace ai
                 : partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombatReach() + target->GetCombatReach();
             float const centerSq = bot->GetDistance(target, true, DIST_CALC_NONE);
             if (!melee || centerSq > reach * reach || !bot->IsWithinLOSInMap(target, true))
-                return MoveIntoAranAttackRange(ai, m, bot, target, 0.0f, reach);
-        }
-        if (melee)
-        {
-            Snapshot position;
-            position.bot = bot;
-            position.target = target;
-            position.dist = bot->GetDistance(target);
-            if (GetBehind(ai, m, position)) return true;
+                return MoveIntoAttackRange(ai, m, bot, target, 0.0f, reach);
         }
         float minimum = 0.0f;
-        float maximum = bot->GetCombinedCombatReach(target, true) * 0.9f;
+        float maximum = bot->GetCombinedCombatReach(target, true);
         if (!melee)
         {
             float const range = bot->getClass() == CLASS_MAGE ? MageCastRange(ai, m)
@@ -7091,11 +7085,20 @@ namespace ai
         }
         bool const tooClose = minimum > 0.0f
             && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
-        // tracked_cone 在场时只允许"太近后退"，不参与出射程/绕位，避免和站位执行器抢所有权。
         if (coneOwns && !tooClose) return false;
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
             : bot->GetDistance(target, true, DIST_CALC_NONE) <= maximum * maximum;
-        if (inRange && !tooClose && bot->IsWithinLOSInMap(target, true)) return false;
+        if (!inRange || !bot->IsWithinLOSInMap(target, true))
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
+        if (melee)
+        {
+            Snapshot position;
+            position.bot = bot;
+            position.target = target;
+            position.dist = bot->GetDistance(target);
+            return GetBehind(ai, m, position);
+        }
+        if (!tooClose) return false;
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
@@ -7148,7 +7151,7 @@ namespace ai
         //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
         //   猎人最小 4.38/5.29 码（死区 8 码都没守住）。现在只让 tracked_cone 管站位，
         //   "太近"仍然由这里把猎人拉出去；超距/换位继续交给执行器。
-        bool const coneOwns = partypos::TrackedConeEnemy(bot);
+        bool const coneOwns = partypos::TcHoldsSlot(bot);
         if (bot->HasAura(29768) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
@@ -7165,11 +7168,12 @@ namespace ai
         if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
             || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
         {
-            return MoveIntoAranAttackRange(ai, m, bot, target, minimum, maximum);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
         }
-        // tracked_cone 在场时只处理"太近"，不参与超距后撤与换位。
         if (coneOwns && distanceSq >= minimum * minimum) return false;
         bot->MeleeAttackStop(target);
+        if (distanceSq > maximum * maximum || !bot->IsWithinLOSInMap(target, true))
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
         {
@@ -16472,6 +16476,33 @@ namespace ai
         if (!acted && !survivalNeeded && !needPrep && rescue && tankPickupAdds >= 1.0
             && TankApproach(ai, m, s, rescue, true))
             return HoldWait(m, "tank-rescue-approach");
+
+        if (!acted && kind == TankKind::WarriorProt && bot->IsInCombat())
+        {
+            char const* const reflection = "spell reflection";
+            uint32 const reflectionId = SpellId(ai, bot, m, reflection);
+            if (Ready(bot, reflectionId) && bot->GetShield(true) && !bot->HasAura(reflectionId)
+                && s.rage >= SpellCost(ai, m, reflection))
+            {
+                constexpr uint32 reflectionWindowMs = 1500;
+                auto targetsTank = [bot](Unit* enemy)
+                {
+                    if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld()
+                        || enemy->GetMap() != bot->GetMap() || !sServerFacade.IsHostileTo(bot, enemy))
+                        return false;
+
+                    Spell const* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                    return cast && cast->getState() == SPELL_STATE_CASTING
+                        && cast->m_targets.getUnitTargetGuid() == bot->GetObjectGuid()
+                        && cast->GetCastedTime() > 0 && cast->GetCastedTime() <= reflectionWindowMs
+                        && IsReflectableSpell(cast->m_spellInfo) && !IsAreaOfEffectSpell(cast->m_spellInfo);
+                };
+                auto const& attackers = bot->getAttackers();
+                if (targetsTank(s.target) || std::any_of(attackers.begin(), attackers.end(), targetsTank)
+                    || std::any_of(adds.begin(), adds.end(), targetsTank))
+                    acted = TryCastSelf(ai, m, s, reflection);
+            }
+        }
 
         // ---- ③ Maintain：仇恨循环（"其余"那一档；多目标优先群体仇恨）----
         if (st == State::Maintain && !acted)
