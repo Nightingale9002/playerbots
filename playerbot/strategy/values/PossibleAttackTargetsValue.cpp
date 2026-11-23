@@ -1022,7 +1022,7 @@ bool PossibleAttackTargetsValue::IsInterruptibleCaster(Unit* target)
 //   而不是"某个 bot 的 rti 字符串设置"—— 标记是**对象上的事实**，全队共享、与谁设的无关。
 bool PossibleAttackTargetsValue::IsSkullMarked(Unit* target, Player* bot)
 {
-    if (!target || !bot)
+    if (!target || !bot || !bot->IsInCombat())
         return false;
 
     Group* group = bot->GetGroup();
@@ -1562,8 +1562,7 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
 
 bool PossibleAttackTargetsValue::HasIgnoreCCRti(Unit* target, Player* player)
 {
-    Group* group = player->GetGroup();
-    return group && (group->GetTargetIcon(7) == target->GetObjectGuid());
+    return IsSkullMarked(target, player);
 }
 
 bool PossibleAttackTargetsValue::HasBreakableCC(Unit* target, Player* player)
@@ -1643,7 +1642,7 @@ bool PossibleAttackTargetsValue::IsCcTarget(Unit* attacker, Player* player)
 
                     std::string rti = PAI_VALUE(std::string,"rti cc");
                     int index = RtiTargetValue::GetRtiIndex(rti);
-                    if (index != -1)
+                    if (index != -1 && (index != RtiTargetValue::GetRtiIndex("skull") || player->IsInCombat()))
                     {
                         uint64 guid = group->GetTargetIcon(index);
                         if (guid && attacker->GetObjectGuid() == ObjectGuid(guid))

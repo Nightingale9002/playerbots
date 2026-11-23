@@ -307,6 +307,10 @@ public:
     uint8 waitForAttackTime;
     // [threat 2026-10-16 站长口径] 坦克离我 ≤ 这个距离且对该目标有仇恨 ⇒ 视为"已拉回来"，立刻开打
     float waitForAttackTankBackDistance;
+    // [2026-11-23 站长口径] 副本推进的"见敌即停"距离（`DungeonRoute` 的 PULL_ENGAGE_DIST）。
+    //   > 0 = 固定值；<= 0 = 自动：按目标怪的**实际 add/警戒半径**（核心 `Creature::GetAttackDistance()`）+ 2 码。
+    //   以前写死 30 码 ⇒ 队伍离怪还很远就停，坦克再自己走进去，观感就是"因为开怪全队停在 30 码"。
+    float pullEngageDistance;
     // [pull-gate 2026-10-19 站长口径] "坦克乱开怪"：还没进战斗时，附近敌对数量达到这个值就不主动开怪
     //   （半径由 pullHostileRadius 决定；0 = 关，退回旧行为）
     uint8 pullHostileLimit;

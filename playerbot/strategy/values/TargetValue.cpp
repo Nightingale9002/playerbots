@@ -54,7 +54,7 @@ bool FindNonCcTargetStrategy::IsCcTarget(Unit* attacker)
 
                 std::string rti = PAI_VALUE(std::string,"rti cc");
                 int index = RtiTargetValue::GetRtiIndex(rti);
-                if (index != -1)
+                if (index != -1 && (index != RtiTargetValue::GetRtiIndex("skull") || player->IsInCombat()))
                 {
                     uint64 guid = group->GetTargetIcon(index);
                     if (guid && attacker->GetObjectGuid() == ObjectGuid(guid))

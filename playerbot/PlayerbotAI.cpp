@@ -7,6 +7,8 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/actions/PositionAction.h"
+#include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/HealingThreatPause.h"
 #include "Util/CallerAddress.h"
@@ -418,6 +420,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
+
+    if (IsFollowingPlayerPull())
+        UpdatePlayerPullFollow();
 
     // Re-evaluate already-started casts when a reflection aura appears.
     for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
@@ -2169,6 +2174,46 @@ static bool ManualInnervateTankUnderAttack(PlayerbotAI* ai, Player* bot)
     return false;
 }
 
+void PlayerbotAI::UpdatePlayerPullFollow()
+{
+    Player* tank = nullptr;
+    if (Group* group = bot->GetGroup(); group && bot->IsAlive() && !bot->IsInCombat() && !IsRealPlayer())
+    {
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                continue;
+            PlayerbotAI* memberAI = member->GetPlayerbotAI();
+            PullStrategy* pull = PullStrategy::Get(memberAI);
+            if (pull && pull->HasAcceptedPlayerPull())
+            {
+                if (!IsTankCombatPickup(memberAI))
+                    tank = member;
+                break;
+            }
+        }
+    }
+
+    MotionMaster& motion = *bot->GetMotionMaster();
+    ObjectGuid const tankGuid = tank ? tank->GetObjectGuid() : ObjectGuid();
+    constexpr float followDistance = 25.0f;
+    bool const tooFar = tank && bot->GetDistance(tank) > followDistance;
+    if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
+        motion.StopOwnedBotMovement(MovementOwner::Follow);
+    m_playerPullFollowTank = tankGuid;
+    if (!tooFar || !CanMove() || !CanMoveDuringFsmCast())
+        return;
+
+    if (motion.OwnsBotMovement(MovementOwner::Follow)
+        && motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE
+        && motion.GetCurrent()->GetCurrentTarget() == tank)
+        return;
+
+    MotionMaster::MovementScope scope(motion, MovementOwner::Follow, true);
+    motion.MoveFollow(tank, followDistance, M_PI_F, true, sPlayerbotAIConfig.boostFollow);
+}
+
 void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
@@ -2176,6 +2221,8 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     // AttackAction also uses the common threat hold in legacy mode.
     dpsfsm::RefreshOffenseSuspension(bot);
+    if (!IsFollowingPlayerPull())
+        UpdatePlayerPullFollow();
     CheckInstanceFollow();
 
     aiTick++;
@@ -2739,7 +2786,25 @@ static std::string ResolveBotChatCommand(const std::string& text)
 void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang)
 {
     std::string filtered = text;
+    std::string pullbackCommand = text;
+    trim(pullbackCommand);
 
+    if (lang != LANG_ADDON && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID
+        || type == CHAT_MSG_RAID_LEADER || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_WHISPER)
+        && pullbackCommand == "pullback")
+    {
+        if (!IsRealPlayer() && IsTank(bot) && fromPlayer.isRealPlayer() && bot->IsAlive()
+            && bot->IsInWorld() && bot->IsInCombat() && fromPlayer.IsInWorld()
+            && fromPlayer.IsAlive() && bot->IsInMap(&fromPlayer)
+            && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && (GetMaster() == &fromPlayer || bot->GetGroup()->GetLeaderGuid() == fromPlayer.GetObjectGuid()))
+        {
+            ai::PositionAction action(this);
+            Event event("position", "pullback", &fromPlayer);
+            action.Execute(event);
+        }
+        return;
+    }
     std::string innervateCommand = text;
     trim(innervateCommand);
     if (lang != LANG_ADDON && innervateCommand == "激活"

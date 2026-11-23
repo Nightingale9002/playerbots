@@ -21,7 +21,7 @@ namespace ai
             {
                 // Check for the default rti if the bot is setup to ignore rti targets
                 std::string rti = AI_VALUE(std::string, "rti");
-                if (rti == "none")
+                if (rti == "none" && bot->IsInCombat())
                 {
                     Group* group = bot->GetGroup();
                     if (group)

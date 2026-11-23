@@ -27,7 +27,7 @@
 
 namespace tanksplit
 {
-    constexpr float kMinimumThreatLead = 500.0f;
+    constexpr float kMinimumThreatLead = 1000.0f;
     constexpr float  kPeerRange     = 45.0f;     // "队友坦在附近"的半径（计数与让位用）
     constexpr int    kOverload      = 2;         // 一个坦同时拉着 >=2 只 ⇒ 该分一只出去
     constexpr uint32 kGiveWayMs     = 8000;      // 空着的队友坦最多等这么久，超时我自己上

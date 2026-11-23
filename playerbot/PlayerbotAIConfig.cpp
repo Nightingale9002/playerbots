@@ -669,6 +669,8 @@ bool PlayerbotAIConfig::Initialize()
     waitForAttackTime = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackTime", 5);
     // [threat 2026-10-16 站长口径] 坦克离我 ≤ 这个距离且对该目标有仇恨 ⇒ 视为"已拉回来"，立刻开打
     waitForAttackTankBackDistance = config.GetFloatDefault("AiPlayerbot.WaitForAttackTankBackDistance", 12.0f);
+    // [2026-11-23 站长口径] 见敌即停距离：0 = 自动（目标怪实际 add/警戒半径 + 2 码）
+    pullEngageDistance = config.GetFloatDefault("AiPlayerbot.PullEngageDistance", 0.0f);
     // [threat 2026-10-16 站长口径] 等坦克时保持的安全距离（站长口径：一般 15 码合适）
     waitForAttackSafeDistance = config.GetFloatDefault("AiPlayerbot.WaitForAttackSafeDistance", 15.0f);
     // [pull-gate 2026-10-19 站长口径] "坦克乱开怪"：未进战斗时附近敌对达到这个数量就不主动开怪（0 = 关）

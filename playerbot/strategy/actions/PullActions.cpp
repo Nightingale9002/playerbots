@@ -23,6 +23,11 @@ namespace
     //   需要更贴身/更远时只改这一个常量（1.0 / 3.0）即可。
     constexpr float kPullRangeShorten = 2.0f;
 
+    float PullMaxDistance(float minimum, float maximum)
+    {
+        return std::max(minimum, maximum - kPullRangeShorten);
+    }
+
     bool PullFallsBackToAttack(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -36,35 +41,17 @@ namespace
         Player* bot = ai->GetBot();
         if (!bot->IsWithinLOSInMap(target, true))
             return true;
-        if (pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
-        {
-            float maximum = 0.0f, minimum = 0.0f;
-            if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum, target))
-                return false;
-            // [2026-11-23 站长实测·熊 T pull 卡住] 这里以前用**中心距的平方**（`DIST_CALC_NONE`
-            //   返回的是平方）去比 DBC 的 `maxRange`，而核心施法判定用的是"**减去双方
-            //   战斗接触距离后的间隙**"。于是每条腿都有一段 1.5~3 码的带子：核心允许施法、
-            //   这里却判"还得走近"。熊的起手 FFF 上限本来就贴着 30 码，一旦附近找不到
-            //   ≤ `max-0.75` 的合法点（楼梯/门口/pullback 挡），bot 就**站在原地一直重试**，
-            //   直到 45 秒超时——正是"寻路过去、然后停下"。改成与核心同口径（间隙），
-            //   并按站长口径再提前 2 码进入射程。
-            float const effective = maximum > kPullRangeShorten + 0.5f
-                ? maximum - kPullRangeShorten : maximum;
-            float const gap = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
-            return gap > effective || (minimum > 0.0f && gap < minimum);
-        }
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
 
         float maximum = 0.0f, minimum = 0.0f;
-        if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum) || maximum <= 0.0f)
+        if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum, target) || maximum <= 0.0f)
             return bot->GetDistance(target) > pull->GetRange();
 
-        float const effective = maximum > kPullRangeShorten + 0.5f
-            ? maximum - kPullRangeShorten : maximum;
-        float const distance = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
-        return distance > effective || (pull->HasPendingManualPull() && minimum > 0.0f
-            && distance < minimum);
+        // With a target, GetSpellRange already includes combat reach, as Spell::CheckRange expects.
+        float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+        float const effective = PullMaxDistance(minimum, maximum);
+        return distanceSq > effective * effective || distanceSq < minimum * minimum;
     }
 }
 
@@ -91,12 +78,9 @@ bool ReachPullAction::Execute(Event& event)
     float minimum = 0.0f, spellMaximum = 0.0f;
     bool const explicitOpening = pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic;
     bool const spellRange = !pull->IsCloseBossPull()
-        && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum,
-            explicitOpening ? target : nullptr) && spellMaximum > 0.0f;
+        && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum, target) && spellMaximum > 0.0f;
     if (spellRange) maximum = spellMaximum;
-    float const bounds = explicitOpening && spellRange ? 0.0f
-        : spellRange ? bot->GetCombatReach() + target->GetCombatReach()
-        : bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+    float const bounds = spellRange ? 0.0f : bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
     // Pull with the ranged opening, even when the puller is a melee tank. In
     // particular, never hand this to ChaseTo's melee-only range calculation.
     float x, y, z;
@@ -117,15 +101,16 @@ bool ReachPullAction::Execute(Event& event)
         return trace("prep-pending",false);
     bool const admittedTarget = closeBoss || pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
     bool const playerPull = pull->IsPlayerRangedPullTarget(target);
+    bool const playerPush = pull->IsPlayerPushTarget(target);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     if (pull->IsManualPullMoving())
         return true;
+    float const effective = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
+    float const edgeMargin = std::min(0.75f, std::max(0.0f, (effective - minimum) / 3.0f));
     if (!partypos::FindNearestCombatPosition(bot, target,
-        minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
-        // [2026-11-23 站长口径] 落点上限同样提前 2 码（与 `NeedsPullPosition` 同一常量）：
-        //   不站在射程边缘上，避免"到了但还是差一点点"→ 找位 → 再找位 的死循环。
-        std::max(0.0f, maximum - 0.75f - kPullRangeShorten) + bounds, x, y, z, false,
-        pull->HasPendingManualPull(), admittedTarget, playerPull))
+        minimum > 0.0f ? minimum + edgeMargin : 0.0f,
+        effective + bounds - edgeMargin, x, y, z, false,
+        spellRange, admittedTarget, playerPull, playerPush))
     {
         if (playerPull || (pull->HasPendingManualPull() && !explicitOpening))
         {
@@ -137,7 +122,7 @@ bool ReachPullAction::Execute(Event& event)
     }
     uint32 const oldSpline = bot->movespline->GetId();
     bool moved;
-    if (playerPull)
+    if (playerPull || playerPush)
     {
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
@@ -184,12 +169,14 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     PullStrategy* pull = PullStrategy::Get(ai);
     bool const manualTarget = pull && pull->IsManualPullTarget(target);
     bool const playerPull = pull && pull->IsPlayerRangedPullTarget(target);
+    bool const playerPush = pull && pull->IsPlayerPushTarget(target);
     PullEndAction end(ai);
     Event event;
     end.Execute(event);
     if (manualTarget)
-        pull->AllowManualPull(target, playerPull ? requester : nullptr,
-            playerPull ? PullStrategy::OpeningMode::Ranged : PullStrategy::OpeningMode::Automatic);
+        pull->AllowManualPull(target, (playerPull || playerPush) ? requester : nullptr,
+            playerPull ? PullStrategy::OpeningMode::Ranged
+                       : playerPush ? PullStrategy::OpeningMode::Push : PullStrategy::OpeningMode::Automatic);
     class PickupAttack : public AttackAction
     {
     public:

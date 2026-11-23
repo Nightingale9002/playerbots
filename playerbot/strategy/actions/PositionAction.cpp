@@ -5,6 +5,7 @@
 #include "PositionAction.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "Movement/MoveSpline.h"
 #include <cmath>
 #include <cstdlib>
 
@@ -47,6 +48,7 @@ bool PositionAction::Execute(Event& event)
         std::istringstream input(param);
         std::string command, action, radiusText, extra;
         input >> command >> action;
+        bool const immediate = action.empty();
         if (action == "cancel" || action == "reset")
         {
             st.manualPullbackUntil = 0;
@@ -55,8 +57,10 @@ bool PositionAction::Execute(Event& event)
             ai->TellPlayer(requester, "Pullback cancelled.");
             return true;
         }
-        if (action == "set")
+        if (action == "set" || immediate)
         {
+            if (immediate && !bot->IsInCombat())
+                return false;
             float radius = 4.0f;
             if (input >> radiusText)
             {
@@ -82,13 +86,17 @@ bool PositionAction::Execute(Event& event)
             st.manualPullbackY = requester->GetPositionY();
             st.manualPullbackZ = requester->GetPositionZ();
             st.manualPullbackRadius = radius;
-            ai->TellPlayer(requester, "Pullback area saved at your position. Use position pullback go after engaging.");
-            return true;
+            if (!immediate)
+            {
+                ai->TellPlayer(requester, "Pullback area saved at your position. Use position pullback go after engaging.");
+                return true;
+            }
         }
-        if (action == "go" && !(input >> extra) && st.manualPullbackSet
+        if ((immediate || action == "go") && !(input >> extra) && st.manualPullbackSet
             && st.manualPullbackMap == bot->GetMapId() && st.manualPullbackInstance == bot->GetInstanceId()
             && bot->IsInCombat() && bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ) <= 60.0f)
         {
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackOwner = requester->GetObjectGuid();
             st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
             st.manualPullbackMoveAt = 0;
@@ -168,7 +176,6 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::ManualPullback);
-    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     auto& st = dungeonroute::StateOf(bot);
     if (!st.manualPullbackUntil) return false;
     uint32 const now = WorldTimer::getMSTime();
@@ -191,27 +198,44 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         finish("ended");
         return false;
     }
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
         Player* mate = ref->getSource();
         if (!mate || mate == bot || !mate->IsAlive() || !mate->IsInMap(bot) || PlayerbotAI::IsTank(mate)) continue;
         for (Unit* enemy : mate->getAttackers())
-            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate)
-                return false; // Ranged attacks also require rescue; do not wait for melee contact.
+            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate
+                && (mate->GetHealthPercent() <= 40.0f
+                    || (enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && enemy->CanReachWithMeleeAttack(mate))))
+            {
+                finish("rescue");
+                return false;
+            }
     }
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)
     {
         if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
-        Unit* victim = bot->GetVictim();
-        if (victim && victim->GetVictim() == bot && bot->CanReachWithMeleeAttack(victim))
+        for (Unit* enemy : bot->getAttackers())
         {
-            finish("arrived");
-            return false;
+            if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot
+                && bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true))
+            {
+                finish("arrived");
+                return false;
+            }
         }
         return true; // Stay inside the chosen area while the pulled target approaches.
     }
     if (distance > 60.0f) { finish("out-of-range"); return false; }
+    if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::ManualPullback)
+        && !bot->movespline->Finalized())
+    {
+        if (ai::pullback::KeepsMeleeThreatsInFront(bot)) return true;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback)) return false;
+        return ai::pullback::HoldFacingMeleeThreat(bot);
+    }
     if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
         return true;
     st.manualPullbackMoveAt = now ? now : 1;
@@ -220,7 +244,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     float const y = bot->GetPositionY() + (st.manualPullbackY - bot->GetPositionY()) * fraction;
     float const z = bot->GetPositionZ() + (st.manualPullbackZ - bot->GetPositionZ()) * fraction;
     PathFinder path(bot);
-    if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)) || path.getPath().empty())
+    if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE
+        | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)) || path.getPath().size() < 2)
     { finish("unreachable"); return false; }
     auto const& end = path.getPath().back();
     if (std::sqrt((end.x-x)*(end.x-x)+(end.y-y)*(end.y-y)+(end.z-z)*(end.z-z)) > 1.5f)
@@ -241,10 +266,10 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         route.push_back({point.x, point.y, point.z});
     if (!ai::pullback::PathAllowed(bot, route))
     { finish("unsafe-path"); return false; }
+    if (!ai::pullback::KeepsMeleeThreatsInFront(bot, route))
+        return ai::pullback::HoldFacingMeleeThreat(bot);
     bot->InterruptNonMeleeSpells(false);
-    if (!ai::pullback::MoveFacingEnemy(bot, route))
-        return false;
-    return true;
+    return ai::pullback::MoveFacingEnemy(bot, route) || ai::pullback::HoldFacingMeleeThreat(bot);
 }
 
 bool MoveToPositionAction::Execute(Event& event)
@@ -374,6 +399,12 @@ bool ReturnToPullPositionAction::Execute(Event& event)
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Pullback);
     if (!ai->CanMove() || !bot->GetMotionMaster()->CanChangeMovement())
         return false;
+    if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback)
+        && !ai::pullback::KeepsMeleeThreatsInFront(bot))
+    {
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Pullback);
+        return ai::pullback::HoldFacingMeleeThreat(bot);
+    }
     PathFinder path(bot);
     if (!path.calculate(point.x, point.y, point.z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
         return false;
@@ -385,7 +416,7 @@ bool ReturnToPullPositionAction::Execute(Event& event)
         route.push_back({node.x, node.y, node.z});
     if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z))
         return false;
-    return ai::pullback::MoveFacingEnemy(bot, route, target);
+    return ai::pullback::MoveFacingEnemy(bot, route, target) || ai::pullback::HoldFacingMeleeThreat(bot);
 }
 
 bool ReturnToPullPositionAction::isPossible()

@@ -83,6 +83,8 @@ bool DungeonRouteMoveTrigger::IsActive()
     }
     if (!hasTarget)
         return false;
+    if (target.approachingPullRange)
+        return true;
 
     {
         // [2026-10-25 修] PULLSAFE 的安全点也算"到位"：否则坦克从安全点被推回原拉怪位，
@@ -133,7 +135,7 @@ bool DungeonRoutePullTrigger::IsActive()
     //   **永远不是拉怪目标**：它 hasPullPoint=true 且距离恒 0，一旦放行就会让本触发器每 tick 恒真、
     //   动作体每次 return false（坦克永远 act=check values）。必须在判空之后、距离分支之前拒绝。
     //   注意：`DungeonRouteMoveTrigger` 不拒绝 hold —— approach-hold 靠它把坦克送到 GO/arena 点。
-    if (target.holdOnly)
+    if (target.holdOnly || target.approachingPullRange)
         return false;
 
     {

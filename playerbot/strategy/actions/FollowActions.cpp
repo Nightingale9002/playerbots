@@ -13,6 +13,8 @@ using namespace ai;
 
 bool FollowAction::Execute(Event& event)
 {
+    if (ai->IsFollowingPlayerPull())
+        return false;
     if (PullStrategy* pull = PullStrategy::Get(ai))
         if (pull->HasTarget())
             return false;
@@ -48,6 +50,8 @@ bool FollowAction::Execute(Event& event)
 
 bool FollowAction::isUseful()
 {
+    if (ai->IsFollowingPlayerPull())
+        return false;
     if (PullStrategy* pull = PullStrategy::Get(ai))
         if (pull->HasTarget())
             return false;

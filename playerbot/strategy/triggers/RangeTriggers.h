@@ -385,6 +385,8 @@ namespace ai
 
         virtual bool IsActive() override
         {
+            if (ai->IsFollowingPlayerPull())
+                return false;
             Unit* followTarget = ai->GetUnit(AI_VALUE(ObjectGuid, "follow target"));
 
             if (!followTarget)

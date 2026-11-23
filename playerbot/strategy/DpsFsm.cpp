@@ -94,8 +94,6 @@ namespace ai
                 return false;
             if (ai::kargath::Active(bot) && ai::kargath::NeedsImmediatePickup(bot, target)) return false;
             if (ai::kargath::DeferRearPickup(bot, target)) return true;
-            if (!bot->HasInArc(target)) return false;
-
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
             float const facingTarget = bot->GetAngle(target);
             for (Unit* enemy : bot->getAttackers())
@@ -272,6 +270,7 @@ namespace
         uint32 channelCheckAt = 0;  // 引导重判的 1 秒窗口
         uint32 closeDiagAt = 0;     // [DPSFSM-MELEE-CLOSE] 诊断节流
         uint32 rescueDiagAt = 0;    // [TANK-RESCUE] 诊断节流
+        uint32 rescueSkipAt = 0;    // [TANK-RESCUE-SKIP]（第四种情况）诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
         bool coverageLogged = false;    // 覆盖率断言只打一次
@@ -15943,37 +15942,87 @@ namespace ai
         return CountHostilesNear(ai, bot, radius, nullptr, true) >= 2;
     }
 
-    // [2026-11-17 站长口径] 防骑圣疗**可以救别人**：队友（坦克/治疗优先）将死时先救人。
-    //   条件：目标血 < `loh_save_hp`(25%)、30 码内、有视线；自己血量由调用方把关（别把自己献掉）。
+    // Lay on Hands targets tanks. A critically low caster can use it on itself.
     bool PalLoHSave(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
-        Group* group = bot ? bot->GetGroup() : nullptr;
-        if (!bot || !group)
+        float const threshold = float(TP(m, "loh_save_hp", 25.0));
+        if (bot->GetHealthPercent() < threshold)
+            return PalCastSelfRaw(ai, m, s, "lay on hands");
+        Group* group = bot->GetGroup();
+        if (!group)
             return false;
         Player* best = nullptr;
-        float bestHp = 100.0f;
-        float const threshold = float(TP(m, "loh_save_hp", 25.0));
+        float bestHp = threshold;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
                 continue;
-            if (!PlayerbotAI::IsTank(member) && !PlayerbotAI::IsHeal(member))
-                continue;
-            if (member->GetHealthPercent() >= threshold)
+            if (!PlayerbotAI::IsTank(member) || member->GetHealthPercent() >= bestHp)
                 continue;
             if (bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member, true))
                 continue;
-            if (member->GetHealthPercent() < bestHp)
-            {
-                bestHp = member->GetHealthPercent();
-                best = member;
-            }
+            bestHp = member->GetHealthPercent();
+            best = member;
         }
         if (!best)
             return false;
         return TryCast(ai, m, s, "lay on hands", best);
+    }
+
+    bool TankRescueAreaTaunt(PlayerbotAI* ai, BotMem* m, Snapshot& s, TankKind kind)
+    {
+        Player* bot = s.bot;
+        char const* name = kind == TankKind::WarriorProt ? "challenging shout" : "challenging roar";
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        if (!Ready(bot, id) || s.casting || s.rage < SpellCost(ai, m, name)) return false;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!spell || bot->HasGCD(spell)) return false;
+
+        float radius = 0.0f;
+        uint8 tauntEffects = 0;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT || spell->Effect[i] == SPELL_EFFECT_ATTACK_ME)
+            {
+                tauntEffects |= 1u << i;
+                radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+            }
+        bot->ApplySpellMod(id, SPELLMOD_RADIUS, radius, false);
+        if (!tauntEffects || radius <= 0.0f) return false;
+
+        std::list<Unit*> nearby;
+        float const scan = radius + 5.0f;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+        Cell::VisitAllObjects(bot, searcher, scan);
+        unsigned rescues = 0;
+        for (Unit* enemy : nearby)
+        {
+            float const effectiveRadius = radius + (enemy && bot->IsControlledByPlayer() && !enemy->IsControlledByPlayer()
+                ? enemy->GetCombatReach() : 0.0f);
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->CanHaveThreatList()
+                || !bot->CanAttack(enemy) || bot->GetDistance(enemy, true, DIST_CALC_NONE) > effectiveRadius * effectiveRadius
+                || !bot->IsWithinLOSInMap(enemy, true) || enemy->IsImmuneToSpell(spell, false, tauntEffects, bot))
+                continue;
+            if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()
+                || !partypos::EngagedByParty(bot, enemy) || ai::kargath::DeferRearPickup(bot, enemy))
+                return false;
+            Unit* victim = enemy->GetVictim();
+            if (!victim || victim == bot) continue;
+            if (tanksplit::HeldByPeer(bot, enemy))
+            {
+                if (!tanksplit::Decide(bot, enemy).take) return false;
+                continue;
+            }
+            if (victim->IsAlive() && ((victim->IsPlayer() && bot->IsInGroup(victim)) || ai::IsPartyEscort(bot, victim)))
+                ++rescues;
+        }
+        if (rescues < 4 || !CastSelfCentered(ai, m, s, name)) return false;
+        ++m->tankTaunts;
+        ++m->tankPickups;
+        sLog.outError("[TANK-RESCUE-AOE] %s spell=%s targets=%u radius=%.1f", bot->GetName(), name, rescues, radius);
+        return true;
     }
 
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -16149,6 +16198,12 @@ namespace ai
         return nullptr;
     }
 
+    static bool TankRescueMelee(Unit* enemy, Unit* victim)
+    {
+        return victim && enemy->IsInMap(victim) && enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+            && enemy->CanReachWithMeleeAttack(victim) && !enemy->IsNonMeleeSpellCasted(true);
+    }
+
     // Ranged rescue uses a bounded stance/GCD intent. Warrior Intercept requires
     // Berserker stance (verified from the actual spell masks); bear keeps bear form.
     static bool TankRescueCharge(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
@@ -16160,7 +16215,7 @@ namespace ai
             return false;
         };
         TankKind const kind = TankKindOf(ai, m);
-        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
+        if (!target || ai::pullback::HasMeleeThreat(s.bot) || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
             || ai::kargath::DeferRearPickup(s.bot, target)
             || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
@@ -16227,7 +16282,7 @@ namespace ai
     {
         if (!ai || !m || !target || !s.bot || !s.bot->IsInWorld())
             return false;
-        if (!PossibleAttackTargetsValue::AllowsTarget(target, s.bot))
+        if (ai::pullback::HasMeleeThreat(s.bot) || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot))
             return false;
         TankKind const kind = TankKindOf(ai, m);
         if (kind != TankKind::Bear && kind != TankKind::WarriorProt)
@@ -16270,15 +16325,21 @@ namespace ai
         PullStrategy* pull = PullStrategy::Get(ai);
         bool const playerDirected = PossibleAttackTargetsValue::IsPlayerSkullMarked(target, bot)
             || (pull && pull->IsPlayerRangedPullTarget(target));
+        bool const playerPush = pull && pull->IsPlayerPushTarget(target);
+        auto& motion = *bot->GetMotionMaster();
+        MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
+            ? MovementOwner::Arena : MovementOwner::Combat;
+        MotionMaster::MovementScope movementOwner(motion, moveOwner);
+        if (motion.OwnsBotMovement(moveOwner) && !ai::pullback::KeepsMeleeThreatsInFront(bot))
+        {
+            motion.StopOwnedBotMovement(moveOwner);
+            ai::pullback::HoldFacingMeleeThreat(bot);
+        }
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
             return false;
         }
-        auto& motion = *bot->GetMotionMaster();
-        MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
-            ? MovementOwner::Arena : MovementOwner::Combat;
-        MotionMaster::MovementScope movementOwner(motion, moveOwner);
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
             || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
         if (!playerDirected && (ai::spread::OwnsPosition(bot) || partypos::TankWallAssigned(bot)
@@ -16290,6 +16351,13 @@ namespace ai
         bool const followingTarget = m->tankApproachTarget == guid
             && m->tankApproachSpline == bot->movespline->GetId()
             && motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
+        if (followingTarget)
+        {
+            auto const& destination = bot->movespline->FinalDestination();
+            float const tolerance = bot->GetCombinedCombatReach(target, true) + 1.0f;
+            if (target->GetDistance(destination.x, destination.y, destination.z, DIST_CALC_NONE) <= tolerance * tolerance)
+                return true;
+        }
         if (m->tankApproachTarget == guid && m->tankApproachAt
             && WorldTimer::getMSTimeDiff(m->tankApproachAt, now) < 750)
             return followingTarget;
@@ -16303,14 +16371,29 @@ namespace ai
         //   ⇒ `phase=no-safe-position` 自锁（只转身不走）。只放宽目标本身，其余检查全保留。
         bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
-            false, playerDirected, admittedTarget, playerDirected);
-        bool const moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z));
+            false, playerDirected, admittedTarget || playerPush, playerDirected, playerPush);
+        bool const protectFacing = ai::pullback::HasMeleeThreat(bot);
+        std::vector<ai::pullback::Point> route;
+        bool moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z,
+            protectFacing ? &route : nullptr, playerPush));
+        if (moveOk && protectFacing && route.empty())
+        {
+            PathFinder finder(bot);
+            if (finder.calculate(x, y, z) && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+                for (auto const& point : finder.getPath())
+                    route.push_back({point.x, point.y, point.z});
+        }
+        if (protectFacing)
+            moveOk = moveOk && route.size() >= 2;
         bool moving = false;
         if (moveOk)
         {
             uint32 const previousSpline = bot->movespline->GetId();
-            motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
-            moving = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized()
+            if (protectFacing)
+                moveOk = ai::pullback::MoveFacingEnemy(bot, route, target);
+            else
+                motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
+            moving = moveOk && motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized()
                 && (followingTarget || previousSpline != bot->movespline->GetId());
             if (moving)
                 m->tankApproachSpline = bot->movespline->GetId();
@@ -16354,7 +16437,7 @@ namespace ai
     {
         Player* bot = s.bot;
         Group* group = bot->GetGroup();
-        if (!group) return false;
+        if (!group || !bot->IsInCombat()) return false;
 
         int const skullIndex = RtiTargetValue::GetRtiIndex("skull");
         ObjectGuid const skullGuid = group->GetTargetIcon(skullIndex);
@@ -16386,12 +16469,38 @@ namespace ai
         return true;
     }
 
+    // [2026-11-23 站长口径·救场第四种情况] "OT 的怪 → 它正在打的目标"这条连线的
+    //   水平最近点离坦克有多远（2D；垂直差由调用方的距离判据把关）。
+    //   用途：连线从坦克身边擦过 ⇒ 这只怪本来就会走到坦克跟前，坦克**不追**
+    //   （追过去会把队伍拉散，还会把身上挂着的近战怪放给近战 DPS）。
+    static float SegmentDistanceTo(Unit* from, Unit* to, Unit* point)
+    {
+        if (!from || !to || !point) return 1.0e9f;
+        float const ax = from->GetPositionX(), ay = from->GetPositionY();
+        float const bx = to->GetPositionX(), by = to->GetPositionY();
+        float const px = point->GetPositionX(), py = point->GetPositionY();
+        float const dx = bx - ax, dy = by - ay;
+        float const len2 = dx * dx + dy * dy;
+        if (len2 < 0.0001f)
+            return std::sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay));
+        float t = ((px - ax) * dx + (py - ay) * dy) / len2;
+        t = std::max(0.0f, std::min(1.0f, t));
+        float const cx = ax + dx * t, cy = ay + dy * t;
+        return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        auto& motion = *bot->GetMotionMaster();
+        if (motion.OwnsBotMovement(MovementOwner::Combat) && !ai::pullback::KeepsMeleeThreatsInFront(bot))
+        {
+            motion.StopOwnedBotMovement(MovementOwner::Combat);
+            ai::pullback::HoldFacingMeleeThreat(bot);
+        }
         if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
             if (Unit* boss = ai::kargath::ActiveBoss(bot))
                 TankFocusTarget(ai, m, s, boss);
@@ -16421,6 +16530,37 @@ namespace ai
         //   实测 onme=3 / adds=12 时另外 9 只在打队友，坦克却只盯零仇恨的站桩怪 ⇒ 队友被打死。
         //   设 0 = 回旧行为（只接管 fresh），便于 A/B。
         double const tankPickupAdds = TP(m, "tank_pickup_adds", 1.0);
+        float const rescueHp = float(TP(m, "tank_rescue_hp", 40.0));
+        float const rescueRange = float(TP(m, "tank_rescue_range", 8.0));
+        auto const urgentPickup = [rescueHp, rescueRange](Unit* victim, float distance, bool melee)
+        {
+            return melee || distance <= rescueRange
+                || (victim && victim->GetTypeId() == TYPEID_PLAYER && victim->GetHealthPercent() <= rescueHp);
+        };
+        bool const heldThreatStable = std::none_of(bot->getAttackers().begin(), bot->getAttackers().end(),
+            [bot](Unit* enemy)
+            {
+                return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() == bot
+                    && !tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot));
+            });
+        // [2026-11-23 站长口径·救场第四种情况] **连线过坦克身边 ⇒ 不追**。
+        //   "这只怪 → 它正在打的人"的连线水平最近点 ≤ `tank_rescue_path`（默认 10 码）
+        //   ⇒ 它本来就会路过坦克跟前，追出去反而拉散队伍、把身上挂着的近战怪放给近战 DPS。
+        //   两种例外照旧要接：队友血已 ≤ `tank_rescue_hp`（急症），或怪就在
+        //   `tank_rescue_range`（默认 8 码）内（贴身，接一下不用位移）。
+        auto const rescueAdmitted = [urgentPickup, rescueHp, rescueRange, bot, m](Unit* enemy, Unit* victim,
+            float distance, bool melee)
+        {
+            if (!urgentPickup(victim, distance, melee))
+                return false;
+            bool const victimFalling = victim && victim->GetTypeId() == TYPEID_PLAYER
+                && victim->GetHealthPercent() <= rescueHp;
+            if (victimFalling || distance <= rescueRange)
+                return true;
+            return !(enemy && victim
+                && SegmentDistanceTo(enemy, victim, bot) <= float(TP(m, "tank_rescue_path", 10.0)));
+        };
         int onMe = 0;
         Unit* lost = nullptr;       // 已经有我的仇恨、但 victim 确实在打别人（丢仇恨）
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
@@ -16436,6 +16576,34 @@ namespace ai
         for (Unit* u : adds)
         {
             if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
+                continue;
+            Unit* const victim = u->GetVictim();
+            bool const friendlyVictim = victim && victim != bot
+                && ((victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)) || ai::IsPartyEscort(bot, victim));
+            float const d = bot->GetDistance(u);
+            // The creature template can list melee damage while its AI stays at range.
+            bool const melee = friendlyVictim && TankRescueMelee(u, victim);
+            bool const urgent = friendlyVictim && rescueAdmitted(u, victim, d, melee);
+            // [TANK-RESCUE-SKIP] 第四种情况的留痕：本来该救（近战/贴身/血低），
+            //   但因为"怪→队友"的连线从坦克身边擦过而**不追**。5 秒最多一条。
+            if (friendlyVictim && victim && !urgent && urgentPickup(victim, d, melee))
+            {
+                float const passDist = SegmentDistanceTo(u, victim, bot);
+                if (passDist <= float(TP(m, "tank_rescue_path", 10.0)))
+                {
+                    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                    if (!m->rescueSkipAt || WorldTimer::getMSTimeDiff(m->rescueSkipAt, nowMs) >= 5000)
+                    {
+                        m->rescueSkipAt = nowMs;
+                        sLog.outError("[TANK-RESCUE-SKIP] %s enemy=%s(entry=%u) victim=%s hp=%.0f dist=%.1f line=%.1f reason=line-passes-tank",
+                            bot->GetName(), u->GetName(), u->GetEntry(),
+                            victim->GetName(),
+                            (victim->GetTypeId() == TYPEID_PLAYER) ? victim->GetHealthPercent() : -1.0f,
+                            d, passDist);
+                    }
+                }
+            }
+            if (friendlyVictim && !urgent && !heldThreatStable)
                 continue;
             float const mine = u->getThreatManager().getThreat(bot);
             if (partypos::EngagedByParty(bot, u) && tanksplit::Decide(bot, u).take)
@@ -16462,30 +16630,17 @@ namespace ai
             if ((u == sharedBoss && tanksplit::HeldByPeer(bot, u)) || !tanksplit::Decide(bot, u).take)
                 continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
-            float const d = bot->GetDistance(u);
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             // [2026-11-02 修] victim 是队友（友方玩家）且不是我 ⇒ 这只怪正在打队友。
             // [2026-11-08] **候选一律算**（与 `tank_pickup_adds` 开关解耦）：开关只决定
             //   "要不要为 rescue 进 Pickup"；嘲讽失败后的回落也要知道谁是救援目标。
             {
-                Unit* const v = u->GetVictim();
-                Player* const pv = (v && v->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(v) : nullptr;
-                bool const friendlyVictim = ((pv && pv != bot && bot->IsFriend(pv)) || ai::IsPartyEscort(bot, v));
-                // Rescue priority uses actual melee pressure on the victim. Caster templates can
-                // have melee damage even when their AI stays at range between spells.
-                bool const meleeOnVictim = friendlyVictim && u->IsInMap(v)
-                    && u->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && u->CanReachWithMeleeAttack(v)
-                    && !u->IsNonMeleeSpellCasted(true);
-                bool const victimFalling = pv && pv->GetHealthPercent() <= float(TP(m, "tank_rescue_hp", 40.0));
-                // Nearby enemies also qualify. Other enemies can still be picked up normally.
-                bool const closeEnough = d <= float(TP(m, "tank_rescue_range", 8.0));
-                if (friendlyVictim && (meleeOnVictim || victimFalling || closeEnough)
-                    && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
+                if (urgent && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
                 {
                     rescueTier = tier;
                     rescueDist = d;
                     rescue = u;
-                    rescueMelee = meleeOnVictim;
+                    rescueMelee = melee;
                 }
             }
             if (mine > 0.0f)
@@ -16545,6 +16700,21 @@ namespace ai
         bool const veryLow = (bot->GetHealthPercent() <= float(TP(m, "tank_surv_emerg", 20.0)));
 
         bool const survivalNeeded = (bot->IsInCombat() || !adds.empty()) && (expectedDying || veryLow);
+        // Stay in place for emergency group recovery before considering a charge or chase.
+        if (kind == TankKind::PaladinProt && !survivalNeeded
+            && TP(m, "tank_loh", 1.0) >= 1.0 && PalLoHSave(ai, m, s))
+        {
+            ++m->tankSurvivals;
+            return TickResult::Acted;
+        }
+        if (!survivalNeeded && tankPickupAdds >= 1.0 && bot->IsInCombat()
+            && (kind == TankKind::WarriorProt || (kind == TankKind::Bear && TankIsBearForm(bot)))
+            && TankRescueAreaTaunt(ai, m, s, kind))
+        {
+            m->tankInterceptStartedAt = 0;
+            m->tankInterceptTarget = ObjectGuid();
+            return TickResult::Acted;
+        }
         if (survivalNeeded)
         {
             m->tankInterceptStartedAt = 0;
@@ -16552,7 +16722,14 @@ namespace ai
         }
         else if (Unit* pending = TankInterceptPending(ai, m))
         {
-            if (TankRescueCharge(ai, m, s, pending))
+            Unit* const victim = pending->GetVictim();
+            if (!heldThreatStable
+                && !rescueAdmitted(pending, victim, bot->GetDistance(pending), TankRescueMelee(pending, victim)))
+            {
+                m->tankInterceptStartedAt = 0;
+                m->tankInterceptTarget = ObjectGuid();
+            }
+            else if (TankRescueCharge(ai, m, s, pending))
                 return m->castThisTick ? TickResult::Acted : TickResult::Hold;
             // False means a hard failure already released the intent. Continue
             // into ordinary pickup/taunt/mitigation instead of swallowing the tick.
@@ -16594,16 +16771,6 @@ namespace ai
         char const* tauntName = (kind == TankKind::WarriorProt) ? "taunt" : "growl";
         bool acted = false;
 
-        // [2026-11-17 站长口径] **防骑圣疗允许救急**：队友（坦克/治疗优先）将死时，先救人再说仇恨。
-        //   自己血量还在安全线以上才用；圣疗耗光蓝，所以只在"真的要死"时出手一次。
-        if (kind == TankKind::PaladinProt
-            && bot->GetHealthPercent() > float(TP(m, "loh_self_floor", 25.0))
-            && TP(m, "tank_loh", 1.0) >= 1.0 && PalLoHSave(ai, m, s))
-        {
-            ++m->tankSurvivals;
-            acted = true;
-        }
-
         // Idle can mean the selected skull is outside the local pickup scan.
         // Rescue, pickup, survival and required preparation retain priority.
         if (!acted && !needPrep && !rescue && (st == State::Maintain || st == State::Idle)
@@ -16638,14 +16805,14 @@ namespace ai
                 }
                 else if (kind == TankKind::PaladinProt)
                 {
-                    // [2026-11-01 站长口径] 防骑：divine protection → `tank_surv_emerg` 第二档
+                    // [2026-11-01 站长口径] 防骑：divine protection → `loh_save_hp` 第二档
                     //   lay on hands（**圣疗只留给"真的要死"**）→ holy shield（掉了补）。
                     //   ⚠ 顺序是实测修正：原来把 holy shield 放在圣疗前面，而神圣之盾 10 秒一掉，
                     //   于是"真的要死"那一刻总是先用一次 GCD 补盾、圣疗永远轮不到 ——
                     //   实测第 1 轮主坦 15% 血被两只怪打死（deaths=1），日志里 `lay on hands`
-                    //   一次都没被问过。现在 veryLow 时圣疗**先于**补盾。
+                    //   一次都没被问过。现在低于圣疗血线时先考虑圣疗，再补盾。
                     if (PalCastSelfRaw(ai, m, s, "divine protection")) { ++m->tankSurvivals; acted = true; }
-                    else if (veryLow && TP(m, "tank_loh", 1.0) >= 1.0
+                    else if (bot->GetHealthPercent() < float(TP(m, "loh_save_hp", 25.0)) && TP(m, "tank_loh", 1.0) >= 1.0
                         && PalCastSelfRaw(ai, m, s, "lay on hands"))
                     {
                         ++m->tankSurvivals;
@@ -16690,7 +16857,7 @@ namespace ai
                 }
                 // [2026-11-12 站长口径] 真人队长在队 ⇒ 机器人不主动开怪：`fresh`（还没人打、
                 //   只是站着的怪）一律不拉，起手交给人类队长；`rescue`（怪已经在打队友）照常救场。
-                if (ai->GroupLedByHuman() && !rescue)
+                if (ai->GroupLedByHuman() && !rescue && !partypos::EngagedByParty(bot, pick))
                 {
                     st = State::Maintain;
                     break;
@@ -17015,6 +17182,9 @@ namespace ai
             return TickResult::Acted;
         if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
+
+        if (!acted && ai::pullback::HoldFacingMeleeThreat(bot))
+            return HoldWait(m, "tank-facing-threat");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是
         //   交回引擎：坦克站在怪堆里等 CD/怒气时，引擎会拿这一手去切姿态（实测一轮
@@ -18408,9 +18578,12 @@ namespace ai
         //   本来就是"坦克带着队伍往前推"，实战几乎总发生在已经打起来的时候 ⇒ 旧判据让
         //   push 永久停在 `execute-no-active-prep`，坦克推不动下一波。
         //   只豁免玩家真下的手动 push（`HasPendingManualPull()`），自动 pull/开 Boss 仍走准备窗口。
-        if (pull && pull->HasPendingManualPull() && !CombatPrepActive(bot, m, now ? now : 1))
-            return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1, 0, 0);
         if (!CombatPrepActive(bot, m, now ? now : 1))
+        {
+            if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
+                return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1, 0, 0);
+            return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
+        }
         if (m->prepDriver != bot->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "execute-driver-mismatch", false, 1, 0, 1);
         if (m->prepTarget != target->GetObjectGuid())
@@ -20996,21 +21169,6 @@ namespace ai
             // real party combat must release recovery/preparation immediately for rescue.
             uint32 const reservationNow = WorldTimer::getMSTime();
             bool const nativeReservation = NativePullReservation(bot, m, reservationNow ? reservationNow : 1);
-            if (!bot->IsInCombat() && ai->IsTank(bot) && TankKindOf(ai, m) != TankKind::None)
-            {
-                PullStrategy* pull = PullStrategy::Get(ai);
-                if (!pull || !pull->HasPendingManualPull())
-                {
-                    Snapshot opening;
-                    opening.bot = bot;
-                    opening.target = bot->GetVictim();
-                    if (TryTankSkullApproach(ai, m, opening))
-                    {
-                        m->holdThisTick = true;
-                        return true;
-                    }
-                }
-            }
             // A teammate's real combat releases preparation on every map, not only
             // verified dungeon routes. Target discovery/AttackAction still owns engage;
             // do not manufacture a victim or set the core combat flag here.

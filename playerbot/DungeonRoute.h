@@ -418,6 +418,7 @@ namespace dungeonroute
         bool linkHop = false;
         float lx = 0, ly = 0, lz = 0;
         bool hasPullPoint = false;
+        bool approachingPullRange = false;
         float px = 0, py = 0, pz = 0;
         // [2026-11-05 r12 修] hold 目标 = "只是原地等 / 只当走位锚点"，**永远不是拉怪目标**。
         //   由 SetStageHoldTarget() 置位（全部 11 个调用点自动带上，不需要逐点改）。
@@ -3869,6 +3870,48 @@ namespace dungeonroute
                                     false);
     }
 
+    // [2026-11-23 站长口径] **"见敌即停"距离参数化**（原写死 30 码 ⇒ 队伍离怪还很远就停）。
+    //   `AiPlayerbot.PullEngageDistance` > 0 ⇒ 用这个固定值；
+    //   否则（默认 0）自动 = 目标怪的**实际 add/警戒半径**（核心 `Unit::GetAttackDistance()`）+ 2 码。
+    //   夹在 [8, 30]：下限防止贴脸开怪，上限等价于旧行为。
+    inline float PullEngageDistance(Player* bot, Creature* c)
+    {
+        float const configured = sPlayerbotAIConfig.pullEngageDistance;
+        if (configured > 0.0f)
+            return configured;
+        float engage = 20.0f;
+        if (bot && c && c->IsInWorld() && c->IsInMap(bot))
+            engage = c->GetAttackDistance(bot);
+        engage += 2.0f;
+        if (engage < 8.0f) engage = 8.0f;
+        if (engage > 30.0f) engage = 30.0f;
+        return engage;
+    }
+
+    inline void ApproachLivePullTarget(Player* bot, Creature* target, Target& out)
+    {
+        if (sPlayerbotAIConfig.simMode)
+        {
+            MakeApproachPoint(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), out);
+            return;
+        }
+
+        out.hasPullPoint = true;
+        if (bot->GetDistance(target) <= PullEngageDistance(bot, target) && IsVisible(bot, target))
+        {
+            out.px = bot->GetPositionX();
+            out.py = bot->GetPositionY();
+            out.pz = bot->GetPositionZ();
+            return;
+        }
+
+        // Keep moving until the next live range check admits this target.
+        out.approachingPullRange = true;
+        out.px = target->GetPositionX();
+        out.py = target->GetPositionY();
+        out.pz = target->GetPositionZ();
+    }
+
     inline bool MemberSpawnPos(Member const& m, float& x, float& y, float& z)
     {
         CreatureData const* d = sObjectMgr.GetCreatureData(m.guid);
@@ -5689,8 +5732,7 @@ namespace dungeonroute
             }
         }
 
-        const float STOP_DIST = 30.0f;       // 见敌即停（保留）
-        const float PULL_ENGAGE_DIST = 30.0f; // 站长口径：停步点保留 30 码，拉不到由拉怪策略自己找位置/走近
+        const float STOP_DIST = 30.0f;       // 见敌即停的**扫描窗口**（谁算"下一波"）
         const float APPROACH_DIST = 22.0f;   // 走到离怪多近（沿用旧的 22 码）
 
 
@@ -5768,7 +5810,8 @@ namespace dungeonroute
                     if (RosterLookup(map->GetId(), m.guid, rosterHostile) && !rosterHostile)
                         continue;
 
-                    float d = bot->GetDistance(c);
+                    float const actualDistance = bot->GetDistance(c);
+                    float d = actualDistance;
 
                     // [2026-10-22 站长口径] 540 特殊策略：按"附近同类怪数量"动态调整权重。
                     //   数量 < engage_count ⇒ 无视它继续推进（不站下来打）；
@@ -5788,7 +5831,7 @@ namespace dungeonroute
                     //   的怪当成"路上遇到要先打的一波"；会 ADD 的、更远的都不主动拉（先打 boss）。
                     if (bossMode)
                     {
-                        if (d > STOP_DIST || !IsVisible(bot, c))
+                        if ((sPlayerbotAIConfig.simMode ? d : actualDistance) > STOP_DIST || !IsVisible(bot, c))
                             continue;
                         uint32 const blocker = BossModePullBlocker(bot, map, route, c);
                         if (blocker)
@@ -5823,7 +5866,8 @@ namespace dungeonroute
                         nearestAliveDist = d;
                         nearestM = m;
                         nearestAliveOrd = waveOrd;
-                        nearestAliveVisible = (d <= PULL_ENGAGE_DIST) && IsVisible(bot, c);
+                        float const stopDistance = sPlayerbotAIConfig.simMode ? d : actualDistance;
+                        nearestAliveVisible = stopDistance <= PullEngageDistance(bot, c) && IsVisible(bot, c);
                     }
                 }
             }
@@ -5954,6 +5998,11 @@ namespace dungeonroute
             out.ord = 0;
             out.boss = false;
             out.dynamic = true;
+            if (pc && !sPlayerbotAIConfig.simMode)
+            {
+                ApproachLivePullTarget(bot, pc, out);
+                return true;
+            }
             if (pc && patrolDist <= STOP_DIST)
             {
                 out.px = bot->GetPositionX();
@@ -6052,17 +6101,35 @@ namespace dungeonroute
 
             if (nearestAliveVisible)
             {
-                // 30 码内 + 视线内 ⇒ 就地停，位置就是拉怪位
+                // [2026-11-23] 停步距离已参数化：`AiPlayerbot.PullEngageDistance` 或
+                //   目标怪实际 add/警戒半径 + 2（见 `PullEngageDistance()`）。
+                //   就地停，位置就是拉怪位。
                 out.px = bot->GetPositionX();
                 out.py = bot->GetPositionY();
                 out.pz = bot->GetPositionZ();
                 out.hasPullPoint = true;
+                // [ENGAGE-STOP] 5 秒一条：核对线上停步距离到底是多少（参数/自动值 + 实际距离）
+                {
+                    static thread_local std::map<uint32, uint32> s_engageLogAt;
+                    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                    uint32& last = s_engageLogAt[bot->GetGUIDLow()];
+                    if (!last || WorldTimer::getMSTimeDiff(last, nowMs) >= 5000)
+                    {
+                        last = nowMs;
+                        sLog.outError("[ENGAGE-STOP] %s map=%u target=%s(entry=%u) dist=%.1f stop=%.1f param=%.1f",
+                            bot->GetName(), bot->GetMapId(),
+                            (c && c->GetName()[0]) ? c->GetName() : "-",
+                            c ? c->GetEntry() : 0u,
+                            c ? bot->GetDistance(c) : 0.0f,
+                            c ? PullEngageDistance(bot, c) : 0.0f,
+                            sPlayerbotAIConfig.pullEngageDistance);
+                    }
+                }
                 return true;
             }
 
-            // 还没到 30 码/没视线 ⇒ 走过去（22 码外一点，避免贴脸）
             if (c)
-                MakeApproachPoint(bot, c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), out);
+                ApproachLivePullTarget(bot, c, out);
             else
                 return false;
             return true;

@@ -25,6 +25,8 @@ namespace
 
 bool WaitForAttackKeepSafeDistanceAction::Execute(Event& event)
 {  
+    if (ai->IsFollowingPlayerPull())
+        return false;
     Unit* primaryTarget = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
     Unit* target = primaryTarget;
     if (target)

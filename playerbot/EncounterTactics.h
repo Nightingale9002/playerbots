@@ -19,7 +19,7 @@ namespace encountertactics
 {
     inline Creature* ManualFocus(Player* bot)
     {
-        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->GetGroup()) return nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetMap() || !bot->GetGroup()) return nullptr;
         Unit* marked = bot->GetMap()->GetUnit(bot->GetGroup()->GetTargetIcon(7));
         if (!marked || marked->GetTypeId() != TYPEID_UNIT || !marked->IsAlive() || !marked->IsInWorld()
             || !marked->IsInMap(bot) || !bot->CanAttack(marked)

@@ -479,6 +479,7 @@ public:
     // Returns false if the target is alive, already has a pending request, or no rez spell resolves.
     static bool SendResurrectRequest(Player* summoner, Player* target, uint32 mapId, float x, float y, float z);
     Unit* GetFollowTarget();
+    bool IsFollowingPlayerPull() const { return !m_playerPullFollowTank.IsEmpty(); }
     std::string GetDefaultMovementStrategy();
     void EnsureDefaultMovementStrategy(Player* requester = nullptr);
 	std::string HandleRemoteCommand(std::string command);
@@ -841,6 +842,7 @@ private:
     void UpdateFaceTarget(uint32 elapsed, bool minimal);
     // [进本跟随 2026-10-17 站长口径] bot 在副本门口(<=10码)时跟着真人 master 一起进本；状态驱动+限流。
     void CheckInstanceFollow();
+    void UpdatePlayerPullFollow();
     // [tank-wait 2026-10-18 站长口径] "如果有人掉队 T 不应该继续往前走"：
     //   队伍里有人掉队时坦克停下原地等（判定/超时/提示见实现）。
     bool ShouldTankWaitForGroup();
@@ -892,6 +894,7 @@ protected:
     uint32 m_manualInnervateMap = 0;
     uint32 m_manualInnervateInstance = 0;
     bool m_manualInnervateInCombat = false;
+    ObjectGuid m_playerPullFollowTank;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
     std::atomic<uint32> autoAttackGroup{0};

@@ -356,6 +356,7 @@ void PullStrategy::ClearManualPull()
     manualPullTarget.Clear();
     manualPullAt = 0;
     manualPullRequester.Clear();
+    acceptedPlayerPull = false;
     manualPullSpline = 0;
     openingMode = OpeningMode::Automatic;
 }
@@ -367,6 +368,11 @@ bool PullStrategy::IsManualPullTarget(Unit* target) const
         && time(0) - manualPullAt < (HasPendingManualPull() ? ManualPullTimeout : GetMaxPullTime())
         && ai->IsTank(bot) && bot->IsAlive()
         && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
+}
+
+bool PullStrategy::HasAcceptedPlayerPull() const
+{
+    return acceptedPlayerPull && IsManualPullTarget(GetTarget());
 }
 
 char const* PullStrategy::GetManualPullFailure() const
@@ -457,6 +463,7 @@ void PullStrategy::OnPullStarted()
 void PullStrategy::OnPullEnded()
 {
     if (pendingToStart) ClearManualPull();
+    acceptedPlayerPull = false;
     openingMode = OpeningMode::Automatic;
     ClearFeedback();
     AiObjectContext* context = ai->GetAiObjectContext();
@@ -487,6 +494,8 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
     time_t const started = pullStartTime;
     SetTarget(target);
     pendingToStart = true;
+    if (target && !manualPullRequester.IsEmpty())
+        acceptedPlayerPull = true;
     if(resetTime)
     {
         pullStartTime = time(0);

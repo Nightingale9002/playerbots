@@ -80,7 +80,12 @@ namespace ai
         {
             return openingMode == OpeningMode::Ranged && manualPullRequester && IsManualPullTarget(target);
         }
+        bool IsPlayerPushTarget(Unit* target) const
+        {
+            return openingMode == OpeningMode::Push && manualPullRequester && IsManualPullTarget(target);
+        }
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
+        bool HasAcceptedPlayerPull() const;
         char const* GetManualPullFailure() const;
         void ReportManualPullFailure(char const* reason) const;
         void SetManualPullMovement(uint32 spline) { manualPullSpline = spline; }
@@ -123,6 +128,7 @@ namespace ai
         ObjectGuid manualPullTarget;
         time_t manualPullAt = 0;
         ObjectGuid manualPullRequester;
+        bool acceptedPlayerPull = false;
         uint32 manualPullSpline = 0;
         OpeningMode openingMode = OpeningMode::Automatic;
     };

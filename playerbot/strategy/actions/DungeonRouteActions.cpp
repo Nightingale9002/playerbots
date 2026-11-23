@@ -588,7 +588,7 @@ bool DungeonRouteMoveAction::Execute(Event& event)
             if (dungeonroute::EvalPatrolWindow(bot, map, *route, evalOrd, waveC, pt) && pt.fresh)
                 LogPatrolTick(bot, evalOrd, pt);
         }
-        if (atPull)
+        if (atPull && !target.approachingPullRange)
             return false;    // 已到位 ⇒ 交给 DungeonRoutePullAction
     }
 
@@ -661,7 +661,7 @@ bool DungeonRouteMoveAction::Execute(Event& event)
 
     // [2026-11-02 站长口径] **远程起手 → 立刻退到卡视野点**（详细说明见下方 DungeonPullStance()）。
     //   只在脱战做；进战后完全让路。返回 true = 本 tick 的移动/起手已处理。
-    if (!bot->IsInCombat() && !dungeonroute::IsLandmarkTarget(bot, *route, map, target) &&
+    if (!bot->IsInCombat() && !target.approachingPullRange && !dungeonroute::IsLandmarkTarget(bot, *route, map, target) &&
         !dungeonroute::StageKindIs(bot, "talk_npc") && !dungeonroute::StageKindIs(bot, "interact_go"))
     {
         // [2026-11-03 站长口径] talk_npc / interact_go 阶段**不进远程起手链**：
@@ -1071,6 +1071,8 @@ bool DungeonRoutePullAction::Execute(Event& event)
         dbgReason("no_target_or_no_pullpoint");
         return false;
     }
+    if (target.approachingPullRange)
+        return false;
 
     // [2026-11-02 站长口径] **路标不是拉怪目标**：FindTargetNearest 在现场没有活怪时会拿 boss 刷点/
     //   入场点当路标（guid=0 / boss 但没活怪，例：553 `[MOVETGT] ord=0 guid=5530002 boss=1 dist=359.8`）。

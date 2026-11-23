@@ -37,7 +37,7 @@ namespace ai
             std::string rti = AI_VALUE(std::string, type);
             int index = GetRtiIndex(rti);
 
-            if (index == -1)
+            if (index == -1 || (index == GetRtiIndex("skull") && !bot->IsInCombat()))
                 return ObjectGuid();
 
             ObjectGuid guid = group->GetTargetIcon(index);
