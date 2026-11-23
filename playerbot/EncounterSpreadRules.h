@@ -204,11 +204,11 @@ namespace ai { namespace spread {
         } while(rows->NextRow());
 
         // Kargath shares the Curator seat solver around the prescribed fight point.
-        // His tank uses the separate arena movement so it can keep facing him.
+        // Arena movement puts the tank opposite the reinforcement corridor.
         Profile kargath;
         kargath.center = {ai::kargath::BossX, ai::kargath::BossY, ai::kargath::BossZ};
         kargath.centerSet = true;
-        kargath.tankBearing = ai::kargath::BossOrientation;
+        kargath.tankBearing = ai::kargath::TankBearing;
         kargath.geometry.distanceMode = true;
         kargath.geometry.radiusMin = 10.0f;
         kargath.geometry.radiusMax = 20.0f;

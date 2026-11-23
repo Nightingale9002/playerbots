@@ -1,6 +1,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/KargathArena.h"
+#include "AI/BaseAI/UnitAI.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/JanalaiSlows.h"
 #include "playerbot/AkilzonTactics.h"
@@ -1247,6 +1248,8 @@ static void UpdateKargathTankPosition(PlayerbotAI* ai)
     if (!bot->IsAlive() || !PlayerbotAI::IsTank(bot) || !ai->CanMove() || !ai->CanMoveDuringFsmCast()) return;
     Unit* boss = ActiveBoss(bot);
     if (!boss || boss->GetVictim() != bot) return;
+    if (boss->AI() && boss->AI()->GetCombatScriptStatus()) return;
+    if (IsRescueTarget(bot, bot->GetVictim())) return;
 
     auto& motion = *bot->GetMotionMaster();
     MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
@@ -1254,13 +1257,21 @@ static void UpdateKargathTankPosition(PlayerbotAI* ai)
 
     auto const bounds = Bounds(bot);
     if (!bounds || !bounds->hasBounds) return;
-    // Match the native melee chase offset on the boss's facing side of the point.
+    // Keep the boss between the tank's melee position and the reinforcement corridor.
     float x, y, z;
     TankPoint(bot, boss, x, y, z);
     if (bossarena::Dist2d(bot->GetPositionX(), bot->GetPositionY(), x, y) <= 0.75f)
     {
-        if (motion.HoldBotPosition(MovementOwner::Arena) && !bot->HasInArc(boss))
-            bot->SetFacingToObject(boss);
+        if (motion.HoldBotPosition(MovementOwner::Arena))
+        {
+            if (bot->HasInArcAt(bot->GetPositionX(), bot->GetPositionY(), CorridorBearing, boss))
+            {
+                if (std::abs(std::remainder(bot->GetOrientation() - CorridorBearing, 2.0f * ai::spread::Pi)) > 0.1f)
+                    bot->SetFacingTo(CorridorBearing);
+            }
+            else if (!bot->HasInArc(boss))
+                bot->SetFacingToObject(boss);
+        }
         return;
     }
 

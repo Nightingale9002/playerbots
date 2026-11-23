@@ -42,8 +42,8 @@ namespace ai::kargath
     {
         float const offset = 0.5f * boss->GetCombinedCombatReach(tank, true)
             + boss->GetObjectBoundingRadius() + tank->GetObjectBoundingRadius();
-        x = BossX + offset * std::cos(BossOrientation);
-        y = BossY + offset * std::sin(BossOrientation);
+        x = BossX + offset * std::cos(TankBearing);
+        y = BossY + offset * std::sin(TankBearing);
         z = BossZ;
         tank->UpdateAllowedPositionZ(x, y, z);
     }
