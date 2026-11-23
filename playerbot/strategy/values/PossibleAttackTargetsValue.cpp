@@ -12,12 +12,15 @@
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
 #include "PossibleTargetsValue.h"
 
 #include "playerbot/ServerFacade.h"
 #include "playerbot/WorldPosition.h"
 #include "playerbot/DungeonRoute.h"
 #include "AI/BaseAI/UnitAI.h"
+#include "playerbot/strategy/actions/MovementActions.h"
+#include "Spells/SpellMgr.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -1300,12 +1303,21 @@ namespace
 {
     std::vector<uint32> StarControlSpells(Player* player)
     {
+        std::vector<uint32> roots;
         switch (player->getClass())
         {
-            case CLASS_WARLOCK: return {18647, 710, 6215, 6213, 5782};
-            case CLASS_PRIEST: return {10955, 9485, 9484};
-            default: return dungeonroute::CcSpellsFor(player);
+            case CLASS_WARLOCK: roots = {18647, 6215}; break;
+            case CLASS_PRIEST: roots = {10955}; break;
+            case CLASS_HUNTER: roots = {14311}; break; // Freezing Trap immobilizes the mark.
+            case CLASS_SHAMAN: break; // Earthbind slows and does not keep the mark controlled.
+            default: roots = dungeonroute::CcSpellsFor(player); break;
         }
+        std::vector<uint32> known;
+        for (uint32 root : roots)
+            for (uint32 spell = root; spell; spell = sSpellMgr.GetPrevSpellInChain(spell))
+                if (player->HasSpell(spell) && std::find(known.begin(), known.end(), spell) == known.end())
+                    known.push_back(spell);
+        return known;
     }
 
     bool CanControlStarWith(Player* player, Unit* target, uint32 id)
@@ -1359,9 +1371,51 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
                 return member == bot;
     }
 
+    if (bot->IsNonMeleeSpellCasted(true, false, true))
+        return false;
+
+    bool needsPosition = false;
     for (uint32 id : StarControlSpells(bot))
-        if (CanControlStarWith(bot, target, id) && ai->CanCastSpell(id, target, EFFECT_MASK_ALL)
-            && ai->CastSpell(id, target)) return true;
+    {
+        if (!CanControlStarWith(bot, target, id))
+            continue;
+        if (bot->getClass() == CLASS_HUNTER)
+        {
+            // Freezing Trap is cast at the hunter's feet.
+            if (!ai->CanCastSpell(id, bot, EFFECT_MASK_ALL))
+                continue;
+            if (bot->GetDistance(target) > sPlayerbotAIConfig.contactDistance ||
+                !bot->IsWithinLOSInMap(target, true))
+            {
+                needsPosition = true;
+                continue;
+            }
+            if (ai->CastSpell(id, bot))
+                return true;
+            continue;
+        }
+        SpellCastResult reason = SPELL_CAST_OK;
+        if (ai->CanCastSpell(id, target, EFFECT_MASK_ALL, true, nullptr, false, false, false, &reason)
+            && ai->CastSpell(id, target))
+            return true;
+        needsPosition |= reason == SPELL_FAILED_OUT_OF_RANGE || reason == SPELL_FAILED_LINE_OF_SIGHT;
+    }
+
+    // Reuse normal safe-position movement. Mark protection still applies to
+    // attacks and casts while the controller repositions.
+    if (needsPosition && ai->CanMove() && !ai->HasStrategy("stay", ai->GetState()) &&
+        !ai::spread::OwnsPosition(bot) && !partypos::TankWallAssigned(bot) &&
+        bot->IsWithinDistInMap(target, sPlayerbotAIConfig.sightDistance) && CanReachTarget(target, bot, false))
+    {
+        class ReachStarAction : public MovementAction
+        {
+        public:
+            explicit ReachStarAction(PlayerbotAI* ai) : MovementAction(ai, "reach star control") {}
+            using MovementAction::MoveNear;
+        } move(ai);
+        float const range = bot->getClass() == CLASS_HUNTER ? 0.0f : ai->GetRange("follow");
+        return move.MoveNear(target, range);
+    }
     return false;
 }
 

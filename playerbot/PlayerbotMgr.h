@@ -60,6 +60,7 @@ public:
 #endif
 
     std::list<std::string> HandleGroup(Player* master, const std::string param, AccountTypes security);
+    std::list<std::string> HandleAutoAttack(Player* master, const std::string param, AccountTypes security);
 
     // [.bot 命令闸门 2026-10-17 站长口径] 非 GM 玩家的 bot 命令统一闸门（黑名单 / 白名单 / 目标归属 / 审计日志）。
     //   from == nullptr（控制台 CLI）或 security >= SEC_GAMEMASTER ⇒ 直接放行。

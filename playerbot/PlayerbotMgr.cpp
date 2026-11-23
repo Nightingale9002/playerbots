@@ -55,6 +55,7 @@ PlayerbotHolder::PlayerbotHolder() : PlayerbotAIBase()
     m_holderHandlers["rl"] = &PlayerbotHolder::HandleRaidLeader;
     m_holderHandlers["create"] = &PlayerbotHolder::HandleCreate;
     m_holderHandlers["group"] = &PlayerbotHolder::HandleGroup;
+    m_holderHandlers["autoattack"] = &PlayerbotHolder::HandleAutoAttack;
 #ifdef GenerateBotTests
     m_holderHandlers["runtest"] = &PlayerbotHolder::HandleRunTest;
 #endif
@@ -733,7 +734,7 @@ std::list<std::string> PlayerbotHolder::HandlePlayerbotCommand(const std::string
             continue;
 
         // [.bot 命令闸门 2026-10-17] holder 级子命令（list/help/p/g/r/self/spoof/create/group/…）也过闸门
-        if (!CheckPlayerBotCommand(master, useSecurity, gatedCommand, "", ObjectGuid()))
+        if (command != "autoattack" && !CheckPlayerBotCommand(master, useSecurity, gatedCommand, "", ObjectGuid()))
             return messages;
 
         messages = (this->*handler)(master, param, useSecurity);
@@ -2445,6 +2446,30 @@ std::list<std::string> PlayerbotHolder::HandleCreate(Player* master, const std::
     return messages;
 }
 
+std::list<std::string> PlayerbotHolder::HandleAutoAttack(Player* master, const std::string param, AccountTypes security)
+{
+    Group* group = master ? master->GetGroup() : nullptr;
+    if (!group)
+        return {"自动攻击命令需要先组队。"};
+
+    bool const enabled = param.empty() || param == "on";
+    if (!enabled && param != "off")
+        return {"用法：.bot autoattack [on|off]"};
+
+    uint32 count = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (!member || member->isRealPlayer() || !member->GetPlayerbotAI())
+            continue;
+        if (!CheckPlayerBotCommand(master, security, "autoattack", member->GetName(), member->GetObjectGuid()))
+            continue;
+        member->GetPlayerbotAI()->SetAutoAttackGroup(enabled ? group->GetId() : 0);
+        ++count;
+    }
+    return {"队伍 BOT 自动攻击已" + std::string(enabled ? "开启" : "关闭") + "（" + std::to_string(count) + " 名）"};
+}
+
 std::list<std::string> PlayerbotHolder::HandleGroup(Player* master, const std::string param, AccountTypes security)
 {
     std::list<std::string> messages;
@@ -3124,6 +3149,7 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear; higher numbers are killed first)\nWithout argument = show the selected target's current rank"},
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},
+        {"autoattack", "Toggle proactive attacks by bots in your group.\nUsage: .bot autoattack [on|off]"},
         {"create", "Create a new bot character.\nUsage: .(rnd)bot create level=<n> class=<class> race=<race>"},
         {"spoof", "Spoof as another bot for command routing.\nUsage: .(rnd)bot spoof <botname>"},
         {"runtest", "Run bot tests.\nUsage: .rndbot runtest <testnamepart> [count]"},

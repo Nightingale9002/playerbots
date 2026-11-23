@@ -3,6 +3,7 @@
 #include "playerbot/BehaviorAudit.h"
 #include "AttackAction.h"
 #include "MotionGenerators/MovementGenerator.h"
+#include "Tools/Formulas.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "playerbot/LootObjectStack.h"
 #include "playerbot/ServerFacade.h"
@@ -40,11 +41,8 @@ bool AttackMyTargetAction::Execute(Event& event)
         const ObjectGuid guid = requester->GetSelectionGuid();
         if (guid)
         {
-            if (Attack(requester, ai->GetUnit(guid)))
-            {
-                SET_AI_VALUE(ObjectGuid, "attack target", guid);
+            if (AttackOrdered(requester, ai->GetUnit(guid)))
                 return true;
-            }
         }
         else if (verbose)
         {
@@ -62,11 +60,8 @@ bool AttackRTITargetAction::Execute(Event& event)
 
     if (rtiTarget && rtiTarget->IsInWorld() && rtiTarget->GetMapId() == bot->GetMapId())
     {
-        if (Attack(requester, rtiTarget))
-        {
-            SET_AI_VALUE(ObjectGuid, "attack target", rtiTarget->GetObjectGuid());
+        if (AttackOrdered(requester, rtiTarget))
             return true;
-        }
     }
     else
     {
@@ -86,7 +81,15 @@ bool AttackRTITargetAction::isUseful()
     return !ai->ContainsStrategy(STRATEGY_TYPE_HEAL) || ai->HasStrategy("offdps", BotState::BOT_STATE_COMBAT);
 }
 
-bool AttackAction::Attack(Player* requester, Unit* target)
+bool AttackAction::AttackOrdered(Player* requester, Unit* target)
+{
+    if (!isPossible() || !target || !ai->IsSafe(target) || !bot->CanAttack(target))
+        return false;
+
+    return Attack(requester, target, true);
+}
+
+bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 {
     if (Unit* focus = ai::dpsfsm::CuratorFocusTarget(bot)) target = focus;
     if (target && target->GetMapId() == 532 && target->GetEntry() == 17167
@@ -113,7 +116,7 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         ai->TracePullAdmission("attack-preparation-blocked", target, int(preparationBlocked), admissionCall);
         if (preparationBlocked)
             return false;
-        if (bot->IsMounted() && (sServerFacade.GetDistance2d(bot, target) < 40.0f || bot->IsFlying()))
+        if (bot->IsMounted() && (ordered || sServerFacade.GetDistance2d(bot, target) < 40.0f || bot->IsFlying()))
         {
             ai->Unmount();
             
@@ -163,6 +166,8 @@ bool AttackAction::Attack(Player* requester, Unit* target)
         //   值本身有三重限制（同图同实例 / 60 码内 / 约 2 秒缓存），超出范围一律返回可达，
         //   所以这条门禁只在"近处的目标确实没有可行路径"时生效，不会影响远处的正常赶路。
         //   放在这里（而不是 isUseful）是因为 current target 刚在几行前被设成本目标，值才对准它。
+        if (ordered && oldTarget != target)
+            context->GetValue<bool>("target reachable")->Reset();
         if (!AI_VALUE(bool, "target reachable"))
         {
             // [2026-10-24 诊断] "打不完的架"必须能看见：谁因为"够不着"拒绝攻击、目标在哪
@@ -323,14 +328,20 @@ bool AttackAction::Attack(Player* requester, Unit* target)
 
             ai->PlayAttackEmote(1);
             ai->TracePullAdmission("unit-attack-before", target, -1, admissionCall);
-            result = bot->Attack(target, !ai->IsRanged(bot) || (sServerFacade.GetDistance2d(bot, target) < 5.0f));
+            bool const melee = !ai->IsRanged(bot) || sServerFacade.GetDistance2d(bot, target) < 5.0f;
+            result = bot->Attack(target, melee) || (ordered && bot->GetVictim() == target);
             ai->TracePullAdmission("unit-attack-after", target, int(result), admissionCall);
         }
 
         if (result)
         {
+            if (ordered)
+                SET_AI_VALUE(ObjectGuid, "attack target", target->GetObjectGuid());
+
             // Force change combat state to have a faster reaction time
             ai->OnCombatStarted();
+            if (ordered && !isWaitingForAttack && ai->CanMove() && !bot->IsMounted())
+                ai->DoSpecificAction(ai->IsRanged(bot) ? "reach spell" : "reach melee", Event(), true);
         }
 
         return result;
@@ -375,7 +386,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
-    if (target && (target->GetTypeId() != TYPEID_UNIT || target->IsTrivialForTarget(bot)
+    if (target && (target->GetTypeId() != TYPEID_UNIT ||
+        MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
     if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::CuratorBurnPhase(bot, target)) return false;

@@ -13,9 +13,10 @@ namespace ai
     public:
         virtual bool Execute(Event& event) override;
         virtual bool isPossible() override { return !bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST); }; //Override movement stay.
+        bool AttackOrdered(Player* requester, Unit* target);
 
     protected:
-        bool Attack(Player* requester, Unit* target);
+        bool Attack(Player* requester, Unit* target, bool ordered = false);
         bool PetAttack(Player* requester, Unit* target);
         bool IsTargetValid(Player* requester, Unit* target);
 

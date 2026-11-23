@@ -445,6 +445,7 @@ public:
     uint64 GetPullAdmissionTraceId() const { return m_simExecutingTraceId; }
     uint64 TracePullAdmission(char const* event, Unit* target = nullptr, int result = -1, uint64 call = 0);
     void HandleCommands();
+    void SetAutoAttackGroup(uint32 groupId) { autoAttackGroup.store(groupId); }
 private:
     std::mutex m_simActionMutex;
     std::string m_simPendingAction;
@@ -893,6 +894,9 @@ protected:
     bool m_manualInnervateInCombat = false;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
+    std::atomic<uint32> autoAttackGroup{0};
+    time_t nextAutoAttackScan = 0;
+    bool TryAutoAttack();
     time_t nextFixedGearCheck = 0;
 
     time_t scenarioPreparationUntil = 0;

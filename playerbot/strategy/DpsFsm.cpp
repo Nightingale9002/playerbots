@@ -29,6 +29,7 @@
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
+#include "playerbot/BossHealingThreat.h"
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 #include "playerbot/CuratorBurstPolicy.h"
@@ -13778,6 +13779,19 @@ namespace ai
 
     // 单目标治疗：预读 + rank 降级 + 记 pending。返回 true = 本 tick 出了手。
     //   `targetPct` = 这个目标的治疗阈值（主坦比团队更保守）；`hpGoalPct` = 治到多少算够。
+    static bool HealWithoutHealthThreshold(PlayerbotAI* ai, Player* bot)
+    {
+        if (!PartyInCombat(bot, false))
+            return false;
+
+        auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
+        return std::none_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
+        {
+            Creature* enemy = ai->GetCreature(guid);
+            return enemy && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy);
+        });
+    }
+
     static bool HealOneTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                               HealTgt const& h, double targetPct, double hpGoalPct, bool lowMana,
                               State st)
@@ -14485,8 +14499,9 @@ namespace ai
         bool const lowMana = s.power < lowManaPct;
         double const emergencyHp = TP(m, "emergency_hp", 35.0);
         double const nsHp = TP(m, "hot_ns_hp", 20.0);
-        double const tankPct = TP(m, "heal_tank_target", 85.0);
-        double const raidPct = TP(m, "heal_target", 80.0);
+        bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
+        double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
+        double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);
 
         // 最危险的目标（救急用）
@@ -14933,9 +14948,10 @@ namespace ai
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
         double const emergencyHp = TP(m, "emergency_hp", 35.0);
-        double const tankPct = TP(m, "heal_tank_target", 85.0);
-        double const raidPct = TP(m, "heal_target", 80.0);
-        double const goalPct = TP(m, "heal_cap", 90.0);
+        bool const noHealthThreshold = HealWithoutHealthThreshold(ai, s.bot);
+        double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
+        double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
+        double const goalPct = noHealthThreshold ? 100.0 : TP(m, "heal_cap", 90.0);
 
         if (list.empty())
         {

@@ -192,7 +192,7 @@ bool PullRequestAction::Execute(Event& event)
     bool const manual = event.getOwner() && event.getOwner()->isRealPlayer()
         && (ranged || push || source == "do");
     bool const manualTank = manual && ai->IsTank(bot);
-    if (manual && (push || ranged) && !manualTank)
+    if (manual && (push || ranged) && !manualTank && !PullFallsBackToAttack(ai))
         return false;
     struct CommandReply
     {
@@ -238,18 +238,13 @@ bool PullRequestAction::Execute(Event& event)
             PullEndAction end(ai);
             end.Execute(event);
         }
-        class PullAttack : public AttackAction
-        {
-        public:
-            explicit PullAttack(PlayerbotAI* ai) : AttackAction(ai, "pull as attack") { MakeVerbose(false); }
-            using AttackAction::Attack;
-        } attack(ai);
-        if (!attack.isPossible() || !attack.Attack(requester, target))
+        AttackAction attack(ai, "pull as attack");
+        attack.MakeVerbose(false);
+        if (!attack.AttackOrdered(requester, target))
         {
             reply("未能发起普通攻击：攻击条件未满足，请检查目标和自身状态。");
             return false;
         }
-        SET_AI_VALUE(ObjectGuid, "attack target", target->GetObjectGuid());
         return true;
     }
 

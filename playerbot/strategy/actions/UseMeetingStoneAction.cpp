@@ -539,7 +539,14 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                     {
                         Player* source = sObjectAccessor.FindPlayer(summonerGuid);
                         if (!PlayerbotAI::SendResurrectRequest(source, p, mapId, x, y, z))
+                        {
                             SummonDiag(p, source, "request", "resurrect-blocked-or-pending");
+                            return;
+                        }
+                        // Summon already runs on the target's owner thread. A
+                        // dead bot does not need to wait for its event engine.
+                        if (p->GetPlayerbotAI() && !p->isRealPlayer())
+                            p->ResurrectUsingRequestDataInit();
                     });
                     SummonDiag(bot, requester, "teleport", "queued-resurrect-request");
                     if (ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT))

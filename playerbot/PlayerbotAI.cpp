@@ -68,6 +68,8 @@
 #include "strategy/ItemVisitors.h"
 #include "strategy/values/LootValues.h"
 #include "strategy/values/AttackersValue.h"
+#include "strategy/values/PossibleAttackTargetsValue.h"
+#include "strategy/actions/AttackAction.h"
 #include "Entities/Transports.h"
 #include "Guilds/GuildMgr.h"
 #include "Chat/ChannelMgr.h"
@@ -3526,6 +3528,52 @@ void PlayerbotAI::ChangeEngine(BotState type)
 }
 
 
+bool PlayerbotAI::TryAutoAttack()
+{
+    uint32 groupId = autoAttackGroup.load();
+    if (!groupId)
+        return false;
+    Group* group = bot->GetGroup();
+    if (!group || group->GetId() != groupId)
+    {
+        autoAttackGroup.compare_exchange_strong(groupId, 0);
+        return false;
+    }
+
+    if (!IsStateActive(BotState::BOT_STATE_NON_COMBAT) || !bot->IsAlive() || bot->IsInCombat() ||
+        bot->GetVictim() || bot->IsMounted() || !CanMove() ||
+        HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) ||
+        (IsHeal(bot) && !HasStrategy("offdps", BotState::BOT_STATE_COMBAT)))
+        return false;
+
+    if (PullStrategy* pull = PullStrategy::Get(this); pull && pull->HasTarget())
+        return false;
+    time_t const now = time(nullptr);
+    if (now < nextAutoAttackScan)
+        return false;
+    nextAutoAttackScan = now + 1;
+
+    Unit* closest = nullptr;
+    float closestDistance = sPlayerbotAIConfig.sightDistance;
+    for (ObjectGuid guid : aiObjectContext->GetValue<std::list<ObjectGuid>>("possible targets")->Get())
+    {
+        Unit* target = GetUnit(guid);
+        if (!target || !IsSafe(target) || target->GetTypeId() != TYPEID_UNIT ||
+            static_cast<Creature*>(target)->IsCivilian() || !bot->CanAttackOnSight(target) ||
+            target->IsCrowdControlled() || !PossibleAttackTargetsValue::AllowsTarget(target, bot))
+            continue;
+        float const distance = bot->GetDistance(target);
+        if (distance >= closestDistance || distance > bot->GetAttackDistance(target) ||
+            !bot->IsWithinLOSInMap(target, true) || AttackAction::WaitingForTankThreat(this, bot, target) ||
+            !PossibleAttackTargetsValue::CanReachTarget(target, bot))
+            continue;
+        closestDistance = distance;
+        closest = target;
+    }
+    AttackAction attack(this, "autoattack");
+    return closest && attack.AttackOrdered(GetMaster(), closest);
+}
+
 void PlayerbotAI::DoNextAction(bool min)
 {
     if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
@@ -3552,6 +3600,9 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 
     bool minimal = !AllowActivity();
+
+    if (!min && !minimal && TryAutoAttack())
+        return;
 
     if (bot->GetMapId() == 568 && ai::encounterposition::mechanics::TryNalorakkTankSwap(this))
         return;
