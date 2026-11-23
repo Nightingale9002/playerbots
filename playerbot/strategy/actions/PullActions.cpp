@@ -16,6 +16,13 @@ using namespace ai;
 
 namespace
 {
+    // [2026-11-23 站长口径] **开怪距离整体压低 2 码**。
+    //   熊的 `faerie fire (feral)` 上限贴着"安全拉怪距离"，站在上限上时一旦附近找不到
+    //   合法落点就会原地重试（"寻路过去然后停下"）。与其在边界上碰运气，不如统一提前
+    //   2 码进入射程：预检阈值 = `maxRange - 2`，落点上限也提前 2 码，两边同一口径。
+    //   需要更贴身/更远时只改这一个常量（1.0 / 3.0）即可。
+    constexpr float kPullRangeShorten = 2.0f;
+
     bool PullFallsBackToAttack(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -39,9 +46,12 @@ namespace
             //   战斗接触距离后的间隙**"。于是每条腿都有一段 1.5~3 码的带子：核心允许施法、
             //   这里却判"还得走近"。熊的起手 FFF 上限本来就贴着 30 码，一旦附近找不到
             //   ≤ `max-0.75` 的合法点（楼梯/门口/pullback 挡），bot 就**站在原地一直重试**，
-            //   直到 45 秒超时——正是"寻路过去、然后停下"。改成与核心同口径（间隙）。
+            //   直到 45 秒超时——正是"寻路过去、然后停下"。改成与核心同口径（间隙），
+            //   并按站长口径再提前 2 码进入射程。
+            float const effective = maximum > kPullRangeShorten + 0.5f
+                ? maximum - kPullRangeShorten : maximum;
             float const gap = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
-            return gap > maximum || (minimum > 0.0f && gap < minimum);
+            return gap > effective || (minimum > 0.0f && gap < minimum);
         }
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
@@ -50,8 +60,10 @@ namespace
         if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum) || maximum <= 0.0f)
             return bot->GetDistance(target) > pull->GetRange();
 
+        float const effective = maximum > kPullRangeShorten + 0.5f
+            ? maximum - kPullRangeShorten : maximum;
         float const distance = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
-        return distance > maximum || (pull->HasPendingManualPull() && minimum > 0.0f
+        return distance > effective || (pull->HasPendingManualPull() && minimum > 0.0f
             && distance < minimum);
     }
 }
@@ -110,7 +122,9 @@ bool ReachPullAction::Execute(Event& event)
         return true;
     if (!partypos::FindNearestCombatPosition(bot, target,
         minimum > 0.0f ? minimum + bounds + 0.75f : 0.0f,
-        std::max(0.0f, maximum - 0.75f) + bounds, x, y, z, false,
+        // [2026-11-23 站长口径] 落点上限同样提前 2 码（与 `NeedsPullPosition` 同一常量）：
+        //   不站在射程边缘上，避免"到了但还是差一点点"→ 找位 → 再找位 的死循环。
+        std::max(0.0f, maximum - 0.75f - kPullRangeShorten) + bounds, x, y, z, false,
         pull->HasPendingManualPull(), admittedTarget, playerPull))
     {
         if (playerPull || (pull->HasPendingManualPull() && !explicitOpening))
