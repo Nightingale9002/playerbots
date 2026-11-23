@@ -220,11 +220,11 @@ namespace partypos
     //   ③ 墙边检测：某方向 3 码内被挡 ⇒ 该方向有墙（贴墙防击飞用）。
     inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ)
     {
-        if (!map)
+        if (!map || !MaNGOS::IsValidMapCoord(x, y, bz))
             return false;
 
         float ground = map->GetHeight(x, y, bz, true);
-        if (fabsf(ground - bz) > 3.0f)
+        if (!std::isfinite(ground) || ground <= INVALID_HEIGHT || fabsf(ground - bz) > 3.0f)
             return false;
 
         float zProbe = ground + 0.5f;

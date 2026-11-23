@@ -5,6 +5,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/VexallusTactics.h"
 #include "HazardsValue.h"
 
 // [crash-fix 2026-10-19] 召唤物扫描用（AnyUnfriendlyUnitInObjectRangeCheck / UnitListSearcher）
@@ -78,6 +79,8 @@ namespace
     float ActiveSelfAuraDamageRadius(Unit* enemy, SpellAuraHolder const& holder)
     {
         SpellEntry const* aura = holder.GetSpellProto();
+        if (vexallus::IsOverload(enemy, aura->Id))
+            return 0.0f;
         if (enemy->GetMapId() == 552 && (enemy->GetEntry() == 20880 || enemy->GetEntry() == 21594)
             && (aura->Id == 27987 || aura->Id == 38844))
             return 0.0f;

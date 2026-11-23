@@ -3,6 +3,7 @@
 #include "HazardsValue.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
+#include "playerbot/VexallusTactics.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
@@ -354,7 +355,7 @@ namespace hazard
 
     bool CastHazard(Player* bot, Unit* source, uint32 spell, float radius, Hazard& out)
     {
-        if (!bot || !source)
+        if (!bot || !source || vexallus::IsOverload(source, spell))
             return false;
         // 原 castavoid::AvoidanceRadius()：rule.radius + 移动余量 + bot 身位（+2.0 由 Reach 补）
         float const leeway = source->IsMoving() && !source->IsWalking() ? AOE_LEEWAY : 0.0f;
