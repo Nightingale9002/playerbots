@@ -1064,8 +1064,7 @@ namespace
         ItemPrototype const* proto = sObjectMgr.GetItemPrototype(uint32(entry));
         return proto && !(proto->Flags & ITEM_FLAG_DEPRECATED) && !proto->Duration &&
             proto->RequiredLevel <= DEFAULT_MAX_LEVEL && !proto->RequiredSkill
-            && !proto->RequiredSpell && !proto->RequiredHonorRank && !proto->RequiredCityRank
-            && !proto->RequiredReputationFaction;
+            && !proto->RequiredSpell && !proto->RequiredHonorRank && !proto->RequiredCityRank;
     }
 
     void RefreshFixedGearFromDb()

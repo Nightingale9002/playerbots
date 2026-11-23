@@ -2494,12 +2494,7 @@ INSERT IGNORE INTO `ai_playerbot_fixed_gear` (`phase`,`class`,`tab`,`slot`,`item
 
 -- 112 loadouts x 19 slots = 2128 rows
 
--- Earthwarden requires Cenarion Expedition reputation. Netherflame Belt's
--- creation spell depends on a recipe with no acquisition source in this realm.
-UPDATE `ai_playerbot_fixed_gear`
-SET `item_entry` = 28658, `item_name` = 'Terestian''s Stranglestaff'
-WHERE `phase` = 0 AND `class` = 11 AND `tab` = 3 AND `slot` = 15 AND `item_entry` = 29171;
-
+-- Netherflame Belt's creation spell depends on a recipe with no acquisition source in this realm.
 UPDATE `ai_playerbot_fixed_gear`
 SET `item_entry` = 28654, `item_name` = 'Malefic Girdle'
 WHERE `slot` = 5 AND `item_entry` = 30460;
@@ -5133,4 +5128,7 @@ UPDATE ai_playerbot_fixed_gear SET item_entry = 32660, item_name = 'Crystalforge
 WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 28749;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 34009, item_name = 'Hammer of Judgement'
 WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 30874;
+-- Phase-one bear tanks use Earthwarden, a Cenarion Expedition reputation reward.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29171, item_name = 'Earthwarden'
+WHERE phase = 0 AND class = 11 AND tab = 3 AND slot = 15 AND item_entry IN (28658, 31186);
 COMMIT;
