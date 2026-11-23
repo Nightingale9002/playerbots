@@ -15894,7 +15894,7 @@ namespace ai
         return !PalBuffUp(ai, bot, m, "righteous fury") || !PalAuraUp(ai, bot, m);
     }
 
-    // 防骑共用的圣印/审判判据：低蓝智慧，Boss正常蓝量十字军。
+    // 防骑共用的圣印/审判判据：所有目标默认智慧，低蓝保留智慧圣印回蓝。
     // Judgements are triggered effects, not learned spells. Check all TBC ranks.
     bool PalProtJudgementUp(Unit* target, bool wisdom)
     {
@@ -15908,24 +15908,25 @@ namespace ai
             || target->HasAura(20302) || target->HasAura(20303) || target->HasAura(27159);
     }
 
-    bool PalProtBossTarget(Snapshot& s)
-    {
-        return s.target && s.target->IsAlive() && s.target->GetTypeId() == TYPEID_UNIT
-            && sObjectMgr.IsEncounter(s.target->GetEntry(), s.target->GetMapId());
-    }
-
     // Preparation/upkeep and combat must agree on the seal, including a
-    // Crusader seal staged for judgement while the global cooldown expires.
+    // seal staged for judgement while the global cooldown expires.
+    // [2026-11-23 站长口径] **怪身上常挂审判、自己挂正义**：
+    //   不再只给 Boss 预铺审判。当前目标缺我们的审判 debuff 时，
+    //   只要审判已就绪（或已经切到智慧圣印在等 CD）就先挂智慧圣印；
+    //   正常蓝量审判后补正义，低蓝保留智慧圣印回蓝。
     char const* PalProtSeal(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (double(s.power) < TP(m, "prot_mana_low", 25.0))
             return SpellId(ai, s.bot, m, "seal of wisdom", false)
                 ? "seal of wisdom" : "seal of righteousness";
-        if (PalProtBossTarget(s) && !PalProtJudgementUp(s.target, false)
-            && SpellId(ai, s.bot, m, "seal of the crusader", false)
-            && (PalBuffUp(ai, s.bot, m, "seal of the crusader")
+        char const* const judgeSeal = "seal of wisdom";
+        bool const missingJudge = s.target && s.target->IsAlive()
+            && !PalProtJudgementUp(s.target, true);
+        if (missingJudge
+            && SpellId(ai, s.bot, m, judgeSeal, false)
+            && (PalBuffUp(ai, s.bot, m, judgeSeal)
                 || Ready(s.bot, SpellId(ai, s.bot, m, "judgement", false))))
-            return "seal of the crusader";
+            return judgeSeal;
         return "seal of righteousness";
     }
 
@@ -16019,15 +16020,14 @@ namespace ai
             }
         }
 
-        bool const boss = PalProtBossTarget(s);
         char const* const seal = PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
             return true;
-        // Put the required debuff up before spending GCDs on optional damage.
-        // Melee refreshes our judgement; Wisdom need not be consumed repeatedly.
-        bool const utilityJudgement = boss || lowMana;
-        char const* const judgeSeal = lowMana ? "seal of wisdom" : "seal of the crusader";
-        if (utilityJudgement && !PalProtJudgementUp(s.target, lowMana)
+        // [2026-11-23 站长口径] **怪身上常挂审判**（不再只对 Boss/低蓝）：
+        //   目标缺智慧审判 ⇒ 先切智慧圣印，
+        //   下一手审判；正常蓝量挂上后补正义，低蓝保留智慧回蓝。
+        char const* const judgeSeal = "seal of wisdom";
+        if (s.target && s.target->IsAlive() && !PalProtJudgementUp(s.target, true)
             && PalBuffUp(ai, s.bot, m, judgeSeal)
             && CastFirst(ai, m, s, { "judgement" }))
             return true;
