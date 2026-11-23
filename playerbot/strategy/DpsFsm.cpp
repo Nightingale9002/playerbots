@@ -2835,7 +2835,11 @@ namespace
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
             }
-        if (damage) return hits >= 2;
+        // Protection uses Consecration for single-target threat as well. Keep
+        // the full footprint scan above: CC and threat guards still apply.
+        bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
+            && ai->IsTank(bot) && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573;
+        if (damage) return hits >= (tankConsecration ? 1u : 2u);
         return false;
     }
 
