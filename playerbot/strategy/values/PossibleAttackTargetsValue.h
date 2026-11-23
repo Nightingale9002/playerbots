@@ -67,6 +67,10 @@ namespace ai
         static int32 PriorityRankOf(Unit* target);
         static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target);
         static bool AllowsTarget(Unit* target, Player* bot);
+        // [2026-11-23 站长口径] "有人明确点名"：真人摆的骷髅标记（playerSet=true）
+        //   或人工表 priority>=5。用于把**还没接战**的目标放进候选、并只对这类目标
+        //   豁免"坦克没仇恨就不许打"（11-20 拆分口径的窄例外，见 WaitingForTankThreat）。
+        static bool IsOrderedFocus(Unit* target, Player* bot);
         static bool NoThreatWait(Unit* target);
         static bool SetPriorityRank(uint32 entry, int32 priority, char const* source = "gm");
         static bool SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore);

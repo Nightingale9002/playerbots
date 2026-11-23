@@ -661,6 +661,13 @@ namespace ai
             if (!bot->HasMana())
                 return false;
 
+            // [2026-11-23 站长口径] **喝水不再依赖背包**：`PlayerbotAI::HasCheat(item)` 对
+            //   `BotCheatMask::item` 恒真（见 `PlayerbotAI::HasCheat()`），所以这条"魔法点心"
+            //   通道对所有 bot 常开，不需要背包里有水、也不受 conf/`/w cheat` 影响。
+            //   本轮修的是"喝不起来"：喝水光环**不能用 CastSpell 上**（核心施法会先站起，
+            //   而食物/饮水光环带 `AURA_INTERRUPT_FLAG_STANDING_CANCELS` ⇒ 一放就掉）。
+            //   改成 `ai->AddAura()`（与同函数"边喝边吃"的上法一致），光环再按真人规则
+            //   （移动/站起/受击）被打断。
             if (ai->HasCheat(BotCheatMask::item))
             {
                 if (bot->IsNonMeleeSpellCasted(true))
@@ -687,8 +694,11 @@ namespace ai
 
                 ai->Unmount();
 
-                if (bot->CastSpell(bot, 24355, uint32(TRIGGERED_NONE)) != SPELL_CAST_OK)
-                    return false;
+                // [2026-11-23] 先坐下再上光环，**不要用 CastSpell**（施法会把 bot 站起来，
+                //   而饮水光环带"站起即取消"标记 ⇒ 施法成功也立刻掉）。
+                if (!bot->IsStandState())
+                    bot->SetStandState(UNIT_STAND_STATE_SIT);
+                ai->AddAura(bot, 24355);
                 SetDuration(drinkDuration);
                 bot->RemoveSpellCooldown(*pSpellInfo);
 
@@ -734,6 +744,10 @@ namespace ai
             if (sServerFacade.IsInCombat(bot))
                 return false;
 
+            // [2026-11-23 站长口径] 同 `DrinkAction`：走"魔法点心"通道（24005），
+            //   不依赖背包；并且**不能再 `addUnitState(UNIT_STAND_STATE_SIT)`**
+            //   （UNIT_STAND_STATE_SIT=1 在这里等于 `UNIT_STAT_MELEE_ATTACKING`），
+            //   必须 `SetStandState()` 才真的坐下；上光环同样改 `AddAura`，否则一施法就站起。
             if (ai->HasCheat(BotCheatMask::item))
             {
                 if (bot->IsNonMeleeSpellCasted(true))
@@ -754,7 +768,8 @@ namespace ai
                     return false;
                 }
 
-                bot->addUnitState(UNIT_STAND_STATE_SIT);
+                if (!bot->IsStandState())
+                    bot->SetStandState(UNIT_STAND_STATE_SIT);
                 ai->InterruptSpell();
 
                 float eatDuration = AI_VALUE(float, "eat duration");
@@ -765,7 +780,7 @@ namespace ai
 
                 ai->Unmount();
 
-                ai->CastSpell(24005, bot);
+                ai->AddAura(bot, 24005);
                 SetDuration(eatDuration);
                 bot->RemoveSpellCooldown(*pSpellInfo);
 

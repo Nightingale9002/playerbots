@@ -6,6 +6,23 @@
 
 using namespace ai;
 
+// [2026-11-23 站长口径] 仇恨门命中后的"**原地待命**"原语。
+//   病根：这里每 tick 都重新 `GetBestPoint()`，而它用 `urand/frand` 取角度与距离
+//   ⇒ 同一个"等坦克仇恨"的场景里，bot 每 tick 换一个安全点，配合
+//   `MoveTowardTankAction`（跑向坦克 4 码）就成了"被仇恨门卡住后乱跑"。
+//   现在记住上一次选中的点：5 秒内、同一张图、并且已经站在它 2 码内 ⇒ 直接站住。
+//   按 bot guid 存，thread_local（地图线程各算各的）。
+namespace
+{
+    struct HoldPoint
+    {
+        WorldPosition point;
+        uint32 at = 0;
+        uint32 map = 0;
+    };
+    thread_local std::map<uint32, HoldPoint> s_holdPoints;
+}
+
 bool WaitForAttackKeepSafeDistanceAction::Execute(Event& event)
 {  
     Unit* primaryTarget = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
@@ -44,6 +61,16 @@ bool WaitForAttackKeepSafeDistanceAction::Execute(Event& event)
             // only reposition if it makes sense, ie. we are actually too close to danger
             if (WorldPosition(bot).fDist(basePos) <= safeDistance)
             {
+                // [2026-11-23] 已经站在上次选好的待命点上 ⇒ 站住，别再随机换点。
+                uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                {
+                    auto const it = s_holdPoints.find(bot->GetGUIDLow());
+                    if (it != s_holdPoints.end() && it->second.at && it->second.map == bot->GetMapId()
+                        && WorldTimer::getMSTimeDiff(it->second.at, nowMs) < 5000
+                        && WorldPosition(bot).fDist(it->second.point) <= 2.0f)
+                        return true;
+                }
+
                 // [safe-move 2026-10-18 站长口径] 附近敌对单位只扫一次（1 秒缓存），候选点用它做纯内存检查
                 const std::vector<CombatHostileUnit> hostiles = GetNearbyCombatHostiles(ai);
 
@@ -51,12 +78,19 @@ bool WaitForAttackKeepSafeDistanceAction::Execute(Event& event)
                 const WorldPosition bestPoint = GetBestPoint(basePos, (safeDistance - safeDistanceThreshold), safeDistance, hostiles, primaryTarget);
                 if (bestPoint)
                 {
+                    // [2026-11-23] 记住这个点，之后 5 秒内就站这儿。
+                    s_holdPoints[bot->GetGUIDLow()] = HoldPoint{bestPoint, nowMs, bot->GetMapId()};
                     // Move to the best point
                     bool success = MoveTo(bestPoint.getMapId(), bestPoint.getX(), bestPoint.getY(), bestPoint.getZ(), false, false, false, true);
                     if (success)
                         WaitForReach(WorldPosition(bot).fDist(bestPoint));
                     return success;
                 }
+            }
+            else
+            {
+                // 距离已经合适 ⇒ 清掉待命点，下次需要躲避时重新选。
+                s_holdPoints.erase(bot->GetGUIDLow());
             }
 
         }

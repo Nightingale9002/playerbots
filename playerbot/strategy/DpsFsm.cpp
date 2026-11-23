@@ -6,6 +6,7 @@
 #include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
 #include "Movement/MoveSplineInit.h"
+#include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
@@ -265,6 +266,11 @@ namespace
         uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
         // [2026-10-31 站长口径] [DPSFSM-MELEE] 诊断的节流（战士/盗贼共用一个字段：一只 bot 只会是其中一种）
         uint32 lastMeleeLog = 0;
+        // [2026-11-23 站长口径] 打断/控制/引导三个切片的节流（毫秒，WorldTimer）
+        uint32 kickAt = 0;          // 上次成功打断
+        uint32 ccCastAt = 0;        // 上次成功交控制
+        uint32 channelCheckAt = 0;  // 引导重判的 1 秒窗口
+        uint32 closeDiagAt = 0;     // [DPSFSM-MELEE-CLOSE] 诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
         bool coverageLogged = false;    // 覆盖率断言只打一次
@@ -767,6 +773,8 @@ namespace
         bool scanCacheValid = false;
         ObjectGuid scanCacheTarget;
         int cPack10 = 0, cPack30 = 0, cEng10 = 0, cEng30 = 0;
+        // [2026-11-23 站长口径] AOE 口径改成"技能能打到的怪"后的缓存值
+        int cAoe10 = 0, cAoe30 = 0;
         float cMyThreat = 0.0f, cTankThreat = 0.0f;
         bool cTankAlive = false;
         std::vector<Snapshot::NearbyEnemy> cNearby;
@@ -930,12 +938,12 @@ namespace
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
         if (KargathSingleTarget(s.bot)) return 0;
-        return (TP(m, "aoe_require_engaged", 1.0) >= 1.0) ? s.engaged10 : s.pack10;
+        return s.aoe10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
         if (KargathSingleTarget(s.bot)) return 0;
-        return (TP(m, "aoe_require_engaged", 1.0) >= 1.0) ? s.engaged30 : s.pack30;
+        return s.aoe30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
     float BurstHp(BotMem* m)  { return float(TP(m, "burst_hp", 20.0)); }
@@ -2101,6 +2109,74 @@ namespace
         return false;
     }
 
+    // [2026-11-23 站长口径] **AOE 口径 = "AOE 技能能打到的怪"**（替代"以 bot 为圆心 10/30 码"）。
+    //   每个专精挑出它真正会放的那一发 AOE（TBC 法术名，`SpellId()` 解析 rank）：
+    //     big=false  → 自身周围技（旋风/奥爆/奉献/冰环…），圆心 = bot
+    //     big=true   → 远程/落点技（暴风雪/烈焰风暴/种子/飓风/乱射…），圆心 = 当前击杀目标
+    //   半径一律取 DBC `spellradius`；解析不到才回落到旧值（10/30）。
+    char const* SpecAoeSpellName(Player* bot, BotMem* m, bool big)
+    {
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE:
+                if (m->spec == Spec::Arcane) return big ? "blizzard" : "arcane explosion";
+                if (m->spec == Spec::Fire)   return big ? "flamestrike" : "blast wave";
+                return big ? "blizzard" : "frost nova";
+            case CLASS_WARLOCK:
+                if (m->spec == Spec::Affliction) return big ? "seed of corruption" : "hellfire";
+                return big ? "rain of fire" : "hellfire";
+            case CLASS_PRIEST:
+                return big ? "holy nova" : "holy nova";
+            case CLASS_DRUID:
+                if (m->spec == Spec::Feral) return "swipe";
+                return big ? "hurricane" : "hurricane";
+            case CLASS_SHAMAN:
+                return "chain lightning";
+            case CLASS_HUNTER:
+                return "volley";
+            case CLASS_WARRIOR:
+                return big ? "thunder clap" : "whirlwind";
+            case CLASS_ROGUE:
+                return "blade flurry";
+            case CLASS_PALADIN:
+                return "consecration";
+            default:
+                return nullptr;
+        }
+    }
+
+    float AoeRadiusForSpec(Player* bot, BotMem* m, bool big, float fallback)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai) return fallback;
+        char const* name = SpecAoeSpellName(bot, m, big);
+        if (!name) return fallback;
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        SpellEntry const* sp = sServerFacade.LookupSpellInfo(id);
+        if (!sp) return fallback;
+        float radius = 0.0f;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!sp->EffectRadiusIndex[i]) continue;
+            SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(sp->EffectRadiusIndex[i]);
+            if (entry && float(entry->Radius) > radius) radius = float(entry->Radius);
+        }
+        // 命中按"半径 + 目标体积"判，这里给 1.5 码余量，避免贴边目标漏数。
+        return radius > 0.0f ? radius + 1.5f : fallback;
+    }
+
+    // 这一发 AOE 是"落点技"（暴风雪/烈焰风暴/种子/飓风/乱射）还是"自身周围技"
+    //   （奥爆/奉献/旋风/神圣新星/横扫）。前者圆心=当前击杀目标，后者圆心=bot 自己。
+    bool AoeUsesGroundTarget(PlayerbotAI* ai, Player* bot, BotMem* m, bool big)
+    {
+        if (!ai) return false;
+        char const* name = SpecAoeSpellName(bot, m, big);
+        if (!name) return false;
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        SpellEntry const* sp = sServerFacade.LookupSpellInfo(id);
+        return sp && (sp->Targets & TARGET_FLAG_DEST_LOCATION);
+    }
+
     void BuildSnapshot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = ai->GetBot();
@@ -2164,25 +2240,43 @@ namespace
             s.pack30 = m->cPack30;
             s.engaged10 = m->cEng10;
             s.engaged30 = m->cEng30;
+            s.aoe10 = m->cAoe10;
+            s.aoe30 = m->cAoe30;
             s.myThreat = m->cMyThreat;
             s.tankThreat = m->cTankThreat;
             s.tankAlive = m->cTankAlive;
         }
         else
         {
-            s.pack10 = CountHostilesNear(ai, bot, 10.0f);
-            s.pack30 = CountHostilesNear(ai, bot, 30.0f);
-            // [2026-11-02 修] "已进战"计数（仅 AoE 判据用；参数关掉时不跑这两条扫描）。
-            if (TP(m, "aoe_require_engaged", 1.0) >= 1.0)
+            // [2026-11-23 站长口径] AOE 计数改成"这一发 AOE 能打到几只"：
+            //   一次 60 码扫描算出全部六个数（旧的 pack/engaged 保留给诊断与别的判据，
+            //   aoe10/aoe30 才是 AoeCount10/30 的输入）。比以前 4 次独立扫描更省。
+            std::vector<Unit*> near;
+            CountHostilesNear(ai, bot, 60.0f, &near, false);
+            bool const engagedOnly = (TP(m, "aoe_require_engaged", 1.0) >= 1.0);
+            Unit* const center10 = bot;
+            Unit* const center30 = (s.target && s.target->IsAlive() && AoeUsesGroundTarget(ai, bot, m, true))
+                ? s.target : bot;
+            float const radius10 = AoeRadiusForSpec(bot, m, false, 10.0f);
+            float const radius30 = AoeRadiusForSpec(bot, m, true, 30.0f);
+            int pack10 = 0, pack30 = 0, eng10 = 0, eng30 = 0, aoe10 = 0, aoe30 = 0;
+            for (Unit* u : near)
             {
-                s.engaged10 = CountEngagedHostilesNear(ai, bot, 10.0f);
-                s.engaged30 = CountEngagedHostilesNear(ai, bot, 30.0f);
+                if (!u) continue;
+                bool const engaged = IsEngagedHostile(u);
+                float const toBot = bot->GetDistance(u);
+                if (toBot <= 10.0f) { ++pack10; if (engaged) ++eng10; }
+                if (toBot <= 30.0f) { ++pack30; if (engaged) ++eng30; }
+                if (engagedOnly && !engaged) continue;
+                if (bot->IsInMap(u) && center10->GetDistance(u) <= radius10) ++aoe10;
+                if (bot->IsInMap(u) && center30->GetDistance(u) <= radius30) ++aoe30;
             }
-            else
-            {
-                s.engaged10 = 0;
-                s.engaged30 = 0;
-            }
+            s.pack10 = pack10;
+            s.pack30 = pack30;
+            s.engaged10 = eng10;
+            s.engaged30 = eng30;
+            s.aoe10 = aoe10;
+            s.aoe30 = aoe30;
 
             // Read both threat values on this target. Share tank selection with the attack gate.
             s.myThreat = 0.0f;
@@ -2199,6 +2293,8 @@ namespace
             m->cPack30 = s.pack30;
             m->cEng10 = s.engaged10;
             m->cEng30 = s.engaged30;
+            m->cAoe10 = s.aoe10;
+            m->cAoe30 = s.aoe30;
             m->cMyThreat = s.myThreat;
             m->cTankThreat = s.tankThreat;
             m->cTankAlive = s.tankAlive;
@@ -4139,11 +4235,26 @@ namespace
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
-        if (!s.bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
+        // [2026-11-23 站长口径] "近战原地发呆"必须能看见：每条早退都记一次（每 5 秒最多一条）。
+        //   以前整条函数静默 return ⇒ 日志里只看到"站着不打"，看不出是哪道门挡的。
+        auto fail = [&](char const* why) -> bool
+        {
+            uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (!m->closeDiagAt || WorldTimer::getMSTimeDiff(m->closeDiagAt, nowMs) >= 5000)
+            {
+                m->closeDiagAt = nowMs;
+                sLog.outError("[DPSFSM-MELEE-CLOSE] %s reason=%s target=%s dist=%.1f",
+                    s.bot->GetName(), why,
+                    (s.target && s.target->GetName()[0]) ? s.target->GetName() : "-",
+                    s.target ? s.bot->GetDistance(s.target) : -1.0f);
+            }
+            return false;
+        };
+        if (!s.bot->GetMotionMaster()->CanChangeMovement()) return fail("can-not-change-movement");
+        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return fail("curator-flare");
         if (s.bot->HasAura(29768) || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
-                && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return false;
+                && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return fail("position-owned-by-policy");
         if (!s.target || !s.bot->IsInWorld())
             return false;
 
@@ -4165,14 +4276,17 @@ namespace
         float z = s.target->GetPositionZ();
         if (partypos::MeleeFrontUnsafe(s.bot, s.target, x, y)
             && !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, reach * 0.9f, x, y, z))
-            return false;
+            return fail("melee-front-unsafe");
         s.bot->UpdateGroundPositionZ(x, y, z);
-        if (partypos::EpochBreathUnsafe(s.target, x, y)
-            || !partypos::SafeFromHazards(s.bot, x, y)
-            || !partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ(), x, y, z)
-            || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
-            return false;
-        if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
+        if (partypos::EpochBreathUnsafe(s.target, x, y))
+            return fail("epoch-breath");
+        if (!partypos::SafeFromHazards(s.bot, x, y))
+            return fail("point-in-hazard");
+        if (!partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ(), x, y, z))
+            return fail("path-unhealthy");
+        if (!MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
+            return fail("move-point-unsafe");
+        if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return fail("pullback-blocked");
         s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
         return true;
     }
@@ -13471,7 +13585,19 @@ namespace ai
     // 直疗的满血开场预读：按最高 rank 的 bigHeal 起手，记 opening pending。
     static bool HealOpeningPrecast(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg, uint32 now)
     {
-        if (!ai || !m || !s.bot || !cfg || cfg->hotModel || !cfg->bigHeal)
+        // [2026-11-23 站长口径] **取消开场预读**。
+        //   旧口径（2026-11-08）是"坦克还满血就先起一发直疗"，实战后果：
+        //     ① 开怪瞬间治疗先落一口过量治疗 ⇒ 小怪战没有 Boss 那套治疗仇恨预算
+        //        （`BossHealingThreat::Allows()` 只对 Boss 生效）⇒ 治疗直接 OT 远程怪；
+        //     ② 满血治疗被 `HealthTriggers.cpp → HealTargetFullHealthTrigger` 豁免，
+        //        站长实测"满血都没有打断"。
+        //   现在回到"有真实缺口才读条"：预读语义（受伤速率外推）由 `HealOneTarget()`
+        //   原有链路保留，只有"满血起手"这一条被撤掉。函数保留空转是为了让
+        //   `HealOpeningResolve()/HealOpeningCancel()` 的记账继续编译、便于回滚。
+        (void)ai; (void)m; (void)s; (void)cfg; (void)now;
+        return false;
+
+        if (!cfg->hotModel || !cfg->bigHeal)
             return false;
         if (s.casting || s.bot->HasGCD(nullptr) || m->healPending.active)
             return false;
@@ -18233,8 +18359,14 @@ namespace ai
                 (void)PrepareForPull(ai,target,0);
             }
         }
+        // [2026-11-23 站长口径] **手动 push 不受"战斗前准备窗口"限制**。
+        //   `CombatPrepActive()` 要求 bot / 驱动者 / 目标**三者都不在战斗**，而 push 的语义
+        //   本来就是"坦克带着队伍往前推"，实战几乎总发生在已经打起来的时候 ⇒ 旧判据让
+        //   push 永久停在 `execute-no-active-prep`，坦克推不动下一波。
+        //   只豁免玩家真下的手动 push（`HasPendingManualPull()`），自动 pull/开 Boss 仍走准备窗口。
+        if (pull && pull->HasPendingManualPull() && !CombatPrepActive(bot, m, now ? now : 1))
+            return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1, 0, 0);
         if (!CombatPrepActive(bot, m, now ? now : 1))
-            return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
         if (m->prepDriver != bot->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "execute-driver-mismatch", false, 1, 0, 1);
         if (m->prepTarget != target->GetObjectGuid())
@@ -20128,6 +20260,164 @@ namespace ai
         return true;
     }
 
+    // ==========================================================================
+    // [2026-11-23 站长口径] **打断 / 控制 / 引导重判三切片进 FSM**
+    // --------------------------------------------------------------------------
+    // 病根：mode=5 下 `PlayerbotAI::UpdateAIInternal()` 在引擎跑的那一 tick 合上
+    //   `m_fsmCastLock`，引擎层 `CastCounterspellAction`/`CcCastAction`/`WindShear…`
+    //   这些施法动作全部发不出去，而 FSM 里没有对等实现 ⇒ 法师/萨满整场不打断、
+    //   控制只剩"星星"一条（`MaintainStar`）、引导读满都不重判。
+    //   三个切片都排在 `MaintainStar()` 之后、专精派发之前：谁先抢到算这一手。
+    //   名字按法术书解析（`SpellId()`），没学会/等级不到⇒解析成 0 自动跳过。
+    //   TBC 口径：萨满的打断是**大地震击**（wind shear 是 WotLK），
+    //   猎人/牧师/术士没有自身打断（术士靠宠物法术封锁、走宠物自动施法）。
+    // ==========================================================================
+    std::vector<char const*> InterruptSpellNames(Player* bot)
+    {
+        switch (bot->getClass())
+        {
+            case CLASS_WARRIOR: return {"pummel", "shield bash"};
+            case CLASS_ROGUE:   return {"kick"};
+            case CLASS_MAGE:    return {"counterspell"};
+            case CLASS_SHAMAN:  return {"earth shock"};
+            case CLASS_PALADIN: return {"hammer of justice"};
+            case CLASS_DRUID:   return {"bash", "feral charge"};
+            default:            return {};
+        }
+    }
+
+    // 硬控（不靠伤害打破的）：变羊/闷棍/冰冻陷阱/束缚亡灵/放逐/休眠。
+    //   恐惧/魅惑不进表：会把怪拉出阵型、还会被平砍打破（那是 `MaintainStar` 的活）。
+    std::vector<char const*> HardCcSpellNames(Player* bot)
+    {
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE:    return {"polymorph"};
+            case CLASS_ROGUE:   return {"sap"};
+            case CLASS_HUNTER:  return {"freezing trap"};
+            case CLASS_PRIEST:  return {"shackle undead"};
+            case CLASS_WARLOCK: return {"banish"};
+            case CLASS_DRUID:   return {"hibernate"};
+            default:            return {};
+        }
+    }
+
+    // ① 打断：消费引擎已有的 `enemy casting interruptible target`（30 码 + 可打断 + 波次准入）。
+    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
+            return false;
+        ObjectGuid const guid = ai->GetAiObjectContext()->GetValue<ObjectGuid>("enemy casting interruptible target")->Get();
+        Unit* caster = ai->GetUnit(guid);
+        if (!caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(bot)
+            || !bot->CanAttack(caster) || !bot->IsWithinLOSInMap(caster, true)
+            || !caster->IsNonMeleeSpellCasted(true) || !caster->IsInterruptible())
+            return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = caster;
+        for (char const* name : InterruptSpellNames(bot))
+        {
+            if (!CastChecked(ai, m, s, name, caster))
+                continue;
+            m->kickAt = WorldTimer::getMSTime();
+            sLog.outError("[DPSFSM-KICK] %s spell=%s target=%s(entry=%u) dist=%.1f",
+                bot->GetName(), name, caster->GetName(), caster->GetEntry(), bot->GetDistance(caster));
+            return true;
+        }
+        return false;
+    }
+
+    // ② 控制：消费引擎已有的 `cc target`（星星 / `rti cc` / 优先级 4 的目标，选中逻辑一处不重写）。
+    //   只做"还没被控就补一手"，已在控制状态的目标不再重复交（递减/免疫）。
+    static bool TickCrowdControl(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
+            return false;
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
+            return false;
+        uint32 const now = WorldTimer::getMSTime();
+        uint32 const safeNow = now ? now : 1;
+        if (m->ccCastAt && WorldTimer::getMSTimeDiff(m->ccCastAt, safeNow) < 500)
+            return false;
+
+        Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("cc target")->Get());
+        if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !bot->CanAttack(target))
+            return false;
+        if (target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura())
+            return false;
+        // 当前击杀目标不拿来控：那是 DPS 的活（`cc target` 里已经排掉 rti target，这里再兜一层）
+        Unit* kill = bot->GetVictim();
+        if (!kill)
+            kill = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        if (target == kill)
+            return false;
+        // 队友已经在读条控它 ⇒ 不抢
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || member == bot || !member->IsInWorld() || !member->IsInMap(target))
+                    continue;
+                Spell* cur = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cur && cur->m_targets.getUnitTarget() == target && cur->getState() == SPELL_STATE_CASTING)
+                    return false;
+            }
+
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        for (char const* name : HardCcSpellNames(bot))
+        {
+            if (!CastChecked(ai, m, s, name, target))
+                continue;
+            m->ccCastAt = safeNow;
+            sLog.outError("[DPSFSM-CC] %s spell=%s target=%s(entry=%u) dist=%.1f",
+                bot->GetName(), name, target->GetName(), target->GetEntry(), bot->GetDistance(target));
+            return true;
+        }
+        return false;
+    }
+
+    // ③ 引导重判：每秒一次。判据只认"这一发还有没有意义"：
+    //   目标没了 / 站在伤害区里 / 治疗有更急的病人 / 敌对引导已经撞上仇恨门。
+    static bool TickChannelReeval(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Spell* ch = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!ch || !ch->m_spellInfo || ch->getState() != SPELL_STATE_CASTING)
+            return false;
+        uint32 const now = WorldTimer::getMSTime();
+        uint32 const safeNow = now ? now : 1;
+        if (m->channelCheckAt && WorldTimer::getMSTimeDiff(m->channelCheckAt, safeNow) < 1000)
+            return false;
+        m->channelCheckAt = safeNow;
+
+        Unit* tgt = ch->m_targets.getUnitTarget();
+        char const* why = nullptr;
+        if (tgt && (!tgt->IsAlive() || !tgt->IsInWorld() || !tgt->IsInMap(bot)))
+            why = "target-gone";
+        else if (aurahazard::Active(bot) || partypos::CastCoverActive(bot))
+            why = "in-hazard";
+        else if (PlayerbotAI::IsHeal(bot) && HasPendingEmergencyHeal(ai))
+            why = "emergency-heal";
+        else if (tgt && tgt != bot && bot->CanAttack(tgt) && AttackAction::WaitingForTankThreat(ai, bot, tgt))
+            why = "threat-gate";
+        if (!why)
+            return false;
+
+        // 先把日志要用的值抓下来：InterruptSpell 之后 `ch` 可能已被释放。
+        uint32 const spellId = ch->m_spellInfo->Id;
+        char const* targetName = (tgt && tgt->GetName()[0]) ? tgt->GetName() : "-";
+        bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+        sLog.outError("[DPSFSM-CHANNEL] %s break reason=%s spell=%u target=%s",
+            bot->GetName(), why, spellId, targetName);
+        return true;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -20222,6 +20512,15 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
+
+            // [2026-11-23 站长口径] 打断 / 控制 / 引导重判：三个切片排在所有专精派发之前。
+            //   顺序：先按"这一发还有没有意义"掐引导，再抢打断（读条窗口短），最后补控制。
+            if (TickChannelReeval(ai, m))
+                return true;
+            if (TickInterrupt(ai, m))
+                return true;
+            if (TickCrowdControl(ai, m))
+                return true;
 
             bool const curatorFight = TryCuratorFocus(ai, m);
             Unit* curatorTarget = CuratorFocusTarget(bot);
@@ -20511,9 +20810,13 @@ namespace ai
             if (!bot->IsInCombat() && !bot->GetVictim() && bot->GetGroup()
                 && !PartyInCombat(bot, false))
             {
+                // [2026-11-23 站长口径] 脱战复活交还引擎（原生链路）。职业表补上德鲁伊
+                //   `revive`：以前漏了这一条 ⇒ 德鲁伊治疗在"队友躺着"的时候不还位，
+                //   引擎的复活动作永远排不上（站长实测：治疗脱战既不喝也不救）。
                 char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
                     : bot->getClass() == CLASS_PALADIN ? "redemption"
-                    : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit" : nullptr;
+                    : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit"
+                    : bot->getClass() == CLASS_DRUID ? "revive" : nullptr;
                 if (rez && SpellId(ai, bot, m, rez, false))
                 {
                     ObjectGuid const guid = ai->GetAiObjectContext()->GetValue<ObjectGuid>("party member to resurrect")->Get();

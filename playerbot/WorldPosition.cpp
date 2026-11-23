@@ -1042,7 +1042,16 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(const WorldPosition& s
         }
     }
 
-    if ((!forceNormalPath && type == PATHFIND_INCOMPLETE) || type == PATHFIND_NORMAL)
+    // [2026-11-23 站长口径] bot 与 NPC 用同一套寻路（"NPC 能走、bot 不能走"必须消失）。
+    //   旧写法按**等值**认路：只接受"纯 INCOMPLETE"或"纯 NORMAL"，于是
+    //   `NORMAL|NOT_USING_PATH`(=0x11)、`INCOMPLETE|NOT_USING_PATH` 这类组合一律被当成无路
+    //   ⇒ 门洞/短距离直线在 NPC 那边照走，bot 这边直接判死。
+    //   现在按位接受：含 NORMAL 或 INCOMPLETE，或"不需要路网直连"(NOT_USING_PATH) 都放行；
+    //   纯 NOPATH / SHORTCUT 仍拒 —— "没有路"和"抄近路"不能当可行路径。
+    bool const usable = (type & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) != 0
+        || (((type & PATHFIND_NOT_USING_PATH) != 0)
+            && !(type & (PATHFIND_NOPATH | PATHFIND_SHORTCUT)));
+    if (forceNormalPath ? ((type & PATHFIND_NORMAL) != 0) : usable)
         return retvec;
 
     return {};

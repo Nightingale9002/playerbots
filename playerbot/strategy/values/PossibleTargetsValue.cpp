@@ -127,7 +127,11 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
         // Free-move range limits admitting a new fight, not perception of an
         // enemy already attacking this party. Knockback/charge can move the
         // formation center out of range while the encounter is still active.
+        // [2026-11-23 站长口径] **点名豁免**：真人摆的骷髅 / prio5 的目标，即使还没接战
+        //   也必须能进候选 —— 否则 `EngagedByParty()` 第一行 `!IsInCombat()` 就把它判掉，
+        //   标记和优先级永远只是"排序输入"，DPS 根本转不了火（实测：骷髅+prio5 都拉不动）。
         if (!partypos::EngagedByParty(player, target)
+            && !PossibleAttackTargetsValue::IsOrderedFocus(target, player)
             && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target)
             && !PossibleAttackTargetsValue::IsEngagedFocusSummon(target, player))
             return false;

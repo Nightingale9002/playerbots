@@ -99,7 +99,11 @@ bool HealTargetFullHealthTrigger::IsActive()
     //   正好开始承伤"）。旧触发器见到满血就返回 true ⇒ interrupt current spell 会在
     //   第一个 tick 把预读掐掉。这里只放行这一种有意的预读；普通治疗/急救的满血
     //   打断语义不变，取消由 DpsFsm.cpp → HealOpeningCancel() 在落地前统一判定。
-    if (dpsfsm::OwnsCurrentHealCast(bot))
+    // [2026-11-23 站长口径] 只放行 **opening 预读**（`IsOpeningHealCast`），不再放行
+    //   FSM 的一切治疗读条。旧写法用 `OwnsCurrentHealCast()` 覆盖了 FSM 的普通治疗，
+    //   站长实测"满血都没有打断"。开场预读已于同日取消（`HealOpeningPrecast()` 空转），
+    //   因此现在任何满血治疗读条都会正常走到 interrupt。
+    if (dpsfsm::IsOpeningHealCast(bot))
         return false;
 
     // [precast 2026-10-19 站长口径] "预读打断应该对所有治疗技能都起效"。

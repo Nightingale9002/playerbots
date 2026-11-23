@@ -117,6 +117,13 @@ namespace ai
             //   AoE 判据改读这两个字段（参数 `aoe_require_engaged`，默认 1；设 0 回旧行为 A/B）。
             int engaged10 = 0;  // 10 码内**已进战**敌对
             int engaged30 = 0;  // 30 码内**已进战**敌对
+            // [2026-11-23 站长口径] **AOE 口径 = "AOE 技能能打到的怪"**：
+            //   圆心取 AOE 中心（落点技=当前击杀目标，自身周围技=bot），半径取这一发
+            //   AOE 法术在 DBC 里的真实半径 ⇒ 不再用"以 bot 为圆心的固定 10/30 码"。
+            //   aoe10 = 自身周围技那一带（旋风/奥爆/奉献），aoe30 = 远程/落点技那一带
+            //   （暴风雪/烈焰风暴/种子/飓风/乱射）。AoeCount10/30 改读这两个字段。
+            int aoe10 = 0;
+            int aoe30 = 0;
             // [2026-10-31 站长口径] 仇恨三档的输入：自己 / 坦克对**同一个 target** 的威胁值。
             //   坦克 = 组队成员里第一个 PlayerbotAI::IsTank() 的人；没有队伍或没有坦克
             //   ⇒ tankAlive=false、tankThreat=0 ⇒ EvalThreat 恒 Open（假人场景绝不掉 DPS）。

@@ -449,6 +449,14 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (!tank)
         return false;
 
+    // [2026-11-23 站长口径] **点名目标的"未接战"豁免**：被点名（真人骷髅 / prio5）的怪
+    //   如果根本还没进战斗，坦克仇恨必然是 0 ⇒ 老门会把它永久 hold 住，DPS 永远不转火。
+    //   只豁免"没有任何人接战"（不在战斗且没有当前受害者）的目标；一旦它开始打人、
+    //   或者身上有仇恨，立刻回到原有仇恨门（11-20 "优先级不越仇恨"的口径不破）。
+    if (PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
+        && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim())
+        return false;
+
     // Priority rank never bypasses threat; explicit no_threat_wait is handled by ShouldControlThreat.
 
     // [2026-10-25 站长口径] **坦克没有仇恨，DPS 就不该开始打**：

@@ -1094,8 +1094,36 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
         if (bot->GetDistance(target, true, DIST_CALC_NONE) < minRange * minRange)
             return false;
     }
-    return kargath::AllowsTarget(bot, target)
-        && targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot)) && !ProtectStar(target, bot);
+    if (!kargath::AllowsTarget(bot, target)
+        || !targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot))
+        || ProtectStar(target, bot))
+        return false;
+
+    // [2026-11-23 站长口径] **不许打醒控制**。
+    //   候选层（`RemoveNonThreating`）早就会把"可被伤害打破的控制"摘掉，但**正在打的目标**
+    //   根本不走候选层 ⇒ 坦克/近战的当前 victim 被变羊/闷棍/冰冻之后继续平砍，把控制打醒。
+    //   这里补同一条判据，豁免与候选层保持一致：`HasIgnoreCCRti()`（站长明确要打醒）
+    //   与坦克手动拉怪目标（`IsManualPullTarget`）。
+    if (!HasIgnoreCCRti(target, bot) && HasBreakableCC(target, bot))
+    {
+        PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
+        if (!(pull && pull->IsManualPullTarget(target)))
+            return false;
+    }
+
+    return true;
+}
+
+// [2026-11-23 站长口径] "有人明确点名"：真人摆下的骷髅标记（`playerSet=true` 才算）
+//   或人工表里 priority>=5 的目标。只用于"把没接战的怪放进候选/豁免仇恨门"，
+//   不改变排序与其余任何准入（11-20 拆开的"优先级不越仇恨"仍然成立，
+//   见 `AttackAction::WaitingForTankThreat()` 里只对"完全没人接战"的目标豁免）。
+bool PossibleAttackTargetsValue::IsOrderedFocus(Unit* target, Player* bot)
+{
+    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return false;
+    if (!target->IsAlive() || !target->IsInWorld() || !bot->CanAttack(target)) return false;
+    if (IsPlayerSkullMarked(target, bot)) return true;
+    return PriorityTargetRank(target) >= 5;
 }
 
 bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
