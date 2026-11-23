@@ -601,6 +601,34 @@ bool PullAction::Execute(Event& event)
                 bool pulled = ai->DoSpecificAction(actionName, event, true);
                 ai->TracePullAdmission("native-primary-result", target, int(pulled), primaryCall);
                 strategy->TracePull(PullStrategy::TRACE_ACTION, target, pulled);
+                // [2026-11-23 站长实测·熊 T pull 卡住] 起手技能是 **debuff 型**时
+                //   （熊德 `faerie fire (feral)` 走 `CastAuraSpellAction::isUseful()`：
+                //   目标身上已有该 debuff ⇒ 动作直接判"没必要"⇒ `DoSpecificAction` 恒 false），
+                //   于是 `.bot pull` 什么都不发、也没有任何回执，看起来就是命令卡住；
+                //   而战士的 `throw/shoot` 没有这条判据，所以只有熊 T 出问题。
+                //   这个 debuff 本身就是仇恨来源（放下去就已经把它拉进战斗了）⇒ 按"已起手"处理。
+                if (!pulled && ai->HasAura(actionName, target))
+                {
+                    pulled = true;
+                    sLog.outError("[PULLWHY] %s opener=%s 已在目标身上 ⇒ 按已起手处理（target=%s entry=%u dist=%.1f）",
+                        bot->GetName(), actionName.c_str(), target->GetName(), target->GetEntry(),
+                        bot->GetDistance(target));
+                }
+                if (!pulled)
+                {
+                    // 其余失败原因（距离/视线/资源/施法被拒）也留一条可查的回执，不再静默。
+                    static std::map<uint32, uint32> s_lastOpenLog;
+                    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                    uint32& last = s_lastOpenLog[bot->GetGUIDLow()];
+                    if (!last || WorldTimer::getMSTimeDiff(last, nowMs) >= 2000)
+                    {
+                        last = nowMs;
+                        sLog.outError("[PULLWHY] %s opener=%s 失败 target=%s entry=%u dist=%.1f castlock=%u moving=%u",
+                            bot->GetName(), actionName.c_str(), target->GetName(), target->GetEntry(),
+                            bot->GetDistance(target), uint32(ai->IsEngineCastLocked()), uint32(sServerFacade.isMoving(bot)));
+                    }
+                }
+
             // [2026-11-03 站长口径·更正] 起手按序：throw 放不出来 ⇒ 回退 shoot（要有远程武器）
             if (!pulled && strategy->GetPullActionName() != "shoot" &&
                 ai->GetBot()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
