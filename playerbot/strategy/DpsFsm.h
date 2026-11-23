@@ -180,6 +180,10 @@ namespace ai
         bool CanRequestPreparedPull(PlayerbotAI* ai, Unit* target);
         // Revalidate the live party immediately before each native opening attempt.
         bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target);
+        // [2026-11-23 站长口径·熊 T pull 卡住] 准备窗口的只读快照，供拉怪层在
+        //   "已接受但没起手"时把卡在哪一条打出来（`[PULLBLOCK]`）。
+        uint16 PrepStageOf(Player* bot);
+        bool PrepActiveOf(Player* bot);
 
         // 该 bot 半径 range 内看到的敌对数量（假人场景用来证明"1 目标就是 1 个目标"）
         int PackCount(Player* bot, float range);

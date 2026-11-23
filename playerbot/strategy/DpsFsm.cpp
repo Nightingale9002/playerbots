@@ -16421,6 +16421,7 @@ namespace ai
         Unit* lost = nullptr;       // 已经有我的仇恨、但 victim 确实在打别人（丢仇恨）
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
         Unit* rescue = nullptr;     // 正在打队友、却不在我身上的怪（优先接管）
+        bool rescueMelee = false;
         Unit* lowThreat = nullptr;
         float lowestLead = 0.0f;
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
@@ -16466,20 +16467,13 @@ namespace ai
                 Unit* const v = u->GetVictim();
                 Player* const pv = (v && v->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(v) : nullptr;
                 bool const friendlyVictim = ((pv && pv != bot && bot->IsFriend(pv)) || ai::IsPartyEscort(bot, v));
-                // [2026-11-23 站长口径] **救场只救"真的要死的人"**（上一版救场策略的回归修）。
-                //   上一版只要"这只怪在打队友"就算 rescue ⇒ **远程怪 OT 治疗一下就触发**，
-                //   坦克丢开正在拉的开怪目标跑过去；坦克一走，挂在他身上的近战怪立刻转去
-                //   打最近的近战 DPS ⇒ 站长实测的"远程 OT 直接触发救场，T 走远后近战又 OT"。
-                //   现在只有下面任一条成立才算救场：
-                //     ① 这只怪是**近战**攻击者（远程怪/法系怪在打治疗不算，交给 DPS 压掉，
-                //        治疗扛一段时间不会死）；
-                //     ② 被打的队友血量已经低于 `tank_rescue_hp`（默认 40%）。
-                //   两条都不成立 ⇒ 不进 rescue，继续按 lost/fresh 走，**绝不离开当前焦点**。
-                bool const meleeOnVictim = PossibleAttackTargetsValue::IsMeleeAttacker(u);
+                // Rescue priority uses actual melee pressure on the victim. Caster templates can
+                // have melee damage even when their AI stays at range between spells.
+                bool const meleeOnVictim = friendlyVictim && u->IsInMap(v)
+                    && u->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && u->CanReachWithMeleeAttack(v)
+                    && !u->IsNonMeleeSpellCasted(true);
                 bool const victimFalling = pv && pv->GetHealthPercent() <= float(TP(m, "tank_rescue_hp", 40.0));
-                // [2026-11-23 站长追加] **近距离救场不受上面两条限制**：目标就在坦克
-                //   `tank_rescue_range`（默认 8 码）内 ⇒ 接手只是原地一拍/一转目标，
-                //   不存在"走远导致近战 OT"，所以一律算救场。
+                // Nearby enemies also qualify. Other enemies can still be picked up normally.
                 bool const closeEnough = d <= float(TP(m, "tank_rescue_range", 8.0));
                 if (friendlyVictim && (meleeOnVictim || victimFalling || closeEnough)
                     && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
@@ -16487,6 +16481,7 @@ namespace ai
                     rescueTier = tier;
                     rescueDist = d;
                     rescue = u;
+                    rescueMelee = meleeOnVictim;
                 }
             }
             if (mine > 0.0f)
@@ -16519,11 +16514,10 @@ namespace ai
                 Unit* const v = rescue->GetVictim();
                 sLog.outError("[TANK-RESCUE] %s rescue=%s(entry=%u) melee=%u victim=%s hp=%.0f threat=%.0f dist=%.1f onme=%d adds=%u",
                     bot->GetName(), rescue->GetName(), rescue->GetEntry(),
-                    uint32(PossibleAttackTargetsValue::IsMeleeAttacker(rescue)),
+                    uint32(rescueMelee),
                     v ? v->GetName() : "-",
                     (v && v->GetTypeId() == TYPEID_PLAYER) ? v->GetHealthPercent() : -1.0f,
-                    bot->GetDistance(rescue),
-                    rescue->getThreatManager().getThreat(bot), onMe, uint32(adds.size()));
+                    rescue->getThreatManager().getThreat(bot), rescueDist, onMe, uint32(adds.size()));
             }
         }
 
@@ -18357,6 +18351,18 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "request-target-mismatch", false, 1, 0, 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage);
         return TraceAdmissionDecision(ai, target, ready ? "request-prepared" : "request-prep-reserved", true, 1, 0, 1);
+    }
+
+    uint16 PrepStageOf(Player* bot)
+    {
+        return bot ? Mem(bot->GetGUIDLow())->prepStage : uint16(0);
+    }
+
+    bool PrepActiveOf(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        return CombatPrepActive(bot, Mem(bot->GetGUIDLow()), now ? now : 1);
     }
 
     bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target)

@@ -9,6 +9,7 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "ReachTargetActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/DungeonRoute.h"   // [2026-11-23] [PULLBLOCK] 要打 route stage
 #include "Movement/MoveSpline.h"
 
 using namespace ai;
@@ -592,7 +593,35 @@ bool PullAction::Execute(Event& event)
 
                 // Admission remains live until the native action, not just RequestPull.
                 if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
+                {
+                    // [2026-11-23 站长口径] "已接收拉怪指令，正在准备起手"之后卡住 ⇒
+                    //   这一句就是卡点：准备窗口不满足。以前这里静默 return false，
+                    //   线上只能看到"没反应"。现在每 2 秒把各条判据原样打出来。
+                    static std::map<uint32, uint32> s_lastBlock;
+                    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+                    uint32& llast = s_lastBlock[bot->GetGUIDLow()];
+                    if (!llast || WorldTimer::getMSTimeDiff(llast, nowMs) >= 2000)
+                    {
+                        llast = nowMs;
+                        Group* grp = bot->GetGroup();
+                        Player* driver = bot;
+                        if (!bot->GetGroup() || !strategy->GetManualPullFailure())
+                        {
+                            sLog.outError("[PULLBLOCK] %s target=%s entry=%u dist=%.1f pending=%u "
+                                "selfCombat=%u selfVictim=%u targetCombat=%u targetVictim=%u form=%u "
+                                "prepActive=%u prepStage=%u routeStage=%d group=%u reason=%s",
+                                bot->GetName(), target->GetName(), target->GetEntry(), bot->GetDistance(target),
+                                uint32(strategy->IsPullPendingToStart()),
+                                uint32(bot->IsInCombat()), uint32(bot->GetVictim() != nullptr),
+                                uint32(target->IsInCombat()), uint32(target->GetVictim() != nullptr),
+                                uint32(bot->GetShapeshiftForm()),
+                                uint32(ai::dpsfsm::PrepActiveOf(bot)), uint32(ai::dpsfsm::PrepStageOf(bot)),
+                                int(dungeonroute::StateOf(driver).stageOrd), grp ? grp->GetMembersCount() : 0,
+                                strategy->GetManualPullFailure() ? strategy->GetManualPullFailure() : "-");
+                        }
+                    }
                     return false;
+                }
                 if (manual)
                 {
                     if (!bot->IsStandState())
