@@ -7356,3 +7356,107 @@ WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 13 AND item_entry = 34473;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 34190, item_name = 'Crimson Paragon''s Cover'
 WHERE phase = 3 AND class = 11 AND tab = 3 AND slot = 14 AND item_entry = 33593;
 COMMIT;
+
+-- Correct spell-school scoring in fixed BOT loadouts (2026-11-23).
+-- School masks come from spell_template; incompatible school-only items are excluded.
+START TRANSACTION;
+
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34680, item_name = 'Shattered Sun Pendant of Resolve'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 1 AND item_entry = 30666;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 5 AND tab = 2 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28530, item_name = 'Brooch of Unquenchable Fury'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 1 AND item_entry = 30666;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 7 AND tab = 0 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 8 AND tab = 0 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28530, item_name = 'Brooch of Unquenchable Fury'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 1 AND item_entry = 30666;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 8 AND tab = 1 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28530, item_name = 'Brooch of Unquenchable Fury'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 1 AND item_entry = 30666;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 11 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 8 AND tab = 2 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 9 AND tab = 0 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 9 AND tab = 1 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28654, item_name = 'Malefic Girdle'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 5 AND item_entry = 30673;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28507, item_name = 'Handwraps of Flowing Thought'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 9 AND item_entry = 30668;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 10 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 9 AND tab = 2 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28510, item_name = 'Spectral Band of Innervation'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 11 AND item_entry = 30667;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 28570, item_name = 'Shadow-Cloak of Dalaran'
+WHERE phase = 0 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 30642;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 33291, item_name = 'Voodoo-woven Belt'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 5 AND item_entry = 30020;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30067, item_name = 'Velvet Boots of the Guardian'
+WHERE phase = 1 AND class = 8 AND tab = 0 AND slot = 7 AND item_entry = 30050;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30067, item_name = 'Velvet Boots of the Guardian'
+WHERE phase = 1 AND class = 8 AND tab = 1 AND slot = 7 AND item_entry = 30050;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 30067, item_name = 'Velvet Boots of the Guardian'
+WHERE phase = 1 AND class = 8 AND tab = 2 AND slot = 7 AND item_entry = 30050;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34947, item_name = 'Blue''s Greaves of the Righteous Guardian'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 7 AND item_entry = 32245;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34010, item_name = 'Pepe''s Shroud of Pacification'
+WHERE phase = 2 AND class = 2 AND tab = 1 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32349, item_name = 'Translucent Spellthread Necklace'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 1 AND item_entry = 32589;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 7 AND tab = 0 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 35290, item_name = 'Sin''dorei Pendant of Conquest'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 1 AND item_entry = 32589;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32270, item_name = 'Focused Mana Bindings'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 8 AND item_entry = 30870;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 8 AND tab = 0 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34917, item_name = 'Shroud of the Lore`nial'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 4 AND item_entry = 34936;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 8 AND tab = 1 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 34917, item_name = 'Shroud of the Lore`nial'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 4 AND item_entry = 34936;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 14 AND item_entry = 32590;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
+WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 32590;
+COMMIT;
