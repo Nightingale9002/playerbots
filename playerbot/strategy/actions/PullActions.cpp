@@ -34,8 +34,14 @@ namespace
             float maximum = 0.0f, minimum = 0.0f;
             if (!ai->GetSpellRange(pull->GetSpellName(), &maximum, &minimum, target))
                 return false;
-            float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
-            return distanceSq > maximum * maximum || distanceSq < minimum * minimum;
+            // [2026-11-23 站长实测·熊 T pull 卡住] 这里以前用**中心距的平方**（`DIST_CALC_NONE`
+            //   返回的是平方）去比 DBC 的 `maxRange`，而核心施法判定用的是"**减去双方
+            //   战斗接触距离后的间隙**"。于是每条腿都有一段 1.5~3 码的带子：核心允许施法、
+            //   这里却判"还得走近"。熊的起手 FFF 上限本来就贴着 30 码，一旦附近找不到
+            //   ≤ `max-0.75` 的合法点（楼梯/门口/pullback 挡），bot 就**站在原地一直重试**，
+            //   直到 45 秒超时——正是"寻路过去、然后停下"。改成与核心同口径（间隙）。
+            float const gap = bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH);
+            return gap > maximum || (minimum > 0.0f && gap < minimum);
         }
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
@@ -647,10 +653,17 @@ bool PullAction::Execute(Event& event)
                     {
                         last = nowMs;
                         uint32 const spellId = context->GetValue<uint32>("spell id", actionName)->Get();
+                        // [2026-11-23] 把"核心判不判这一发"也打出来：canCast=0 + res 直接给
+                        //   出 SPELL_FAILED_* 码（形态/距离/视线/资源/沉默…），
+                        //   canCast=1 却失败 ⇒ 是动作层判定（isUseful/isPossible），不是核心拒绝。
+                        SpellCastResult res = SPELL_CAST_OK;
+                        bool const canCast = spellId && ai->CanCastSpell(spellId, target, 0, false,
+                            nullptr, false, false, false, &res);
                         sLog.outError("[PULLWHY] %s opener=%s id=%u 失败 target=%s entry=%u dist=%.1f "
-                            "hasAura=%u castlock=%u moving=%u form=%u mana=%d/%u",
+                            "hasAura=%u canCast=%u res=%d castlock=%u moving=%u form=%u mana=%d/%u",
                             bot->GetName(), actionName.c_str(), spellId, target->GetName(), target->GetEntry(),
                             bot->GetDistance(target), uint32(ai->HasAura(actionName, target)),
+                            uint32(canCast), int(res),
                             uint32(ai->IsEngineCastLocked()), uint32(sServerFacade.isMoving(bot)),
                             uint32(bot->GetShapeshiftForm()), bot->GetPower(POWER_MANA),
                             bot->GetMaxPower(POWER_MANA));
