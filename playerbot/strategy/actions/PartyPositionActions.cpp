@@ -31,25 +31,47 @@ bool MoveToPartySlotAction::isPossible()
 bool MoveToPartySlotAction::Execute(Event& event)
 {
     if (bot->HasAura(29768)) return false;
+    using namespace encounterposition::mechanics;
+    auto const fight = FindZulAmanFight(bot);
+    bool const akilzon = fight.boss && fight.boss->GetEntry() == NPC_AKILZON;
+    Player* stormTarget = akilzon ? AkilzonStormTarget(fight.boss) : nullptr;
+    bool const storm = stormTarget || (akilzon && fight.instance->HasAkilzonRain());
+    static bool const traceStorm = std::getenv("BOT_AKILZON_STORM_TRACE") != nullptr;
+    auto trace = [&](char const* reason)
+    {
+        if (storm && traceStorm)
+            sLog.outError("[AKILZON-STACK] inst=%u tick=%u bot=%u target=%u result=%s x=%.3f y=%.3f",
+                bot->GetInstanceId(), WorldTimer::getMSTime(), bot->GetGUIDLow(),
+                stormTarget ? stormTarget->GetGUIDLow() : 0, reason, bot->GetPositionX(), bot->GetPositionY());
+    };
     partypos::Slot slot;
     char const* reason = nullptr;
-    if (!partypos::SlotFor(bot, slot, &reason))
+    if (storm && !ZulAmanSlot(bot, fight, slot, traceStorm ? &reason : nullptr))
+    {
+        if (reason) trace(reason);
+        return false;
+    }
+    if (!storm && !partypos::SlotFor(bot, slot, &reason))
         return false;
 
-    bool const mechanicOwner = partypos::MechanicOwnsPosition(bot);
-    MovementOwner const owner = reason && std::strcmp(reason, "seats") == 0 ? MovementOwner::Seat
-        : mechanicOwner ? MovementOwner::Mechanic : MovementOwner::Formation;
+    bool const seats = reason && std::strcmp(reason, "seats") == 0;
+    MovementOwner const owner = storm ? MovementOwner::Escape : seats ? MovementOwner::Seat
+        : partypos::MechanicOwnsPosition(bot) ? MovementOwner::Mechanic : MovementOwner::Formation;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
-    if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+    if (!bot->GetMotionMaster()->ReserveBotMovement(owner))
+    {
+        trace("reserve");
+        return false;
+    }
 
     // 座位：单一执行入口，语义与旧 EncounterPositioning::Spread() 逐条一致
     // （到达容差/读条门/PreparedRoute/坦克步进/Route/MoveAllowed/[SPREAD-MOVE]）。
-    if (reason && std::strcmp(reason, "seats") == 0)
+    if (seats)
         return encounterposition::ExecuteSeatMove(ai, bot);
 
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
-    bool const mechanic = active && active(bot);
-    if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
+    bool const mechanic = storm || (active && active(bot));
+    if (!storm && (partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
     {
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);
@@ -79,32 +101,36 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (mechanic)
     {
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
-        if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        if (std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) <= 0.5f)
+        if (!storm && !(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        float const tolerance = storm ? AkilzonStormRouteTolerance : 0.5f;
+        if (bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) <= tolerance * tolerance)
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
-        if (!ai->CanMove()) return false;
+        if (!ai->CanMove())
+        {
+            trace("controlled");
+            return false;
+        }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);
         if (!bot->movespline->Finalized()
-            && (bot->movespline->FinalDestination()-destination).squaredLength()<=0.25f) return true;
+            && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance) return true;
         // Mechanic planners validate mmap routes. Execute the shared route
         // directly instead of sending the point through ordinary travel logic.
         ai::spread::Point goal;
         goal.x=slot.x; goal.y=slot.y; goal.z=slot.z;
-        Unit* prince = encounterposition::mechanics::PrinceTankWallTarget(bot);
-        bool const moved = encounterposition::mechanics::MoveToPoint(bot, goal, prince, 0.5f, prince != nullptr);
-        if (moved && bot->GetMapId() == 568 && mayCast && mayCast(bot))
+        Unit* prince = storm ? nullptr : PrinceTankWallTarget(bot);
+        char const* failure = "route";
+        bool const moved = MoveToPoint(bot, goal, prince, tolerance, prince != nullptr,
+            storm && traceStorm ? &failure : nullptr);
+        trace(moved ? "launched" : failure);
+        if (moved && storm)
         {
-            auto const fight = encounterposition::mechanics::FindZulAmanFight(bot);
-            if (fight.boss && fight.boss->GetEntry() == NPC_AKILZON)
-            {
-                for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-                    if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())
-                    {
-                        uint32 const spell = cast->m_spellInfo->Id;
-                        bot->InterruptSpell(type);
-                        ai->SpellInterrupted(spell);
-                    }
-            }
+            for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())
+                {
+                    uint32 const spell = cast->m_spellInfo->Id;
+                    bot->InterruptSpell(type);
+                    ai->SpellInterrupted(spell);
+                }
         }
         return moved;
     }

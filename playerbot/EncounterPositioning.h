@@ -231,16 +231,17 @@ namespace ai
             // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
             // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
             inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
-                float routeTolerance = 1.0f, bool backpedal = false)
+                float routeTolerance = 1.0f, bool backpedal = false, char const** failure = nullptr)
             {
-                if (!bot) return false;
+                auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
+                if (!bot) return reject("no-bot");
                 Movement::PointsArray path;
                 float cost = 0.0f;
-                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance))
+                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure))
                     return false;
                 if (!ai::pullback::MoveAllowed(bot, goal.x, goal.y, goal.z))
-                    return false;
-                if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+                    return reject("pullback");
+                if (!bot->GetMotionMaster()->CanChangeMovement()) return reject("movement-owner");
                 bot->GetMotionMaster()->Clear(false, true);
                 bot->GetMotionMaster()->MoveIdle();
                 bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
@@ -253,7 +254,7 @@ namespace ai
                     movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
                     if (face) bot->SetFacingToObject(face);
                 }
-                if (!movement.Launch()) return false;
+                if (!movement.Launch()) return reject("spline-launch");
                 bot->GetMotionMaster()->AdoptBotSpline();
                 return true;
             }
@@ -1177,6 +1178,10 @@ namespace ai
                 return false;
             }
 
+            // A one-yard navmesh projection keeps pre-run seats at most nine yards
+            // apart and marked-phase destinations within five yards of the target.
+            inline constexpr float AkilzonStormRouteTolerance = 1.0f;
+
             inline Player* AkilzonStormTarget(Creature* boss)
             {
                 Spell const* storm = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
@@ -1185,7 +1190,8 @@ namespace ai
                 return target && target->IsAlive() ? target : nullptr;
             }
 
-            inline bool AkilzonStormSeat(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
+            inline bool AkilzonStormSeat(Player* bot, ZulAmanFight const& fight, partypos::Slot& out,
+                char const** failure = nullptr)
             {
                 auto* instance = fight.instance;
                 if (!instance->HasAkilzonRain()) return false;
@@ -1196,28 +1202,35 @@ namespace ai
                 float const angle = 2.0f * float(M_PI) * float(seat - members.begin()) / float(members.size());
                 // Seven yards across leaves room for movement error inside the ten-yard eye.
                 float const radius = 3.5f;
-                if (!ZulAmanGround(bot, boss, boss->GetPositionX() + radius * std::cos(angle),
-                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out))
-                    return false;
-                if (instance->IsMovingToAkilzonStorm(bot->GetObjectGuid())) return true;
-
                 uint32 const elapsed = WorldTimer::getMSTimeDiff(instance->GetAkilzonRainStarted(),
                     WorldTimer::getMSTime());
                 float const speed = bot->GetSpeed(MOVE_RUN);
                 if (speed <= 0.0f) return false;
                 float const remaining = float(8500 - std::min(8500u, elapsed));
-                float const distance = std::sqrt(bot->GetDistance(out.x, out.y, out.z, DIST_CALC_NONE));
-                if (remaining > 1000.0f * distance / speed + 2000.0f) return false;
+                float const x = boss->GetPositionX() + radius * std::cos(angle);
+                float const y = boss->GetPositionY() + radius * std::sin(angle);
+                float const z = boss->GetPositionZ();
+                float const distance = std::sqrt(bot->GetDistance(x, y, z, DIST_CALC_NONE));
+                bool const running = instance->IsMovingToAkilzonStorm(bot->GetObjectGuid());
+                if (!running && remaining > 1000.0f * distance / speed + 2000.0f) return false;
+                if (!ZulAmanGround(bot, boss, x, y, z, out))
+                {
+                    if (failure) *failure = "ground";
+                    return false;
+                }
+                if (running) return true;
                 Movement::PointsArray path;
                 float travel = distance;
-                if (distance > 0.5f && !ai::spread::Route(bot, {out.x, out.y, out.z}, path, travel, 0.5f))
+                if (distance > AkilzonStormRouteTolerance && !ai::spread::Route(bot, {out.x, out.y, out.z},
+                        path, travel, AkilzonStormRouteTolerance, failure))
                     return false;
                 if (remaining > 1000.0f * travel / speed + 500.0f) return false;
                 instance->BeginMovingToAkilzonStorm(bot->GetObjectGuid());
                 return true;
             }
 
-            inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out)
+            inline bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out,
+                char const** failure = nullptr)
             {
                 Creature* boss = fight.boss;
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
@@ -1239,10 +1252,12 @@ namespace ai
                         float const distance = std::hypot(dx, dy);
                         // Stop just inside the eye on the near side of the marked player.
                         float const scale = distance > 4.0f ? 4.0f / distance : 1.0f;
-                        return ZulAmanGround(bot, boss, target->GetPositionX() + dx * scale,
-                            target->GetPositionY() + dy * scale, z, out);
+                        if (ZulAmanGround(bot, boss, target->GetPositionX() + dx * scale,
+                                target->GetPositionY() + dy * scale, z, out)) return true;
+                        if (failure) *failure = "ground";
+                        return false;
                     }
-                    return AkilzonStormSeat(bot, fight, out);
+                    return AkilzonStormSeat(bot, fight, out, failure);
                 }
                 else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && ActiveBearCharge(charge))
                 {
@@ -1299,9 +1314,8 @@ namespace ai
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
                         && ActiveBearCharge(fight.instance->GetBearCharge());
                 if (Player* target = AkilzonStormTarget(fight.boss)) return target != bot;
-                PlayerbotAI* ai = bot->GetPlayerbotAI();
                 partypos::Slot seat;
-                return ai && !ai->IsCurrentHealUseful() && AkilzonStormSeat(bot, fight, seat);
+                return AkilzonStormSeat(bot, fight, seat);
             }
 
             inline bool TryNalorakkTankSwap(PlayerbotAI* ai)
