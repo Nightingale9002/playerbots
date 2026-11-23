@@ -271,6 +271,7 @@ namespace
         uint32 ccCastAt = 0;        // 上次成功交控制
         uint32 channelCheckAt = 0;  // 引导重判的 1 秒窗口
         uint32 closeDiagAt = 0;     // [DPSFSM-MELEE-CLOSE] 诊断节流
+        uint32 rescueDiagAt = 0;    // [TANK-RESCUE] 诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
         bool coverageLogged = false;    // 覆盖率断言只打一次
@@ -16464,7 +16465,23 @@ namespace ai
             {
                 Unit* const v = u->GetVictim();
                 Player* const pv = (v && v->GetTypeId() == TYPEID_PLAYER) ? static_cast<Player*>(v) : nullptr;
-                if (((pv && pv != bot && bot->IsFriend(pv)) || ai::IsPartyEscort(bot, v))
+                bool const friendlyVictim = ((pv && pv != bot && bot->IsFriend(pv)) || ai::IsPartyEscort(bot, v));
+                // [2026-11-23 站长口径] **救场只救"真的要死的人"**（上一版救场策略的回归修）。
+                //   上一版只要"这只怪在打队友"就算 rescue ⇒ **远程怪 OT 治疗一下就触发**，
+                //   坦克丢开正在拉的开怪目标跑过去；坦克一走，挂在他身上的近战怪立刻转去
+                //   打最近的近战 DPS ⇒ 站长实测的"远程 OT 直接触发救场，T 走远后近战又 OT"。
+                //   现在只有下面任一条成立才算救场：
+                //     ① 这只怪是**近战**攻击者（远程怪/法系怪在打治疗不算，交给 DPS 压掉，
+                //        治疗扛一段时间不会死）；
+                //     ② 被打的队友血量已经低于 `tank_rescue_hp`（默认 40%）。
+                //   两条都不成立 ⇒ 不进 rescue，继续按 lost/fresh 走，**绝不离开当前焦点**。
+                bool const meleeOnVictim = PossibleAttackTargetsValue::IsMeleeAttacker(u);
+                bool const victimFalling = pv && pv->GetHealthPercent() <= float(TP(m, "tank_rescue_hp", 40.0));
+                // [2026-11-23 站长追加] **近距离救场不受上面两条限制**：目标就在坦克
+                //   `tank_rescue_range`（默认 8 码）内 ⇒ 接手只是原地一拍/一转目标，
+                //   不存在"走远导致近战 OT"，所以一律算救场。
+                bool const closeEnough = d <= float(TP(m, "tank_rescue_range", 8.0));
+                if (friendlyVictim && (meleeOnVictim || victimFalling || closeEnough)
                     && (tier > rescueTier || (tier == rescueTier && d < rescueDist)))
                 {
                     rescueTier = tier;
@@ -16490,6 +16507,23 @@ namespace ai
                 freshTier = tier;
                 freshDist = d;
                 fresh = u;
+            }
+        }
+
+        // [2026-11-23 站长口径] 救场诊断（5 秒一条）：线上要能核对"远程 OT 不再触发救场"。
+        {
+            uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (rescue && (!m->rescueDiagAt || WorldTimer::getMSTimeDiff(m->rescueDiagAt, nowMs) >= 5000))
+            {
+                m->rescueDiagAt = nowMs;
+                Unit* const v = rescue->GetVictim();
+                sLog.outError("[TANK-RESCUE] %s rescue=%s(entry=%u) melee=%u victim=%s hp=%.0f threat=%.0f dist=%.1f onme=%d adds=%u",
+                    bot->GetName(), rescue->GetName(), rescue->GetEntry(),
+                    uint32(PossibleAttackTargetsValue::IsMeleeAttacker(rescue)),
+                    v ? v->GetName() : "-",
+                    (v && v->GetTypeId() == TYPEID_PLAYER) ? v->GetHealthPercent() : -1.0f,
+                    bot->GetDistance(rescue),
+                    rescue->getThreatManager().getThreat(bot), onMe, uint32(adds.size()));
             }
         }
 
