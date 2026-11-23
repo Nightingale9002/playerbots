@@ -102,8 +102,9 @@ bool MoveToPartySlotAction::Execute(Event& event)
     {
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         if (!storm && !(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        float const tolerance = storm ? AkilzonStormRouteTolerance : 0.5f;
-        if (bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) <= tolerance * tolerance)
+        float const tolerance = storm ? AkilzonStormArrival : 0.5f;
+        float const distanceSq = bot->GetDistance(slot.x, slot.y, storm ? bot->GetPositionZ() : slot.z, DIST_CALC_NONE);
+        if (distanceSq <= tolerance * tolerance)
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!ai->CanMove())
         {
@@ -118,10 +119,11 @@ bool MoveToPartySlotAction::Execute(Event& event)
         ai::spread::Point goal;
         goal.x=slot.x; goal.y=slot.y; goal.z=slot.z;
         Unit* prince = storm ? nullptr : PrinceTankWallTarget(bot);
-        char const* failure = "route";
+        char const* result = nullptr;
         bool const moved = MoveToPoint(bot, goal, prince, tolerance, prince != nullptr,
-            storm && traceStorm ? &failure : nullptr);
-        trace(moved ? "launched" : failure);
+            storm && traceStorm ? &result : nullptr, storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
+        if (!result || std::strcmp(result, "continuing") != 0)
+            trace(result ? result : moved ? "launched" : "route");
         if (moved && storm)
         {
             for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})

@@ -231,17 +231,27 @@ namespace ai
             // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
             // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
             inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
-                float routeTolerance = 1.0f, bool backpedal = false, char const** failure = nullptr)
+                float routeTolerance = 1.0f, bool backpedal = false, char const** failure = nullptr,
+                ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact)
             {
                 auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
                 if (!bot) return reject("no-bot");
                 Movement::PointsArray path;
                 float cost = 0.0f;
-                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure))
+                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end))
                     return false;
-                if (!ai::pullback::MoveAllowed(bot, goal.x, goal.y, goal.z))
+                G3D::Vector3 const destination = end == ai::spread::RouteEnd::Advance
+                    ? path.back() : G3D::Vector3(goal.x, goal.y, goal.z);
+                if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
                     return reject("pullback");
                 if (!bot->GetMotionMaster()->CanChangeMovement()) return reject("movement-owner");
+                if (end == ai::spread::RouteEnd::Advance && !bot->movespline->Finalized()
+                    && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
+                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= 0.0625f)
+                {
+                    if (failure) *failure = "continuing";
+                    return true;
+                }
                 bot->GetMotionMaster()->Clear(false, true);
                 bot->GetMotionMaster()->MoveIdle();
                 bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
@@ -256,6 +266,9 @@ namespace ai
                 }
                 if (!movement.Launch()) return reject("spline-launch");
                 bot->GetMotionMaster()->AdoptBotSpline();
+                if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
+                    > routeTolerance * routeTolerance)
+                    *failure = "launched-projected";
                 return true;
             }
 
@@ -1178,9 +1191,7 @@ namespace ai
                 return false;
             }
 
-            // A one-yard navmesh projection keeps pre-run seats at most nine yards
-            // apart and marked-phase destinations within five yards of the target.
-            inline constexpr float AkilzonStormRouteTolerance = 1.0f;
+            inline constexpr float AkilzonStormArrival = 1.0f;
 
             inline Player* AkilzonStormTarget(Creature* boss)
             {
@@ -1210,7 +1221,7 @@ namespace ai
                 float const x = boss->GetPositionX() + radius * std::cos(angle);
                 float const y = boss->GetPositionY() + radius * std::sin(angle);
                 float const z = boss->GetPositionZ();
-                float const distance = std::sqrt(bot->GetDistance(x, y, z, DIST_CALC_NONE));
+                float const distance = std::hypot(bot->GetPositionX() - x, bot->GetPositionY() - y);
                 bool const running = instance->IsMovingToAkilzonStorm(bot->GetObjectGuid());
                 if (!running && remaining > 1000.0f * distance / speed + 2000.0f) return false;
                 if (!ZulAmanGround(bot, boss, x, y, z, out))
@@ -1221,10 +1232,10 @@ namespace ai
                 if (running) return true;
                 Movement::PointsArray path;
                 float travel = distance;
-                if (distance > AkilzonStormRouteTolerance && !ai::spread::Route(bot, {out.x, out.y, out.z},
-                        path, travel, AkilzonStormRouteTolerance, failure))
+                if (distance > AkilzonStormArrival && !ai::spread::Route(bot, {out.x, out.y, out.z},
+                        path, travel, AkilzonStormArrival, failure, ai::spread::RouteEnd::Advance))
                     return false;
-                if (remaining > 1000.0f * travel / speed + 500.0f) return false;
+                if (remaining > 1000.0f * std::max(distance, travel) / speed + 500.0f) return false;
                 instance->BeginMovingToAkilzonStorm(bot->GetObjectGuid());
                 return true;
             }

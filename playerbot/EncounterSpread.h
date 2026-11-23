@@ -124,15 +124,34 @@ namespace ai { namespace spread {
         }
         return true;
     }
-    inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,char const** failure=nullptr)
+    enum class RouteEnd { Exact, Advance };
+
+    inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,
+        char const** failure=nullptr, RouteEnd end=RouteEnd::Exact)
     {
+        bool const advance = end == RouteEnd::Advance;
         PathFinder finder(member);
-        if (!finder.calculate(p.x,p.y,p.z) || (finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))) {if(failure)*failure="nav-incomplete";return false;}
+        if (!finder.calculate(p.x,p.y,p.z) || (finder.getPathType() & PATHFIND_NOPATH)
+            || (!advance && (finder.getPathType() & PATHFIND_INCOMPLETE)))
+        {
+            if (failure) *failure = "nav-incomplete";
+            return false;
+        }
         path=finder.getPath();
         if(path.size()<2){if(failure)*failure="nav-short";return false;}
         auto const delta=path.back()-G3D::Vector3(p.x,p.y,p.z);
         float const errorSq=delta.squaredLength();
-        if(errorSq>tolerance*tolerance){if(failure)*failure="nav-projection";return false;}
+        if (advance)
+        {
+            float const before = std::hypot(member->GetPositionX() - p.x, member->GetPositionY() - p.y);
+            float const after = std::hypot(delta.x, delta.y);
+            if (before - after < 0.25f)
+            {
+                if (failure) *failure = "nav-no-progress";
+                return false;
+            }
+        }
+        else if(errorSq>tolerance*tolerance){if(failure)*failure="nav-projection";return false;}
         if(errorSq>0.0625f && std::getenv("BOT_KARA_AUDIT"))
         {
             static std::map<uint32,unsigned> samples;
