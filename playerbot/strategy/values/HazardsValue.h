@@ -11,6 +11,7 @@ namespace ai
         Hazard();
         Hazard(const WorldPosition& position, uint64 expiration, float radius, bool bodyIncluded = false);
         Hazard(const ObjectGuid& guid, uint64 expiration, float radius, uint32 requiredAura = 0);
+        Hazard(const WorldPosition& position, uint64 expiration, float radius, const ObjectGuid& guid, uint32 instanceId, uint32 spell);
         bool operator==(const Hazard& other) const;
         bool operator<(const Hazard& other) const;
 
@@ -42,6 +43,7 @@ namespace ai
         float radius;
         bool bodyIncluded = false;
         uint32 requiredAura = 0;
+        uint32 instanceId = 0;
         hazard::HazardKind kind = hazard::HazardKind::GroundAoe;
         uint32 spell = 0;
 

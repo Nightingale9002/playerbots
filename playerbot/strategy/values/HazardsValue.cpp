@@ -3,6 +3,7 @@
 #include "HazardsValue.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
+#include "Entities/DynamicObject.h"
 #include "playerbot/VexallusTactics.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
@@ -59,6 +60,15 @@ Hazard::Hazard(const ObjectGuid& inGuid, uint64 inExpiration, float inRadius, ui
 
 }
 
+Hazard::Hazard(const WorldPosition& inPosition, uint64 inExpiration, float inRadius, const ObjectGuid& inGuid,
+    uint32 inInstanceId, uint32 inSpell)
+: Hazard(inPosition, inExpiration, inRadius, true)
+{
+    guid = inGuid;
+    instanceId = inInstanceId;
+    spell = inSpell;
+}
+
 float Hazard::GetCenterRadius(Player* bot) const
 {
     return radius + ((!bodyIncluded && bot) ? bot->GetObjectBoundingRadius() : 0.0f);
@@ -66,7 +76,13 @@ float Hazard::GetCenterRadius(Player* bot) const
 
 bool Hazard::operator==(const Hazard& other) const
 {
-    if (!guid.IsEmpty())
+    if (guid.IsDynamicObject() || other.guid.IsDynamicObject())
+    {
+        // Dynamic object GUIDs are allocated per map instance.
+        return guid == other.guid && position.getMapId() == other.position.getMapId()
+            && instanceId == other.instanceId && spell == other.spell;
+    }
+    else if (!guid.IsEmpty())
     {
         return guid == other.guid && requiredAura == other.requiredAura;
     }
@@ -91,7 +107,7 @@ bool Hazard::GetPosition(PlayerbotAI* ai, WorldPosition& outPosition)
         outPosition = position = WorldPosition(object);
         return true;
     }
-    else if(position)
+    else if (!guid.IsDynamicObject() && position)
     {
         outPosition = position;
         return true;
@@ -108,6 +124,8 @@ bool Hazard::IsExpired() const
 bool Hazard::IsValid(PlayerbotAI* ai) const
 {
     const WorldObject* object = GetObject(ai);
+    if (guid.IsDynamicObject())
+        return object && !IsExpired();
     if (requiredAura)
     {
         Unit* unit = ai ? ai->GetUnit(guid) : nullptr;
@@ -128,6 +146,17 @@ const WorldObject* Hazard::GetObject(PlayerbotAI* ai) const
         else if (guid.IsGameObject())
         {
             return ai->GetGameObject(guid);
+        }
+        else if (guid.IsDynamicObject())
+        {
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            Map* map = bot && bot->IsInWorld() ? bot->FindMap() : nullptr;
+            if (!map || map->GetId() != position.getMapId() || map->GetInstanceId() != instanceId)
+                return nullptr;
+
+            DynamicObject* source = map->GetDynamicObject(guid);
+            if (source && source->IsInWorld() && source->GetSpellId() == spell)
+                return source;
         }
     }
 
