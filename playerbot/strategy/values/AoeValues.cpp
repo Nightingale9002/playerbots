@@ -81,9 +81,6 @@ namespace
         SpellEntry const* aura = holder.GetSpellProto();
         if (vexallus::IsOverload(enemy, aura->Id))
             return 0.0f;
-        if (enemy->GetMapId() == 552 && (enemy->GetEntry() == 20880 || enemy->GetEntry() == 21594)
-            && (aura->Id == 27987 || aura->Id == 38844))
-            return 0.0f;
         float radius = 0.0f;
         for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
         {
@@ -445,6 +442,32 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     Player* const summonBot = ai->GetBot();
     if (!summonBot || !summonBot->IsInWorld())
         return registered;
+
+    // Flamestrike has a warning creature before its damage spell creates the fire.
+    if (summonBot->GetMapId() == 585)
+    {
+        std::list<Unit*> triggers;
+        MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(triggers, check);
+        Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
+        for (Unit* trigger : triggers)
+        {
+            if (trigger->GetEntry() != 24666 || !trigger->IsAlive() || !trigger->IsInWorld())
+                continue;
+            uint32 const createdBy = trigger->GetUInt32Value(UNIT_CREATED_BY_SPELL);
+            if (createdBy != 44192 && createdBy != 46162)
+                continue;
+            uint32 const damageId = createdBy == 44192 ? 44190 : 46163;
+            SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(damageId);
+            if (!damage) continue;
+            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[EFFECT_INDEX_1]));
+            if (radius <= 0.0f) continue;
+            Hazard hazard(trigger->GetObjectGuid(), 2, radius, damageId);
+            hazard.SetKind(hazard::HazardKind::GroundAoe);
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
+            ++registered;
+        }
+    }
 
     // Prince's stationary infernals arm a few seconds after landing. Register
     // each live summon, including those not yet channeling and not attackable.

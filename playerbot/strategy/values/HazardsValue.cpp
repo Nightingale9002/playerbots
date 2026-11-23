@@ -301,6 +301,9 @@ namespace hazard
 
     bool Dodges(Player* bot, Hazard const& value)
     {
+        float const reach = Reach(value);
+        if (!std::isfinite(reach) || reach <= 0.0f || reach > MaxEscapeRange)
+            return false;
         return (EffectiveDodgeRoles(bot, value) & RoleMask(bot)) != 0;
     }
 
@@ -367,7 +370,7 @@ namespace hazard
         out.y = source->GetPositionY();
         out.z = source->GetPositionZ();
         out.radius = radius + leeway + bot->GetObjectBoundingRadius();
-        return true;
+        return std::isfinite(Reach(out)) && Reach(out) <= MaxEscapeRange;
     }
 
     bool PeerHazard(Player* bot, Player* peer, uint32 aura, float radius, float margin, Hazard& out)

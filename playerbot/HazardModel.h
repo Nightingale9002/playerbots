@@ -61,6 +61,7 @@ namespace hazard
     // 余量参数唯一定义处（旧 partypos::HAZARD_MARGIN / IDLE_MOB_MARGIN 改为别名）
     constexpr float HAZARD_MARGIN = 2.0f;      // 地面/读条/自光环/脚本点的固定余量（码）
     constexpr float IDLE_MOB_MARGIN = 8.0f;    // 未参战怪仇恨圈额外余量（码）
+    constexpr float MaxEscapeRange = 35.0f;
 
     inline uint8 KindBit(HazardKind kind) { return uint8(1u << uint8(kind)); }
     constexpr uint8 HAZARD_KIND_ALL = 0x7F;    // GroundAoe .. FrontCone（7 位）
@@ -68,7 +69,7 @@ namespace hazard
     // ---- 角色 / 半径 / 判定 ------------------------------------------------
     uint8 RoleMask(Player* bot);                                   // 只返回一个角色位
     uint8 EffectiveDodgeRoles(Player* bot, Hazard const& hazard);  // 0 means no role needs to dodge
-    bool  Dodges(Player* bot, Hazard const& hazard);               // 只管角色，不看几何
+    bool  Dodges(Player* bot, Hazard const& hazard);               // 角色与范围判定
     float Reach(Hazard const& hazard);                             // 半径 + kind 对应余量
     bool  HazardBlocks(Player* bot, Hazard const& hazard, float x, float y, float z);
     bool  IsHazardSafe(Player* bot, float x, float y, float z);    // 聚合入口（全部来源）

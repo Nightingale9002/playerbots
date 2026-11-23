@@ -79,7 +79,15 @@ namespace castavoid
             || !seen.insert(source->GetObjectGuid()).second) return false;
         bool added = false;
         for (Rule const& rule : rules)
-            if (partypos::LiveMechanicCast(source, rule.spell)) { threats.push_back({ source, rule }); added = true; }
+        {
+            hazard::Hazard model;
+            if (partypos::LiveMechanicCast(source, rule.spell)
+                && hazard::CastHazard(bot, source, rule.spell, rule.radius, model))
+            {
+                threats.push_back({ source, rule });
+                added = true;
+            }
+        }
         return added;
     }
 
@@ -241,7 +249,7 @@ namespace castavoid
         best.clear(); bestLength = std::numeric_limits<float>::max();
         float maxRadius = 0;
         for (Threat const& t : threats) maxRadius = std::max(maxRadius, AvoidanceRadius(bot, t) + 0.75f);
-        maxRadius = std::min(60.0f, maxRadius);
+        maxRadius = std::min(hazard::MaxEscapeRange, maxRadius);
         float const away = std::atan2(bot->GetPositionY() - threats.front().source->GetPositionY(), bot->GetPositionX() - threats.front().source->GetPositionX());
         for (float r = 0.75f; r <= maxRadius && r <= bestLength + 0.1f; r += 0.75f)
         {
@@ -264,7 +272,7 @@ namespace castavoid
                     || (idle && !partypos::SafeFromIdleHostiles(bot, endpoint.x, endpoint.y, *idle))) continue;
                 float length = 0;
                 for (size_t j = 1; j < path.size(); ++j) length += (path[j] - path[j - 1]).length();
-                if (length < bestLength) { bestLength = length; best = path; }
+                if (length <= hazard::MaxEscapeRange && length < bestLength) { bestLength = length; best = path; }
             }
         }
         return !best.empty();
@@ -323,7 +331,8 @@ namespace castavoid
         auto endpointValid = [&](Player* member,G3D::Vector3 const& p)
         {
             float z;
-            return partypos::TerrainOK(member->GetMap(),member->GetPositionZ(),p.x,p.y,z)
+            return member->GetDistance(p.x, p.y, p.z, DIST_CALC_NONE) <= hazard::MaxEscapeRange * hazard::MaxEscapeRange
+                && partypos::TerrainOK(member->GetMap(),member->GetPositionZ(),p.x,p.y,z)
                 && fabsf(z-p.z)<=0.75f && SafeAt(member,threats,p.x,p.y,p.z)
                 && partypos::SafeFromHazards(member,p.x,p.y)
                 && partypos::SafeFromIdleHostiles(member,p.x,p.y,partypos::ScanHostiles(member,80.0f));
@@ -358,7 +367,7 @@ namespace castavoid
         float const ax=anchor->GetPositionX(),ay=anchor->GetPositionY(),az=anchor->GetPositionZ();
         float maxRadius=0;
         for(auto const& t:threats) maxRadius=std::max(maxRadius,AvoidanceRadius(bot,t)+0.75f);
-        maxRadius=std::min(60.0f,maxRadius);
+        maxRadius=std::min(hazard::MaxEscapeRange,maxRadius);
         G3D::Vector3 best;
         float bestCost=std::numeric_limits<float>::max();bool found=false;
         for(float radius=0;radius<=maxRadius;radius+=1.5f)
@@ -479,7 +488,6 @@ namespace castavoid
             return false;
         }
         if (bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED) || ai->IsJumping()) return false;
-        bot->InterruptNonMeleeSpells(false);
         uint32 const now = WorldTimer::getMSTime();
         uint32 const priorSpline = state->spline, actualSpline = bot->movespline->GetId();
         bool const priorFinished = bot->movespline->Finalized();
@@ -495,7 +503,7 @@ namespace castavoid
             if (endSafe && routeSafe && (!groupCover || (end-groupDestination).squaredLength()<=0.0625f)) return true;
         }
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::CastAvoidance);
-        if (state->lastSearch && WorldTimer::getMSTimeDiff(state->lastSearch, now) < 200) return true;
+        if (state->lastSearch && WorldTimer::getMSTimeDiff(state->lastSearch, now) < 200) return false;
         state->lastSearch = now ? now : 1;
         Movement::PointsArray path;
         float length;
@@ -516,8 +524,10 @@ namespace castavoid
             }
         }
         else found=FindPath(bot, threats, path, length, &idle);
+        found = found && length <= hazard::MaxEscapeRange;
         if (found)
         {
+            bot->InterruptNonMeleeSpells(false);
             // A spline is not a movement generator. Keep the core idle base and
             // install FixedPathMovementGenerator through MotionMaster::MovePath;
             // clearing every generator then launching a raw spline empties the stack.

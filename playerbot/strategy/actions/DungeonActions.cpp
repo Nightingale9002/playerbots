@@ -48,6 +48,11 @@ namespace
         std::list<HazardPosition> const& hazards)
     {
         if (path.size() < 2) return false;
+        float length = 0.0f;
+        for (size_t i = 1; i < path.size(); ++i)
+            length += (path[i] - path[i - 1]).length();
+        if (!std::isfinite(length) || length > hazard::MaxEscapeRange)
+            return false;
         G3D::Vector3 const& end = path.back();
         for (HazardPosition const& hazard : hazards)
         {
@@ -177,7 +182,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
             const WorldPosition initialPosition(closestHazard->first);
             const WorldPosition origin(bot);
-            const float maxEscapeDistance = hazardRadius * 2.0f + 3.0f;
+            const float maxEscapeDistance = std::min(hazard::MaxEscapeRange, hazardRadius * 2.0f + 3.0f);
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
             if (!bot->GetTransport() && !bot->movespline->Finalized()
                 && lastMove.hazardEscapeSpline == bot->movespline->GetId())
