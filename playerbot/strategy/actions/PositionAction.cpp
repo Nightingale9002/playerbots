@@ -230,12 +230,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (distance > 60.0f) { finish("out-of-range"); return false; }
     if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::ManualPullback)
         && !bot->movespline->Finalized())
-    {
-        if (ai::pullback::KeepsMeleeThreatsInFront(bot)) return true;
-        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
-        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback)) return false;
-        return ai::pullback::HoldFacingMeleeThreat(bot);
-    }
+        return true;
     if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
         return true;
     st.manualPullbackMoveAt = now ? now : 1;
@@ -266,10 +261,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         route.push_back({point.x, point.y, point.z});
     if (!ai::pullback::PathAllowed(bot, route))
     { finish("unsafe-path"); return false; }
-    if (!ai::pullback::KeepsMeleeThreatsInFront(bot, route))
-        return ai::pullback::HoldFacingMeleeThreat(bot);
     bot->InterruptNonMeleeSpells(false);
-    return ai::pullback::MoveFacingEnemy(bot, route) || ai::pullback::HoldFacingMeleeThreat(bot);
+    return ai::pullback::MoveFacingEnemy(bot, route);
 }
 
 bool MoveToPositionAction::Execute(Event& event)
@@ -399,12 +392,6 @@ bool ReturnToPullPositionAction::Execute(Event& event)
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Pullback);
     if (!ai->CanMove() || !bot->GetMotionMaster()->CanChangeMovement())
         return false;
-    if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Pullback)
-        && !ai::pullback::KeepsMeleeThreatsInFront(bot))
-    {
-        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Pullback);
-        return ai::pullback::HoldFacingMeleeThreat(bot);
-    }
     PathFinder path(bot);
     if (!path.calculate(point.x, point.y, point.z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
         return false;
@@ -416,7 +403,7 @@ bool ReturnToPullPositionAction::Execute(Event& event)
         route.push_back({node.x, node.y, node.z});
     if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z))
         return false;
-    return ai::pullback::MoveFacingEnemy(bot, route, target) || ai::pullback::HoldFacingMeleeThreat(bot);
+    return ai::pullback::MoveFacingEnemy(bot, route, target);
 }
 
 bool ReturnToPullPositionAction::isPossible()

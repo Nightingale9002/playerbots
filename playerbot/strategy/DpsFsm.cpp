@@ -94,6 +94,8 @@ namespace ai
                 return false;
             if (ai::kargath::Active(bot) && ai::kargath::NeedsImmediatePickup(bot, target)) return false;
             if (ai::kargath::DeferRearPickup(bot, target)) return true;
+            if (!bot->HasInArc(target)) return false;
+
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
             float const facingTarget = bot->GetAngle(target);
             for (Unit* enemy : bot->getAttackers())
@@ -16215,7 +16217,7 @@ namespace ai
             return false;
         };
         TankKind const kind = TankKindOf(ai, m);
-        if (!target || ai::pullback::HasMeleeThreat(s.bot) || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
+        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
             || ai::kargath::DeferRearPickup(s.bot, target)
             || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
@@ -16282,7 +16284,7 @@ namespace ai
     {
         if (!ai || !m || !target || !s.bot || !s.bot->IsInWorld())
             return false;
-        if (ai::pullback::HasMeleeThreat(s.bot) || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot))
+        if (!PossibleAttackTargetsValue::AllowsTarget(target, s.bot))
             return false;
         TankKind const kind = TankKindOf(ai, m);
         if (kind != TankKind::Bear && kind != TankKind::WarriorProt)
@@ -16330,11 +16332,6 @@ namespace ai
         MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
             ? MovementOwner::Arena : MovementOwner::Combat;
         MotionMaster::MovementScope movementOwner(motion, moveOwner);
-        if (motion.OwnsBotMovement(moveOwner) && !ai::pullback::KeepsMeleeThreatsInFront(bot))
-        {
-            motion.StopOwnedBotMovement(moveOwner);
-            ai::pullback::HoldFacingMeleeThreat(bot);
-        }
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
@@ -16372,28 +16369,13 @@ namespace ai
         bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
             false, playerDirected, admittedTarget || playerPush, playerDirected, playerPush);
-        bool const protectFacing = ai::pullback::HasMeleeThreat(bot);
-        std::vector<ai::pullback::Point> route;
-        bool moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z,
-            protectFacing ? &route : nullptr, playerPush));
-        if (moveOk && protectFacing && route.empty())
-        {
-            PathFinder finder(bot);
-            if (finder.calculate(x, y, z) && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
-                for (auto const& point : finder.getPath())
-                    route.push_back({point.x, point.y, point.z});
-        }
-        if (protectFacing)
-            moveOk = moveOk && route.size() >= 2;
+        bool const moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z, nullptr, playerPush));
         bool moving = false;
         if (moveOk)
         {
             uint32 const previousSpline = bot->movespline->GetId();
-            if (protectFacing)
-                moveOk = ai::pullback::MoveFacingEnemy(bot, route, target);
-            else
-                motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
-            moving = moveOk && motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized()
+            motion.MovePoint(0, Position(x, y, z, 0.0f), FORCED_MOVEMENT_RUN, 0.0f, true, guid);
+            moving = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized()
                 && (followingTarget || previousSpline != bot->movespline->GetId());
             if (moving)
                 m->tankApproachSpline = bot->movespline->GetId();
@@ -16495,12 +16477,6 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
-        auto& motion = *bot->GetMotionMaster();
-        if (motion.OwnsBotMovement(MovementOwner::Combat) && !ai::pullback::KeepsMeleeThreatsInFront(bot))
-        {
-            motion.StopOwnedBotMovement(MovementOwner::Combat);
-            ai::pullback::HoldFacingMeleeThreat(bot);
-        }
         if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
             if (Unit* boss = ai::kargath::ActiveBoss(bot))
                 TankFocusTarget(ai, m, s, boss);
@@ -17182,9 +17158,6 @@ namespace ai
             return TickResult::Acted;
         if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
-
-        if (!acted && ai::pullback::HoldFacingMeleeThreat(bot))
-            return HoldWait(m, "tank-facing-threat");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是
         //   交回引擎：坦克站在怪堆里等 CD/怒气时，引擎会拿这一手去切姿态（实测一轮

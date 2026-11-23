@@ -454,81 +454,6 @@ namespace ai { namespace pullback
         return (!state || (state->scanned && state->routesKnown))
             && Clear({end.x, end.y, end.z}, obstacles) && RouteSafe(bot, path, obstacles, false);
     }
-    namespace
-    {
-        bool IsMeleeThreat(Player* tank, Unit* enemy)
-        {
-            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(tank)
-                && enemy->GetVictim() == tank && enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
-                && enemy->CanReachWithMeleeAttack(tank);
-        }
-
-        Unit* ClosestMeleeThreat(Player* tank)
-        {
-            Unit* closest = nullptr;
-            for (Unit* enemy : tank->getAttackers())
-                if (IsMeleeThreat(tank, enemy) && (!closest || tank->GetDistance(enemy) < tank->GetDistance(closest)))
-                    closest = enemy;
-            return closest;
-        }
-    }
-
-    bool HasMeleeThreat(Player* tank)
-    {
-        return tank && tank->IsInCombat() && ClosestMeleeThreat(tank);
-    }
-
-    bool HoldFacingMeleeThreat(Player* tank)
-    {
-        if (!HasMeleeThreat(tank)) return false;
-        // Keep an attacker that is already in front there if the pack surrounds the tank.
-        for (Unit* enemy : tank->getAttackers())
-            if (IsMeleeThreat(tank, enemy) && tank->HasInArc(enemy)) return true;
-        if (tank->IsStopped())
-            tank->SetFacingToObject(ClosestMeleeThreat(tank));
-        return true;
-    }
-
-    bool KeepsMeleeThreatsInFront(Player* tank, std::vector<Point> const& points)
-    {
-        if (!HasMeleeThreat(tank)) return true;
-        if (tank->GetTransport() || points.size() < 2 || tank->m_movementInfo.HasMovementFlag(
-            MovementFlags(MOVEFLAG_CAN_FLY | MOVEFLAG_HOVER | MOVEFLAG_FLYING | MOVEFLAG_LEVITATING)))
-            return false;
-
-        // A 2.4.3 ground spline faces along the current segment. SetFacing is final-facing only.
-        // Check the least favorable point of each segment against every current melee threat.
-        for (size_t i = 1; i < points.size(); ++i)
-        {
-            Point const& from = points[i - 1];
-            Point const& to = points[i];
-            float const dx = to.x - from.x, dy = to.y - from.y;
-            if (dx == 0.0f && dy == 0.0f) continue;
-            for (Unit* enemy : tank->getAttackers())
-                if (IsMeleeThreat(tank, enemy)
-                    && dx * (enemy->GetPositionX() - to.x) + dy * (enemy->GetPositionY() - to.y) < 0.0f)
-                    return false;
-        }
-        return true;
-    }
-
-    bool KeepsMeleeThreatsInFront(Player* tank)
-    {
-        if (!HasMeleeThreat(tank) || tank->movespline->Finalized()) return true;
-        auto const& spline = tank->movespline->_Spline();
-        if (spline.mode() != Movement::SplineBase::ModeLinear || spline.isCyclic()
-            || tank->GetTransport() || tank->movespline->isFacing())
-            return false;
-        auto const location = tank->movespline->ComputePosition();
-        std::vector<Point> remaining{{location.x, location.y, location.z}};
-        for (int32 i = tank->movespline->_currentSplineIdx() + 1; i <= spline.last(); ++i)
-        {
-            auto const& point = spline.getPoint(i);
-            remaining.push_back({point.x, point.y, point.z});
-        }
-        return KeepsMeleeThreatsInFront(tank, remaining);
-    }
-
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred)
     {
         if (!tank || !tank->IsInWorld() || tank->GetTransport() || points.size() < 2)
@@ -547,30 +472,19 @@ namespace ai { namespace pullback
                 if (attackingTank(attacker) && (!enemy || tank->GetDistance(attacker) < tank->GetDistance(enemy)))
                     enemy = attacker;
         }
-        auto& motion = *tank->GetMotionMaster();
-        if (!motion.CanChangeMovement()) return false;
-        std::vector<Point> route = points;
-        if (!tank->movespline->Finalized())
-        {
-            auto const location = tank->movespline->ComputePosition();
-            route.front() = {location.x, location.y, location.z};
-        }
-        else
-            route.front() = At(tank);
-        if (!KeepsMeleeThreatsInFront(tank, route)) return false;
-
-        bool const hasMeleeThreat = HasMeleeThreat(tank);
         if (!enemy && preferred && preferred->IsAlive() && preferred->IsInWorld() && preferred->IsInMap(tank))
             enemy = preferred;
+
+        auto& motion = *tank->GetMotionMaster();
+        if (!motion.CanChangeMovement()) return false;
         auto const& destination = points.back();
         if (enemy && !tank->movespline->Finalized() && tank->movespline->isFacingTarget()
             && tank->movespline->GetFacing().target == enemy->GetObjectGuid().GetRawValue()
-            && (tank->movespline->FinalDestination() - G3D::Vector3(destination.x, destination.y, destination.z)).squaredLength() < 0.25f
-            && KeepsMeleeThreatsInFront(tank))
+            && (tank->movespline->FinalDestination() - G3D::Vector3(destination.x, destination.y, destination.z)).squaredLength() < 0.25f)
             return true;
 
         Movement::PointsArray path;
-        for (Point const& point : route)
+        for (Point const& point : points)
             path.emplace_back(point.x, point.y, point.z);
         motion.Clear(false, true);
         motion.MoveIdle();
@@ -578,10 +492,12 @@ namespace ai { namespace pullback
 
         Movement::MoveSplineInit movement(*tank);
         movement.MovebyPath(path);
-        // Unit::UpdateSplinePosition also uses these facing fields server-side during travel.
-        // Match the checked travel direction on both sides while an enemy can swing.
-        if (enemy && !hasMeleeThreat) movement.SetFacing(enemy);
-        movement.SetWalk(false);
+        if (enemy)
+        {
+            movement.SetFacing(enemy);
+            movement.SetWalk(true);
+            movement.SetVelocity(tank->GetSpeed(MOVE_RUN_BACK));
+        }
         if (!movement.Launch()) return false;
         motion.AdoptBotSpline();
         return true;
@@ -669,12 +585,6 @@ namespace ai { namespace pullback
         // Keep an owned, still-safe spline. Never restart it every AI update.
         if (own.spline && !bot->movespline->Finalized() && own.spline == bot->movespline->GetId())
         {
-            if (bot == owner && !KeepsMeleeThreatsInFront(bot))
-            {
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Pullback);
-                own.spline = 0;
-                return HoldFacingMeleeThreat(bot);
-            }
             if (own.checked == state.scanned) return true;
             own.checked = state.scanned;
             auto const& original = own.escapePath;
@@ -722,7 +632,7 @@ namespace ai { namespace pullback
         if (bot == owner)
         {
             if (!MoveFacingEnemy(bot, own.escapePath, ai->GetUnit(ObjectGuid(state.target))))
-                return HoldFacingMeleeThreat(bot);
+                return false;
         }
         else
             bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);

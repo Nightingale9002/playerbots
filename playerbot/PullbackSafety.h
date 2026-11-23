@@ -97,10 +97,6 @@ namespace ai { namespace pullback
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
         bool ignoreIdleAdds = false);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
-    bool HasMeleeThreat(Player* tank);
-    bool HoldFacingMeleeThreat(Player* tank);
-    bool KeepsMeleeThreatsInFront(Player* tank, std::vector<Point> const& path);
-    bool KeepsMeleeThreatsInFront(Player* tank);
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr);
     bool Tick(PlayerbotAI* ai);
 } }
