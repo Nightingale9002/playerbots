@@ -344,6 +344,7 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
     Player* bot = ai->GetBot();
     if (target && ai->IsTank(bot) && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot))
     {
+        ++playerPullCommandId;
         manualPullTarget = target->GetObjectGuid();
         manualPullAt = time(0);
         openingMode = mode;

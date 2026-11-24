@@ -5,6 +5,7 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/strategy/values/Formations.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "PullActions.h"
 
 using namespace ai;
 
@@ -39,7 +40,18 @@ bool FollowChatShortcutAction::Execute(Event& event)
     if (!requester)
         return false;
     if (event.getOwner() && event.getOwner()->isRealPlayer())
-        if (PullStrategy* pull = PullStrategy::Get(ai)) pull->ClearManualPull();
+    {
+        if (PullStrategy* pull = PullStrategy::Get(ai))
+        {
+            // End before clearing the manual state: it identifies the opening
+            // movement and saved pet state that must be released on cancellation.
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::Opening);
+            PullEndAction end(ai);
+            end.Execute(event);
+            pull->ClearManualPull();
+        }
+        ai->CancelPlayerPullFollow();
+    }
 
     // Only an explicit human group member may replace the group follow target.
     if (Group* group = bot->GetGroup())

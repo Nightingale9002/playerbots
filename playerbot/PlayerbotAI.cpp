@@ -2191,29 +2191,47 @@ static bool ManualInnervateTankUnderAttack(PlayerbotAI* ai, Player* bot)
     return false;
 }
 
-void PlayerbotAI::UpdatePlayerPullFollow()
+void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
 {
     Player* tank = nullptr;
-    if (Group* group = bot->GetGroup(); group && bot->IsAlive() && !bot->IsInCombat() && !IsRealPlayer())
+    uint64 commandId = 0;
+    if (Group* group = bot->GetGroup(); group && bot->IsAlive() && !IsRealPlayer())
     {
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+            if (!member || member == bot || member->isRealPlayer() || !member->IsAlive()
+                || !member->IsInWorld() || !member->IsInMap(bot))
                 continue;
             PlayerbotAI* memberAI = member->GetPlayerbotAI();
             PullStrategy* pull = PullStrategy::Get(memberAI);
             if (pull && pull->HasAcceptedPlayerPull())
             {
-                if (!IsTankCombatPickup(memberAI))
-                    tank = member;
+                tank = member;
+                commandId = pull->GetPlayerPullCommandId();
+                if (bot->IsInCombat() || IsTankCombatPickup(memberAI))
+                    cancel = true;
                 break;
             }
         }
     }
 
     MotionMaster& motion = *bot->GetMotionMaster();
-    ObjectGuid const tankGuid = tank ? tank->GetObjectGuid() : ObjectGuid();
+    ObjectGuid tankGuid = tank ? tank->GetObjectGuid() : ObjectGuid();
+    if (cancel || !tank)
+    {
+        m_cancelledPlayerPullTank = tankGuid;
+        m_cancelledPlayerPullCommandId = commandId;
+    }
+    // A later follow command or combat ends this bot's participation in the
+    // opening formation. Do not rejoin the old opening when combat ends.
+    // This also handles follow arriving before the first pull-follow update.
+    // A fresh pull command has a new id and may use the 25-yard rule again.
+    if (tank && tankGuid == m_cancelledPlayerPullTank && commandId == m_cancelledPlayerPullCommandId)
+    {
+        tank = nullptr;
+        tankGuid.Clear();
+    }
     constexpr float followDistance = 25.0f;
     bool const tooFar = tank && bot->GetDistance(tank) > followDistance;
     if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
