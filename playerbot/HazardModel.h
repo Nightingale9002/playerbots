@@ -34,7 +34,8 @@ namespace hazard
         PlayerAura,      // 2. ai_playerbot_aura_hazard：点名光环（持有者远离队友）
         ScriptPoint,     // 5. 脚本预置危险物（CloseToHazardTrigger）
         IdleMobCircle,   // 7. 未参战怪的仇恨圈（ADD-AVOID）
-        FrontCone        // 6. 近战正面锥（MeleeFrontUnsafe，只对非坦克）
+        FrontCone,       // 6. 近战正面锥（MeleeFrontUnsafe，只对非坦克）
+        EnemyBuffGround  // Enemy-beneficial ground: the holding tank must drag its mobs clear.
     };
 
     // dodgeRoles 位掩码：坦克 / 近战 / 远程 / 治疗。0 = 全部都要躲。
@@ -64,7 +65,7 @@ namespace hazard
     constexpr float MaxEscapeRange = 35.0f;
 
     inline uint8 KindBit(HazardKind kind) { return uint8(1u << uint8(kind)); }
-    constexpr uint8 HAZARD_KIND_ALL = 0x7F;    // GroundAoe .. FrontCone（7 位）
+    constexpr uint8 HAZARD_KIND_ALL = 0xFF;    // GroundAoe .. EnemyBuffGround
 
     // ---- 角色 / 半径 / 判定 ------------------------------------------------
     uint8 RoleMask(Player* bot);                                   // 只返回一个角色位

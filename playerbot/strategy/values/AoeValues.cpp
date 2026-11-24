@@ -6,6 +6,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/VexallusTactics.h"
+#include "playerbot/EnemyBuffGround.h"
 #include "HazardsValue.h"
 
 // [crash-fix 2026-10-19] 召唤物扫描用（AnyUnfriendlyUnitInObjectRangeCheck / UnitListSearcher）
@@ -426,6 +427,27 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         ++registered;
     }
 
+    // Positive friendly ground is not player damage. Only the tank holding
+    // beneficiaries treats it as an exclusion zone, sized for the mobs' exit.
+    Player* tank = ai->GetBot();
+    if (tank && tank->IsInWorld() && PlayerbotAI::IsTank(tank))
+        for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los")->Get())
+        {
+            DynamicObject* ground = tank->GetMap()->GetDynamicObject(guid);
+            SpellEntry const* spell = ground ? sSpellTemplate.LookupEntry<SpellEntry>(ground->GetSpellId()) : nullptr;
+            if (!spell) continue;
+            SpellEffectIndex const effect = ground->GetEffIndex();
+            if (spell->Effect[effect] != SPELL_EFFECT_PERSISTENT_AREA_AURA || !IsPositiveEffect(spell, effect)
+                || (spell->EffectImplicitTargetA[effect] != TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC
+                    && spell->EffectImplicitTargetB[effect] != TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC)
+                || !(ground->GetRadius() > 0.0f)
+                || enemyground::TankRadius(tank, ground, ground->GetRadius()) <= 0.0f) continue;
+            Hazard value(WorldPosition(ground), 2, ground->GetRadius(), guid, ground->GetInstanceId(), spell->Id);
+            value.SetKind(hazard::HazardKind::EnemyBuffGround);
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+            ++registered;
+        }
+
     // [dodge 2026-10-17] 召唤型地面技：这类法术是 SUMMON 一个触发生物（不是 DynamicObject），
     //   上面的 CollectHostileAoeCircles 只看 DynamicObject ⇒ 永远看不到它们。
     //   这里按"召唤物 entry"补扫一遍，登记成同样的 Hazard，喂给既有的 move away from hazard。
@@ -566,6 +588,24 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         {
             SpellAuraHolder const* holder = pair.second;
             SpellEntry const* aura = holder->GetSpellProto();
+            // Negaton Field is a creature periodically casting ordinary friendly
+            // buffs, not a DynamicObject. Read normal/heroic radii from the real
+            // trigger; old five-second buffs need not disappear to finish a pull.
+            if (aura->Id == 36728 || aura->Id == 38833)
+            {
+                SpellEntry const* trigger = sSpellTemplate.LookupEntry<SpellEntry>(aura->EffectTriggerSpell[EFFECT_INDEX_0]);
+                SpellRadiusEntry const* entry = trigger
+                    ? sSpellRadiusStore.LookupEntry(trigger->EffectRadiusIndex[EFFECT_INDEX_0]) : nullptr;
+                float const fieldRadius = entry ? GetSpellRadius(entry) : 0.0f;
+                if (fieldRadius > 0.0f && enemyground::TankRadius(summonBot, enemy, fieldRadius) > 0.0f)
+                {
+                    Hazard value(enemy->GetObjectGuid(), 2, fieldRadius, aura->Id);
+                    value.SetKind(hazard::HazardKind::EnemyBuffGround);
+                    value.SetSpell(aura->Id);
+                    ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+                    ++registered;
+                }
+            }
             float const radius = ActiveSelfAuraDamageRadius(enemy, *holder);
             if (radius <= 0.0f) continue;
             // [统一危险模型 2026-11-20] 这是"怪身上的自光环 AoE"（Disease Cloud/Whirlwind 这类）：
@@ -579,6 +619,23 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     }
 
     return registered;
+}
+
+bool HostileAoeValue::TankBuffGroundPullPending(PlayerbotAI* ai)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld() || !PlayerbotAI::IsTank(bot)) return false;
+    for (Hazard const& value : ai->GetAiObjectContext()->GetValue<std::list<Hazard>>("stored hazards")->Get())
+    {
+        if (value.GetKind() != hazard::HazardKind::EnemyBuffGround || !value.IsValid(ai)) continue;
+        WorldObject* source = value.GetGuid().IsDynamicObject()
+            ? static_cast<WorldObject*>(bot->GetMap()->GetDynamicObject(value.GetGuid()))
+            : static_cast<WorldObject*>(ai->GetUnit(value.GetGuid()));
+        bool pending = false;
+        enemyground::TankRadius(bot, source, value.GetRadius(), &pending);
+        if (pending) return true;
+    }
+    return false;
 }
 
 bool HostileAoeValue::Calculate()

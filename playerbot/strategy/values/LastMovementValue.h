@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/strategy/Value.h"
 #include "playerbot/TravelNode.h"
+#include "playerbot/HazardModel.h"
 
 namespace ai
 {
@@ -25,6 +26,7 @@ namespace ai
             hazardEscapeSpline = other.hazardEscapeSpline;
             hazardEscapeAuraSource = other.hazardEscapeAuraSource;
             hazardEscapeAuraSpell = other.hazardEscapeAuraSpell;
+            hazardEscapeKind = other.hazardEscapeKind;
             moveEvent = Event();
         }
 
@@ -40,6 +42,7 @@ namespace ai
             hazardEscapeSpline = 0;
             hazardEscapeAuraSource.Clear();
             hazardEscapeAuraSpell = 0;
+            hazardEscapeKind = hazard::HazardKind::SelfAuraAoe;
             moveEvent = Event();
         }
 
@@ -63,6 +66,7 @@ namespace ai
         uint32 hazardEscapeSpline;
         ObjectGuid hazardEscapeAuraSource;
         uint32 hazardEscapeAuraSpell;
+        hazard::HazardKind hazardEscapeKind;
         Event moveEvent;
     };
 

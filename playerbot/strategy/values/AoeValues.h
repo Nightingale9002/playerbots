@@ -78,5 +78,6 @@ namespace ai
         //   本方法**枚举所有**敌方 AOE 圆圈（不去重覆盖判定），覆盖多个同时存在的地板技。
         // 返回登记了几处。
         static uint32 RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeSelf = true);
+        static bool TankBuffGroundPullPending(PlayerbotAI* ai);
     };
 }

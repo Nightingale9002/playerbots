@@ -4,6 +4,7 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
 #include "Entities/DynamicObject.h"
+#include "playerbot/EnemyBuffGround.h"
 #include "playerbot/VexallusTactics.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
@@ -71,6 +72,8 @@ Hazard::Hazard(const WorldPosition& inPosition, uint64 inExpiration, float inRad
 
 float Hazard::GetCenterRadius(Player* bot) const
 {
+    if (kind == hazard::HazardKind::EnemyBuffGround)
+        return bot ? enemyground::TankRadius(bot, GetObject(bot->GetPlayerbotAI()), radius) : 0.0f;
     return radius + ((!bodyIncluded && bot) ? bot->GetObjectBoundingRadius() : 0.0f);
 }
 
@@ -124,6 +127,8 @@ bool Hazard::IsExpired() const
 bool Hazard::IsValid(PlayerbotAI* ai) const
 {
     const WorldObject* object = GetObject(ai);
+    if (kind == hazard::HazardKind::EnemyBuffGround
+        && (!ai || !object || enemyground::TankRadius(ai->GetBot(), object, radius) <= 0.0f)) return false;
     if (guid.IsDynamicObject())
         return object && !IsExpired();
     if (requiredAura)
@@ -304,6 +309,14 @@ namespace hazard
     uint8 EffectiveDodgeRoles(Player* bot, Hazard const& value)
     {
         uint8 const roles = value.dodgeRoles ? value.dodgeRoles : uint8(DODGE_ALL);
+        if (value.kind == HazardKind::EnemyBuffGround)
+        {
+            WorldObject* source = bot && bot->IsInWorld() ? (value.source.IsDynamicObject()
+                ? static_cast<WorldObject*>(bot->GetMap()->GetDynamicObject(value.source))
+                : static_cast<WorldObject*>(SourceUnit(bot, value))) : nullptr;
+            return source && (source->GetTypeId() != TYPEID_UNIT || static_cast<Unit*>(source)->HasAura(value.spell))
+                && enemyground::TankRadius(bot, source, 0.0f) > 0.0f ? uint8(DODGE_TANK) : 0;
+        }
         if (value.kind != HazardKind::SelfAuraAoe)
             return roles;
 
@@ -489,7 +502,7 @@ namespace hazard
         //      （AoeValues: GroundAoe/SelfAuraAoe；DungeonTriggers: ScriptPoint），
         //      这里只做 "ai::Hazard -> hazard::Hazard" 的一次转换。
         if (kinds & (KindBit(HazardKind::GroundAoe) | KindBit(HazardKind::SelfAuraAoe)
-            | KindBit(HazardKind::ScriptPoint)))
+            | KindBit(HazardKind::ScriptPoint) | KindBit(HazardKind::EnemyBuffGround)))
             count += BuildStoredHazards(bot, out);
 
         // ---- 2：点名光环（只有光环持有者自己把队友当危险源）----

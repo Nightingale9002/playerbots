@@ -20540,6 +20540,18 @@ namespace ai
             return true;
         }
 
+        if (bot->IsInCombat() && HostileAoeValue::TankBuffGroundPullPending(ai)
+            && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+        {
+            // The tank's feet being clear does not prove its victim has
+            // followed. Hold outside while the mob finishes casting/moving.
+            // Aura separation and live cast avoidance retain priority above.
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Escape);
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
+
         partypos::ComputeIfLeader(bot);
         bool const tacticalSpread = partypos::TacticalSpreadAssigned(bot);
         bool const preserveHealing = tacticalSpread && PlayerbotAI::IsHeal(bot)
