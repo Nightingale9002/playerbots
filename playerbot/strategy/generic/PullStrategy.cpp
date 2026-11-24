@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/DungeonRoute.h"
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -353,6 +354,13 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
 
 void PullStrategy::ClearManualPull()
 {
+    if (playerPullback)
+    {
+        playerPullback = false;
+        Player* bot = ai->GetBot();
+        dungeonroute::StateOf(bot).manualPullbackUntil = 0;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+    }
     manualPullTarget.Clear();
     manualPullAt = 0;
     manualPullRequester.Clear();
@@ -448,6 +456,14 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
 void PullStrategy::OnPullStarted()
 {
     if (IsManualPullTarget(GetTarget())) manualPullAt = time(0);
+    if (playerPullback)
+    {
+        auto& st = dungeonroute::StateOf(ai->GetBot());
+        st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
+        st.manualPullbackMoveAt = 0;
+        sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=return-after-pull",
+            ai->GetBot()->GetGUIDLow(), ai->GetBot()->GetMapId(), ai->GetBot()->GetInstanceId());
+    }
     if (openingMode == OpeningMode::Automatic)
         ai::pullback::Started(ai->GetBot(), GetTarget());
     AiObjectContext* context = ai->GetAiObjectContext();
@@ -462,7 +478,7 @@ void PullStrategy::OnPullStarted()
 
 void PullStrategy::OnPullEnded()
 {
-    if (pendingToStart) ClearManualPull();
+    if (pendingToStart || playerPullback) ClearManualPull();
     acceptedPlayerPull = false;
     openingMode = OpeningMode::Automatic;
     ClearFeedback();
@@ -545,6 +561,10 @@ float PullMultiplier::GetValue(Action* action)
     const PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy && strategy->HasTarget())
     {
+        // This sequence owns its requester anchor; the legacy ranged return
+        // position is the later casting spot and must not pull it forward again.
+        if (strategy->IsPlayerPullback() && action->getName() == "return to pull position")
+            return 0.0f;
         if ((action->getName() == "pull my target") ||
             (action->getName() == "pull rti target") ||
             (action->getName() == "reach pull") ||

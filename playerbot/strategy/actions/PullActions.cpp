@@ -167,6 +167,13 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
         return false;
     // Release the ranged opener's multiplier, return position and pet state.
     PullStrategy* pull = PullStrategy::Get(ai);
+    if (pull && pull->IsPlayerPullback())
+    {
+        // The group can engage while this opener is still being prepared.
+        // Continue the requested return instead of changing it into a chase.
+        pull->OnPullStarted();
+        return true;
+    }
     bool const manualTarget = pull && pull->IsManualPullTarget(target);
     bool const playerPull = pull && pull->IsPlayerRangedPullTarget(target);
     bool const playerPush = pull && pull->IsPlayerPushTarget(target);

@@ -26,6 +26,10 @@ bool PullEndTrigger::IsActive()
     const PullStrategy* strategy = PullStrategy::Get(ai);
     if (strategy && strategy->GetManualPullFailure())
         return true;
+    // The explicit pull-and-return sequence ends at melee contact (or through
+    // its own cancellation/timeout), rather than the ordinary ranged hold.
+    if (strategy && strategy->IsPlayerPullback())
+        return false;
     if (strategy && strategy->IsPullPendingToStart()
         && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
         return false;

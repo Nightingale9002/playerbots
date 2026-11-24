@@ -1864,6 +1864,12 @@ void PlayerbotAI::HandleCommands()
             Event event("summon", "", owner);
             summon.Execute(event);
         }
+        else if (command == "pullback")
+        {
+            ai::PositionAction action(this);
+            Event event("position", "pullback", owner);
+            action.Execute(event);
+        }
         else if (command == "pull" || command.compare(0, 5, "pull ") == 0
             || command == "push" || command.compare(0, 5, "push ") == 0)
         {
@@ -2805,14 +2811,13 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
         && pullbackCommand == "pullback")
     {
         if (!IsRealPlayer() && IsTank(bot) && fromPlayer.isRealPlayer() && bot->IsAlive()
-            && bot->IsInWorld() && bot->IsInCombat() && fromPlayer.IsInWorld()
+            && bot->IsInWorld() && fromPlayer.IsInWorld()
             && fromPlayer.IsAlive() && bot->IsInMap(&fromPlayer)
             && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
             && (GetMaster() == &fromPlayer || bot->GetGroup()->GetLeaderGuid() == fromPlayer.GetObjectGuid()))
         {
-            ai::PositionAction action(this);
-            Event event("position", "pullback", &fromPlayer);
-            action.Execute(event);
+            // Starting a pull changes AI and movement state on the owning thread.
+            chatCommands.push(ChatCommandHolder("pullback", &fromPlayer, type));
         }
         return;
     }

@@ -3,6 +3,8 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/strategy/values/FreeMoveValues.h"
 #include "PositionAction.h"
+#include "PullActions.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Movement/MoveSpline.h"
@@ -37,7 +39,9 @@ bool PositionAction::Execute(Event& event)
 
     if (param == "pullback" || param.compare(0, 9, "pullback ") == 0)
     {
-        if (!PlayerbotAI::IsTank(bot) || !bot->GetGroup() || !requester->IsInMap(bot)
+        if (!PlayerbotAI::IsTank(bot) || !bot->IsAlive() || !bot->IsInWorld()
+            || bot->IsBeingTeleported() || !requester->IsAlive() || !requester->IsInWorld()
+            || !bot->GetGroup() || !requester->IsInMap(bot)
             || requester->GetGroup() != bot->GetGroup()
             || (requester != GetMaster() && bot->GetGroup()->GetLeaderGuid() != requester->GetObjectGuid()))
         {
@@ -49,6 +53,15 @@ bool PositionAction::Execute(Event& event)
         std::string command, action, radiusText, extra;
         input >> command >> action;
         bool const immediate = action.empty();
+        if (action == "cancel" || action == "reset" || action == "set")
+        {
+            if (PullStrategy* pull = PullStrategy::Get(ai))
+                if (pull->IsPlayerPullback())
+                {
+                    PullEndAction end(ai);
+                    end.Execute(event);
+                }
+        }
         if (action == "cancel" || action == "reset")
         {
             st.manualPullbackUntil = 0;
@@ -59,8 +72,6 @@ bool PositionAction::Execute(Event& event)
         }
         if (action == "set" || immediate)
         {
-            if (immediate && !bot->IsInCombat())
-                return false;
             float radius = 4.0f;
             if (input >> radiusText)
             {
@@ -89,6 +100,18 @@ bool PositionAction::Execute(Event& event)
             if (!immediate)
             {
                 ai->TellPlayer(requester, "Pullback area saved at your position. Use position pullback go after engaging.");
+                return true;
+            }
+            if (!bot->IsInCombat())
+            {
+                Event pullEvent("pull", "", requester);
+                bool const accepted = ai->DoSpecificAction("pull my target", pullEvent, true);
+                PullStrategy* pull = PullStrategy::Get(ai);
+                if (!accepted || !pull || !pull->HasPendingManualPull()
+                    || pull->GetOpeningMode() != PullStrategy::OpeningMode::Ranged)
+                    return false;
+                pull->RequestPlayerPullback();
+                ai->TellPlayer(requester, "[pullback] 已安排拉怪，起手后回到你当前位置，等怪进入近战范围接怪。");
                 return true;
             }
         }
@@ -178,17 +201,27 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::ManualPullback);
     auto& st = dungeonroute::StateOf(bot);
     if (!st.manualPullbackUntil) return false;
+    PullStrategy* pull = PullStrategy::Get(ai);
+    bool const afterPull = pull && pull->IsPlayerPullback();
     uint32 const now = WorldTimer::getMSTime();
     Player* owner = bot->GetMap()->GetPlayer(st.manualPullbackOwner);
     auto finish = [&](char const* reason)
     {
         st.manualPullbackUntil = 0;
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        if (afterPull)
+        {
+            PullEndAction end(ai);
+            Event event("player pullback complete");
+            end.Execute(event);
+        }
         sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=%s",
             bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), reason);
         if (owner) ai->TellPlayer(owner, std::string("Pullback: ") + reason);
     };
-    if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || !bot->IsInCombat()
+    if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || (!afterPull && !bot->IsInCombat())
+        || (afterPull && (!pull->GetTarget() || !pull->GetTarget()->IsAlive()
+            || !pull->GetTarget()->IsInWorld() || !pull->GetTarget()->IsInMap(bot)))
         || bot->IsBeingTeleported() || bot->GetMapId() != st.manualPullbackMap
         || bot->GetInstanceId() != st.manualPullbackInstance || !owner || !owner->IsInMap(bot)
         || !bot->GetGroup() || owner->GetGroup() != bot->GetGroup()
@@ -198,6 +231,11 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         finish("ended");
         return false;
     }
+    // CastSpell can accept a cast before its projectile is emitted. Auto-repeat
+    // registration also precedes the first shot's windup; wait for engagement
+    // before return movement cancels that slot.
+    if (afterPull && (bot->IsNonMeleeSpellCasted(false, false, true)
+        || (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && !bot->IsInCombat()))) return true;
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
@@ -212,6 +250,21 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 return false;
             }
     }
+    if (afterPull)
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mate = ref->getSource();
+            if (!mate || !mate->IsAlive() || !mate->IsInMap(bot)) continue;
+            for (Unit* enemy : mate->getAttackers())
+                if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() == mate && bot->CanReachWithMeleeAttack(enemy)
+                    && bot->IsWithinLOSInMap(enemy, true))
+                {
+                    finish("arrived");
+                    MotionMaster::MovementScope pickup(*bot->GetMotionMaster(), MovementOwner::Combat);
+                    return ExecuteTankCombatPickup(ai, enemy, owner);
+                }
+        }
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)
     {

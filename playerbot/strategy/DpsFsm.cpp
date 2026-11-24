@@ -20783,6 +20783,7 @@ namespace ai
                     ai->DoSpecificAction("pull end", event, true);
                 }
                 else if (opening->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
+                    && !opening->IsPlayerPullback()
                     && opening->HasPullStarted() && !opening->IsPullPendingToStart())
                 {
                     PullEndTrigger end(ai);
@@ -20941,6 +20942,8 @@ namespace ai
             if (!spreadAssigned && !encounteradds::PolicyBoss(bot) && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 m->holdThisTick = true;
+                if (PullStrategy* pull = PullStrategy::Get(ai))
+                    m->openingHoldThisTick = pull->IsPlayerPullback();
                 return true;
             }
 

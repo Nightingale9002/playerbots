@@ -86,6 +86,8 @@ namespace ai
         }
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
         bool HasAcceptedPlayerPull() const;
+        void RequestPlayerPullback() { playerPullback = true; }
+        bool IsPlayerPullback() const { return playerPullback; }
         char const* GetManualPullFailure() const;
         void ReportManualPullFailure(char const* reason) const;
         void SetManualPullMovement(uint32 spline) { manualPullSpline = spline; }
@@ -129,6 +131,7 @@ namespace ai
         time_t manualPullAt = 0;
         ObjectGuid manualPullRequester;
         bool acceptedPlayerPull = false;
+        bool playerPullback = false;
         uint32 manualPullSpline = 0;
         OpeningMode openingMode = OpeningMode::Automatic;
     };
