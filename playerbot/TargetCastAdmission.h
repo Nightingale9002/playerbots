@@ -21,7 +21,8 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
-            && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target));
+            && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
+            && delrissa::AllowsDamage(bot, target));
     }
     inline bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
@@ -59,6 +60,9 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        bool const delrissaControl = delrissa::AssignedControl(bot, caster, spell, target);
+        if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
+        if (damage && !delrissa::AllowsDamage(bot, target)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
             && (akilzon::OpeningHeld(bot, target)
                 || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))
@@ -105,7 +109,7 @@ namespace ai { namespace targetadmission {
         if (damage && !operalovers::AllowsDamage(bot, target)) return false;
         if (direct && !IsReservedOpening(bot, caster, spell, target)
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
-        if (star || interrupt) return true; // mechanism interrupts retain their existing admission
+        if (star || interrupt || delrissaControl) return true;
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
     }
 } }

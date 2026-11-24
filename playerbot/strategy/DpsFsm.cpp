@@ -18973,6 +18973,28 @@ namespace ai
         return true;
     }
 
+    static bool DelrissaFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = delrissa::Current(bot);
+        if (!plan.active) return false;
+        Unit* target = bot->GetMap()->GetUnit(plan.focus);
+        if (!target || PlayerbotAI::IsHeal(bot)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+
     static bool WizardOfOzFireFocus(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -19053,6 +19075,86 @@ namespace ai
         return false;
     }
 
+    static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = delrissa::Current(bot);
+        if (!plan.active) return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = bot->GetVictim();
+        // Share one ready interrupter for a visible heal; never spend a reserved CC.
+        for (auto const& guid : plan.actors)
+        {
+            Unit* target = bot->GetMap()->GetUnit(guid);
+            if (!target || delrissa::Reserved(bot, target)
+                || !PossibleAttackTargetsValue::IsHealerCaster(target)) continue;
+            Player* owner = nullptr;
+            char const* interrupt = nullptr;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!delrissa::Member(member, bot) || !member->GetPlayerbotAI()
+                    || PlayerbotAI::IsHeal(member)) continue;
+                for (char const* name : {"counterspell", "kick", "pummel", "shield bash", "earth shock"})
+                {
+                    uint32 const id = delrissa::Known(member, name);
+                    if (!id || !member->IsSpellReady(id)) continue;
+                    if (!member->GetPlayerbotAI()->CanCastSpell(id, target, 0)) continue;
+                    if (!owner || member->GetGUIDLow() < owner->GetGUIDLow())
+                    { owner = member; interrupt = name; }
+                    break;
+                }
+            }
+            if (owner == bot)
+            {
+                Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cast && cast->m_targets.getUnitTarget() && !bot->IsFriend(cast->m_targets.getUnitTarget()))
+                    bot->InterruptNonMeleeSpells(false);
+                if (TryCast(ai, m, s, interrupt, target)) return true;
+            }
+        }
+        // A warlock can own Fear and Banish at once. Finish an assigned control
+        // before considering its other task, otherwise each task cancels the other.
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            for (auto const& task : plan.controls)
+                if (task.owner == bot->GetObjectGuid() && cast->m_spellInfo
+                    && cast->m_spellInfo->Id == task.spell && cast->m_targets.getUnitTarget()
+                    && cast->m_targets.getUnitTarget()->GetObjectGuid() == task.target)
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+        for (auto const& task : plan.controls)
+        {
+            if (task.owner != bot->GetObjectGuid()) continue;
+            Unit* target = bot->GetMap()->GetUnit(task.target);
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(task.spell);
+            if (!target || !target->IsAlive() || !spell) continue;
+            int const remaining = TargetAuraRemain(ai, bot, m, task.name, target);
+            // Refresh Banish only after expiry: it cannot land through its own immunity.
+            int const renew = std::string(task.name) == "banish" ? 0 : GetSpellCastTime(spell, bot) + 500;
+            if (remaining > renew) continue;
+            Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
+                && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
+            if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            if (TryCast(ai, m, s, task.name, target))
+            {
+                if (std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[DELRISSA-CAST] tick=%u inst=%u owner=%u target=%u spell=%u accepted=1",
+                        WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), task.spell);
+                return true;
+            }
+            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -19067,7 +19169,7 @@ namespace ai
         if (!bot->IsInCombat())
             return false;
 
-        if (TryWizardOfOzSpells(ai, m)) return true;
+        if (TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
 
         // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
         //   上一版在这里 `STUNNED|FLEEING|CONFUSED|ROOT` 直接 return false，等于把"被恐惧时用
@@ -20742,13 +20844,14 @@ namespace ai
             }
             bool const ozFire = WizardOfOzFireFocus(ai);
             bool const loversFight = RomuloJulianneFocus(ai);
+            bool const delrissaFight = DelrissaFocus(ai);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
+                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
             }
 
@@ -20838,7 +20941,7 @@ namespace ai
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            if (!curatorFight && !ozFire && !loversFight && !healSpec && !PlayerbotAI::IsTank(bot))
+            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);

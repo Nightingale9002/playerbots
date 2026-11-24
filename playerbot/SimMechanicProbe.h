@@ -58,6 +58,49 @@ namespace simmechanic
         uint64 casts = 0;
         for (auto const& count : bot->botSpellCounts) casts += count.second;
         Unit* target = bot->GetVictim();
+        if (bot->GetMapId() == 585 && bot->GetGroup() && bot->GetGroup()->GetLeaderGuid() == bot->GetObjectGuid())
+        {
+            auto auraIds = [](Creature* actor)
+            {
+                std::string ids;
+                for (auto const& aura : actor->GetSpellAuraHolderMap())
+                {
+                    if (!ids.empty()) ids += ',';
+                    ids += std::to_string(aura.first);
+                }
+                return ids.empty() ? std::string("-") : ids;
+            };
+            auto& objects = bot->GetMap()->GetObjectsStore();
+            Creature* delrissa = nullptr;
+            for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+            {
+                Creature* actor = object->second;
+                CreatureData const* data = actor ? sObjectMgr.GetCreatureData(actor->GetDbGuid()) : nullptr;
+                if (actor && actor->IsInWorld() && actor->GetEntry() == 24560 && data && data->id == 24560 && data->mapid == 585)
+                { delrissa = actor; break; }
+            }
+            uint32 helpers = 0, aliveHelpers = 0;
+            if (delrissa)
+                for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+                {
+                    Creature* actor = object->second;
+                    if (!actor || !actor->IsInWorld() || actor->GetSpawnerGuid() != delrissa->GetObjectGuid()
+                        || !((actor->GetEntry() >= 24553 && actor->GetEntry() <= 24559) || actor->GetEntry() == 24561)) continue;
+                    ++helpers;
+                    if (actor->IsAlive()) ++aliveHelpers;
+                    sLog.outError("[DELRISSA-ACTOR] tick=%u leader=%u inst=%u entry=%u guid=%u spawner=%u alive=%u hp=%u maxhp=%u combat=%u cc=%u frozen=%u auras=%s",
+                        WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), actor->GetEntry(), actor->GetGUIDLow(),
+                        actor->GetSpawnerGuid().GetCounter(), uint32(actor->IsAlive()), actor->GetHealth(), actor->GetMaxHealth(),
+                        uint32(actor->IsInCombat()), uint32(actor->IsCrowdControlled()), uint32(actor->isFrozen()), auraIds(actor).c_str());
+                }
+            // TYPE_DELRISSA is 2 in magisters_terrace.h; read the original instance state only.
+            sLog.outError("[DELRISSA-SCENE] tick=%u leader=%u map=585 inst=%u encounter=%u bossPresent=%u dbguid=%u guid=%u alive=%u hp=%u maxhp=%u combat=%u fakeDeath=%u helpers=%u aliveHelpers=%u auras=%s",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), bot->GetInstanceData() ? bot->GetInstanceData()->GetData(2) : 0,
+                uint32(delrissa != nullptr), delrissa ? delrissa->GetDbGuid() : 0, delrissa ? delrissa->GetGUIDLow() : 0,
+                uint32(delrissa && delrissa->IsAlive()), delrissa ? delrissa->GetHealth() : 0, delrissa ? delrissa->GetMaxHealth() : 0,
+                uint32(delrissa && delrissa->IsInCombat()), uint32(delrissa && delrissa->HasAura(29266)), helpers, aliveHelpers,
+                delrissa ? auraIds(delrissa).c_str() : "-");
+        }
         if (bot->GetMapId() == 532)
         {
             sLog.outError("[KARA-STATE] tick=%u ms=%u guid=%u role=%u class=%u hp=%u mana=%u heal=%llu rawHeal=%llu taken=%llu dealt=%llu repentance=%u threat=%.3f target=%u targetGuid=%u moving=%u x=%.3f y=%.3f z=%.3f",
@@ -243,7 +286,21 @@ namespace simmechanic
 
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
-        if (!creature || creature->GetMapId() != 532) return false;
+        if (!creature) return false;
+        if (creature->GetMapId() == 585 && boss == 24560)
+        {
+            auto isCompanion = [](Creature* actor)
+            {
+                return actor && ((actor->GetEntry() >= 24553 && actor->GetEntry() <= 24559) || actor->GetEntry() == 24561);
+            };
+            // Keep only Delrissa's original companions and their pets, totems and explosives.
+            Creature* companion = isCompanion(creature) ? creature : creature->GetMap()->GetCreature(creature->GetSpawnerGuid());
+            if (!isCompanion(companion)) return false;
+            Creature* delrissa = creature->GetMap()->GetCreature(companion->GetSpawnerGuid());
+            CreatureData const* data = delrissa ? sObjectMgr.GetCreatureData(delrissa->GetDbGuid()) : nullptr;
+            return delrissa && delrissa->GetEntry() == boss && data && data->id == boss && data->mapid == 585;
+        }
+        if (creature->GetMapId() != 532) return false;
         CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
         uint32 const entry = data ? data->id : creature->GetEntry();
         // Aran's original blizzard target and eight teleport/berserk actors.

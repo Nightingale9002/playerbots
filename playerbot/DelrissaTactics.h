@@ -1,0 +1,269 @@
+#pragma once
+#include "playerbot/playerbot.h"
+#include "playerbot/PlayerbotAI.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/DelrissaControlPolicy.h"
+#include "Groups/Group.h"
+#include "Maps/Map.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellMgr.h"
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <tuple>
+
+namespace ai::delrissa
+{
+    constexpr uint32 MapId = 585, Boss = 24560, FakeDeath = 29266;
+    inline int Rank(uint32 entry)
+    {
+        static uint32 const order[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
+        for (unsigned i=0; i<9; ++i) if (order[i]==entry) return int(i);
+        return -1;
+    }
+    inline bool Member(Player* member, Player* bot)
+    {
+        return member && member->IsAlive() && member->IsInWorld() && !member->IsBeingTeleported()
+            && member->IsInMap(bot) && member->GetGroup()==bot->GetGroup();
+    }
+    inline Creature* Leader(Unit* actor)
+    {
+        if (!actor || actor->GetTypeId()!=TYPEID_UNIT || actor->GetMapId()!=MapId || Rank(actor->GetEntry())<0)
+            return nullptr;
+        if (actor->GetEntry()==Boss) return static_cast<Creature*>(actor);
+        Creature* boss=actor->GetMap()->GetCreature(actor->GetSpawnerGuid());
+        return boss && boss->GetEntry()==Boss ? boss : nullptr;
+    }
+    inline bool RandomThreat(Unit* actor)
+    {
+        Creature* boss=Leader(actor);
+        return boss && boss->IsAlive() && actor->IsAlive() && actor->IsInCombat();
+    }
+    inline bool Attackable(Creature* actor)
+    {
+        return actor && actor->IsInWorld() && actor->IsAlive() && !actor->HasAura(FakeDeath)
+            && !actor->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_UNINTERACTIBLE|UNIT_FLAG_IMMUNE_TO_PLAYER)
+            && !actor->HasAuraType(SPELL_AURA_SCHOOL_IMMUNITY)
+            && !actor->HasAuraType(SPELL_AURA_DAMAGE_IMMUNITY);
+    }
+    struct Task { ObjectGuid owner, target; uint32 spell=0; char const* name=""; };
+    struct Plan
+    {
+        ObjectGuid boss, focus;
+        std::vector<ObjectGuid> actors;
+        std::vector<Task> controls;
+        bool active=false;
+    };
+    struct Slot { Player* owner; uint32 spell; char const* name; int quality; };
+    inline uint32 Known(Player* player, char const* name)
+    {
+        PlayerbotAI* ai=player->GetPlayerbotAI();
+        if (!ai) return 0;
+        uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+        for(uint32 next=id?sSpellMgr.GetNextSpellInChain(id):0;next;next=sSpellMgr.GetNextSpellInChain(next))
+            if(player->HasSpell(next)) id=next;
+        return id && player->HasSpell(id) ? id : 0;
+    }
+    inline bool ControlEffect(SpellEntry const* spell, uint32 index)
+    {
+        if (spell->Effect[index]!=SPELL_EFFECT_APPLY_AURA) return false;
+        switch(spell->EffectApplyAuraName[index])
+        {
+            case SPELL_AURA_MOD_CONFUSE: case SPELL_AURA_MOD_FEAR:
+            case SPELL_AURA_MOD_STUN: case SPELL_AURA_MOD_PACIFY_SILENCE:
+            case SPELL_AURA_SCHOOL_IMMUNITY: return true; // Banish
+            default: return false;
+        }
+    }
+    inline bool Eligible(Slot const& slot, Creature* actor)
+    {
+        auto const ignore=PossibleAttackTargetsValue::IgnoreModeOf(actor);
+        if(!targetpolicy::Allows(ignore,PlayerbotAI::IsTank(slot.owner))
+            && !(PossibleAttackTargetsValue::ProtectStar(actor,slot.owner) && !targetpolicy::IgnoresAll(ignore))) return false;
+        SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(slot.spell);
+        if (!spell || (spell->TargetCreatureType && !(spell->TargetCreatureType & actor->GetCreatureTypeMask()))) return false;
+        if (actor->HasAura(slot.spell)) return true; // Banish itself makes the target immune.
+        if (!Attackable(actor) || actor->IsImmuneToSpell(spell,false,0,slot.owner)) return false;
+        bool effect=false;
+        for (uint32 i=0;i<MAX_EFFECT_INDEX;++i)
+            if (ControlEffect(spell,i) && !actor->IsImmuneToSpellEffect(spell,SpellEffectIndex(i),false)) effect=true;
+        if (!effect) return false;
+        // Avoid reserving a long cooldown which cannot currently establish control.
+        // GCD must not release the reservation between the cast and aura landing.
+        if (slot.owner->IsSpellOnPermanentCooldown(*spell)
+            || slot.owner->GetSpellCooldownLeftMs(*spell)>0) return false;
+        return !actor->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE);
+    }
+    inline Plan Build(Player* bot, Plan const& previous)
+    {
+        Plan plan;
+        std::vector<Creature*> actors;
+        auto& store=bot->GetMap()->GetObjectsStore();
+        Creature* boss=nullptr;
+        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        {
+            Creature* c=it->second;
+            if (!c || c->GetEntry()!=Boss || !c->IsInWorld() || !c->IsAlive()
+                || !c->IsInMap(bot) || !bot->IsWithinDistInMap(c,120.0f)) continue;
+            boss=c; break;
+        }
+        if (!boss) return plan;
+        plan.boss=boss->GetObjectGuid();
+        actors.push_back(boss);
+        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        {
+            Creature* c=it->second;
+            if(c && c->IsInWorld() && c->IsAlive() && c->IsInMap(bot) && c->GetSpawnerGuid()==plan.boss
+                && Rank(c->GetEntry())>0) actors.push_back(c);
+        }
+        std::sort(actors.begin(),actors.end(),[](Creature* a,Creature* b){return Rank(a->GetEntry())<Rank(b->GetEntry());});
+        for(Creature* c:actors)
+        {
+            plan.actors.push_back(c->GetObjectGuid());
+            if (!c->IsInCombat()) continue;
+            for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            {
+                Player* member=ref->getSource();
+                if(Member(member,bot) && (c->GetVictim()==member || c->getThreatManager().getThreat(member)>0))
+                    plan.active=true;
+            }
+        }
+        if (!plan.active) return plan;
+        Creature* focus=nullptr;
+        if(Unit* mark=bot->GetMap()->GetUnit(bot->GetGroup()->GetTargetIcon(7)))
+            for(Creature* c:actors)
+                if(c==mark && Attackable(c) && PossibleAttackTargetsValue::IsPlayerSkullMarked(c,bot)
+                    && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)) focus=c;
+        if(!focus && Attackable(boss) && !PossibleAttackTargetsValue::ProtectStar(boss,bot)
+            && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(boss),false)) focus=boss;
+        if(!focus)
+        {
+            // Keep a released companion until it dies. The other controls stay up.
+            for(Creature* c:actors)
+                if(c->GetObjectGuid()==previous.focus && Attackable(c)
+                    && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
+                    && !PossibleAttackTargetsValue::ProtectStar(c,bot)) focus=c;
+            if(!focus)
+                for(Creature* c:actors)
+                    if(Attackable(c) && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
+                        && !PossibleAttackTargetsValue::ProtectStar(c,bot)
+                        && !c->IsCrowdControlled()) {focus=c;break;}
+            if(!focus)
+                for(Creature* c:actors)
+                    if(Attackable(c) && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
+                        && !PossibleAttackTargetsValue::ProtectStar(c,bot)) {focus=c;break;}
+            // A final banished companion must be released from upkeep as well.
+            // Its native immunity expires normally; never remove the aura by script.
+            if(!focus)
+                for(Creature* c:actors)
+                    if(c!=boss && !c->HasAura(FakeDeath)
+                        && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
+                        && !PossibleAttackTargetsValue::ProtectStar(c,bot)) {focus=c;break;}
+        }
+        if(focus) plan.focus=focus->GetObjectGuid();
+        std::vector<Slot> slots;
+        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* member=ref->getSource();
+            if(!Member(member,bot) || !member->GetPlayerbotAI()) continue;
+            struct Choice { char const* name; int quality; };
+            static Choice const choices[]={{"polymorph",100},{"fear",90},{"banish",100},
+                {"hibernate",100},{"shackle undead",100},{"repentance",50},{"blind",45},
+                {"hammer of justice",15}};
+            for(auto const& choice:choices)
+                if(uint32 id=Known(member,choice.name))
+                    slots.push_back({member,id,choice.name,choice.quality-(PlayerbotAI::IsHeal(member)?5:0)});
+        }
+        std::array<std::vector<ControlEdge>,4> edges;
+        std::vector<Creature*> targets;
+        for(Creature* c:actors)
+            if(c!=boss && c!=focus && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(c))
+                && targets.size()<4) targets.push_back(c);
+        for(unsigned t=0;t<targets.size();++t)
+            for(unsigned s=0;s<slots.size();++s)
+                if(Eligible(slots[s],targets[t]))
+                {
+                    int quality=slots[s].quality+int(9-Rank(targets[t]->GetEntry()));
+                    if(PossibleAttackTargetsValue::IsCcMarked(targets[t],bot)) quality+=100;
+                    for(Task const& task:previous.controls)
+                        if(task.owner==slots[s].owner->GetObjectGuid() && task.target==targets[t]->GetObjectGuid()
+                            && task.spell==slots[s].spell) quality+=20;
+                    edges[t].push_back({s,quality});
+                }
+        auto const assignment=MatchControls(edges,unsigned(slots.size()));
+        for(unsigned t=0;t<targets.size();++t)
+            if(assignment[t]>=0)
+            {
+                Slot const& slot=slots[assignment[t]];
+                plan.controls.push_back({slot.owner->GetObjectGuid(),targets[t]->GetObjectGuid(),slot.spell,slot.name});
+            }
+        return plan;
+    }
+    inline Plan Current(Player* bot)
+    {
+        if(!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId()!=MapId || !bot->GetGroup()) return {};
+        struct State { uint32 at=0, logged=0; Plan plan; };
+        static std::mutex mutex;
+        static std::map<std::pair<uint32,uint32>,State> states;
+        std::lock_guard<std::mutex> lock(mutex);
+        uint32 const now=WorldTimer::getMSTime();
+        for(auto it=states.begin();it!=states.end();)
+            if(WorldTimer::getMSTimeDiff(it->second.at,now)>120000) it=states.erase(it);
+            else ++it;
+        auto const key=std::make_pair(bot->GetInstanceId(),bot->GetGroup()->GetId());
+        State& state=states[key];
+        if(!state.at || WorldTimer::getMSTimeDiff(state.at,now)>=250)
+        {
+            state.plan=Build(bot,state.plan); state.at=now?now:1;
+            if(std::getenv("BOT_KARA_AUDIT") && state.plan.active
+                && (!state.logged || WorldTimer::getMSTimeDiff(state.logged,now)>=2000))
+            {
+                state.logged=now?now:1;
+                unsigned controlled=0;
+                for(auto const& guid:state.plan.actors)
+                    if(Creature* c=bot->GetMap()->GetCreature(guid))
+                        if(c->GetEntry()!=Boss && c->IsCrowdControlled()) ++controlled;
+                sLog.outError("[DELRISSA] tick=%u inst=%u group=%u focus=%u assigned=%u controlled=%u actors=%u",
+                    now,bot->GetInstanceId(),bot->GetGroup()->GetId(),state.plan.focus.GetEntry(),
+                    unsigned(state.plan.controls.size()),controlled,unsigned(state.plan.actors.size()));
+                for(Task const& task:state.plan.controls)
+                    sLog.outError("[DELRISSA-CONTROL] inst=%u owner=%u target=%u spell=%u",
+                        bot->GetInstanceId(),task.owner.GetCounter(),task.target.GetEntry(),task.spell);
+            }
+            if(!state.plan.active) {Plan result=state.plan;states.erase(key);return result;}
+        }
+        return state.plan;
+    }
+    inline bool Reserved(Player* bot,Unit* target)
+    {
+        if(!target || !Leader(target)) return false;
+        Plan const plan=Current(bot);
+        for(Task const& task:plan.controls) if(task.target==target->GetObjectGuid()) return true;
+        return false;
+    }
+    inline bool ReleasedFocus(Player* bot,Unit* target)
+    {
+        Creature* boss=Leader(target);
+        if(!boss || !boss->HasAura(FakeDeath) || target==boss) return false;
+        Plan const plan=Current(bot);
+        return plan.active && plan.focus==target->GetObjectGuid();
+    }
+    inline bool AllowsDamage(Player* bot,Unit* target)
+    {
+        if(!target || !Leader(target)) return true;
+        Plan const plan=Current(bot);
+        if(!plan.active) return true;
+        if(!Attackable(static_cast<Creature*>(target))) return false;
+        for(Task const& task:plan.controls) if(task.target==target->GetObjectGuid()) return false;
+        if(target->GetObjectGuid()!=plan.focus && target->IsCrowdControlled()) return false;
+        return PlayerbotAI::IsTank(bot) || target->GetObjectGuid()==plan.focus;
+    }
+    inline bool AssignedControl(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target)
+    {
+        if(caster!=bot || !spell || !target) return false;
+        for(Task const& task:Current(bot).controls)
+            if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id) return true;
+        return false;
+    }
+}

@@ -1076,6 +1076,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    if (!delrissa::AllowsDamage(bot, target)) return false;
     if (!janalai::AllowsTarget(bot, target) || !vexallus::AllowsTarget(target, bot)) return false;
     if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
         && akilzon::OpeningHeld(bot, target)) return false;
@@ -1104,7 +1105,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
     //   根本不走候选层 ⇒ 坦克/近战的当前 victim 被变羊/闷棍/冰冻之后继续平砍，把控制打醒。
     //   这里补同一条判据，豁免与候选层保持一致：`HasIgnoreCCRti()`（站长明确要打醒）
     //   与坦克手动拉怪目标（`IsManualPullTarget`）。
-    if (!HasIgnoreCCRti(target, bot) && HasBreakableCC(target, bot))
+    if (!HasIgnoreCCRti(target, bot) && !delrissa::ReleasedFocus(bot, target) && HasBreakableCC(target, bot))
     {
         PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
         if (!(pull && pull->IsManualPullTarget(target)))

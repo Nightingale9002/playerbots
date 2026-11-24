@@ -112,7 +112,8 @@ namespace ai { namespace bossburst {
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
         if (target && !IsPositiveSpell(spell, bot, target)
-            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)
+            && !delrissa::AssignedControl(bot, caster, spell, target)) return false;
         if (!spelladmission::CanAffect(bot, spell, target)) return false;
         if (!OffensiveSpell(spell, item != nullptr)) return true;
         return Allows(ForEncounter(bot), true);

@@ -40,3 +40,16 @@ g++ -std=c++17 -Wall -Wextra -Werror -O2 -I. tests/BossPullGeometryTest.cpp -o /
 测试直接调用生产 [BossPullGeometry.h](<../playerbot/BossPullGeometry.h>)，覆盖Boss未到位时坦克不能先入座、失仇恨/施法/追击距离不可用时等待、Boss移动时不能入座、所有方向的坦克安全座位边界，以及72种当前2码容差闭环模型（两种追击距离、12个方向、3种初始偏差）。模拟包含一秒移动重发节流和施法中断，每个场景需最终稳定20秒。模型只模拟追击迟滞与移动，不模拟真实navmesh、Boss AI、移动所有权或网络，不作为真实圣女战斗验收。
 
 已知限制：`BOSS_PULL_TIGHT=1 /tmp/boss-pull-test` 是额外0.5码容差压力复现，目前有场景不收敛、返回1。当前数据库仍是2码，没有因本次改动收紧容差；不得把普通模型通过解释为已支持任意更小容差。真实游戏的Boss停靠误差仍待本地战斗日志测量。
+
+## 德莉希亚多目标控制匹配
+
+从 PlayerBots 模块根目录运行：
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -I. tests/DelrissaControlPolicyTest.cpp -o /tmp/delrissa-control-test
+/tmp/delrissa-control-test
+```
+
+测试直接调用生产 DelrissaControlPolicy.h → MatchControls()，用独立整数枚举 oracle 核对最大不同目标数与次级质量。穷举全部 65,536 个四对四可行图的两组权重（含负权），另测 10,000 个 0–8 控制槽随机图和越界边，共 141,072 例。测试保证同一控制槽不会重复分配；不模拟技能命中、递减、徽章解控、职业循环或原生 Boss 战斗。
+
+当前遭遇执行器集成变形、恐惧、放逐、休眠、束缚亡灵、忏悔、致盲与制裁之锤；实际候选还受已学技能、目标类型、原生免疫、冷却和已有 DoT 约束。“最大”指这些已集成候选槽，不代表职业全技能覆盖。猎人冰冻陷阱的放置与触发目标调度尚未接入；不能把学会陷阱或召出陷阱 GO 记作目标已经受控。

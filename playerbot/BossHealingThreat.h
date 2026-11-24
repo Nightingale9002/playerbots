@@ -2,6 +2,7 @@
 
 #include "playerbot/DungeonRoute.h"
 #include "Spells/SpellMgr.h"
+#include "playerbot/DelrissaTactics.h"
 
 namespace ai::bosshealing
 {
@@ -75,7 +76,8 @@ namespace ai::bosshealing
         {
             auto* boss = dynamic_cast<Creature*>(ref->getSource()->getOwner());
             if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->IsInMap(target)
-                || boss->IsCrowdControlled() || !boss->CanAttack(caster) || !IsBoss(boss))
+                || boss->IsCrowdControlled() || !boss->CanAttack(caster) || !IsBoss(boss)
+                || delrissa::RandomThreat(boss))
                 continue;
 
             float tankThreat = 0.0f;
