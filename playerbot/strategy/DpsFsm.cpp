@@ -10073,7 +10073,7 @@ namespace ai
         if (!s.target)
             return TickResult::Decline;
 
-        // 读条中（驱邪 1.5 秒）：一个技能都不插，否则会把这一发顶掉
+        // 正在施法或引导时，不插入另一个技能。
         if (s.casting)
             return TickResult::Acted;
 
@@ -16132,6 +16132,9 @@ namespace ai
             acted = true;
         if (!acted && m->palHammerId && CastFirst(ai, m, s, { "hammer of the righteous" }))
             acted = true;
+        if (!acted && !lowMana && RetIsUndeadOrDemon(s.target)
+            && AffordSpell(ai, m, s, "exorcism") && CastFirst(ai, m, s, { "exorcism" }))
+            acted = true;
         return acted;
     }
 
@@ -19677,6 +19680,98 @@ namespace ai
         return false;
     }
 
+    static bool TickHybridEmergencyHeal(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || TankKindOf(ai, m) != TankKind::None)
+            return false;
+
+        char const* fast = nullptr;
+        char const* large = nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_PALADIN:
+                if (m->spec != Spec::Retribution) return false;
+                fast = "flash of light"; large = "holy light"; break;
+            case CLASS_SHAMAN:
+                if (m->spec != Spec::Elemental && m->spec != Spec::Enhancement) return false;
+                fast = "lesser healing wave"; large = "healing wave"; break;
+            case CLASS_DRUID:
+                if (m->spec != Spec::Feral && m->spec != Spec::Balance) return false;
+                fast = "regrowth"; large = "healing touch"; break;
+            case CLASS_PRIEST:
+                if (m->spec != Spec::Shadow) return false;
+                fast = "flash heal"; large = "greater heal"; break;
+            default: return false;
+        }
+
+        Snapshot s;
+        s.bot = bot;
+        s.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        s.power = bot->GetPowerPercent(POWER_MANA);
+        HealFlushPending(ai, m, s, HealSafeNow());
+        if (dpsfsm::OwnsCurrentHealCast(bot)) return true;
+        if (!PartyInCombat(bot, false) || ai->SkillIssuedThisTick() || m->castThisTick
+            || bot->HasGCD(nullptr) || healingpause::Active(ai)
+            || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED)
+            || bot->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED))
+            return false;
+
+        auto canTry = [&](char const* name, HealTgt const& h)
+        {
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            return entry && Ready(bot, id)
+                && Spell::CalculatePowerCost(entry, bot) <= bot->GetPower(POWER_MANA)
+                && bosshealing::Allows(bot, bot, h.u, entry, uint8((1u << MAX_EFFECT_INDEX) - 1));
+        };
+        std::vector<HealTgt> patients;
+        HealCollectTargets(ai, m, s, patients, true);
+        patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
+        {
+            return !h.u || !h.u->IsPlayer() || !h.u->IsAlive() || !h.u->IsInWorld()
+                || !h.u->IsInMap(bot) || !bot->CanAssist(h.u)
+                || (h.u != bot && !bot->IsInGroup(h.u))
+                || h.u->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) <= -100
+                || (!canTry(fast, h) && !canTry(large, h));
+        }), patients.end());
+        float projectedPct;
+        HealTgt const* patient = HealLowestProjected(patients, projectedPct);
+        if (!patient || projectedPct >= TP(m, "emergency_hp", 35.0)) return false;
+
+        // Preserve friendly casts; interrupt only a voluntary hostile cast for rescue.
+        for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            if (Spell* cast = bot->GetCurrentSpell(type))
+            {
+                Unit* target = cast->m_targets.getUnitTarget();
+                if (!cast->m_spellInfo || IsPositiveSpell(cast->m_spellInfo)
+                    || !target || !bot->CanAttack(target) || !cast->CanBeInterrupted())
+                    return false;
+                bot->InterruptSpell(type);
+                m->holdThisTick = true;
+                return true;
+            }
+
+        char const* leaveForm = bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE
+            ? "caster form" : bot->getClass() == CLASS_PRIEST && ai->HasAura("shadowform", bot)
+            ? "remove shadowform" : nullptr;
+        if (leaveForm)
+        {
+            if (!ai->DoSpecificAction(leaveForm, Event("hybrid emergency heal"), true)) return false;
+            m->holdThisTick = true;
+            return true;
+        }
+        if (!bot->IsStandState()) bot->SetStandState(UNIT_STAND_STATE_STAND);
+        for (char const* name : { fast, large })
+            if (canTry(name, *patient) && HealCastNamed(ai, m, s, name, *patient, State::Emergency))
+            {
+                sLog.outDetail("[DPSFSM-HYBRID-HEAL] %s target=%s spell=%s hp=%.1f projected=%.1f",
+                    bot->GetName(), patient->u->GetName(), name, patient->hpPct, projectedPct);
+                return true;
+            }
+        return m->castThisTick || ai->SkillIssuedThisTick();
+    }
+
     static bool HealNeedsDispatch(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!ai || !m || !bot)
@@ -21049,6 +21144,11 @@ namespace ai
             //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
             //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
             if ((!mechanic.ownsPosition || mechanic.allowsSupport) && TryBossMechanicDecision(ai, m))
+                return true;
+
+            if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
+                && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
+                && TickHybridEmergencyHeal(ai, m, bot))
                 return true;
 
             // Ordinary spread correction must not starve a reachable emergency heal.
