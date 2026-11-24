@@ -290,6 +290,10 @@ bool PullRequestAction::Execute(Event& event)
 
     if (manualTank)
     {
+        // Explicit opening replaces travel, just like an ordered attack. The
+        // direct pull/push path does not run AttackAction's dismount step, so
+        // mounted tanks otherwise retry form/seal preparation without progress.
+        ai->Unmount();
         using OpeningMode = PullStrategy::OpeningMode;
         strategy->AllowManualPull(target, requester, push ? OpeningMode::Push
             : ranged ? OpeningMode::Ranged : OpeningMode::Automatic);

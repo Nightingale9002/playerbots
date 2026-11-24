@@ -3,6 +3,7 @@
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/JanalaiTactics.h"
@@ -21,6 +22,22 @@ namespace ai { namespace targetadmission {
         Player* bot = Controller(caster);
         return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target));
+    }
+    inline bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        // The preparation reservation holds generic attacks, not the opener it
+        // reserved. Pets, other spells and other targets still use the normal gate.
+        if (caster != bot || !PlayerbotAI::IsTank(bot)) return false;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        PullStrategy* pull = PullStrategy::Get(ai);
+        if (!pull || pull->GetTarget() != target || pull->GetManualPullFailure()
+            || ai->GetAiObjectContext()->GetValue<uint32>("spell id", pull->GetSpellName())->Get() != spell->Id)
+            return false;
+        if (pull->IsPullPendingToStart())
+            return dpsfsm::CanExecutePreparedPull(ai, target);
+        // Cast-time openers reach emission after OnPullStarted cleared pending.
+        // Cancellation clears the target and cannot use this branch.
+        return pull->HasPullStarted();
     }
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct)
     {
@@ -86,7 +103,8 @@ namespace ai { namespace targetadmission {
         if (wizardofoz::ReservedLion(bot, target))
             return wizardofoz::AssignedFear(bot, caster, spell, target);
         if (damage && !operalovers::AllowsDamage(bot, target)) return false;
-        if (direct && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
+        if (direct && !IsReservedOpening(bot, caster, spell, target)
+            && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
         if (star || interrupt) return true; // mechanism interrupts retain their existing admission
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
     }

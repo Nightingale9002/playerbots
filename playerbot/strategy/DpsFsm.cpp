@@ -2821,6 +2821,7 @@ namespace
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
         Cell::VisitAllObjects(bot, searcher, scan);
         unsigned hits = 0;
+        bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
         for (Unit* enemy : units)
@@ -2833,6 +2834,7 @@ namespace
                 if (!damage || !checkPack) return true;
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()) return false;
                 if (!scenario && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
+                if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
             }
@@ -2840,7 +2842,12 @@ namespace
         // the full footprint scan above: CC and threat guards still apply.
         bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
             && ai->IsTank(bot) && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573;
-        if (damage) return hits >= (tankConsecration ? 1u : 2u);
+        // A reserved chain opener engages its first enemy. Requiring enemies
+        // already engaged by the party would make Avenger's Shield unable to
+        // start a fight. The complete CC/target/threat scan above still applies.
+        bool const chainOpening = openingTargetFound
+            && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
+        if (damage) return chainOpening || hits >= (tankConsecration ? 1u : 2u);
         return false;
     }
 
