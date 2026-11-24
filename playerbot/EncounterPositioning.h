@@ -135,7 +135,7 @@ namespace ai
                     ai::tankcarry::FinishEarlyForThreat(bot, carry, owner, threatSequence);
             }
             // Keep the position owner while the tank continues its threat loop.
-            // A completed short step needs a real hostile instant before the next.
+            // A completed short step needs renewed, secured threat before the next.
             if (ai::tankcarry::Poll(bot, carry, owner, threatSequence) != ai::tankcarry::Progress::Ready)
                 return false;
             if (Distance(At(bot), destination) <= profile.geometry.arrivalTolerance)

@@ -16,6 +16,8 @@ namespace ai::tankcarry
     struct Point { float x = 0, y = 0, z = 0; };
     enum class Progress { Ready, Moving, Threat };
 
+    struct ThreatSample { std::uint64_t enemy = 0; float threat = 0; };
+
     // No server objects: the same lifecycle is exercised by the standalone test.
     struct State
     {
@@ -25,6 +27,7 @@ namespace ai::tankcarry
         bool threatDeferred = false;
         std::uint64_t actor = 0;
         std::uint32_t map = 0, instance = 0;
+        std::vector<ThreatSample> threatBaseline;
     };
 
     struct Observation
@@ -36,7 +39,8 @@ namespace ai::tankcarry
         bool canRequest = true;
     };
 
-    inline Progress Advance(State& state, Observation const& observed, std::uint32_t sequence)
+    inline Progress Advance(State& state, Observation const& observed, std::uint32_t sequence,
+        bool threatProgress = false, bool threatSecured = true)
     {
         if (state.spline)
         {
@@ -68,7 +72,7 @@ namespace ai::tankcarry
             state.threatDeferred = !observed.canRequest;
             return Progress::Threat;
         }
-        if (sequence == state.threatSequence)
+        if (!threatSecured || (sequence == state.threatSequence && !threatProgress))
             return Progress::Threat;
         state.needsThreat = false;
         state.threatSequence = sequence;

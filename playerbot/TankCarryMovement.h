@@ -3,16 +3,65 @@
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "Entities/Player.h"
+#include "Maps/Map.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MoveSplineInit.h"
 #include "MotionGenerators/MotionMaster.h"
+#include <utility>
 
 namespace ai::tankcarry
 {
     inline bool Available(Player* bot)
     {
         return bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported() && !bot->GetTransport();
+    }
+
+    inline Unit* ThreatEnemy(Player* bot, ThreatSample const& sample)
+    {
+        Unit* enemy = bot->GetMap()->GetUnit(ObjectGuid(sample.enemy));
+        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot) ? enemy : nullptr;
+    }
+
+    inline std::vector<ThreatSample> CollectThreat(Player* bot)
+    {
+        std::vector<ThreatSample> result;
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->GetVictim() == bot)
+                result.push_back({enemy->GetObjectGuid().GetRawValue(), enemy->getThreatManager().getThreat(bot)});
+        return result;
+    }
+
+    inline void ResetThreatBaseline(Player* bot, State& state)
+    {
+        for (ThreatSample& sample : state.threatBaseline)
+        {
+            Unit* enemy = ThreatEnemy(bot, sample);
+            sample.threat = enemy ? enemy->getThreatManager().getThreat(bot) : 0.0f;
+        }
+    }
+
+    inline bool ThreatSecured(Player* bot, std::vector<ThreatSample> const& samples)
+    {
+        for (ThreatSample const& sample : samples)
+            if (Unit* enemy = ThreatEnemy(bot, sample))
+                if (!tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot))) return false;
+        return true;
+    }
+
+    inline bool ThreatAdvanced(Player* bot, State const& state)
+    {
+        bool alive = false, advanced = false;
+        for (ThreatSample const& sample : state.threatBaseline)
+            if (Unit* enemy = ThreatEnemy(bot, sample))
+            {
+                alive = true;
+                float const threat = enemy->getThreatManager().getThreat(bot);
+                advanced = advanced || (std::isfinite(threat) && threat > sample.threat);
+            }
+        // With no carried enemy left there is no threat beat to maintain.
+        return advanced || !alive;
     }
 
     inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence)
@@ -29,8 +78,15 @@ namespace ai::tankcarry
         bool const finalized = bot->movespline->Finalized();
         bool const completed = finalized && bot->movespline->Initialized() && bot->movespline->Duration()
             && bot->movespline->GetElapsedValue() >= 1.0f;
-        return Advance(state, {bot->movespline->GetId(), finalized, completed,
-            !finalized && motion.OwnsBotMovement(owner), canRequest}, threatSequence);
+        bool const waiting = state.needsThreat, deferred = state.threatDeferred;
+        bool const secured = !waiting || (ThreatSecured(bot, state.threatBaseline)
+            && ThreatSecured(bot, CollectThreat(bot)));
+        bool const threatProgress = waiting && secured && canRequest && !deferred && ThreatAdvanced(bot, state);
+        Progress const progress = Advance(state, {bot->movespline->GetId(), finalized, completed,
+            !finalized && motion.OwnsBotMovement(owner), canRequest}, threatSequence, threatProgress, secured);
+        // Movement and higher-priority mechanics cannot pay for the next step.
+        if (progress == Progress::Threat && (!waiting || !canRequest || deferred)) ResetThreatBaseline(bot, state);
+        return progress;
     }
 
     inline void Stop(Player* bot, State& state, MovementOwner owner)
@@ -65,6 +121,7 @@ namespace ai::tankcarry
         state.needsThreat = true;
         state.threatSequence = threatSequence;
         state.threatDeferred = false;
+        ResetThreatBaseline(bot, state);
         return true;
     }
 
@@ -80,6 +137,12 @@ namespace ai::tankcarry
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, owner);
         if (!motion.CanChangeMovement()) return false;
+
+        auto carried = state.threatBaseline;
+        for (ThreatSample const& sample : CollectThreat(bot))
+            if (std::none_of(carried.begin(), carried.end(), [&](ThreatSample const& old) { return old.enemy == sample.enemy; }))
+                carried.push_back(sample);
+        if (!ThreatSecured(bot, carried)) return false;
 
         float const length = PathLength(checkedPath);
         if (!std::isfinite(length) || length <= 0.01f || length > MaxStep + 0.001f) return false;
@@ -125,6 +188,7 @@ namespace ai::tankcarry
         state.actor = bot->GetObjectGuid().GetRawValue();
         state.map = bot->GetMapId();
         state.instance = bot->GetInstanceId();
+        state.threatBaseline = std::move(carried);
         return true;
     }
 }

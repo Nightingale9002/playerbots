@@ -109,5 +109,21 @@ int main()
     state.threatSequence = 0xffffffffu;
     check(Advance(state, {}, 0) == Progress::Ready);
     check(Advance(state, {}, 0) == Progress::Ready);
+    // Long-cooldown tanks can renew threat through ongoing native damage instead
+    // of a fresh cast, but neither signal permits leaving an unsecured pack.
+    state = State();
+    state.spline = 20;
+    check(Advance(state, {20, false, false, true, true}, 100, true, true) == Progress::Moving);
+    check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 100, false, true) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 100, true, false) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 101, false, false) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Ready);
+    state.needsThreat = true;
+    state.threatSequence = 100;
+    check(Advance(state, {21, false, false, false, false}, 100, true, true) == Progress::Threat);
+    check(Advance(state, {21, true, true, false, true}, 100, true, true) == Progress::Threat);
+    check(Advance(state, {21, true, true, false, true}, 100, false, true) == Progress::Threat);
+    check(Advance(state, {21, true, true, false, true}, 100, true, true) == Progress::Ready);
     std::cout << "TankCarryPolicy: " << checks << " checks passed\n";
 }
