@@ -385,6 +385,8 @@ bool PullRequestAction::Execute(Event& event)
 
         strategy->RequestPull(target);
         response.keepManualTarget = true;
+        // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘掉魔法点心光环并站起来）。
+        ai::StopFoodDrink(bot);
         for (float r : {3.0f, 5.0f, 8.0f, 12.0f})
             if (findPullSpot(r))
             {
@@ -408,6 +410,8 @@ bool PullRequestAction::Execute(Event& event)
 
     strategy->RequestPull(target);
     response.keepManualTarget = true;
+    // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
+    ai::StopFoodDrink(bot);
     reply(manualTank && NeedsPullPosition(ai, strategy, target)
         ? "已接收拉怪指令，正在向起手距离移动，到位后自动起手。"
         : "已接收拉怪指令，正在准备起手。");

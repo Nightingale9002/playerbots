@@ -2,9 +2,17 @@
 #include "GenericActions.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/RandomItemMgr.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 
 namespace ai
 {
+    // [2026-11-25 站长口径] **喝水/进食不能抢占 pull**：本波拉怪 pending/started 期间，
+    //   吃喝一律不 useful —— 否则熊一变熊（蓝掉到阈值下）就坐下喝水，把开怪卡死。
+    inline bool PullBlocksFoodDrink(PlayerbotAI* ai)
+    {
+        PullStrategy* pull = ai ? PullStrategy::Get(ai) : nullptr;
+        return pull && (pull->IsPullPendingToStart() || pull->HasPullStarted());
+    }
     //This class bypasses the requirement for a bot to have a key item in their inventory when opening a lock.
     class BotUseItemSpell : public Spell
     {
@@ -725,6 +733,9 @@ namespace ai
 
         bool isUseful() override
         {
+            // [2026-11-25 站长口径] 拉怪 pending/started 期间不喝水（不许抢占 pull）。
+            if (PullBlocksFoodDrink(ai))
+                return false;
             return UseAction::isUseful() && AI_VALUE(bool, "should drink");
         }
 
@@ -801,6 +812,9 @@ namespace ai
 
         bool isUseful() override
         {
+            // [2026-11-25 站长口径] 拉怪 pending/started 期间不进食（同喝水：不抢占 pull）。
+            if (PullBlocksFoodDrink(ai))
+                return false;
             return UseAction::isUseful() && AI_VALUE(bool, "should eat");
         }
 

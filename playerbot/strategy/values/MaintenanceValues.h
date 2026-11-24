@@ -160,6 +160,10 @@ namespace ai
         ShouldDrinkValue(PlayerbotAI* ai) : BoolCalculatedValue(ai, "should drink", 2) {}
         virtual bool Calculate() override
         {
+            // [2026-11-25 站长口径] **脱战空闲就可以吃喝，喝到满**：
+            //   蓝低于 80%（包括被空闲动作花掉的）就继续喝；一旦进战斗或准备开怪，
+            //   由 `PullStrategy`/FSM 立刻打断（不是靠这里不触发）。
+            //   熊坦同口径 —— 熊的"喝水阈值"不再单独收紧，靠"不抢拉怪"来兜。
             return bot->HasMana() && bot->GetPowerPercent(POWER_MANA) < 80.0f;
         }
     };

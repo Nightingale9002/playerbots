@@ -16,6 +16,20 @@ namespace ai
         return !unit->getAttackers().empty();
     }
 
+    // [2026-11-25 站长口径] **进战斗 / 准备开怪 ⇒ 立刻停止吃喝**（不是"不再触发"）。
+    //   光靠触发器不亮不够：人还坐着就会继续回蓝，开怪第一手慢半拍。
+    //   只要**站起来**就行 —— 食物/饮水光环自带"站起即取消"标记，核心会自己摘掉，
+    //   不需要我们手动 RemoveAuras（站长 2026-11-25 口径）。
+    //   调用方：拉怪被接受时（`PullRequestAction`）；FSM 每 tick 检测到进战斗或拉怪
+    //   pending/started 时（兜住"先喝后被打"）。幂等，已站着时零开销。
+    inline void StopFoodDrink(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+            return;
+        if (!bot->IsStandState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+    }
+
     // Clears only stale combat flags (in combat, no victim, no attacker) for the bot
     // and its group; real combat is never touched. Called while a pull is pending so a
     // leftover flag cannot keep every attempt in "waiting-existing-party-combat".
