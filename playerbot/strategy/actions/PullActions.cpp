@@ -80,10 +80,8 @@ bool ReachPullAction::Execute(Event& event)
     bool const spellRange = !pull->IsCloseBossPull()
         && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum, target) && spellMaximum > 0.0f;
     if (spellRange) maximum = spellMaximum;
-    float const bounds = spellRange ? 0.0f : bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-    // Pull with the ranged opening, even when the puller is a melee tank. In
-    // particular, never hand this to ChaseTo's melee-only range calculation.
-    float x, y, z;
+    // Pull with the ranged opening, even when the puller is a melee tank.
+    // In particular, never hand this to ChaseTo's melee-only range calculation.
     auto trace = [&](char const* reason, bool result)
     {
         static std::map<uint32,uint32> last;
@@ -99,42 +97,28 @@ bool ReachPullAction::Execute(Event& event)
     bool const closeBoss = pull->IsCloseBossPull();
     if ((explicitOpening || closeBoss) && !ai::dpsfsm::CanExecutePreparedPull(ai,target))
         return trace("prep-pending",false);
-    bool const admittedTarget = closeBoss || pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
-    bool const playerPull = pull->IsPlayerRangedPullTarget(target);
-    bool const playerPush = pull->IsPlayerPushTarget(target);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     if (pull->IsManualPullMoving())
         return true;
-    float const effective = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
-    float const edgeMargin = std::min(0.75f, std::max(0.0f, (effective - minimum) / 3.0f));
-    if (!partypos::FindNearestCombatPosition(bot, target,
-        minimum > 0.0f ? minimum + edgeMargin : 0.0f,
-        effective + bounds - edgeMargin, x, y, z, false,
-        spellRange, admittedTarget, playerPull, playerPush))
-    {
-        if (playerPull || (pull->HasPendingManualPull() && !explicitOpening))
-        {
-            pull->ReportManualPullFailure(playerPull ? "地图寻路无法到达起手范围" : "找不到可安全到达的起手位置");
-            PullEndAction end(ai);
-            end.Execute(event);
-        }
-        return trace("position-rejected",false);
-    }
+
+    // [2026-11-25 站长口径] 起手位接近**参考生物追击**：直接 `MoveChase()`。
+    //   追击生成器自己持续跟随目标（只在必需时重算路径），不像"每 tick 求一个点再
+    //   MoveTo"那样把移动包刷成一帧一个（观感"鬼畜"）。
+    //   已经在追这一只 ⇒ 直接返回，绝不重发。
+    auto& motion = *bot->GetMotionMaster();
+    if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
+        && sServerFacade.GetChaseTarget(bot) == target)
+        return true;
+    if (!motion.CanChangeMovement()) return trace("movement-disabled", false);
+    // 核心追击的 offset 是"目标战斗触及 + offset"：要停在起手距离，得先减掉触及。
+    float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
+    float const chaseGap = std::max(0.0f, aim - target->GetCombatReach());
     uint32 const oldSpline = bot->movespline->GetId();
-    bool moved;
-    if (playerPull || playerPush)
-    {
-        auto& motion = *bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
-        motion.MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
-        moved = !bot->movespline->Finalized() && bot->movespline->GetId() != oldSpline;
-    }
-    else
-        moved = MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
+    motion.MoveChase(target, chaseGap, bot->GetAngle(target));
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)
         pull->SetManualPullMovement(bot->movespline->GetId());
-    return trace("move-result", moved);
+    return trace("move-result", true);
 }
 
 bool ai::IsTankCombatPickup(PlayerbotAI* ai)
@@ -372,17 +356,46 @@ bool PullRequestAction::Execute(Event& event)
     if (!manualTank && (!PossibleAttackTargetsValue::CanReachTarget(target, bot)
         || !strategy->CanDoPullAction(target)))
     {
+        // [2026-11-25 站长口径] **回执必须与实际状态一致**。
+        //   这一支以前只做"移动去找有视线的起手位置"，却直接 `return true`（= 已处理），
+        //   而 `RequestPull()` 从未被调用 ⇒ 拉怪队列里根本没有这次拉怪。上层/夹具把
+        //   "已处理"当成"已提交"，之后一直等开战（熊坦克的起手是短距 faerie fire，
+        //   最容易走到这一支：距离/视线不满足 ⇒ CanDoPullAction()=false）。
+        //   现在两种结局都写清楚：
+        //     · 起手技能**存在**、只是此刻距离/视线/姿态还不满足 ⇒ **真正入队**再移动，
+        //       到位后由 pull 状态机（pull approach → pull action）自动起手，不再要求重发；
+        //     · 起手技能**根本不可用**（没学会/没远程武器/没有近战起手）⇒ 不入队，
+        //       返回 false（回执 = 未提交），不再骗上层。
+        auto hasOpener = [&]() -> bool
+        {
+            std::string const opener = strategy->GetSpellName();
+            if (opener.empty())
+                return false;
+            if (opener == "melee")
+                return true;
+            if (opener == "shoot" || opener == "throw")
+                return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) != nullptr;
+            return ai->HasSpell(opener);
+        };
+        if (!hasOpener())
+        {
+            reply("未执行：当前没有可用的起手技能，本次未进入拉怪队列。");
+            return false;
+        }
+
+        strategy->RequestPull(target);
+        response.keepManualTarget = true;
         for (float r : {3.0f, 5.0f, 8.0f, 12.0f})
             if (findPullSpot(r))
             {
-                reply("已请求移动寻找起手位置；当前无法直接起手。本次尚未进入拉怪队列，到位后请重发 pull。");
+                reply("已进入拉怪队列：正在移动到有视线的起手位置，到位后自动起手。");
                 return true;
             }
 
-        // [2026-10-20 站长口径] 四个半径都找不到能拉的位置：用 mmap 寻路继续往怪身上走，
-        //   走到进近战范围为止；返回 true 表示本 tick 已处理（在移动），下一 tick 重新判定。
+        // 四个半径都没找到能起手的位置：用 mmap 寻路继续往目标走。
+        //   队列已经入好，同样不需要玩家重发。
         bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
-        reply("未找到可直接起手的位置，已请求向目标寻路。本次尚未进入拉怪队列，到位后请重发 pull。");
+        reply("已进入拉怪队列：未找到直接起手位，正在向目标寻路。");
         return true;
     }
 
