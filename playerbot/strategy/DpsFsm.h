@@ -434,6 +434,9 @@ namespace ai
     // Uses the current healer patient set and the same projected-health triage.
     float HealingTargetRange(Player* bot);
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
+    bool IsNonCombatRecovery(PlayerbotAI* ai);
+    bool NeedsNonCombatRecovery(PlayerbotAI* ai);
+    bool TickNonCombatRecovery(PlayerbotAI* ai);
     bool RecentCombatBot();
     bool Tick(PlayerbotAI* ai);
     }

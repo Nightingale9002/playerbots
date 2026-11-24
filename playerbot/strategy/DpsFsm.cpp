@@ -18054,9 +18054,7 @@ namespace ai
         return TickPrepCore(ai, m, s, false, combatWindow);
     }
 
-    // Shared resource task: both expedition and imminent-combat preparation use it.
-    // Keep the engine's existing drink action available; never stand up to buff while
-    // recovery is in progress. Hysteresis avoids drinking a sip before each pull.
+    // Preparation and post-combat recovery share the real mana floor.
     static bool PreparationNeedsRecovery(Player* bot, BotMem* m)
     {
         if (!bot || !m)
@@ -18070,23 +18068,7 @@ namespace ai
             m->prepRecovering = false;
             return false;
         }
-        float const mana = bot->GetPowerPercent(POWER_MANA);
-        // [2026-11-17 站长口径] **熊坦不按法系口径喝水**：它的蓝只用于变身/应急，
-        //   原来统一按 `mediumMana`(40%) 进、固定 85% 出 ⇒ 每次脱战都喝一整壶；
-        //   而 `PrepareForPull()` 用的是同一个判据 ⇒ 整队还得等熊把蓝喝到 85%。
-        //   这里给德鲁伊坦克单独一套阈值（默认 15% 进 / 30% 出）。
-        float enterMana = float(sPlayerbotAIConfig.mediumMana);
-        float exitMana = 85.0f;
-        if (bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot))
-        {
-            enterMana = float(TP(m, "bear_mana_enter", 15.0));
-            exitMana = float(TP(m, "bear_mana_exit", 30.0));
-        }
-        if (mana < enterMana
-            || (!bot->IsStandState() && mana < exitMana))
-            m->prepRecovering = true;
-        if (mana >= exitMana)
-            m->prepRecovering = false;
+        m->prepRecovering = bot->GetPowerPercent(POWER_MANA) < 80.0f;
         return m->prepRecovering;
     }
 
@@ -18279,9 +18261,109 @@ namespace ai
         return false;
     }
 
-    // A member that cannot acknowledge (fsm-pending / regrouping / casting / dead / low
-    // mana) may not hold the whole party. After this long the driver pulls without that
-    // member and logs it; low mana is skipped immediately (only recorded).
+    bool IsNonCombatRecovery(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        return bot && !bot->isRealPlayer() && bot->IsAlive() && bot->IsInWorld()
+            && !bot->IsBeingTeleported() && !bot->IsTaxiFlying() && !bot->IsFlying()
+            && !PartyInCombat(bot, false);
+    }
+
+    bool NeedsNonCombatRecovery(PlayerbotAI* ai)
+    {
+        if (!IsNonCombatRecovery(ai)) return false;
+        Player* bot = ai->GetBot();
+        return bot->GetHealth() < bot->GetMaxHealth()
+            || (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPercent(POWER_MANA) < 80.0f);
+    }
+
+    // Own the entire safe recovery tick, including native approach/form actions.
+    // Returning to the ordinary engine here would stand up to heal/buff/follow.
+    bool TickNonCombatRecovery(PlayerbotAI* ai)
+    {
+        if (!IsNonCombatRecovery(ai)) return false;
+        Player* bot = ai->GetBot();
+        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        Snapshot pending;
+        pending.bot = bot;
+        pending.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        HealFlushPending(ai, m, pending, HealSafeNow());
+        if (ai->IsResurrectingPartyMember()) return true;
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct RestoreOrigin
+        {
+            BotMem* mem;
+            bool previous;
+            ~RestoreOrigin() { mem->insideFsm = previous; }
+        } restore{m, previous};
+
+        char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
+            : bot->getClass() == CLASS_PALADIN ? "redemption"
+            : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit"
+            : bot->getClass() == CLASS_DRUID ? "revive" : nullptr;
+        uint32 const id = rez ? SpellId(ai, bot, m, rez, false) : 0;
+        SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        Unit* corpse = entry ? ai->GetUnit(ai->GetAiObjectContext()
+            ->GetValue<ObjectGuid>("party member to resurrect")->Get()) : nullptr;
+        if (corpse && corpse->IsInWorld() && corpse->IsInMap(bot)
+            && corpse->GetDeathState() == CORPSE && bot->IsInGroup(corpse)
+            && Ready(bot, id) && Spell::CalculatePowerCost(entry, bot) <= bot->GetPower(POWER_MANA))
+        {
+            if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
+                return true;
+            Event rescue("post-combat resurrection");
+            if (bot->getClass() == CLASS_PRIEST && ai->HasAura("shadowform", bot))
+            {
+                if (ai->DoSpecificAction("remove shadowform", rescue, true)) return true;
+            }
+            if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
+            {
+                ShapeshiftForm const want = DrWantedForm(ai, m);
+                if (DrInRoleForm(want, bot->GetShapeshiftForm())) m->prepOrigForm = uint8(want);
+                if (ai->DoSpecificAction("caster form", rescue, true)) return true;
+            }
+            if (ai->CanDoSpecificAction(rez, true, true))
+            {
+                // A false result can mean native stand-up/facing preparation.
+                // Do not sit back down in this same tick and starve the cast.
+                (void)ai->DoSpecificAction(rez, rescue, true);
+                return true;
+            }
+            std::string const reach = "reach party member to resurrect::"
+                + Qualified::MultiQualify({rez, "party member to resurrect"}, "::");
+            if (ai->DoSpecificAction(reach, rescue, true))
+            {
+                return true;
+            }
+        }
+
+        if (!NeedsNonCombatRecovery(ai)) return false;
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
+            return true;
+        if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
+        {
+            ShapeshiftForm const want = DrWantedForm(ai, m);
+            if (DrInRoleForm(want, bot->GetShapeshiftForm())) m->prepOrigForm = uint8(want);
+            bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+            return true;
+        }
+        bool const mana = bot->GetMaxPower(POWER_MANA) && bot->GetPowerPercent(POWER_MANA) < 80.0f;
+        bool const health = bot->GetHealth() < bot->GetMaxHealth();
+        bool const sitting = !bot->IsStandState();
+        Event recovery("post-combat refreshment");
+        if (mana && (!sitting || !bot->HasAura(24355)))
+            (void)ai->DoSpecificAction("drink", recovery, true);
+        else if (health && (!sitting || !bot->HasAura(24005)))
+            (void)ai->DoSpecificAction("food", recovery, true);
+        // The AI member caller caps the native action duration before yielding.
+        return true;
+    }
+
+    // Missing non-resource acknowledgments may time out; real combat and mana below
+    // the recovery floor remain hard barriers.
     static constexpr uint32 PrepAckTimeoutMs = 10000;
     // Re-arm throttle: an expired prep window is re-requested at most once per this gap.
     static constexpr uint32 PrepRearmMs = 2000;
@@ -18323,8 +18405,7 @@ namespace ai
                 blockedReason = reason;
             }
         };
-        // Soft barriers wait at most PrepAckTimeoutMs, then the member is skipped and
-        // recorded. `combat` stays hard: a real fight is handled by the pickup path.
+        // Soft barriers may time out. Combat and mana use waitFor directly.
         auto softWait = [&](Player* member, char const* reason)
         {
             if (!prepMem)
@@ -18375,16 +18456,7 @@ namespace ai
                 softWait(member, "regroup");
             BotMem* m = Mem(member->GetGUIDLow());
             if (PreparationNeedsRecovery(member, m))
-            {
-                // Low mana is recorded, never waited for: one OOM member must not stop
-                // the pull (mana recovers between pulls).
-                if (!m->prepManaSkipLogged)
-                {
-                    m->prepManaSkipLogged = true;
-                    sLog.outError("[PB-PREP-SKIP] driver=%u member=%u reason=mana waited_ms=0",
-                        driver->GetGUIDLow(), member->GetGUIDLow());
-                }
-            }
+                waitFor(member, "mana");
             if (member->IsNonMeleeSpellCasted(false, false, true))
                 softWait(member, "casting");
             if (member->IsInCombat() || (member->GetVictim()
@@ -18395,18 +18467,12 @@ namespace ai
                 waitFor(member, "combat");
                 return;
             }
-            // Pre-pull preparation may refill resources: the member is out of combat
-            // (the combat branch above returned) and the pull has not started yet, so a
-            // direct mana top-up and cooldown clear is preparation, not combat injection.
+            // Keep the existing cooldown preparation; mana recovers only through food/drink.
             {
-                uint32 const manaMax = member->GetMaxPower(POWER_MANA);
                 uint32 const manaBefore = member->GetPower(POWER_MANA);
-                bool const manaChanged = manaMax && manaBefore < manaMax;
                 member->RemoveAllCooldowns();
-                if (manaMax)
-                    member->SetPower(POWER_MANA, manaMax);
                 bool const firstReset = prepMem && prepMem->prepResetLogged.insert(member->GetGUIDLow()).second;
-                if (manaChanged || firstReset)
+                if (firstReset)
                     sLog.outError("[PB-PREP-RESET] guid=%u mana_before=%u mana_after=%u cd_cleared=1",
                         member->GetGUIDLow(), manaBefore, member->GetPower(POWER_MANA));
             }
@@ -18682,7 +18748,8 @@ namespace ai
     bool HasPendingEmergencyHeal(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !PlayerbotAI::IsHeal(bot))
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !PlayerbotAI::IsHeal(bot)
+            || !PartyInCombat(bot, false))
             return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         Snapshot s;
@@ -19815,7 +19882,7 @@ namespace ai
 
     static bool HealNeedsDispatch(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!ai || !m || !bot)
+        if (!ai || !m || !bot || !PartyInCombat(bot, false))
             return false;
         if (m->healPending.active)
             return true;
@@ -19872,7 +19939,7 @@ namespace ai
 
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!ai || !m || !bot)
+        if (!ai || !m || !bot || !PartyInCombat(bot, false))
             return false;
         bool derived = false;
         DecisionMode const healMode = ResolveMode(m, derived);
@@ -21492,7 +21559,7 @@ namespace ai
                         m->prepWasReady = false;
                         // [2026-11-05 修复] 德鲁伊回蓝必须人形：喝水/用物品在形态里做不了
                         //   （`DrinkAction` 与核心都不会替我们脱形态）⇒ 需要喝水时先把形态摘掉。
-                        //   原形态记在 prepOrigForm/prepRole 里，喝到 85% 后由准备层按**熊角色**
+                        //   原形态记在 prepOrigForm/prepRole 里，喝到 80% 后由准备层按**熊角色**
                         //   回巨熊 —— 不会因为此刻 FORM_NONE 被误判成猫（见 `DrResolveRole()`）。
                         //   只在“真有水可喝”时才脱（BOT_CHEATS=item 走作弊饮水），否则保持形态。
                         if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE

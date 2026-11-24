@@ -704,7 +704,7 @@ namespace ai
 
                 // Eat and drink at the same time
 
-                if (AI_VALUE(bool, "should eat"))
+                if (AI_VALUE(bool, "should eat") && !bot->HasAura(24005))
                 {
                     const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(24005);
                     if (pSpellInfo2)
@@ -753,13 +753,9 @@ namespace ai
                 if (bot->IsNonMeleeSpellCasted(true))
                     return false;
 
-                bot->clearUnitState(UNIT_STAT_CHASE);
-                bot->clearUnitState(UNIT_STAT_FOLLOW);
-
-                if (ai->GetBot()->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
-                {
-                    ai->StopMoving();
-                }
+                bot->GetMotionMaster()->Clear(false);
+                bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+                ai->StopMoving();
 
                 if (sServerFacade.isMoving(bot))
                 {
@@ -768,8 +764,7 @@ namespace ai
                     return false;
                 }
 
-                if (!bot->IsStandState())
-                    bot->SetStandState(UNIT_STAND_STATE_SIT);
+                bot->SetStandState(UNIT_STAND_STATE_SIT);
                 ai->InterruptSpell();
 
                 float eatDuration = AI_VALUE(float, "eat duration");
@@ -785,7 +780,7 @@ namespace ai
                 bot->RemoveSpellCooldown(*pSpellInfo);
 
                 // Eat and drink at the same time
-                if (AI_VALUE(bool, "should drink"))
+                if (AI_VALUE(bool, "should drink") && !bot->HasAura(24355))
                 {
                     const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(24355);
                     if (pSpellInfo2)

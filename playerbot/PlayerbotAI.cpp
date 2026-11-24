@@ -424,7 +424,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
 
-    if (IsFollowingPlayerPull())
+    if (IsFollowingPlayerPull() && !dpsfsm::NeedsNonCombatRecovery(this))
         UpdatePlayerPullFollow();
 
     // Re-evaluate already-started casts when a reflection aura appears.
@@ -2269,10 +2269,6 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     // AttackAction also uses the common threat hold in legacy mode.
     dpsfsm::RefreshOffenseSuspension(bot);
-    if (!IsFollowingPlayerPull())
-        UpdatePlayerPullFollow();
-    CheckInstanceFollow();
-
     aiTick++;
 
     std::string mapString = WorldPosition(bot).isInstance() ? "I" : std::to_string(bot->GetMapId());
@@ -2343,6 +2339,16 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     botOutgoingPacketHandlers.Handle(helper);
     masterIncomingPacketHandlers.Handle(helper);
     masterOutgoingPacketHandlers.Handle(helper);
+
+    if (dpsfsm::TickNonCombatRecovery(this))
+    {
+        // Recovery must recheck resources/combat instead of sleeping for a full meal/path.
+        SetAIInternalUpdateDelay(500);
+        return;
+    }
+    if (!IsFollowingPlayerPull())
+        UpdatePlayerPullFollow();
+    CheckInstanceFollow();
 
     // Resolve the requester on this map thread; never retain a Player pointer
     // from chat. A tank taking hits must not leave bear form for this request.
@@ -5929,7 +5935,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
-    if (healingpause::RestoresHealth(spellInfo) && (healingpause::Active(this)
+    if (healingpause::RestoresHealth(spellInfo) && ((dpsfsm::IsNonCombatRecovery(this)
+            && Spell::CalculatePowerCost(spellInfo, bot) > 0)
+        || healingpause::Active(this)
         || (target && bot->IsFriend(target)
             && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7))))
     {

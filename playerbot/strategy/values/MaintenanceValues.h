@@ -160,39 +160,7 @@ namespace ai
         ShouldDrinkValue(PlayerbotAI* ai) : BoolCalculatedValue(ai, "should drink", 2) {}
         virtual bool Calculate() override
         {
-            if (!bot->HasMana())
-                return false;
-
-            if (AI_VALUE2(uint8, "mana", "self target") >= 85)
-                return false;
-
-            Player* master = ai->GetMaster();
-            if (!master)
-                return true;
-
-            if (!bot->GetGroup())
-                return true;
-
-            if (!(ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT) ||
-                ai->HasStrategy("wander", BotState::BOT_STATE_NON_COMBAT)))
-                return true;
-
-            if (!bot->IsWithinDist(master, sPlayerbotAIConfig.EatDrinkMaxDistance))
-                return true;
-
-            if (!master->IsMoving())
-                return true;
-
-            float minDistance = sPlayerbotAIConfig.EatDrinkMinDistance;
-            if (!bot->GetGroup()->IsRaidGroup())
-                minDistance += sPlayerbotAIConfig.followDistance;
-            else
-                minDistance += sPlayerbotAIConfig.raidFollowDistance;
-            
-            if (bot->IsWithinDist(master, minDistance))
-                return true;
-
-            return false;
+            return bot->HasMana() && bot->GetPowerPercent(POWER_MANA) < 80.0f;
         }
     };
 
@@ -202,36 +170,7 @@ namespace ai
         ShouldEatValue(PlayerbotAI* ai) : BoolCalculatedValue(ai, "should eat", 2) {}
         virtual bool Calculate() override
         {
-            if (AI_VALUE2(uint8, "health", "self target") >= sPlayerbotAIConfig.lowHealth)
-                return false;
-
-            Player* master = ai->GetMaster();
-            if (!master)
-                return true;
-
-            if (!bot->GetGroup())
-                return true;
-
-            if (!(ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT) ||
-                ai->HasStrategy("wander", BotState::BOT_STATE_NON_COMBAT)))
-                return true;
-
-            if (!bot->IsWithinDist(master, sPlayerbotAIConfig.EatDrinkMaxDistance))
-                return true;
-
-            if (!master->IsMoving())
-                return true;
-
-            float minDistance = sPlayerbotAIConfig.EatDrinkMinDistance;
-            if (!bot->GetGroup()->IsRaidGroup())
-                minDistance += sPlayerbotAIConfig.followDistance;
-            else
-                minDistance += sPlayerbotAIConfig.raidFollowDistance;
-
-            if (bot->IsWithinDist(master, minDistance))
-                return true;
-
-            return false;
+            return bot->GetHealth() < bot->GetMaxHealth();
         }
     };
 
@@ -243,7 +182,7 @@ namespace ai
         {
             Player* master = ai->GetMaster();
 
-            float mpMissingPct = 100.0f - bot->GetPowerPercent();
+            float mpMissingPct = 100.0f - bot->GetPowerPercent(POWER_MANA);
             float multiplier = bot->InBattleGround() ? 20000.0f : 27000.0f;
             float drinkDuration = multiplier * (mpMissingPct / 100.0f);
 
