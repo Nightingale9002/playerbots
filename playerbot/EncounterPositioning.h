@@ -27,6 +27,7 @@
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/BossPullGeometry.h"
 #include "playerbot/ExplosionMovementPolicy.h"
+#include "playerbot/EscapePathSafety.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Entities/DynamicObject.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
@@ -41,6 +42,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <limits>
 
 namespace ai
 {
@@ -230,6 +232,28 @@ namespace ai
 
             // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
             // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
+            // Sonic Boom evacuation may coexist with a teammate's Murmur's
+            // Touch. Avoid the holder using the moving victim's combat reach.
+            inline bool MurmurAuraPathSafe(Player* bot, Movement::PointsArray const& path)
+            {
+                if (!bot || bot->GetMapId() != 555 || !bot->GetGroup()) return true;
+                if (path.size() < 2) return false;
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* holder = ref->getSource();
+                    aurahazard::Rule rule;
+                    if (!holder || holder == bot || !holder->IsAlive() || !holder->IsInWorld()
+                        || !holder->IsInMap(bot) || !aurahazard::Active(holder, &rule) || rule.boss != 18708) continue;
+                    float const radius = rule.radius + bot->GetCombatReach() + rule.margin;
+                    float const x = holder->GetPositionX(), y = holder->GetPositionY();
+                    if (std::hypot(path.back().x - x, path.back().y - y) <= radius) return false;
+                    for (size_t i = 1; i < path.size(); ++i)
+                        if (!ai::pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y,
+                            path[i].x, path[i].y, x, y, radius)) return false;
+                }
+                return true;
+            }
+
             inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
                 float routeTolerance = 1.0f, bool backpedal = false, char const** failure = nullptr,
                 ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact)
@@ -240,6 +264,7 @@ namespace ai
                 float cost = 0.0f;
                 if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end))
                     return false;
+                if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
                 G3D::Vector3 const destination = end == ai::spread::RouteEnd::Advance
                     ? path.back() : G3D::Vector3(goal.x, goal.y, goal.z);
                 if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
@@ -277,7 +302,7 @@ namespace ai
             // allowShorter=true 时逐级缩短距离并做 Route dry-run，保证"跑不出去也跑多远算多远"。
             inline bool RadialPoint(Player* bot, WorldObject* center, float distance, bool allowShorter,
                 ai::spread::Point& out, bool fullCircle = false,
-                std::function<bool(ai::spread::Point const&)> const& admits = {})
+                std::function<bool(ai::spread::Point const&)> const& admits = {}, float routeTolerance = 1.5f)
             {
                 if (!bot || !center) return false;
                 float const bx = center->GetPositionX(), by = center->GetPositionY();
@@ -305,8 +330,9 @@ namespace ai
                             continue;
                         Movement::PointsArray path;
                         float cost = 0.0f;
-                        if (!ai::spread::Route(bot, p, path, cost, 1.5f))
+                        if (!ai::spread::Route(bot, p, path, cost, routeTolerance))
                             continue;
+                        if (!MurmurAuraPathSafe(bot, path)) continue;
                         out = p;
                         return true;
                     }
@@ -573,12 +599,16 @@ namespace ai
                     : (melee ? partypos::ROLE_MELEE : partypos::ROLE_RANGED);
                 float const usable = partypos::UsableCombatCenterRange(bot, boss, role);
                 float const innerTarget = rule.innerRadius - rule.innerMargin;
-                float const insideTarget = usable > 0.0f ? std::min(innerTarget, usable) : innerTarget;
+                // Melee reach is an exclusive upper bound, not a preferred seat.
+                // Keep a working position; correct an out-of-range melee inward.
+                float const workingRange = melee ? usable * 0.8f : usable;
+                float const insideTarget = workingRange > 0.0f ? std::min(innerTarget, workingRange) : innerTarget;
                 float const target = boom ? (MurmurBoomRadius() + rule.boomMargin) : insideTarget;
 
                 float const dist = CenterDistance3d(bot, boss);
                 BandAction const band = boom
                     ? (dist < target ? BandAction::MoveOut : BandAction::Stay)
+                    : melee ? (bot->CanReachWithMeleeAttack(boss) ? BandAction::Stay : BandAction::MoveIn)
                     : DistanceBandAction(dist, target, rule.hysteresis);
                 ai::spread::Point slot;
                 slot.x = bot->GetPositionX();
@@ -587,7 +617,8 @@ namespace ai
                 bool slotValid = true;   // 槽位提供方在机制战斗中始终生效（避免阵型兜底抢位）
                 bool slotReachable = (band == BandAction::Stay);
                 if (!slotReachable)
-                    slotReachable = RadialPoint(bot, boss, target, false, slot);
+                    // Match MoveToPartySlotAction's exact-route arrival tolerance.
+                    slotReachable = RadialPoint(bot, boss, target, false, slot, false, {}, 0.5f);
 
                 if (boom && band == BandAction::Stay)
                     bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
@@ -1410,12 +1441,21 @@ namespace ai
                 return MurmurActive(bot) ? MurmurSlot(bot, out) : DoorBacklineSlot(bot, out);
             }
 
+            inline bool MurmurMayShareAuraHazard(Player* bot)
+            {
+                if (!bot || bot->GetMapId() != 555) return false;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto const it = States().find(bot->GetGUIDLow());
+                return it != States().end() && it->second.boom;
+            }
+
             inline void EnsureProviders()
             {
                 static bool done = false;
                 if (done) return;
                 done = true;
-                partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &EncounterMayMoveWhileCasting);
+                partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &EncounterMayMoveWhileCasting,
+                    &MurmurMayShareAuraHazard);
             }
         }
 
@@ -1829,6 +1869,73 @@ namespace ai
         inline void EnsureMechanicProviders()
         {
             mechanics::EnsureProviders();
+        }
+
+        // Runs before movement/cast waits. Do not route this through a low-health
+        // trigger: Sonic Boom's immunity must be active before its instant hit.
+        inline bool TryEmergencyProtection(PlayerbotAI* ai)
+        {
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
+                || bot->GetMapId() != 555 || bot->getClass() != CLASS_MAGE
+                || ai->SkillIssuedThisTick() || ai->IsEngineCastLocked()
+                || bot->HasAura(45438) || bot->HasAura(30843)) return false;
+
+            Creature* boss = nullptr;
+            Spell* boom = nullptr;
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* candidate = it->second;
+                if (!candidate || candidate->GetEntry() != 18708 || !candidate->IsAlive()
+                    || !candidate->IsInWorld() || !partypos::EngagedByParty(bot, candidate)) continue;
+                for (uint32 spell : mechanics::MurmurSoundWaveCasts)
+                    if ((boom = partypos::LiveMechanicCast(candidate, spell))) break;
+                if (boom) { boss = candidate; break; }
+            }
+            if (!boss || !boom || !boom->GetCastedTime()) return false;
+            float const distance = mechanics::CenterDistance3d(bot, boss);
+            float const damageRadius = mechanics::MurmurBoomRadius();
+            if (distance > damageRadius) return false;
+
+            float pathLength = std::numeric_limits<float>::infinity();
+            bool const canMove = ai->CanMove();
+            partypos::Slot slot;
+            if (canMove && mechanics::MurmurSlot(bot, slot)
+                && std::sqrt(boss->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > damageRadius)
+            {
+                ai::spread::Point goal;
+                goal.x = slot.x; goal.y = slot.y; goal.z = slot.z;
+                Movement::PointsArray path;
+                // The same exact-route tolerance used by planning and execution.
+                if (!ai::spread::Route(bot, goal, path, pathLength, 0.5f)
+                    || !mechanics::MurmurAuraPathSafe(bot, path))
+                    pathLength = std::numeric_limits<float>::infinity();
+            }
+            uint32 const remaining = boom->GetCastedTime();
+            if (!ai::explosion::ProtectionDue(remaining, distance, damageRadius,
+                pathLength, canMove ? bot->GetSpeed(MOVE_RUN) : 0.0f, 500u)) return false;
+
+            uint32 const iceBlock = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "ice block")->Get();
+            if (!iceBlock || !bot->HasSpell(iceBlock) || !bot->IsSpellReady(iceBlock)) return false;
+            SpellCastResult check = SPELL_CAST_OK;
+            if (!ai->CanCastSpell(iceBlock, bot, 0, true, nullptr, false, false, false, &check)
+                || check != SPELL_CAST_OK) return false;
+            for (auto type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type); cast && !cast->CanBeInterrupted()) return false;
+            // Check the real GCD/cooldown/control rules before sacrificing a cast.
+            for (auto type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type))
+                {
+                    uint32 const spell = cast->m_spellInfo->Id;
+                    bot->InterruptSpell(type);
+                    ai->SpellInterrupted(spell);
+                }
+            bool const cast = ai->CastSpell(iceBlock, bot, nullptr, false);
+            sLog.outError("[MECHANIC-PROTECTION] guid=%u inst=%u boss=%u spell=%u remaining=%u dist=%.3f path=%.3f canMove=%u success=%u",
+                bot->GetGUIDLow(), bot->GetInstanceId(), boss->GetEntry(), iceBlock,
+                remaining, distance, pathLength, uint32(canMove), uint32(cast));
+            return cast;
         }
 
         inline void UpdateExplosionSlots(PlayerbotAI* ai)

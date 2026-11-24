@@ -107,14 +107,18 @@ namespace partypos
     using MechanicActiveFn = bool (*)(Player*);
     using MechanicSlotFn = bool (*)(Player*, Slot&);
     using MechanicInterruptFn = bool (*)(Player*);
+    using MechanicHazardFn = bool (*)(Player*);
     inline MechanicActiveFn& MechanicActiveProvider() { static MechanicActiveFn f = nullptr; return f; }
     inline MechanicSlotFn& MechanicSlotProvider() { static MechanicSlotFn f = nullptr; return f; }
     inline MechanicInterruptFn& MechanicInterruptProvider() { static MechanicInterruptFn f = nullptr; return f; }
-    inline void SetMechanicProviders(MechanicActiveFn active, MechanicSlotFn slot, MechanicInterruptFn mayCast)
+    inline MechanicHazardFn& MechanicHazardProvider() { static MechanicHazardFn f = nullptr; return f; }
+    inline void SetMechanicProviders(MechanicActiveFn active, MechanicSlotFn slot, MechanicInterruptFn mayCast,
+        MechanicHazardFn mayShareHazard = nullptr)
     {
         MechanicActiveProvider() = active;
         MechanicSlotProvider() = slot;
         MechanicInterruptProvider() = mayCast;
+        MechanicHazardProvider() = mayShareHazard;
     }
 
     // ---- 座位槽位提供方（EncounterSpread 注册；优先级 3）---------------------
@@ -925,9 +929,13 @@ namespace partypos
     inline bool SlotFor(Player* bot, Slot& out, char const** reason)
     {
         auto deny = [&](char const* why) { if (reason) *reason = why; return false; };
-        if (!bot || !bot->IsAlive() || bot->HasCharmer() || aurahazard::PartyActive(bot) || CastCoverActive(bot))
+        if (!bot || !bot->IsAlive() || bot->HasCharmer() || CastCoverActive(bot))
             return deny(!bot || !bot->IsAlive() ? "not_alive" : bot->HasCharmer() ? "controlled"
-                : aurahazard::PartyActive(bot) ? "hazard" : "cover");
+                : "cover");
+        bool const partyHazard = aurahazard::PartyActive(bot);
+        MechanicHazardFn const mayShareHazard = MechanicHazardProvider();
+        if (partyHazard && (aurahazard::Active(bot) || !mayShareHazard || !mayShareHazard(bot)))
+            return deny("hazard");
         Group* group = bot->GetGroup();
         if (!group)
             return deny("no_group");
@@ -950,6 +958,9 @@ namespace partypos
             }
         }
 
+        // A provider may admit a hazard-safe emergency mechanic, never ordinary
+        // seats/formations while a named party aura is active.
+        if (partyHazard) return deny("hazard");
         if (encounteradds::PolicyBoss(bot)) return deny("boss_policy");
 
         // 优先级 3：座位（EncounterSpread 的 Maiden/Curator 等），只提供槽位，

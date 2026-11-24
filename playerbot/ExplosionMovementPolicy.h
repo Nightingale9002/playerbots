@@ -15,4 +15,13 @@ namespace ai { namespace explosion {
         if (!std::isfinite(pathLength) || pathLength < 0 || !std::isfinite(speed) || speed <= 0) return true;
         return double(remainingMs) <= double(pathLength) / speed * 1000.0 + marginMs;
     }
+    // Immunity is a pre-impact alternative only while still inside the damage
+    // radius and the remaining cast cannot cover the validated escape journey.
+    inline bool ProtectionDue(uint32_t remainingMs, float distance, float damageRadius,
+        float pathLength, float speed, uint32_t marginMs)
+    {
+        return remainingMs > 0 && std::isfinite(distance) && distance >= 0.0f
+            && std::isfinite(damageRadius) && damageRadius > 0.0f && distance <= damageRadius
+            && DepartureDue(remainingMs, pathLength, speed, marginMs);
+    }
 } }

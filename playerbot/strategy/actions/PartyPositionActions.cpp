@@ -7,11 +7,31 @@
 
 using namespace ai;
 
+namespace
+{
+    void TraceMurmurMove(Player* bot, char const* reason)
+    {
+        using namespace encounterposition::mechanics;
+        if (!bot || bot->GetMapId() != 555 || !MurmurActive(bot)) return;
+        std::lock_guard<std::mutex> lock(Mutex());
+        auto it = States().find(bot->GetGUIDLow());
+        if (it == States().end()) return;
+        uint32 const now = WorldTimer::getMSTime();
+        if (it->second.moveAt && WorldTimer::getMSTimeDiff(it->second.moveAt, now) < 2000) return;
+        it->second.moveAt = now ? now : 1;
+        sLog.outError("[MURMUR-MOVE] guid=%u inst=%u result=%s moving=%u casting=%u x=%.3f y=%.3f z=%.3f",
+            bot->GetGUIDLow(), bot->GetInstanceId(), reason, uint32(bot->IsMoving()),
+            uint32(bot->IsNonMeleeSpellCasted(false, false, true)),
+            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    }
+}
+
 bool MoveToPartySlotAction::isPossible()
 {
     partypos::Slot slot;
     char const* reason = nullptr;
-    if (!partypos::SlotFor(bot, slot, &reason)) return false;
+    if (!partypos::SlotFor(bot, slot, &reason))
+    { TraceMurmurMove(bot, reason ? reason : "no-slot"); return false; }
     // 座位：到达容差/读条门/坦克步进都在 ExecuteSeatMove() 内判定（原 Spread 语义）。
     if (reason && std::strcmp(reason, "seats") == 0) return true;
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
@@ -36,9 +56,11 @@ bool MoveToPartySlotAction::Execute(Event& event)
     bool const akilzon = fight.boss && fight.boss->GetEntry() == NPC_AKILZON;
     Player* stormTarget = akilzon ? AkilzonStormTarget(fight.boss) : nullptr;
     bool const storm = stormTarget || (akilzon && fight.instance->HasAkilzonRain());
+    bool const murmur = bot->GetMapId() == 555 && MurmurActive(bot);
     static bool const traceStorm = std::getenv("BOT_AKILZON_STORM_TRACE") != nullptr;
     auto trace = [&](char const* reason)
     {
+        if (murmur) TraceMurmurMove(bot, reason);
         if (storm && traceStorm)
             sLog.outError("[AKILZON-STACK] inst=%u tick=%u bot=%u target=%u result=%s x=%.3f y=%.3f",
                 bot->GetInstanceId(), WorldTimer::getMSTime(), bot->GetGUIDLow(),
@@ -52,7 +74,10 @@ bool MoveToPartySlotAction::Execute(Event& event)
         return false;
     }
     if (!storm && !partypos::SlotFor(bot, slot, &reason))
+    {
+        TraceMurmurMove(bot, reason ? reason : "no-slot");
         return false;
+    }
 
     bool const seats = reason && std::strcmp(reason, "seats") == 0;
     MovementOwner const owner = storm ? MovementOwner::Escape : seats ? MovementOwner::Seat
@@ -101,7 +126,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (mechanic)
     {
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
-        if (!storm && !(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        bool const interruptCast = storm || (mayCast && mayCast(bot));
+        if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         float const tolerance = storm ? AkilzonStormArrival : 0.5f;
         float const distanceSq = bot->GetDistance(slot.x, slot.y, storm ? bot->GetPositionZ() : slot.z, DIST_CALC_NONE);
         if (distanceSq <= tolerance * tolerance)
@@ -121,10 +147,11 @@ bool MoveToPartySlotAction::Execute(Event& event)
         Unit* prince = storm ? nullptr : PrinceTankWallTarget(bot);
         char const* result = nullptr;
         bool const moved = MoveToPoint(bot, goal, prince, tolerance, prince != nullptr,
-            storm && traceStorm ? &result : nullptr, storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
+            (murmur || (storm && traceStorm)) ? &result : nullptr,
+            storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
         if (!result || std::strcmp(result, "continuing") != 0)
             trace(result ? result : moved ? "launched" : "route");
-        if (moved && storm)
+        if (moved && interruptCast)
         {
             for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
                 if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())

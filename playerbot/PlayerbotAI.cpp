@@ -1067,6 +1067,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568))
     {
         ai::encounterposition::UpdateExplosionSlots(this);
+        if (ai::encounterposition::TryEmergencyProtection(this)) return;
         auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
         bool const storm = zulaman.boss && zulaman.boss->GetEntry() == NPC_AKILZON
             && (zulaman.instance->HasAkilzonRain()

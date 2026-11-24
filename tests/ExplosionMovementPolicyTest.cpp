@@ -30,5 +30,19 @@ int main()
     assert(DepartureDue(30000, 28, 0, 1500));
     assert(DepartureDue(30000, std::numeric_limits<float>::infinity(), 7, 1500));
     checks += 7;
+    // Protection is decided before impact, only when escape cannot finish in time.
+    assert(!ProtectionDue(5000, 23, 34, 14, 7, 500));
+    assert(!ProtectionDue(2501, 23, 34, 14, 7, 500));
+    assert(ProtectionDue(2500, 23, 34, 14, 7, 500));
+    assert(ProtectionDue(4000, 23, 34, 14, 3.5f, 500));
+    assert(ProtectionDue(5000, 23, 34, 14, 0, 500));
+    assert(ProtectionDue(5000, 23, 34, std::numeric_limits<float>::infinity(), 7, 500));
+    assert(!ProtectionDue(0, 23, 34, 14, 0, 500));
+    assert(!ProtectionDue(1, 35, 34, 14, 0, 500));
+    assert(!ProtectionDue(1, 37, 34, 14, 0, 500));
+    assert(!ProtectionDue(1, -1, 34, 14, 0, 500));
+    assert(!ProtectionDue(1, std::numeric_limits<float>::quiet_NaN(), 34, 14, 0, 500));
+    assert(!ProtectionDue(1, 23, 0, 14, 0, 500));
+    checks += 12;
     std::cout << "ExplosionMovementPolicy: " << checks << " checks passed\n";
 }
