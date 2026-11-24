@@ -1062,6 +1062,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         bot->StopMoving();
     }
 
+    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMapId() == 540)
+    {
+        ai::kargath::ReleaseBladeDanceChase(this);
+        if (ai::kargath::TryBladeDanceProtection(this)) return;
+    }
+
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.

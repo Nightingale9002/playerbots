@@ -10,6 +10,7 @@ namespace ai::kargath
     constexpr float BossZ = 4.938666f;
     constexpr float CorridorBearing = 0.013685f;
     constexpr float TankBearing = CorridorBearing + spread::Pi;
+    constexpr float BacklineSeparation = 15.0f;
 }
 
 // Formation and support requirements belong to an encounter policy. The solver,

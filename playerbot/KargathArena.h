@@ -2,6 +2,10 @@
 
 #include "playerbot/BossArena.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/AiObjectContext.h"
+#include "playerbot/ServerFacade.h"
+#include "Spells/Spell.h"
 #include "AI/ScriptDevAI/include/sc_creature.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/outland/hellfire_citadel/shattered_halls/shattered_halls.h"
@@ -38,6 +42,75 @@ namespace ai::kargath
         return boss && boss->IsAlive() && boss->IsInCombat() ? boss : nullptr;
     }
 
+    inline bool BladeDance(Unit* boss)
+    {
+        return boss && boss->AI() && boss->AI()->GetCombatScriptStatus();
+    }
+
+    inline bool TankLeavesBoss(Player* bot, Unit const* target)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        Unit* boss = ai && !ai->IsRealPlayer() && PlayerbotAI::IsTank(bot) ? ActiveBoss(bot) : nullptr;
+        return boss && target == boss && BladeDance(boss);
+    }
+
+    // Release an already-running boss chase as soon as the native phase starts.
+    // Add selection, pickup and rescue keep their ordinary combat update.
+    inline void ReleaseBladeDanceChase(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!TankLeavesBoss(bot, bot->GetVictim())) return;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Arena);
+        bot->AttackStop();
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("attack target")->Set(ObjectGuid());
+    }
+
+    inline bool TryBladeDanceProtection(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (ai->IsRealPlayer() || !bot->IsAlive() || bot->getClass() != CLASS_PALADIN || !bot->GetGroup()
+            || ai->SkillIssuedThisTick() || ai->IsEngineCastLocked() || !BladeDance(ActiveBoss(bot))) return false;
+
+        auto protect = [&](Player* healer, char const* name)
+        {
+            if (!healer || !healer->IsAlive() || !healer->IsInWorld() || !healer->IsInMap(bot)
+                || !PlayerbotAI::IsHeal(healer) || PlayerbotAI::IsTank(healer)
+                || healer->HasAura(25771) || healer->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) return false;
+            uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+            if (!id || !bot->HasSpell(id) || !bot->IsSpellReady(id)) return false;
+            SpellCastResult check = SPELL_CAST_OK;
+            if (!ai->CanCastSpell(id, healer, 0, true, nullptr, false, false, false, &check)
+                || check != SPELL_CAST_OK) return false;
+            for (auto type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type); cast && !cast->CanBeInterrupted()) return false;
+            // CastSpellBody otherwise only turns a masterless caster and fails.
+            // Face the healer before sacrificing the current healing cast.
+            if (healer != bot && !dpsfsm::KeepTankFacing(bot, healer))
+                sServerFacade.SetFacingTo(bot, healer);
+            for (auto type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type))
+                {
+                    uint32 const interrupted = cast->m_spellInfo->Id;
+                    bot->InterruptSpell(type);
+                    ai->SpellInterrupted(interrupted);
+                }
+            bool const cast = ai->CastSpell(id, healer, nullptr, false);
+            if (cast)
+                sLog.outError("[KARGATH-PROTECTION] inst=%u caster=%u healer=%u spell=%u",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), healer->GetGUIDLow(), id);
+            return cast;
+        };
+        if (PlayerbotAI::IsHeal(bot) && protect(bot, "divine shield")) return true;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* healer = ref->getSource();
+            if (healer && healer->getClass() != CLASS_PALADIN && protect(healer, "blessing of protection")) return true;
+        }
+        return false;
+    }
+
     inline void TankPoint(Player* tank, Unit* boss, float& x, float& y, float& z)
     {
         float const offset = 0.5f * boss->GetCombinedCombatReach(tank, true)
@@ -62,9 +135,10 @@ namespace ai::kargath
 
     inline bool AllowsTarget(Player const* bot, Unit const* target)
     {
-        if (!bot || !target || !target->IsCreature() || bot->GetMapId() != 540
-            || target->GetEntry() == NPC_KARGATH_BLADEFIST)
+        if (!bot || !target || !target->IsCreature() || bot->GetMapId() != 540)
             return true;
+        if (target->GetEntry() == NPC_KARGATH_BLADEFIST)
+            return !TankLeavesBoss(const_cast<Player*>(bot), target);
 
         bool const assassin = target->GetEntry() == 17695 || target->GetEntry() == 20580;
         if (assassin && !target->IsInCombat())
@@ -101,7 +175,7 @@ namespace ai::kargath
     {
         if (!target) return false;
         Unit* boss = ActiveBoss(tank);
-        return boss && boss != target && boss->GetVictim() == tank && !NeedsImmediatePickup(tank, target)
+        return boss && !BladeDance(boss) && boss != target && boss->GetVictim() == tank && !NeedsImmediatePickup(tank, target)
             && (!tank->HasInArc(target)
                 || !tank->HasInArcAt(tank->GetPositionX(), tank->GetPositionY(), tank->GetAngle(target), boss));
     }

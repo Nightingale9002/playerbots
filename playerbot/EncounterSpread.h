@@ -455,14 +455,19 @@ namespace ai { namespace spread {
         if (boss->GetMapId() != 540 || boss->GetEntry() != NPC_KARGATH_BLADEFIST)
             rule.separation=rule.bounceDistance+0.05f;
         float const tolerance=rule.arrivalTolerance;
-        auto const inGroupRange=[&](Point const& a,Point const& b)
-        {
-            return WithinEncounterGroupRange(a,b,membership,tolerance);
-        };
         std::vector<Player*> melee,healers,ranged;
         std::map<unsigned,Player*> players;
         for(Player* member:all)
             players.emplace(member->GetGUIDLow(),member);
+        auto const inGroupRange=[&](Point const& a,Point const& b)
+        {
+            if(!WithinEncounterGroupRange(a,b,membership,tolerance))return false;
+            if(boss->GetMapId()==540 && boss->GetEntry()==NPC_KARGATH_BLADEFIST
+                && !InnerMember(partypos::RoleOf(players.at(a.tag),boss),profile)
+                && !InnerMember(partypos::RoleOf(players.at(b.tag),boss),profile))
+                return Distance(a,b)>=kargath::BacklineSeparation+2*tolerance;
+            return true;
+        };
         for(Player* member:movable)
         {
             uint8 const role=partypos::RoleOf(member,boss);
