@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "AutoLearnSpellAction.h"
+#include "playerbot/PlayerbotFactory.h"
 #include "playerbot/ServerFacade.h"
 #include "Entities/Item.h"
 #include <Mails/Mail.h>
@@ -35,6 +36,11 @@ bool AutoLearnSpellAction::Execute(Event& event)
 void AutoLearnSpellAction::LearnSpells(std::ostringstream* out)
 {
     BroadcastHelper::BroadcastLevelup(ai, bot);
+
+#ifdef MANGOSBOT_ONE
+    // Complete trainer chains and book ranks at the bot's current level.
+    PlayerbotFactory(bot, bot->GetLevel()).InitSpells();
+#endif
 
     if (sPlayerbotAIConfig.autoLearnQuestSpells)
         LearnQuestSpells(out);
@@ -241,8 +247,9 @@ void AutoLearnSpellAction::LearnDroppedSpells(std::ostringstream* out)
     spellList[CLASS_DRUID][50] = { 21849 };
     spellList[CLASS_DRUID][60] = { 31018, 25297, 25299, 25298, 21850 };
 #ifdef MANGOSBOT_ONE
-    spellList[CLASS_PRIEST][70] = { 25392 }; // Prayer of Fortitude
-    spellList[CLASS_MAGE][70] = { 27127 };   // Arcane Brilliance
+    spellList[CLASS_WARRIOR][70] = { 30324, 30357 }; // Heroic Strike, Revenge
+    spellList[CLASS_PRIEST][70] = { 25392, 39374 }; // Fortitude, Shadow Protection
+    spellList[CLASS_MAGE][70] = { 27127, 27090, 33717 }; // Brilliance, Water, Food
     spellList[CLASS_DRUID][70] = { 26991 };  // Gift of the Wild
 #endif
     
@@ -252,10 +259,10 @@ void AutoLearnSpellAction::LearnDroppedSpells(std::ostringstream* out)
         {
             for (uint32 spellId : levelSpells.second)
             {
-                if (!bot->HasSpell(spellId))
-                {
-                    bot->learnSpell(spellId, false);
-                }
+                SpellEntry const* info = sServerFacade.LookupSpellInfo(spellId);
+                if (info && info->spellLevel <= bot->GetLevel()
+                    && bot->IsSpellFitByClassAndRace(spellId))
+                    LearnSpell(spellId, out);
             }
         }
     }

@@ -6101,6 +6101,20 @@ namespace ai
     }
 
     // [2026-10-30 诊断] 引擎这一 tick 真的跑了 ⇒ 计数（对比 policy=0/1 时引擎被让位的比例）
+    void InvalidateSpellCache(uint32 guid)
+    {
+        std::lock_guard<std::mutex> lock(s_memMutex);
+        auto it = s_mem.find(guid);
+        if (it == s_mem.end() || !it->second)
+            return;
+        BotMem* m = it->second.get();
+        m->ids.clear();
+        m->unresolved.clear();
+        m->idsCursor = 0;
+        m->idsCheckedAt = 0;
+        m->idsNegAt = 0;
+    }
+
     void InvalidateSpecialization(uint32 guid)
     {
         // The caller owns this idle bot's update context. Keep the allocation stable

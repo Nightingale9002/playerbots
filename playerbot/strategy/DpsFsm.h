@@ -352,6 +352,8 @@ namespace ai
         //   如果 policy 模式让引擎"少跑了"，白字/开怪这些由引擎负责的部分就会掉。
         // Same bot update thread, while idle: discard all learned/negative spec caches.
         void InvalidateSpecialization(uint32 guid);
+        // Same bot update thread: resolve ranks again after learning spells.
+        void InvalidateSpellCache(uint32 guid);
         void NoteEngineRun(uint32 guid);
 
         // Production combat decisions always use the FSM. The following role/spec notes describe admission,

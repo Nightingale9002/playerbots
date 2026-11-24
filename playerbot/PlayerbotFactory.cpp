@@ -28,6 +28,8 @@
     #endif
 #endif
 #include "strategy/ItemVisitors.h"
+#include "strategy/actions/AutoLearnSpellAction.h"
+#include "strategy/DpsFsm.h"
 
 #include <unordered_set>
 #include <cstdlib>
@@ -2608,6 +2610,7 @@ void PlayerbotFactory::InitSpells()
 {
     for (int i = 0; i < 15; i++)
         InitAvailableSpells();
+    ai::dpsfsm::InvalidateSpellCache(bot->GetGUIDLow());
 }
 
 void PlayerbotFactory::InitTalentsTree(bool incremental)
@@ -4598,6 +4601,12 @@ void PlayerbotFactory::InitAvailableSpells()
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Spells1");
     bot->learnDefaultSpells();
     bot->learnClassLevelSpells(true);
+
+#ifdef MANGOSBOT_ONE
+    // Trainer initialization must also include class spells taught by books.
+    std::ostringstream learnedBooks;
+    AutoLearnSpellAction(ai).LearnDroppedSpells(&learnedBooks);
+#endif
 
 #ifndef MANGOSBOT_TWO
     if (bot->getClass() == CLASS_PALADIN)

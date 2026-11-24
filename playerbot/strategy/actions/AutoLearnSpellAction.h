@@ -13,12 +13,12 @@ namespace ai
     public:
         virtual bool Execute(Event& event) override;
         virtual bool isUsefulWhenStunned() override { return true; }
+        void LearnDroppedSpells(std::ostringstream* out);
 
     private: 
         void LearnSpells(std::ostringstream* out);
         void LearnTrainerSpells(std::ostringstream* out);
         void LearnQuestSpells(std::ostringstream* out);
-        void LearnDroppedSpells(std::ostringstream* out);
         void GetClassQuestItem(Quest const* quest, std::ostringstream* out);
         bool LearnSpell(uint32 spellId, std::ostringstream* out);
         bool LearnSpellFromSpell(uint32 spellId, std::ostringstream* out);
