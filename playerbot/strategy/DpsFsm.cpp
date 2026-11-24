@@ -10421,8 +10421,7 @@ namespace ai
         {
             if (!foe || !foe->IsAlive() || (!PossibleAttackTargetsValue::IsEngagedAttacker(foe, bot)
                 && (bot->IsInCombat() || foe != s.target))) continue;
-            if (bot->GetDistance(foe) <= 20.0f && PossibleAttackTargetsValue::AllowsTarget(foe, bot)
-                && !AttackAction::WaitingForTankThreat(ai, bot, foe))
+            if (bot->GetDistance(foe) <= 20.0f && PossibleAttackTargetsValue::AllowsTarget(foe, bot))
             {
                 ++firePack;
                 if (!fireTarget || foe == s.target || (fireTarget != s.target && partypos::IsBossLike(foe)))
@@ -10874,6 +10873,30 @@ namespace ai
         return false;
     }
 
+    void ShUpdateCombatTarget(BotMem* m, Snapshot& s, uint32 now)
+    {
+        if (!s.target) return;
+        ObjectGuid const targetGuid = s.target->GetObjectGuid();
+        if (targetGuid != m->shTarget)
+        {
+            m->shTarget = targetGuid;
+            m->shEngagedAt = now;
+            m->shAoeNova = false;
+            m->shEarthShocks = 0;
+        }
+        if (!m->shEngagedAt) m->shEngagedAt = now;
+    }
+
+    ShTotemCtx ShCombatTotemContext(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        ShTotemCtx c;
+        c.elemental = (m->spec == Spec::Elemental);
+        c.enhance = (m->spec == Spec::Enhancement);
+        c.inAoe = (AoeCount10(s, m) >= int(TP(m, "aoe_pack", 3.0)));
+        c.twist = ShTwistEnabled(ai, m, s, c.enhance);
+        return c;
+    }
+
     // 目标身上某个 debuff（任意 rank）的剩余毫秒；没有 = 0，永久 = 999999。
     int ShTargetDebuffRemain(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
@@ -11073,30 +11096,13 @@ namespace ai
         uint32 const safeNow = nowMs ? nowMs : 1;
 
         // 换目标 = 换一场战斗：Aoe 起手（火元素新星只放一次）与交战计时从头来
-        ObjectGuid const targetGuid = s.target->GetObjectGuid();
-        if (targetGuid != m->shTarget)
-        {
-            m->shTarget = targetGuid;
-            m->shEngagedAt = safeNow;
-            m->shAoeNova = false;
-            m->shEarthShocks = 0;
-        }
-        if (!m->shEngagedAt)
-            m->shEngagedAt = safeNow;
+        ShUpdateCombatTarget(m, s, safeNow);
 
-        ShTotemCtx c;
-        c.elemental = elemental;
-        c.enhance = enhance;
-        c.inAoe = (AoeCount10(s, m) >= int(TP(m, "aoe_pack", 3.0)));
-        c.twist = ShTwistEnabled(ai, m, s, enhance);
+        ShTotemCtx const c = ShCombatTotemContext(ai, m, s);
         m->shClOk = elemental && (s.power >= float(TP(m, "cl_mana_min", 60.0)));
 
-        // ------------------------------------------------------------------
-        // ① 图腾优先（占一个 GCD）：空槽 / 快到期 / 换组 / 队伍走远
-        // ------------------------------------------------------------------
+        // TickInner services totems before the offensive threat hold.
         TickResult result = TickResult::Decline;
-        if (ShTickTotems(ai, m, s, c, safeNow))
-            result = TickResult::Acted;
 
         // ------------------------------------------------------------------
         // ② 状态转移（阈值全部走 TP()）
@@ -20741,6 +20747,24 @@ namespace ai
         return true;
     }
 
+    static bool ShTickCombatTotems(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (bot->getClass() != CLASS_SHAMAN
+            || (m->spec != Spec::Elemental && m->spec != Spec::Enhancement)
+            || (!bot->IsInCombat() && !PartyInCombat(bot, false))
+            || m->castThisTick || bot->IsNonMeleeSpellCasted(false, false, true)
+            || bot->HasGCD(nullptr)
+            || bot->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED))
+            return false;
+        Snapshot totems;
+        BuildSnapshot(ai, m, totems);
+        uint32 const now = WorldTimer::getMSTime();
+        uint32 const safeNow = now ? now : 1;
+        ShUpdateCombatTarget(m, totems, safeNow);
+        ShTotemCtx const c = ShCombatTotemContext(ai, m, totems);
+        return ShTickTotems(ai, m, totems, c, safeNow);
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -21157,6 +21181,11 @@ namespace ai
                         return false;
                 }
             }
+
+            // Totem deployment does not wait for tank threat or require a victim.
+            // Emergency healing and encounter movement above retain priority.
+            if (!healSpec && ShTickCombatTotems(ai, m, bot))
+                return true;
 
             // ==================================================================
             // [2026-11-08] **早期收手门（有效 Hold）**：把仇恨门移到 casting/GCD
