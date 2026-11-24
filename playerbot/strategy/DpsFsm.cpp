@@ -2826,6 +2826,7 @@ namespace
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
+                && !enemy->GetCombatManager().IsInEvadeMode()
                 && std::sqrt(enemy->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + enemy->GetCombatReach()
                 && (jumpTarget ? jumpTarget->IsWithinLOSInMap(enemy, true)
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
@@ -2879,6 +2880,7 @@ namespace
         for (Unit* enemy : units)
         {
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot)
+                || enemy->GetCombatManager().IsInEvadeMode()
                 || !sServerFacade.IsHostileTo(bot, enemy)
                 || enemy->GetDistance(x, y, z) > radius) continue;
             if (enemy->IsPolymorphed() || enemy->HasBreakableByDamageCrowdControlAura()) return false;
@@ -7604,9 +7606,17 @@ namespace ai
         if (!bot || !bot->IsAlive() || !s.target || !s.target->IsAlive())
             return false;
 
-        // 已经挂着：这就是想要的稳态，什么都不做（挂着就一直飞）
-        if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
-            return true;
+        if (!PossibleAttackTargetsValue::AllowsTarget(s.target, bot))
+        {
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            return false;
+        }
+        bot->SetSelectionGuid(s.target->GetObjectGuid());
+        if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        {
+            if (repeat->m_targets.getUnitTargetGuid() == s.target->GetObjectGuid()) return true;
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        }
 
         if (bot->IsMoving())
             return false;
@@ -20751,10 +20761,15 @@ namespace ai
             if (Unit* victim = bot->GetVictim())
                 if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot) || wizardofoz::ReservedLion(bot, victim))
                 {
+                    if (victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode())
+                        if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                            if (channel->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
+                                bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
                     bot->AttackStop();
                     bot->SetSelectionGuid(ObjectGuid());
                     ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
                     bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                     auto& motion = *bot->GetMotionMaster();
                     motion.StopOwnedBotMovement(MovementOwner::Combat);
                     if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())

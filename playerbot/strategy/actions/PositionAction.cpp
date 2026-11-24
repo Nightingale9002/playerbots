@@ -221,7 +221,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     };
     if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || (!afterPull && !bot->IsInCombat())
         || (afterPull && (!pull->GetTarget() || !pull->GetTarget()->IsAlive()
-            || !pull->GetTarget()->IsInWorld() || !pull->GetTarget()->IsInMap(bot)))
+            || !pull->GetTarget()->IsInWorld() || !pull->GetTarget()->IsInMap(bot)
+            || pull->GetTarget()->GetCombatManager().IsInEvadeMode()))
         || bot->IsBeingTeleported() || bot->GetMapId() != st.manualPullbackMap
         || bot->GetInstanceId() != st.manualPullbackInstance || !owner || !owner->IsInMap(bot)
         || !bot->GetGroup() || owner->GetGroup() != bot->GetGroup()

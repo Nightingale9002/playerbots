@@ -24,6 +24,9 @@ bool PullStartTrigger::IsActive()
 bool PullEndTrigger::IsActive()
 {
     const PullStrategy* strategy = PullStrategy::Get(ai);
+    Unit* target = strategy ? strategy->GetTarget() : nullptr;
+    if (target && target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode())
+        return true;
     if (strategy && strategy->GetManualPullFailure())
         return true;
     // The explicit pull-and-return sequence ends at melee contact (or through

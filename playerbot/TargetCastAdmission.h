@@ -9,6 +9,7 @@
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/BossHealingThreat.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -23,6 +24,17 @@ namespace ai { namespace targetadmission {
         return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
             && delrissa::AllowsDamage(bot, target));
+    }
+    inline bool AllowsPetAutonomousAttack(Unit* caster, Unit* target)
+    {
+        Player* bot = Controller(caster);
+        if (!bot || bot->getClass() != CLASS_HUNTER || caster != bot->GetPet()) return true;
+        // Automatic assist/retaliation/LOS may follow the owner's admitted fight,
+        // never choose another pack. Explicit pet commands still use AllowsAttack.
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        return target && target == bot->GetVictim() && partypos::EngagedByParty(bot, target)
+            && AllowsAttack(caster, target) && !dpsfsm::WaitingForPreparation(ai, target)
+            && !AttackAction::WaitingForTankThreat(ai, bot, target);
     }
     inline bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
@@ -60,6 +72,14 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        // Native spell resolution already misses an evading creature. Ignore it
+        // as collateral instead of letting it veto an otherwise legal area cast.
+        if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
+        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return false;
+        // The engine chooses Multi-Shot/Volley secondary targets independently
+        // of the FSM's primary target. Do not pull another pack with collateral.
+        if (damage && !direct && bot->getClass() == CLASS_HUNTER
+            && !partypos::EngagedByParty(bot, target)) return false;
         bool const delrissaControl = delrissa::AssignedControl(bot, caster, spell, target);
         if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
         if (damage && !delrissa::AllowsDamage(bot, target)) return false;

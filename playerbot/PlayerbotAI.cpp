@@ -55,6 +55,7 @@
 #include "PlayerbotSecurity.h"
 #include "Groups/Group.h"
 #include "Entities/Pet.h"
+#include "AI/BaseAI/PetAI.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellMgr.h"
 #include "PlayerbotDbStore.h"
@@ -185,6 +186,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
+        PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;
         return true;
     }();
     (void)movementLockRegistered;

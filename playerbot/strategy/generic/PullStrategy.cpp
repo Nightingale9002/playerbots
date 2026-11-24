@@ -391,7 +391,8 @@ char const* PullStrategy::GetManualPullFailure() const
     Player* bot = ai->GetBot();
     Unit* target = GetTarget();
     if (!bot->IsAlive() || !target || !target->IsAlive() || !target->IsInWorld()
-        || !target->IsInMap(bot) || !bot->CanAttackSpell(target))
+        || !target->IsInMap(bot) || !bot->CanAttackSpell(target)
+        || (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()))
         return "目标或自身状态已失效";
     if (time(0) - manualPullAt >= ManualPullTimeout)
         return "等待移动或起手超时";
