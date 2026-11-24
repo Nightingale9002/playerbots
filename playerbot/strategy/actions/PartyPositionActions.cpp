@@ -41,7 +41,10 @@ bool MoveToPartySlotAction::isPossible()
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
-        return std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.5f;
+        ai::shareddamage::Choice shared;
+        float const tolerance = ai::shareddamage::GetChoice(bot, shared)
+            ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
+        return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
     }
     return ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
             ? std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.25f
@@ -128,7 +131,9 @@ bool MoveToPartySlotAction::Execute(Event& event)
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         bool const interruptCast = storm || (mayCast && mayCast(bot));
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        float const tolerance = storm ? AkilzonStormArrival : 0.5f;
+        ai::shareddamage::Choice shared;
+        float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
+            ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
         float const distanceSq = bot->GetDistance(slot.x, slot.y, storm ? bot->GetPositionZ() : slot.z, DIST_CALC_NONE);
         if (distanceSq <= tolerance * tolerance)
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
@@ -139,7 +144,13 @@ bool MoveToPartySlotAction::Execute(Event& event)
         }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);
         if (!bot->movespline->Finalized()
-            && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance) return true;
+            && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance)
+        {
+            if (!ai::shareddamage::GetChoice(bot, shared)) return true;
+            auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
+            if (ai::shareddamage::RouteSafe(bot, hostiles)) return true;
+            bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+        }
         // Mechanic planners validate mmap routes. Execute the shared route
         // directly instead of sending the point through ordinary travel logic.
         ai::spread::Point goal;

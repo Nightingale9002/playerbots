@@ -1072,8 +1072,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
     if (bot->IsInWorld() && bot->IsAlive()
-        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568))
+        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568
+            || ai::shareddamage::EnabledMap(bot->GetMapId())))
     {
+        ai::encounterposition::mechanics::EnsureProviders();
+        ai::shareddamage::Choice shared;
+        (void)ai::shareddamage::Maintain(bot, shared);
         ai::encounterposition::UpdateExplosionSlots(this);
         if (ai::encounterposition::TryEmergencyProtection(this)) return;
         auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);

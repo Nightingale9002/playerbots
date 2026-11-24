@@ -6,6 +6,7 @@
 #include "Entities/DynamicObject.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/VexallusTactics.h"
+#include "playerbot/SharedDamagePolicy.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
@@ -208,7 +209,11 @@ std::list<HazardPosition> HazardsValue::Calculate()
             {
                 // [统一危险模型 2026-11-20] 同一份半径同时进 .second 与 info.radius；
                 //   kind / source / spell 由注册方（AoeValues / DungeonTriggers）打标签。
-                float const centerRadius = hazard.GetCenterRadius(bot);
+                float centerRadius = hazard.GetCenterRadius(bot);
+                if (hazard.GetKind() == hazard::HazardKind::SelfAuraAoe && !PlayerbotAI::IsTank(bot)
+                    && ai->IsMelee(bot) && ai::shareddamage::IsExclusionAura(bot->GetMapId(),
+                        hazard.GetGuid().GetEntry(), hazard.GetSpell()))
+                    centerRadius = hazard.GetRadius() + 0.05f - hazard::HAZARD_MARGIN;
                 HazardPosition entry;
                 entry.first = hazardPosition;
                 entry.second = centerRadius;
@@ -401,6 +406,8 @@ namespace hazard
     bool CastHazard(Player* bot, Unit* source, uint32 spell, float radius, Hazard& out)
     {
         if (!bot || !source || vexallus::IsOverload(source, spell))
+            return false;
+        if (ai::shareddamage::IsSharedSpell(source->GetMapId(), source->GetEntry(), spell))
             return false;
         // 原 castavoid::AvoidanceRadius()：rule.radius + 移动余量 + bot 身位（+2.0 由 Reach 补）
         float const leeway = source->IsMoving() && !source->IsWalking() ? AOE_LEEWAY : 0.0f;

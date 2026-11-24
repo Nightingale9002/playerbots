@@ -2,6 +2,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -262,8 +263,16 @@ namespace ai
                 if (!bot) return reject("no-bot");
                 Movement::PointsArray path;
                 float cost = 0.0f;
-                if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end))
-                    return false;
+                ai::shareddamage::Choice shared;
+                bool const sharing = ai::shareddamage::GetChoice(bot, shared)
+                    && std::hypot(goal.x - shared.slot.x, goal.y - shared.slot.y) <= 0.25f;
+                if (sharing)
+                {
+                    Unit* source = bot->GetPlayerbotAI()->GetUnit(shared.source);
+                    auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
+                    if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
+                }
+                else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end)) return false;
                 if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
                 G3D::Vector3 const destination = end == ai::spread::RouteEnd::Advance
                     ? path.back() : G3D::Vector3(goal.x, goal.y, goal.z);
@@ -291,6 +300,7 @@ namespace ai
                 }
                 if (!movement.Launch()) return reject("spline-launch");
                 bot->GetMotionMaster()->AdoptBotSpline();
+                if (sharing) ai::shareddamage::TrackRoute(bot, path);
                 if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
                     > routeTolerance * routeTolerance)
                     *failure = "launched-projected";
@@ -1404,12 +1414,16 @@ namespace ai
 
             inline bool EncounterMayMoveWhileCasting(Player* bot)
             {
+                ai::shareddamage::Choice shared;
+                if (ai::shareddamage::GetChoice(bot, shared)) return shared.phase != ai::shareddamage::Phase::Preparing;
                 auto const fight = FindZulAmanFight(bot);
                 return fight.boss ? ZulAmanMayInterrupt(bot, fight) : MurmurMayMoveWhileCasting(bot);
             }
 
             inline bool MechanicActive(Player* bot)
             {
+                ai::shareddamage::Choice shared;
+                if (ai::shareddamage::GetChoice(bot, shared)) return true;
                 auto const zulaman = FindZulAmanFight(bot);
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
                     return JanalaiRingActive(bot, zulaman.boss);
@@ -1433,6 +1447,8 @@ namespace ai
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
+                ai::shareddamage::Choice shared;
+                if (ai::shareddamage::GetChoice(bot, shared)) { out = shared.slot; return true; }
                 auto const zulaman = FindZulAmanFight(bot);
                 if (zulaman.boss) return ZulAmanSlot(bot, zulaman, out);
                 // Emergency backline escape wins over a local melee sidestep.
@@ -1967,6 +1983,12 @@ namespace ai
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
+            ai::shareddamage::Choice shared;
+            if (ai::shareddamage::Maintain(bot, shared))
+            {
+                result.ownsPosition = true;
+                result.allowsSupport = true;
+            }
             if (bot->GetMapId() == 532)
                 mechanics::TickExplosionBand(ai);
             size_t count = 0;

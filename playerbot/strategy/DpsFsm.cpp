@@ -272,6 +272,9 @@ namespace
         uint32 channelCheckAt = 0;  // 引导重判的 1 秒窗口
         uint32 closeDiagAt = 0;     // [DPSFSM-MELEE-CLOSE] 诊断节流
         uint32 rescueDiagAt = 0;    // [TANK-RESCUE] 诊断节流
+        uint32 bearRootSpell = 0;
+        uint32 bearRootAppliedAt = 0;
+        ObjectGuid bearRootCaster;
         uint32 rescueSkipAt = 0;    // [TANK-RESCUE-SKIP]（第四种情况）诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
@@ -15462,6 +15465,44 @@ namespace ai
         return form == FORM_BEAR || form == FORM_DIREBEAR;
     }
 
+    bool TickBearRootBreak(PlayerbotAI* ai, BotMem* memory, Player* bot)
+    {
+        if (bot->getClass() != CLASS_DRUID || !PlayerbotAI::IsTank(bot) || !TankIsBearForm(bot)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        SpellAuraHolder const* root = nullptr;
+        for (Aura const* aura : bot->GetAurasByType(SPELL_AURA_MOD_ROOT))
+            if (GetAllSpellMechanicMask(aura->GetSpellProto()) != 0
+                && (memory->bearRootSpell != aura->GetId() || memory->bearRootCaster != aura->GetCasterGuid()
+                    || memory->bearRootAppliedAt != aura->GetHolder()->GetAuraApplyMSTime()))
+            { root = aura->GetHolder(); break; }
+        if (!root)
+        {
+            if (bot->GetAurasByType(SPELL_AURA_MOD_ROOT).empty()) memory->bearRootSpell = 0;
+            return false;
+        }
+        uint32 const form = bot->GetShapeshiftForm() == FORM_DIREBEAR ? 9634u : 5487u;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(form);
+        if (!spell || !Ready(bot, form) || GcdActive(bot, form)
+            || bot->GetPower(POWER_MANA) < Spell::CalculatePowerCost(spell, bot)) return false;
+        Spell check(bot, spell, TRIGGERED_NONE);
+        check.m_targets.setUnitTarget(bot);
+        if (check.CheckCast(false) != SPELL_CAST_OK) return false;
+        memory->bearRootSpell = root->GetId();
+        memory->bearRootCaster = root->GetCasterGuid();
+        memory->bearRootAppliedAt = root->GetAuraApplyMSTime();
+        bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+        SpellCastResult const result = FsmCast(bot, __func__, bot, form, uint32(TRIGGERED_NONE));
+        sLog.outDetail("[BEAR-ROOT-BREAK] bot=%s root=%u form=%u result=%u rooted=%u", bot->GetName(),
+            memory->bearRootSpell, form, uint32(result), uint32(bot->HasAuraType(SPELL_AURA_MOD_ROOT)));
+        if (result != SPELL_CAST_OK) return false;
+        memory->castThisTick = true;
+        ++memory->castCount;
+        memory->lastOk[form] = time(nullptr);
+        memory->lastCastId = form;
+        PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), form);
+        return true;
+    }
+
     // ==========================================================================
     // [2026-11-05 修复·德鲁伊准备形态死锁] **稳定原形态意图**（BotMem.prepRole / prepOrigForm）
     // --------------------------------------------------------------------------
@@ -20928,6 +20969,8 @@ namespace ai
             //   Tick() 的兜底读它（见派发处"Hold 的通用兜底"）。
             m->holdIntent = nullptr;
             m->decisionThisTick = false;    // [2026-11-02 PERF] 度量：本 tick 是否真的做出了决策
+
+            if (TickBearRootBreak(ai, m, bot)) return true;
 
             // [2026-11-01 站长口径] A. **per-spell 伤害账本**（每 tick 结算一次，10 秒出一次账）：
             //   放在所有早退门之前 —— 脱战/坐地/没目标时也可能有 DoT 在跳，账不能漏。
