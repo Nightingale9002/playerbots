@@ -14,6 +14,7 @@
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/DungeonRoute.h"
+#include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -313,6 +314,7 @@ namespace
         uint32 tankApproachAt = 0;
         uint32 tankSidestepAt = 0;
         uint32 tankSidestepSpline = 0;
+        uint32 tankThreatSequence = 0;
         uint32 tankApproachSpline = 0;
         // [2026-10-31 实测结论] 本核心 **不递减** `m_attackTimer[RANGED_ATTACK]`
         //   （Unit::Update 只递减 BASE_ATTACK/OFF_ATTACK）⇒ getAttackTimer(RANGED_ATTACK)
@@ -2861,7 +2863,12 @@ namespace
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
             return SPELL_FAILED_IMMUNE;
-        return bottrace::Cast(bot, reason, target, id, flags);
+        SpellCastResult const result = bottrace::Cast(bot, reason, target, id, flags);
+        if (result == SPELL_CAST_OK && spell && PlayerbotAI::IsTank(bot)
+            && !IsPositiveSpell(id) && GetSpellCastTime(spell, bot) == 0
+            && !IsChanneledSpell(spell) && !IsNextMeleeSwingSpell(spell))
+            ++Mem(bot->GetGUIDLow())->tankThreatSequence;
+        return result;
     }
 
     bool MageAreaSafe(PlayerbotAI* ai, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
@@ -3049,8 +3056,14 @@ namespace
             //   （之前出现 "dmg=20k 但 casts=0"，正是漏记）
             PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), id);
         }
-        else if (!ai->CastSpell(id, tgt))
-            return false;
+        else
+        {
+            if (!ai->CastSpell(id, tgt)) return false;
+            SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+            if (entry && PlayerbotAI::IsTank(s.bot) && !IsPositiveSpell(id)
+                && GetSpellCastTime(entry, s.bot) == 0 && !IsChanneledSpell(entry) && !IsNextMeleeSwingSpell(entry))
+                ++m->tankThreatSequence;
+        }
         ++m->castCount;
         m->lastOk[id] = now;
         m->lastCastId = id;              // [2026-11-01] [DPSFSM-WARLOCK] 的 last=
@@ -16194,6 +16207,80 @@ namespace ai
     //   的残留，再 Attack 一次 —— 与 prio5 抢占里那段 AttackStop 重试同一个根因。
     //   ⚠ 不用 `AttackStop(false, true)`：那会无差别打断读条（坦克自己不读治疗，但没必要开这个口子）。
     // ==========================================================================
+    uint32 TankThreatSequence(Player* bot)
+    {
+        return bot ? Mem(bot->GetGUIDLow())->tankThreatSequence : 0;
+    }
+
+    void CancelCombatPush(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot) return;
+        auto& state = dungeonroute::StateOf(bot);
+        tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
+        state.combatPushTarget.Clear();
+        state.combatPushRequester.Clear();
+        state.combatPushHeld.clear();
+        state.combatPushAt = state.combatPushLogAt = 0;
+    }
+
+    bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !requester || !requester->isRealPlayer() || !PlayerbotAI::IsTank(bot)
+            || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetGroup()
+            || requester->GetGroup() != bot->GetGroup() || !requester->IsInMap(bot)
+            || (requester != ai->GetMaster() && bot->GetGroup()->GetLeaderGuid() != requester->GetObjectGuid())
+            || !target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !bot->CanAttack(target) || !IsTankCombatPickup(ai)
+            || !targetadmission::AllowsAttack(bot, target))
+            return false;
+        CancelCombatPush(ai);
+        auto& state = dungeonroute::StateOf(bot);
+        state.combatPushTarget = target->GetObjectGuid();
+        state.combatPushRequester = requester->GetObjectGuid();
+        state.combatPushMap = bot->GetMapId();
+        state.combatPushInstance = bot->GetInstanceId();
+        state.combatPushGroup = bot->GetGroup()->GetId();
+        state.combatPushAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy && enemy != target && enemy->IsAlive() && enemy->IsInWorld()
+                && enemy->IsInMap(bot) && enemy->GetVictim() == bot)
+                state.combatPushHeld.push_back(enemy->GetObjectGuid());
+        sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=accepted held=%u",
+            bot->GetGUIDLow(), target->GetGUIDLow(), uint32(state.combatPushHeld.size()));
+        return true;
+    }
+
+    static Unit* CombatPushTarget(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto& state = dungeonroute::StateOf(bot);
+        if (!state.combatPushTarget) return nullptr;
+        // Do not resolve map-owned GUIDs while teleporting or outside a map.
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || !bot->FindMap())
+        {
+            CancelCombatPush(ai);
+            return nullptr;
+        }
+        Unit* target = ai->GetUnit(state.combatPushTarget);
+        Player* requester = bot->GetMap()->GetPlayer(state.combatPushRequester);
+        bool const valid = bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported()
+            && PlayerbotAI::IsTank(bot) && !ai->HasStrategy("stay", ai->GetState())
+            && bot->GetGroup() && bot->GetGroup()->GetId() == state.combatPushGroup
+            && bot->GetMapId() == state.combatPushMap && bot->GetInstanceId() == state.combatPushInstance
+            && requester && requester->GetGroup() == bot->GetGroup()
+            && (requester == ai->GetMaster() || bot->GetGroup()->GetLeaderGuid() == requester->GetObjectGuid())
+            && WorldTimer::getMSTimeDiff(state.combatPushAt, WorldTimer::getMSTime()) < 45000
+            && target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && bot->CanAttack(target) && targetadmission::AllowsAttack(bot, target)
+            && IsTankCombatPickup(ai);
+        if (valid) return target;
+        sLog.outError("[COMBAT-PUSH] bot=%u phase=cancelled", bot->GetGUIDLow());
+        CancelCombatPush(ai);
+        return nullptr;
+    }
+
     static bool TankFocusTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* tgt)
     {
         Player* bot = s.bot;
@@ -16403,6 +16490,7 @@ namespace ai
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
+        if (!rescue && dungeonroute::StateOf(bot).combatPushTarget) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         PullStrategy* pull = PullStrategy::Get(ai);
@@ -16494,6 +16582,74 @@ namespace ai
             }
         }
         return moving;
+    }
+
+    // Only movement belongs to the carry intent. The ordinary tank FSM below
+    // still supplies threat spells, mitigation and rescue on every stationary beat.
+    static bool TickCombatPush(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        bool urgent, bool needPrep, bool heldThreatStable)
+    {
+        Player* bot = s.bot;
+        Unit* target = CombatPushTarget(ai);
+        if (!target) return false;
+        auto& state = dungeonroute::StateOf(bot);
+        bool const lostHeld = std::any_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
+            [&](ObjectGuid guid)
+            {
+                Unit* old = ai->GetUnit(guid);
+                Unit* victim = old && old->IsAlive() && old->IsInWorld() && old->IsInMap(bot) ? old->GetVictim() : nullptr;
+                return victim && victim != bot && bot->IsFriend(victim);
+            });
+        if (urgent || lostHeld)
+        {
+            tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
+            return false;
+        }
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
+        tankcarry::Progress const progress = tankcarry::Poll(bot, state.combatPushCarry,
+            MovementOwner::Opening, TankThreatSequence(bot));
+        if (!motion.CanChangeMovement()) return false;
+        motion.ReserveBotMovement(MovementOwner::Opening);
+        if (progress != tankcarry::Progress::Ready) return false;
+
+        if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
+        {
+            if (bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
+            bool const gathered = std::all_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
+                [&](ObjectGuid guid)
+                {
+                    Unit* old = ai->GetUnit(guid);
+                    return !old || !old->IsAlive() || !old->IsInWorld() || !old->IsInMap(bot)
+                        || (old->GetVictim() == bot && bot->CanReachWithMeleeAttack(old));
+                });
+            if (target->GetVictim() == bot && partypos::EngagedByParty(bot, target) && gathered)
+            {
+                sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=gathered", bot->GetGUIDLow(), target->GetGUIDLow());
+                CancelCombatPush(ai);
+            }
+            return false;
+        }
+        if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        std::vector<ai::pullback::Point> path;
+        if (!ai::pullback::MoveAllowed(bot, target->GetPositionX(), target->GetPositionY(),
+            target->GetPositionZ(), &path, false, target)) return false;
+        // Charge observes the same permitted-pack/hazard path as a walking step.
+        // Keep native stance, rage, cooldown, immunity and charge-path checks.
+        if (heldThreatStable && TankChargeOpener(ai, m, s, target))
+            return true;
+        if (needPrep) return false;
+        path = tankcarry::ShortPrefix(path);
+        if (!tankcarry::Launch(bot, path, bot->GetVictim(), MovementOwner::Opening,
+            state.combatPushCarry, TankThreatSequence(bot))) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
+        {
+            state.combatPushLogAt = now ? now : 1;
+            sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=step threatSequence=%u held=%u",
+                bot->GetGUIDLow(), target->GetGUIDLow(), TankThreatSequence(bot), uint32(state.combatPushHeld.size()));
+        }
+        return false;
     }
 
     static bool TryTankSkullApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -16792,9 +16948,13 @@ namespace ai
             // into ordinary pickup/taunt/mitigation instead of swallowing the tick.
         }
 
+        if (TickCombatPush(ai, m, s, survivalNeeded || rescue != nullptr, needPrep, heldThreatStable))
+            return m->castThisTick ? TickResult::Acted : TickResult::Hold;
+
         // Admit the opener before defensive-stance upkeep, otherwise each
         // preparation tick undoes the stance required by Charge/Intercept.
-        if (!survivalNeeded && !rescue && TankChargeOpener(ai,m,s,s.target))
+        if (!survivalNeeded && !rescue && !dungeonroute::StateOf(bot).combatPushTarget
+            && TankChargeOpener(ai,m,s,s.target))
             return m->castThisTick ? TickResult::Acted : TickResult::Hold;
 
         State st = State::Maintain;
@@ -17235,7 +17395,8 @@ namespace ai
         }
 
         // [2026-11-17 站长口径] 接战先用冲锋（熊/防战），冲到再进正常循环。
-        if (st == State::Maintain && !rescue && TankChargeOpener(ai, m, s, s.target))
+        if (st == State::Maintain && !rescue && !dungeonroute::StateOf(bot).combatPushTarget
+            && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
         if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
@@ -20714,7 +20875,7 @@ namespace ai
             return true;
         }
 
-        if (TickTankSidestep(m, bot))
+        if (!dungeonroute::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -20986,6 +21147,9 @@ namespace ai
                 return false;
 
             Player* bot = ai->GetBot();
+            if (CombatPushTarget(ai)) // expire/cancel and observe preemption before early returns
+                tankcarry::Poll(bot, dungeonroute::StateOf(bot).combatPushCarry,
+                    MovementOwner::Opening, TankThreatSequence(bot));
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
             // [2026-11-08] 按身份撤销超过1.5秒未刷新的宠物动作限制，反应状态不变。
             RefreshOffenseSuspension(bot);

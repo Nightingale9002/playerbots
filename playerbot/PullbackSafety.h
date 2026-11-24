@@ -94,8 +94,10 @@ namespace ai { namespace pullback
     // In live combat, validate the requested endpoint and its navigation path against
     // nearby idle hostiles. Only dungeon simulations use the offline 31-yard planner.
     // A nonempty output is the exact checked path and must be executed without rewriting.
+    // A permitted idle target exempts only that legal target and its proven spawn group;
+    // protected/controlled members and all other idle hostiles still block the route.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
-        bool ignoreIdleAdds = false);
+        bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr);
     bool Tick(PlayerbotAI* ai);

@@ -66,6 +66,10 @@ namespace ai
 
         char const* StateName(State s);
         char const* SpecName(Spec s);
+        // A completed short carry step waits for the next successful instant threat spell.
+        uint32 TankThreatSequence(Player* bot);
+        bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester);
+        void CancelCombatPush(PlayerbotAI* ai);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z);
 

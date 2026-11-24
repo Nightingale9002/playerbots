@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/TankCarryPolicy.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -656,6 +657,13 @@ namespace dungeonroute
         uint32 moveTgtLogAt = 0;       // [2026-10-24] MOVETGT 诊断节流
         uint32 waveLogAt = 0;          // [2026-10-24] WAVE 诊断节流
         ai::pullback::State combatPullback;
+        // Explicit in-combat push is independent of the noncombat opening queue.
+        ObjectGuid combatPushTarget, combatPushRequester;
+        std::vector<ObjectGuid> combatPushHeld;
+        uint32 combatPushAt = 0, combatPushMap = 0, combatPushInstance = 0, combatPushGroup = 0;
+        uint32 combatPushLogAt = 0;
+        ai::tankcarry::State combatPushCarry, bossCarry;
+        bool bossCarryWasMoving = false;
         bool manualPullbackSet = false;
         uint32 manualPullbackMap = 0, manualPullbackInstance = 0;
         ObjectGuid manualPullbackOwner;

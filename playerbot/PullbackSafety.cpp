@@ -7,6 +7,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/KargathArena.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MoveSplineInit.h"
 #include "MotionGenerators/PathFinder.h"
@@ -254,12 +255,25 @@ namespace ai { namespace pullback
             }
             return true;
         }
-        std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr)
+        bool PermittedIdleHostile(Player* bot, Unit* unit)
+        {
+            return bot && bot->IsInWorld() && bot->GetPlayerbotAI() && unit && unit->IsCreature()
+                && unit->IsInWorld() && unit->IsAlive() && unit->IsInMap(bot) && bot->CanAttack(unit)
+                && !unit->IsCrowdControlled() && !unit->HasBreakableByDamageCrowdControlAura()
+                && !unit->HasAuraType(SPELL_AURA_MOD_ROOT)
+                && targetadmission::AllowsAttack(bot, unit);
+        }
+        std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,
+            Unit* permittedIdleTarget = nullptr)
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-            if (!ai || !bot->IsInWorld() || (!bot->IsInCombat() && !kargath::Active(bot))
-                || !sPlayerbotAIConfig.combatMoveSafetyEnabled) return obstacles;
+            if (!ai || !bot->IsInWorld() || (!permittedIdleTarget
+                && ((!bot->IsInCombat() && !kargath::Active(bot)) || !sPlayerbotAIConfig.combatMoveSafetyEnabled)))
+                return obstacles;
+            Unit* const permitted = PermittedIdleHostile(bot, permittedIdleTarget) ? permittedIdleTarget : nullptr;
+            uint32 const pack = permitted
+                ? bot->GetMap()->GetSpawnManager().GetGroupIdForObject(permitted->GetObjectGuid()) : 0;
             struct Nearby
             {
                 Player* bot;
@@ -283,6 +297,11 @@ namespace ai { namespace pullback
                 for (Unit* unit : units)
                 {
                     if (!seen.insert(unit->GetObjectGuid()).second) continue;
+                    // Only the map's registered spawn group proves association. Each
+                    // member retains its own control/protection/attack admission gate.
+                    if ((unit == permitted || (pack
+                        && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
+                        && PermittedIdleHostile(bot, unit)) continue;
                     Obstacle obstacle;
                     obstacle.points.push_back(At(unit));
                     obstacle.radius = unit->GetAttackDistance(bot) + sPlayerbotAIConfig.combatMoveSafetyMargin;
@@ -393,31 +412,36 @@ namespace ai { namespace pullback
         return owner ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
             : Clear({x, y, z}, LiveObstacles(bot));
     }
-    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds)
+    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
+        Unit* permittedIdleTarget)
     {
         if (checkedPath) checkedPath->clear();
+        if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return false;
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return false;
         Player* owner = Owner(bot);
-        if (!ignoreIdleAdds && !owner && !bounds && !kargath::Active(bot)
+        if (!ignoreIdleAdds && !permittedIdleTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
-        if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+        if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
+            || (permittedIdleTarget && (finder.getPathType() & PATHFIND_SHORTCUT)))
             return false;
         auto path = finder.getPath();
         if (path.empty()) return false;
         if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
             return false;
-        if (ignoreIdleAdds)
+        if (ignoreIdleAdds && !permittedIdleTarget)
         {
             if (!LiveHazardRouteSafe(bot, path)) return false;
             if (checkedPath)
                 for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
             return true;
         }
-        std::vector<Obstacle> const live = owner ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
-        State const* state = owner ? &OwnState(owner) : nullptr;
+        // Cached simulation obstacles do not retain unit identity, so a targeted
+        // exemption must rebuild the live set along this exact navigation path.
+        State const* state = owner && !permittedIdleTarget ? &OwnState(owner) : nullptr;
+        std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path, permittedIdleTarget);
         auto const& obstacles = state ? state->obstacles : live;
         if ((state && (!state->scanned || !state->routesKnown)) || !Clear({x, y, z}, obstacles)) return false;
         auto const& end = path.back();
@@ -429,9 +453,9 @@ namespace ai { namespace pullback
         else
         {
             path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            if (!RouteSafe(bot, path, obstacles, owner != nullptr)) return false;
+            if (!RouteSafe(bot, path, obstacles, state != nullptr)) return false;
         }
-        if (!owner && !LiveHazardRouteSafe(bot, path)) return false;
+        if (!state && !LiveHazardRouteSafe(bot, path)) return false;
         if (checkedPath)
             for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
         return true;

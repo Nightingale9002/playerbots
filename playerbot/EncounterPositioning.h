@@ -33,6 +33,8 @@
 #include "Entities/DynamicObject.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/DungeonRoute.h"
+#include "playerbot/TankCarryMovement.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
@@ -56,6 +58,23 @@ namespace ai
             bool allowsSupport = false;
         };
 
+        inline std::vector<ai::pullback::Point> BossCarryStep(Movement::PointsArray const& path)
+        {
+            std::vector<ai::pullback::Point> points;
+            points.reserve(path.size());
+            for (auto const& point : path) points.push_back({point.x, point.y, point.z});
+            return ai::tankcarry::ShortPrefix(points);
+        }
+
+        inline bool BossCarryStepMovesAway(ai::spread::Point const& tank,
+            ai::spread::Point const& endpoint, ai::spread::Point const& goal)
+        {
+            float const dx = endpoint.x - tank.x, dy = endpoint.y - tank.y, dz = endpoint.z - tank.z;
+            float const gx = goal.x - tank.x, gy = goal.y - tank.y, gz = goal.z - tank.z;
+            return dx * gx + dy * gy + dz * gz < 0.0f
+                && ai::spread::Distance(endpoint, goal) > ai::spread::Distance(tank, goal);
+        }
+
         // Both ordinary seating and a mechanic's return use the same boss-first
         // admission. Never infer boss arrival from the tank reaching its seat.
         inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, Unit* boss,
@@ -69,11 +88,12 @@ namespace ai
             ChaseMovementGenerator const* chase = movement && movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
                 ? static_cast<ChaseMovementGenerator const*>(movement) : nullptr;
             bool const follows = chase && chase->GetCurrentTarget() == bot;
+            bool const bossMoving = boss->IsMoving() && !boss->movespline->Finalized();
             BossPullGoal const goal = BossPullDestination(At(boss), At(bot), profile.center, seat,
                 profile.bossTolerance, profile.geometry.arrivalTolerance,
                 follows ? chase->GetTargetDistance(*boss, false) : 0.0f,
                 follows ? chase->GetTargetDistance(*boss, true) : 0.0f,
-                aggro, boss->IsMoving() && !boss->movespline->Finalized(),
+                aggro, bossMoving,
                 boss->IsNonMeleeSpellCasted(false, false, true));
             uint32 const now = WorldTimer::getMSTime();
             auto trace = [&](char const* reason)
@@ -87,9 +107,13 @@ namespace ai
                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), goal.point.x, goal.point.y, goal.point.z);
             };
             if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+            auto& routeState = dungeonroute::StateOf(bot);
+            auto& carry = routeState.bossCarry;
             if (goal.phase == BossPullPhase::Wait)
             {
                 trace(!aggro ? "wait-aggro" : !follows ? "wait-chase" : "wait-boss");
+                routeState.bossCarryWasMoving = false;
+                ai::tankcarry::Stop(bot, carry, owner);
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                 bot->GetMotionMaster()->HoldBotPosition(owner);
                 return false;
@@ -97,25 +121,39 @@ namespace ai
             Point destination = goal.point;
             destination.footprint = bot->GetObjectBoundingRadius();
             bot->UpdateGroundPositionZ(destination.x, destination.y, destination.z);
+            uint32 const threatSequence = ai::dpsfsm::TankThreatSequence(bot);
+            bool const moving = aggro && follows && bossMoving;
+            bool const chaseStarted = moving && !routeState.bossCarryWasMoving;
+            routeState.bossCarryWasMoving = moving;
+            // Once the Boss follows, the live settle goal can lie behind the
+            // unfinished guide step. End that step without skipping its threat beat.
+            if (chaseStarted && carry.spline && carry.spline == bot->movespline->GetId()
+                && !bot->movespline->Finalized())
+            {
+                G3D::Vector3 const end = bot->movespline->FinalDestination();
+                if (BossCarryStepMovesAway(At(bot), {end.x, end.y, end.z}, destination))
+                    ai::tankcarry::FinishEarlyForThreat(bot, carry, owner, threatSequence);
+            }
+            // Keep the position owner while the tank continues its threat loop.
+            // A completed short step needs a real hostile instant before the next.
+            if (ai::tankcarry::Poll(bot, carry, owner, threatSequence) != ai::tankcarry::Progress::Ready)
+                return false;
             if (Distance(At(bot), destination) <= profile.geometry.arrivalTolerance)
             {
                 trace(goal.phase == BossPullPhase::Seat ? "seated" : "wait-follow");
+                ai::tankcarry::Stop(bot, carry, owner);
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                 bot->GetMotionMaster()->HoldBotPosition(owner);
                 return goal.phase == BossPullPhase::Seat;
             }
             if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-            G3D::Vector3 const end(destination.x, destination.y, destination.z);
-            if (bot->IsMoving() && !bot->movespline->Finalized()
-                && (bot->movespline->FinalDestination() - end).squaredLength()
-                    <= profile.geometry.arrivalTolerance * profile.geometry.arrivalTolerance)
-                return false;
             if (bot->IsMoving() && moveAt && WorldTimer::getMSTimeDiff(moveAt, now) < 1000) return false;
             Movement::PointsArray path;
             float cost = 0;
             char const* failure = "route-denied";
             auto hold = [&]()
             {
+                ai::tankcarry::Stop(bot, carry, owner);
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                 bot->GetMotionMaster()->HoldBotPosition(owner);
             };
@@ -123,20 +161,14 @@ namespace ai
             { trace(failure); hold(); return false; }
             if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
             { trace("pullback-denied"); hold(); return false; }
+            auto const step = BossCarryStep(path);
+            if (!ai::pullback::PathAllowed(bot, step))
+            { trace("step-denied"); hold(); return false; }
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             trace(goal.phase == BossPullPhase::Seat ? "to-seat"
                 : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
-            moveAt = now ? now : 1;
-            bot->GetMotionMaster()->Clear(false, true);
-            bot->GetMotionMaster()->MoveIdle();
-            bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-            Movement::MoveSplineInit spline(*bot);
-            spline.MovebyPath(path);
-            spline.SetFacing(boss);
-            spline.SetWalk(true);
-            spline.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
-            spline.Launch();
-            bot->GetMotionMaster()->AdoptBotSpline();
+            if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence))
+                moveAt = now ? now : 1;
             return false;
         }
 
@@ -1509,6 +1541,9 @@ namespace ai
             }
             if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Seat)) return false;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
+            bool const tank = drivesBoss && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
+            Unit* tankTarget = profile.layout.liveMelee ? boss : bot->GetVictim();
+            uint32 const threatSequence = tank ? ai::dpsfsm::TankThreatSequence(bot) : 0;
             auto trace=[&](char const* reason)
             {
                 if(!std::getenv("BOT_KARA_AUDIT") || !bot)return;
@@ -1520,24 +1555,36 @@ namespace ai
                     bot->GetGUIDLow(),stamp,reason,distance,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),
                     destination.x,destination.y,destination.z,end.x,end.y,end.z,uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)));
             };
+            if (tank)
+            {
+                auto& carry = dungeonroute::StateOf(bot).bossCarry;
+                if (!tankTarget || tankTarget->GetVictim() != bot)
+                {
+                    ai::tankcarry::Stop(bot, carry, MovementOwner::Seat);
+                    return false;
+                }
+                if (ai::tankcarry::Poll(bot, carry, MovementOwner::Seat, threatSequence)
+                    != ai::tankcarry::Progress::Ready)
+                    return false;
+            }
             if (distance <= profile.geometry.arrivalTolerance)
             {
                 trace("arrived");
+                if (drivesBoss)
+                    ai::tankcarry::Stop(bot, dungeonroute::StateOf(bot).bossCarry, MovementOwner::Seat);
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
                 bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Seat);
                 return false;
             }
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return false;}
-            bool const tank = drivesBoss && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
+            if (tank && !bot->CanReachWithMeleeAttack(tankTarget)) return false;
             if(!tank && bot->IsMoving() && !bot->movespline->Finalized()
                 && (bot->movespline->FinalDestination()-G3D::Vector3(destination.x,destination.y,destination.z)).squaredLength()
                     <=profile.geometry.arrivalTolerance*profile.geometry.arrivalTolerance)
             {trace("prepared-in-flight");return true;}
             if (bot->IsMoving() && adjustAt && WorldTimer::getMSTimeDiff(adjustAt,now)<1000) {trace("in-flight");return !tank;}
-            Unit* tankTarget = profile.layout.liveMelee ? boss : bot->GetVictim();
             if (tank)
             {
-                if (!tankTarget || tankTarget->GetVictim() != bot || !bot->CanReachWithMeleeAttack(tankTarget)) return false;
                 float const step = std::min(1.5f, distance);
                 float const dx = destination.x - bot->GetPositionX(), dy = destination.y - bot->GetPositionY();
                 float const length = std::hypot(dx,dy);
@@ -1557,15 +1604,11 @@ namespace ai
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             if (tank)
             {
-                bot->GetMotionMaster()->Clear(false, true);
-                bot->GetMotionMaster()->MoveIdle();
-                Movement::MoveSplineInit movement(*bot);
-                movement.MovebyPath(path);
-                movement.SetFacing(tankTarget);
-                movement.SetWalk(true);
-                movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
-                movement.Launch();
-                bot->GetMotionMaster()->AdoptBotSpline();
+                auto const step = BossCarryStep(path);
+                if (!ai::pullback::PathAllowed(bot, step)) {trace("step-denied");return false;}
+                if (!ai::tankcarry::Launch(bot, step, tankTarget, MovementOwner::Seat,
+                    dungeonroute::StateOf(bot).bossCarry, threatSequence))
+                    return false;
             }
             else bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
             return !tank;

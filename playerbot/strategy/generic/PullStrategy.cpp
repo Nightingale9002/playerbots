@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/DungeonRoute.h"
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
@@ -355,6 +356,7 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
 
 void PullStrategy::ClearManualPull()
 {
+    dpsfsm::CancelCombatPush(ai);
     if (playerPullback)
     {
         playerPullback = false;

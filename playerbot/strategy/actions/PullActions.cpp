@@ -295,6 +295,18 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
+    // Noncombat push retains the opening path below. Combat adds a separate
+    // carry intent; selecting the next pack must not replace the current victim.
+    if (manualTank && push && bot->IsInCombat() && IsTankCombatPickup(ai))
+    {
+        PullEndAction end(ai);
+        end.Execute(event);
+        bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
+        reply(accepted ? "已接收战斗推进：侧移小步并穿插仇恨技能，向目标合波：" + std::string(target->GetName()) + "。"
+            : "本次战斗推进未接受，请检查坦克、目标及队伍状态。");
+        return accepted;
+    }
+
     if (manualTank)
     {
         // Explicit opening replaces travel, just like an ordered attack. The
