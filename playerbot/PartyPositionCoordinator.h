@@ -215,16 +215,17 @@ namespace partypos
     }
 
     // ---- 场地几何（站位决策层直接用，不靠动作层猜）-------------------------------
-    //   ① 同层地面：地形高度与 BOSS 高度差 ≤3 码（排除悬崖/二层/屋顶）；
+    //   ① 站位默认限定与 BOSS 同层；接近目标不以端点总高差代替路径可达性。
     //   ② 不在实心几何里：同一高度四面 2 码短射线全被挡 ⇒ 判定在墙/模型内部，拒绝；
     //   ③ 墙边检测：某方向 3 码内被挡 ⇒ 该方向有墙（贴墙防击飞用）。
-    inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ)
+    inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ, bool requireSameLevel = true)
     {
         if (!map || !MaNGOS::IsValidMapCoord(x, y, bz))
             return false;
 
         float ground = map->GetHeight(x, y, bz, true);
-        if (!std::isfinite(ground) || ground <= INVALID_HEIGHT || fabsf(ground - bz) > 3.0f)
+        if (!std::isfinite(ground) || ground <= INVALID_HEIGHT
+            || (requireSameLevel && fabsf(ground - bz) > 3.0f))
             return false;
 
         float zProbe = ground + 0.5f;
@@ -242,9 +243,10 @@ namespace partypos
 
     // 行走可达性近似：沿直线每 2 码采样，逐段检查"地形高度连续 + vmap 无遮挡"
     //   （全用服务端地形/vmap 数据；直线不可走 ⇒ 不把这个槽位下发，避免穿墙/跳崖）
-    inline bool PathLooksWalkable(Map* map, float x1, float y1, float z1, float x2, float y2, float z2)
+    inline bool PathLooksWalkable(Map* map, float x1, float y1, float z1, float x2, float y2, float z2,
+        bool requireSameLevel = true)
     {
-        if (!map || fabsf(z2 - z1) > 3.0f) return false;
+        if (!map || (requireSameLevel && fabsf(z2 - z1) > 3.0f)) return false;
         float dist = Dist2d(x1, y1, x2, y2);
         if (dist < 1.0f)
             return fabsf(map->GetHeight(x2, y2, z1, true) - z2) <= 0.75f;
@@ -1622,7 +1624,7 @@ namespace partypos
             float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
             if (!center3d && (distance < minCenterRange || distance > maxCenterRange)) return false;
             if (requireBehind && !IsBehindTarget(target, px, py)) return false;
-            if (!TerrainOK(member->GetMap(), cz, px, py, pz)
+            if (!TerrainOK(member->GetMap(), cz, px, py, pz, false)
                 || !SlotHasLosTo(target, member->GetMap(), px, py, pz)) return false;
             if (!playerDirected && ((!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
                 || !SafeFromHazards(member, px, py)
@@ -1645,7 +1647,7 @@ namespace partypos
                     AvoidMaskFor(target->GetEntry()), sx, sy);
                 if (Dist2d(px, py, sx, sy) > 0.05f) return false;
             }
-            bool straightSafe = PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
+            bool straightSafe = PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false)
                 && (playerDirected || PathSafeFromHazards(member, cx, cy, cz, px, py, pz));
             for (int sample = 1; !playerDirected && !ignoreIdleAdds && sample <= 8 && straightSafe; ++sample)
             {
@@ -1743,7 +1745,7 @@ namespace partypos
                 float const py = ty + radius * sinf(angle);
                 if (requireBehind && !IsBehindTarget(target, px, py)) continue;
                 float pz = cz;
-                if (!TerrainOK(member->GetMap(), cz, px, py, pz)
+                if (!TerrainOK(member->GetMap(), cz, px, py, pz, false)
                     || !SlotHasLosTo(target, member->GetMap(), px, py, pz))
                     continue;
                 if (!playerDirected && ((!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
@@ -1764,7 +1766,7 @@ namespace partypos
                         if (enemy != target && MeleeFrontUnsafe(member, enemy, px, py)) { unsafe = true; break; }
                     if (unsafe) continue;
                 }
-                if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz)
+                if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false)
                     || (!playerDirected && !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)))
                     continue;
                 bool routeSafe = true;
