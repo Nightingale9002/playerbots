@@ -345,7 +345,9 @@ bool SelectNewTargetAction::Execute(Event& event)
                 SET_AI_VALUE(ObjectGuid, "current target", global);
                 sLog.outDetail("[SNT] %s assist 未接手 ⇒ 走全局目标策略 %s(entry %u)",
                     bot->GetName(), gt->GetName(), gt->GetEntry());
-                return ai->DoSpecificAction("attack anything", event, true);
+                // Keep the selected role target: attack anything reads grind target
+                // and deliberately refuses grouped non-tanks.
+                return ai->DoSpecificAction(ai->IsTank(bot) ? "tank assist" : "dps assist", event, true);
             }
         }
     }
