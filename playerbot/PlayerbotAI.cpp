@@ -51,6 +51,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BossArena.h"          // [2026-10-21] BOSS 场地 hold/bounds（数据化）
 #include "PlayerbotAI.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "PlayerbotSecurity.h"
 #include "Groups/Group.h"
@@ -423,6 +424,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
+
+    // Observe active heals before reactions, survival and cast-time AI sleeps.
+    // A successful cancellation owns this tick; reconsider healing on the next one.
+    if (!bot->IsBeingTeleported() && dpsfsm::CheckHealCast(this))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
 
     if (IsFollowingPlayerPull() && !dpsfsm::NeedsNonCombatRecovery(this))
         UpdatePlayerPullFollow();
@@ -1883,6 +1892,34 @@ void PlayerbotAI::HandleCommands()
             Event event("position", "pullback", owner);
             action.Execute(event);
         }
+        else if (command.compare(0, 12, "party table ") == 0)
+        {
+            // Keep only the requester's GUID in the chat queue; resolve it here
+            // on the bot's map thread before checking party, combat and cooldowns.
+            uint64 requesterGuid = 0;
+            uint64 deadline = 0;
+            uint32 mapId = 0, instanceId = 0;
+            std::istringstream input(command.substr(12));
+            if (input >> requesterGuid >> deadline >> mapId >> instanceId)
+            {
+                Player* requester = bot->GetMap()->GetPlayer(ObjectGuid(requesterGuid));
+                if (time(nullptr) < time_t(deadline) && bot->GetMapId() == mapId && bot->GetInstanceId() == instanceId
+                    && partysupply::InParty(bot, requester)
+                    && (bot->IsInCombat() || requester->IsInCombat()
+                        || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)))
+                {
+                    delayed.push_back(ChatCommandHolder(command, nullptr, holder.GetType(), time(nullptr) + 1));
+                    chatCommands.pop();
+                    continue;
+                }
+                if (time(nullptr) >= time_t(deadline) || bot->GetMapId() != mapId || bot->GetInstanceId() != instanceId)
+                    requester = nullptr;
+                bool const started = partysupply::TryTable(this, requester);
+                if (requester && requester->GetGroup() == bot->GetGroup())
+                    TellPlayerNoFacing(requester, started ? "正在召唤餐桌。" : "餐桌未能施放，请确认脱战、材料和冷却。",
+                        PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+            }
+        }
         else if (command == "pull" || command.compare(0, 5, "pull ") == 0
             || command == "push" || command.compare(0, 5, "push ") == 0)
         {
@@ -2340,6 +2377,11 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     masterIncomingPacketHandlers.Handle(helper);
     masterOutgoingPacketHandlers.Handle(helper);
 
+    if (partysupply::TickRitual(this))
+    {
+        SetAIInternalUpdateDelay(200);
+        return;
+    }
     if (dpsfsm::TickNonCombatRecovery(this))
     {
         // Recovery must recheck resources/combat instead of sleeping for a full meal/path.
@@ -2842,6 +2884,22 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
     std::string filtered = text;
     std::string pullbackCommand = text;
     trim(pullbackCommand);
+
+    if (lang != LANG_ADDON && pullbackCommand == "桌子"
+        && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
+            || type == CHAT_MSG_WHISPER))
+    {
+        if (partysupply::IsTableCaster(this, &fromPlayer))
+        {
+            chatCommands.push(ChatCommandHolder("party table " + std::to_string(fromPlayer.GetObjectGuid().GetRawValue())
+                + " " + std::to_string(time(nullptr) + 120) + " " + std::to_string(bot->GetMapId())
+                + " " + std::to_string(bot->GetInstanceId()), nullptr, type));
+            if (bot->IsInCombat() || fromPlayer.IsInCombat())
+                TellPlayerNoFacing(&fromPlayer, "已记下餐桌请求，脱战后施放。", PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+        }
+        return;
+    }
 
     if (lang != LANG_ADDON && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID
         || type == CHAT_MSG_RAID_LEADER || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_WHISPER)
@@ -5858,6 +5916,11 @@ std::vector<uint32> PlayerbotAI::LastSpellCasts(ObjectGuid guid)
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, bool checkHasSpell, Item* itemTarget, bool ignoreRange, bool ignoreInCombat, bool ignoreMount, SpellCastResult* checkResult)
 {
+    if (!IsRealPlayer() && dpsfsm::IsForbiddenRankOneHeal(spellid))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_SPELL_UNAVAILABLE;
+        return false;
+    }
     if (BotDispelBacklashRisk(bot, target ? target : bot, sServerFacade.LookupSpellInfo(spellid)))
     {
         if (checkResult) *checkResult = SPELL_FAILED_BAD_TARGETS;
@@ -6463,6 +6526,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
 bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
     if (!spellId)
+        return false;
+
+    if (!IsRealPlayer() && dpsfsm::IsForbiddenRankOneHeal(spellId))
         return false;
 
     if (!target)

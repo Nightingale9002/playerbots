@@ -125,17 +125,16 @@ namespace ai
                 uint32_t remainingMs = 0;
                 uint32_t cancelWindowMs = 500;
                 float targetHpPct = 100.0f;
-                float safeHpPct = 95.0f;
                 float projectedDeficit = 0.0f;
                 float expectedHeal = 0.0f;
-                float minEffectiveFraction = 0.25f;
+                float minEffectiveFraction = 0.5f;
             };
 
             inline bool ShouldCancelDirectHeal(DirectHealCancelInput const& in)
             {
                 return in.singleTargetDirect && !in.imminentDamage
                     && in.remainingMs > 0 && in.remainingMs <= in.cancelWindowMs
-                    && in.targetHpPct >= in.safeHpPct && in.expectedHeal > 0.0f
+                    && in.expectedHeal > 0.0f
                     && in.projectedDeficit < in.expectedHeal * in.minEffectiveFraction;
             }
 

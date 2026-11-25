@@ -39,6 +39,8 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/PartySupply.h"
+#include "playerbot/HealCastEstimate.h"
 #include "playerbot/PaladinBossRecoveryPolicy.h"
 #include "playerbot/DebuffRecovery.h"
 #include "Server/WorldPacket.h"
@@ -88,6 +90,12 @@ namespace ai
 {
     namespace dpsfsm
     {
+        bool IsForbiddenRankOneHeal(uint32 spellId)
+        {
+            SpellChainNode const* chain = sSpellMgr.GetSpellChainNode(spellId);
+            return chain && chain->rank == 1 && sSpellMgr.GetNextSpellInChain(spellId)
+                && PlayerbotAI::IsHealSpell(sServerFacade.LookupSpellInfo(spellId));
+        }
         static bool IsMeleeThreatToTank(Player* tank, Unit* enemy)
         {
             return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(tank)
@@ -678,6 +686,7 @@ namespace
         //   healTargetGuid —— 本 tick 选中的病人（只用于日志/诊断，不跨 tick 做决策）。
         std::map<uint32, HealWatch> healWatch;
         HealPending healPending;
+        uint32 healNoPowerLogAt = 0;
         uint32 healCasts = 0;
         uint32 healEff = 0;
         uint32 healTheory = 0;
@@ -2944,6 +2953,7 @@ namespace
 
     SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
     {
+        if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
@@ -3040,6 +3050,7 @@ namespace
             return false;
         }
         uint32 id = SpellId(ai, s.bot, m, name);
+        if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         if (NoGcd(name))
         {
             if (!id || !s.bot->HasSpell(id))      // 不吃 GCD，但仍必须会这个技能
@@ -13323,14 +13334,24 @@ namespace ai
         return total;
     }
 
-    // 按缺口挑 rank：**能覆盖缺口的最小等级**往上试。
+    static void HealLogNoPower(BotMem* m, Player* bot, Unit* target, uint32 id, uint32 cost)
+    {
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->healNoPowerLogAt && WorldTimer::getMSTimeDiff(m->healNoPowerLogAt, now) < 10000) return;
+        m->healNoPowerLogAt = now ? now : 1;
+        sLog.outError("[BOT-HEAL-OOM] bot=%u target=%u spell=%u rank=%u mana=%u required=%u hp=%.1f action=wait",
+            bot->GetGUIDLow(), target ? target->GetGUIDLow() : 0, id, uint32(sSpellMgr.GetSpellRank(id)),
+            bot->GetPower(POWER_MANA), cost, target ? target->GetHealthPercent() : 0.0f);
+    }
+
+    // 按缺口挑 rank：**能覆盖缺口的最小等级**往上试，禁止一级治疗。
     //   `safety` < 1 = 理论值先打折再比（更保守，宁可高一档）。
     //   没有一档覆盖得住（缺口比满级还大）⇒ 直接用最高 rank。
     static uint32 HealPickRank(PlayerbotAI* ai, BotMem* m, Unit* tgt, char const* name,
                                int32 deficit, double safety, int32* outTheory, bool affordableOnly = false)
     {
         uint32 const top = SpellId(ai, ai->GetBot(), m, name, false);
-        if (!top)
+        if (!top || dpsfsm::IsForbiddenRankOneHeal(top))
             return 0;
         if (deficit <= 0)
             return 0;
@@ -13339,6 +13360,12 @@ namespace ai
         uint32 const topRank = node ? uint32(node->rank) : 1u;
         if (topRank <= 1)
         {
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(top);
+            if (affordableOnly && spell && Spell::CalculatePowerCost(spell, ai->GetBot()) > ai->GetBot()->GetPower(POWER_MANA))
+            {
+                HealLogNoPower(m, ai->GetBot(), tgt, top, Spell::CalculatePowerCost(spell, ai->GetBot()));
+                return 0;
+            }
             if (outTheory)
                 *outTheory = HealTheory(ai->GetBot(), tgt, top);
             return top;
@@ -13347,14 +13374,20 @@ namespace ai
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
         uint32 bestId = affordableOnly ? 0 : top;
         int32 bestTheory = 0;
+        uint32 cheapest = 0, cheapestCost = UINT32_MAX;
         for (uint32 rank = 1; rank <= topRank; ++rank)
         {
             uint32 const id = SpellIdAtRank(ai, m, name, rank, false);
-            if (!id)
+            if (!id || dpsfsm::IsForbiddenRankOneHeal(id))
                 continue;
             if (affordableOnly)
             {
                 SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+                if (spell && Spell::CalculatePowerCost(spell, ai->GetBot()) < cheapestCost)
+                {
+                    cheapest = id;
+                    cheapestCost = Spell::CalculatePowerCost(spell, ai->GetBot());
+                }
                 if (!spell || Spell::CalculatePowerCost(spell, ai->GetBot()) > ai->GetBot()->GetPower(POWER_MANA))
                     continue;
             }
@@ -13372,6 +13405,7 @@ namespace ai
         }
         if (outTheory)
             *outTheory = bestTheory;
+        if (!bestId && cheapest) HealLogNoPower(m, ai->GetBot(), tgt, cheapest, cheapestCost);
         return bestId;
     }
 
@@ -13381,6 +13415,7 @@ namespace ai
     static bool HealCastId(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, char const* name, Unit* target)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         if (!id || !Ready(s.bot, id))
             return false;
         time_t const now = time(nullptr);
@@ -13428,6 +13463,8 @@ namespace ai
         }
         if (!canCast)
         {
+            if (res == SPELL_FAILED_NO_POWER && healEntry)
+                HealLogNoPower(m, s.bot, tgt, id, Spell::CalculatePowerCost(healEntry, s.bot));
             bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
@@ -14121,7 +14158,7 @@ namespace ai
         if (deficitD < 1.0)
             deficitD = 1.0;
 
-        // 蓝 < recover_mana ⇒ 只放最省的：rank 1、不用盾、不用群体治疗
+        // 缺蓝仍按实际缺口选可负担的有效等级；没有可用等级就停手并记录。
         int32 theory = 0;
         uint32 id = 0;
         char const* spellName = cfg->bigHeal;
@@ -14138,7 +14175,8 @@ namespace ai
         }
         else if (lowMana)
         {
-            id = SpellIdAtRank(ai, m, cfg->bigHeal, 1, false);
+            id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
+                TP(m, "rank_safety", 1.0), &theory, true);
         }
         else if (smallGap)
         {
@@ -15037,35 +15075,47 @@ namespace ai
         HealCfg const* cfg, std::vector<HealTgt> const& patients)
     {
         HealPending& p = m->healPending;
-        if (!p.active || !cfg || p.theory <= 0) return false;
         Spell* cur = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!cur || !cur->m_spellInfo || cur->m_spellInfo->Id != p.spellId
+        if (!cur || !cur->m_spellInfo || !PlayerbotAI::IsHealSpell(cur->m_spellInfo)
             || cur->getState() != SPELL_STATE_CASTING) return false;
-        if (cur->GetCastTime() <= 0
-            || cur->GetCastedTime() > uint32(cur->GetCastTime() / 2)) return false;
-        auto named = [&](char const* name) { return name && std::string(p.name) == name; };
-        bool const direct = named(cfg->bigHeal) || named(cfg->flashHeal) || named(cfg->filler);
-        if (!direct) return false; // Never cancel a group heal or HoT based on one patient.
+        if (cur->GetCastTime() <= 0 || !cur->GetCastedTime() || cur->GetCastedTime() > 500) return false;
+        std::vector<std::pair<Unit*, float>> rates;
         for (HealTgt const& h : patients)
-        {
-            if (!h.u || h.u->GetObjectGuid() != p.tgt || cur->m_targets.getUnitTarget() != h.u) continue;
-            ai::dpsfsm::policy::DirectHealCancelInput in;
-            in.singleTargetDirect = true;
-            in.remainingMs = cur->GetCastedTime();
-            in.targetHpPct = h.hpPct;
-            in.expectedHeal = float(p.theory);
-            in.projectedDeficit = float(h.maxHp - h.hp) + std::max(0.0f, h.rate) * float(in.remainingMs) / 1000.0f;
-            Unit* enemy = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(m->healOpeningEnemy) : nullptr;
-            in.imminentDamage = HealOpeningIncoming(h.u, enemy, in.remainingMs);
-            if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
-            s.bot->InterruptSpell(CURRENT_GENERIC_SPELL);
-            p.active = p.opening = false;
-            sLog.outError("[DPSFSM-HEAL-CANCEL] %s tgt=%s spell=%u hp=%.0f%% remaining=%u deficit=%.0f heal=%d",
-                s.bot->GetName(), h.u->GetName(), p.spellId, h.hpPct, in.remainingMs, in.projectedDeficit, p.theory);
-            return true;
-        }
+            if (h.u) rates.emplace_back(h.u, std::max(0.0f, h.rate));
+        auto const estimate = ai::healcast::Estimate(s.bot, cur, cur->GetCastedTime(), rates);
+        ai::dpsfsm::policy::DirectHealCancelInput in;
+        // A group heal is one decision only after summing all native recipients.
+        in.singleTargetDirect = estimate.supported;
+        in.remainingMs = cur->GetCastedTime();
+        in.expectedHeal = estimate.raw;
+        in.projectedDeficit = estimate.effective;
+        if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
+        uint32 const cancelledId = cur->m_spellInfo->Id;
+        s.bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+        p.active = p.opening = false;
+        sLog.outError("[DPSFSM-HEAL-CANCEL] %s spell=%u remaining=%u expected=%.0f effective=%.0f overheal=%.1f%%",
+            s.bot->GetName(), cancelledId, in.remainingMs, estimate.raw, estimate.effective,
+            100.0f * (estimate.raw - estimate.effective) / estimate.raw);
         (void)ai;
-        return false;
+        (void)cfg;
+        return true;
+    }
+
+    bool CheckHealCast(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || !cast->m_spellInfo || !PlayerbotAI::IsHealSpell(cast->m_spellInfo)
+            || cast->getState() != SPELL_STATE_CASTING
+            || !cast->GetCastedTime() || cast->GetCastedTime() > 500) return false;
+        HealCfg const* cfg = HealCfgFor(bot->getClass(), m->spec);
+        Snapshot s;
+        s.bot = bot;
+        std::vector<HealTgt> patients;
+        HealCollectTargets(ai, m, s, patients, true);
+        return HealCancelRedundantCast(ai, m, s, cfg, patients);
     }
 
     static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct)
@@ -15453,7 +15503,7 @@ namespace ai
                     if (stacks < wantSt)
                     {
                         uint32 const hwId = SpellIdAtRank(ai, m, cfg->bigHeal,
-                            uint32(TP(m, "hw_stack_rank", 1.0)), false);
+                            std::max(2u, uint32(TP(m, "hw_stack_rank", 2.0))), false);
                         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
                         if (hwId && HealCastId(ai, m, s, hwId, cfg->bigHeal, h.u))
                         {
@@ -17987,6 +18037,12 @@ namespace ai
         // 读条/GCD 中什么也插不进去（与闸门 A 同一口径）
         if (s.casting || s.bot->HasGCD(nullptr))
             return TickResult::Decline;
+        if (!inCombat && combatWindow && ai::partysupply::TrySoulwell(ai))
+        {
+            m->castThisTick = true;
+            ++m->prepCasts;
+            return TickResult::Acted;
+        }
         if (!s.bot->IsStandState())
             s.bot->SetStandState(UNIT_STAND_STATE_STAND);
 
@@ -19083,13 +19139,16 @@ namespace ai
                 waitFor(member, "combat");
                 return;
             }
-            // Keep the existing cooldown preparation; mana recovers only through food/drink.
+            // Keep supply cooldowns across pulls: rituals, healthstones/seeds and potions.
             {
                 uint32 const manaBefore = member->GetPower(POWER_MANA);
-                member->RemoveAllCooldowns();
+                member->RemoveSomeCooldown([member](SpellEntry const& entry)
+                {
+                    return member->HasSpell(entry.Id) && entry.Category != 1177;
+                });
                 bool const firstReset = prepMem && prepMem->prepResetLogged.insert(member->GetGUIDLow()).second;
                 if (firstReset)
-                    sLog.outError("[PB-PREP-RESET] guid=%u mana_before=%u mana_after=%u cd_cleared=1",
+                    sLog.outError("[PB-PREP-RESET] guid=%u mana_before=%u mana_after=%u cd_cleared=1 supply_cd_preserved=1",
                         member->GetGUIDLow(), manaBefore, member->GetPower(POWER_MANA));
             }
             // All members share resource/busy/combat barriers; only managed bots owe an FSM ack.
@@ -19098,6 +19157,12 @@ namespace ai
                 return;
             if (!FsmAdmissionEligible(member, m))
                 return;
+            if (ai::partysupply::PendingSupply(ai))
+            {
+                m->prepReadyAt = 0;
+                softWait(member, "supply");
+                return;
+            }
             bool const same = m->prepDriver == driver->GetObjectGuid()
                 && m->prepTarget == target->GetObjectGuid() && m->prepStage == stageOrd
                 && m->prepMap == driver->GetMapId() && m->prepInstance == driver->GetInstanceId();
@@ -21362,6 +21427,7 @@ namespace ai
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
         BotMem* m = Mem(bot->GetGUIDLow());
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
+        if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
         if (!ai->CanMove()) return false;
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a

@@ -202,6 +202,12 @@ namespace ai
             if (items.empty())
             {
                 const uint32 level = bot->GetLevel();
+#ifdef MANGOSBOT_ONE
+                // TBC's highest healthstone is available from level 60.
+                // The 36889/36892 entries below belong to the later expansion.
+                if (level >= 60)
+                    return 22103;
+#endif
                 if(level < 12)
                 {
                     return 5512;

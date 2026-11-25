@@ -1,0 +1,393 @@
+#pragma once
+
+#include "playerbot/PlayerbotAI.h"
+#include "playerbot/PlayerbotFactory.h"
+#include "playerbot/HealingThreatPause.h"
+#include "playerbot/strategy/actions/MovementActions.h"
+#include "playerbot/strategy/actions/AutoLearnSpellAction.h"
+#include "Entities/Bag.h"
+#include "Entities/GameObject.h"
+#include "Groups/Group.h"
+#include "Globals/ObjectMgr.h"
+#include "Spells/Spell.h"
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace ai { namespace partysupply
+{
+    static constexpr uint32 SoulwellSpell = 29893;
+    static constexpr uint32 TableSpell = 43987;
+    static constexpr uint32 NightmareSeed = 22797;
+
+    inline bool Available(Player* bot)
+    {
+        return bot && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
+            && !bot->IsInCombat() && !bot->IsTaxiFlying() && !bot->IsMounted()
+            && !bot->IsStunned();
+    }
+
+    inline bool Ready(Player* bot, uint32 spell)
+    {
+        return Available(bot) && bot->HasSpell(spell) && bot->IsSpellReady(spell)
+            && !bot->IsNonMeleeSpellCasted(false, false, true) && !bot->HasGCD(nullptr);
+    }
+
+    inline bool InParty(Player* bot, Player* requester)
+    {
+        return bot && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
+            && requester && requester->isRealPlayer() && requester->IsAlive()
+            && requester->IsInWorld() && !requester->IsBeingTeleported()
+            && bot->GetGroup() && bot->GetGroup() == requester->GetGroup()
+            && bot->IsInMap(requester) && bot->IsWithinDistInMap(requester, 30.0f);
+    }
+
+    inline bool EnsureTableSpell(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_MAGE || bot->GetLevel() < 70
+            || !Available(bot)) return false;
+        if (bot->HasSpell(TableSpell)) return true;
+        static std::mutex bookMutex;
+        static std::unordered_set<uint32> checkedBooks;
+        bool learnBooks = false;
+        {
+            std::lock_guard<std::mutex> lock(bookMutex);
+            learnBooks = checkedBooks.insert(bot->GetGUIDLow()).second;
+        }
+        if (learnBooks)
+        {
+            std::ostringstream learned;
+            AutoLearnSpellAction(ai).LearnDroppedSpells(&learned);
+        }
+        // Reverse-check the actual class trainer record. This teaches just the
+        // requested ritual and retains its level, prerequisite and trainer checks.
+        for (uint32 trainerId : {71u, 2060u})
+        {
+            TrainerSpellData const* trainer = sObjectMgr.GetNpcTrainerTemplateSpells(trainerId);
+            if (!trainer) continue;
+            auto const found = trainer->spellList.find(TableSpell);
+            if (found == trainer->spellList.end()) continue;
+            TrainerSpell const* spell = &found->second;
+            if (spell->reqLevel > bot->GetLevel()
+                || (spell->conditionId && !sObjectMgr.IsConditionSatisfied(spell->conditionId, bot, bot->GetMap(), bot, CONDITION_FROM_TRAINER))
+                || bot->GetTrainerSpellState(spell, spell->reqLevel) != TRAINER_SPELL_GREEN) continue;
+            bot->learnSpell(TableSpell, false);
+            if (bot->HasSpell(TableSpell))
+                sLog.outString("[PB-SUPPLY] bot=%s learned_spell=%u trainer=%u", bot->GetName(), TableSpell, trainerId);
+            return bot->HasSpell(TableSpell);
+        }
+        return false;
+    }
+
+    // Elect one ready bot so a party/raid message does not spend several mages' reagents.
+    inline bool IsTableCaster(PlayerbotAI* ai, Player* requester)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!InParty(bot, requester)) return false;
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* member = sObjectMgr.GetPlayer(slot.guid);
+            if (!member || !member->GetPlayerbotAI() || member->isRealPlayer()
+                || member->getClass() != CLASS_MAGE || !InParty(member, requester)
+                || member->GetLevel() < 70 || !member->IsSpellReady(TableSpell)
+                || !member->HasItemCount(17020, 2)) continue;
+            return member == bot;
+        }
+        return false;
+    }
+
+    inline bool TryTable(PlayerbotAI* ai, Player* requester)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->getClass() != CLASS_MAGE || !InParty(bot, requester)
+            || requester->IsInCombat() || !Available(bot)) return false;
+        EnsureTableSpell(ai);
+        if (!Ready(bot, TableSpell) || !bot->HasItemCount(17020, 2)) return false;
+        ai->StopMoving();
+        SpellCastResult const result = bot->CastSpell(bot, TableSpell, TRIGGERED_NONE);
+        if (result != SPELL_CAST_OK) return false;
+        sLog.outString("[PB-SUPPLY] bot=%s ritual=table spell=%u started=1", bot->GetName(), TableSpell);
+        return true;
+    }
+
+    inline bool TrySoulwell(PlayerbotAI* ai)
+    {
+        static std::mutex ritualStartMutex;
+        std::lock_guard<std::mutex> lock(ritualStartMutex);
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK
+            || !bot->GetGroup() || !Ready(bot, SoulwellSpell) || !bot->HasItemCount(6265, 1)) return false;
+        // The native ritual requires the caster and two nearby party members.
+        uint32 participants = 0;
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* member = sObjectMgr.GetPlayer(slot.guid);
+            if (!Available(member) || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 40.0f)) continue;
+            if (Spell* current = member->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                if (current->m_spellInfo && (current->m_spellInfo->Id == SoulwellSpell || current->m_spellInfo->Id == TableSpell)) return false;
+            ++participants;
+            if (member->getClass() == CLASS_WARLOCK && member != bot && Ready(member, SoulwellSpell)
+                && member->HasItemCount(6265, 1) && member->GetGUIDLow() < bot->GetGUIDLow()) return false;
+        }
+        if (participants < 3) return false;
+        ai->StopMoving();
+        SpellCastResult const result = bot->CastSpell(bot, SoulwellSpell, TRIGGERED_NONE);
+        if (result != SPELL_CAST_OK) return false;
+        sLog.outString("[PB-SUPPLY] bot=%s ritual=soulwell spell=%u started=1", bot->GetName(), SoulwellSpell);
+        return true;
+    }
+
+    class ApproachRitualAction : public MovementAction
+    {
+    public:
+        explicit ApproachRitualAction(PlayerbotAI* ai) : MovementAction(ai, "party ritual") {}
+        bool Approach(GameObject* object)
+        {
+            return MoveTo(object->GetMapId(), object->GetPositionX(), object->GetPositionY(), object->GetPositionZ());
+        }
+    };
+
+    template<class Visitor> inline void VisitInventory(Player* bot, Visitor visit)
+    {
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) visit(item);
+        for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+            if (Bag* bag = dynamic_cast<Bag*>(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot)))
+                for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                    if (Item* item = bag->GetItemByPos(slot)) visit(item);
+    }
+
+    inline bool HasHealthstone(Player* bot)
+    {
+        bool found = false;
+        VisitInventory(bot, [&](Item* item)
+        {
+            for (auto const& use : item->GetProto()->Spells)
+            {
+                if (use.SpellCategory != 1153 || !use.SpellId) continue;
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+                if (!spell) continue;
+                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                    if (spell->Effect[effect] == SPELL_EFFECT_HEAL) found = true;
+            }
+        });
+        return found;
+    }
+
+    inline void EnsureStock(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!ai->HasCheat(BotCheatMask::item)) return;
+        static std::mutex mutex;
+        static std::unordered_map<uint32, time_t> lastStock;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            time_t const now = time(nullptr);
+            time_t& last = lastStock[bot->GetGUIDLow()];
+            if (last && now - last < 60) return;
+            last = now;
+        }
+        // Reuse the existing real potion supply, then store missing seeds and
+        // ritual reagents through the same native inventory entry point.
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        factory.AddPotions();
+        EnsureTableSpell(ai);
+        auto missing = [&](uint32 itemId, uint32 count)
+        {
+            ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+            if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return;
+            uint32 const current = bot->GetItemCount(itemId);
+            if (current >= count) return;
+            if (bot->StoreNewItemInInventorySlot(itemId, count - current))
+                sLog.outString("[PB-SUPPLY] bot=%s stock_item=%u count=%u", bot->GetName(), itemId, count - current);
+        };
+        if (bot->GetLevel() >= 60) missing(NightmareSeed, 5);
+        if (bot->getClass() == CLASS_WARLOCK && bot->HasSpell(SoulwellSpell)) missing(6265, 1);
+        if (bot->getClass() == CLASS_MAGE && bot->HasSpell(TableSpell)) missing(17020, 2);
+    }
+
+    inline bool TakeHealthstone(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (HasHealthstone(bot) || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)) return false;
+        // Core RitualOfSoulsDummy selects the plain or improved well from the
+        // owner's talent. Use its native resulting object, never create stones.
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* owner = sObjectMgr.GetPlayer(slot.guid);
+            if (!owner || !owner->IsInWorld() || !bot->IsInMap(owner)) continue;
+            for (uint32 spell : {29886u, 34147u, 34148u})
+            {
+                GameObject* well = owner->GetGameObject(spell);
+                if (!well || !well->IsInWorld() || !well->IsSpawned()
+                    || well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
+                    || (well->GetEntry() != 181621 && well->GetEntry() != 183510 && well->GetEntry() != 183511)
+                    || !bot->IsWithinDistInMap(well, 40.0f)) continue;
+                SpellEntry const* create = sSpellTemplate.LookupEntry<SpellEntry>(well->GetGOInfo()->spellcaster.spellId);
+                uint32 const itemId = create ? create->EffectItemType[0] : 0;
+                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+                ItemPosCountVec dest;
+                if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK
+                    || bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, 1) != EQUIP_ERR_OK) continue;
+                if (!bot->IsWithinDistInMap(well, well->GetInteractionDistance()))
+                {
+                    ApproachRitualAction approach(ai);
+                    return approach.Approach(well);
+                }
+                ai->StopMoving();
+                well->Use(bot);
+                bool const obtained = HasHealthstone(bot);
+                if (obtained) sLog.outString("[PB-SUPPLY] bot=%s healthstone_obtained=1", bot->GetName());
+                return obtained;
+            }
+        }
+        return false;
+    }
+
+    // Read-only readiness barrier for PrepareForPull; a recent FSM ack must not
+    // allow a pull while the ritual or a normal healthstone pickup is pending.
+    inline bool PendingSupply(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup()) return false;
+        bool const hasStone = HasHealthstone(bot);
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* owner = sObjectMgr.GetPlayer(slot.guid);
+            if (!owner || !owner->IsInWorld() || !bot->IsInMap(owner)) continue;
+            if (Spell* current = owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            {
+                uint32 const id = current->m_spellInfo ? current->m_spellInfo->Id : 0;
+                if ((id == SoulwellSpell || id == TableSpell) && owner->GetGameObject(id)) return true;
+            }
+            if (hasStone) continue;
+            for (uint32 spell : {29886u, 34147u, 34148u})
+            {
+                GameObject* well = owner->GetGameObject(spell);
+                if (!well || !well->IsInWorld() || !well->IsSpawned()
+                    || well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
+                    || (well->GetEntry() != 181621 && well->GetEntry() != 183510 && well->GetEntry() != 183511)
+                    || !bot->IsWithinDistInMap(well, 40.0f)) continue;
+                SpellEntry const* create = sSpellTemplate.LookupEntry<SpellEntry>(well->GetGOInfo()->spellcaster.spellId);
+                uint32 const itemId = create ? create->EffectItemType[0] : 0;
+                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+                ItemPosCountVec dest;
+                if (proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
+                    && bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, 1) == EQUIP_ERR_OK) return true;
+            }
+        }
+        return false;
+    }
+
+    // Run on each bot's AI thread. GameObject::Use retains normal group/participant checks.
+    inline bool TickRitual(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup()) return false;
+        EnsureStock(ai);
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* owner = sObjectMgr.GetPlayer(slot.guid);
+            if (!Available(owner) || !bot->IsInMap(owner)) continue;
+            Spell* channel = owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!channel || !channel->m_spellInfo) continue;
+            uint32 const spell = channel->m_spellInfo->Id;
+            if (spell != SoulwellSpell && spell != TableSpell) continue;
+            GameObject* portal = owner->GetGameObject(spell);
+            if (!portal || !portal->IsInWorld() || !portal->IsSpawned()
+                || portal->GetEntry() != (spell == SoulwellSpell ? 181622u : 186811u)) continue;
+            if (owner == bot) return true;
+            uint32 helpers = 0;
+            bool selected = false;
+            for (auto const& candidate : bot->GetGroup()->GetMemberSlots())
+            {
+                Player* member = sObjectMgr.GetPlayer(candidate.guid);
+                if (member == owner || !Available(member) || member->isRealPlayer()
+                    || !member->GetPlayerbotAI() || !owner->IsInMap(member)
+                    || !owner->IsWithinDistInMap(member, 40.0f)) continue;
+                if (++helpers > 2) break;
+                if (member == bot) { selected = true; break; }
+            }
+            if (!selected) continue;
+            if (Spell* current = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                if (current->m_spellInfo && current->m_spellInfo->Id == spell) return true;
+            if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)) return false;
+            if (!bot->IsWithinDistInMap(portal, portal->GetInteractionDistance()))
+            {
+                ApproachRitualAction approach(ai);
+                return approach.Approach(portal);
+            }
+            ai->StopMoving();
+            portal->Use(bot);
+            return true;
+        }
+        return TakeHealthstone(ai);
+    }
+
+    // Actual inventory only: no fabricated items or triggered casts. Potion and
+    // healthstone/seed category cooldowns remain owned by the core.
+    inline bool TryEmergencyConsumable(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->isRealPlayer() || !bot->IsAlive() || !bot->IsInCombat() || bot->IsStunned()
+            || bot->IsNonMeleeSpellCasted(false, false, true) || healingpause::Active(ai)
+            || bot->GetHealthPercent() > 50.0f) return false;
+        static std::mutex mutex;
+        static std::unordered_map<uint32, time_t> lastFailedTry;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            time_t const now = time(nullptr);
+            time_t& last = lastFailedTry[bot->GetGUIDLow()];
+            if (last && now - last < 1) return false;
+        }
+        Item* stone = nullptr;
+        Item* potion = nullptr;
+        Item* seed = nullptr;
+        auto consider = [&](Item* item)
+        {
+            if (!item || bot->CanUseItem(item) != EQUIP_ERR_OK) return;
+            ItemPrototype const* proto = item->GetProto();
+            for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+            {
+                auto const& use = proto->Spells[index];
+                if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE
+                    || !bot->IsSpellReady(use.SpellId, proto)) continue;
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+                if (!spell) continue;
+                if (proto->ItemId == NightmareSeed && !bot->HasAura(use.SpellId)) seed = item;
+                bool heals = false;
+                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                    if (spell->Effect[effect] == SPELL_EFFECT_HEAL) heals = true;
+                if (!heals) continue;
+                if (use.SpellCategory == 1153 && (!stone || proto->ItemLevel > stone->GetProto()->ItemLevel)) stone = item;
+                if (use.SpellCategory == 4 && (!potion || proto->ItemLevel > potion->GetProto()->ItemLevel)) potion = item;
+            }
+        };
+        VisitInventory(bot, consider);
+        // Stone first, then the seed at the same health threshold. A ready potion has its
+        // own category and remains available on the next tick after either one.
+        Item* item = stone ? stone : (seed ? seed : potion);
+        if (!item) return false;
+        ItemPrototype const* proto = item->GetProto();
+        uint32 const itemId = proto->ItemId;
+        uint32 const health = bot->GetHealth(), maxHealth = bot->GetMaxHealth();
+        uint32 const count = bot->GetItemCount(itemId);
+        SpellCastTargets targets;
+        targets.setUnitTarget(bot);
+        bot->CastItemUseSpell(item, targets, 0, 0);
+        bool used = bot->GetHealth() != health || bot->GetMaxHealth() != maxHealth || bot->GetItemCount(itemId) < count;
+        for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+            if (proto->Spells[index].SpellId && proto->Spells[index].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE
+                && !bot->IsSpellReady(proto->Spells[index].SpellId, proto)) used = true;
+        if (!used)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            lastFailedTry[bot->GetGUIDLow()] = time(nullptr);
+            return false;
+        }
+        sLog.outString("[PB-SUPPLY] bot=%s item=%u used=1 hp=%u->%u maxhp=%u->%u count=%u->%u",
+            bot->GetName(), itemId, health, bot->GetHealth(), maxHealth, bot->GetMaxHealth(), count, bot->GetItemCount(itemId));
+        return true;
+    }
+}}

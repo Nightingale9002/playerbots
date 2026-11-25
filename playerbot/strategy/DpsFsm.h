@@ -340,6 +340,10 @@ namespace ai
         //   开场预读必须在落地前由 FSM 自己决定取消，不能让旧触发器提前掐掉。
         bool OwnsCurrentHealCast(Player* bot);
         bool IsOpeningHealCast(Player* bot);
+        // Runs before AI cast waits; true only when an active heal was cancelled.
+        bool CheckHealCast(PlayerbotAI* ai);
+        // Rank one of a spell with higher ranks; single-rank heals remain usable.
+        bool IsForbiddenRankOneHeal(uint32 spellId);
 
         // [2026-10-29] 调优并发：给**单只 bot** 覆盖某个参数，这样同一轮里可以用不同的参数值做 A/B。
 
