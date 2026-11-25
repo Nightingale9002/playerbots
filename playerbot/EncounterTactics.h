@@ -6,6 +6,7 @@
 #include "Maps/Map.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/DelrissaTactics.h"
+#include "playerbot/VexallusTactics.h"
 #include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
@@ -34,6 +35,7 @@ namespace encountertactics
     {
         if (!target) return false;
         if (ai::delrissa::RandomThreat(target)) return true;
+        if (ai::vexallus::EnergyThreatIrrelevant(target)) return true;
         size_t count = 0;
         auto const* rules = ai::spread::CombatRules(count);
         for (size_t i = 0; i < count; ++i)

@@ -53,6 +53,16 @@ namespace ai { namespace targetadmission {
         // Cancellation clears the target and cannot use this branch.
         return pull->HasPullStarted();
     }
+    inline bool AllowsVexallusSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask)
+    {
+        if (!bot || !spell || caster != bot || PlayerbotAI::IsTank(bot)
+            || !vexallus::EnergyThreatIrrelevant(target) || IsAutoRepeatRangedSpell(spell)) return true;
+        if (GetSpellCastTime(spell, bot) != 0 || IsChanneledSpell(spell)) return false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if ((mask & (1 << i)) && !spell->EffectApplyAuraName[i]
+                && IsSpellEffectDamage(*spell, SpellEffectIndex(i))) return true;
+        return false;
+    }
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct)
     {
         Player* bot = Controller(caster);
@@ -60,6 +70,7 @@ namespace ai { namespace targetadmission {
         if (spell->Id == 31789 && bot->IsFriend(target))
             if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
                 && nalorakk::DeferPickup(bot, boss)) return false;
+        if (direct && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         if (bot->IsFriend(target)) return bosshealing::Allows(bot, caster, target, spell, mask);
         bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
@@ -79,6 +90,11 @@ namespace ai { namespace targetadmission {
         if (nalorakk::DeferPickup(bot, target))
             for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                 if ((mask & (1 << i)) && (taunt || spell->Effect[i] == SPELL_EFFECT_CHARGE)) return false;
+        // A native Pure Energy has only a few hit points. Keep its collector on
+        // instant direct hits or ranged weapon fire even when the quick action
+        // is on cooldown; ordinary rotations must not spend this GCD on a curse
+        // or start another cast-time spell. Tank collateral remains admitted.
+        if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
@@ -91,6 +107,7 @@ namespace ai { namespace targetadmission {
         if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
         if (damage && !delrissa::AllowsDamage(bot, target)) return false;
         if (damage && !nalorakk::AllowsDamage(bot, target)) return false;
+        if (damage && (direct || !PlayerbotAI::IsTank(bot)) && !vexallus::AllowsTarget(target, bot)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
             && (akilzon::OpeningHeld(bot, target)
                 || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))

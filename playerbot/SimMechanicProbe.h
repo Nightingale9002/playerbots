@@ -100,6 +100,46 @@ namespace simmechanic
                 uint32(delrissa && delrissa->IsAlive()), delrissa ? delrissa->GetHealth() : 0, delrissa ? delrissa->GetMaxHealth() : 0,
                 uint32(delrissa && delrissa->IsInCombat()), uint32(delrissa && delrissa->HasAura(29266)), helpers, aliveHelpers,
                 delrissa ? auraIds(delrissa).c_str() : "-");
+            Creature* vexallus = nullptr;
+            for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+            {
+                Creature* actor = object->second;
+                CreatureData const* data = actor ? sObjectMgr.GetCreatureData(actor->GetDbGuid()) : nullptr;
+                if (actor && actor->IsInWorld() && actor->GetEntry() == 24744 && data && data->id == 24744 && data->mapid == 585)
+                { vexallus = actor; break; }
+            }
+            uint32 energies = 0, channeling = 0;
+            if (vexallus)
+                for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+                {
+                    Creature* actor = object->second;
+                    if (!actor || !actor->IsInWorld() || actor->GetEntry() != 24745
+                        || actor->GetSpawnerGuid() != vexallus->GetObjectGuid()) continue;
+                    ++energies;
+                    Spell* channel = actor->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                    if (channel) ++channeling;
+                    sLog.outError("[VEXALLUS-ENERGY] tick=%u leader=%u inst=%u entry=%u guid=%u spawner=%u alive=%u hp=%u maxhp=%u combat=%u uninteractible=%u channel=%u channelTarget=%u victim=%u auras=%s",
+                        WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), actor->GetEntry(), actor->GetGUIDLow(),
+                        actor->GetSpawnerGuid().GetCounter(), uint32(actor->IsAlive()), actor->GetHealth(), actor->GetMaxHealth(),
+                        uint32(actor->IsInCombat()), uint32(actor->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)), channel ? channel->m_spellInfo->Id : 0,
+                        channel ? channel->m_targets.getUnitTargetGuid().GetCounter() : 0,
+                        actor->GetVictim() ? actor->GetVictim()->GetGUIDLow() : 0, auraIds(actor).c_str());
+                }
+            // TYPE_VEXALLUS is 1 in magisters_terrace.h; observe native summons and encounter state only.
+            sLog.outError("[VEXALLUS-SCENE] tick=%u leader=%u map=585 inst=%u encounter=%u bossPresent=%u dbguid=%u guid=%u alive=%u hp=%u maxhp=%u combat=%u overload=%u energies=%u channeling=%u auras=%s",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), bot->GetInstanceData() ? bot->GetInstanceData()->GetData(1) : 0,
+                uint32(vexallus != nullptr), vexallus ? vexallus->GetDbGuid() : 0, vexallus ? vexallus->GetGUIDLow() : 0,
+                uint32(vexallus && vexallus->IsAlive()), vexallus ? vexallus->GetHealth() : 0, vexallus ? vexallus->GetMaxHealth() : 0,
+                uint32(vexallus && vexallus->IsInCombat()), uint32(vexallus && vexallus->HasAura(44352)), energies, channeling,
+                vexallus ? auraIds(vexallus).c_str() : "-");
+        }
+        if (bot->GetMapId() == 585)
+        {
+            SpellAuraHolder const* feedback = bot->GetSpellAuraHolder(44335);
+            sLog.outError("[VEXALLUS-FEEDBACK] tick=%u guid=%u inst=%u alive=%u hp=%u maxhp=%u combat=%u stacks=%u remainingMs=%d caster=%u target=%u targetGuid=%u",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealth(), bot->GetMaxHealth(),
+                uint32(bot->IsInCombat()), feedback ? feedback->GetStackAmount() : 0, feedback ? feedback->GetAuraDuration() : 0,
+                feedback ? feedback->GetCasterGuid().GetCounter() : 0, target ? target->GetEntry() : 0, target ? target->GetGUIDLow() : 0);
         }
         if (bot->GetMapId() == 532)
         {
@@ -866,7 +906,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         std::string const mode = args[2];
         if (mode == "terrainprobe")
         {
-            if(args.size()!=8 || bot->GetMapId()!=532 || bot->IsInCombat())return "terrainprobe requires idle map532 actor x y z radius step";
+            if(args.size()!=8 || (bot->GetMapId()!=532 && bot->GetMapId()!=585) || bot->IsInCombat())return "terrainprobe requires idle map532/map585 actor x y z radius step";
             float const cx=float(atof(args[3].c_str())),cy=float(atof(args[4].c_str())),cz=float(atof(args[5].c_str()));
             float const radius=float(atof(args[6].c_str())),step=float(atof(args[7].c_str()));
             if(!std::isfinite(cx)||!std::isfinite(cy)||!std::isfinite(cz)||!std::isfinite(radius)||!std::isfinite(step)
@@ -883,8 +923,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                     float const angle=float(i)*float(M_PI)/4;
                     if(!bot->GetMap()->IsInLineOfSight(x,y,z+1,x+cosf(angle)*0.7f,y+sinf(angle)*0.7f,z+1,false)){clear=false;break;}
                 }
-                sLog.outError("[TERRAIN-SAMPLE] map=%u inst=%u x=%.3f y=%.3f z=%.3f terrain=%u clear=%u los=%u",
-                    bot->GetMapId(),bot->GetInstanceId(),x,y,z,uint32(terrain),uint32(clear),
+                sLog.outError("[TERRAIN-SAMPLE] map=%u inst=%u x=%.3f y=%.3f z=%.3f ground=%.3f terrain=%u clear=%u los=%u",
+                    bot->GetMapId(),bot->GetInstanceId(),x,y,z,bot->GetMap()->GetHeight(x,y,cz,true),uint32(terrain),uint32(clear),
                     uint32(terrain && bot->GetMap()->IsInLineOfSight(x,y,z+1.5f,cx,cy,cz+1.5f,false)));
             }
             return "terrainprobe read-only sampling complete";

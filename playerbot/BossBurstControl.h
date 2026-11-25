@@ -48,6 +48,12 @@ namespace ai { namespace bossburst {
     }
     inline Decision ForEncounter(Player* bot)
     {
+        if (bot && bot->IsAlive() && bot->IsInWorld() && bot->IsInCombat()
+            && bot->GetMapId() == vexallus::MapId && !PlayerbotAI::IsHeal(bot))
+        {
+            auto const plan = vexallus::Current(bot);
+            if (plan.active) return plan.overload ? Decision::Release : Decision::Hold;
+        }
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
             || bot->GetMapId() != 532) return Decision::Inherit;
         auto& store = bot->GetMap()->GetObjectsStore();
@@ -111,6 +117,10 @@ namespace ai { namespace bossburst {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
+        if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
+        // This gate also runs before cast-time startup, unlike resolved-target admission.
+        if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
+            uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
         if (target && !IsPositiveSpell(spell, bot, target)
             && !PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && !delrissa::AssignedControl(bot, caster, spell, target)) return false;

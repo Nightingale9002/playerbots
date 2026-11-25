@@ -39,6 +39,12 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/PaladinBossRecoveryPolicy.h"
+#include "playerbot/DebuffRecovery.h"
+#include "Server/WorldPacket.h"
+#include "Server/Opcodes.h"
+#include "Server/WorldSession.h"
+#include "Globals/ObjectAccessor.h"
 #include "Spells/SpellTargets.h"
 #include "playerbot/strategy/generic/BurstStrategy.h"
 // [2026-11-02 PERF] 共享扫描要**直接**做一次网格遍历（而不是每个 bot 各取一遍 `possible targets`），
@@ -248,6 +254,8 @@ namespace
         State state = State::Idle;
         Spec spec = Spec::Unknown;
         time_t specCheckedAt = 0;
+        ObjectGuid vexWandTarget;
+        uint32 vexWandStarted = 0, vexWandRested = 0;
         std::map<std::string, uint32> ids;      // 技能名 �?已学会的最�?rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技�?
         std::set<std::string> flags;            // 一次性判断结果（如是否有强化灼烧）
@@ -276,6 +284,15 @@ namespace
         uint32 bearRootSpell = 0;
         uint32 bearRootAppliedAt = 0;
         ObjectGuid bearRootCaster;
+        ai::paladinrecovery::Phase palRecovery = ai::paladinrecovery::Phase::Idle;
+        ObjectGuid palRecoveryBoss;
+        uint32 palRecoveryShield = 0, palRecoveryAt = 0, palRecoveryPhaseAt = 0;
+        uint32 palRecoveryLogAt = 0;
+        bool palRecoveryLanded = false;
+        std::vector<std::pair<uint32, uint32>> palRecoveryDebuffs;
+        ai::debuff_recovery::Candidate debuffRecovery;
+        uint32 debuffRecoveryAt = 0;
+        bool debuffRecoveryPending = false, debuffRecoveryObserved = false;
         uint32 rescueSkipAt = 0;    // [TANK-RESCUE-SKIP]（第四种情况）诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
@@ -885,6 +902,57 @@ namespace
             slot->guid = guid;
         }
         return slot.get();
+    }
+
+    void PalClearBossRecovery(BotMem* m)
+    {
+        m->palRecovery = ai::paladinrecovery::Phase::Idle;
+        m->palRecoveryBoss.Clear();
+        m->palRecoveryShield = m->palRecoveryAt = m->palRecoveryPhaseAt = 0;
+        m->palRecoveryLogAt = 0;
+        m->palRecoveryLanded = false;
+        m->palRecoveryDebuffs.clear();
+    }
+
+    bool PalCancelRecoveryShield(Player* bot, BotMem* m, char const* reason, int32 tauntMs = 0)
+    {
+        SpellAuraHolder* holder = bot && m->palRecoveryShield
+            ? bot->GetSpellAuraHolder(m->palRecoveryShield, bot->GetObjectGuid()) : nullptr;
+        bool const present = holder != nullptr;
+        if (present && bot->GetSession())
+        {
+            WorldPacket packet(CMSG_CANCEL_AURA, 4);
+            packet << uint32(m->palRecoveryShield);
+            bot->GetSession()->HandleCancelAuraOpcode(packet);
+        }
+        bool const remains = bot && m->palRecoveryShield
+            && bot->GetSpellAuraHolder(m->palRecoveryShield, bot->GetObjectGuid());
+        if (present)
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=cancel reason=%s shield=%u before=1 after=%u tauntMs=%d",
+                WorldTimer::getMSTime(), bot ? bot->GetInstanceId() : 0, m->guid, reason,
+                m->palRecoveryShield, uint32(remains), tauntMs);
+        return !remains;
+    }
+
+    bool CancelDebuffRecoverySelf(Player* bot, BotMem* m)
+    {
+        using ai::debuff_recovery::Action;
+        auto const& candidate = m->debuffRecovery;
+        if (candidate.targetGuid != bot->GetObjectGuid()
+            || (candidate.action != Action::DivineShield && candidate.action != Action::IceBlock)
+            || m->palRecovery != ai::paladinrecovery::Phase::Idle) return true;
+        if (!bot->GetSpellAuraHolder(candidate.spell, bot->GetObjectGuid())) return true;
+        if (bot->GetSession())
+        {
+            WorldPacket packet(CMSG_CANCEL_AURA, 4);
+            packet << uint32(candidate.spell);
+            bot->GetSession()->HandleCancelAuraOpcode(packet);
+        }
+        bool const remains = bot->GetSpellAuraHolder(candidate.spell, bot->GetObjectGuid()) != nullptr;
+        sLog.outError("[DEBUFF-RECOVERY] tick=%u inst=%u bot=%u stage=cancel-self action=%u debuff=%u spell=%u before=1 after=%u",
+            WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), uint32(candidate.action),
+            candidate.rule.debuff, candidate.spell, uint32(remains));
+        return !remains;
     }
 
     double TP(BotMem* m, char const* key, double def)
@@ -2070,6 +2138,23 @@ namespace
         }
         if (logged)
             m->curatorBurstLogAt = now;
+        return false;
+    }
+
+    static bool TryVexallusBurst(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = vexallus::OverloadBoss(bot);
+        if (!boss || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || bot->GetVictim() != boss || bot->IsNonMeleeSpellCasted(false, false, true)
+            || !bot->IsWithinLOSInMap(boss) || AttackAction::WaitingForTankThreat(ai, bot, boss)) return false;
+        for (std::string const& name : EncounterBurstActions(ai, m))
+            if (ai->DoSpecificAction(name, Event("vexallus overload burst"), true))
+            {
+                sLog.outError("[VEXALLUS-BURST] inst=%u bot=%u hp=%.2f action=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), boss->GetHealthPercent(), name.c_str());
+                return true;
+            }
         return false;
     }
 
@@ -5484,6 +5569,23 @@ namespace ai
 
             BotMem* m = Mem(guid);
 
+            if (m->palRecovery != ai::paladinrecovery::Phase::Idle)
+            {
+                Player* player = ObjectAccessor::FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid), false);
+                if (PalCancelRecoveryShield(player, m, "reset")) PalClearBossRecovery(m);
+                else m->palRecoveryBoss.Clear(); // Retain cancellation obligation if native cancellation was refused.
+            }
+            if (m->debuffRecoveryPending)
+            {
+                Player* player = ObjectAccessor::FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid), false);
+                ai::debuff_recovery::Release(player, m->debuffRecovery, WorldTimer::getMSTime(), true);
+                m->debuffRecoveryObserved = true;
+                if (player && CancelDebuffRecoverySelf(player, m))
+                {
+                    m->debuffRecoveryPending = false;
+                    m->debuffRecovery = ai::debuff_recovery::Candidate{};
+                }
+            }
             m->planId = 0;
             m->planStep = 0;
             m->planTarget = ObjectGuid();
@@ -13830,6 +13932,7 @@ namespace ai
                 }
                 continue;
             }
+            if (h.tank && !vexallus::AllowsHealing(bot, u)) continue;
             out.push_back(h);
         }
     }
@@ -16711,6 +16814,327 @@ namespace ai
         return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
     }
 
+    bool PalRecoveryCheckCast(Player* bot, uint32 id, Unit* target)
+    {
+        SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+        if (!entry || !target) return false;
+        Spell check(bot, entry, TRIGGERED_NONE);
+        check.m_targets.setUnitTarget(target);
+        return check.CheckCast(false) == SPELL_CAST_OK;
+    }
+
+    bool PalRecoveryBossTauntable(Player* bot, Unit* boss)
+    {
+        SpellEntry const* taunt = sServerFacade.LookupSpellInfo(31790);
+        return boss && taunt && boss->IsAlive() && boss->IsInMap(bot) && boss->CanHaveThreatList()
+            && !boss->GetCombatManager().IsInEvadeMode()
+            && !boss->IsImmuneToSpell(taunt, false, EFFECT_MASK_ALL, bot)
+            && !boss->IsImmuneToSpellEffect(taunt, EFFECT_INDEX_0, false)
+            && !boss->IsImmuneToSpellEffect(taunt, EFFECT_INDEX_1, false);
+    }
+
+    Unit* PalRecoveryTauntTarget(Player* bot, Unit* boss)
+    {
+        Unit* victim = boss ? boss->GetVictim() : nullptr;
+        SpellEntry const* defense = sServerFacade.LookupSpellInfo(31789);
+        if (!victim || victim == bot || !victim->IsAlive() || !victim->IsInMap(bot)
+            || !defense || !bot->CanAssistSpell(victim, defense)) return nullptr;
+        Unit::AttackerSet const& attackers = victim->getAttackers();
+        // Righteous Defense randomly selects at most three attackers. Never assume
+        // the intended boss was selected when the friendly target has more than three.
+        return attackers.size() <= 3 && attackers.find(boss) != attackers.end() ? victim : nullptr;
+    }
+
+    bool PalBeginBossRecovery(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* boss, uint32 ruleShield = 0)
+    {
+        Player* bot = s.bot;
+        if (m->palRecovery != ai::paladinrecovery::Phase::Idle || !bot->GetGroup()
+            || !boss || boss->GetTypeId() != TYPEID_UNIT || boss->GetVictim() != bot
+            || !ai::bosshealing::IsBoss(static_cast<Creature*>(boss))
+            || !bot->IsInCombat() || !bot->IsSelfMover() || bot->HasCharmer()
+            || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_POSSESSED)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        uint32 const shield = ruleShield ? ruleShield : SpellId(ai, bot, m, "divine shield", false);
+        // Only learned TBC player ranks; same-name NPC spell rows are not candidates.
+        if ((shield != 642 && shield != 1020) || !Ready(bot, shield) || !Ready(bot, 31789)
+            || !PalRecoveryBossTauntable(bot, boss) || !PalRecoveryCheckCast(bot, shield, bot)) return false;
+        SpellEntry const* entry = sServerFacade.LookupSpellInfo(shield);
+        uint32 schools = 0;
+        for (unsigned i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (entry->EffectApplyAuraName[i] == SPELL_AURA_SCHOOL_IMMUNITY) schools |= entry->EffectMiscValue[i];
+        if (!entry->HasAttribute(SPELL_ATTR_EX_IMMUNITY_PURGES_EFFECT)) return false;
+        std::vector<std::pair<uint32, uint32>> debuffs;
+        for (auto const& item : bot->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder* holder = item.second;
+            if (!holder->IsPositive() && (GetSpellSchoolMask(holder->GetSpellProto()) & schools)
+                && !holder->GetSpellProto()->HasAttribute(SPELL_ATTR_NO_IMMUNITIES))
+                debuffs.emplace_back(holder->GetId(), holder->GetStackAmount());
+        }
+        // Before immunity there need not be a non-tank victim yet. Check that a
+        // real friendly target is natively castable; recheck the actual victim later.
+        bool nativeTarget = false;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member != bot && member->IsAlive() && member->IsInMap(bot)
+                && PalRecoveryCheckCast(bot, 31789, member)) { nativeTarget = true; break; }
+        }
+        if (!nativeTarget) return false;
+        SpellCastResult const result = FsmCast(bot, __func__, bot, shield, uint32(TRIGGERED_NONE));
+        if (result != SPELL_CAST_OK) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        m->palRecovery = ai::paladinrecovery::Phase::AwaitShield;
+        m->palRecoveryBoss = boss->GetObjectGuid();
+        m->palRecoveryShield = shield;
+        m->palRecoveryAt = m->palRecoveryPhaseAt = now;
+        m->palRecoveryDebuffs = std::move(debuffs);
+        m->palRecoveryLanded = false;
+        m->castThisTick = true;
+        ++m->castCount;
+        ++m->tankSurvivals;
+        m->lastCastId = shield;
+        m->lastOk[shield] = time(nullptr);
+        PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), shield);
+        sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=shield-accepted boss=%u shield=%u victim=%u threat=%.0f debuffs=%u rule=%u",
+            now, bot->GetInstanceId(), bot->GetGUIDLow(), boss->GetEntry(), shield, boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0,
+            boss->getThreatManager().getThreat(bot), uint32(m->palRecoveryDebuffs.size()), uint32(ruleShield != 0));
+        return true;
+    }
+
+    bool TickPendingDebuffRecovery(BotMem* m, Player* bot)
+    {
+        if (!m->debuffRecoveryPending) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        auto& candidate = m->debuffRecovery;
+        Unit* target = bot->IsInWorld() ? bot->GetMap()->GetUnit(candidate.targetGuid) : nullptr;
+        candidate.target = target && target->IsPlayer() ? static_cast<Player*>(target) : nullptr;
+        Unit* boss = bot->IsInWorld() ? bot->GetMap()->GetUnit(candidate.bossGuid) : nullptr;
+        SpellAuraHolder* aura = target ? target->GetSpellAuraHolder(candidate.rule.debuff) : nullptr;
+        bool const valid = bot->IsInWorld() && bot->IsAlive() && bot->IsInCombat()
+            && candidate.target && candidate.target->IsAlive() && candidate.target->IsInMap(bot)
+            && boss && boss->IsAlive() && boss->IsInCombat() && boss->IsInMap(bot);
+        if (!m->debuffRecoveryObserved)
+        {
+            auto const step = ai::paladinrecovery::ObserveCleanse(valid, aura != nullptr,
+                WorldTimer::getMSTimeDiff(m->debuffRecoveryAt, now));
+            if (step == ai::paladinrecovery::CleanseStep::Wait) { m->holdThisTick = true; return true; }
+            bool const success = step == ai::paladinrecovery::CleanseStep::Purged
+                && ai::debuff_recovery::Finish(bot, boss, candidate, now, true);
+            if (!success) ai::debuff_recovery::Release(bot, candidate, now, true);
+            sLog.outError("[DEBUFF-RECOVERY] tick=%u inst=%u bot=%u stage=%s action=%u debuff=%u target=%u spell=%u nativePurged=%u stacksAfter=%u",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), success ? "native-purged" : "failed", uint32(candidate.action), candidate.rule.debuff,
+                candidate.targetGuid.GetCounter(), candidate.spell, uint32(success), aura ? aura->GetStackAmount() : 0);
+            m->debuffRecoveryObserved = true;
+            if (success) m->scanCacheValid = false;
+        }
+        if (!CancelDebuffRecoverySelf(bot, m))
+        {
+            // Retain only the positive self-aura cancellation obligation. No
+            // additional cast/negative removal can occur while cancellation waits.
+            m->holdThisTick = true;
+            return true;
+        }
+        m->debuffRecoveryPending = false;
+        m->debuffRecoveryObserved = false;
+        m->debuffRecovery = ai::debuff_recovery::Candidate{};
+        m->holdThisTick = true;
+        return true;
+    }
+
+    bool TickRuleDebuffRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!bot->IsInWorld() || !bot->IsAlive() || !bot->IsInCombat() || !bot->GetGroup()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        ai::debuff_recovery::Candidate candidate;
+        Unit* boss = nullptr;
+        auto select = [&](Unit* enemy)
+        {
+            if (candidate || !enemy || !enemy->IsCreature() || !enemy->IsAlive() || !enemy->IsInMap(bot)
+                || !enemy->IsInCombat() || !ai::bosshealing::IsBoss(static_cast<Creature*>(enemy))) return;
+            candidate = ai::debuff_recovery::Select(ai, bot, enemy, now);
+            if (candidate) boss = enemy;
+        };
+        select(bot->GetVictim());
+        for (HostileReference* ref = bot->getHostileRefManager().getFirst(); ref && !candidate; ref = ref->next())
+            select(ref->getSource()->getOwner());
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref && !candidate; ref = ref->next())
+            if (Player* member = ref->getSource()) select(member->GetVictim());
+        if (!candidate) return false;
+        if (candidate.waitGcd)
+        {
+            m->state = State::Dispel;
+            m->holdThisTick = true;
+            return true;
+        }
+        using ai::debuff_recovery::Action;
+        if (candidate.action == Action::BlessingOfProtection
+            && (candidate.target == bot || PlayerbotAI::IsTank(candidate.target) || boss->GetVictim() == candidate.target))
+            return false;
+        if (ai->SkillIssuedThisTick() || !ai::debuff_recovery::Claim(bot, boss, candidate, now)) return false;
+        uint32 const before = candidate.target->GetAuraCount(candidate.rule.debuff);
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        bool accepted = false;
+        bool coreResultKnown = false;
+        SpellCastResult result = SPELL_CAST_OK;
+        if (candidate.action == Action::DivineShield && PlayerbotAI::IsTank(bot))
+        {
+            Snapshot support;
+            support.bot = bot;
+            support.target = boss;
+            accepted = PalBeginBossRecovery(ai, m, support, boss, candidate.spell);
+        }
+        else
+        {
+            coreResultKnown = true;
+            result = FsmCast(bot, __func__, candidate.target, candidate.spell, uint32(TRIGGERED_NONE));
+            accepted = result == SPELL_CAST_OK;
+            if (accepted)
+            {
+                m->castThisTick = true;
+                ++m->castCount;
+                m->lastCastId = candidate.spell;
+                m->lastOk[candidate.spell] = time(nullptr);
+                PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), candidate.spell);
+            }
+        }
+        m->insideFsm = previous;
+        sLog.outError("[DEBUFF-RECOVERY] tick=%u inst=%u bot=%u stage=%s action=%u debuff=%u target=%u spell=%u stacks=%u minStacks=%u resultKnown=%u result=%u nativePurged=0",
+            now, bot->GetInstanceId(), bot->GetGUIDLow(), accepted ? "cast-accepted" : "cast-rejected", uint32(candidate.action), candidate.rule.debuff,
+            candidate.targetGuid.GetCounter(), candidate.spell, before, candidate.rule.minStacks,
+            uint32(coreResultKnown), uint32(result));
+        if (!accepted) { ai::debuff_recovery::Release(bot, candidate, now, true); return false; }
+        m->debuffRecovery = candidate;
+        m->debuffRecoveryAt = now;
+        m->debuffRecoveryPending = true;
+        m->debuffRecoveryObserved = false;
+        return true;
+    }
+
+    bool PalTickBossRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        using namespace ai::paladinrecovery;
+        if (m->palRecovery == Phase::Idle) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        Unit* boss = bot->IsInWorld() ? bot->GetMap()->GetUnit(m->palRecoveryBoss) : nullptr;
+        Input in;
+        in.valid = bot->IsAlive() && bot->IsInWorld() && bot->IsInCombat() && PlayerbotAI::IsTank(bot)
+            && boss && boss->IsAlive() && boss->IsInMap(bot) && boss->IsInCombat()
+            && !boss->GetCombatManager().IsInEvadeMode();
+        in.shield = bot->GetSpellAuraHolder(m->palRecoveryShield, bot->GetObjectGuid()) != nullptr;
+        in.elapsedMs = WorldTimer::getMSTimeDiff(m->palRecoveryAt, now);
+        if (boss)
+            for (Aura const* aura : boss->GetAurasByType(SPELL_AURA_MOD_TAUNT))
+                if (aura->GetId() == 31790 && aura->GetCasterGuid() == bot->GetObjectGuid())
+                { in.taunt = true; in.tauntRemainingMs = aura->GetHolder()->GetAuraDuration(); break; }
+        if (m->palRecovery == Phase::AwaitShield && in.shield)
+        {
+            std::ostringstream evidence;
+            for (auto const& item : m->palRecoveryDebuffs)
+            {
+                SpellAuraHolder* after = bot->GetSpellAuraHolder(item.first);
+                evidence << item.first << ':' << item.second << '>' << (after ? after->GetStackAmount() : 0) << ',';
+            }
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=shield-applied shield=1 debuffs=%s",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), evidence.str().c_str());
+            m->palRecovery = Observe(m->palRecovery, in);
+            m->palRecoveryPhaseAt = now;
+        }
+        if (m->palRecovery == Phase::AwaitTauntLanded && in.taunt)
+        {
+            m->palRecoveryLanded = true;
+            m->palRecovery = Observe(m->palRecovery, in);
+            m->palRecoveryPhaseAt = now;
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=taunt-landed shield=%u tauntMs=%d victim=%u threat=%.0f",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), uint32(in.shield), in.tauntRemainingMs,
+                boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0, boss->getThreatManager().getThreat(bot));
+        }
+        in.phaseMs = WorldTimer::getMSTimeDiff(m->palRecoveryPhaseAt, now);
+        in.recovered = m->palRecoveryLanded && !in.taunt && boss && boss->GetVictim() == bot;
+        if (m->palRecovery == Phase::HoldTaunt && boss
+            && (!m->palRecoveryLogAt || WorldTimer::getMSTimeDiff(m->palRecoveryLogAt, now) >= 500))
+        {
+            m->palRecoveryLogAt = now ? now : 1;
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=taunt-hold shield=%u tauntMs=%d victim=%u onMe=%u threat=%.0f",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), uint32(in.shield), in.tauntRemainingMs,
+                boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0,
+                uint32(boss->GetVictim() == bot), boss->getThreatManager().getThreat(bot));
+        }
+        Unit* victim = PalRecoveryTauntTarget(bot, boss);
+        in.gcd = bot->HasGCD(sServerFacade.LookupSpellInfo(31789));
+        bool tauntReady = false, bossTauntable = false, checkCast = false, checkCastKnown = false;
+        bool const skillIssued = ai->SkillIssuedThisTick();
+        if (m->palRecovery == Phase::AwaitTaunt && !in.gcd)
+        {
+            tauntReady = Ready(bot, 31789);
+            bossTauntable = PalRecoveryBossTauntable(bot, boss);
+            if (!skillIssued && tauntReady && bossTauntable && victim)
+            {
+                checkCastKnown = true;
+                checkCast = PalRecoveryCheckCast(bot, 31789, victim);
+            }
+            in.canTaunt = !skillIssued && tauntReady && bossTauntable && victim && checkCast;
+        }
+        Step const step = Decide(m->palRecovery, in);
+        bool const consumesTick = ConsumesTick(m->palRecovery, step);
+        if (step == Step::CastTaunt)
+        {
+            bool const previous = m->insideFsm;
+            m->insideFsm = true;
+            SpellCastResult const result = FsmCast(bot, __func__, victim, 31789, uint32(TRIGGERED_NONE));
+            m->insideFsm = previous;
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=taunt-accepted result=%u shield=%u target=%u",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), uint32(result), uint32(in.shield), victim ? victim->GetGUIDLow() : 0);
+            if (result == SPELL_CAST_OK)
+            {
+                m->palRecovery = Phase::AwaitTauntLanded;
+                m->palRecoveryPhaseAt = now;
+                m->castThisTick = true;
+                ++m->castCount;
+                ++m->tankTaunts;
+                ++m->tankTauntRd;
+                ++m->tankTauntRdHelp;
+                m->tankLastTauntSrc = "rd_help";
+                m->lastCastId = 31789;
+                m->lastOk[31789] = time(nullptr);
+                PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), 31789);
+            }
+            else if (PalCancelRecoveryShield(bot, m, "taunt-rejected")) PalClearBossRecovery(m);
+        }
+        else if (step == Step::Cancel)
+        {
+            if (m->palRecovery == Phase::AwaitTaunt && !in.gcd && !in.canTaunt && !m->palRecoveryLogAt)
+            {
+                m->palRecoveryLogAt = now ? now : 1;
+                sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=taunt-unavailable ready=%u bossTauntable=%u victimNativeTarget=%u checkCastKnown=%u checkCast=%u skillIssued=%u valid=%u shield=%u elapsedMs=%u",
+                    now, bot->GetInstanceId(), bot->GetGUIDLow(), uint32(tauntReady), uint32(bossTauntable),
+                    uint32(victim != nullptr), uint32(checkCastKnown), uint32(checkCast), uint32(skillIssued),
+                    uint32(in.valid), uint32(in.shield), in.elapsedMs);
+            }
+            char const* reason = m->palRecovery == Phase::HoldTaunt && in.taunt && in.tauntRemainingMs <= 500
+                ? "taunt-ending" : "abort";
+            if (PalCancelRecoveryShield(bot, m, reason, in.tauntRemainingMs))
+            {
+                if (in.valid && m->palRecoveryLanded && m->palRecovery != Phase::Observe)
+                { m->palRecovery = Phase::Observe; m->palRecoveryPhaseAt = now; }
+                else PalClearBossRecovery(m);
+            }
+        }
+        else if (step == Step::Recovered || step == Step::Failed)
+        {
+            sLog.outError("[PAL-BOSS-RECOVERY] tick=%u inst=%u bot=%u stage=%s shield=%u tauntMs=%d victim=%u threat=%.0f",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), step == Step::Recovered ? "recovered" : "not-recovered", uint32(in.shield),
+                in.tauntRemainingMs, boss && boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0,
+                boss ? boss->getThreatManager().getThreat(bot) : 0.0f);
+            PalClearBossRecovery(m);
+        }
+        if (!consumesTick) return false;
+        m->state = State::Survival;
+        m->holdThisTick = true;
+        return true;
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -16921,6 +17345,9 @@ namespace ai
         bool const veryLow = (bot->GetHealthPercent() <= float(TP(m, "tank_surv_emerg", 20.0)));
 
         bool const survivalNeeded = (bot->IsInCombat() || !adds.empty()) && (expectedDying || veryLow);
+        if (kind == TankKind::PaladinProt && survivalNeeded)
+            for (Unit* enemy : adds)
+                if (PalBeginBossRecovery(ai, m, s, enemy)) return TickResult::Acted;
         // Stay in place for emergency group recovery before considering a charge or chase.
         if (kind == TankKind::PaladinProt && !survivalNeeded
             && TP(m, "tank_loh", 1.0) >= 1.0 && PalLoHSave(ai, m, s))
@@ -19325,6 +19752,50 @@ namespace ai
         return true;
     }
 
+    static bool VexallusFocus(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = vexallus::Current(bot);
+        if (!plan.active) return false;
+        if (PlayerbotAI::IsHeal(bot)) return true;
+        ObjectGuid focus = plan.boss;
+        // Instant collectors keep boss damage running. A wand collector gets
+        // at most two seconds per attempt, then two seconds back on the boss.
+        ObjectGuid wandTarget;
+        if (!plan.overload && bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_HUNTER)
+            for (auto const& task : plan.tasks)
+                if (task.owner == bot->GetObjectGuid()) { wandTarget = task.target; break; }
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (wandTarget != m->vexWandTarget)
+        {
+            m->vexWandTarget = wandTarget;
+            m->vexWandStarted = now;
+            m->vexWandRested = 0;
+        }
+        if (wandTarget)
+        {
+            if (m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandRested, now) >= 2000)
+            { m->vexWandRested = 0; m->vexWandStarted = now; }
+            if (!m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandStarted, now) >= 2000)
+                m->vexWandRested = now;
+            if (!m->vexWandRested) focus = wandTarget;
+        }
+        Unit* target = bot->GetMap()->GetUnit(focus);
+        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+
     static bool WizardOfOzFireFocus(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -19485,6 +19956,96 @@ namespace ai
         return false;
     }
 
+    static bool VexallusWand(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+        ItemPrototype const* proto = weapon ? weapon->GetProto() : nullptr;
+        if (!proto || proto->Class != ITEM_CLASS_WEAPON || proto->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
+            return false;
+        uint32 const shoot = SpellId(ai, bot, m, "shoot", false);
+        if (shoot != 5019 || !bot->HasSpell(shoot)) return false;
+        bot->SetSelectionGuid(s.target->GetObjectGuid());
+        if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        {
+            if (repeat->m_spellInfo->Id == shoot && repeat->m_targets.getUnitTargetGuid() == s.target->GetObjectGuid())
+            {
+                // Re-registering the same wand resets its native 500ms first shot.
+                m->holdThisTick = true;
+                return true;
+            }
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        }
+        if (bot->IsMoving() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        return TryCast(ai, m, s, "shoot", s.target);
+    }
+
+    static bool TryVexallusEnergy(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = vexallus::Current(bot);
+        if (!plan.active || plan.overload) return false;
+        Unit* target = nullptr;
+        for (auto const& task : plan.tasks)
+            if (task.owner == bot->GetObjectGuid()) target = bot->GetMap()->GetUnit(task.target);
+        if (!target || !vexallus::LiveEnergy(target) || !vexallus::AllowsTarget(target, bot)) return false;
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        // Native sparks have very little health: instant hits and wand/auto fire.
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE:
+                return TryCast(ai, m, s, "ice lance", target) || TryCast(ai, m, s, "fire blast", target);
+            case CLASS_HUNTER:
+                // Native hunter auto shot follows GetVictim(): keep it on the boss.
+                return TryCast(ai, m, s, "arcane shot", target);
+            case CLASS_WARLOCK:
+            case CLASS_PRIEST:
+                return bot->GetVictim() == target && !m->vexWandRested && VexallusWand(ai, m, s);
+            default:
+                return false; // Existing melee/other class rotation handles its assigned spark.
+        }
+    }
+
+    static bool TryVexallusOverloadSupport(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (!vexallus::OverloadBoss(bot) || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        bool const healer = PlayerbotAI::IsHeal(bot);
+        if (bot->getClass() == CLASS_SHAMAN && healer)
+            return ai->DoSpecificAction("heroism", Event("vexallus overload"), true)
+                || ai->DoSpecificAction("bloodlust", Event("vexallus overload"), true);
+        if (bot->getClass() != CLASS_DRUID || (!healer && !PlayerbotAI::IsTank(bot))) return false;
+        Snapshot s; s.bot = bot; s.target = bot;
+        uint32 const bark = SpellId(ai, bot, m, "barkskin", false);
+        SpellEntry const* skin = bark ? sServerFacade.LookupSpellInfo(bark) : nullptr;
+        if (skin && bot->HasSpell(bark) && bot->IsSpellReady(*skin))
+        {
+            SpellCastResult result = SPELL_CAST_OK;
+            if (PlayerbotAI::IsTank(bot) && !ai->CanCastSpell(bark, bot, 0, true, nullptr, false, false, false, &result)
+                && result == SPELL_FAILED_NOT_SHAPESHIFT
+                && ai->DoSpecificAction("caster form", Event("vexallus barkskin"), true)) return true;
+            if (TryCast(ai, m, s, "barkskin", bot)) return true;
+        }
+        if (!healer) return false;
+        uint32 const tranq = SpellId(ai, bot, m, "tranquility", false);
+        SpellEntry const* info = tranq ? sServerFacade.LookupSpellInfo(tranq) : nullptr;
+        if (!info || !bot->HasSpell(tranq) || !bot->IsSpellReady(*info)) return false;
+        float radius = 0;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[i])));
+        unsigned hurt = 0;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member->IsAlive() && member->IsInMap(bot) && !PlayerbotAI::IsTank(member)
+                        && !PlayerbotAI::IsHeal(member) && member->GetHealthPercent() < 75.0f
+                        && bot->IsWithinDistInMap(member, radius)) ++hurt;
+        return hurt >= 2 && TryCast(ai, m, s, "tranquility", bot);
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -19499,7 +20060,8 @@ namespace ai
         if (!bot->IsInCombat())
             return false;
 
-        if (TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
+        if (TryVexallusOverloadSupport(ai, m) || TryVexallusEnergy(ai, m)
+            || TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
 
         // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
         //   上一版在这里 `STUNNED|FLEEING|CONFUSED|ROOT` 直接 return false，等于把"被恐惧时用
@@ -20786,11 +21348,21 @@ namespace ai
 
     bool TickSurvival(PlayerbotAI* ai)
     {
+        if (ai && ai->GetBot())
+        {
+            Player* recoveryBot = ai->GetBot();
+            BotMem* recovery = Mem(recoveryBot->GetGUIDLow());
+            bool const observed = TickPendingDebuffRecovery(recovery, recoveryBot);
+            if (recovery->palRecovery != ai::paladinrecovery::Phase::Idle
+                && PalTickBossRecovery(ai, recovery, recoveryBot)) return true;
+            if (observed) return true;
+        }
         if (!OwnsMaintenance(ai)) return false;
         Player* bot = ai->GetBot();
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
-        if (!ai->CanMove()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
+        if (TickRuleDebuffRecovery(ai, m, bot)) return true;
+        if (!ai->CanMove()) return false;
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a
         // live aura hazard, and a cast cannot freeze a bot inside it.
@@ -21184,6 +21756,11 @@ namespace ai
                 return false;
 
             Player* bot = ai->GetBot();
+            BotMem* recovery = Mem(bot->GetGUIDLow());
+            bool const observed = TickPendingDebuffRecovery(recovery, bot);
+            if (recovery->palRecovery != ai::paladinrecovery::Phase::Idle
+                && PalTickBossRecovery(ai, recovery, bot)) return true;
+            if (observed) return true;
             if (CombatPushTarget(ai)) // expire/cancel and observe preemption before early returns
                 tankcarry::Poll(bot, dungeonroute::StateOf(bot).combatPushCarry,
                     MovementOwner::Opening, TankThreatSequence(bot));
@@ -21316,13 +21893,14 @@ namespace ai
             bool const ozFire = WizardOfOzFireFocus(ai);
             bool const loversFight = RomuloJulianneFocus(ai);
             bool const delrissaFight = DelrissaFocus(ai);
+            bool const vexallusFight = VexallusFocus(ai, m);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
+                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
             }
 
@@ -21412,7 +21990,7 @@ namespace ai
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !healSpec && !PlayerbotAI::IsTank(bot))
+            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
@@ -21959,7 +22537,7 @@ namespace ai
             // threat hold has already won, and flares (if any) kept the normal
             // flare target selection. When it fires this tick, the class rotation
             // simply gets the next available GCD.
-            if (!healSpec && (TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
+            if (!healSpec && (TryVexallusBurst(ai, m) || TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
                 return true;
 
             ++m->tickCount;
