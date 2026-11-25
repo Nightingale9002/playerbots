@@ -6,9 +6,10 @@ namespace ai::debuff_recovery
 {
     enum class Action : std::uint32_t
     {
-        None = 0, Stoneform = 1, DivineShield = 2, IceBlock = 4, BlessingOfProtection = 8
+        None = 0, Stoneform = 1, DivineShield = 2, IceBlock = 4, BlessingOfProtection = 8,
+        CloakOfShadows = 16
     };
-    constexpr std::uint32_t AllActions = 15;
+    constexpr std::uint32_t AllActions = 31;
 
     struct Rule
     {

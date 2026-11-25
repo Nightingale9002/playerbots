@@ -88,6 +88,9 @@ namespace ai::debuff_recovery
             case Action::IceBlock:
                 if (bot->getClass() != CLASS_MAGE) return 0;
                 ids[0] = 45438; break;
+            case Action::CloakOfShadows:
+                if (bot->getClass() != CLASS_ROGUE) return 0;
+                ids[0] = 31224; break;
             case Action::BlessingOfProtection:
                 if (bot->getClass() != CLASS_PALADIN) return 0;
                 ids[0] = 10278; ids[1] = 5599; ids[2] = 1022; break;
@@ -97,10 +100,10 @@ namespace ai::debuff_recovery
         return 0;
     }
 
-    inline bool Clears(SpellEntry const* immunity, SpellAuraHolder const* holder)
+    inline bool Clears(SpellEntry const* immunity, SpellEntry const* debuff,
+        SpellAuraHolder const* holder = nullptr)
     {
-        if (!immunity || !holder || holder->IsPositive()) return false;
-        SpellEntry const* debuff = holder->GetSpellProto();
+        if (!immunity || !debuff || (holder ? holder->IsPositive() : IsPositiveSpell(debuff))) return false;
         bool const purges = immunity->HasAttribute(SPELL_ATTR_EX_IMMUNITY_PURGES_EFFECT);
         uint32 schools = 0;
         bool dispel = false, mechanic = false;
@@ -115,7 +118,15 @@ namespace ai::debuff_recovery
                     dispel |= ((1u << debuff->Dispel) & GetDispellMask(DispelType(misc))) != 0;
                     break;
                 case SPELL_AURA_MECHANIC_IMMUNITY:
-                    mechanic |= holder->HasMechanicMask(convertEnumToFlag(misc)); break;
+                    if (holder) mechanic |= holder->HasMechanicMask(convertEnumToFlag(misc));
+                    else
+                    {
+                        mechanic |= misc && debuff->Mechanic == misc;
+                        for (uint32 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                            mechanic |= misc && IsAuraApplyEffect(debuff, SpellEffectIndex(effect))
+                                && debuff->EffectMechanic[effect] == misc;
+                    }
+                    break;
                 default: break;
             }
         }
@@ -123,13 +134,27 @@ namespace ai::debuff_recovery
             GetSpellSchoolMask(debuff), schools, dispel, mechanic);
     }
 
-    inline bool CanClear(Action action, uint32 spell, SpellAuraHolder const* holder)
+    inline bool CanClear(Action action, uint32 spell, SpellEntry const* debuff,
+        SpellAuraHolder const* holder = nullptr)
     {
-        if (Clears(sSpellTemplate.LookupEntry<SpellEntry>(spell), holder)) return true;
+        SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(spell);
+        if (Clears(info, debuff, holder)) return true;
         // SpellAuraHolder::HandleSpellSpecificBoosts natively casts 20612 for
         // Stoneform 20594. Its bleed + disease immunity is absent on the parent.
-        return action == Action::Stoneform && spell == 20594
-            && Clears(sSpellTemplate.LookupEntry<SpellEntry>(20612), holder);
+        if (action == Action::Stoneform && spell == 20594)
+            return Clears(sSpellTemplate.LookupEntry<SpellEntry>(20612), debuff, holder);
+        // Native Cloak 31224 triggers 35729, whose school immunity purges
+        // negative magic-school auras, including DISPEL_NONE Feedback.
+        if (action == Action::CloakOfShadows && spell == 31224 && info)
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (info->Effect[i] == SPELL_EFFECT_TRIGGER_SPELL && info->EffectTriggerSpell[i] == 35729
+                    && Clears(sSpellTemplate.LookupEntry<SpellEntry>(35729), debuff, holder)) return true;
+        return false;
+    }
+
+    inline bool CanClear(Action action, uint32 spell, SpellAuraHolder const* holder)
+    {
+        return holder && CanClear(action, spell, holder->GetSpellProto(), holder);
     }
 
     inline bool Castable(PlayerbotAI* ai, Player* bot, Player* target, uint32 spell, bool& waitGcd)
@@ -158,6 +183,30 @@ namespace ai::debuff_recovery
         if (probe.CheckCast(false) != SPELL_CAST_OK) return false;
         waitGcd = true;
         return true;
+    }
+
+    // Assignment probes capability before an aura exists. A normal GCD may
+    // delay cleansing, but does not make a ready collector unavailable.
+    inline uint32 ReadyFeedbackCleanse(Player* member)
+    {
+        if (!member || !member->IsAlive() || !member->IsInWorld() || member->IsBeingTeleported()
+            || member->GetMapId() != 585) return 0;
+        PlayerbotAI* ai = member->GetPlayerbotAI();
+        SpellEntry const* feedback = sSpellTemplate.LookupEntry<SpellEntry>(44335);
+        if (!ai || !feedback) return 0;
+        for (Rule const& rule : Rules(585, 24744))
+        {
+            if (rule.debuff != 44335) continue;
+            for (Action action : {Action::Stoneform, Action::DivineShield, Action::IceBlock, Action::CloakOfShadows})
+            {
+                if (!(rule.actionMask & uint32(action))) continue;
+                uint32 const spell = KnownSpell(action, member);
+                bool waitGcd = false;
+                if (spell && CanClear(action, spell, feedback) && Castable(ai, member, member, spell, waitGcd))
+                    return spell;
+            }
+        }
+        return 0;
     }
 
     inline SpellAuraHolder* Affected(Player* target, Rule const& rule)
@@ -226,7 +275,7 @@ namespace ai::debuff_recovery
         PlayerbotAI* ai = target->GetPlayerbotAI();
         SpellAuraHolder* holder = Affected(target, rule);
         if (!ai || !holder) return false;
-        for (Action action : {Action::Stoneform, Action::DivineShield, Action::IceBlock})
+        for (Action action : {Action::Stoneform, Action::DivineShield, Action::IceBlock, Action::CloakOfShadows})
         {
             if (!(rule.actionMask & uint32(action))) continue;
             Candidate c = Make(target, boss, target, rule, action);
@@ -241,7 +290,8 @@ namespace ai::debuff_recovery
         if (!ai || !bot || !boss || !Member(bot, bot) || !boss->IsAlive()
             || !boss->IsInCombat() || !boss->IsInMap(bot)) return {};
         auto const rules = Rules(bot->GetMapId(), boss->GetEntry());
-        for (Action action : {Action::Stoneform, Action::DivineShield, Action::IceBlock, Action::BlessingOfProtection})
+        for (Action action : {Action::Stoneform, Action::DivineShield, Action::IceBlock,
+            Action::CloakOfShadows, Action::BlessingOfProtection})
         {
             if (!KnownSpell(action, bot)) continue;
             std::vector<Player*> targets{bot};

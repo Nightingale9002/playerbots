@@ -2,6 +2,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/DebuffRecovery.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Groups/Group.h"
 #include "Maps/Map.h"
@@ -29,7 +30,7 @@ namespace ai::vexallus
     };
     struct Plan
     {
-        ObjectGuid boss;
+        ObjectGuid boss, collector;
         std::vector<Task> tasks;
         bool active = false, overload = false;
     };
@@ -99,6 +100,44 @@ namespace ai::vexallus
         }
         std::sort(energies.begin(), energies.end(), [](Creature* a, Creature* b)
             { return a->GetGUIDLow() < b->GetGUIDLow(); });
+        // Reserve consecutive sparks for one native self-cleanser. Keep the
+        // reservation between waves, including the short delay before Feedback
+        // lands after a spark's prevented death. Two stacks release it to cleanse.
+        Player* collector = nullptr;
+        auto canCollectPair = [&](Player* member)
+        {
+            return Collector(member, bot, boss) && member->GetHealthPercent() > 35.0f
+                && Stacks(member) < 2 && debuff_recovery::ReadyFeedbackCleanse(member);
+        };
+        if (previous.boss == plan.boss && previous.collector)
+            if (Player* member = bot->GetMap()->GetPlayer(previous.collector))
+                if (canCollectPair(member)) collector = member;
+        auto pairScore = [](Player* member)
+        {
+            return std::make_tuple(Stacks(member) == 1 ? 0 : 1,
+                member->getClass() == CLASS_MAGE ? 0 : 1, -member->GetHealthPercent(), member->GetGUIDLow());
+        };
+        if (!collector)
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (canCollectPair(member) && (!collector || pairScore(member) < pairScore(collector))) collector = member;
+        if (collector)
+        {
+            plan.collector = collector->GetObjectGuid();
+            // One live assignment at a time prevents different projectiles from
+            // giving the reserved player a third stack before the cleanse tick.
+            if (!energies.empty())
+            {
+                Creature* target = energies.front();
+                if (previous.boss == plan.boss)
+                    for (Task const& task : previous.tasks)
+                        if (task.owner == plan.collector)
+                            for (Creature* energy : energies)
+                                if (energy->GetObjectGuid() == task.target) target = energy;
+                plan.tasks.push_back({plan.collector, target->GetObjectGuid()});
+            }
+            return plan;
+        }
         std::set<ObjectGuid> used;
         for (Creature* energy : energies)
         {
@@ -154,15 +193,18 @@ namespace ai::vexallus
         if (!state.at || WorldTimer::getMSTimeDiff(state.at, now) >= 250)
         {
             Plan next = Build(bot, state.plan);
-            bool const changed = next.tasks != state.plan.tasks || next.overload != state.plan.overload;
+            bool const changed = next.tasks != state.plan.tasks || next.overload != state.plan.overload
+                || next.collector != state.plan.collector;
             state.plan = next;
             state.at = now ? now : 1;
             if (std::getenv("BOT_KARA_AUDIT") && next.active
                 && (changed || !state.logged || WorldTimer::getMSTimeDiff(state.logged, now) >= 2000))
             {
                 state.logged = now ? now : 1;
-                sLog.outError("[VEXALLUS] tick=%u inst=%u group=%u overload=%u assigned=%u",
-                    now, bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(next.overload), unsigned(next.tasks.size()));
+                Player* collector = next.collector ? bot->GetMap()->GetPlayer(next.collector) : nullptr;
+                sLog.outError("[VEXALLUS] tick=%u inst=%u group=%u overload=%u assigned=%u collector=%u collectorStacks=%u",
+                    now, bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(next.overload), unsigned(next.tasks.size()),
+                    next.collector.GetCounter(), collector ? Stacks(collector) : 0);
                 for (Task const& task : next.tasks)
                     sLog.outError("[VEXALLUS-ASSIGN] tick=%u inst=%u owner=%u target=%u",
                         now, bot->GetInstanceId(), task.owner.GetCounter(), task.target.GetCounter());

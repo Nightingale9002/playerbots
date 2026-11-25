@@ -8,10 +8,10 @@ int main()
 {
     unsigned checks = 0;
     auto check = [&](bool result) { assert(result); ++checks; };
-    Rule feedback{585, 24744, 44335, 3, 6};
+    Rule feedback{585, 24744, 44335, 2, 22};
     check(!Threshold(feedback, 0));
-    check(!Threshold(feedback, 2));
-    check(Threshold(feedback, 3));
+    check(!Threshold(feedback, 1));
+    check(Threshold(feedback, 2));
     check(Threshold(feedback, 99));
     feedback.minStacks = 0;
     check(!Threshold(feedback, 99));
@@ -22,6 +22,8 @@ int main()
     check(!NativeClear(true, true, false, arcane, physical, false, false)); // BoP / Feedback
     check(!NativeClear(true, true, false, shadow, physical, false, false)); // BoP / Sacrifice
     check(NativeClear(true, true, false, arcane, all, false, false)); // DS or Ice Block
+    check(NativeClear(true, true, false, arcane, 126, false, false)); // Cloak's native 35729 trigger
+    check(!NativeClear(true, true, false, physical, 126, false, false)); // Cloak does not clear physical
     check(NativeClear(true, true, false, shadow, all, false, false));
     check(NativeClear(true, true, false, physical, 0, false, true)); // Stoneform boost bleed
     check(!NativeClear(true, true, false, arcane, 0, false, false)); // Stoneform / Feedback
@@ -37,5 +39,7 @@ int main()
     check(!LeaseActive(0xfffffffeu, 8, 10));
     check((feedback.actionMask & unsigned(Action::BlessingOfProtection)) == 0);
     check((feedback.actionMask & unsigned(Action::DivineShield)) != 0);
+    check((feedback.actionMask & unsigned(Action::CloakOfShadows)) != 0);
+    check((AllActions & unsigned(Action::CloakOfShadows)) != 0);
     std::cout << "DebuffRecoveryPolicy: " << checks << " checks passed\n";
 }
