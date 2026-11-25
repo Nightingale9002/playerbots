@@ -520,6 +520,10 @@ void FrostMageBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 void FrostMageBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageBuffStrategy::InitNonCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "ice barrier",
+        NextAction::array(0, new NextAction("ice barrier", ACTION_HIGH), NULL)));
 }
 
 void FrostMageBuffPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)

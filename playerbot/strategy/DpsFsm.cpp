@@ -18453,6 +18453,9 @@ namespace ai
             // a party readiness acknowledgement that could outlive the effect.
             if (strcmp(item, "shield block") == 0 && !inCombat)
                 return false;
+            // Frost mages maintain their barrier as a routine buff in both windows.
+            if (strcmp(item, "ice barrier") == 0)
+                return true;
             uint32 const id = SpellId(ai, bot, m, item, false);
             SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
             int32 const duration = info ? GetSpellDuration(info) : 0;
@@ -18630,7 +18633,7 @@ namespace ai
 
         switch (bot->getClass())
         {
-            // ---------------- 法师：护甲（按专精取能放的）→ 奥术智慧 ----------------
+            // ---------------- 法师：护甲 → 冰法寒冰护体 → 奥术智慧 ----------------
             case CLASS_MAGE:
             {
                 char const* armor[3] = { "ice armor", "molten armor", "mage armor" };
@@ -18656,6 +18659,11 @@ namespace ai
                 {
                     prepLog(armor[0], "aura");
                 }
+                // Optional upkeep must not hold party readiness while its cooldown runs.
+                if (m->spec == Spec::Frost && !vexallus::OverloadBoss(bot)
+                    && Ready(bot, SpellId(ai, bot, m, "ice barrier", false))
+                    && prepBuff("ice barrier"))
+                    return TickResult::Acted;
                 if (prepGroupBuff("arcane intellect", "arcane brilliance"))
                     return TickResult::Acted;
                 break;
