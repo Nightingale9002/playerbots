@@ -18726,7 +18726,49 @@ namespace ai
         return TickPrepCore(ai, m, s, false, combatWindow);
     }
 
-    // Preparation and post-combat recovery share the real mana floor.
+    // [2026-11-25] 本 bot 或任一 bot 队友有待启动或正在执行的拉怪时，
+    // 不启动脱形态、吃喝恢复，避免恢复动作抢占开怪。
+    static bool PullBlocksRecovery(Player* bot)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai)
+            return false;
+        if (ai::PullStrategy* pull = ai::PullStrategy::Get(ai))
+            if (pull->IsPullPendingToStart() || pull->HasPullStarted())
+                return true;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsInWorld() || !member->GetPlayerbotAI())
+                continue;
+            PullStrategy* memberPull = ai::PullStrategy::Get(member->GetPlayerbotAI());
+            if (memberPull && (memberPull->IsPullPendingToStart() || memberPull->HasPullStarted()))
+                return true;
+        }
+        return false;
+    }
+
+    // [2026-11-25] 所有有法力池的职业统一低于 80% 开始恢复，实际饮水持续至满蓝。
+    // 普通坐姿、进食或饮水中断不延续恢复；拉怪、战斗可立即抢占吃喝。
+    static bool ManaNeedsRecovery(Player* bot, BotMem* m)
+    {
+        if (!bot || !m || !bot->GetMaxPower(POWER_MANA))
+        {
+            if (m) m->prepRecovering = false;
+            return false;
+        }
+        float const mana = bot->GetPowerPercent(POWER_MANA);
+        float const enterMana = 80.0f;
+        float const exitMana = 100.0f;
+        m->prepRecovering = mana < enterMana
+            || (!bot->IsStandState() && bot->HasAura(24355) && mana < exitMana);
+        return m->prepRecovering;
+    }
+
+    // Preparation and post-combat recovery share the same mana thresholds.
     static bool PreparationNeedsRecovery(Player* bot, BotMem* m)
     {
         if (!bot || !m)
@@ -18740,7 +18782,12 @@ namespace ai
             m->prepRecovering = false;
             return false;
         }
-        m->prepRecovering = bot->GetPowerPercent(POWER_MANA) < 80.0f;
+        if (PullBlocksRecovery(bot))
+        {
+            m->prepRecovering = false;
+            return false;
+        }
+        m->prepRecovering = ManaNeedsRecovery(bot, m);
         return m->prepRecovering;
     }
 
@@ -18945,8 +18992,11 @@ namespace ai
     {
         if (!IsNonCombatRecovery(ai)) return false;
         Player* bot = ai->GetBot();
-        return bot->GetHealth() < bot->GetMaxHealth()
-            || (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPercent(POWER_MANA) < 80.0f);
+        // [2026-11-25 站长口径] **喝水不能抢占 pull**：拉怪 pending/started 期间不启动恢复。
+        if (PullBlocksRecovery(bot)) return false;
+        if (bot->GetHealth() < bot->GetMaxHealth()) return true;
+        // 与准备层共用 80% 入口、满蓝出口及恢复状态。
+        return ManaNeedsRecovery(bot, Mem(bot->GetGUIDLow()));
     }
 
     // Own the entire safe recovery tick, including native approach/form actions.
@@ -21872,6 +21922,10 @@ namespace ai
             // The FSM is the single production decision path; no per-bot test bypass.
             BotMem* m = Mem(bot->GetGUIDLow());
             m->castThisTick = false;
+            // [2026-11-25] 进战斗或准备开怪时立即站起，由核心取消食物、饮水光环。
+            if ((bot->IsInCombat() || PartyInCombat(bot, false) || PullBlocksRecovery(bot))
+                && !bot->IsStandState())
+                ai::StopFoodDrink(bot);
             // [2026-10-31 站长口径] Hold 只活一个 tick：本 tick 重新决定。
             //   上一 tick 的标记要一直留到引擎读（引擎的让位判断发生在 Tick 返回之后），所以在这里清、不在返回前清。
             m->holdThisTick = false;
