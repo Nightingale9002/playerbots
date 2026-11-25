@@ -1600,9 +1600,49 @@ namespace
     //     `Player::Update` 的挥砍入口就是 `if (hasUnitState(UNIT_STAT_MELEE_ATTACKING))`，
     //     宠物走 `UnitAI::DoMeleeAttackIfReady()` 的同一判据 ⇒ 挥砍停住、`m_attacking` 保留，
     //     威胁表/目标/战斗状态全都不动。
-    //   · 普通/引导/自动射击：敌对单位目标，或无单位/自身目标的负面法术才打断。
+    //   · 普通/引导/自动射击：打断敌对输出，保留无伤害的控制读条。
     //     友方治疗、正面增益与治疗引导保持；保留victim供放行后恢复。
     // ==========================================================================
+    static bool IsNonDamagingControl(SpellEntry const* spell)
+    {
+        bool control = spell->Mechanic == MECHANIC_BANISH;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!spell->Effect[i])
+                continue;
+            SpellEffectIndex const index = SpellEffectIndex(i);
+            // Check the whole spell, not just its control effect. The native
+            // damage predicate excludes power burn; trigger effects may deal
+            // damage through another spell and cannot receive this exemption.
+            if (IsSpellEffectDamage(*spell, index)
+                || spell->Effect[i] == SPELL_EFFECT_POWER_BURN
+                || spell->EffectApplyAuraName[i] == SPELL_AURA_POWER_BURN_MANA
+                || spell->EffectTriggerSpell[i]
+                || IsSpellEffectTriggerSpell(spell, index)
+                || IsSpellEffectTriggerSpellByAura(spell, index))
+                return false;
+            control |= spell->EffectMechanic[i] == MECHANIC_BANISH
+                || spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST;
+            if (!IsAuraApplyEffect(spell, index))
+                continue;
+            switch (spell->EffectApplyAuraName[i])
+            {
+                case SPELL_AURA_MOD_CONFUSE:
+                case SPELL_AURA_MOD_FEAR:
+                case SPELL_AURA_MOD_STUN:
+                case SPELL_AURA_MOD_CHARM:
+                case SPELL_AURA_MOD_POSSESS:
+                case SPELL_AURA_MOD_SILENCE:
+                case SPELL_AURA_MOD_PACIFY_SILENCE:
+                    control = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return control;
+    }
+
     static bool SuspendUnitOffense(Unit* u)
     {
         if (!u || !u->IsAlive())
@@ -1637,6 +1677,8 @@ namespace
             bool const harmfulArea = (!castTarget || castTarget == u) && !IsPositiveSpell(cur->m_spellInfo);
             if (!hostileTarget && !harmfulArea)
                 continue;                       // Preserve friendly heals, buffs and channels.
+            if (IsNonDamagingControl(cur->m_spellInfo))
+                continue;                       // Let admitted CC finish across threat-hold ticks.
             u->InterruptNonMeleeSpells(false, cur->m_spellInfo->Id);
             did = true;
         }
@@ -6294,7 +6336,7 @@ namespace ai
         }
     }
 
-    // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + 敌对读条，保留目标。
+    // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + 输出读条，保留目标与纯控制。
     //   实现在本文件前半段（匿名 namespace）的 `SuspendUnitOffense()`；这里只负责"本体 + 宠物"。
     bool SuspendOffense(Player* bot)
     {
@@ -22372,7 +22414,11 @@ namespace ai
                     bot->AttackStop();
                     bot->SetSelectionGuid(ObjectGuid());
                     ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
-                    bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+                    // Revoking the damage target must not cancel an admitted
+                    // sheep/fear on the protected mark before MaintainStar runs.
+                    if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                        if (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo))
+                            bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
                     bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                     auto& motion = *bot->GetMotionMaster();
                     motion.StopOwnedBotMovement(MovementOwner::Combat);
