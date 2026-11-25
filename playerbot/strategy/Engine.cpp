@@ -1337,6 +1337,14 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 return false;
 
             Unit* const actionTarget = action->GetTarget();
+            if (ai::dpsfsm::HasPendingEmergencyHeal(ai))
+                if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
+                    if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
+                        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                            if (spell->Effect[effect] == SPELL_EFFECT_DISPEL
+                                || spell->Effect[effect] == SPELL_EFFECT_DISPEL_MECHANIC
+                                || spell->Effect[effect] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)
+                                return false;
             bool interruptAction = false;
             if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
                 if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))

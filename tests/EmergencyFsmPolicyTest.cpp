@@ -1,0 +1,111 @@
+#include "playerbot/strategy/EmergencyFsmPolicy.h"
+#include <cassert>
+#include <iostream>
+#include <set>
+
+using namespace ai::dpsfsm::policy;
+
+static bool Has(EmergencyPlan const& plan, EmergencySkill skill)
+{
+    for (std::size_t i = 0; i < plan.count; ++i)
+        if (plan.skills[i] == skill) return true;
+    return false;
+}
+
+int main()
+{
+    EmergencyInput in;
+    in.inCombat = true;
+    in.role = EmergencyClass::Mage;
+    in.novaPressure = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::FrostNova)); // Full HP, no threat hold.
+    in.novaPressure = false;
+    assert(PlanEmergency(in).count == 0);
+    in.role = EmergencyClass::Rogue;
+    in.meleePressure = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::Evasion)); // Same full-HP rule.
+    in.evasionActive = true;
+    assert(!Has(PlanEmergency(in), EmergencySkill::Evasion));
+
+    // A healthy caster rescues a teammate. Neither self damage nor self aggro
+    // is required, and interrupt control precedes optional threat relief.
+    in = EmergencyInput{};
+    in.inCombat = true;
+    in.partyMeleeDanger = in.fearSafe = in.coilTarget = in.coilRescue = true;
+    in.role = EmergencyClass::Priest;
+    assert(Has(PlanEmergency(in), EmergencySkill::PsychicScream));
+    in.role = EmergencyClass::Warrior;
+    assert(Has(PlanEmergency(in), EmergencySkill::IntimidatingShout));
+    in.role = EmergencyClass::Warlock;
+    assert(Has(PlanEmergency(in), EmergencySkill::DeathCoil));
+    assert(Has(PlanEmergency(in), EmergencySkill::HowlOfTerror));
+    in.partyMeleeDanger = false;
+    in.fearInterrupt = in.coilInterrupt = in.threatHigh = true;
+    assert(PlanEmergency(in).skills[0] == EmergencySkill::DeathCoil);
+    in.role = EmergencyClass::Priest;
+    in.threatRising = true;
+    assert(PlanEmergency(in).skills[0] == EmergencySkill::PsychicScream);
+    in.role = EmergencyClass::Warrior;
+    in.disarmTarget = true;
+    assert(PlanEmergency(in).skills[0] == EmergencySkill::IntimidatingShout);
+    in.fearSafe = false;
+    assert(!Has(PlanEmergency(in), EmergencySkill::IntimidatingShout));
+    assert(Has(PlanEmergency(in), EmergencySkill::Disarm));
+    in.role = EmergencyClass::Priest;
+    in.lowHealth = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::DesperatePrayer));
+
+    // Exhaust all combinations of the planner's independent safety signals:
+    // every class plan stays bounded, unique, and empty outside combat.
+    unsigned plans = 0;
+    for (EmergencyClass role : { EmergencyClass::Other, EmergencyClass::Mage, EmergencyClass::Warrior,
+        EmergencyClass::Priest, EmergencyClass::Warlock, EmergencyClass::Hunter, EmergencyClass::Rogue })
+        for (unsigned mask = 0; mask < (1u << 19); ++mask)
+        {
+            in = EmergencyInput{};
+            in.role = role;
+            bool* flags[] = { &in.inCombat, &in.lowHealth, &in.criticalHealth, &in.evasionActive,
+                &in.underAttack, &in.meleePressure, &in.vanishAllowed, &in.blindSafe,
+                &in.threatRising, &in.threatHigh, &in.predictiveShatter, &in.novaPressure,
+                &in.disarmTarget, &in.fearSafe, &in.coilTarget, &in.partyMeleeDanger,
+                &in.fearInterrupt, &in.coilInterrupt, &in.coilRescue };
+            for (unsigned bit = 0; bit < 19; ++bit) *flags[bit] = (mask & (1u << bit)) != 0;
+            auto const plan = PlanEmergency(in);
+            assert(plan.count <= 6);
+            std::set<EmergencySkill> unique(plan.skills, plan.skills + plan.count);
+            assert(unique.size() == plan.count);
+            assert(in.inCombat || plan.count == 0);
+            ++plans;
+        }
+
+    RescueInput rescue;
+    rescue.differentTarget = rescue.interruptible = rescue.replacementReady = true;
+    rescue.patientHpPct = 10;
+    rescue.patientTtdMs = 1100;
+    rescue.currentTargetTtdMs = 8000;
+    rescue.remainingMs = 2000;
+    rescue.replacementMs = 0; // An available instant shield saves the other patient.
+    assert(ShouldRescueOther(rescue));
+    rescue.replacementMs = 1500; // Flash Heal cannot land before death: retain the cast.
+    assert(!ShouldRescueOther(rescue));
+    rescue.patientTtdMs = 2200; // Flash Heal now has a real rescue window.
+    assert(ShouldRescueOther(rescue));
+    rescue.remainingMs = 200; // Finish an almost-landed useful heal.
+    assert(!ShouldRescueOther(rescue));
+    rescue.remainingMs = 2000;
+    rescue.patientTtdMs = 5000; // Finishing the original cast leaves enough time.
+    assert(!ShouldRescueOther(rescue));
+    rescue.patientTtdMs = 2200;
+    rescue.currentTargetTtdMs = 1000; // Do not abandon the more endangered patient.
+    assert(!ShouldRescueOther(rescue));
+    rescue.currentTargetTtdMs = 8000;
+    rescue.replacementReady = false;
+    assert(!ShouldRescueOther(rescue));
+    rescue.replacementReady = true;
+    rescue.differentTarget = false;
+    assert(!ShouldRescueOther(rescue));
+    rescue.differentTarget = true;
+    rescue.interruptible = false;
+    assert(!ShouldRescueOther(rescue));
+    std::cout << "Emergency policy: " << plans << " plans and rescue timeline boundaries passed\n";
+}

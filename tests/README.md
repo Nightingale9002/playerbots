@@ -1,4 +1,19 @@
-# Boss 移动回归
+# PlayerBots 离线回归
+
+## 职业救急、移动抢占与跨目标抢救
+
+从 PlayerBots 模块根目录运行：
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-pie -no-pie -I. tests/EmergencyFsmPolicyTest.cpp -o /tmp/emergency-policy-test
+/tmp/emergency-policy-test
+python3 tests/EmergencyExecutionTest.py
+```
+
+`EmergencyFsmPolicyTest.cpp` 直接测试生产计划器和抢救时序判据，穷举 3,670,016 个职业/输入组合检查容量、去重和脱战门禁，并覆盖满血冰环/闪避、队友救援和控制打断优先级。
+`EmergencyExecutionTest.py` 逐字提取生产目标扫描、原生施法准入、抢占、救急辅助技能与跨目标治疗函数，以 ASan/UBSan 检查追击/射程/免疫/LOS、队友宠物、单怪防御冰环不受仇恨门阻挡、控制保护、未接战怪保护、可用替代技能才中断、移动不被瞬发夺走、自然迅捷/神恩术后续治疗、治疗引导不因低血无条件取消，以及当前病人更危急或群疗已覆盖时保留原读条。
+
+世界对象、DBC、法术结果和伤害采样均为显式接口桩；这些测试不证明真实技能命中、驱散生效、递减、导航或副本死亡率。完整模块仍需本地 WSL 构建，游戏效果需另行实测。
 
 ## 当前攻击目标接敌移动
 

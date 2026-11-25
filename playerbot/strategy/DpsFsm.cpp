@@ -2895,8 +2895,75 @@ namespace
     //   （Spell::CheckCast 的怒气/射程/朝向/条件都算上）；②失败按 globalCoolDown 退避，别死循环重试。
     // Area admission must inspect the footprint, including enemies omitted from
     // attack candidates because they are sheeped. Never change core damage/CC rules.
+    static float EmergencyRadius(Player* bot, SpellEntry const* spell)
+    {
+        float radius = 0.0f;
+        if (!spell) return radius;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        return radius;
+    }
+
+    static bool EmergencyPartyMember(Player* bot, Unit* unit)
+    {
+        if (!unit || !unit->IsAlive() || !unit->IsInWorld() || !unit->IsInMap(bot)) return false;
+        if (unit == bot || (bot->GetPet() && unit == bot->GetPet())) return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (unit == member || (member->GetPet() && unit == member->GetPet())) return true;
+        return false;
+    }
+
+    static std::set<Unit*> EmergencyEnemies(Player* bot)
+    {
+        std::set<Unit*> enemies;
+        auto add = [&](Unit* member)
+        {
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) return;
+            if (member->GetVictim()) enemies.insert(member->GetVictim());
+            enemies.insert(member->getAttackers().begin(), member->getAttackers().end());
+        };
+        add(bot);
+        add(bot->GetPet());
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource()) { add(member); add(member->GetPet()); }
+        return enemies;
+    }
+
+    static bool EmergencyMeleePursuit(Player* bot, Unit* enemy)
+    {
+        return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive() && enemy->IsInWorld()
+            && enemy->IsInMap(bot) && EmergencyPartyMember(bot, enemy->GetVictim()) && bot->CanAttack(enemy)
+            && enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && !enemy->IsNonMeleeSpellCasted(true)
+            && (enemy->CanReachWithMeleeAttack(enemy->GetVictim())
+                || enemy->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+            && !enemy->GetCombatManager().IsInEvadeMode();
+    }
+
+    static bool EmergencyControlAffects(Player* bot, Unit* enemy, SpellEntry const* spell, AuraType aura)
+    {
+        if (!ai::spelladmission::CanAffect(bot, spell, enemy)) return false;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (spell->EffectApplyAuraName[i] == uint32(aura)
+                && !enemy->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false)) return true;
+        return false;
+    }
+
+    static bool EmergencyNovaPressure(Player* bot, SpellEntry const* spell)
+    {
+        float const radius = EmergencyRadius(bot, spell);
+        for (Unit* enemy : EmergencyEnemies(bot))
+            if (EmergencyMeleePursuit(bot, enemy) && bot->IsWithinDistInMap(enemy, radius)
+                && bot->IsWithinLOSInMap(enemy, true) && !enemy->HasAuraType(SPELL_AURA_MOD_ROOT)
+                && EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_ROOT)) return true;
+        return false;
+    }
+
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
-        bool checkPack = true, Unit* jumpTarget = nullptr)
+        bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false)
     {
         if (!spell) return false;
         if (IsPositiveSpell(spell->Id) || (!jumpTarget && !IsAreaOfEffectSpell(spell))) return true;
@@ -2934,7 +3001,8 @@ namespace
             {
                 if (!damage || !checkPack) return true;
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()) return false;
-                if (!scenario && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
+                if (!scenario && !defensive && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
+                if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return false;
                 if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
@@ -2948,7 +3016,7 @@ namespace
         // start a fight. The complete CC/target/threat scan above still applies.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        if (damage) return chainOpening || hits >= (tankConsecration ? 1u : 2u);
+        if (damage) return chainOpening || hits >= ((tankConsecration || defensive) ? 1u : 2u);
         return false;
     }
 
@@ -3177,6 +3245,66 @@ namespace
     bool TryCastSelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
         return CastChecked(ai, m, s, name, nullptr, s.bot);
+    }
+
+    // Preflight the replacement BEFORE cancelling a useful cast. CheckCast does
+    // not start a spell or spend resources; SpellStart remains authoritative.
+    // Direct native casts preserve the survival movement generator for instants.
+    static bool EmergencySpellReady(PlayerbotAI* ai, Player* bot, uint32 id, Unit* target,
+        bool instantOnly, bool selfArea = false)
+    {
+        SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+        if (!entry || !target || ai::dpsfsm::IsForbiddenRankOneHeal(id) || !Ready(bot, id) || bot->HasGCD(entry)
+            || ai->SkillIssuedThisTick() || IsChanneledSpell(entry)) return false;
+        Spell probe(bot, entry, false);
+        uint32 const castMs = GetSpellCastTime(entry, bot, &probe);
+        if ((instantOnly || bot->IsMoving()) && castMs > 0) return false;
+        if (healingpause::RestoresHealth(entry) && (healingpause::Active(ai)
+            || !ai::bosshealing::Allows(bot, bot, target, entry, EFFECT_MASK_ALL))) return false;
+        if (!ai::dpsfsm::CanStartDamageArea(bot, entry, target)) return false;
+        if (!selfArea)
+        {
+            SpellCastResult result = SPELL_CAST_OK;
+            if (!ai->CanCastSpell(id, target, 0, true, nullptr, false, false, false, &result)
+                && result != SPELL_FAILED_SPELL_IN_PROGRESS) return false;
+        }
+        probe.m_targets.setUnitTarget(target);
+        return probe.CheckCast(true) == SPELL_CAST_OK;
+    }
+
+    static bool EmergencyCast(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name,
+        Unit* target, bool instantOnly = false, bool selfArea = false, bool nativeAction = false)
+    {
+        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        if (!EmergencySpellReady(ai, s.bot, id, target, instantOnly, selfArea)) return false;
+        for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            if (Spell* cast = s.bot->GetCurrentSpell(slot))
+                if (!cast->CanBeInterrupted()) return false;
+        Action* action = nativeAction ? ai->GetAiObjectContext()->GetAction(name) : nullptr;
+        if (nativeAction && (!action || action->GetTarget() != target || !action->isUseful())) return false;
+        if (s.bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            s.bot->InterruptNonMeleeSpells(false);
+            m->healPending.active = m->healPending.opening = false;
+            sLog.outError("[DPSFSM-EMERGENCY] bot=%s action=preempt-for-%s spell=%u", s.bot->GetName(), name, id);
+        }
+        bool acted;
+        if (action)
+        {
+            Event event;
+            acted = action->isPossible() && action->Execute(event) && ai->SkillIssuedThisTick();
+        }
+        else
+        {
+            acted = FsmCast(s.bot, __func__, target, id, uint32(TRIGGERED_NONE)) == SPELL_CAST_OK;
+            if (acted) PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), id);
+        }
+        if (!acted) return false;
+        ++m->castCount;
+        m->lastCastId = id;
+        m->lastOk[id] = time(nullptr);
+        m->castThisTick = true;
+        return true;
     }
 
     // [2026-10-31] **以自己宠物为目标**的施法（恶魔牺牲 18788 就是这样：目标必须是自己的恶魔，
@@ -8741,6 +8869,10 @@ namespace ai
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
         if (!spell) return false;
+        if (bot->getClass() == CLASS_MAGE && bot->GetPlayerbotAI()
+            && spell->Id == SpellId(bot->GetPlayerbotAI(), bot, Mem(bot->GetGUIDLow()), "frost nova", false)
+            && EmergencyNovaPressure(bot, spell))
+            return FsmAreaCanAffect(bot, spell, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), true, nullptr, true);
         if (spell->Id == 27243)
         {
             Snapshot seed;
@@ -12967,7 +13099,7 @@ namespace ai
     // ==========================================================================
     // [2026-11-01 站长口径] **HealCore —— 四治疗共用的一套治疗状态机**
     // --------------------------------------------------------------------------
-    //   状态：Idle → Prep(自身 buff) → Dispel(分配的驱散，最高优先) → Emergency → Tank
+    //   状态：Idle → Emergency → Dispel(分配的普通驱散) → Prep(自身 buff) → Tank
     //         → Raid(团队) → Recover(蓝 < recover_mana 只放最省的)
     //   治疗职业（神圣牧/戒律牧/神圣骑/恢复萨/恢复德）**只差一张配置表**：`HealCfgFor()`。
     //   [2026-11-05 站长口径] 五张表都已填齐：戒律牧是**独立**的 `kHealPriestDisc`
@@ -13149,6 +13281,8 @@ namespace ai
         .tankHotStack = 1,
         .selfHot = "water shield",           // 水盾常驻自己
         .chainHeal = "chain heal",
+        .bigCdInstant = "nature's swiftness",
+        .bigCdHeal = "healing wave",
         .totems = true,
         .hwStack = true,
     };
@@ -13200,6 +13334,23 @@ namespace ai
         if (cls == CLASS_DRUID && spec == Spec::Restoration)
             return &kHealDruidResto;
         return nullptr;
+    }
+
+    static HealCfg const* RescueHealCfgFor(Player* bot, Spec spec)
+    {
+        if (HealCfg const* cfg = HealCfgFor(bot->getClass(), spec)) return cfg;
+        if (PlayerbotAI::IsTank(bot)) return nullptr;
+        // Hybrids may own a rescue talent without being assigned a healing spec.
+        // Native admission still requires the actual learned, usable spell.
+        switch (bot->getClass())
+        {
+            case CLASS_PRIEST: return &kHealPriestHoly;
+            case CLASS_PALADIN: return &kHealPaladinHoly;
+            case CLASS_SHAMAN: return &kHealShamanResto;
+            case CLASS_DRUID:
+                return bot->GetShapeshiftForm() == FORM_NONE ? &kHealDruidResto : nullptr;
+            default: return nullptr;
+        }
     }
 
     // [2026-11-01 站长口径] **光之优雅（圣骑）的剩余时间**。
@@ -13462,7 +13613,8 @@ namespace ai
         // Clear a stale Follow/Chase generator before starting a hard cast;
         // otherwise it can resume movement and cancel the heal immediately.
         SpellEntry const* healEntry = sServerFacade.LookupSpellInfo(id);
-        if (healEntry && GetSpellCastTime(healEntry, s.bot) > 0)
+        std::unique_ptr<Spell> movementProbe(healEntry ? new Spell(s.bot, healEntry, false) : nullptr);
+        if (healEntry && GetSpellCastTime(healEntry, s.bot, movementProbe.get()) > 0)
         {
             MovementGeneratorType const movement = s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == FOLLOW_MOTION_TYPE || movement == CHASE_MOTION_TYPE)
@@ -14849,6 +15001,63 @@ namespace ai
         return heal;
     }
 
+    static bool HealEmergencyCooldown(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        HealTgt const& patient, bool instantOnly = false)
+    {
+        Player* bot = s.bot;
+        if (bot->getClass() == CLASS_PALADIN)
+        {
+            for (char const* name : { cfg->instantHeal, cfg->filler, cfg->bigHeal })
+            {
+                if (!name || !EmergencySpellReady(ai, bot, SpellId(ai, bot, m, name, false), patient.u, instantOnly)) continue;
+                if (ai->HasAura("divine favor", bot))
+                    return HealCastNamed(ai, m, s, name, patient, State::Emergency);
+                if (EmergencyCast(ai, m, s, "divine favor", bot, true)) return true;
+                break;
+            }
+        }
+        if (!cfg->bigCdInstant || !cfg->bigCdHeal) return false;
+        uint32 const buff = SpellId(ai, bot, m, cfg->bigCdInstant, false);
+        uint32 const heal = SpellId(ai, bot, m, cfg->bigCdHeal, false);
+        SpellEntry const* entry = sServerFacade.LookupSpellInfo(heal);
+        if (!buff || !entry || IsForbiddenRankOneHeal(heal)) return false;
+        if (bot->HasAura(buff))
+        {
+            if (!HealCastNamed(ai, m, s, cfg->bigCdHeal, patient, State::Emergency)) return false;
+            if (cfg->hotModel)
+            {
+                ++m->hotNsUsed;
+                m->hotTgt = patient.u->GetGUIDLow();
+            }
+            return true;
+        }
+        float const ttd = patient.rate > 0.5f ? float(patient.hp) / patient.rate : 1.0e9f;
+        if ((patient.hpPct >= TP(m, "hot_ns_hp", 20.0) && ttd >= 3.0f)
+            || !Ready(bot, buff) || !Ready(bot, heal) || bot->HasGCD(entry)
+            || Spell::CalculatePowerCost(entry, bot) > bot->GetPower(POWER_MANA)
+            || !bot->IsWithinLOSInMap(patient.u, true)
+            || !bot->IsWithinDistInMap(patient.u, GetSpellMaxRange(sSpellRangeStore.LookupEntry(entry->rangeIndex)))
+            || !ai::bosshealing::Allows(bot, bot, patient.u, entry, EFFECT_MASK_ALL)
+            || healingpause::Active(ai)) return false;
+        // TBC Tree of Life cannot cast Healing Touch. Leave it only for a
+        // learned, ready and affordable NS heal; never strip a fighting bear.
+        if (cfg->formId && bot->GetShapeshiftForm() == cfg->formId)
+        {
+            for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                if (Spell* current = bot->GetCurrentSpell(slot))
+                    if (!current->CanBeInterrupted()) return false;
+            bot->InterruptNonMeleeSpells(false);
+            m->healPending.active = m->healPending.opening = false;
+            bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+            m->castThisTick = true;
+            m->state = State::Emergency;
+            return true;
+        }
+        return EmergencyCast(ai, m, s, cfg->bigCdInstant, bot, true);
+    }
+
+    static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct);
+
     static ai::dpsfsm::TickResult TickHealHot(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                                               std::vector<HealTgt> const& list, uint32 now)
     {
@@ -14858,20 +15067,18 @@ namespace ai
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
         double const emergencyHp = TP(m, "emergency_hp", 35.0);
-        double const nsHp = TP(m, "hot_ns_hp", 20.0);
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
         double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
         double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);
 
         // 最危险的目标（救急用）
-        HealTgt const* lowest = nullptr;
-        for (HealTgt const& h : list)
-            if (!lowest || h.hpPct < lowest->hpPct)
-                lowest = &h;
+        float projectedPct;
+        HealTgt const* lowest = HealLowestProjected(list, projectedPct);
+        bool const emergency = lowest && projectedPct < emergencyHp;
 
         // ---- ① 激活（给自己，约 15% 就开；放在最前面：它是回蓝，不占治疗节奏）----
-        if (cfg->selfDraw && role != 3 && s.power < TP(m, "innervate_mana", 15.0)
+        if (!emergency && cfg->selfDraw && role != 3 && s.power < TP(m, "innervate_mana", 15.0)
             && TargetAuraRemain(ai, bot, m, cfg->selfDraw, bot) <= 0)
         {
             if (TryCastSelf(ai, m, s, cfg->selfDraw))
@@ -14880,8 +15087,6 @@ namespace ai
                 return TickResult::Acted;
             }
         }
-
-        bool const emergency = (lowest && lowest->hpPct < emergencyHp);
 
         // ---- ② 第一层：坦克"三花"不断档（最高优先，只关心花的计时器）----
         //   ⚠ 唯一的例外：**有人在救急线以下时把这一手让给救急**（救急是瞬发牌，晚一个 GCD
@@ -14943,30 +15148,7 @@ namespace ai
                 }
             }
             // ③-b 自然迅捷 + 治疗之触：真正的最后一口气。树形态**放不了治疗之触** ⇒ 先切出去。
-            if (t.hpPct < nsHp && cfg->bigCdInstant && cfg->bigCdHeal)
-            {
-                if (cfg->form && cfg->formId && bot->GetShapeshiftForm() == cfg->formId)
-                {
-                    bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
-                    m->castThisTick = true;
-                    m->state = State::Emergency;
-                    return TickResult::Acted;      // 切形态不占 GCD，下一 tick 接着放
-                }
-                if (AuraStacks(ai, bot, m, cfg->bigCdInstant, bot) == 0)
-                {
-                    if (TryCastSelf(ai, m, s, cfg->bigCdInstant))
-                    {
-                        m->state = State::Emergency;
-                        return TickResult::Acted;
-                    }
-                }
-                else if (HealCastNamed(ai, m, s, cfg->bigCdHeal, t, State::Emergency))
-                {
-                    ++m->hotNsUsed;
-                    m->hotTgt = t.u->GetGUIDLow();
-                    return TickResult::Acted;
-                }
-            }
+            if (HealEmergencyCooldown(ai, m, s, cfg, t)) return TickResult::Acted;
             // ③-c 没有可兑现的 HoT：先把 HoT 铺上去（回春优先），让下一跳先顶着
             if (TargetAuraRemain(ai, bot, m, cfg->renew, t.u) <= 0
                 && HealCastNamed(ai, m, s, cfg->renew, t, State::Emergency))
@@ -15135,20 +15317,96 @@ namespace ai
         return true;
     }
 
+    static bool HealCastCovers(Player* bot, Spell* cast, Unit* patient)
+    {
+        if (!cast || !cast->m_spellInfo || !PlayerbotAI::IsHealSpell(cast->m_spellInfo)) return false;
+        if (cast->m_targets.getUnitTarget() == patient) return true;
+        SpellEntry const* entry = cast->m_spellInfo;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (entry->Effect[i] != SPELL_EFFECT_HEAL && entry->EffectApplyAuraName[i] != SPELL_AURA_PERIODIC_HEAL) continue;
+            UnitList recipients;
+            if (entry->EffectImplicitTargetA[i] == TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE)
+                ai::healcast::PartyTargets(bot, entry, ai::healcast::PartyRadius(bot, entry, SpellEffectIndex(i)), recipients);
+            else if (entry->EffectImplicitTargetA[i] == TARGET_UNIT_FRIEND_CHAIN_HEAL)
+                ai::healcast::ChainTargets(bot, entry, SpellEffectIndex(i), cast->m_targets.getUnitTarget(), recipients);
+            else if (entry->EffectImplicitTargetA[i] == TARGET_UNIT_CASTER) recipients.push_back(bot);
+            if (std::find(recipients.begin(), recipients.end(), patient) != recipients.end()) return true;
+        }
+        return false;
+    }
+
+    static bool HealRescueOther(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt> const& patients)
+    {
+        if (!cfg || healingpause::Active(ai) || ai->SkillIssuedThisTick()
+            || !partypos::SafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY())) return false;
+        Spell* current = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        CurrentSpellTypes slot = CURRENT_GENERIC_SPELL;
+        if (!current) { current = s.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL); slot = CURRENT_CHANNELED_SPELL; }
+        if (!current || !current->m_spellInfo || !current->CanBeInterrupted() || current->GetCastedTime() <= 250) return false;
+        float currentTtd = 1.0e9f;
+        for (HealTgt const& patient : patients)
+            if (HealCastCovers(s.bot, current, patient.u) && patient.rate > 0.5f)
+                currentTtd = std::min(currentTtd, float(patient.hp) * 1000.0f / patient.rate);
+        HealTgt const* selected = nullptr;
+        char const* selectedSpell = nullptr;
+        float bestTtd = 1.0e9f;
+        uint32 const remaining = current->GetCastedTime();
+        for (HealTgt const& patient : patients)
+        {
+            if (patient.hpPct >= TP(m, "emergency_hp", 35.0) || patient.rate <= 0.5f
+                || HealCastCovers(s.bot, current, patient.u)) continue;
+            float const ttd = float(patient.hp) * 1000.0f / patient.rate;
+            for (char const* name : { cfg->shield, cfg->flashHeal, cfg->instantHeal, cfg->finisher,
+                cfg->bigCdHeal, cfg->filler, cfg->hotFill, cfg->bigHeal })
+            {
+                if (!name) continue;
+                uint32 const id = SpellId(ai, s.bot, m, name, false);
+                if (!EmergencySpellReady(ai, s.bot, id, patient.u, false)) continue;
+                SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+                Spell probe(s.bot, entry, false);
+                policy::RescueInput in;
+                in.differentTarget = true;
+                in.interruptible = true;
+                in.replacementReady = true;
+                in.patientHpPct = patient.hpPct;
+                in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
+                in.patientTtdMs = ttd;
+                in.currentTargetTtdMs = currentTtd;
+                in.remainingMs = remaining;
+                in.replacementMs = GetSpellCastTime(entry, s.bot, &probe);
+                if (policy::ShouldRescueOther(in) && ttd < bestTtd)
+                { selected = &patient; selectedSpell = name; bestTtd = ttd; }
+            }
+        }
+        if (!selected) return false;
+        uint32 const previous = current->m_spellInfo->Id;
+        s.bot->InterruptSpell(slot, false);
+        m->healPending.active = m->healPending.opening = false;
+        s.casting = false;
+        bool const acted = HealCastNamed(ai, m, s, selectedSpell, *selected, State::Emergency);
+        sLog.outError("[DPSFSM-HEAL-RESCUE] bot=%s previous=%u remaining=%u target=%u hp=%.1f ttd=%.0f replacement=%s result=%u",
+            s.bot->GetName(), previous, remaining, selected->u->GetGUIDLow(), selected->hpPct, bestTtd, selectedSpell, uint32(acted));
+        return true; // Cancellation itself owns this tick even if the native start raced.
+    }
+
     bool CheckHealCast(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
-        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!cast || !cast->m_spellInfo || !PlayerbotAI::IsHealSpell(cast->m_spellInfo)
-            || cast->getState() != SPELL_STATE_CASTING
-            || !cast->GetCastedTime() || cast->GetCastedTime() > 500) return false;
-        HealCfg const* cfg = HealCfgFor(bot->getClass(), m->spec);
+        if (!OwnsMaintenance(ai) || !bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        HealCfg const* cfg = RescueHealCfgFor(bot, m->spec);
+        if (!cfg) return false;
         Snapshot s;
         s.bot = bot;
         std::vector<HealTgt> patients;
         HealCollectTargets(ai, m, s, patients, true);
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore { BotMem* mem; bool value; ~Restore() { mem->insideFsm = value; } } restore{m, previous};
+        if (HealRescueOther(ai, m, s, cfg, patients)) return true;
         return HealCancelRedundantCast(ai, m, s, cfg, patients);
     }
 
@@ -15256,8 +15514,7 @@ namespace ai
         //   奶德的三花预铺依赖 `HealCollectTargets()` 把该坦克标成 h.tank。
         bool const opening = HealOpeningActive(ai, m, s.bot);
 
-        // Collect once, then give dispels the first available cast before any
-        // encounter top-up, emergency heal, HoT maintenance or role-specific work.
+        // Collect once. Emergency healing precedes ordinary dispels and upkeep.
         bool const disc = cfg->disc;
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
@@ -15266,6 +15523,7 @@ namespace ai
         HealLogHps(m, s, now);
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
+        if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
 
         if (role != 3)
             if (Creature* boss = ai::akilzon::ActiveBoss(s.bot))
@@ -15290,10 +15548,6 @@ namespace ai
                     break;
                 }
 
-        // Finish an existing cast; on the next available cast, dispel first.
-        // Native silence, stun, range and GCD checks remain in CastChecked.
-        if (!s.casting && HealTryDispel(ai, m, s, cfg, list))
-            return TickResult::Acted;
         if (s.bot->getClass() == CLASS_PRIEST && !s.casting && s.power <= 40.0f)
         {
             float projectedPct;
@@ -15302,9 +15556,6 @@ namespace ai
                 && TryPriestShadowfiend(ai, m, s))
                 return TickResult::Acted;
         }
-        if (role == 3 && !s.casting)
-            return TickResult::Decline;
-
         if (disc && role != 3 && !s.casting)
         {
             if (HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
@@ -15360,8 +15611,9 @@ namespace ai
         bool const emergencyPending = lowest && lowestProjectedPct < emergencyHp;
 
         // Direct-heal specs get an immediate emergency action before dispel or upkeep.
-        if (role != 3 && !cfg->hotModel && emergencyPending)
+        if (!cfg->hotModel && emergencyPending)
         {
+            if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)) return TickResult::Acted;
             if (role != 1)
             {
                 if (cfg->emergencyA && CastChecked(ai, m, s, cfg->emergencyA, lowest->u))
@@ -15394,7 +15646,18 @@ namespace ai
             && HealOpeningPrecast(ai, m, s, cfg, now))
             return TickResult::Acted;
 
-        // HoT work follows the shared high-priority dispel check.
+        if (cfg->hotModel && emergencyPending)
+        {
+            TickResult const hotResult = TickHealHot(ai, m, s, cfg, list, now);
+            if (hotResult != TickResult::Decline) return hotResult;
+        }
+        // Do not spend the rescue GCD on an unrelated ordinary dispel, even
+        // when the emergency heal is momentarily unavailable. A Boss strategy
+        // prefix alone does not mark a dispel as life-saving.
+        if (emergencyPending) return HoldWait(m, "heal emergency");
+        if (HealTryDispel(ai, m, s, cfg, list)) return TickResult::Acted;
+        if (role == 3) return TickResult::Decline;
+
         if (cfg->hotModel)
         {
             TickResult const hotResult = TickHealHot(ai, m, s, cfg, list, now);
@@ -19703,30 +19966,42 @@ namespace ai
         return true;
     }
 
-    static bool ExecuteEmergencySelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
+    static bool EmergencyFearSafe(PlayerbotAI* ai, Player* bot, SpellEntry const* spell, char const* name)
     {
-        uint32 const id = SpellId(ai, s.bot, m, name, false);
-        if (ai->SkillIssuedThisTick() || !Ready(s.bot, id)) return false;
-        Action* action = ai->GetAiObjectContext()->GetAction(name);
-        if (!action || action->GetTarget() != s.bot || !action->isUseful() || !action->isPossible()) return false;
-        Event event;
-        if (!action->Execute(event) || !ai->SkillIssuedThisTick()) return false;
-        ++m->castCount;
-        m->lastCastId = id;
-        m->lastOk[id] = time(nullptr);
-        m->castThisTick = true;
-        return true;
+        float const radius = EmergencyRadius(bot, spell);
+        if (radius <= 0.0f) return false;
+        std::list<Unit*> units;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius + 5.0f);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+        Cell::VisitAllObjects(bot, searcher, radius + 5.0f);
+        bool useful = false;
+        for (Unit* enemy : units)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)
+                || !bot->IsWithinDistInMap(enemy, radius) || !bot->IsWithinLOSInMap(enemy, true)
+                || !EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_FEAR)) continue;
+            bool const interrupt = ai->IsInterruptableSpellCasting(enemy, name);
+            if (enemy->HasBreakableByDamageCrowdControlAura()
+                || !partypos::EngagedByParty(bot, enemy)) return false;
+            // A fear that stops a live cast is useful even on the party's focus
+            // or a dotted enemy. For lasting rescue, retain the no-DoT guard.
+            if (!interrupt && (enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)
+                || enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+                || enemy->HasAuraType(SPELL_AURA_PERIODIC_LEECH))) return false;
+            if (EmergencyMeleePursuit(bot, enemy) || interrupt) useful = true;
+        }
+        return useful;
     }
 
-    static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot, bool instantOnly = false)
     {
         using namespace ai::dpsfsm::policy;
         EmergencyInput in;
         switch (bot->getClass())
         {
-            case CLASS_PRIEST:
-                if (m->spec != Spec::Shadow) return false;
-                in.role = EmergencyClass::Priest; break;
+            case CLASS_MAGE: in.role = EmergencyClass::Mage; break;
+            case CLASS_WARRIOR: in.role = EmergencyClass::Warrior; break;
+            case CLASS_PRIEST: in.role = EmergencyClass::Priest; break;
             case CLASS_WARLOCK: in.role = EmergencyClass::Warlock; break;
             case CLASS_HUNTER: in.role = EmergencyClass::Hunter; break;
             case CLASS_ROGUE: in.role = EmergencyClass::Rogue; break;
@@ -19737,8 +20012,7 @@ namespace ai
             m->engagedAt = 0;
             m->shatterUsed = false;
         }
-        if (PlayerbotAI::IsTank(bot) || !bot->IsInCombat() || ai->SkillIssuedThisTick()
-            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        if (!bot->IsInCombat() || ai->SkillIssuedThisTick()) return false;
         in.inCombat = true;
         in.lowHealth = bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
         in.criticalHealth = bot->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth;
@@ -19758,6 +20032,16 @@ namespace ai
         in.vanishAllowed = !tanks.empty();
         Unit* reliefTarget = nullptr;
         Unit* blindTarget = nullptr;
+        Unit* disarmTarget = nullptr;
+        Unit* coilTarget = nullptr;
+        Unit* fearTarget = nullptr;
+        uint32 const nova = in.role == EmergencyClass::Mage ? SpellId(ai, bot, m, "frost nova", false) : 0;
+        uint32 const disarm = in.role == EmergencyClass::Warrior ? SpellId(ai, bot, m, "disarm", false) : 0;
+        in.novaPressure = nova && EmergencyNovaPressure(bot, sServerFacade.LookupSpellInfo(nova));
+        char const* const fearName = in.role == EmergencyClass::Warrior ? "intimidating shout"
+            : in.role == EmergencyClass::Priest ? "psychic scream" : "howl of terror";
+        uint32 const fear = (in.role == EmergencyClass::Warrior || in.role == EmergencyClass::Priest
+            || in.role == EmergencyClass::Warlock) ? SpellId(ai, bot, m, fearName, false) : 0;
         float reliefRatio = 0.0f;
         bool reliefHigh = false;
         float reliefMine = 0.0f, reliefTank = 0.0f;
@@ -19767,9 +20051,54 @@ namespace ai
             if (enemy->GetVictim() == bot)
             {
                 in.underAttack = true;
-                in.meleePressure = in.meleePressure || enemy->CanReachWithMeleeAttack(bot);
+                in.meleePressure = in.meleePressure || (EmergencyMeleePursuit(bot, enemy) && enemy->CanReachWithMeleeAttack(bot));
                 if (in.role == EmergencyClass::Rogue && in.lowHealth && !blindTarget && EmergencyBlindSafe(bot, enemy)) blindTarget = enemy;
             }
+            bool const partyVictim = EmergencyPartyMember(bot, enemy->GetVictim());
+            bool const partyDanger = partyVictim && EmergencyMeleePursuit(bot, enemy)
+                && enemy->GetVictim()->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
+            bool fearInterrupt = fear && ai->IsInterruptableSpellCasting(enemy, fearName);
+            if (fearInterrupt)
+            {
+                Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (!cast) cast = enemy->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                SpellEntry const* entry = sServerFacade.LookupSpellInfo(fear);
+                Spell probe(bot, entry, false);
+                fearInterrupt = cast && GetSpellCastTime(entry, bot, &probe) < cast->GetCastedTime();
+            }
+            if (fear && (partyVictim || fearInterrupt) && bot->IsWithinLOSInMap(enemy, true)
+                && bot->IsWithinDistInMap(enemy, EmergencyRadius(bot, sServerFacade.LookupSpellInfo(fear)))
+                && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(fear), SPELL_AURA_MOD_FEAR))
+            {
+                Unit* const target = in.role == EmergencyClass::Warrior ? enemy : bot;
+                bool const ready = EmergencySpellReady(ai, bot, fear, target, instantOnly, target == bot);
+                if (ready)
+                {
+                    if (!fearTarget || fearInterrupt) fearTarget = enemy;
+                    in.fearInterrupt = in.fearInterrupt || fearInterrupt;
+                    in.partyMeleeDanger = in.partyMeleeDanger || partyDanger;
+                }
+            }
+            if (in.role == EmergencyClass::Warlock && (partyVictim || enemy->IsNonMeleeSpellCasted(false, false, true))
+                && !enemy->HasBreakableByDamageCrowdControlAura())
+            {
+                bool const interrupt = ai->IsInterruptableSpellCasting(enemy, "death coil");
+                uint32 const id = SpellId(ai, bot, m, "death coil", false);
+                if ((partyDanger || (in.lowHealth && enemy->GetVictim() == bot) || interrupt)
+                    && EmergencySpellReady(ai, bot, id, enemy, instantOnly))
+                {
+                    if (!coilTarget || interrupt) coilTarget = enemy;
+                    in.coilInterrupt = in.coilInterrupt || interrupt;
+                    in.coilRescue = in.coilRescue || partyDanger;
+                }
+            }
+            if (disarm && !disarmTarget
+                && enemy->GetTypeId() == TYPEID_UNIT && enemy->GetVictim()
+                && bot->IsFriend(enemy->GetVictim()) && TankRescueMelee(enemy, enemy->GetVictim())
+                && bot->CanReachWithMeleeAttack(enemy) && !enemy->HasAuraType(SPELL_AURA_MOD_DISARM)
+                && !enemy->HasBreakableByDamageCrowdControlAura()
+                && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(disarm), SPELL_AURA_MOD_DISARM))
+                disarmTarget = enemy;
             if (!AttackAction::ShouldControlThreat(ai, bot, enemy)) return;
             float tankThreat = 0.0f;
             for (Player* tank : tanks) tankThreat = std::max(tankThreat, enemy->getThreatManager().getThreat(tank));
@@ -19785,10 +20114,13 @@ namespace ai
                 reliefTarget = enemy; reliefRatio = ratio; reliefHigh = high; reliefMine = mine; reliefTank = tankThreat;
             }
         };
-        observe(bot->GetVictim());
-        for (Unit* enemy : bot->getAttackers())
-            if (enemy != bot->GetVictim()) observe(enemy);
+        for (Unit* enemy : EmergencyEnemies(bot)) observe(enemy);
         in.blindSafe = blindTarget != nullptr;
+        in.disarmTarget = disarmTarget != nullptr;
+        in.coilTarget = coilTarget != nullptr;
+        in.fearSafe = fearTarget && fear
+            && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger || in.fearInterrupt)
+            && EmergencyFearSafe(ai, bot, sServerFacade.LookupSpellInfo(fear), fearName);
         in.threatRising = in.threatHigh || (reliefTarget && reliefRatio >= float(TP(m, "threat_throttle", 0.80)));
         if (in.role == EmergencyClass::Priest && TP(m, "fade_throttle", 1.0) < 1.0) in.threatRising = false;
 
@@ -19825,6 +20157,13 @@ namespace ai
             switch (skill)
             {
                 case EmergencySkill::Evasion: name = "evasion"; break;
+                case EmergencySkill::FrostNova: name = "frost nova"; break;
+                case EmergencySkill::Disarm: name = "disarm"; break;
+                case EmergencySkill::IntimidatingShout: name = "intimidating shout"; break;
+                case EmergencySkill::DesperatePrayer: name = "desperate prayer"; break;
+                case EmergencySkill::PsychicScream: name = "psychic scream"; break;
+                case EmergencySkill::DeathCoil: name = "death coil"; break;
+                case EmergencySkill::HowlOfTerror: name = "howl of terror"; break;
                 case EmergencySkill::Vanish: name = "vanish"; break;
                 case EmergencySkill::Fade: name = "fade"; break;
                 case EmergencySkill::Soulshatter: name = "soulshatter"; break;
@@ -19833,18 +20172,42 @@ namespace ai
                 // instead receive the enemy whose threat is being reduced.
                 case EmergencySkill::Feint:
                     name = "feint";
-                    acted = reliefTarget && CastChecked(ai, m, s, name, reliefTarget);
                     break;
                 case EmergencySkill::Blind:
                     name = "blind";
-                    acted = blindTarget && CastChecked(ai, m, s, name, blindTarget);
                     break;
             }
-            if (skill != EmergencySkill::Feint && skill != EmergencySkill::Blind)
-                acted = ExecuteEmergencySelf(ai, m, s, name);
+            Unit* target = bot;
+            if (skill == EmergencySkill::Feint) target = reliefTarget;
+            if (skill == EmergencySkill::Blind) target = blindTarget;
+            if (skill == EmergencySkill::DeathCoil) target = coilTarget;
+            if (skill == EmergencySkill::IntimidatingShout) target = fearTarget;
+            if (skill == EmergencySkill::Disarm)
+            {
+                target = disarmTarget;
+                uint32 const id = SpellId(ai, bot, m, name, false);
+                SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+                if (!target || !entry || !EmergencyControlAffects(bot, target, entry, SPELL_AURA_MOD_DISARM)) continue;
+                // Disarm's native TBC prerequisite is defensive stance. Do not
+                // burn a stance change for an unavailable or unaffordable disarm.
+                if (bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE)
+                {
+                    if (!Ready(bot, id) || Spell::CalculatePowerCost(entry, bot) > bot->GetPower(POWER_RAGE)) continue;
+                    if (EmergencyCast(ai, m, s, "defensive stance", bot, true)) return true;
+                    continue;
+                }
+            }
+            bool const selfArea = skill == EmergencySkill::FrostNova || skill == EmergencySkill::PsychicScream
+                || skill == EmergencySkill::HowlOfTerror;
+            bool const action = skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath;
+            bool const relief = skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
+                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Feint;
+            if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
+                && !(in.lowHealth && in.underAttack)) continue;
+            acted = target && EmergencyCast(ai, m, s, name, target, instantOnly, selfArea, action);
             if (!acted) continue;
-            m->state = (skill == EmergencySkill::Evasion || skill == EmergencySkill::Vanish || skill == EmergencySkill::Blind)
-                ? State::Survival : State::ThreatRelief;
+            m->state = (skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
+                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Feint) ? State::ThreatRelief : State::Survival;
             if (skill == EmergencySkill::Soulshatter) m->shatterUsed = true;
             if (skill == EmergencySkill::FeignDeath) m->emergencyFeignSpell = m->lastCastId;
             if (skill == EmergencySkill::Vanish) m->emergencyVanished = true;
@@ -20906,7 +21269,7 @@ namespace ai
 
     static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (bot->getClass() != CLASS_SHAMAN || !bot->IsInCombat() || healingpause::Active(ai)) return false;
+        if (!bot->IsInCombat() || ai->SkillIssuedThisTick()) return false;
         // The outer survival hook is still an FSM decision. Keep its instant
         // protection on the same native cast/budget path without releasing movement.
         bool const previous = m->insideFsm;
@@ -20915,9 +21278,61 @@ namespace ai
         Snapshot support;
         support.bot = bot;
         support.target = bot->GetVictim();
+        support.selfHp = bot->GetHealthPercent();
+        support.power = bot->GetMaxPower(POWER_MANA)
+            ? 100.0f * float(bot->GetPower(POWER_MANA)) / float(bot->GetMaxPower(POWER_MANA)) : 0.0f;
         uint32 const now = WorldTimer::getMSTime();
+        // Existing tank mitigation also needs to run before cast-time sleeps.
+        bool dying = support.selfHp <= TP(m, "tank_surv_emerg", 20.0);
+        if (PlayerbotAI::IsTank(bot))
+        {
+            TankSampleTaken(m, bot, now ? now : 1);
+            dying = dying || (m->tankDmgRate > 0.0f
+                && float(bot->GetHealth()) - m->tankDmgRate * TP(m, "tank_surv_window", 4.0)
+                    <= float(bot->GetMaxHealth()) * TP(m, "tank_surv_floor", 35.0) / 100.0);
+        }
+        std::vector<char const*> protection;
+        if (dying && bot->getClass() == CLASS_WARRIOR) protection = { "shield wall", "last stand" };
+        if (dying && bot->getClass() == CLASS_DRUID && TankIsBearForm(bot)) protection = { "frenzied regeneration" };
+        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE) protection = { "ice barrier" };
+        if (support.selfHp < 35.0f && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
+        if (support.selfHp < 35.0f && bot->getClass() == CLASS_DRUID && !TankIsBearForm(bot)) protection = { "barkskin" };
+        if (support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
+            && TP(m, "tank_loh", 1.0) >= 1.0) protection = { "lay on hands" };
+        for (char const* name : protection)
+            if (!ai->HasAura(name, bot) && EmergencyCast(ai, m, support, name, bot, true))
+            {
+                m->state = State::Survival;
+                sLog.outError("[DPSFSM-EMERGENCY] bot=%s action=%s spell=%u hp=%.0f",
+                    bot->GetName(), name, m->lastCastId, support.selfHp);
+                return true;
+            }
+        if (TickEmergencySkills(ai, m, bot, true)) return true;
+        HealCfg const* cfg = RescueHealCfgFor(bot, m->spec);
+        if (cfg && !healingpause::Active(ai))
+        {
+            std::vector<HealTgt> patients;
+            HealCollectTargets(ai, m, support, patients, true);
+            float projected;
+            HealTgt const* patient = HealLowestProjected(patients, projected);
+            if (patient && projected < TP(m, "emergency_hp", 35.0))
+            {
+                if (HealEmergencyCooldown(ai, m, support, cfg, *patient, true)) return true;
+                for (char const* name : { cfg->emergencyA, cfg->emergencyB, cfg->shield, cfg->flashHeal, cfg->instantHeal })
+                    if (name && EmergencySpellReady(ai, bot, SpellId(ai, bot, m, name, false), patient->u, true)
+                        && EmergencyCast(ai, m, support, name, patient->u, true)) return true;
+            }
+        }
+        if (bot->getClass() != CLASS_SHAMAN || healingpause::Active(ai)) return false;
         if (ShTickEncounterPoison(ai, m, support, now ? now : 1)) return true;
         return ShTickGroundingProtection(ai, m, support, now ? now : 1);
+    }
+
+    bool TickEmergencyInstants(PlayerbotAI* ai)
+    {
+        if (!OwnsMaintenance(ai)) return false;
+        Player* bot = ai->GetBot();
+        return TickSurvivalInstants(ai, Mem(bot->GetGUIDLow()), bot);
     }
 
     static bool TrackedConePathSafe(Player* bot, Unit* boss, Movement::PointsArray const& path, encounterstrategy::Rule const& rule)
@@ -21518,7 +21933,7 @@ namespace ai
         BotMem* m = Mem(bot->GetGUIDLow());
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
         if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
-        if (!ai->CanMove()) return false;
+        if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a
         // live aura hazard, and a cast cannot freeze a bot inside it.
@@ -21672,6 +22087,7 @@ namespace ai
                     if (evade.isPossible() && evade.Execute(evadeEvent))
                     {
                         bot->InterruptNonMeleeSpells(false);
+                        TickSurvivalInstants(ai, m, bot);
                         m->holdThisTick = true;
                         return true;
                     }
@@ -21679,7 +22095,7 @@ namespace ai
             }
         }
 
-        return false;
+        return TickSurvivalInstants(ai, m, bot);
     }
 
     static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot)
@@ -21872,7 +22288,10 @@ namespace ai
             why = "target-gone";
         else if (aurahazard::Active(bot) || partypos::CastCoverActive(bot))
             why = "in-hazard";
-        else if (PlayerbotAI::IsHeal(bot) && HasPendingEmergencyHeal(ai))
+        // Healing channels use the ready-replacement check in CheckHealCast().
+        // A low-health recipient alone must not cancel a heal already covering it.
+        else if (PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsHealSpell(ch->m_spellInfo)
+            && HasPendingEmergencyHeal(ai))
             why = "emergency-heal";
         else if (tgt && tgt != bot && bot->CanAttack(tgt) && AttackAction::WaitingForTankThreat(ai, bot, tgt))
             why = "threat-gate";

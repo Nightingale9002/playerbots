@@ -324,6 +324,8 @@ namespace ai
         // even while the FSM is waiting on recovery, GCD or movement.
         // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
         bool TickSurvival(PlayerbotAI* ai);
+        // Instant self/party rescue while an encounter retains movement ownership.
+        bool TickEmergencyInstants(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);
         bool KeepTankFacing(Player* bot, Unit* target);
 
@@ -342,7 +344,7 @@ namespace ai
         //   开场预读必须在落地前由 FSM 自己决定取消，不能让旧触发器提前掐掉。
         bool OwnsCurrentHealCast(Player* bot);
         bool IsOpeningHealCast(Player* bot);
-        // Runs before AI cast waits; true only when an active heal was cancelled.
+        // Runs before AI cast waits; cancels waste or switches to a dying patient.
         bool CheckHealCast(PlayerbotAI* ai);
         // Rank one of a spell with higher ranks; single-rank heals remain usable.
         bool IsForbiddenRankOneHeal(uint32 spellId);

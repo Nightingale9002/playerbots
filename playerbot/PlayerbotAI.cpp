@@ -1098,11 +1098,19 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         {
             ai::MoveToPartySlotAction move(this);
             Event event;
-            if ((bot->GetMapId() == 568 || move.isPossible()) && move.Execute(event)) return;
+            if ((bot->GetMapId() == 568 || move.isPossible()) && move.Execute(event))
+            {
+                if (dpsfsm::TickEmergencyInstants(this)) ResetAIInternalUpdateDelay();
+                return;
+            }
         }
     }
-    if (dpsfsm::TickSurvival(this)
-        || (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this)))
+    if (dpsfsm::TickSurvival(this))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
+    if (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this))
         return;
 
     if (bot->IsInWorld()
@@ -7561,12 +7569,14 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
     {
         // Only the effect that can stop this cast must land. Damage or other
         // secondary-effect immunity must not hide a usable interrupt/stun.
-        bool const stun = spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
-            && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN;
+        bool const control = spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
+            && (spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN
+                || spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_FEAR
+                || spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_CONFUSE);
         bool const interrupt = spellInfo->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
             || (spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
                 && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE);
-        if (!stun && !(interrupt && target->IsInterruptible()))
+        if (!control && !(interrupt && target->IsInterruptible()))
             continue;
 
         if (!target->IsImmuneToSpell(spellInfo, false, (1 << SpellEffectIndex(i)), bot)
