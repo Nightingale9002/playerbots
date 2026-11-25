@@ -2263,7 +2263,8 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
                 continue;
             PlayerbotAI* memberAI = member->GetPlayerbotAI();
             PullStrategy* pull = PullStrategy::Get(memberAI);
-            if (pull && pull->HasAcceptedPlayerPull())
+            // A pullback brings the tank back to the party; keep the party in place.
+            if (pull && pull->HasAcceptedPlayerPull() && !pull->IsPlayerPullback())
             {
                 tank = member;
                 commandId = pull->GetPlayerPullCommandId();
