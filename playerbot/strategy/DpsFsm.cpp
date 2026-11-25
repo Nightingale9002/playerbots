@@ -3151,7 +3151,8 @@ namespace
             && ai::bossburst::ForEncounter(s.bot) == ai::bossburst::Decision::Hold;
     }
 
-    bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target, Unit* selfTarget = nullptr)
+    bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target,
+        Unit* selfTarget = nullptr, bool retryNextDecision = false)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         if (CuratorBurstHeld(m, s, name))
@@ -3176,7 +3177,7 @@ namespace
 
         time_t const now = time(nullptr);
         auto it = m->failUntil.find(id);
-        if (it != m->failUntil.end() && now < it->second)
+        if (!retryNextDecision && it != m->failUntil.end() && now < it->second)
             return false;
 
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
@@ -3226,8 +3227,9 @@ namespace
             }
             // [2026-10-29 实测] 一律退 2 秒会把怒气/能量职业的 DPS 砍半：
             //   "蓝/怒/能量不够"是**等一下就够**，只退 0.4 秒；射程/视线/其它条件才退 2 秒。
-            // Immunity is a live target state; retry next tick when it ends.
-            if (res == SPELL_FAILED_IMMUNE)
+            // A reserved Arcane Blast tail cannot survive a whole-second retry cache.
+            // Recheck live conditions next decision; all native cast gates still apply.
+            if (retryNextDecision || res == SPELL_FAILED_IMMUNE)
             {
                 m->failUntil.erase(id);
                 return false;
@@ -7106,6 +7108,31 @@ namespace ai
             + int(TP(m, "iv_tail_margin", 0.0));
     }
 
+    int ArcaneFrostBudgetMs(PlayerbotAI* ai, BotMem* m, Snapshot& s, int* castMs = nullptr)
+    {
+        int const cast = CastMsWithMod(ai, m, s, "frostbolt", 2500);
+        if (castMs) *castMs = cast;
+        uint32 const id = SpellId(ai, s.bot, m, "frostbolt", false);
+        SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        int32 gcd = entry ? entry->StartRecoveryTime : 1500;
+        if (entry)
+        {
+            // Same spell-mod/haste order as Player::AddGCD, before latency compensation.
+            s.bot->ApplySpellMod(id, SPELLMOD_GLOBAL_COOLDOWN, gcd, false);
+            if (entry->StartRecoveryCategory == 133 && gcd == 1500
+                && entry->DmgClass != SPELL_DAMAGE_CLASS_MELEE && entry->DmgClass != SPELL_DAMAGE_CLASS_RANGED
+                && !entry->HasAttribute(SPELL_ATTR_USES_RANGED_SLOT) && !entry->HasAttribute(SPELL_ATTR_IS_ABILITY))
+                gcd = std::min<int32>(1500, std::max<int32>(1000,
+                    int32(float(gcd) * s.bot->GetFloatValue(UNIT_MOD_CAST_SPEED))));
+        }
+        // Finishing a filler is not an immediate decision: UpdateAI also waits
+        // for reaction/world updates, and the FSM has its own decision throttle.
+        int const margin = std::max(int(TP(m, "fill_margin", 200.0)),
+            int(sPlayerbotAIConfig.reactDelay + sWorld.GetAverageDiff())
+                + int(TP(m, "decision_throttle_ms", 100.0)));
+        return std::max(cast, int(gcd)) + margin;
+    }
+
     // [2026-10-31 站长口径] 法力宝石：法师 Recover 的第一顺位（瞬发、应急回蓝）。
     //   复用引擎现成的 "mana gem" 动作（`UseManaGemAction` 自己按等级挑宝石；`BOT_CHEATS=item`
     //   时免物品），不自己扫背包——`UseManaPotion` 那条扫包路已经证明了"物品识别"容易走偏。
@@ -7259,7 +7286,8 @@ namespace ai
         if (m->arc33Stacking)
         {
             m->arcBranch = 'S';
-            if (!CastFirst(ai, m, s, { "arcane blast" }))
+            bool const tailRetry = stacks >= 3 && remain > 0 && blastWindow;
+            if (!CastChecked(ai, m, s, "arcane blast", s.target, nullptr, tailRetry))
             {
                 return HoldWait(m, "33-blast-pending");
             }
@@ -7267,10 +7295,10 @@ namespace ai
             return TickResult::Acted;
         }
 
-        // 3+3固定三发寒冰箭；三发已经完成但奥冲尚未到临界时短暂等待，
-        // 不能为了填充多打一发而把下一发奥冲推迟。
-        int const frostCastMs = CastMsWithMod(ai, m, s, "frostbolt", 2500);
-        if (m->arc33FrostCount >= 3 || frostCastMs > remain)
+        // At most three frostbolts, only while cast/GCD plus the next decision
+        // leave a live tail. Equality would consume the entire remaining window.
+        int const frostBudgetMs = ArcaneFrostBudgetMs(ai, m, s);
+        if (m->arc33FrostCount >= 3 || frostBudgetMs >= remain)
         {
             m->arcBranch = 'H';
             return HoldWait(m, "33-frost-budget");
@@ -7432,14 +7460,14 @@ namespace ai
                 diagRemainD = holder->GetAuraDuration();
             uint32 const abId = SpellId(ai, s.bot, m, "arcane blast", false);
             uint32 const fbIdD = SpellId(ai, s.bot, m, "frostbolt", false);
-            int const fbCastD = (int(TP(m, "fb_cast_ms", 0.0)) >= 300)
-                ? int(TP(m, "fb_cast_ms", 0.0)) : CastMsWithMod(ai, m, s, "frostbolt", 2500);
+            int fbCastD = 0;
+            int const fbBudgetD = ArcaneFrostBudgetMs(ai, m, s, &fbCastD);
             char const* resTxt = (result == TickResult::Acted) ? "acted"
                 : (result == TickResult::Hold ? "hold" : "decline");
             sLog.outError("[DPSFSM-ARC-DIAG] %s state=%s branch=%c res=%s remain=%d stacks=%d "
                 "fbCast=%d fbBudget=%d mana=%.0f casting=%d gcdAb=%d gcdFb=%d moving=%d dist=%.1f",
                 s.bot->GetName(), ai::dpsfsm::StateName(st), m->arcBranch, resTxt, diagRemainD,
-                diagStacksD, fbCastD, fbCastD + int(TP(m, "fill_margin", 200.0)),
+                diagStacksD, fbCastD, fbBudgetD,
                 s.power, s.casting ? 1 : 0, GcdActive(s.bot, abId) ? 1 : 0,
                 GcdActive(s.bot, fbIdD) ? 1 : 0, s.moving ? 1 : 0, s.dist);
         }
