@@ -1167,6 +1167,7 @@ bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
 //   原有攻击、控制保护和仇恨门继续生效。
 bool PossibleAttackTargetsValue::IsFocusEligible(Unit* target, Player* bot)
 {
+    if (!kaelthas::MayFocusPhoenix(bot, target)) return false;
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT
         || !target->IsAlive() || !target->IsInWorld() || !bot->IsAlive() || !bot->IsInWorld()
         || !target->IsInMap(bot) || !bot->CanAttack(target)
@@ -1588,6 +1589,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
 
 int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
+    if (!kaelthas::MayFocusPhoenix(bot, target)) return -1;
     if (!AllowsTarget(target, bot)) return -1;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))

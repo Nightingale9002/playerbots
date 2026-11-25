@@ -19,6 +19,32 @@ namespace ai { namespace kaelthas {
     // while its caster runs, so a pursuing sphere reaches 7 yd.
     constexpr float SphereClearance = 5.f + AOE_LEEWAY + 3.f;
     constexpr float SphereAvoidanceDistance = SphereClearance + 6.f;
+    constexpr float BossCleanupHealth = 60.f;
+    // 34,930 HP, 1,746 burn/2s: this crosses after seven ticks (~17s
+    // from spawn). At ~750 group DPS, allow ~14s to finish, 1s to spawn
+    // the egg, 7s to kill it and 2s to switch: ~41s vs the 45s next spawn.
+    constexpr float PhoenixFocusHealth = 70.f;
+
+    inline Creature* PhoenixBoss(Unit const* phoenix)
+    {
+        if (!phoenix || phoenix->GetMapId() != 585 || phoenix->GetEntry() != 24674
+            || !phoenix->IsAlive() || !phoenix->IsInWorld()) return nullptr;
+        Creature* boss = phoenix->GetMap()->GetCreature(phoenix->GetSpawnerGuid());
+        return boss && boss->GetEntry() == 24664 && boss->IsAlive()
+            && boss->IsInWorld() && boss->IsInCombat() ? boss : nullptr;
+    }
+
+    // Burn removes 5% every two seconds. Let it do the early work while DPS
+    // stays on the boss; tanks may always establish threat on a new phoenix.
+    // Eggs retain their independent database priority and idle-target permission.
+    inline bool MayFocusPhoenix(Player* bot, Unit const* target)
+    {
+        if (!bot || !target || !target->IsInMap(bot)) return true;
+        Creature* boss = PhoenixBoss(target);
+        return !boss || PlayerbotAI::IsTank(bot)
+            || boss->GetHealthPercent() <= BossCleanupHealth
+            || target->GetHealthPercent() <= PhoenixFocusHealth;
+    }
 
     inline bool PhoenixOf(Unit const* actor, Unit const* boss)
     {
@@ -34,7 +60,8 @@ namespace ai { namespace kaelthas {
     inline bool PhoenixCleanupRequired(Unit const* boss)
     {
         if (!boss || boss->GetMapId() != 585 || boss->GetEntry() != 24664
-            || !boss->IsInWorld() || !boss->IsAlive() || !boss->IsInCombat()) return false;
+            || !boss->IsInWorld() || !boss->IsAlive() || !boss->IsInCombat()
+            || boss->GetHealthPercent() > BossCleanupHealth) return false;
         auto& objects = boss->GetMap()->GetObjectsStore();
         for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
             // Death prevention leaves the phoenix alive and unattackable for

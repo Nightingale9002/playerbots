@@ -24,6 +24,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
+            && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
             && delrissa::AllowsDamage(bot, target) && nalorakk::AllowsDamage(bot, target));
     }
@@ -95,6 +96,8 @@ namespace ai { namespace targetadmission {
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.
         if (damage && !kaelthas::AllowsTarget(bot, target)) return false;
+        // Early phoenixes may take collateral while DPS keeps its boss target.
+        if (direct && damage && !kaelthas::MayFocusPhoenix(bot, target)) return false;
         if (nalorakk::DeferPickup(bot, target))
             for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                 if ((mask & (1 << i)) && (taunt || spell->Effect[i] == SPELL_EFFECT_CHARGE)) return false;
