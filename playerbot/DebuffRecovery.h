@@ -103,7 +103,14 @@ namespace ai::debuff_recovery
     inline bool Clears(SpellEntry const* immunity, SpellEntry const* debuff,
         SpellAuraHolder const* holder = nullptr)
     {
-        if (!immunity || !debuff || (holder ? holder->IsPositive() : IsPositiveSpell(debuff))) return false;
+        if (!immunity || !debuff) return false;
+        // Readiness must use the same aura polarity as a live holder.
+        bool positive = holder ? holder->IsPositive() : true;
+        if (!holder)
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (IsAuraApplyEffect(debuff, SpellEffectIndex(i))
+                    && !IsPositiveAuraEffect(debuff, SpellEffectIndex(i))) positive = false;
+        if (positive) return false;
         bool const purges = immunity->HasAttribute(SPELL_ATTR_EX_IMMUNITY_PURGES_EFFECT);
         uint32 schools = 0;
         bool dispel = false, mechanic = false;
