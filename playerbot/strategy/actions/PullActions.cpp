@@ -328,7 +328,10 @@ bool PullRequestAction::Execute(Event& event)
         strategy->BeginFeedback(requester, target);
         response.strategy = strategy;
     }
-    if (!strategy->IsPlayerRangedPullTarget(target) && !ai::dpsfsm::CanRequestPreparedPull(ai, target))
+    // Explicit openings use their own spell prerequisites, without waiting for
+    // the autonomous route's full-party preparation acknowledgments.
+    if (!strategy->IsPlayerRangedPullTarget(target) && !strategy->IsPlayerPushTarget(target)
+        && !ai::dpsfsm::CanRequestPreparedPull(ai, target))
     {
         return false;
     }
@@ -479,7 +482,7 @@ bool PullStartAction::Execute(Event& event)
             else
             {
                 result = ai->DoSpecificAction(strategy->GetPreActionName(), event, true);
-                if(result)
+                if (result && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Push)
                     SetDuration(3000);
             }
 

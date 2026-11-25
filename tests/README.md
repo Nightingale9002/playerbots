@@ -73,3 +73,18 @@ g++ -std=c++17 -Wall -Wextra -Werror -O2 -I. tests/DelrissaControlPolicyTest.cpp
 测试直接调用生产 DelrissaControlPolicy.h → MatchControls()，用独立整数枚举 oracle 核对最大不同目标数与次级质量。穷举全部 65,536 个四对四可行图的两组权重（含负权），另测 10,000 个 0–8 控制槽随机图和越界边，共 141,072 例。测试保证同一控制槽不会重复分配；不模拟技能命中、递减、徽章解控、职业循环或原生 Boss 战斗。
 
 当前遭遇执行器集成变形、恐惧、放逐、休眠、束缚亡灵、忏悔、致盲与制裁之锤；实际候选还受已学技能、目标类型、原生免疫、冷却和已有 DoT 约束。“最大”指这些已集成候选槽，不代表职业全技能覆盖。猎人冰冻陷阱的放置与触发目标调度尚未接入；不能把学会陷阱或召出陷阱 GO 记作目标已经受控。
+
+## 奥法 3+3 尾窗与手动 push
+
+从 PlayerBots 模块根目录运行：
+
+```sh
+python3 tests/ArcaneTailWindowTest.py
+python3 tests/PushOpeningTest.py
+```
+
+`ArcaneTailWindowTest.py` 抽取真实 `CastChecked()`、`ArcaneFrostBudgetMs()` 和 `TickArcaneMaintain()`，用明确的时钟、读条/GCD、资源与施法接口桩验证填充余量、三发上限、阈值内奥冲及临时失败后的下次决策重试。`--source` 可指定修复前源码进行负对照。
+
+`PushOpeningTest.py` 抽取真实起手准入、职业前置、移动准入，以及命令请求、起手等待和战斗推进的对应条件片段。覆盖防骑/战士/熊的手动准入、防骑已有或缺失圣印、姿态/形态、目标有效性、自动拉怪保留准备门，以及 push 忽略闲置怪但仍检查导航、危险区域和竞技场边界。`--before-dir` 可指定四份修复前快照进行负对照。
+
+两套测试用 UBSan 编译生产函数或条件片段；队伍、DBC、法术结果和路径环境是接口桩，不是完整命令链、真实导航或游戏内战斗验收。

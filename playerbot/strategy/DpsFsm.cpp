@@ -17180,8 +17180,9 @@ namespace ai
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         std::vector<ai::pullback::Point> path;
         if (!ai::pullback::MoveAllowed(bot, target->GetPositionX(), target->GetPositionY(),
-            target->GetPositionZ(), &path, false, target)) return false;
-        // Charge observes the same permitted-pack/hazard path as a walking step.
+            target->GetPositionZ(), &path, true, target)) return false;
+        // A player-directed push admits idle packs along the route. Charge and
+        // walking still share the navigation, arena and hazard checks.
         // Keep native stance, rage, cooldown, immunity and charge-path checks.
         if (heldThreatStable && TankChargeOpener(ai, m, s, target))
             return true;
@@ -19809,6 +19810,8 @@ namespace ai
         ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
         if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
             return TraceAdmissionDecision(ai, target, "execute-player-ranged-pull", true, 1);
+        if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
+            return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1);
         // Victim selection and engine state are not evidence of an existing fight.
         if (PartyInCombat(bot, false))
             return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
@@ -19830,17 +19833,8 @@ namespace ai
                 (void)PrepareForPull(ai,target,0);
             }
         }
-        // [2026-11-23 站长口径] **手动 push 不受"战斗前准备窗口"限制**。
-        //   `CombatPrepActive()` 要求 bot / 驱动者 / 目标**三者都不在战斗**，而 push 的语义
-        //   本来就是"坦克带着队伍往前推"，实战几乎总发生在已经打起来的时候 ⇒ 旧判据让
-        //   push 永久停在 `execute-no-active-prep`，坦克推不动下一波。
-        //   只豁免玩家真下的手动 push（`HasPendingManualPull()`），自动 pull/开 Boss 仍走准备窗口。
         if (!CombatPrepActive(bot, m, now ? now : 1))
-        {
-            if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
-                return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1, 0, 0);
             return TraceAdmissionDecision(ai, target, "execute-no-active-prep", false, 1, 0, 0);
-        }
         if (m->prepDriver != bot->GetObjectGuid())
             return TraceAdmissionDecision(ai, target, "execute-driver-mismatch", false, 1, 0, 1);
         if (m->prepTarget != target->GetObjectGuid())

@@ -514,7 +514,7 @@ namespace ai { namespace pullback
         if (path.empty()) return fail("empty-path");
         if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
             return fail("arena-route");
-        if (ignoreIdleAdds && !permittedIdleTarget)
+        if (ignoreIdleAdds)
         {
             if (!LiveHazardRouteSafe(bot, path, failure)) return fail("hazard-route");
             if (checkedPath)

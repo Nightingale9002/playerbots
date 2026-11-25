@@ -204,6 +204,14 @@ std::string PullStrategy::GetPreActionName() const
 {
     if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return ai->GetBot()->GetShapeshiftForm() == FORM_BATTLESTANCE ? "" : "battle stance";
+    if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_PALADIN)
+    {
+        // Push uses Judgement even when this strategy was created for Avenger's
+        // Shield (which has no seal pre-action). An existing seal is sufficient.
+        return ai->HasAnyAuraOf(ai->GetBot(), "seal of righteousness", "seal of wisdom",
+            "seal of command", "seal of blood", "seal of vengeance", "seal of the crusader",
+            "seal of justice", "seal of light", NULL) ? "" : "seal of righteousness";
+    }
     if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return GetPullActionName() == "charge" ? "battle stance" : "defensive stance";
     std::string modPullActionName = preActionName;
