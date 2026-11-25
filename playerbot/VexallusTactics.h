@@ -65,9 +65,12 @@ namespace ai::vexallus
             && member->IsWithinDistInMap(boss, 100.0f)
             && !PlayerbotAI::IsTank(member) && !PlayerbotAI::IsHeal(member);
     }
-    inline Plan Build(Player* bot, Plan const& previous)
+    // Cast admission also needs the live phase while Build probes collectors.
+    // Keep this lookup independent of Current's mutex and cached assignment.
+    inline Creature* ActiveBoss(Player* bot)
     {
-        Plan plan;
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId() != MapId
+            || !bot->GetMap()->IsRegularDifficulty() || !bot->GetGroup()) return nullptr;
         Creature* boss = nullptr;
         auto& objects = bot->GetMap()->GetObjectsStore();
         for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
@@ -77,14 +80,21 @@ namespace ai::vexallus
                 && actor->IsInCombat() && actor->IsInMap(bot) && bot->IsWithinDistInMap(actor, 120.0f))
             { boss = actor; break; }
         }
-        if (!boss) return plan;
+        if (!boss) return nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
-                && (boss->GetVictim() == member || boss->getThreatManager().getThreat(member) > 0)) plan.active = true;
+                && (boss->GetVictim() == member || boss->getThreatManager().getThreat(member) > 0)) return boss;
         }
-        if (!plan.active) return plan;
+        return nullptr;
+    }
+    inline Plan Build(Player* bot, Plan const& previous)
+    {
+        Plan plan;
+        Creature* boss = ActiveBoss(bot);
+        if (!boss) return plan;
+        plan.active = true;
         plan.boss = boss->GetObjectGuid();
         plan.overload = boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f;
         if (plan.overload) return plan;
@@ -216,8 +226,8 @@ namespace ai::vexallus
 
     inline Creature* OverloadBoss(Player* bot)
     {
-        Plan const plan = Current(bot);
-        return plan.active && plan.overload ? bot->GetMap()->GetCreature(plan.boss) : nullptr;
+        Creature* boss = ActiveBoss(bot);
+        return boss && (boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f) ? boss : nullptr;
     }
 
     inline bool AllowsHealing(Player* healer, Unit* target)

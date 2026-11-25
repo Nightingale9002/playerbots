@@ -265,6 +265,7 @@ namespace
         time_t specCheckedAt = 0;
         ObjectGuid vexWandTarget;
         uint32 vexWandStarted = 0, vexWandRested = 0;
+        uint32 vexSupportLogAt = 0;
         std::map<std::string, uint32> ids;      // 技能名 �?已学会的最�?rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技�?
         std::set<std::string> flags;            // 一次性判断结果（如是否有强化灼烧）
@@ -20575,25 +20576,76 @@ namespace ai
     static bool TryVexallusOverloadSupport(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (!vexallus::OverloadBoss(bot) || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        Creature* boss = vexallus::OverloadBoss(bot);
+        if (!boss) return false;
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore { BotMem* mem; bool previous; ~Restore() { mem->insideFsm = previous; } } restore{m, previous};
+        uint32 const tranq = bot->getClass() == CLASS_DRUID ? SpellId(ai, bot, m, "tranquility", false) : 0;
+        if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            if (tranq && channel->m_spellInfo->Id == tranq)
+            {
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                m->holdThisTick = true;
+                return true;
+            }
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick()) return false;
         bool const healer = PlayerbotAI::IsHeal(bot);
         if (bot->getClass() == CLASS_SHAMAN && healer)
             return ai->DoSpecificAction("heroism", Event("vexallus overload"), true)
                 || ai->DoSpecificAction("bloodlust", Event("vexallus overload"), true);
-        if (bot->getClass() != CLASS_DRUID || (!healer && !PlayerbotAI::IsTank(bot))) return false;
-        Snapshot s; s.bot = bot; s.target = bot;
-        uint32 const bark = SpellId(ai, bot, m, "barkskin", false);
-        SpellEntry const* skin = bark ? sServerFacade.LookupSpellInfo(bark) : nullptr;
-        if (skin && bot->HasSpell(bark) && bot->IsSpellReady(*skin))
+        if (bot->getClass() != CLASS_DRUID) return false;
+        auto castSupport = [&](char const* name, uint32 id)
         {
-            SpellCastResult result = SPELL_CAST_OK;
-            if (PlayerbotAI::IsTank(bot) && !ai->CanCastSpell(bark, bot, 0, true, nullptr, false, false, false, &result)
-                && result == SPELL_FAILED_NOT_SHAPESHIFT
-                && ai->DoSpecificAction("caster form", Event("vexallus barkskin"), true)) return true;
-            if (TryCast(ai, m, s, "barkskin", bot)) return true;
-        }
-        if (!healer) return false;
-        uint32 const tranq = SpellId(ai, bot, m, "tranquility", false);
+            SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (!entry || !bot->HasSpell(id) || !bot->IsSpellReady(*entry)) return false;
+            Spell probe(bot, entry, TRIGGERED_NONE);
+            uint32 const cost = Spell::CalculatePowerCost(entry, bot, &probe, nullptr, false);
+            SpellCastResult result = bot->GetPower(POWER_MANA) < cost ? SPELL_FAILED_NO_POWER : SPELL_CAST_OK;
+            if (result == SPELL_CAST_OK)
+            {
+                probe.m_targets.setUnitTarget(bot);
+                result = probe.CheckCast(true);
+            }
+            uint32 const now = WorldTimer::getMSTime();
+            if (result == SPELL_FAILED_NOT_SHAPESHIFT || result == SPELL_FAILED_ONLY_SHAPESHIFT)
+            {
+                if (ai->DoSpecificAction("caster form", Event("vexallus overload support"), true))
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+            }
+            else if (result == SPELL_CAST_OK)
+            {
+                if (!bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic)) return false;
+                result = FsmCast(bot, __func__, bot, id, uint32(TRIGGERED_NONE));
+                if (result == SPELL_CAST_OK)
+                {
+                    ++m->castCount; m->lastCastId = id; m->lastOk[id] = time(nullptr); m->castThisTick = true;
+                    PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), id);
+                    sLog.outError("[VEXALLUS-SUPPORT] tick=%u inst=%u bot=%u action=%s spell=%u stage=accepted bossHp=%.2f mana=%u cost=%u form=%u",
+                        now, bot->GetInstanceId(), bot->GetGUIDLow(), name, id, boss->GetHealthPercent(),
+                        bot->GetPower(POWER_MANA), cost, uint32(bot->GetShapeshiftForm()));
+                    return true;
+                }
+            }
+            if (!m->vexSupportLogAt || WorldTimer::getMSTimeDiff(m->vexSupportLogAt, now) >= 3000)
+            {
+                m->vexSupportLogAt = now ? now : 1;
+                sLog.outError("[VEXALLUS-SUPPORT] tick=%u inst=%u bot=%u action=%s spell=%u stage=blocked result=%u mana=%u cost=%u form=%u",
+                    now, bot->GetInstanceId(), bot->GetGUIDLow(), name, id, uint32(result),
+                    bot->GetPower(POWER_MANA), cost, uint32(bot->GetShapeshiftForm()));
+            }
+            if (result == SPELL_FAILED_NOT_READY && bot->HasGCD(entry) && bot->IsSpellReady(*entry))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            return false;
+        };
+        uint32 const bark = SpellId(ai, bot, m, "barkskin", false);
+        if (bark && !bot->HasAura(bark) && castSupport("barkskin", bark)) return true;
         SpellEntry const* info = tranq ? sServerFacade.LookupSpellInfo(tranq) : nullptr;
         if (!info || !bot->HasSpell(tranq) || !bot->IsSpellReady(*info)) return false;
         float radius = 0;
@@ -20603,10 +20655,9 @@ namespace ai
         if (Group* group = bot->GetGroup())
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->getSource())
-                    if (member->IsAlive() && member->IsInMap(bot) && !PlayerbotAI::IsTank(member)
-                        && !PlayerbotAI::IsHeal(member) && member->GetHealthPercent() < 75.0f
+                    if (member->IsAlive() && member->IsInMap(bot) && member->GetHealthPercent() < 75.0f
                         && bot->IsWithinDistInMap(member, radius)) ++hurt;
-        return hurt >= 2 && TryCast(ai, m, s, "tranquility", bot);
+        return hurt >= 2 && castSupport("tranquility", tranq);
     }
 
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
@@ -20623,7 +20674,7 @@ namespace ai
         if (!bot->IsInCombat())
             return false;
 
-        if (TryVexallusOverloadSupport(ai, m) || TryVexallusEnergy(ai, m)
+        if (TryVexallusEnergy(ai, m)
             || TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
 
         // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
@@ -21975,6 +22026,13 @@ namespace ai
         Player* bot = ai->GetBot();
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
         BotMem* m = Mem(bot->GetGUIDLow());
+        if (bot->getClass() == CLASS_MAGE && vexallus::OverloadBoss(bot)
+            && bot->GetSpellAuraHolder(45438, bot->GetObjectGuid()) && bot->GetSession())
+        {
+            WorldPacket packet(CMSG_CANCEL_AURA, 4);
+            packet << uint32(45438);
+            bot->GetSession()->HandleCancelAuraOpcode(packet);
+        }
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
         if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
         if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
@@ -22044,6 +22102,10 @@ namespace ai
             m->holdThisTick = true;
             return true;
         }
+
+        // Real hazards retain priority. The final damage race's support and
+        // current Tranquility channel precede ordinary formation and tank moves.
+        if (TryVexallusOverloadSupport(ai, m)) return true;
 
         partypos::ComputeIfLeader(bot);
         bool const tacticalSpread = partypos::TacticalSpreadAssigned(bot);

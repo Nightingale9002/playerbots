@@ -55,6 +55,9 @@ namespace ai { namespace targetadmission {
     }
     inline bool AllowsVexallusSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask)
     {
+        // Overload is a damage race. Apply before both CheckCast and emission,
+        // including recovery probes waiting for the next ordinary GCD.
+        if (bot && spell && caster == bot && spell->Id == 45438 && vexallus::OverloadBoss(bot)) return false;
         if (!bot || !spell || caster != bot || PlayerbotAI::IsTank(bot)
             || !vexallus::EnergyThreatIrrelevant(target) || IsAutoRepeatRangedSpell(spell)) return true;
         if (GetSpellCastTime(spell, bot) != 0 || IsChanneledSpell(spell)) return false;
@@ -67,6 +70,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         if (spell->Id == 31789 && bot->IsFriend(target))
             if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
                 && nalorakk::DeferPickup(bot, boss)) return false;
@@ -94,7 +98,6 @@ namespace ai { namespace targetadmission {
         // instant direct hits or ranged weapon fire even when the quick action
         // is on cooldown; ordinary rotations must not spend this GCD on a curse
         // or start another cast-time spell. Tank collateral remains admitted.
-        if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
