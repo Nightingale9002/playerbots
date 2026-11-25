@@ -288,6 +288,15 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
         return true;
     st.manualPullbackMoveAt = now ? now : 1;
+    if (afterPull)
+    {
+        std::vector<ai::pullback::Point> route;
+        if (pull->GetPlayerPullbackReturnPath(route))
+        {
+            bot->InterruptNonMeleeSpells(false);
+            return ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget());
+        }
+    }
     // The command chooses an area: one blocked point on its near edge must not
     // reject every other endpoint. Bound the search to ten points inside it.
     float const dx = bot->GetPositionX() - st.manualPullbackX;
@@ -306,7 +315,6 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         candidates.push_back({st.manualPullbackX + radius * std::cos(angle),
             st.manualPullbackY + radius * std::sin(angle), st.manualPullbackZ});
     }
-    bool reachable = false;
     for (auto const& candidate : candidates)
     {
         PathFinder path(bot);
@@ -317,15 +325,15 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         if ((end - G3D::Vector3(candidate.x, candidate.y, candidate.z)).squaredLength() > 1.5f * 1.5f
             || (end - G3D::Vector3(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ)).squaredLength()
                 > st.manualPullbackRadius * st.manualPullbackRadius) continue;
-        reachable = true;
         std::vector<ai::pullback::Point> route;
         for (auto const& point : path.getPath()) route.push_back({point.x, point.y, point.z});
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-        if (!ai::pullback::PlayerPullbackPathAllowed(bot, route)) continue;
+        // The player explicitly requested this return. Do not reclassify a
+        // native reachable path as unsafe; the complete navmesh path is required.
         bot->InterruptNonMeleeSpells(false);
         return ai::pullback::MoveFacingEnemy(bot, route);
     }
-    finish(reachable ? "unsafe-path" : "unreachable");
+    finish("unreachable");
     return false;
 }
 

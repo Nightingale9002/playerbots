@@ -58,6 +58,7 @@ namespace
 bool ReachPullAction::isUseful()
 {
     PullStrategy* pull = PullStrategy::Get(ai);
+    if (pull) pull->RecordPlayerPullbackPath();
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target || !target->IsAlive() || !bot->IsInMap(target) || !pull->IsPullPendingToStart()
         || pull->GetManualPullFailure() || IsTankCombatPickup(ai)
@@ -72,6 +73,7 @@ bool ReachPullAction::isUseful()
 bool ReachPullAction::Execute(Event& event)
 {
     PullStrategy* pull = PullStrategy::Get(ai);
+    if (pull) pull->RecordPlayerPullbackPath();
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target) return false;
     float maximum = pull->GetRange();
@@ -115,6 +117,7 @@ bool ReachPullAction::Execute(Event& event)
     float const chaseGap = std::max(0.0f, aim - target->GetCombatReach());
     uint32 const oldSpline = bot->movespline->GetId();
     motion.MoveChase(target, chaseGap, bot->GetAngle(target));
+    pull->RecordPlayerPullbackPath();
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)
         pull->SetManualPullMovement(bot->movespline->GetId());
@@ -509,6 +512,7 @@ PullAction::PullAction(PlayerbotAI* ai, std::string name) : CastSpellAction(ai, 
 
 bool PullAction::Execute(Event& event)
 {
+    if (PullStrategy* pull = PullStrategy::Get(ai)) pull->RecordPlayerPullbackPath();
     if (PullStrategy* pull = PullStrategy::Get(ai))
         if (pull->GetManualPullFailure())
             return false;

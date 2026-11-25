@@ -1,6 +1,8 @@
 #pragma once
 #include "playerbot/strategy/Strategy.h"
 #include "playerbot/strategy/Multiplier.h"
+#include "playerbot/PullbackSafety.h"
+#include "playerbot/PullbackTrail.h"
 
 namespace ai
 {
@@ -101,8 +103,10 @@ namespace ai
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
         bool HasAcceptedPlayerPull() const;
         uint64 GetPlayerPullCommandId() const { return playerPullCommandId; }
-        void RequestPlayerPullback() { playerPullback = true; }
+        void RequestPlayerPullback();
         bool IsPlayerPullback() const { return playerPullback; }
+        void RecordPlayerPullbackPath();
+        bool GetPlayerPullbackReturnPath(std::vector<pullback::Point>& route);
         char const* GetManualPullFailure() const;
         void ReportManualPullFailure(char const* reason) const;
         void SetManualPullMovement(uint32 spline) { manualPullSpline = spline; }
@@ -148,6 +152,9 @@ namespace ai
         bool acceptedPlayerPull = false;
         uint64 playerPullCommandId = 0;
         bool playerPullback = false;
+        bool playerPullbackReturning = false;
+        uint32 playerPullbackMap = 0, playerPullbackInstance = 0;
+        PullbackTrail<pullback::Point> playerPullbackTrail;
         uint32 manualPullSpline = 0;
         OpeningMode openingMode = OpeningMode::Automatic;
     };

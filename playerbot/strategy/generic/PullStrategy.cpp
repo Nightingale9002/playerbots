@@ -369,7 +369,51 @@ void PullStrategy::ClearManualPull()
     manualPullRequester.Clear();
     acceptedPlayerPull = false;
     manualPullSpline = 0;
+    playerPullbackReturning = false;
+    playerPullbackTrail.Clear();
     openingMode = OpeningMode::Automatic;
+}
+
+void PullStrategy::RequestPlayerPullback()
+{
+    Player* bot = ai->GetBot();
+    playerPullback = true;
+    playerPullbackReturning = false;
+    playerPullbackMap = bot->GetMapId();
+    playerPullbackInstance = bot->GetInstanceId();
+    playerPullbackTrail.Begin({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+}
+
+void PullStrategy::RecordPlayerPullbackPath()
+{
+    if (!playerPullback || playerPullbackReturning) return;
+    Player* bot = ai->GetBot();
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || bot->GetTransport()
+        || bot->GetMapId() != playerPullbackMap || bot->GetInstanceId() != playerPullbackInstance)
+    {
+        playerPullbackTrail.Clear();
+        return;
+    }
+    auto const& movement = *bot->movespline;
+    if (!movement.Initialized() || movement.Finalized() || movement.isCyclic()
+        || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE
+        || sServerFacade.GetChaseTarget(bot) != GetTarget()) return;
+    auto const& spline = movement._Spline();
+    std::vector<pullback::Point> path;
+    for (int i = spline.first(); i <= spline.last(); ++i)
+    {
+        auto const& point = spline.getPoint(i);
+        path.push_back({point.x, point.y, point.z});
+    }
+    playerPullbackTrail.Observe(movement.GetId(), path,
+        std::size_t(std::max(0, movement.GetRawPathIndex() - spline.first())));
+}
+
+bool PullStrategy::GetPlayerPullbackReturnPath(std::vector<pullback::Point>& route)
+{
+    Player* bot = ai->GetBot();
+    return playerPullbackReturning && playerPullback
+        && playerPullbackTrail.ReturnPath({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, route);
 }
 
 bool PullStrategy::IsManualPullTarget(Unit* target) const
@@ -460,13 +504,17 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
 void PullStrategy::OnPullStarted()
 {
     if (IsManualPullTarget(GetTarget())) manualPullAt = time(0);
-    if (playerPullback)
+    if (playerPullback && !playerPullbackReturning)
     {
+        RecordPlayerPullbackPath();
+        Player* bot = ai->GetBot();
+        playerPullbackTrail.Finish({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+        playerPullbackReturning = true;
         auto& st = dungeonroute::StateOf(ai->GetBot());
         st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
         st.manualPullbackMoveAt = 0;
-        sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=return-after-pull",
-            ai->GetBot()->GetGUIDLow(), ai->GetBot()->GetMapId(), ai->GetBot()->GetInstanceId());
+        sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=return-after-pull walkedPoints=%u",
+            bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), uint32(playerPullbackTrail.Size()));
     }
     if (openingMode == OpeningMode::Automatic)
         ai::pullback::Started(ai->GetBot(), GetTarget());
