@@ -19,6 +19,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/actions/WaitForAttackAction.h"
 #include "playerbot/strategy/actions/DungeonActions.h"
 #include "playerbot/strategy/actions/OffensiveDispelActions.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
@@ -6277,7 +6278,8 @@ namespace ai
         if (!bot || partypos::CastCoverActive(bot) || aurahazard::Active(bot))
             return false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
-        if (!ai || PlayerbotAI::IsHeal(bot) || ai->IsTank(bot) || !ai->IsMelee(bot))
+        if (!ai || PlayerbotAI::IsHeal(bot) || ai->IsTank(bot) || !ai->IsMelee(bot)
+            || threatwait::Active(ai))
             return false;
         switch (bot->getClass())
         {
@@ -22332,6 +22334,16 @@ namespace ai
 
             Player* bot = ai->GetBot();
             BotMem* recovery = Mem(bot->GetGUIDLow());
+            bool const threatWaitAtStart = threatwait::Active(ai);
+            if (threatWaitAtStart)
+            {
+                // Stop stale ordinary movement even when interrupt/CC/recovery
+                // consumes the tick before the main threat gate. Survival keeps
+                // its normal movement priority; the main gate reserves position.
+                threatwait::Hold(ai, false);
+                recovery->holdThisTick = true;
+                recovery->openingHoldThisTick = true;
+            }
             bool const observed = TickPendingDebuffRecovery(recovery, bot);
             if (recovery->palRecovery != ai::paladinrecovery::Phase::Idle
                 && PalTickBossRecovery(ai, recovery, bot)) return true;
@@ -22387,8 +22399,8 @@ namespace ai
                 ai::StopFoodDrink(bot);
             // [2026-10-31 站长口径] Hold 只活一个 tick：本 tick 重新决定。
             //   上一 tick 的标记要一直留到引擎读（引擎的让位判断发生在 Tick 返回之后），所以在这里清、不在返回前清。
-            m->holdThisTick = false;
-            m->openingHoldThisTick = false;
+            m->holdThisTick = threatWaitAtStart;
+            m->openingHoldThisTick = threatWaitAtStart;
             // [2026-11-01 站长口径] "有意空着"的登记也每 tick 重来：`HoldWait()` 只对本 tick 有效，
             //   Tick() 的兜底读它（见派发处"Hold 的通用兜底"）。
             m->holdIntent = nullptr;
@@ -22644,6 +22656,16 @@ namespace ai
                 (void)DispatchHealFsm(ai,m,bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             }
+            // Survival/mechanism movement and emergency healing retain priority.
+            // A threat wait must stop old chase/follow before ordinary positioning,
+            // and consume this tick so the engine cannot restart that movement.
+            bool const waitingForThreat = !healSpec && threatwait::Active(ai);
+            if (waitingForThreat)
+            {
+                threatwait::Hold(ai);
+                m->holdThisTick = true;
+                m->openingHoldThisTick = true;
+            }
             // ==============================================================
             // [2026-11-19] **座位执行块回到老版位置**：
             //   老版座位移动在 ApplyEncounterSpread()，位于 TryBossMechanicDecision()
@@ -22653,7 +22675,7 @@ namespace ai
             //   计算/容差/读条门都不在这里，仍由 encounterposition::ExecuteSeatMove()
             //   判定（与老 Spread() 逐条等价）；holdThisTick 语义不变。
             // ==============================================================
-            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
+            if (!waitingForThreat && !mechanic.ownsPosition && partypos::SeatActiveProvider()
                 && partypos::SeatActiveProvider()(bot))
             {
                 MoveToPartySlotAction seatPosition(ai);
@@ -22666,7 +22688,7 @@ namespace ai
                 }
             }
             bool spreadAssigned = mechanic.ownsPosition;
-            if (!mechanic.ownsPosition && !curatorBurnPhase)
+            if (!waitingForThreat && !mechanic.ownsPosition && !curatorBurnPhase)
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
@@ -22686,7 +22708,7 @@ namespace ai
                 return true;
             }
 
-            if (!spreadAssigned && bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+            if (!waitingForThreat && !spreadAssigned && bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
             {
                 Unit* target = ActiveEncounterFocusTarget(bot);
                 if (!target) target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
@@ -22698,7 +22720,7 @@ namespace ai
                 }
             }
 
-            if (!spreadAssigned && bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
+            if (!waitingForThreat && !spreadAssigned && bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
             {
                 Unit* rangedTarget = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
                 if (!rangedTarget) rangedTarget = bot->GetVictim();
@@ -22770,16 +22792,8 @@ namespace ai
             if (!healSpec && ShTickCombatTotems(ai, m, bot))
                 return true;
 
-            // ==================================================================
-            // [2026-11-08] **早期收手门（有效 Hold）**：把仇恨门移到 casting/GCD
-            //   早退之前 —— 否则读条中的 DPS 永远不会被停，等门轮到已经晚了一手。
-            //   `WaitingForTankThreat()` 只限制有坦克在场的 DPS；`SuspendOffense()`
-            //   只停挥砍/宠物/敌对读条，保留 victim，且不会碰治疗友方动作。
-            // ==================================================================
-            if (!healSpec && !dpsfsm::SkipEngine(bot->GetGUIDLow()) && bot->GetVictim()
-                && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
+            if (waitingForThreat)
             {
-                dpsfsm::SuspendOffense(bot);
                 NoteBail(bot, "threat-hold-early");
                 return true;
             }
@@ -23110,8 +23124,9 @@ namespace ai
             if (!dpsfsm::SkipEngine(bot->GetGUIDLow())
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
             {
-                dpsfsm::SuspendOffense(bot);
-                return false;
+                threatwait::Hold(ai);
+                m->holdThisTick = true;
+                return true;
             }
 
             // [2026-11-19] Curator no-flare burst sits after the role/threat gates
