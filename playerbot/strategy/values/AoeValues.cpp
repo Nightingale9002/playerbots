@@ -498,8 +498,11 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             if (!damage) continue;
             float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[EFFECT_INDEX_1]));
             if (radius <= 0.0f) continue;
-            Hazard hazard(trigger->GetObjectGuid(), 2, radius, damageId);
+            // The warning owns 44191, not the delayed damage spell. Requiring
+            // the latter discards the hazard before the initial blast.
+            Hazard hazard(trigger->GetObjectGuid(), 2, radius, 44191);
             hazard.SetKind(hazard::HazardKind::GroundAoe);
+            hazard.SetSpell(damageId);
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
         }

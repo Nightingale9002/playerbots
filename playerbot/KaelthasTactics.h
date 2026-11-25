@@ -1,0 +1,228 @@
+#pragma once
+
+#include "playerbot/PlayerbotAI.h"
+#include "Entities/Creature.h"
+#include "Entities/Pet.h"
+#include "Maps/Map.h"
+#include "MotionGenerators/MotionMaster.h"
+#include "Movement/MoveSpline.h"
+#include "Server/Opcodes.h"
+#include "Server/WorldPacket.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <vector>
+
+namespace ai { namespace kaelthas {
+    // Spell 44264 has a 5 yd DBC radius. The core adds AOE_LEEWAY
+    // while its caster runs, so a pursuing sphere reaches 7 yd.
+    constexpr float SphereClearance = 5.f + AOE_LEEWAY + 1.f;
+    constexpr float SphereAvoidanceDistance = SphereClearance + 3.f;
+
+    inline bool GravityFlight(Player const* bot)
+    {
+        return bot && bot->IsAlive() && bot->GetMapId() == 585 && bot->HasAura(44227);
+    }
+
+    // The native flight flag persists while hovering. It is not displacement;
+    // unfinished flight, ordinary movement and falling still prevent hard casts.
+    inline bool MovingForCast(Player const* bot)
+    {
+        return GravityFlight(bot)
+            ? bot->IsMovingIgnoreFlying() || !bot->movespline->Finalized()
+            : bot->IsMoving();
+    }
+
+    struct FlightState
+    {
+        bool active = false;
+        uint32 addedFlags = 0;
+        uint32 traceAt = 0;
+        char const* traceDecision = nullptr;
+    };
+
+    inline void TraceFlight(PlayerbotAI* ai, FlightState& state, char const* decision,
+        Creature* sphere = nullptr, float distance = -1.f, G3D::Vector3 const* destination = nullptr)
+    {
+        static bool const enabled = std::getenv("BOT_BEHAVIOR_AUDIT") != nullptr;
+        if (!enabled) return;
+        uint32 const now = WorldTimer::getMSTime();
+        if (state.traceDecision == decision && state.traceAt && WorldTimer::getMSTimeDiff(state.traceAt, now) < 500) return;
+        state.traceAt = now ? now : 1;
+        state.traceDecision = decision;
+        Player* bot = ai->GetBot();
+        MotionMaster& motion = *bot->GetMotionMaster();
+        G3D::Vector3 const end = destination ? *destination : bot->movespline->FinalDestination();
+        uint32 activeOwner = uint32(MovementOwner::Native);
+        for (uint32 value = uint32(MovementOwner::Ordinary); value <= uint32(MovementOwner::Escape); ++value)
+            if (motion.OwnsBotMovement(MovementOwner(value))) { activeOwner = value; break; }
+        sLog.outError("[KAELTHAS-FLIGHT] tick=%u guid=%u inst=%u decision=%s canMove=%u owner=%u motion=%u finalized=%u x=%.3f y=%.3f z=%.3f dx=%.3f dy=%.3f dz=%.3f nearest=%.3f sphere=%u sx=%.3f sy=%.3f sz=%.3f speed=%.3f sphereSpeed=%.3f activeOwner=%u locked=%u cannotMove=%u propelled=%u",
+            now, bot->GetGUIDLow(), bot->GetInstanceId(), decision, uint32(ai->CanMove()),
+            uint32(motion.OwnsBotMovement(MovementOwner::Mechanic)), uint32(motion.GetCurrentMovementGeneratorType()),
+            uint32(bot->movespline->Finalized()), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+            end.x, end.y, end.z, distance, sphere ? sphere->GetGUIDLow() : 0,
+            sphere ? sphere->GetPositionX() : 0.f, sphere ? sphere->GetPositionY() : 0.f, sphere ? sphere->GetPositionZ() : 0.f,
+            bot->GetSpeed(MOVE_FLIGHT), sphere ? sphere->GetSpeed(MOVE_RUN) : 0.f,
+            activeOwner, uint32(motion.IsBotMovementLocked()), uint32(bot->hasUnitState(UNIT_STAT_CAN_NOT_MOVE)),
+            uint32(bot->hasUnitState(UNIT_STAT_PROPELLED)));
+    }
+
+    inline float DistanceSquared(G3D::Vector3 const& a, G3D::Vector3 const& b)
+    {
+        return (a - b).squaredLength();
+    }
+
+    // Relative-motion clearance for a straight flight, including the sphere's
+    // current pursuit. A sphere can fly; horizontal separation alone is unsafe.
+    inline float FlightClearance(G3D::Vector3 const& start, G3D::Vector3 const& end,
+        float speed, Creature* sphere)
+    {
+        G3D::Vector3 const origin(sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ());
+        G3D::Vector3 velocity(0, 0, 0);
+        if (!sphere->movespline->Finalized())
+        {
+            G3D::Vector3 const direction = sphere->movespline->FinalDestination() - origin;
+            float const length = direction.length();
+            if (length > 0.01f) velocity = direction * (sphere->GetSpeed(MOVE_RUN) / length);
+        }
+        float const duration = std::max(0.1f, (end - start).length() / std::max(1.f, speed));
+        G3D::Vector3 const relative = start - origin;
+        G3D::Vector3 const delta = end - start - velocity * duration;
+        float const length2 = delta.squaredLength();
+        float const t = length2 > 0.001f ? std::max(0.f, std::min(1.f, -relative.dot(delta) / length2)) : 0.f;
+        return (relative + delta * t).length();
+    }
+
+    // Only the native flight aura authorizes this controller. It owns movement,
+    // while stationary bots retain their ordinary healing and damage decisions.
+    inline bool TickGravity(PlayerbotAI* ai, FlightState& state, bool& moving)
+    {
+        Player* bot = ai->GetBot();
+        MotionMaster& motion = *bot->GetMotionMaster();
+        moving = false;
+        bool const active = GravityFlight(bot);
+        if (!active)
+        {
+            if (state.active)
+            {
+                motion.StopOwnedBotMovement(MovementOwner::Mechanic);
+                bot->m_movementInfo.RemoveMovementFlag(MovementFlags(state.addedFlags));
+                if (state.addedFlags & MOVEFLAG_FLYING)
+                {
+                    WorldPacket packet(SMSG_SPLINE_MOVE_UNSET_FLYING, 9);
+                    packet << bot->GetPackGUID();
+                    bot->SendMessageToSet(packet, true);
+                }
+                if (bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
+                    && !bot->IsFreeFlying() && bot->IsAboveGround(0.5f)
+                    && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+                    && motion.GetCurrentMovementGeneratorType() != EFFECT_MOTION_TYPE
+                    && motion.GetCurrentMovementGeneratorType() != FALL_MOTION_TYPE
+                    && motion.GetCurrentMovementGeneratorType() != TAXI_MOTION_TYPE)
+                    motion.MoveFall();
+                state = FlightState();
+            }
+            return false;
+        }
+        state.active = true;
+        // Let native knockback, control loss and teleport finish first.
+        if (!ai->CanMove() || !motion.ReserveBotMovement(MovementOwner::Mechanic))
+        {
+            TraceFlight(ai, state, "control");
+            moving = true;
+            return true;
+        }
+        MotionMaster::MovementScope owner(motion, MovementOwner::Mechanic);
+        uint32 const flightFlags = MOVEFLAG_FLYING | MOVEFLAG_LEVITATING;
+        state.addedFlags |= flightFlags & ~uint32(bot->m_movementInfo.GetMovementFlags());
+        if (!bot->IsFlying())
+        {
+            bot->m_movementInfo.AddMovementFlag(MovementFlags(flightFlags));
+            WorldPacket packet(SMSG_SPLINE_MOVE_SET_FLYING, 9);
+            packet << bot->GetPackGUID();
+            bot->SendMessageToSet(packet, true);
+        }
+
+        Creature* boss = nullptr;
+        std::vector<Creature*> spheres;
+        auto& objects = bot->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+        {
+            Creature* actor = it->second;
+            if (!actor || !actor->IsInWorld() || !actor->IsAlive()) continue;
+            if (actor->GetEntry() == 24664) boss = actor;
+            if (actor->GetEntry() == 24708) spheres.push_back(actor);
+        }
+        // Spell 44265 creates guardian Pets, stored separately from Creature.
+        if (boss)
+            boss->CallForAllControlledUnits([&](Unit* controlled)
+            {
+                if (controlled->GetEntry() == 24708 && controlled->IsInWorld() && controlled->IsAlive())
+                    spheres.push_back(static_cast<Creature*>(controlled));
+            }, CONTROLLED_GUARDIANS);
+        G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        float nearest = std::numeric_limits<float>::max();
+        Creature* closest = nullptr;
+        for (Creature* sphere : spheres)
+        {
+            float const distance = std::sqrt(DistanceSquared(start,
+                G3D::Vector3(sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ())));
+            if (distance < nearest) { nearest = distance; closest = sphere; }
+        }
+        float const floor = bot->GetMap()->GetHeight(start.x, start.y, start.z);
+        if (floor <= INVALID_HEIGHT) return true;
+        float const speed = bot->GetSpeed(MOVE_FLIGHT);
+        if (start.z - floor > 5.f && nearest > SphereAvoidanceDistance)
+        {
+            // Finish a safe ascent/escape; do not turn it into ground pursuit.
+            if (motion.OwnsBotMovement(MovementOwner::Mechanic) && !bot->movespline->Finalized())
+            {
+                G3D::Vector3 const end = bot->movespline->FinalDestination();
+                bool safe = end.z - floor > 5.f;
+                for (Creature* sphere : spheres)
+                    safe &= FlightClearance(start, end, speed, sphere) > SphereClearance;
+                if (safe) { TraceFlight(ai, state, "continue", closest, nearest); moving = true; return true; }
+            }
+            TraceFlight(ai, state, "hold", closest, nearest);
+            motion.HoldBotPosition(MovementOwner::Mechanic);
+            return true;
+        }
+
+        G3D::Vector3 destination = start;
+        float best = -std::numeric_limits<float>::max();
+        for (unsigned ring = 0; ring < 3; ++ring)
+            for (unsigned direction = 0; direction < (ring ? 12u : 1u); ++direction)
+                for (unsigned height = 0; height < 3; ++height)
+                {
+                    float const angle = float(direction) * 6.2831853f / 12.f;
+                    float const radius = ring == 0 ? 0.f : (ring == 1 ? 8.f : 12.f);
+                    G3D::Vector3 candidate(start.x + std::cos(angle) * radius,
+                        start.y + std::sin(angle) * radius, floor + 6.5f + 3.f * height);
+                    if (boss && std::hypot(candidate.x - boss->GetPositionX(), candidate.y - boss->GetPositionY()) > 28.f)
+                        continue;
+                    float const ground = bot->GetMap()->GetHeight(candidate.x, candidate.y, candidate.z);
+                    if (ground <= INVALID_HEIGHT || candidate.z - ground < 5.5f
+                        || !bot->GetMap()->IsInLineOfSight(start.x, start.y, start.z + 0.5f,
+                            candidate.x, candidate.y, candidate.z + 0.5f, true)) continue;
+                    float clearance = 20.f, pathClearance = 20.f;
+                    for (Creature* sphere : spheres)
+                    {
+                        clearance = std::min(clearance, std::sqrt(DistanceSquared(candidate,
+                            G3D::Vector3(sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ()))));
+                        pathClearance = std::min(pathClearance, FlightClearance(start, candidate, speed, sphere));
+                    }
+                    if (nearest > SphereClearance && pathClearance < SphereClearance) continue;
+                    float const score = clearance + 0.5f * pathClearance - 0.25f * (candidate - start).length();
+                    if (score > best) { best = score; destination = candidate; }
+                }
+        if (best == -std::numeric_limits<float>::max())
+        { TraceFlight(ai, state, "no-path", closest, nearest); return true; }
+        TraceFlight(ai, state, "move", closest, nearest, &destination);
+        bot->InterruptNonMeleeSpells(false);
+        motion.MovePoint(585, Position(destination.x, destination.y, destination.z, bot->GetOrientation()),
+            FORCED_MOVEMENT_FLIGHT, speed, false);
+        moving = !bot->movespline->Finalized();
+        return true;
+    }
+} }

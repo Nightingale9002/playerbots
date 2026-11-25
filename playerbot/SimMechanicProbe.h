@@ -13,6 +13,7 @@
 #include <limits>
 #include "Groups/Group.h"
 #include "Entities/Totem.h"
+#include "Entities/Pet.h"
 #include "Entities/GameObject.h"
 #include "Server/WorldSession.h"
 #include "Server/Opcodes.h"
@@ -132,6 +133,67 @@ namespace simmechanic
                 uint32(vexallus && vexallus->IsAlive()), vexallus ? vexallus->GetHealth() : 0, vexallus ? vexallus->GetMaxHealth() : 0,
                 uint32(vexallus && vexallus->IsInCombat()), uint32(vexallus && vexallus->HasAura(44352)), energies, channeling,
                 vexallus ? auraIds(vexallus).c_str() : "-");
+
+            // Read only the original normal Kael'thas and his native summon chain.
+            // A sampled current cast does not prove that 44224 completed.
+            Creature* kaelthas = nullptr;
+            for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+            {
+                Creature* actor = object->second;
+                CreatureData const* data = actor ? sObjectMgr.GetCreatureData(actor->GetDbGuid()) : nullptr;
+                if (actor && actor->IsInWorld() && actor->GetEntry() == 24664 && data && data->id == 24664 && data->mapid == 585)
+                { kaelthas = actor; break; }
+            }
+            uint32 const kaelTick = WorldTimer::getMSTime();
+            uint32 phoenixes = 0, eggs = 0, spheres = 0, flames = 0;
+            if (kaelthas)
+            {
+                std::vector<Creature*> actors;
+                for (auto object = objects.begin<Creature>(); object != objects.end<Creature>(); ++object)
+                    actors.push_back(object->second);
+                kaelthas->CallForAllControlledUnits([&](Unit* controlled)
+                {
+                    if (controlled->GetEntry() == 24708)
+                        actors.push_back(static_cast<Creature*>(controlled));
+                }, CONTROLLED_GUARDIANS);
+                for (Creature* actor : actors)
+                {
+                    if (!actor || !actor->IsInWorld() || (actor->GetEntry() != 24666 && actor->GetEntry() != 24674
+                        && actor->GetEntry() != 24675 && actor->GetEntry() != 24708)) continue;
+                    Creature* parent = actor->GetMap()->GetCreature(actor->GetSpawnerGuid());
+                    bool const direct = actor->GetSpawnerGuid() == kaelthas->GetObjectGuid();
+                    bool const phoenixEgg = actor->GetEntry() == 24675 && parent && parent->GetEntry() == 24674
+                        && parent->GetSpawnerGuid() == kaelthas->GetObjectGuid();
+                    if (!direct && !phoenixEgg) continue;
+                    if (actor->IsAlive())
+                    {
+                        if (actor->GetEntry() == 24666) ++flames;
+                        else if (actor->GetEntry() == 24674) ++phoenixes;
+                        else if (actor->GetEntry() == 24675) ++eggs;
+                        else if (actor->GetEntry() == 24708) ++spheres;
+                    }
+                    SpellAuraHolder const* flame = actor->GetSpellAuraHolder(44191);
+                    sLog.outError("[KAELTHAS-ACTOR] tick=%u leader=%u inst=%u entry=%u guid=%u spawner=%u createdBy=%u creator=%u boss=%u alive=%u hp=%u maxhp=%u combat=%u victim=%u x=%.3f y=%.3f z=%.3f flameDummy=%u flameRemainingMs=%d auras=%s",
+                        kaelTick, bot->GetGUIDLow(), bot->GetInstanceId(), actor->GetEntry(), actor->GetGUIDLow(),
+                        actor->GetSpawnerGuid().GetCounter(), actor->GetUInt32Value(UNIT_CREATED_BY_SPELL), actor->GetGuidValue(UNIT_FIELD_CREATEDBY).GetCounter(),
+                        kaelthas->GetGUIDLow(), uint32(actor->IsAlive()), actor->GetHealth(), actor->GetMaxHealth(), uint32(actor->IsInCombat()),
+                        actor->GetVictim() ? actor->GetVictim()->GetGUIDLow() : 0, actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ(),
+                        uint32(flame != nullptr), flame ? flame->GetAuraDuration() : 0, auraIds(actor).c_str());
+                }
+            }
+            Spell* kaelCast = kaelthas ? kaelthas->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+            if (!kaelCast && kaelthas) kaelCast = kaelthas->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            uint32 const kaelSpell = kaelCast ? kaelCast->m_spellInfo->Id : 0;
+            // TYPE_KAELTHAS is 3 in magisters_terrace.h. No event or resource writes.
+            sLog.outError("[KAELTHAS-SCENE] tick=%u leader=%u map=585 inst=%u encounter=%u bossPresent=%u dbguid=%u guid=%u alive=%u hp=%u maxhp=%u combat=%u immune=%u uninteractible=%u flags=%u bossCast=%u currentCast=%u victim=%u x=%.3f y=%.3f z=%.3f phoenixes=%u eggs=%u spheres=%u flames=%u auras=%s",
+                kaelTick, bot->GetGUIDLow(), bot->GetInstanceId(), bot->GetInstanceData() ? bot->GetInstanceData()->GetData(3) : 0,
+                uint32(kaelthas != nullptr), kaelthas ? kaelthas->GetDbGuid() : 0, kaelthas ? kaelthas->GetGUIDLow() : 0,
+                uint32(kaelthas && kaelthas->IsAlive()), kaelthas ? kaelthas->GetHealth() : 0, kaelthas ? kaelthas->GetMaxHealth() : 0,
+                uint32(kaelthas && kaelthas->IsInCombat()), uint32(kaelthas && kaelthas->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER)),
+                uint32(kaelthas && kaelthas->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)), kaelthas ? kaelthas->GetUInt32Value(UNIT_FIELD_FLAGS) : 0,
+                kaelSpell, kaelSpell, kaelthas && kaelthas->GetVictim() ? kaelthas->GetVictim()->GetGUIDLow() : 0,
+                kaelthas ? kaelthas->GetPositionX() : 0.0f, kaelthas ? kaelthas->GetPositionY() : 0.0f, kaelthas ? kaelthas->GetPositionZ() : 0.0f,
+                phoenixes, eggs, spheres, flames, kaelthas ? auraIds(kaelthas).c_str() : "-");
         }
         if (bot->GetMapId() == 585)
         {
@@ -140,6 +202,20 @@ namespace simmechanic
                 WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealth(), bot->GetMaxHealth(),
                 uint32(bot->IsInCombat()), feedback ? feedback->GetStackAmount() : 0, feedback ? feedback->GetAuraDuration() : 0,
                 feedback ? feedback->GetCasterGuid().GetCounter() : 0, target ? target->GetEntry() : 0, target ? target->GetGUIDLow() : 0);
+            SpellAuraHolder const* gravityFly = bot->GetSpellAuraHolder(44227);
+            SpellAuraHolder const* gravityDot = bot->GetSpellAuraHolder(49887);
+            float const groundZ = bot->GetMap()->GetHeight(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            ObjectGuid const currentGuid = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get();
+            Unit* currentTarget = currentGuid ? bot->GetMap()->GetUnit(currentGuid) : nullptr;
+            sLog.outError("[KAELTHAS-PLAYER] tick=%u guid=%u inst=%u alive=%u hp=%u maxhp=%u combat=%u x=%.3f y=%.3f z=%.3f groundZ=%.3f groundValid=%u gravityFly=%u gravityFlyMs=%d gravityDot=%u gravityDotMs=%d moving=%u flying=%u canFly=%u moveFlags=%u target=%u targetGuid=%u currentTarget=%u currentTargetGuid=%u heal=%llu rawHeal=%llu dealt=%llu taken=%llu casts=%llu",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealth(), bot->GetMaxHealth(),
+                uint32(bot->IsInCombat()), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), groundZ, uint32(groundZ > INVALID_HEIGHT),
+                uint32(gravityFly != nullptr), gravityFly ? gravityFly->GetAuraDuration() : 0, uint32(gravityDot != nullptr), gravityDot ? gravityDot->GetAuraDuration() : 0,
+                uint32(bot->IsMoving()), uint32(bot->IsFlying()), uint32(bot->m_movementInfo.HasMovementFlag(MOVEFLAG_CAN_FLY)),
+                uint32(bot->m_movementInfo.GetMovementFlags()), target ? target->GetEntry() : 0, target ? target->GetGUIDLow() : 0,
+                currentTarget ? currentTarget->GetEntry() : 0, currentGuid.GetCounter(), static_cast<unsigned long long>(bot->botHealingDone),
+                static_cast<unsigned long long>(bot->botHealingRaw), static_cast<unsigned long long>(bot->botDamageDealt),
+                static_cast<unsigned long long>(bot->botDamageTaken), static_cast<unsigned long long>(casts));
         }
         if (bot->GetMapId() == 532)
         {

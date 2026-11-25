@@ -1,5 +1,6 @@
 #include "playerbot/BossOpening.h"
 #include "playerbot/KargathArena.h"
+#include "playerbot/KaelthasTactics.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -280,6 +281,7 @@ namespace
         // [2026-10-31 站长口径] 本 tick 状态机**有意空着**（TickResult::Hold）：引擎这一手也不许动。
         //   生命周期 = 一个 tick：Tick 开头清零，返回后留到引擎读到为止（引擎的让位判断在 Tick 返回之后）。
         bool holdThisTick = false;
+        kaelthas::FlightState kaelFlight;
         // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断的节流（WorldTimer 毫秒，10 秒一条）
         uint32 lastThreatLog = 0;           // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断节流
         uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
@@ -2357,7 +2359,7 @@ namespace
         //   ⇒ TickHunter 在 `if (s.casting) return true` 就返回：稳固射击/猎人印记/毒蛇钉刺整场 0 次
         //   （实测 marks 40 秒 casts=19、top 只有 75:18 = 自动射击的重复登记）。自动射击不是"读条"，跳过它。
         s.casting = bot->IsNonMeleeSpellCasted(false, false, true);
-        s.moving = bot->IsMoving();
+        s.moving = kaelthas::MovingForCast(bot);
         s.silenced = bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED);
 
         if (s.target)
@@ -3253,7 +3255,7 @@ namespace
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
-                if (s.bot->IsMoving() || ai->IsJumping() || s.bot->IsFalling()) return false;
+                if (kaelthas::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()) return false;
             }
             SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
@@ -3302,7 +3304,7 @@ namespace
             || ai->SkillIssuedThisTick() || IsChanneledSpell(entry)) return false;
         Spell probe(bot, entry, false);
         uint32 const castMs = GetSpellCastTime(entry, bot, &probe);
-        if ((instantOnly || bot->IsMoving()) && castMs > 0) return false;
+        if ((instantOnly || kaelthas::MovingForCast(bot)) && castMs > 0) return false;
         if (healingpause::RestoresHealth(entry) && (healingpause::Active(ai)
             || !ai::bosshealing::Allows(bot, bot, target, entry, EFFECT_MASK_ALL))) return false;
         if (!ai::dpsfsm::CanStartDamageArea(bot, entry, target)) return false;
@@ -7954,7 +7956,7 @@ namespace ai
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
         }
 
-        if (bot->IsMoving())
+        if (kaelthas::MovingForCast(bot))
             return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
@@ -13676,7 +13678,7 @@ namespace ai
             MovementGeneratorType const movement = s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == FOLLOW_MOTION_TYPE || movement == CHASE_MOTION_TYPE)
                 ai->StopMoving();
-            else if (s.bot->IsMoving())
+            else if (kaelthas::MovingForCast(s.bot))
                 return false; // Point/jump movement may be emergency avoidance: never cancel it to heal.
         }
         if (tgt != s.bot)
@@ -16625,7 +16627,7 @@ namespace ai
         return true;
     }
 
-    bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool damagePickup)
     {
         // [2026-11-17 站长口径] 防骑也按职责给队友补祝福（缺才补，一次一个 GCD）。
         if (PalAssignBlessing(ai, m, s))
@@ -16669,14 +16671,14 @@ namespace ai
             }
         }
 
-        char const* const seal = PalProtSeal(ai, m, s);
+        char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
             return true;
         // [2026-11-23 站长口径] **怪身上常挂审判**（不再只对 Boss/低蓝）：
         //   目标缺智慧审判 ⇒ 先切智慧圣印，
         //   下一手审判；正常蓝量挂上后补正义，低蓝保留智慧回蓝。
         char const* const judgeSeal = "seal of wisdom";
-        if (s.target && s.target->IsAlive() && !PalProtJudgementUp(s.target, true)
+        if (!damagePickup && s.target && s.target->IsAlive() && !PalProtJudgementUp(s.target, true)
             && PalBuffUp(ai, s.bot, m, judgeSeal)
             && CastFirst(ai, m, s, { "judgement" }))
             return true;
@@ -17736,6 +17738,8 @@ namespace ai
             }
         }
 
+        bool const phoenixRescue = tankPickupAdds >= 1.0 && rescue
+            && rescue->GetMapId() == 585 && rescue->GetEntry() == 24674;
         // ---- ① Prep：姿态 / 形态 / 长 buff（没有敌人也要补，开打前先站对）----
         bool needPrep = false;
         if (kind == TankKind::WarriorProt)
@@ -17994,7 +17998,12 @@ namespace ai
                 {
                     // [2026-11-08 站长口径] 复仇者之盾只做拉怪起手，不在这里抢 CD：
                     //   拾取阶段直接用审判，够不到就交给上层走位接触。
-                    if (CastFirst(ai, m, s, { "judgement" }, pick)) { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
+                    // A Wisdom judgement spends the pickup cooldown without
+                    // damage. Phoenixes are taunt immune; prepare holy threat.
+                    if (phoenixRescue && !PalBuffUp(ai, bot, m, "seal of righteousness"))
+                        acted = PalKeepBuff(ai, m, s, "seal of righteousness");
+                    else if (CastFirst(ai, m, s, { "judgement" }, pick))
+                    { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 }
                 else if (CastFirst(ai, m, s, { "faerie fire (feral)" }, pick)) { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 // ③ 拉不到（没远程/够不着）：按常规仇恨打，交给上层走位去接触
@@ -18171,7 +18180,7 @@ namespace ai
             {
                 // [2026-11-20 站长口径] 防骑：动作表见 `PalMaintain()`（**奉献优先** → 圣印 →
                 //   审判 → 锤子；蓝 < `prot_mana_low` 只留最省的几手；奉献不再要求多目标）。
-                acted = PalMaintain(ai, m, s);
+                acted = PalMaintain(ai, m, s, phoenixRescue);
             }
             else
             {
@@ -22055,6 +22064,17 @@ namespace ai
         }
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
         if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
+        bool gravityMoving = false;
+        if (kaelthas::TickGravity(ai, m->kaelFlight, gravityMoving))
+        {
+            bool const protection = TickSurvivalInstants(ai, m, bot);
+            if (gravityMoving || protection)
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            return false;
+        }
         if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a
@@ -22920,7 +22940,9 @@ namespace ai
             if (!healSpec && ShTickCombatTotems(ai, m, bot))
                 return true;
 
-            if (waitingForThreat)
+            // An unengaged party must still acknowledge its preparation. The
+            // puller waits for that receipt before it can generate any threat.
+            if (waitingForThreat && (bot->IsInCombat() || PartyInCombat(bot, false)))
             {
                 NoteBail(bot, "threat-hold-early");
                 return true;
@@ -23142,6 +23164,12 @@ namespace ai
                     if (prepIntent || ai->IsTank(bot))
                         return false;
                 }
+            }
+
+            if (waitingForThreat)
+            {
+                NoteBail(bot, "threat-hold-after-preparation");
+                return true;
             }
 
             // [2026-11-08] 治疗派发已上移到全局 casting/GCD 门之前（见 TickInner 前段

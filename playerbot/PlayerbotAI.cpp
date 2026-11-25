@@ -1,6 +1,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/KargathArena.h"
+#include "playerbot/KaelthasTactics.h"
 #include "AI/BaseAI/UnitAI.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/JanalaiSlows.h"
@@ -6615,7 +6616,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
     MotionMaster &mm = *bot->GetMotionMaster();
 
-    if (bot->IsFlying() || bot->IsTaxiFlying())
+    if (bot->IsTaxiFlying() || (bot->IsFlying() && !ai::kaelthas::GravityFlight(bot)))
         return false;
 
 	//bot->clearUnitState(UNIT_STAT_CHASE);

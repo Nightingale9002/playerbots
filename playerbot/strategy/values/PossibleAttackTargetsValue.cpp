@@ -1077,6 +1077,8 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
+    if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
     if (target->GetCombatManager().IsInEvadeMode()) return false;
     if (!delrissa::AllowsDamage(bot, target)) return false;
     if (!janalai::AllowsTarget(bot, target) || !vexallus::AllowsTarget(target, bot)) return false;
