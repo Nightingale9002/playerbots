@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/NalorakkTactics.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/BehaviorAudit.h"
 #include "Util/CallerAddress.h"
@@ -2972,6 +2973,9 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    if (obj && obj->IsUnit() && PlayerbotAI::IsTank(bot))
+        if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss == obj && ai::nalorakk::SurgeReturning(boss))
+            return false;
     if (obj && obj->IsUnit() && !bot->IsFriend(static_cast<Unit*>(obj))
         && !PossibleAttackTargetsValue::AllowsTarget(static_cast<Unit*>(obj), bot)) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);

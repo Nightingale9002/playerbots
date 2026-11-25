@@ -8,6 +8,7 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
+#include "playerbot/NalorakkTactics.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 
@@ -23,7 +24,7 @@ namespace ai { namespace targetadmission {
         Player* bot = Controller(caster);
         return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
-            && delrissa::AllowsDamage(bot, target));
+            && delrissa::AllowsDamage(bot, target) && nalorakk::AllowsDamage(bot, target));
     }
     inline bool AllowsPetAutonomousAttack(Unit* caster, Unit* target)
     {
@@ -56,6 +57,9 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (spell->Id == 31789 && bot->IsFriend(target))
+            if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
+                && nalorakk::DeferPickup(bot, boss)) return false;
         if (bot->IsFriend(target)) return bosshealing::Allows(bot, caster, target, spell, mask);
         bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
@@ -72,6 +76,9 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if (nalorakk::DeferPickup(bot, target))
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if ((mask & (1 << i)) && (taunt || spell->Effect[i] == SPELL_EFFECT_CHARGE)) return false;
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
@@ -83,6 +90,7 @@ namespace ai { namespace targetadmission {
         bool const delrissaControl = delrissa::AssignedControl(bot, caster, spell, target);
         if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
         if (damage && !delrissa::AllowsDamage(bot, target)) return false;
+        if (damage && !nalorakk::AllowsDamage(bot, target)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
             && (akilzon::OpeningHeld(bot, target)
                 || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))

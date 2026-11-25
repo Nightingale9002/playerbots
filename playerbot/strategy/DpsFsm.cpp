@@ -16386,6 +16386,7 @@ namespace ai
         };
         TankKind const kind = TankKindOf(ai, m);
         if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
+            || ai::nalorakk::DeferPickup(s.bot, target)
             || ai::kargath::DeferRearPickup(s.bot, target)
             || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
@@ -16490,6 +16491,8 @@ namespace ai
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
+        if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss && boss == target && ai::nalorakk::SurgeReturning(boss))
+            return false;
         if (!rescue && dungeonroute::StateOf(bot).combatPushTarget) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
@@ -16790,6 +16793,11 @@ namespace ai
         {
             if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
                 continue;
+            if (ai::nalorakk::DeferPickup(bot, u))
+            {
+                if (u->GetVictim() == bot) ++onMe;
+                continue;
+            }
             Unit* const victim = u->GetVictim();
             bool const friendlyVictim = victim && victim != bot
                 && ((victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)) || ai::IsPartyEscort(bot, victim));
@@ -16971,6 +16979,26 @@ namespace ai
 
         if (st == State::Prep && TickUpkeep(ai, m, s, /*requiresTankForm=*/true) == TickResult::Acted)
             return TickResult::Acted;
+
+        // Form swaps run inside the owning FSM, before generic threat upkeep.
+        // The same admission also rejects an off-duty tank's ordinary taunt.
+        if (!needPrep && !survivalNeeded)
+            if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss && boss->GetVictim()
+                && boss->GetVictim() != bot && !ai::nalorakk::DeferPickup(bot, boss))
+            {
+                bool const cast = kind == TankKind::PaladinProt ? PalTaunt(ai, m, s, boss, nullptr)
+                    : CastFirst(ai, m, s, { kind == TankKind::WarriorProt ? "taunt" : "growl" }, boss);
+                if (cast)
+                {
+                    ++m->tankTaunts;
+                    TankFocusTarget(ai, m, s, boss);
+                    if (std::getenv("BOT_NALORAKK_TRACE"))
+                        sLog.outError("[NALORAKK-SWAP] inst=%u tick=%u bot=%u bear=%u mangle=%u bleed=%u",
+                            bot->GetInstanceId(), now, bot->GetGUIDLow(), uint32(boss->HasAura(42377)),
+                            uint32(bot->HasAura(ai::nalorakk::MangleAura)), uint32(bot->HasAura(42395) || bot->HasAura(42397)));
+                    return TickResult::Acted;
+                }
+            }
 
         if (st == State::Maintain && adds.size() == 1)
         {
@@ -19800,7 +19828,9 @@ namespace ai
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
             bool const currentSkull = victim && PossibleAttackTargetsValue::IsSkullMarked(victim, bot);
             int const currentTier = victim ? PossibleAttackTargetsValue::ThreatTier(victim, bot) : -1;
-            if (tier < 0 || (tier == 0 && !skull) || tier < currentTier
+            // With no victim, reacquire an enemy already engaged by this party.
+            // Priority zero cannot preempt an existing target or start a new pull.
+            if (tier < 0 || (tier == 0 && !skull && (victim || !partypos::EngagedByParty(bot, u))) || tier < currentTier
                 || (tier == currentTier && (!skull || currentSkull)))
                 continue;
 
@@ -19848,9 +19878,12 @@ namespace ai
             return false;
         }
 
-        bot->InterruptNonMeleeSpells(false);
-        bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-        ai->StopMoving();
+        if (victim)
+        {
+            bot->InterruptNonMeleeSpells(false);
+            bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+            ai->StopMoving();
+        }
         m->lastDecisionMs = 0;
 
         // 骑乘状态 `Unit::Attack()` 直接返回 false（与 EngageScenarioTarget 同一处置）。
@@ -19884,6 +19917,10 @@ namespace ai
             }
             return false;
         }
+
+        if (!victim && std::getenv("BOT_KARA_AUDIT"))
+            sLog.outError("[DPSFSM-ACQUIRE] bot=%u inst=%u target=%u entry=%u tier=%d",
+                bot->GetGUIDLow(), bot->GetInstanceId(), pick->GetGUIDLow(), pick->GetEntry(), pickTier);
 
         // 照现有语义记账：AI 值跟着走（AttackAction::Attack() 里同一组赋值），
         // 否则引擎下一拍会按它自己的旧 `current target` 把 victim 换回去。

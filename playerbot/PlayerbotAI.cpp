@@ -3722,8 +3722,6 @@ void PlayerbotAI::DoNextAction(bool min)
     if (!min && !minimal && TryAutoAttack())
         return;
 
-    if (bot->GetMapId() == 568 && ai::encounterposition::mechanics::TryNalorakkTankSwap(this))
-        return;
     if (auto* instance = ai::janalai::ActiveInstance(bot); instance
         && (PlayerbotAI::IsTank(bot) || bot->getClass() == CLASS_MAGE || bot->getClass() == CLASS_HUNTER))
     {

@@ -2,6 +2,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/NalorakkTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
@@ -1343,10 +1344,10 @@ namespace ai
                     }
                     return AkilzonStormSeat(bot, fight, out, failure);
                 }
-                else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && ActiveBearCharge(charge))
+                else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && nalorakk::SurgeReturning(boss))
                 {
                     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
-                    if (melee && !tank && charge.target != bot->GetObjectGuid())
+                    if (ActiveBearCharge(charge) && melee && !tank && charge.target != bot->GetObjectGuid())
                     {
                         G3D::Vector3 nearest, direction;
                         if (BearChargeDistance(charge, bx, by, &nearest, &direction) < 3.0f)
@@ -1400,48 +1401,6 @@ namespace ai
                 if (Player* target = AkilzonStormTarget(fight.boss)) return target != bot;
                 partypos::Slot seat;
                 return AkilzonStormSeat(bot, fight, seat);
-            }
-
-            inline bool TryNalorakkTankSwap(PlayerbotAI* ai)
-            {
-                Player* bot = ai->GetBot();
-                if (!PlayerbotAI::IsTank(bot)) return false;
-                auto const fight = FindZulAmanFight(bot);
-                if (!fight.boss || fight.boss->GetEntry() != NPC_NALORAKK
-                    || ActiveBearCharge(fight.instance->GetBearCharge()))
-                    return false;
-
-                Unit* victim = fight.boss->GetVictim();
-                if (!victim || victim == bot || !victim->IsPlayer()
-                    || !bot->GetGroup()->IsMember(victim->GetObjectGuid()))
-                    return false;
-
-                bool const bear = fight.boss->HasAura(42377);
-                auto const members = ZulAmanMembers(bot);
-                std::vector<Player*> tanks;
-                for (Player* member : members)
-                    if (PlayerbotAI::IsTank(member)) tanks.push_back(member);
-                if (tanks.size() < 2 || bot != tanks[bear ? 1 : 0]) return false;
-
-                if (bear ? bot->HasAura(42389) : (bot->HasAura(42395) || bot->HasAura(42397)))
-                    return false;
-
-                uint32 spell = 0;
-                Unit* target = fight.boss;
-                switch (bot->getClass())
-                {
-                    case CLASS_DRUID: spell = 6795; break;
-                    case CLASS_WARRIOR: spell = 355; break;
-                    case CLASS_PALADIN: spell = 31789; target = victim; break;
-                    default: return false;
-                }
-                if (!sServerFacade.IsSpellReady(bot, spell) || !ai->CanCastSpell(spell, target, 0))
-                    return false;
-                bool const cast = ai->CastSpell(spell, target);
-                if (cast)
-                    sLog.outDebug("[ZA] Nalorakk taunt instance=%u tank=%s from=%s form=%s",
-                        bot->GetInstanceId(), bot->GetName(), victim->GetName(), bear ? "bear" : "troll");
-                return cast;
             }
 
             inline bool EncounterMayMoveWhileCasting(Player* bot)
