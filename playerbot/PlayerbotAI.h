@@ -895,6 +895,11 @@ protected:
     uint32 m_manualInnervateMap = 0;
     uint32 m_manualInnervateInstance = 0;
     bool m_manualInnervateInCombat = false;
+    time_t m_manualPowerInfusionUntil = 0;
+    ObjectGuid m_manualPowerInfusionOwner;
+    uint32 m_manualPowerInfusionMap = 0;
+    uint32 m_manualPowerInfusionInstance = 0;
+    bool m_manualPowerInfusionInCombat = false;
     ObjectGuid m_playerPullFollowTank;
     ObjectGuid m_cancelledPlayerPullTank;
     uint64 m_cancelledPlayerPullCommandId = 0;

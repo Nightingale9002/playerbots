@@ -2450,6 +2450,38 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
         }
     }
 
+    // Like Innervate, give Power Infusion to the real player who requested it.
+    if (m_manualPowerInfusionUntil)
+    {
+        static std::mutex requestMutex;
+        std::lock_guard<std::mutex> requestLock(requestMutex);
+        Player* requester = bot->GetMap()->GetPlayer(m_manualPowerInfusionOwner);
+        if (time(nullptr) >= m_manualPowerInfusionUntil || !bot->IsAlive()
+            || bot->getClass() != CLASS_PRIEST || IsRealPlayer()
+            || bot->GetMapId() != m_manualPowerInfusionMap
+            || bot->GetInstanceId() != m_manualPowerInfusionInstance
+            || (m_manualPowerInfusionInCombat && !bot->IsInCombat())
+            || !requester || !requester->IsAlive() || !requester->isRealPlayer()
+            || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
+            || !bot->IsWithinDistInMap(requester, 30.0f)
+            || requester->GetMaxPower(POWER_MANA) == 0 || requester->HasAura(10060))
+            m_manualPowerInfusionUntil = 0;
+        else if (!m_skillTick.Issued() && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !dpsfsm::HasPendingEmergencyHeal(this) && bot->HasSpell(10060)
+            && bot->IsSpellReady(10060) && bot->IsWithinLOSInMap(requester)
+            && CanCastSpell(10060, requester, EFFECT_MASK_ALL))
+        {
+            sServerFacade.SetFacingTo(bot, requester);
+            if (CastSpell(10060, requester))
+            {
+                m_manualPowerInfusionUntil = 0;
+                sLog.outString("[BOT-MANUAL-POWER-INFUSION] %s requester=%s",
+                    bot->GetName(), requester->GetName());
+                return;
+            }
+        }
+    }
+
     // Execute on the bot's update thread before either rotation owns the tick.
     // Keep an in-progress heal intact; a request only waits through a short GCD
     // or cast, and cannot silently fire in a later fight.
@@ -2943,6 +2975,28 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             m_manualInnervateInstance = bot->GetInstanceId();
             m_manualInnervateInCombat = bot->IsInCombat();
             m_manualInnervateUntil = time(nullptr) + 10;
+        }
+        return;
+    }
+
+    std::string powerInfusionCommand = text;
+    trim(powerInfusionCommand);
+    if (lang != LANG_ADDON && powerInfusionCommand == "灌注"
+        && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
+            || type == CHAT_MSG_WHISPER))
+    {
+        if (bot->getClass() == CLASS_PRIEST && !IsRealPlayer() && bot->IsAlive()
+            && bot->HasSpell(10060) && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && fromPlayer.isRealPlayer() && fromPlayer.IsAlive() && fromPlayer.IsInWorld()
+            && fromPlayer.GetMap() == bot->GetMap() && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
+            && fromPlayer.GetMaxPower(POWER_MANA) > 0)
+        {
+            m_manualPowerInfusionOwner = fromPlayer.GetObjectGuid();
+            m_manualPowerInfusionMap = bot->GetMapId();
+            m_manualPowerInfusionInstance = bot->GetInstanceId();
+            m_manualPowerInfusionInCombat = bot->IsInCombat();
+            m_manualPowerInfusionUntil = time(nullptr) + 10;
         }
         return;
     }
