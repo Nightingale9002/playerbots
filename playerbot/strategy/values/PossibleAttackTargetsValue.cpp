@@ -1464,6 +1464,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
     Group* group = bot->GetGroup();
     if (!group) return false;
     Unit* markedTarget = ai->GetUnit(group->GetTargetIcon(0));
+    if (!markedTarget) return false;
     std::vector<uint32> spells = StarControlSpells(bot);
     // Let this bot finish a control already selected on an earlier tick.
     if (Spell* current = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
