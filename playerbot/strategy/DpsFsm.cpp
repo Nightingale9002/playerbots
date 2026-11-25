@@ -10652,7 +10652,7 @@ namespace ai
     //     元素：大地 stoneskin（或 tremor 功能优先）/ 火焰 totem of wrath / 水 mana spring / 空气 wrath of air
     //     增强：大地 strength of earth / 火焰 magma(群) 或 searing(单) / 水 mana spring / 空气 windfury
     //   ③ 图腾舞（增强，可选）：空气槽插风怒后立刻换优雅，twist_period_ms(10s) 后再换回。
-    //     `totem_twist_enable` 默认 -1=自动：本小队近战 ≥ twist_melee_min(2) 才开。
+    //     `totem_twist_enable` 默认 -1=自动：Boss战或本小队近战 ≥ twist_melee_min(2) 时开启。
     // =====================================================================================
 
     char const* ShTotemSlotKey(int slot)
@@ -11090,7 +11090,7 @@ namespace ai
         return n;
     }
 
-    // 图腾舞开不开：0=关 / 1=开 / -1(默认)=自动（本小队近战 ≥ twist_melee_min）
+    // 图腾舞只供增强萨：0=关 / 1=开 / -1(默认)=自动（Boss战或本小队近战 ≥ twist_melee_min）
     bool ShTwistEnabled(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool enhance)
     {
         if (!enhance)
@@ -11100,6 +11100,16 @@ namespace ai
             return false;
         if (cfg == 1)
             return true;
+        if (s.bot->IsInCombat())
+        {
+            auto engagedBoss = [&](Unit* enemy)
+            {
+                return partypos::IsBossLike(enemy) && partypos::EngagedByParty(s.bot, enemy);
+            };
+            if (engagedBoss(s.target)) return true;
+            for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
+                if (engagedBoss(ai->GetUnit(guid))) return true;
+        }
         return ShMeleeInParty(ai, s.bot) >= int(TP(m, "twist_melee_min", 2.0));
     }
 
@@ -11180,7 +11190,7 @@ namespace ai
         return ShCastTotem(ai, m, s, TOTEM_SLOT_AIR, "grounding totem", now);
     }
 
-    // 一次 tick 最多补**一个**图腾（占一个 GCD）。顺序：大地 → 火焰 → 水 → 空气。
+    // 一次 tick 最多补一个图腾：元素 空气→火→水→土；增强/恢复 空气→土→水→火。
     bool ShTickTotems(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, uint32 now)
     {
         ShUpdateTotemThreat(ai, m, s, now);
@@ -11190,12 +11200,16 @@ namespace ai
             m->twistPhase = 0;
             m->twistNextAt = 0;
         }
-        static int const kOrder[] = { TOTEM_SLOT_EARTH, TOTEM_SLOT_FIRE, TOTEM_SLOT_WATER, TOTEM_SLOT_AIR };
+        int const kOrder[] = { TOTEM_SLOT_AIR, c.elemental ? TOTEM_SLOT_FIRE : TOTEM_SLOT_EARTH,
+            TOTEM_SLOT_WATER, c.elemental ? TOTEM_SLOT_EARTH : TOTEM_SLOT_FIRE };
         for (int slot : kOrder)
         {
             // 图腾舞开着时空气槽交给 ShTickTwist（它要在 风怒↔优雅 之间来回换）
             if (twist && slot == TOTEM_SLOT_AIR)
+            {
+                if (ShTickTwist(ai, m, s, now)) return true;
                 continue;
+            }
             char const* name = ShDesiredTotem(ai, m, s, c, slot);
             if (!name)
                 continue;
@@ -11208,8 +11222,6 @@ namespace ai
             //   免得把这一手的时间全花在"失败的图腾施放"上
             return false;
         }
-        if (twist)
-            return ShTickTwist(ai, m, s, now);
         return false;
     }
 
