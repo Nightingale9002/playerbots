@@ -20,10 +20,10 @@ namespace ai { namespace kaelthas {
     constexpr float SphereClearance = 5.f + AOE_LEEWAY + 3.f;
     constexpr float SphereAvoidanceDistance = SphereClearance + 6.f;
     constexpr float BossCleanupHealth = 60.f;
-    // 34,930 HP, 1,746 burn/2s: this crosses after seven ticks (~17s
-    // from spawn). At ~750 group DPS, allow ~14s to finish, 1s to spawn
-    // the egg, 7s to kill it and 2s to switch: ~41s vs the 45s next spawn.
-    constexpr float PhoenixFocusHealth = 70.f;
+    // Nine native Burn ticks cross this line (~21s from spawn), leaving
+    // ~24s before the next phoenix to finish it and its egg. Melee DPS
+    // stays in Burn rather than spending this window escaping it.
+    constexpr float PhoenixFocusHealth = 60.f;
 
     inline Creature* PhoenixBoss(Unit const* phoenix)
     {
