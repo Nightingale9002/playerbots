@@ -84,7 +84,7 @@ bool Hazard::operator==(const Hazard& other) const
     {
         // Dynamic object GUIDs are allocated per map instance.
         return guid == other.guid && position.getMapId() == other.position.getMapId()
-            && instanceId == other.instanceId && spell == other.spell;
+            && instanceId == other.instanceId && spell == other.spell && kind == other.kind;
     }
     else if (!guid.IsEmpty())
     {

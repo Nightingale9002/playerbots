@@ -171,8 +171,9 @@ namespace
                 || !ai::spread::AvoidGroundSpell(bot->GetMapId(),spellProto->Id))
                 continue;
 
-            // 正面效果（奉献、治疗之泉、我方放的地板）不算敌方 AOE
-            if (IsPositiveEffect(spellProto, go->GetEffIndex()))
+            // Mixed fields can harm players even when their target mode is positive.
+            if (IsPositiveEffect(spellProto, go->GetEffIndex())
+                && !enemyground::AvoidAndPullGround(bot->GetMapId(), spellProto->Id))
                 continue;
 
             // 必须是我方之外的人放的
@@ -327,7 +328,11 @@ bool HasAreaDebuffValue::Calculate()
             || !ai::spread::AvoidGroundSpell(checkTarget->GetMapId(),spellProto->Id))
             continue;
 
-        if (IsPositiveEffect(spellProto, go->GetEffIndex()))
+        bool const avoidAndPull = enemyground::AvoidAndPullGround(checkTarget->GetMapId(), spellProto->Id);
+        if (IsPositiveEffect(spellProto, go->GetEffIndex()) && !avoidAndPull)
+            continue;
+
+        if (avoidAndPull && go->GetCaster() && !sServerFacade.IsHostileTo(ai->GetBot(), go->GetCaster()))
             continue;
 
         if (go->IsAffecting(checkTarget))
@@ -427,8 +432,8 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         ++registered;
     }
 
-    // Positive friendly ground is not player damage. Only the tank holding
-    // beneficiaries treats it as an exclusion zone, sized for the mobs' exit.
+    // Ground protecting enemies also needs a tank exclusion zone, sized for
+    // the mobs' exit. Mixed fields retain their separate player avoidance.
     Player* tank = ai->GetBot();
     if (tank && tank->IsInWorld() && PlayerbotAI::IsTank(tank))
         for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los")->Get())
@@ -437,9 +442,11 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             SpellEntry const* spell = ground ? sSpellTemplate.LookupEntry<SpellEntry>(ground->GetSpellId()) : nullptr;
             if (!spell) continue;
             SpellEffectIndex const effect = ground->GetEffIndex();
-            if (spell->Effect[effect] != SPELL_EFFECT_PERSISTENT_AREA_AURA || !IsPositiveEffect(spell, effect)
-                || (spell->EffectImplicitTargetA[effect] != TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC
-                    && spell->EffectImplicitTargetB[effect] != TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC)
+            bool const protectsEnemies = enemyground::AvoidAndPullGround(tank->GetMapId(), spell->Id)
+                || (IsPositiveEffect(spell, effect)
+                    && (spell->EffectImplicitTargetA[effect] == TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC
+                        || spell->EffectImplicitTargetB[effect] == TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC));
+            if (spell->Effect[effect] != SPELL_EFFECT_PERSISTENT_AREA_AURA || !protectsEnemies
                 || !(ground->GetRadius() > 0.0f)
                 || enemyground::TankRadius(tank, ground, ground->GetRadius()) <= 0.0f) continue;
             Hazard value(WorldPosition(ground), 2, ground->GetRadius(), guid, ground->GetInstanceId(), spell->Id);

@@ -9,6 +9,12 @@
 
 namespace enemyground
 {
+    // Magic Dampening Field harms players and protects the enemies inside it.
+    inline bool AvoidAndPullGround(uint32 map, uint32 spell)
+    {
+        return map == 585 && spell == 44475;
+    }
+
     // Return the tank-centre exclusion radius before the common hazard margin.
     // Persistent ground retains an existing aura out to the beneficiary's reach;
     // periodic field buffs instead stop refreshing at the cast's centre radius.
