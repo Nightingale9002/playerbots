@@ -297,6 +297,8 @@ namespace ai
         // 假人场景里状态机已经全权处理技能：让引擎这一步不要再插自己的施法（避免抢 GCD）。
         //   副本里返回 false（引擎照常跑），保证走位/打断/救人不受影响。
         Unit* ActiveEncounterFocusTarget(Player* bot);
+        Unit* ActivePriorityTarget(Player* bot);
+        bool ShouldWaitForTankContact(Player* bot, Unit* target);
         Unit* CuratorFocusTarget(Player* bot);
         bool SkipEngine(uint32 guid);
 

@@ -21,7 +21,29 @@ namespace ai { namespace pullback
         float radius = CLEARANCE;
         bool bounded = false;
         Point low, high;
+        uint64 sourceGuid = 0;
+        uint32 sourceEntry = 0;
     };
+    struct FailureDetails
+    {
+        char const* reason = nullptr;
+        Point probe, obstacle;
+        float distance = 0, radius = 0;
+        uint64 sourceGuid = 0;
+        uint32 sourceEntry = 0;
+    };
+    inline void RecordObstacleFailure(FailureDetails* failure, char const* reason, Point probe,
+        Obstacle const& obstacle, float distance)
+    {
+        if (!failure || failure->reason) return;
+        failure->reason = reason;
+        failure->probe = probe;
+        failure->obstacle = obstacle.points.front();
+        failure->distance = distance;
+        failure->radius = obstacle.radius;
+        failure->sourceGuid = obstacle.sourceGuid;
+        failure->sourceEntry = obstacle.sourceEntry;
+    }
     inline void Bound(Obstacle& obstacle)
     {
         if (obstacle.points.empty()) return;
@@ -51,6 +73,7 @@ namespace ai { namespace pullback
         uint32 map = 0, instance = 0, group = 0;
         uint32 started = 0, scanned = 0, checked = 0, planned = 0, logged = 0, spline = 0;
         uint32 search = 0;
+        uint32 combatPositionLogged = 0;
         uint64 target = 0;
         Point anchor;
         std::vector<Obstacle> obstacles;
@@ -69,16 +92,20 @@ namespace ai { namespace pullback
         return std::sqrt(x * x + y * y + z * z);
     }
 
-    inline bool Clear(Point p, std::vector<Obstacle> const& obstacles)
+    inline bool Clear(Point p, std::vector<Obstacle> const& obstacles, FailureDetails* failure = nullptr)
     {
         for (Obstacle const& obstacle : obstacles)
         {
             if (obstacle.points.empty() || Outside(p, obstacle)) continue;
-            if (SegmentDistance(p, obstacle.points.front(), obstacle.points.front()) <= obstacle.radius)
-                return false;
+            float const distance = SegmentDistance(p, obstacle.points.front(), obstacle.points.front());
+            if (distance <= obstacle.radius)
+            { RecordObstacleFailure(failure, "idle-endpoint", p, obstacle, distance); return false; }
             for (size_t i = 1; i < obstacle.points.size(); ++i)
-                if (SegmentDistance(p, obstacle.points[i - 1], obstacle.points[i]) <= obstacle.radius)
-                    return false;
+            {
+                float const segmentDistance = SegmentDistance(p, obstacle.points[i - 1], obstacle.points[i]);
+                if (segmentDistance <= obstacle.radius)
+                { RecordObstacleFailure(failure, "idle-endpoint", p, obstacle, segmentDistance); return false; }
+            }
         }
         return true;
     }
@@ -93,15 +120,19 @@ namespace ai { namespace pullback
     bool Active(Player* bot);
     bool Returning(Player* bot);
     State const* Inspect(Player* bot);
-    bool PositionSafe(Player* bot, float x, float y, float z);
+    bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
+    bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate the requested endpoint and its navigation path against
     // nearby idle hostiles. Only dungeon simulations use the offline 31-yard planner.
     // A nonempty output is the exact checked path and must be executed without rewriting.
     // A permitted idle target exempts only that legal target and its proven spawn group;
     // protected/controlled members and all other idle hostiles still block the route.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
-        bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr);
+        bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
+    // A manual pullback may leave a hazard it already occupies, but must finish
+    // outside every hazard and must not intrude farther on any path segment.
+    bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path);
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr);
     bool Tick(PlayerbotAI* ai);
 } }

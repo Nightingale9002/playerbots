@@ -1616,15 +1616,111 @@ namespace partypos
             + (y - target->GetPositionY()) * sinf(target->GetOrientation()) < -0.1f;
     }
 
+    // Observations only: the solver keeps its existing gates and short-circuit
+    // order. Collect details only for a tank whose five-second log window is due.
+    struct CombatPositionDiagnostic
+    {
+        enum Check { Range, Behind, Terrain, Los, Idle, Hazard, Move, Walk, DetourBudget, Navmesh, Endpoint, Count };
+        unsigned rejected[Count] = {};
+        ai::pullback::Point firstProbe;
+        Check first = Count;
+        ai::pullback::FailureDetails obstacle;
+        char const* moveFailure = nullptr;
+        bool idleObserved = false;
+        ai::pullback::Point idleProbe;
+        bool storedObserved = false, moveObserved = false;
+        ai::pullback::Point storedA, storedB, moveProbe;
+        bool Reject(Check check, float x, float y, float z)
+        {
+            ++rejected[check];
+            if (first == Count) { first = check; firstProbe = {x, y, z}; }
+            return false;
+        }
+        void IdleObstacle(Player* member, float x, float y, std::list<Unit*> const& hostiles)
+        {
+            if (obstacle.reason) return;
+            // Recheck only the first observed failure, using the same local
+            // safety set; never perform an extra map-wide diagnostic scan.
+            ai::pullback::FailureDetails failure;
+            if (!ai::pullback::PositionSafe(member, x, y, member->GetPositionZ(), &failure))
+            {
+                if (failure.radius > 0) obstacle = failure;
+                else if (!moveFailure) moveFailure = failure.reason;
+                return;
+            }
+            for (Unit* unit : hostiles)
+            {
+                hazard::Hazard h;
+                if (!hazard::IdleMobHazard(member, unit, h)
+                    || !hazard::HazardBlocks(member, h, x, y, member->GetPositionZ())) continue;
+                obstacle.reason = "idle-circle";
+                obstacle.probe = {x, y, member->GetPositionZ()};
+                obstacle.obstacle = {h.x, h.y, h.z};
+                obstacle.distance = Dist2d(x, y, h.x, h.y);
+                obstacle.radius = hazard::Reach(h);
+                obstacle.sourceGuid = h.source.GetRawValue();
+                obstacle.sourceEntry = unit->GetEntry();
+                break;
+            }
+        }
+        void NoteIdle(float x, float y, float z)
+        {
+            if (!idleObserved) { idleObserved = true; idleProbe = {x, y, z}; }
+        }
+        void NoteStored(float ax, float ay, float bx, float by)
+        {
+            if (!storedObserved)
+            { storedObserved = true; storedA = {ax, ay, 0}; storedB = {bx, by, 0}; }
+        }
+        void NoteMove(float x, float y, float z)
+        {
+            if (!moveObserved) { moveObserved = true; moveProbe = {x, y, z}; }
+        }
+        void StoredObstacle(Player* member, float x, float y)
+        {
+            if (obstacle.reason || !member->GetPlayerbotAI()) return;
+            auto const hazards = member->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<std::list<HazardPosition>>("hazards")->Get();
+            for (auto const& entry : hazards)
+            {
+                auto const& h = entry.info;
+                if (entry.first.getMapId() != member->GetMapId()
+                    || !hazard::HazardBlocks(member, h, x, y, member->GetPositionZ())) continue;
+                obstacle.reason = "stored-hazard";
+                obstacle.probe = {x, y, member->GetPositionZ()};
+                obstacle.obstacle = {h.x, h.y, h.z};
+                obstacle.distance = Dist2d(x, y, h.x, h.y);
+                obstacle.radius = hazard::Reach(h);
+                obstacle.sourceGuid = h.source.GetRawValue();
+                break;
+            }
+        }
+        void StoredSegmentObstacle(Player* member, float ax, float ay, float bx, float by)
+        {
+            if (obstacle.reason) return;
+            StoredObstacle(member, ax, ay);
+            StoredObstacle(member, bx, by);
+            for (unsigned i = 1; i < 8 && !obstacle.reason; ++i)
+                StoredObstacle(member, ax + (bx - ax) * float(i) / 8.0f,
+                    ay + (by - ay) * float(i) / 8.0f);
+        }
+    };
+
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false,
-        bool center3d = false, bool requireBehind = false, bool playerDirected = false, bool ignoreIdleAdds = false);
+        bool center3d = false, bool requireBehind = false, bool playerDirected = false, bool ignoreIdleAdds = false,
+        CombatPositionDiagnostic* diagnostic = nullptr);
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
         bool admittedPullTarget = false, bool playerDirected = false, bool ignoreIdleAdds = false)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
+        CombatPositionDiagnostic observations;
+        CombatPositionDiagnostic* diagnostic = !playerDirected && PlayerbotAI::IsTank(member)
+            && ai::pullback::CombatPositionDiagnosticDue(member) ? &observations : nullptr;
+        auto reject = [&](CombatPositionDiagnostic::Check check, float px, float py, float pz)
+        { return diagnostic ? diagnostic->Reject(check, px, py, pz) : false; };
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
         std::list<Unit*> hostiles;
         if (!playerDirected) hostiles = ScanHostiles(member, 40.0f);
@@ -1633,19 +1729,38 @@ namespace partypos
         auto usable = [&](float px, float py, float& pz) -> bool
         {
             float const distance = Dist2d(px, py, target->GetPositionX(), target->GetPositionY());
-            if (!center3d && (distance < minCenterRange || distance > maxCenterRange)) return false;
-            if (requireBehind && !IsBehindTarget(target, px, py)) return false;
-            if (!TerrainOK(member->GetMap(), cz, px, py, pz, false)
-                || !SlotHasLosTo(target, member->GetMap(), px, py, pz)) return false;
-            if (!playerDirected && ((!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
-                || !SafeFromHazards(member, px, py)
-                || !ai::pullback::MoveAllowed(member, px, py, pz, nullptr, ignoreIdleAdds))) return false;
+            if (!center3d && (distance < minCenterRange || distance > maxCenterRange))
+                return reject(CombatPositionDiagnostic::Range, px, py, pz);
+            if (requireBehind && !IsBehindTarget(target, px, py))
+                return reject(CombatPositionDiagnostic::Behind, px, py, pz);
+            if (!TerrainOK(member->GetMap(), cz, px, py, pz, false))
+                return reject(CombatPositionDiagnostic::Terrain, px, py, pz);
+            if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
+                return reject(CombatPositionDiagnostic::Los, px, py, pz);
+            if (!playerDirected)
+            {
+                if (!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
+                {
+                    if (diagnostic) diagnostic->NoteIdle(px, py, pz);
+                    return reject(CombatPositionDiagnostic::Idle, px, py, pz);
+                }
+                if (!SafeFromHazards(member, px, py))
+                {
+                    if (diagnostic) diagnostic->NoteStored(px, py, px, py);
+                    return reject(CombatPositionDiagnostic::Hazard, px, py, pz);
+                }
+                if (!ai::pullback::MoveAllowed(member, px, py, pz, nullptr, ignoreIdleAdds))
+                {
+                    if (diagnostic) diagnostic->NoteMove(px, py, pz);
+                    return reject(CombatPositionDiagnostic::Move, px, py, pz);
+                }
+            }
             if (center3d)
             {
                 float const dz = pz - target->GetPositionZ();
                 float const distanceSq = distance * distance + dz * dz;
                 if (distanceSq < minCenterRange * minCenterRange || distanceSq > maxCenterRange * maxCenterRange)
-                    return false;
+                    return reject(CombatPositionDiagnostic::Range, px, py, pz);
             }
             if (!playerDirected && !PlayerbotAI::IsTank(member))
             {
@@ -1658,36 +1773,61 @@ namespace partypos
                     AvoidMaskFor(target->GetEntry()), sx, sy);
                 if (Dist2d(px, py, sx, sy) > 0.05f) return false;
             }
-            bool straightSafe = PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false)
-                && (playerDirected || PathSafeFromHazards(member, cx, cy, cz, px, py, pz));
+            bool straightSafe = PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false);
+            if (!straightSafe && diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Walk, px, py, pz);
+            if (straightSafe && !playerDirected && !PathSafeFromHazards(member, cx, cy, cz, px, py, pz))
+            {
+                straightSafe = false;
+                if (diagnostic)
+                {
+                    diagnostic->Reject(CombatPositionDiagnostic::Hazard, px, py, pz);
+                    diagnostic->NoteStored(cx, cy, px, py);
+                }
+            }
             for (int sample = 1; !playerDirected && !ignoreIdleAdds && sample <= 8 && straightSafe; ++sample)
             {
                 float const fraction = float(sample) / 8.0f;
                 straightSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
                     cy + (py - cy) * fraction, hostiles);
+                if (!straightSafe && diagnostic)
+                {
+                    diagnostic->NoteIdle(cx + (px - cx) * fraction, cy + (py - cy) * fraction, pz);
+                    diagnostic->Reject(CombatPositionDiagnostic::Idle, px, py, pz);
+                }
             }
             if (straightSafe) return true;
             // A blocked chord does not mean that the enemy is unreachable.
             // Admit a real navmesh detour only after checking every path segment.
-            if (++detourChecks > 16) return false;
+            if (++detourChecks > 16) return reject(CombatPositionDiagnostic::DetourBudget, px, py, pz);
             PathFinder finder(member);
             if (!finder.calculate(px, py, pz)
-                || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
+                || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+                return reject(CombatPositionDiagnostic::Navmesh, px, py, pz);
             auto const& path = finder.getPath();
-            if (path.size() < 2 || (path.back() - G3D::Vector3(px, py, pz)).squaredLength() > 0.25f) return false;
+            if (path.size() < 2 || (path.back() - G3D::Vector3(px, py, pz)).squaredLength() > 0.25f)
+                return reject(CombatPositionDiagnostic::Endpoint, px, py, pz);
             if (playerDirected) return true;
             for (size_t i = 1; i < path.size(); ++i)
             {
                 auto const& a = path[i - 1];
                 auto const& b = path[i];
-                if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z)) return false;
+                if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z))
+                {
+                    if (diagnostic) diagnostic->NoteStored(a.x, a.y, b.x, b.y);
+                    return reject(CombatPositionDiagnostic::Hazard, b.x, b.y, b.z);
+                }
                 if (ignoreIdleAdds) continue;
                 unsigned const samples = std::max(1u, unsigned(std::ceil((b - a).length() * 2.0f)));
                 for (unsigned n = 0; n <= samples; ++n)
                 {
                     float const fraction = float(n) / float(samples);
                     if (!SafeFromIdleHostiles(member, a.x + (b.x - a.x) * fraction,
-                        a.y + (b.y - a.y) * fraction, hostiles)) return false;
+                        a.y + (b.y - a.y) * fraction, hostiles))
+                    {
+                        if (diagnostic) diagnostic->NoteIdle(a.x + (b.x - a.x) * fraction,
+                            a.y + (b.y - a.y) * fraction, pz);
+                        return reject(CombatPositionDiagnostic::Idle, px, py, pz);
+                    }
                 }
             }
             return true;
@@ -1726,8 +1866,39 @@ namespace partypos
             }
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
-        return FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
-            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds);
+        bool const found = FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
+            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic);
+        if (!found && diagnostic && ai::pullback::CombatPositionDiagnosticDue(member, true))
+        {
+            if (diagnostic->idleObserved && !diagnostic->obstacle.reason)
+                diagnostic->IdleObstacle(member, diagnostic->idleProbe.x, diagnostic->idleProbe.y, hostiles);
+            if (diagnostic->storedObserved && !diagnostic->obstacle.reason)
+                diagnostic->StoredSegmentObstacle(member, diagnostic->storedA.x, diagnostic->storedA.y,
+                    diagnostic->storedB.x, diagnostic->storedB.y);
+            if (diagnostic->moveObserved && !diagnostic->obstacle.reason)
+            {
+                ai::pullback::FailureDetails failure;
+                auto const& p = diagnostic->moveProbe;
+                ai::pullback::MoveAllowed(member, p.x, p.y, p.z, nullptr, ignoreIdleAdds, nullptr, &failure);
+                if (!diagnostic->moveFailure) diagnostic->moveFailure = failure.reason;
+                if (failure.radius > 0) diagnostic->obstacle = failure;
+            }
+            auto const& d = *diagnostic;
+            auto const& o = d.obstacle;
+            sLog.outError("[TANK-COMBAT-POS-FAIL] bot=%u map=%u inst=%u target=%u range=%.2f..%.2f flags=%u,%u,%u "
+                "reject(range,behind,terrain,los,idle,hazard,move,walk,detour,nav,end)=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u "
+                "first=%u probe=(%.2f,%.2f,%.2f) detail=%s obstacle=%llu/%u at=(%.2f,%.2f,%.2f) "
+                "sample=(%.2f,%.2f,%.2f) distance=%.2f radius=%.2f",
+                member->GetGUIDLow(), member->GetMapId(), member->GetInstanceId(), target->GetGUIDLow(),
+                minCenterRange, maxCenterRange, uint32(center3d), uint32(requireBehind), uint32(ignoreIdleAdds),
+                d.rejected[0], d.rejected[1], d.rejected[2], d.rejected[3], d.rejected[4], d.rejected[5],
+                d.rejected[6], d.rejected[7], d.rejected[8], d.rejected[9], d.rejected[10], uint32(d.first),
+                d.firstProbe.x, d.firstProbe.y, d.firstProbe.z,
+                o.reason ? o.reason : (d.moveFailure ? d.moveFailure : "none"),
+                static_cast<unsigned long long>(o.sourceGuid), o.sourceEntry, o.obstacle.x, o.obstacle.y, o.obstacle.z,
+                o.probe.x, o.probe.y, o.probe.z, o.distance, o.radius);
+        }
+        return found;
     }
 
     // [2026-11-17 站长口径] 原地附近找不到站位时，**绕到目标周围换方向找**（360° × 多半径）。
@@ -1737,7 +1908,7 @@ namespace partypos
     //   只把采样中心从"自己"换成"目标"，并按"离自己最近"挑第一个可用点。
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,
-        bool requireBehind, bool playerDirected, bool ignoreIdleAdds)
+        bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
@@ -1754,20 +1925,42 @@ namespace partypos
                 float const angle = float(direction) * float(M_PI) / 12.0f;
                 float const px = tx + radius * cosf(angle);
                 float const py = ty + radius * sinf(angle);
-                if (requireBehind && !IsBehindTarget(target, px, py)) continue;
+                if (requireBehind && !IsBehindTarget(target, px, py))
+                { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Behind, px, py, cz); continue; }
                 float pz = cz;
-                if (!TerrainOK(member->GetMap(), cz, px, py, pz, false)
-                    || !SlotHasLosTo(target, member->GetMap(), px, py, pz))
-                    continue;
-                if (!playerDirected && ((!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
-                    || !SafeFromHazards(member, px, py)
-                    || !ai::pullback::MoveAllowed(member, px, py, pz, nullptr, ignoreIdleAdds)))
-                    continue;
+                if (!TerrainOK(member->GetMap(), cz, px, py, pz, false))
+                { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Terrain, px, py, pz); continue; }
+                if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
+                { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Los, px, py, pz); continue; }
+                if (!playerDirected)
+                {
+                    if (!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))
+                    {
+                        if (diagnostic)
+                        { diagnostic->NoteIdle(px, py, pz); diagnostic->Reject(CombatPositionDiagnostic::Idle, px, py, pz); }
+                        continue;
+                    }
+                    if (!SafeFromHazards(member, px, py))
+                    {
+                        if (diagnostic)
+                        { diagnostic->NoteStored(px, py, px, py); diagnostic->Reject(CombatPositionDiagnostic::Hazard, px, py, pz); }
+                        continue;
+                    }
+                    if (!ai::pullback::MoveAllowed(member, px, py, pz, nullptr, ignoreIdleAdds))
+                    {
+                        if (diagnostic)
+                        {
+                            diagnostic->NoteMove(px, py, pz);
+                            diagnostic->Reject(CombatPositionDiagnostic::Move, px, py, pz);
+                        }
+                        continue;
+                    }
+                }
                 if (center3d)
                 {
                     float const distanceSq = target->GetDistance(px, py, pz, DIST_CALC_NONE);
                     if (distanceSq < minCenterRange * minCenterRange || distanceSq > maxCenterRange * maxCenterRange)
-                        continue;
+                    { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Range, px, py, pz); continue; }
                 }
                 if (!playerDirected && !PlayerbotAI::IsTank(member))
                 {
@@ -1777,15 +1970,28 @@ namespace partypos
                         if (enemy != target && MeleeFrontUnsafe(member, enemy, px, py)) { unsafe = true; break; }
                     if (unsafe) continue;
                 }
-                if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false)
-                    || (!playerDirected && !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)))
+                if (!PathLooksWalkable(member->GetMap(), cx, cy, cz, px, py, pz, false))
+                { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Walk, px, py, pz); continue; }
+                if (!playerDirected && !PathSafeFromHazards(member, cx, cy, cz, px, py, pz))
+                {
+                    if (diagnostic)
+                    {
+                        diagnostic->NoteStored(cx, cy, px, py);
+                        diagnostic->Reject(CombatPositionDiagnostic::Hazard, px, py, pz);
+                    }
                     continue;
+                }
                 bool routeSafe = true;
                 for (int sample = 1; !playerDirected && !ignoreIdleAdds && sample <= 8 && routeSafe; ++sample)
                 {
                     float const fraction = float(sample) / 8.0f;
                     routeSafe = SafeFromIdleHostiles(member, cx + (px - cx) * fraction,
                         cy + (py - cy) * fraction, hostiles);
+                    if (!routeSafe && diagnostic)
+                    {
+                        diagnostic->NoteIdle(cx + (px - cx) * fraction, cy + (py - cy) * fraction, pz);
+                        diagnostic->Reject(CombatPositionDiagnostic::Idle, px, py, pz);
+                    }
                 }
                 if (!routeSafe) continue;
                 float const dx = px - cx, dy = py - cy;

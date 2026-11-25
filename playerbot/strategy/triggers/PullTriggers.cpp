@@ -5,6 +5,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "PullTriggers.h"
 #include "playerbot/strategy/values/PositionValue.h"
+#include "Groups/Group.h"
 
 using namespace ai;
 
@@ -53,6 +54,53 @@ bool PullEndTrigger::IsActive()
             }
             else
             {
+                // OnPullStarted clears the requester/pending flag, but keeps the
+                // explicit opening mode until this pull ends. A ranged tank
+                // opener waits for real melee contact with the pulled pack.
+                if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Ranged && ai->IsTank(bot))
+                {
+                    if (!bot->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
+                        return true;
+                    auto inMelee = [&](Unit* enemy)
+                    {
+                        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                            && bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true);
+                    };
+                    if (inMelee(target))
+                        return true;
+                    auto hasMeleeAttacker = [&](Player* member)
+                    {
+                        for (Unit* enemy : member->getAttackers())
+                        {
+                            // Actual melee damage to a teammate outranks waiting
+                            // for the pack to reach this tank. Release Opening so
+                            // the existing tank rescue can run this same update.
+                            if (member != bot && !ai->IsTank(member) && enemy
+                                && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                                && enemy->GetVictim() == member
+                                && enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+                                && enemy->CanReachWithMeleeAttack(member))
+                                return true;
+                            if (enemy && enemy->GetVictim() == member && inMelee(enemy))
+                                return true;
+                        }
+                        return false;
+                    };
+                    // A caster may stay at range while its engaged pack reaches
+                    // the tank. Only actual party attackers can release the hold.
+                    if (hasMeleeAttacker(bot))
+                        return true;
+                    if (Group* group = bot->GetGroup())
+                        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                        {
+                            Player* mate = ref->getSource();
+                            if (mate && mate != bot && mate->IsAlive() && mate->IsInWorld()
+                                && mate->IsInMap(bot) && hasMeleeAttacker(mate))
+                                return true;
+                        }
+                    return false;
+                }
+
                 float distanceToPullTarget = target->GetDistance(ai->GetBot());
                 // sometimes creatures can reach slightly more than normal attack distance
                 float creatureMeleeRange = ATTACK_DISTANCE + BASE_MELEERANGE_OFFSET + 1;

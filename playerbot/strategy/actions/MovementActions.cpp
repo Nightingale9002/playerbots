@@ -2981,6 +2981,11 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         && !PossibleAttackTargetsValue::AllowsTarget(static_cast<Unit*>(obj), bot)) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+    if (obj && obj->IsUnit() && ai::dpsfsm::ShouldWaitForTankContact(bot, static_cast<Unit*>(obj)))
+    {
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Combat);
+        return false;
+    }
     // Position ownership follows the solved plan, not the presence of a rule row:
     // a configured encounter whose plan is not available must not freeze movement.
     // This is the same gate PartyPositionActions uses for slot movement.

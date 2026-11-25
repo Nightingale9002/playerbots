@@ -288,35 +288,45 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
         return true;
     st.manualPullbackMoveAt = now ? now : 1;
-    float const fraction = (distance - st.manualPullbackRadius + 0.5f) / distance;
-    float const x = bot->GetPositionX() + (st.manualPullbackX - bot->GetPositionX()) * fraction;
-    float const y = bot->GetPositionY() + (st.manualPullbackY - bot->GetPositionY()) * fraction;
-    float const z = bot->GetPositionZ() + (st.manualPullbackZ - bot->GetPositionZ()) * fraction;
-    PathFinder path(bot);
-    if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE
-        | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)) || path.getPath().size() < 2)
-    { finish("unreachable"); return false; }
-    auto const& end = path.getPath().back();
-    if (std::sqrt((end.x-x)*(end.x-x)+(end.y-y)*(end.y-y)+(end.z-z)*(end.z-z)) > 1.5f)
-    { finish("unreachable"); return false; }
-    float previousX = bot->GetPositionX(), previousY = bot->GetPositionY();
-    for (auto const& point : path.getPath())
+    // The command chooses an area: one blocked point on its near edge must not
+    // reject every other endpoint. Bound the search to ten points inside it.
+    float const dx = bot->GetPositionX() - st.manualPullbackX;
+    float const dy = bot->GetPositionY() - st.manualPullbackY;
+    float const dz = bot->GetPositionZ() - st.manualPullbackZ;
+    float const length = std::sqrt(dx*dx + dy*dy + dz*dz);
+    float const radius = st.manualPullbackRadius - 0.5f;
+    std::vector<ai::pullback::Point> candidates;
+    candidates.push_back({st.manualPullbackX + dx * radius / length,
+        st.manualPullbackY + dy * radius / length, st.manualPullbackZ + dz * radius / length});
+    candidates.push_back({st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ});
+    float const bearing = std::atan2(dy, dx);
+    for (unsigned i = 0; i < 8; ++i)
     {
-        float const dx = point.x - previousX, dy = point.y - previousY;
-        unsigned const samples = std::max(1u, unsigned(std::ceil(std::sqrt(dx*dx + dy*dy))));
-        for (unsigned i = 1; i <= samples; ++i)
-            if (!partypos::SafeFromHazards(bot, previousX + dx * float(i) / samples,
-                previousY + dy * float(i) / samples))
-            { finish("unsafe-path"); return false; }
-        previousX = point.x; previousY = point.y;
+        float const angle = bearing + float(i) * M_PI_F / 4.0f;
+        candidates.push_back({st.manualPullbackX + radius * std::cos(angle),
+            st.manualPullbackY + radius * std::sin(angle), st.manualPullbackZ});
     }
-    std::vector<ai::pullback::Point> route;
-    for (auto const& point : path.getPath())
-        route.push_back({point.x, point.y, point.z});
-    if (!ai::pullback::PathAllowed(bot, route))
-    { finish("unsafe-path"); return false; }
-    bot->InterruptNonMeleeSpells(false);
-    return ai::pullback::MoveFacingEnemy(bot, route);
+    bool reachable = false;
+    for (auto const& candidate : candidates)
+    {
+        PathFinder path(bot);
+        if (!path.calculate(candidate.x, candidate.y, candidate.z)
+            || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT
+                | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)) || path.getPath().size() < 2) continue;
+        auto const& end = path.getPath().back();
+        if ((end - G3D::Vector3(candidate.x, candidate.y, candidate.z)).squaredLength() > 1.5f * 1.5f
+            || (end - G3D::Vector3(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ)).squaredLength()
+                > st.manualPullbackRadius * st.manualPullbackRadius) continue;
+        reachable = true;
+        std::vector<ai::pullback::Point> route;
+        for (auto const& point : path.getPath()) route.push_back({point.x, point.y, point.z});
+        route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        if (!ai::pullback::PlayerPullbackPathAllowed(bot, route)) continue;
+        bot->InterruptNonMeleeSpells(false);
+        return ai::pullback::MoveFacingEnemy(bot, route);
+    }
+    finish(reachable ? "unsafe-path" : "unreachable");
+    return false;
 }
 
 bool MoveToPositionAction::Execute(Event& event)

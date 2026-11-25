@@ -68,9 +68,11 @@ namespace ai
         static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target);
         static bool AllowsTarget(Unit* target, Player* bot);
         static bool ProtectBreakableCC(Unit* target, Player* bot);
+        // [2026-11-25 站长口径] 骷髅/prio 只对已战斗、被动或不能进入战斗的怪生效。
+        //   这里只判集火资格；原有攻击、控制保护和仇恨门仍由调用方执行。
+        static bool IsFocusEligible(Unit* target, Player* bot);
         // [2026-11-23 站长口径] "有人明确点名"：真人摆的骷髅标记（playerSet=true）
-        //   或人工表 priority>=5。用于把**还没接战**的目标放进候选、并只对这类目标
-        //   豁免"坦克没仇恨就不许打"（11-20 拆分口径的窄例外，见 WaitingForTankThreat）。
+        //   或人工表 priority>=5；2026-11-25 起同样受 IsFocusEligible() 限制。
         static bool IsOrderedFocus(Unit* target, Player* bot);
         static bool NoThreatWait(Unit* target);
         static bool SetPriorityRank(uint32 entry, int32 priority, char const* source = "gm");

@@ -4,6 +4,7 @@
 #include "playerbot/strategy/Value.h"
 #include "Groups/Group.h"
 #include "TargetValue.h"
+#include "PossibleAttackTargetsValue.h"
 
 namespace ai
 {
@@ -50,6 +51,9 @@ namespace ai
             Unit* unit = ai->GetUnit(ObjectGuid(guid));
             if (!unit || sServerFacade.UnitIsDead(unit) ||
                 !bot->IsWithinDistInMap(unit, sPlayerbotAIConfig.sightDistance, false))
+                return ObjectGuid();
+
+            if (index == GetRtiIndex("skull") && !PossibleAttackTargetsValue::IsFocusEligible(unit, bot))
                 return ObjectGuid();
 
             return unit ? unit->GetObjectGuid() : ObjectGuid();

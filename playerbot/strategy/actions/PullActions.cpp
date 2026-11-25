@@ -868,8 +868,7 @@ bool PullEndAction::Execute(Event& event)
     {
         if (char const* reason = strategy->GetManualPullFailure())
             strategy->ReportManualPullFailure(reason);
-        if (strategy->IsManualPullMoving())
-            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Opening);
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Opening);
 
         // Restore the pet react state
         Pet* pet = bot->GetPet();

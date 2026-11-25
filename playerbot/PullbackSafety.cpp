@@ -97,6 +97,8 @@ namespace ai { namespace pullback
                 if (c == target || (pack && map->GetSpawnManager().GetGroupIdForObject(c->GetObjectGuid()) == pack)
                     || EngagedByParty(owner, c)) continue;
                 Obstacle obstacle;
+                obstacle.sourceGuid = c->GetObjectGuid().GetRawValue();
+                obstacle.sourceEntry = c->GetEntry();
                 // Include combat reach so the requested clearance is outside its body.
                 obstacle.radius = CLEARANCE + c->GetCombatReach();
                 obstacle.points.push_back(At(c));
@@ -199,7 +201,7 @@ namespace ai { namespace pullback
             state.scanned = now;
         }
         bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
-            bool checkHazards = true)
+            bool checkHazards = true, FailureDetails* failure = nullptr)
         {
             if (path.size() < 2) return false;
             Point const start = At(bot);
@@ -227,7 +229,8 @@ namespace ai { namespace pullback
                         Point const p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
                         // If already too close, escape without approaching it further.
                         float const clearance = ObstacleDistance(p, obstacle);
-                        if (clearance + 0.05f < floor) return false;
+                        if (clearance + 0.05f < floor)
+                        { RecordObstacleFailure(failure, "idle-route", p, obstacle, clearance); return false; }
                         floor = std::max(floor, std::min(obstacle.radius, clearance));
                     }
                 }
@@ -235,15 +238,46 @@ namespace ai { namespace pullback
             if (checkHazards)
                 for (size_t i = 1; i < path.size(); ++i)
                     if (!partypos::PathSafeFromHazards(bot, path[i - 1].x, path[i - 1].y, path[i - 1].z,
-                        path[i].x, path[i].y, path[i].z)) return false;
+                        path[i].x, path[i].y, path[i].z))
+                    {
+                        if (failure && !failure->reason)
+                        { failure->reason = "hazard-route"; failure->probe = {path[i].x, path[i].y, path[i].z}; }
+                        return false;
+                    }
             return true;
         }
-        bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path)
+        bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
         {
-            if (path.empty() || !partypos::SafeFromHazards(bot, path.back().x, path.back().y)) return false;
+            if (path.empty()) return false;
+            bool const endpointSafe = partypos::SafeFromHazards(bot, path.back().x, path.back().y);
+            if (!endpointSafe && !failure) return false;
             PlayerbotAI* ai = bot->GetPlayerbotAI();
-            if (!ai) return true;
+            if (!ai) return endpointSafe;
             auto const hazards = ai->GetAiObjectContext()->GetValue<std::list<HazardPosition>>("hazards")->Get();
+            auto record = [&](char const* reason, Point probe, Point center, hazard::Hazard const& info, float distance)
+            {
+                if (!failure || failure->reason) return;
+                failure->reason = reason;
+                failure->probe = probe;
+                failure->obstacle = center;
+                failure->distance = distance;
+                failure->radius = hazard::Reach(info);
+                failure->sourceGuid = info.source.GetRawValue();
+            };
+            if (!endpointSafe)
+            {
+                auto const& end = path.back();
+                for (auto const& entry : hazards)
+                    if (entry.first.getMapId() == bot->GetMapId()
+                        && hazard::HazardBlocks(bot, entry.info, end.x, end.y, bot->GetPositionZ()))
+                    {
+                        auto const& info = entry.info;
+                        record("hazard-endpoint", {end.x, end.y, end.z}, {info.x, info.y, info.z}, info,
+                            std::hypot(end.x - info.x, end.y - info.y));
+                        break;
+                    }
+                return false;
+            }
             for (auto const& hazard : hazards)
             {
                 if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info))
@@ -251,7 +285,13 @@ namespace ai { namespace pullback
                 for (size_t i = 1; i < path.size(); ++i)
                     if (!pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y, path[i].x, path[i].y,
                         hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
+                    {
+                        record("hazard-route", {path[i].x, path[i].y, path[i].z},
+                            {hazard.first.getX(), hazard.first.getY(), hazard.info.z}, hazard.info,
+                            SegmentDistance({hazard.first.getX(), hazard.first.getY(), 0},
+                                {path[i-1].x, path[i-1].y, 0}, {path[i].x, path[i].y, 0}));
                         return false;
+                    }
             }
             return true;
         }
@@ -306,6 +346,8 @@ namespace ai { namespace pullback
                         && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
                         && PermittedIdleHostile(bot, unit)) continue;
                     Obstacle obstacle;
+                    obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
+                    obstacle.sourceEntry = unit->GetEntry();
                     obstacle.points.push_back(At(unit));
                     obstacle.radius = unit->GetAttackDistance(bot) + sPlayerbotAIConfig.combatMoveSafetyMargin;
                     Bound(obstacle);
@@ -418,24 +460,48 @@ namespace ai { namespace pullback
             || dpsfsm::WaitingForPreparation(ai, target)) return nullptr;
         return target;
     }
-    bool PositionSafe(Player* bot, float x, float y, float z)
+    bool CombatPositionDiagnosticDue(Player* bot, bool consume)
     {
+        uint32 const now = WorldTimer::getMSTime();
+        uint32& logged = OwnState(bot).combatPositionLogged;
+        if (logged && WorldTimer::getMSTimeDiff(logged, now) < 5000) return false;
+        if (consume) logged = now ? now : 1;
+        return true;
+    }
+    bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)
+    {
+        auto fail = [&](char const* reason)
+        {
+            if (failure && !failure->reason)
+            { failure->reason = reason; failure->probe = {x, y, z}; }
+            return false;
+        };
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y))
-            return false;
+            return fail("arena-endpoint");
         Player* owner = Owner(bot);
-        return owner && !AdmittedApproachTarget(bot)
-            ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
-            : Clear({x, y, z}, LiveObstacles(bot));
+        if (owner && !AdmittedApproachTarget(bot))
+        {
+            if (!OwnState(owner).routesKnown) return fail("unknown-patrol");
+            return Clear({x, y, z}, OwnState(owner).obstacles, failure);
+        }
+        return Clear({x, y, z}, LiveObstacles(bot), failure);
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
-        Unit* permittedIdleTarget)
+        Unit* permittedIdleTarget, FailureDetails* failure)
     {
         if (checkedPath) checkedPath->clear();
-        if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return false;
+        if (failure) *failure = FailureDetails();
+        auto fail = [&](char const* reason)
+        {
+            if (failure && !failure->reason)
+            { failure->reason = reason; failure->probe = {x, y, z}; }
+            return false;
+        };
+        if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return fail("target-permission");
         Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
         auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, x, y)) return false;
+        if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         Player* owner = Owner(bot);
         if (!ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
@@ -443,14 +509,14 @@ namespace ai { namespace pullback
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
             || ((permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
-            return false;
+            return fail("navmesh");
         auto path = finder.getPath();
-        if (path.empty()) return false;
+        if (path.empty()) return fail("empty-path");
         if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
-            return false;
+            return fail("arena-route");
         if (ignoreIdleAdds && !permittedIdleTarget)
         {
-            if (!LiveHazardRouteSafe(bot, path)) return false;
+            if (!LiveHazardRouteSafe(bot, path, failure)) return fail("hazard-route");
             if (checkedPath)
                 for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
             return true;
@@ -460,19 +526,20 @@ namespace ai { namespace pullback
         State const* state = owner && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
         std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path, permittedIdleTarget);
         auto const& obstacles = state ? state->obstacles : live;
-        if ((state && (!state->scanned || !state->routesKnown)) || !Clear({x, y, z}, obstacles)) return false;
+        if (state && (!state->scanned || !state->routesKnown)) return fail("unknown-patrol");
+        if (!Clear({x, y, z}, obstacles, failure)) return fail("idle-endpoint");
         auto const& end = path.back();
-        if (!Clear({end.x, end.y, end.z}, obstacles)) return false;
+        if (!Clear({end.x, end.y, end.z}, obstacles, failure)) return fail("idle-path-endpoint");
         if (path.size() == 1)
         {
-            if (Distance(At(bot), {end.x, end.y, end.z}) > 0.5f) return false;
+            if (Distance(At(bot), {end.x, end.y, end.z}) > 0.5f) return fail("single-point-path");
         }
         else
         {
             path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-            if (!RouteSafe(bot, path, obstacles, state != nullptr)) return false;
+            if (!RouteSafe(bot, path, obstacles, state != nullptr, failure)) return fail("route");
         }
-        if (!state && !LiveHazardRouteSafe(bot, path)) return false;
+        if (!state && !LiveHazardRouteSafe(bot, path, failure)) return fail("hazard-route");
         if (checkedPath)
             for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
         return true;
@@ -495,6 +562,14 @@ namespace ai { namespace pullback
         auto const& end = path.back();
         return (!state || (state->scanned && state->routesKnown))
             && Clear({end.x, end.y, end.z}, obstacles) && RouteSafe(bot, path, obstacles, false);
+    }
+    bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& points)
+    {
+        if (!PathAllowed(bot, points)) return false;
+        Movement::PointsArray path;
+        for (Point const& point : points) path.emplace_back(point.x, point.y, point.z);
+        path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        return LiveHazardRouteSafe(bot, path);
     }
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred)
     {

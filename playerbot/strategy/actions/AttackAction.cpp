@@ -92,6 +92,12 @@ bool AttackAction::AttackOrdered(Player* requester, Unit* target)
 bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 {
     if (Unit* focus = ai::dpsfsm::CuratorFocusTarget(bot)) target = focus;
+    else if (!ordered)
+    {
+        Unit* focus = ai::dpsfsm::ActiveEncounterFocusTarget(bot);
+        if (!focus) focus = ai::dpsfsm::ActivePriorityTarget(bot);
+        if (focus) target = focus;
+    }
     if (target && target->GetMapId() == 532 && target->GetEntry() == 17167
         && PossibleAttackTargetsValue::IsImmuneToDamage(target, bot))
         return false;

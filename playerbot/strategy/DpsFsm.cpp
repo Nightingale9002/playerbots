@@ -555,6 +555,7 @@ namespace
         uint32 healExcludeAt = 0;
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
         ObjectGuid encounterFocus;
+        ObjectGuid priorityFocus;
         bool openingMisdirectionCast = false;
         uint32 curatorPickAt = 0;
         ObjectGuid curatorPick;
@@ -5364,6 +5365,38 @@ namespace ai
                 && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
         }
 
+        Unit* ActivePriorityTarget(Player* bot)
+        {
+            if (!bot || !bot->GetPlayerbotAI()) return nullptr;
+            BotMem* m = Mem(bot->GetGUIDLow());
+            Unit* target = bot->GetPlayerbotAI()->GetUnit(m->priorityFocus);
+            if (m->mode != int(DecisionMode::Fsm) || !bot->IsInCombat()
+                || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+                || !PossibleAttackTargetsValue::IsFocusEligible(target, bot)
+                || !PossibleAttackTargetsValue::AllowsTarget(target, bot)
+                || (PossibleAttackTargetsValue::ThreatTier(target, bot) <= 0
+                    && !PossibleAttackTargetsValue::IsSkullMarked(target, bot))
+                || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target))
+            {
+                m->priorityFocus.Clear();
+                return nullptr;
+            }
+            return target;
+        }
+
+        bool ShouldWaitForTankContact(Player* bot, Unit* target)
+        {
+            if (!bot || !target || !bot->IsInWorld() || !target->IsInWorld()
+                || !bot->IsAlive() || !target->IsAlive() || !target->IsInMap(bot)
+                || !PlayerbotAI::IsTank(bot) || target->GetVictim() != bot
+                || bot->CanReachWithMeleeAttack(target)) return false;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            PullStrategy* pull = ai ? PullStrategy::Get(ai) : nullptr;
+            return !PossibleAttackTargetsValue::IsPlayerSkullMarked(target, bot)
+                && !(pull && pull->IsPlayerPushTarget(target))
+                && !dungeonroute::StateOf(bot).combatPushTarget;
+        }
+
         Unit* CuratorFocusTarget(Player* bot)
         {
             if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
@@ -5625,6 +5658,7 @@ namespace ai
             m->lastNearLog = 0;
             m->state = State::Idle;
             m->holdThisTick = false;
+            m->priorityFocus.Clear();
             // 诊断窗口计数一并归零：这样每一轮的 [DPSFSM-ARC] 只报**本轮**的 holds/casts
             //   （只影响日志，不影响任何决策；上一轮的窗口计数留着反而会把验收数字算串）。
             m->arcHolds = 0;
@@ -16662,6 +16696,13 @@ namespace ai
             if (rescue && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
             return false;
         }
+        // An enemy already attacking this tank comes to the tank. Ordinary
+        // threat upkeep must not turn a ranged hold into an autonomous chase.
+        if (ShouldWaitForTankContact(bot, target))
+        {
+            motion.HoldBotPosition(moveOwner);
+            return false;
+        }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
             || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
         if (!playerDirected && (ai::spread::OwnsPosition(bot) || partypos::TankWallAssigned(bot)
@@ -20211,7 +20252,7 @@ namespace ai
     // 本函数是唯一入口，**不新造选目标逻辑**：
     //   · 发现：`CountHostilesNear()`（现成的 `possible targets` 过滤 + 实例级共享扫描）。
     //     刚召唤/刚刷出来的怪一旦进网格就能被扫到，不需要它先"进我的 AI 目标视野"；
-    //   · 范围60码；未交战普通目标仍限近身15码，prio5激活引导装置按交战处理。
+        //   · 范围60码；只接受已进战、被动或不能进入战斗的目标。
     //   · 骷髅始终最高集火；同档自动目标保持稳定，已抢占过的目标仍可重新接管。
     //   · 威胁口径：同档优先已交战目标，再取最近候选；
     //   · 仇恨门：**直接调 `AttackAction::WaitingForTankThreat()`**（与 AttackAction 同一份实现），
@@ -20459,12 +20500,12 @@ namespace ai
         if (!bot->IsInCombat())
         {
             m->priorityPreempted.clear();
+            m->priorityFocus.Clear();
             return false;
         }
 
-        // 发现半径 / 近身豁免：常量，**不新增配置键**（与 pack30、nearby_range 默认值同量级）。
+        // Discovery range does not exempt ordinary idle creatures from focus admission.
         float const kScanRange = 60.0f;
-        float const kNearRange = 15.0f;
 
         Unit* victim = bot->GetVictim();
         if (victim && !victim->IsAlive())
@@ -20484,6 +20525,8 @@ namespace ai
                 continue;
             if (!sServerFacade.IsHostileTo(bot, u))
                 continue;
+            if (!PossibleAttackTargetsValue::IsFocusEligible(u, bot))
+                continue;
 
             ObjectGuid const guid = u->GetObjectGuid();
 
@@ -20491,14 +20534,8 @@ namespace ai
             if (dist > kScanRange)
                 continue;
 
-            bool const mandatory = PossibleAttackTargetsValue::ThreatTier(u, bot) > 0;
             bool const engaged = IsEngagedHostile(u)
-                || (mandatory && u->IsNonMeleeSpellCasted(false, false, true))
                 || PossibleAttackTargetsValue::IsEngagedFocusSummon(u, bot);
-            auto const addRange=encounteradds::Inspect(u);
-            bool const encounterUrgent=addRange.urgent && partypos::EngagedByParty(bot,addRange.anchor);
-            if (!engaged && dist > kNearRange && !encounterUrgent)
-                continue;
             if (!bot->CanAttack(u)) continue;
 
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
@@ -20535,6 +20572,7 @@ namespace ai
             uint32 const nowFocus = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             Unit* const focus = GetGroupFocus(bot->GetMap(), nowFocus, 3000);
             if (!pick && focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
+                && PossibleAttackTargetsValue::IsFocusEligible(focus, bot)
                 && focus != bot->GetVictim()
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
                 && (!victim || PossibleAttackTargetsValue::ThreatTier(focus, bot) > PossibleAttackTargetsValue::ThreatTier(victim, bot))
@@ -20607,6 +20645,8 @@ namespace ai
         ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", pick->GetObjectGuid());
 
         m->priorityPreempted.insert(pick->GetObjectGuid());
+        m->priorityFocus = pickTier > 0 || PossibleAttackTargetsValue::IsSkullMarked(pick, bot)
+            ? pick->GetObjectGuid() : ObjectGuid();
         ++m->prio5Preempts;
 
         // 每个目标一条（抢占本身是离散事件，数量 = 本轮副本里 tier>=5 的怪数；不按 tick 刷）。
@@ -22022,6 +22062,8 @@ namespace ai
                 priority.target = bot->GetVictim();
                 if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
+                else
+                    m->priorityFocus.Clear();
             }
 
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
@@ -22066,6 +22108,7 @@ namespace ai
                     }
                     else
                     {
+                        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
                         m->holdThisTick = true;
                         m->openingHoldThisTick = true;
                         return true;

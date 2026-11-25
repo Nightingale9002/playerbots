@@ -792,7 +792,7 @@ bool PossibleAttackTargetsValue::IsEngagedAttacker(Unit* target, Player* bot)
 
 bool PossibleAttackTargetsValue::IsEngagedFocusSummon(Unit* target, Player* bot)
 {
-    if (!target || !bot || !target->IsInWorld() || !bot->IsInWorld()) return false;
+    if (!IsFocusEligible(target, bot)) return false;
     ObjectGuid const spawner = target->GetSpawnerGuid();
     if (!spawner.IsCreature()) return false;
 
@@ -1022,7 +1022,7 @@ bool PossibleAttackTargetsValue::IsInterruptibleCaster(Unit* target)
 //   而不是"某个 bot 的 rti 字符串设置"—— 标记是**对象上的事实**，全队共享、与谁设的无关。
 bool PossibleAttackTargetsValue::IsSkullMarked(Unit* target, Player* bot)
 {
-    if (!target || !bot || !bot->IsInCombat())
+    if (!IsFocusEligible(target, bot) || !bot->IsInCombat())
         return false;
 
     Group* group = bot->GetGroup();
@@ -1120,14 +1120,25 @@ bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
     return !(pull && pull->IsManualPullTarget(target));
 }
 
-// [2026-11-23 站长口径] "有人明确点名"：真人摆下的骷髅标记（`playerSet=true` 才算）
-//   或人工表里 priority>=5 的目标。只用于"把没接战的怪放进候选/豁免仇恨门"，
-//   不改变排序与其余任何准入（11-20 拆开的"优先级不越仇恨"仍然成立，
-//   见 `AttackAction::WaitingForTankThreat()` 里只对"完全没人接战"的目标豁免）。
+// [2026-11-25 站长口径] 集火只认已战斗、真实 AI 被动或核心禁止进入战斗的怪。
+//   原有攻击、控制保护和仇恨门继续生效。
+bool PossibleAttackTargetsValue::IsFocusEligible(Unit* target, Player* bot)
+{
+    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT
+        || !target->IsAlive() || !target->IsInWorld() || !bot->IsAlive() || !bot->IsInWorld()
+        || !target->IsInMap(bot) || !bot->CanAttack(target)
+        || target->GetCombatManager().IsInEvadeMode())
+        return false;
+
+    UnitAI const* targetAI = target->AI();
+    return target->IsInCombat() || (targetAI && targetAI->HasReactState(REACT_PASSIVE))
+        || !target->CanEnterCombat();
+}
+
+// 真人骷髅（playerSet=true）或人工 prio5 也必须满足共用集火资格。
 bool PossibleAttackTargetsValue::IsOrderedFocus(Unit* target, Player* bot)
 {
-    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return false;
-    if (!target->IsAlive() || !target->IsInWorld() || !bot->CanAttack(target)) return false;
+    if (!IsFocusEligible(target, bot)) return false;
     if (IsPlayerSkullMarked(target, bot)) return true;
     return PriorityTargetRank(target) >= 5;
 }
