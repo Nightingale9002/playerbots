@@ -81,7 +81,7 @@ namespace ai { namespace partysupply
         return false;
     }
 
-    // Elect one ready bot so a party/raid message does not spend several mages' reagents.
+    // Elect one ready bot so a party/raid message does not start several tables.
     inline bool IsTableCaster(PlayerbotAI* ai, Player* requester)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -92,7 +92,7 @@ namespace ai { namespace partysupply
             if (!member || !member->GetPlayerbotAI() || member->isRealPlayer()
                 || member->getClass() != CLASS_MAGE || !InParty(member, requester)
                 || member->GetLevel() < 70 || !member->IsSpellReady(TableSpell)
-                || !member->HasItemCount(17020, 2)) continue;
+                || (!member->GetPlayerbotAI()->HasCheat(BotCheatMask::item) && !member->HasItemCount(17020, 2))) continue;
             return member == bot;
         }
         return false;
@@ -104,7 +104,7 @@ namespace ai { namespace partysupply
         if (!bot || bot->getClass() != CLASS_MAGE || !InParty(bot, requester)
             || requester->IsInCombat() || !Available(bot)) return false;
         EnsureTableSpell(ai);
-        if (!Ready(bot, TableSpell) || !bot->HasItemCount(17020, 2)) return false;
+        if (!Ready(bot, TableSpell) || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(17020, 2))) return false;
         ai->StopMoving();
         SpellCastResult const result = bot->CastSpell(bot, TableSpell, TRIGGERED_NONE);
         if (result != SPELL_CAST_OK) return false;
@@ -118,7 +118,8 @@ namespace ai { namespace partysupply
         std::lock_guard<std::mutex> lock(ritualStartMutex);
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK
-            || !bot->GetGroup() || !Ready(bot, SoulwellSpell) || !bot->HasItemCount(6265, 1)) return false;
+            || !bot->GetGroup() || !Ready(bot, SoulwellSpell)
+            || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(6265, 1))) return false;
         // The native ritual requires the caster and two nearby party members.
         uint32 participants = 0;
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
@@ -129,7 +130,9 @@ namespace ai { namespace partysupply
                 if (current->m_spellInfo && (current->m_spellInfo->Id == SoulwellSpell || current->m_spellInfo->Id == TableSpell)) return false;
             ++participants;
             if (member->getClass() == CLASS_WARLOCK && member != bot && Ready(member, SoulwellSpell)
-                && member->HasItemCount(6265, 1) && member->GetGUIDLow() < bot->GetGUIDLow()) return false;
+                && (member->HasItemCount(6265, 1) || (member->GetPlayerbotAI() && !member->isRealPlayer()
+                    && member->GetPlayerbotAI()->HasCheat(BotCheatMask::item)))
+                && member->GetGUIDLow() < bot->GetGUIDLow()) return false;
         }
         if (participants < 3) return false;
         ai->StopMoving();

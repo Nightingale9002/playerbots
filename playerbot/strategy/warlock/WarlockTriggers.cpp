@@ -20,7 +20,8 @@ bool SpellstoneTrigger::IsActive()
 
 bool InfernoTrigger::IsActive()
 {
-	return AI_VALUE(uint8, "possible attack targets count") > 1 && bot->HasSpell(1122) && bot->HasItemCount(5565, 1) && !urand(0, 2);
+    return AI_VALUE(uint8, "possible attack targets count") > 1 && bot->HasSpell(1122)
+        && (ai->HasCheat(BotCheatMask::item) || bot->HasItemCount(5565, 1)) && !urand(0, 2);
 }
 
 bool CorruptionTrigger::IsActive()

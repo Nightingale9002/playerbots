@@ -129,7 +129,7 @@ std::vector<PaladinBlessingCast> ai::PlanPaladinBlessings(PlayerbotAI* ai)
         if (PlayerbotAI* other = member->GetPlayerbotAI(); other && !other->IsRealPlayer() && member->getClass() == CLASS_PALADIN)
         {
             BlessingCaster caster{member, {}};
-            bool const reagents = member->HasItemCount(21177, 1);
+            bool const reagents = other->HasCheat(BotCheatMask::item) || member->HasItemCount(21177, 1);
             for (unsigned i = 0; i < BlessingCount; ++i)
             {
                 float greaterRange = 0.0f;
