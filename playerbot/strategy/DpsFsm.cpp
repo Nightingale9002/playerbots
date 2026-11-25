@@ -6619,7 +6619,7 @@ namespace ai
         if (!s.target)                                     return State::Idle;
 
         // [2026-10-31 站长口径] 先保命：血太低先撤（风筝），不做"站桩换血"
-        if (s.selfHp < float(TP(m, "flee_hp", 30.0)))
+        if (s.selfHp < float(TP(m, "flee_hp", 30.0)) && !vexallus::OverloadBoss(s.bot))
             return State::Flee;
 
         if (s.power < float(TP(m, "recover_enter", 8.0)))  return State::Recover;
@@ -21389,7 +21389,7 @@ namespace ai
         std::vector<char const*> protection;
         if (dying && bot->getClass() == CLASS_WARRIOR) protection = { "shield wall", "last stand" };
         if (dying && bot->getClass() == CLASS_DRUID && TankIsBearForm(bot)) protection = { "frenzied regeneration" };
-        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE) protection = { "ice barrier" };
+        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE && !vexallus::OverloadBoss(bot)) protection = { "ice barrier" };
         if (support.selfHp < 35.0f && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
         if (support.selfHp < 35.0f && bot->getClass() == CLASS_DRUID && !TankIsBearForm(bot)) protection = { "barkskin" };
         if (support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN

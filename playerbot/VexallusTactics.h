@@ -99,6 +99,7 @@ namespace ai::vexallus
         plan.overload = boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f;
         if (plan.overload) return plan;
         std::vector<Creature*> energies;
+        auto& objects = bot->GetMap()->GetObjectsStore();
         for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
         {
             Creature* energy = it->second;
