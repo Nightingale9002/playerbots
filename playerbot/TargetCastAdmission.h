@@ -116,6 +116,9 @@ namespace ai { namespace targetadmission {
         if (!janalai::AllowsTarget(bot, target) && (direct || janalai::IsHatcher(target) || taunt)) return false;
         if (taunt && target->GetEntry() == NPC_JANALAI && janalai::ActiveInstance(bot)
             && janalai::AssignTanks(bot).main != bot) return false;
+        auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
+        if (damage && targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat()
+            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == akilzon::Eagle)
         {
             if (bot->getClass() == CLASS_WARLOCK && spell->Id == akilzon::SeedExplosion) return true;
@@ -144,7 +147,6 @@ namespace ai { namespace targetadmission {
             }
             if (!allowed) return false;
         }
-        auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
         bool const star = PossibleAttackTargetsValue::ProtectStar(target, bot);
         if (star && (damage || taunt)) return false;
         if (!targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))

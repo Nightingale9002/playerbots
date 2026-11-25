@@ -4,6 +4,7 @@
 #include "playerbot/SimScenario.h"
 #include "playerbot/CoverSpot.h"   // SIM-only legacy cover-point comparisons
 #include "DungeonRouteActions.h"
+#include "playerbot/strategy/values/CcTargetValue.h"
 #include "PullActions.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"   // [2026-11-20 站长口径·双坦分流] 目标归属判据
@@ -3154,100 +3155,84 @@ bool DungeonCcCastAction::Execute(Event& event)
     if (PlayerbotAI::IsTank(bot))
         return false;
 
-    // 我会的最高级那个控制法术
-    std::vector<uint32> const spells = dungeonroute::CcSpellsFor(bot);
-    uint32 spellId = 0;
-    for (uint32 id : spells)
+    std::vector<uint32> spells;
+    for (uint32 id : dungeonroute::CcSpellsFor(bot))
         if (bot->HasSpell(id) && sServerFacade.IsSpellReady(bot, id))
-        {
-            spellId = id;
-            break;
-        }
-    if (!spellId)
+            spells.push_back(id);
+    if (spells.empty())
         return false;
 
-    // 收集本队战斗中的敌对活怪（排除已分配的目标），按距离排序
-    struct Cand { Creature* c; int tier; float dist; };
-    std::vector<Cand> cands;
+    // Retain the route's range, sight and party-assignment gates; control uses
+    // its own admission, never the damage gate that protects the star mark.
+    std::vector<Unit*> candidates;
     std::set<ObjectGuid> seen;
     uint32 const now = WorldTimer::getMSTime();
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
-        Player* m = ref->getSource();
-        if (!m || !m->IsInWorld())
+        Player* member = ref->getSource();
+        if (!member || !member->IsInWorld())
             continue;
-        for (Unit* a : m->getAttackers())
+        for (Unit* attacker : member->getAttackers())
         {
-            if (!a || !a->IsAlive() || a->GetTypeId() != TYPEID_UNIT || a->GetMapId() != bot->GetMapId())
+            if (!attacker || attacker->GetTypeId() != TYPEID_UNIT
+                || !PossibleAttackTargetsValue::IsControlEligible(attacker, bot)
+                || !seen.insert(attacker->GetObjectGuid()).second)
                 continue;
-            if (!seen.insert(a->GetObjectGuid()).second)
+            Creature* creature = static_cast<Creature*>(attacker);
+            if (creature->IsCritter())
                 continue;
-            Creature* c = static_cast<Creature*>(a);
-            if (c->IsCritter() || (!bot->CanAttack(c) || !PossibleAttackTargetsValue::AllowsTarget(c,bot)))
+            float const distance = bot->GetDistance(creature);
+            if (distance > 28.0f || distance < 2.0f || !bot->IsWithinLOSInMap(creature))
                 continue;
-            int const tier = PossibleAttackTargetsValue::ThreatTier(c, bot);
-
-            float const d = bot->GetDistance(c);
-            if (d > 28.0f || d < 2.0f)                      // 太远控不到、太近控了也在挨打
+            std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
+            auto const assignment = dungeonroute::CcAssign().find(creature->GetObjectGuid().GetRawValue());
+            if (assignment != dungeonroute::CcAssign().end() && assignment->second > now)
                 continue;
-            if (!bot->IsWithinLOSInMap(c))
-                continue;
-            // 已经有人（含自己上一次）控住/分配了 ⇒ 不重复
-            {
-                std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
-                auto it = dungeonroute::CcAssign().find(c->GetObjectGuid().GetRawValue());
-                if (it != dungeonroute::CcAssign().end() && it->second > now)
-                    continue;
-            }
-            cands.push_back(Cand{c, tier, d});
+            candidates.push_back(creature);
         }
     }
-    if (cands.empty())
-        return false;
 
-    // 威胁最高优先；同级取近的
-    std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b)
+    while (!candidates.empty())
     {
-        return a.dist < b.dist;
-    });
+        Unit* target = CcTargetValue::SelectTarget(ai, spells, nullptr, &candidates);
+        if (!target)
+            return false;
+        candidates.erase(std::remove(candidates.begin(), candidates.end(), target), candidates.end());
+        Unit* castTarget = bot->getClass() == CLASS_HUNTER ? bot : target;
+        uint32 spellId = 0;
+        for (uint32 id : spells)
+            if (ai->CanCastSpell(id, castTarget, EFFECT_MASK_ALL))
+            {
+                spellId = id;
+                break;
+            }
+        if (!spellId)
+            continue;
 
-    // 按排序后的候选顺序，在锁内取第一个仍未分配的目标。
-    // 不能用每个施法者过滤后的列表下标：前一个施法者占用目标后，后一个施法者会因下标越界而放弃。
-    size_t targetIdx = 0;
-    bool assigned = false;
-    {
-        std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
-        for (size_t i = 0; i < cands.size(); ++i)
+        uint64 const key = target->GetObjectGuid().GetRawValue();
         {
-            uint64 const key = cands[i].c->GetObjectGuid().GetRawValue();
-            auto it = dungeonroute::CcAssign().find(key);
-            if (it != dungeonroute::CcAssign().end() && it->second > now)
+            std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
+            auto const assignment = dungeonroute::CcAssign().find(key);
+            if (assignment != dungeonroute::CcAssign().end() && assignment->second > now)
                 continue;
             dungeonroute::CcAssign()[key] = now + 20000;
-            targetIdx = i;
-            assigned = true;
-            break;
         }
+        if (ai->CastSpell(spellId, castTarget))
+        {
+            sLog.outError("[CC] %s 控住 %s(entry=%u)：法术 %u（优先级 %d，距 %.0f）",
+                bot->GetName(), target->GetName(), target->GetEntry(), spellId,
+                PossibleAttackTargetsValue::PriorityRankOf(target), bot->GetDistance(target));
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
+            auto const assignment = dungeonroute::CcAssign().find(key);
+            if (assignment != dungeonroute::CcAssign().end() && assignment->second == now + 20000)
+                dungeonroute::CcAssign().erase(assignment);
+        }
+        sLog.outError("[CC] %s 控制施法失败：%s(entry=%u)，释放临时分配",
+            bot->GetName(), target->GetName(), target->GetEntry());
     }
-    if (!assigned)
-        return false;
-    Creature* target = cands[targetIdx].c;
-
-    if (ai->CastSpell(spellId, target))
-    {
-        sLog.outError("[CC] %s 控住 %s(entry=%u)：法术 %u（威胁级 %d，距 %.0f）",
-            bot->GetName(), target->GetName(), target->GetEntry(), spellId, cands[targetIdx].tier,
-            cands[targetIdx].dist);
-        return true;
-    }
-    {
-        std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
-        auto it = dungeonroute::CcAssign().find(target->GetObjectGuid().GetRawValue());
-        if (it != dungeonroute::CcAssign().end() && it->second == now + 20000)
-            dungeonroute::CcAssign().erase(it);
-    }
-    sLog.outError("[CC] %s 控制施法失败：%s(entry=%u)，释放临时分配",
-        bot->GetName(), target->GetName(), target->GetEntry());
     return false;
 }
 

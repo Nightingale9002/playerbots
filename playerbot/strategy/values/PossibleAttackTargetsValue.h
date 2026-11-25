@@ -51,6 +51,8 @@ namespace ai
         //   队伍标记 index 0 = 星星（星形）= **控制标记**；与骷髅（index 7 = 击杀标记）同一套读法：
         //   标记是对象上的事实（group->GetTargetIcon），谁设的都算。
         static bool IsCcMarked(Unit* target, Player* bot);
+        // Sustained control excludes priority 5 and native unattackable targets.
+        static bool IsControlEligible(Unit* target, Player* bot);
         static bool ProtectStar(Unit* target, Player* bot);
         static bool MaintainStar(PlayerbotAI* ai);
         // [aggro 2026-10-17 站长口径] **威胁分级**（数字越大越优先），DPS 与坦克共用同一套：

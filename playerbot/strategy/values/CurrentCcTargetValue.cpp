@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "CurrentCcTargetValue.h"
+#include "PossibleAttackTargetsValue.h"
 
 using namespace ai;
 
@@ -15,7 +16,7 @@ public:
 public:
     virtual void CheckAttacker(Unit* attacker, ThreatManager* threatManager) override
     {
-        if (ai->HasAura(spell, attacker))
+        if (PossibleAttackTargetsValue::IsControlEligible(attacker, ai->GetBot()) && ai->HasAura(spell, attacker))
             result = attacker;
     }
 

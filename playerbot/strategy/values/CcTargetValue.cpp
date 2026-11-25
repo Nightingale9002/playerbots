@@ -7,13 +7,26 @@
 #include "playerbot/strategy/values/RtiTargetValue.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/DecisionWeights.h"
+#include <algorithm>
+#include <cctype>
 
 using namespace ai;
+
+namespace
+{
+    std::string ControlSpellName(SpellEntry const* spell)
+    {
+        std::string name = spell->SpellName[0];
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        return name;
+    }
+}
 
 class FindTargetForCcStrategy : public FindTargetStrategy
 {
 public:
-    FindTargetForCcStrategy(PlayerbotAI* ai, std::string spell) : FindTargetStrategy(ai)
+    FindTargetForCcStrategy(PlayerbotAI* ai, std::string spell, std::vector<uint32> spells = {}, bool automatic = false)
+        : FindTargetStrategy(ai), spells(spells), automatic(automatic)
     {
         this->spell = spell;
         maxDistance = sPlayerbotAIConfig.sightDistance;
@@ -26,57 +39,71 @@ public:
 
         AiObjectContext* context = ai->GetAiObjectContext();
 
-        if (ai->GetUnit(AI_VALUE(ObjectGuid,"rti cc target")) && ai->GetUnit(AI_VALUE(ObjectGuid,"rti cc target"))->GetObjectGuid() == creature->GetObjectGuid())
-        {
-            result = creature;
+        // A mark cannot bypass native attackability, priority 5 or spell immunity.
+        if (!PossibleAttackTargetsValue::IsControlEligible(creature, bot))
             return;
+
+        bool const marked = AI_VALUE(ObjectGuid,"rti cc target") == creature->GetObjectGuid()
+            || PossibleAttackTargetsValue::IsCcMarked(creature, bot);
+        bool allowsPeriodicDamage = spell == "fear" || spell == "banish";
+        if (spells.empty())
+        {
+            if (!ai->CanCastSpell(spell, creature, true, nullptr, false, true))
+                return;
         }
-
-        // [2026-10-18 站长口径] "把星星标记作为控制标记，和骷髅头一致"：
-        //   星星（队伍标记 index 0）是**人工指定的控制目标**，优先级等同于"rti cc target"。
-        if (PossibleAttackTargetsValue::IsCcMarked(creature, bot))
+        else
         {
-            result = creature;
-            return;
+            bool canControl = false;
+            for (uint32 id : spells)
+            {
+                SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+                if (!info || !Spell::CheckTargetCreatureType(creature, info)
+                    || creature->IsImmuneToSpell(info, false, EFFECT_MASK_ALL, bot))
+                    continue;
+                std::string const name = ControlSpellName(info);
+                bool const allowsDamage = name == "fear" || name == "banish";
+                if (!marked && creature->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) && !allowsDamage)
+                    continue;
+                SpellCastResult reason = SPELL_CAST_OK;
+                Unit* castTarget = bot->getClass() == CLASS_HUNTER ? bot : creature;
+                if (!ai->CanCastSpell(id, castTarget, EFFECT_MASK_ALL, true, nullptr, false, true, false, &reason)
+                    && reason != SPELL_FAILED_OUT_OF_RANGE && reason != SPELL_FAILED_LINE_OF_SIGHT)
+                    continue;
+                canControl = true;
+                allowsPeriodicDamage = allowsDamage;
+                break;
+            }
+            if (!canControl)
+                return;
         }
-
-        if (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid())
-            return;
-
-        if (AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid())
-            return;
-
-        uint8 health = creature->GetHealthPercent();
-        if (health < sPlayerbotAIConfig.mediumHealth)
-            return;
-
-        // [2026-10-18 站长口径] 不再需要"离坦克最近"的距离基准（见下面按输出排序）
-        if (!bot->GetGroup())
-            return;
-
-        if (AI_VALUE(uint8,"aoe count") > 2)
+        if (!marked)
         {
-            WorldLocation aoe = AI_VALUE(WorldLocation,"aoe position");
-            if (sServerFacade.IsDistanceLessOrEqualThan(sServerFacade.GetDistance2d(creature, aoe.coord_x, aoe.coord_y), sPlayerbotAIConfig.aoeRadius))
+            if (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid()
+                || AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid())
+                return;
+
+            if (creature->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth || !bot->GetGroup())
+                return;
+
+            if (AI_VALUE(uint8,"aoe count") > 2)
+            {
+                WorldLocation aoe = AI_VALUE(WorldLocation,"aoe position");
+                if (sServerFacade.IsDistanceLessOrEqualThan(sServerFacade.GetDistance2d(creature, aoe.coord_x, aoe.coord_y), sPlayerbotAIConfig.aoeRadius))
+                    return;
+            }
+
+            if (creature->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) && !allowsPeriodicDamage)
+                return;
+
+            // A missing or invalid RTI mark must not suppress other CC candidates.
+            if (!automatic && !ai->HasStrategy("cc", BotState::BOT_STATE_COMBAT))
                 return;
         }
 
-        if (creature->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) && !(spell == "fear" || spell == "banish"))
-            return;
-
-        if (!ai->CanCastSpell(spell, creature, true, nullptr, false, true))
-            return;
-
-        // If we have rti cc none but have cc strategy, then we'll cc something we're able to
-        std::string rti = AI_VALUE(std::string, "rti cc");
-        int index = RtiTargetValue::GetRtiIndex(rti);
-        if (index == -1 && ai->HasStrategy("cc", BotState::BOT_STATE_COMBAT))
+        int32 const priority = PossibleAttackTargetsValue::PriorityRankOf(creature);
         {
-            // [2026-10-18 站长口径] "控制不一定要给到高优先级的怪物，而是应该给到
-            //   正常情况输出最高的怪物" ⇒ 按**普通输出能力**排序（近战/远程 DPS 取大者），
-            //   而不是"离坦克最近"或威胁等级表：
-            //     · 高优先级怪通常是"要打断/要驱散"的，控它反而浪费一次控制；
-            //     · 一个不需要打断、但平砍/射击很疼的怪，控住它才是最大的减伤。
+            // Priority 4 first, then descend. Within a rank retain marked targets
+            // and the existing ordinary damage/distance comparison.
             float dps = 0.0f;
             Creature* ccCreature = dynamic_cast<Creature*>(creature);
             CreatureInfo const* info = ccCreature ? ccCreature->GetCreatureInfo() : nullptr;
@@ -98,9 +125,12 @@ public:
             float score = dw::Get("cc.dps") * dps
                         + dw::Get("cc.distance") * bot->GetDistance(creature);
 
-            if (!result || score > bestScore)
+            if (!result || priority > bestPriority || (priority == bestPriority
+                && ((marked && !bestMarked) || (marked == bestMarked && score > bestScore))))
             {
                 result = creature;
+                bestPriority = priority;
+                bestMarked = marked;
                 bestScore = score;
             }
         }
@@ -108,11 +138,15 @@ public:
 
 private:
     std::string spell;
+    std::vector<uint32> spells;
+    bool automatic;
     float maxDistance;
+    int32 bestPriority = -1;
+    bool bestMarked = false;
     float bestScore = -1e18f;
 };
 
-ObjectGuid CcTargetValue::Calculate()
+bool CcTargetValue::HasCurrentControl()
 {
     std::list<ObjectGuid> possible = AI_VALUE(std::list<ObjectGuid>,"possible targets no los");
 
@@ -120,7 +154,7 @@ ObjectGuid CcTargetValue::Calculate()
     {
         ObjectGuid guid = *i;
         Unit* add = ai->GetUnit(guid);
-        if (!add)
+        if (!PossibleAttackTargetsValue::IsControlEligible(add, ai->GetBot()))
             continue;
 
         // [2026-10-18 站长口径] "bot 在副本中会优先击杀被控制的队友。这是错的。"
@@ -134,18 +168,56 @@ ObjectGuid CcTargetValue::Calculate()
             continue;
 
         if (ai->HasMyAura(qualifier, add))
-            return ObjectGuid();
+            return true;
 
         if (qualifier == "polymorph")
         {
             if (ai->HasMyAura("polymorph: pig", add))
-                return ObjectGuid();
+                return true;
             if (ai->HasMyAura("polymorph: turtle", add))
-                return ObjectGuid();
+                return true;
         }
     }
+
+    return false;
+}
+
+ObjectGuid CcTargetValue::Calculate()
+{
+    if (HasCurrentControl())
+        return ObjectGuid();
 
     FindTargetForCcStrategy strategy(ai, qualifier);
     Unit* target = FindTarget(&strategy);
     return target ? target->GetObjectGuid() : ObjectGuid();
+}
+
+Unit* CcTargetValue::SelectTarget(PlayerbotAI* ai, std::vector<uint32>& spells, Unit* markedTarget,
+    std::vector<Unit*> const* candidates)
+{
+    CcTargetValue value(ai);
+    std::vector<uint32> available;
+    for (uint32 id : spells)
+    {
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+        if (!info)
+            continue;
+        value.Qualify(ControlSpellName(info));
+        if (!value.HasCurrentControl())
+            available.push_back(id);
+    }
+    spells.swap(available);
+    if (spells.empty())
+        return nullptr;
+
+    FindTargetForCcStrategy strategy(ai, "", spells, candidates != nullptr);
+    if (markedTarget)
+        strategy.CheckAttacker(markedTarget, &sServerFacade.GetThreatManager(markedTarget));
+    if (candidates)
+    {
+        for (Unit* target : *candidates)
+            strategy.CheckAttacker(target, &sServerFacade.GetThreatManager(target));
+        return strategy.GetResult();
+    }
+    return value.FindTarget(&strategy);
 }

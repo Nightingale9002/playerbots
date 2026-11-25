@@ -26,6 +26,7 @@
 #include "Grids/CellImpl.h"
 #include "AttackersValue.h"
 #include "RtiTargetValue.h"
+#include "CcTargetValue.h"
 #include "EnemyPlayerValue.h"
 #include "ThreatValues.h"
 
@@ -1096,8 +1097,16 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
         if (bot->GetDistance(target, true, DIST_CALC_NONE) < minRange * minRange)
             return false;
     }
+    auto const ignore = IgnoreModeOf(target);
+    // Ignoring threat never authorizes an automatic pull. Only this tank's
+    // explicit pull target may be engaged before the creature enters combat.
+    if (targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat())
+    {
+        PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
+        if (!pull || !pull->IsManualPullTarget(target)) return false;
+    }
     if (!kargath::AllowsTarget(bot, target)
-        || !targetpolicy::Allows(IgnoreModeOf(target), PlayerbotAI::IsTank(bot))
+        || !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
         || ProtectStar(target, bot))
         return false;
 
@@ -1344,6 +1353,14 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
     // 队伍标记 index：0=star(星星) 1=circle 2=diamond 3=triangle 4=moon 5=square 6=cross 7=skull
     return group->GetTargetIcon(0) == target->GetObjectGuid();
 }
+
+bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot)
+{
+    return target && bot && target->IsAlive() && target->IsInWorld()
+        && target->IsInMap(bot) && bot->CanAttack(target)
+        && !target->GetCombatManager().IsInEvadeMode()
+        && PriorityRankOf(target) < 5 && !targetpolicy::IgnoresAll(IgnoreModeOf(target));
+}
 namespace
 {
     std::vector<uint32> StarControlSpells(Player* player)
@@ -1367,7 +1384,7 @@ namespace
 
     bool CanControlStarWith(Player* player, Unit* target, uint32 id)
     {
-        if (!player->HasSpell(id)) return false;
+        if (!PossibleAttackTargetsValue::IsControlEligible(target, player) || !player->HasSpell(id)) return false;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         return spell && Spell::CheckTargetCreatureType(target, spell)
             && !target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, player);
@@ -1378,11 +1395,57 @@ namespace
         return target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura()
             || target->HasAuraType(SPELL_AURA_MOD_ROOT) || target->HasAura(18647) || target->HasAura(710);
     }
+
+    void TraceStarControl(PlayerbotAI* ai, Unit* marked, Unit* selected, uint32 id,
+        SpellCastResult reason, std::string state)
+    {
+        Player* bot = ai->GetBot();
+        if (!marked || bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_WARRIOR) return;
+        std::vector<uint32> const known = state == "selector-empty" ? StarControlSpells(bot) : std::vector<uint32>();
+        if (state == "selector-empty" && known.empty()) state = "no-known-hard-control";
+        struct Last { uint32 at = 0; std::string state; ObjectGuid target, mark; };
+        static std::map<uint32, Last> traces;
+        static std::mutex mutex;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            Last& last = traces[bot->GetGUIDLow()];
+            uint32 const now = WorldTimer::getMSTime();
+            ObjectGuid const guid = selected ? selected->GetObjectGuid() : ObjectGuid();
+            bool const accepted = state == "accepted" && (last.state != state || last.target != guid);
+            if (state == "no-known-hard-control" && last.state == state && last.mark == marked->GetObjectGuid()) return;
+            if (!accepted && last.at && WorldTimer::getMSTimeDiff(last.at, now) < 5000) return;
+            last.at = now ? now : 1;
+            last.state = state;
+            last.target = guid;
+            last.mark = marked->GetObjectGuid();
+        }
+        if (state == "selector-empty")
+        {
+            if (!PossibleAttackTargetsValue::IsControlEligible(marked, bot)) state = "mark-ineligible";
+            else for (uint32 spell : known)
+            {
+                id = spell;
+                if (!CanControlStarWith(bot, marked, spell))
+                {
+                    state = "immune-or-creature-type";
+                    continue;
+                }
+                Unit* castTarget = bot->getClass() == CLASS_HUNTER ? bot : marked;
+                if (!ai->CanCastSpell(spell, castTarget, EFFECT_MASK_ALL, true, nullptr, false, true, false, &reason))
+                    state = "native-check";
+                break;
+            }
+        }
+        sLog.outError("[PB-STAR] bot=%u mark=%u entry=%u prio=%d selected=%u selectedEntry=%u selectedPrio=%d state=%s spell=%u result=%u",
+            bot->GetGUIDLow(), marked->GetGUIDLow(), marked->GetEntry(), PossibleAttackTargetsValue::PriorityRankOf(marked),
+            selected ? selected->GetGUIDLow() : 0, selected ? selected->GetEntry() : 0,
+            selected ? PossibleAttackTargetsValue::PriorityRankOf(selected) : -1, state.c_str(), id, uint32(reason));
+    }
 }
 
 bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
 {
-    if (!IsCcMarked(target, bot)) return false;
+    if (!IsControlEligible(target, bot) || !IsCcMarked(target, bot)) return false;
     if (StarControlled(target)) return true;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
@@ -1400,9 +1463,19 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
     Player* bot = ai->GetBot();
     Group* group = bot->GetGroup();
     if (!group) return false;
-    Unit* target = ai->GetUnit(group->GetTargetIcon(0));
-    if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
-        || targetpolicy::IgnoresAll(IgnoreModeOf(target)) || StarControlled(target)) return false;
+    Unit* markedTarget = ai->GetUnit(group->GetTargetIcon(0));
+    std::vector<uint32> spells = StarControlSpells(bot);
+    // Let this bot finish a control already selected on an earlier tick.
+    if (Spell* current = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        if (std::find(spells.begin(), spells.end(), current->m_spellInfo->Id) != spells.end()
+            && CanControlStarWith(bot, current->m_targets.getUnitTarget(), current->m_spellInfo->Id))
+            return true;
+    Unit* target = CcTargetValue::SelectTarget(ai, spells, markedTarget);
+    if (!target || StarControlled(target))
+    {
+        TraceStarControl(ai, markedTarget, target, 0, SPELL_CAST_OK, target ? "already-controlled" : "selector-empty");
+        return false;
+    }
 
     // A party member already casting on the mark gets to finish.
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -1420,10 +1493,13 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
         return false;
 
     bool needsPosition = false;
-    for (uint32 id : StarControlSpells(bot))
+    uint32 attemptedSpell = 0;
+    SpellCastResult failure = SPELL_CAST_OK;
+    for (uint32 id : spells)
     {
         if (!CanControlStarWith(bot, target, id))
             continue;
+        attemptedSpell = id;
         if (bot->getClass() == CLASS_HUNTER)
         {
             // Freezing Trap is cast at the hunter's feet.
@@ -1436,13 +1512,20 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
                 continue;
             }
             if (ai->CastSpell(id, bot))
+            {
+                TraceStarControl(ai, markedTarget, target, id, SPELL_CAST_OK, "accepted");
                 return true;
+            }
             continue;
         }
         SpellCastResult reason = SPELL_CAST_OK;
         if (ai->CanCastSpell(id, target, EFFECT_MASK_ALL, true, nullptr, false, false, false, &reason)
             && ai->CastSpell(id, target))
+        {
+            TraceStarControl(ai, markedTarget, target, id, SPELL_CAST_OK, "accepted");
             return true;
+        }
+        failure = reason;
         needsPosition |= reason == SPELL_FAILED_OUT_OF_RANGE || reason == SPELL_FAILED_LINE_OF_SIGHT;
     }
 
@@ -1459,8 +1542,11 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
             using MovementAction::MoveNear;
         } move(ai);
         float const range = bot->getClass() == CLASS_HUNTER ? 0.0f : ai->GetRange("follow");
-        return move.MoveNear(target, range);
+        bool const moved = move.MoveNear(target, range);
+        TraceStarControl(ai, markedTarget, target, attemptedSpell, failure, moved ? "position" : "position-blocked");
+        return moved;
     }
+    TraceStarControl(ai, markedTarget, target, attemptedSpell, failure, "cast-failed");
     return false;
 }
 
@@ -1638,6 +1724,7 @@ bool PossibleAttackTargetsValue::HasUnBreakableCC(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsCcTarget(Unit* attacker, Player* player)
 {
+    if (!IsControlEligible(attacker, player)) return false;
     if (IsCcMarked(attacker, player)) return ProtectStar(attacker, player);
     PlayerbotAI* ai = player->GetPlayerbotAI();
     if (ai)

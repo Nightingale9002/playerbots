@@ -468,7 +468,7 @@ bool DungeonCcCastTrigger::IsActive()
             Creature* c = static_cast<Creature*>(a);
             if (c->IsCritter() || !bot->CanAttack(c))
                 continue;
-            if (!PossibleAttackTargetsValue::AllowsTarget(c, bot)) continue;
+            if (!PossibleAttackTargetsValue::IsControlEligible(c, bot)) continue;
             if (!seen.insert(c->GetObjectGuid()).second)
                 continue;
             float const dist = bot->GetDistance(c);

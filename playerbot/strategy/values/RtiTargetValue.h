@@ -53,6 +53,9 @@ namespace ai
                 !bot->IsWithinDistInMap(unit, sPlayerbotAIConfig.sightDistance, false))
                 return ObjectGuid();
 
+            if (type == "rti cc" && !PossibleAttackTargetsValue::IsControlEligible(unit, bot))
+                return ObjectGuid();
+
             if (index == GetRtiIndex("skull") && !PossibleAttackTargetsValue::IsFocusEligible(unit, bot))
                 return ObjectGuid();
 
