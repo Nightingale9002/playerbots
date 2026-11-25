@@ -80,7 +80,11 @@ namespace
     float ActiveSelfAuraDamageRadius(Unit* enemy, SpellAuraHolder const& holder)
     {
         SpellEntry const* aura = holder.GetSpellProto();
-        if (vexallus::IsOverload(enemy, aura->Id))
+        // Prioritize killing Vexallus's 41-HP sparks over retreating from their
+        // periodic Energy Bolt; repeated dodging costs boss damage and healing.
+        if (vexallus::IsOverload(enemy, aura->Id)
+            || (enemy->GetMapId() == vexallus::MapId && enemy->GetEntry() == vexallus::PureEnergy
+                && aura->Id == 46156))
             return 0.0f;
         float radius = 0.0f;
         for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)

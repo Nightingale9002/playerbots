@@ -460,6 +460,8 @@ namespace hazard
         if (!bot || !enemy || PlayerbotAI::IsTank(bot) || !enemy->IsInMap(bot)
             || !enemy->IsAlive() || !bot->CanAttackSpell(enemy)
             || !enemy->IsInCombat() || enemy->GetVictim() == bot
+            // Pure Energy's native AI disables melee; it has no front to avoid.
+            || (enemy->GetMapId() == vexallus::MapId && enemy->GetEntry() == vexallus::PureEnergy)
             || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy, /*ignoreCurrentCast=*/true))
             return false;
         out = Hazard();
