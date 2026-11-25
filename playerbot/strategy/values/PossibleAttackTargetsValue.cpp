@@ -4,6 +4,7 @@
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/VexallusTactics.h"
+#include "playerbot/KaelthasTactics.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -81,6 +82,7 @@ namespace
     std::mutex priorityMutex;
     std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
     std::map<uint32, bool> noThreatWaitByEntry;
+    std::map<uint32, bool> attackUnengagedByEntry;
     std::map<uint32, targetpolicy::IgnoreMode> ignoreByEntry;
     time_t priorityLoadedAt = 0;
     bool priorityLoadTried = false;
@@ -394,7 +396,8 @@ namespace
         // Aggregate always returns a row: distinguish missing/legacy schema from query failure.
         auto schema = CharacterDatabase.Query(
             "SELECT COUNT(*),COALESCE(SUM(column_name='no_threat_wait'),0),"
-            "COALESCE(SUM(column_name='ignore_mode'),0) "
+            "COALESCE(SUM(column_name='ignore_mode'),0),"
+            "COALESCE(SUM(column_name='attack_unengaged'),0) "
             "FROM information_schema.columns WHERE table_schema=DATABASE() "
             "AND table_name='ai_playerbot_priority_target'");
         if (!schema || !schema->Fetch()[0].GetUInt32()) return; // retain the last good snapshot
@@ -402,13 +405,15 @@ namespace
         std::string sql = "SELECT entry,priority,";
         sql += hasThreatColumn ? "no_threat_wait" : "0";
         sql += schema->Fetch()[2].GetUInt32() ? ",ignore_mode" : ",0";
-        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0,0";
+        sql += schema->Fetch()[3].GetUInt32() ? ",attack_unengaged" : ",0";
+        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0,0,0";
         auto results = CharacterDatabase.Query(sql.c_str());
         if (!results)
             return;
 
         std::map<uint32, int32> loaded;
         std::map<uint32, bool> loadedThreat;
+        std::map<uint32, bool> loadedUnengaged;
         std::map<uint32, targetpolicy::IgnoreMode> loadedIgnore;
         do
         {
@@ -423,13 +428,15 @@ namespace
             if (priority == -1 || priority == -2)
                 ignore = std::max(ignore, uint32(-priority));
             if ((!targetpolicy::ValidPriority(priority) && priority != -1 && priority != -2)
-                || fields[2].GetUInt32() > 1 || !targetpolicy::ValidIgnore(ignore))
+                || fields[2].GetUInt32() > 1 || fields[4].GetUInt32() > 1
+                || !targetpolicy::ValidIgnore(ignore))
             {
                 sLog.outError("[PRIO-DB] invalid rule entry=%u; keeping previous snapshot", entry);
                 return;
             }
             loaded[entry] = std::max(0, priority);
             loadedThreat[entry] = fields[2].GetBool() || legacySix;
+            loadedUnengaged[entry] = fields[4].GetBool();
             if (ignore)
                 loadedIgnore[entry] = targetpolicy::FromStorage(ignore);
         } while (results->NextRow());
@@ -458,8 +465,19 @@ namespace
         for (auto const& rule : loadedThreat)
             if (noThreatWaitByEntry[rule.first] != rule.second)
                 sLog.outString("[PRIO-THREAT] entry=%u no_threat_wait=%u", rule.first, uint32(rule.second));
+        for (auto const& rule : loadedUnengaged)
+        {
+            auto const old = attackUnengagedByEntry.find(rule.first);
+            bool const previous = old != attackUnengagedByEntry.end() && old->second;
+            if (previous != rule.second)
+                sLog.outString("[PRIO-ENGAGE] entry=%u attack_unengaged=%u", rule.first, uint32(rule.second));
+        }
+        for (auto const& rule : attackUnengagedByEntry)
+            if (rule.second && loadedUnengaged.find(rule.first) == loadedUnengaged.end())
+                sLog.outString("[PRIO-ENGAGE] entry=%u attack_unengaged=0 source=table(removed)", rule.first);
         priorityByEntry.swap(loaded);
         noThreatWaitByEntry.swap(loadedThreat);
+        attackUnengagedByEntry.swap(loadedUnengaged);
         ignoreByEntry.swap(loadedIgnore);
         sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
     }
@@ -1074,11 +1092,24 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
     return targetpolicy::IgnoreMode::None;
 }
 
+bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
+{
+    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT || target->IsInCombat()
+        || !bot->IsInCombat() || !target->IsAlive() || !target->IsInWorld()
+        || !bot->IsAlive() || !bot->IsInWorld() || !target->IsInMap(bot)
+        || !bot->CanAttack(target) || target->GetCombatManager().IsInEvadeMode()) return false;
+    LoadPriorityTargets();
+    std::scoped_lock lock(priorityMutex);
+    auto const found = attackUnengagedByEntry.find(target->GetEntry());
+    return found != attackUnengagedByEntry.end() && found->second;
+}
+
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
+    if (!kaelthas::AllowsTarget(bot, target)) return false;
     if (target->GetCombatManager().IsInEvadeMode()) return false;
     if (!delrissa::AllowsDamage(bot, target)) return false;
     if (!janalai::AllowsTarget(bot, target) || !vexallus::AllowsTarget(target, bot)) return false;
@@ -1100,12 +1131,13 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
             return false;
     }
     auto const ignore = IgnoreModeOf(target);
-    // Ignoring threat never authorizes an automatic pull. Only this tank's
-    // explicit pull target may be engaged before the creature enters combat.
+    // Threat exemption alone does not authorize a pull. Idle mechanic targets
+    // require an explicit DB opt-in during an existing fight, or a manual pull.
     if (targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat())
     {
         PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
-        if (!pull || !pull->IsManualPullTarget(target)) return false;
+        if (!AllowsIdleTarget(target, bot)
+            && (!pull || !pull->IsManualPullTarget(target))) return false;
     }
     if (!kargath::AllowsTarget(bot, target)
         || !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
@@ -1131,7 +1163,7 @@ bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
     return !(pull && pull->IsManualPullTarget(target));
 }
 
-// [2026-11-25 站长口径] 集火只认已战斗、真实 AI 被动或核心禁止进入战斗的怪。
+// [2026-11-26] DB may also authorize idle mechanic targets during a fight.
 //   原有攻击、控制保护和仇恨门继续生效。
 bool PossibleAttackTargetsValue::IsFocusEligible(Unit* target, Player* bot)
 {
@@ -1142,7 +1174,8 @@ bool PossibleAttackTargetsValue::IsFocusEligible(Unit* target, Player* bot)
         return false;
 
     UnitAI const* targetAI = target->AI();
-    return target->IsInCombat() || (targetAI && targetAI->HasReactState(REACT_PASSIVE))
+    return target->IsInCombat() || AllowsIdleTarget(target, bot)
+        || (targetAI && targetAI->HasReactState(REACT_PASSIVE))
         || !target->CanEnterCombat();
 }
 
@@ -1905,7 +1938,7 @@ bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float ran
     //   这种"在战斗但没 victim"的怪会被判无效 ⇒ 不进 possible ⇒ attack target 被清 ⇒ 每 tick 重选 ⇒ 死循环。
     //   注意：这不是"允许打未参战的怪"（那条只对坦克开放，见 AttackAnythingAction），
     //   而是"已经在战斗的怪当然可以打"；DPS 的停手/等坦克仇恨仍由动作层 IsWaitingForTankThreat 把关。
-    if (target->IsInCombat())
+    if (target->IsInCombat() || AllowsIdleTarget(target, player))
         return true;
 
     return false;

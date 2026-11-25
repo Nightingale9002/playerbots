@@ -131,6 +131,7 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
         //   也必须能进候选 —— 否则 `EngagedByParty()` 第一行 `!IsInCombat()` 就把它判掉，
         //   标记和优先级永远只是"排序输入"，DPS 根本转不了火（实测：骷髅+prio5 都拉不动）。
         if (!partypos::EngagedByParty(player, target)
+            && !PossibleAttackTargetsValue::AllowsIdleTarget(target, player)
             && !PossibleAttackTargetsValue::IsOrderedFocus(target, player)
             && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target)
             && !PossibleAttackTargetsValue::IsEngagedFocusSummon(target, player))

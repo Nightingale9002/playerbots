@@ -68,9 +68,12 @@ namespace ai
         //   语义：5=任何情况立刻转火杀、4=**需要优先控制**、3=优先击杀、2=无对应驱散才优先、1=只打断。
         static int32 PriorityRankOf(Unit* target);
         static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target);
+        // DB opt-in for idle mechanic targets during an existing fight.
+        // Does not grant priority or bypass role, threat, CC or attackability rules.
+        static bool AllowsIdleTarget(Unit* target, Player* bot);
         static bool AllowsTarget(Unit* target, Player* bot);
         static bool ProtectBreakableCC(Unit* target, Player* bot);
-        // [2026-11-25 站长口径] 骷髅/prio 只对已战斗、被动或不能进入战斗的怪生效。
+        // 已战斗、被动、不能进战，或由 DB 授权的未接战机制目标才具备集火资格。
         //   这里只判集火资格；原有攻击、控制保护和仇恨门仍由调用方执行。
         static bool IsFocusEligible(Unit* target, Player* bot);
         // [2026-11-23 站长口径] "有人明确点名"：真人摆的骷髅标记（playerSet=true）

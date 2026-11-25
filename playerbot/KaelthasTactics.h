@@ -17,8 +17,36 @@
 namespace ai { namespace kaelthas {
     // Spell 44264 has a 5 yd DBC radius. The core adds AOE_LEEWAY
     // while its caster runs, so a pursuing sphere reaches 7 yd.
-    constexpr float SphereClearance = 5.f + AOE_LEEWAY + 1.f;
-    constexpr float SphereAvoidanceDistance = SphereClearance + 3.f;
+    constexpr float SphereClearance = 5.f + AOE_LEEWAY + 3.f;
+    constexpr float SphereAvoidanceDistance = SphereClearance + 6.f;
+
+    inline bool PhoenixOf(Unit const* actor, Unit const* boss)
+    {
+        if (!actor || !actor->IsInWorld() || !actor->IsAlive()) return false;
+        if (actor->GetEntry() == 24674)
+            return actor->GetSpawnerGuid() == boss->GetObjectGuid();
+        if (actor->GetEntry() != 24675) return false;
+        Creature const* parent = boss->GetMap()->GetCreature(actor->GetSpawnerGuid());
+        return parent && parent->GetEntry() == 24674
+            && parent->GetSpawnerGuid() == boss->GetObjectGuid();
+    }
+
+    inline bool PhoenixCleanupRequired(Unit const* boss)
+    {
+        if (!boss || boss->GetMapId() != 585 || boss->GetEntry() != 24664
+            || !boss->IsInWorld() || !boss->IsAlive() || !boss->IsInCombat()) return false;
+        auto& objects = boss->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+            // Death prevention leaves the phoenix alive and unattackable for
+            // one second before its egg appears. Keep the boss held throughout.
+            if (PhoenixOf(it->second, boss)) return true;
+        return false;
+    }
+
+    inline bool AllowsTarget(Player const* bot, Unit const* target)
+    {
+        return !bot || !target || !bot->IsInMap(target) || !PhoenixCleanupRequired(target);
+    }
 
     inline bool GravityFlight(Player const* bot)
     {

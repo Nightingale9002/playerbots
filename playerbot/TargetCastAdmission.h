@@ -9,6 +9,7 @@
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
+#include "playerbot/KaelthasTactics.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 
@@ -91,6 +92,9 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        // Clear native phoenixes and eggs before pushing the gravity phase.
+        // This also applies to tank/pet damage and collateral on the boss.
+        if (damage && !kaelthas::AllowsTarget(bot, target)) return false;
         if (nalorakk::DeferPickup(bot, target))
             for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                 if ((mask & (1 << i)) && (taunt || spell->Effect[i] == SPELL_EFFECT_CHARGE)) return false;

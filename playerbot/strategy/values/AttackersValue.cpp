@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "AttackersValue.h"
 #include "PossibleTargetsValue.h"
+#include "PossibleAttackTargetsValue.h"
 #include "EnemyPlayerValue.h"
 #include "playerbot/PartyEscort.h"
 
@@ -399,7 +400,8 @@ bool AttackersValue::IsValid(Unit* target, Player* player, Player* owner, bool c
     else
     {
         // If the target is not fighting the player (and if the owner bot is not pulling the target)
-        if (checkInCombat && !InCombat(target, player, (player == owner)))
+        if (checkInCombat && !InCombat(target, player, (player == owner))
+            && !PossibleAttackTargetsValue::AllowsIdleTarget(target, playerToCheckAgainst))
         {
             bool isRtiTarget = false;
             if (player->GetPlayerbotAI() && !player->GetPlayerbotAI()->HasActivePlayerMaster())

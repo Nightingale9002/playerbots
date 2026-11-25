@@ -22506,9 +22506,17 @@ namespace ai
             }
             // Runtime rule changes must revoke old attacks and pet chase before
             // casting/GCD early returns, then let normal selection find a new target.
+            // A core attack gate may already have cleared the victim. Revoke
+            // boss damage casts by their own target, preserving friendly heals.
+            for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                if (Spell* cast = bot->GetCurrentSpell(slot))
+                    if (!kaelthas::AllowsTarget(bot, cast->m_targets.getUnitTarget())
+                        && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
+                        bot->InterruptSpell(slot, false);
             if (Unit* victim = bot->GetVictim())
                 if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot) || wizardofoz::ReservedLion(bot, victim))
                 {
+                    bool const clearingPhoenix = !kaelthas::AllowsTarget(bot, victim);
                     if (victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode())
                         if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
                             if (channel->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
@@ -22519,7 +22527,8 @@ namespace ai
                     // Revoking the damage target must not cancel an admitted
                     // sheep/fear on the protected mark before MaintainStar runs.
                     if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
-                        if (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo))
+                        if ((!clearingPhoenix || cast->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
+                            && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
                             bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
                     bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                     auto& motion = *bot->GetMotionMaster();
