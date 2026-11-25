@@ -1594,14 +1594,14 @@ namespace partypos
     //   `hostiles.remove(target)`：**只把这一只目标**从 `ScanHostiles()` 的未参战敌对怪名单里摘掉
     //   `SafeFromIdleHostiles()` 的仇恨圈检查对该目标放行，包括直线和寻路沿线采样。
     //   其它 idle 怪一个都不摘；地形/LOS/hazard/`pullback::MoveAllowed` 一个都不省。
-    //   只对**坦克**、且目标就是它正在打的 victim、或 AI 选中的当前目标（且可攻击）时放宽，
-    //   不改远程/近战 DPS 的站位口径。
+    //   坦克保留原准入；非坦克复用 ShouldControlThreat() 的野外/低等级/无坦克等豁免。
+    //   统一障碍层也使用同一目标，避免落点已放行、执行移动时又被拦回。
     inline bool AdmitApproachTarget(Player* bot, Unit* target)
     {
         if (!bot || !target || !target->IsInWorld() || !target->IsAlive() || !bot->CanAttack(target))
             return false;
         if (!PlayerbotAI::IsTank(bot))
-            return false;
+            return ai::pullback::AdmittedApproachTarget(bot) == target;
         if (bot->GetVictim() == target)
             return true;
         PlayerbotAI* ai = bot->GetPlayerbotAI();

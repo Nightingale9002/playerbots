@@ -1236,7 +1236,8 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
     if (movePath.empty()) return false;
 
     if (!mm.CanChangeMovement()) return false;
-    if (ai::pullback::Active(bot) || (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled))
+    if (ai::pullback::Active(bot) || ai::pullback::AdmittedApproachTarget(bot)
+        || (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled))
     {
         if (bot->GetTransport()) return false;
         for (auto const& point : movePath.getPointPath())

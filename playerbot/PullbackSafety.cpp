@@ -268,11 +268,14 @@ namespace ai { namespace pullback
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-            if (!ai || !bot->IsInWorld() || (!permittedIdleTarget
+            Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
+            if (!ai || !bot->IsInWorld() || (!permittedIdleTarget && !approachTarget
                 && ((!bot->IsInCombat() && !kargath::Active(bot)) || !sPlayerbotAIConfig.combatMoveSafetyEnabled)))
                 return obstacles;
-            Unit* const permitted = PermittedIdleHostile(bot, permittedIdleTarget) ? permittedIdleTarget : nullptr;
-            uint32 const pack = permitted
+            Unit* const permitted = permittedIdleTarget
+                ? (PermittedIdleHostile(bot, permittedIdleTarget) ? permittedIdleTarget : nullptr)
+                : approachTarget;
+            uint32 const pack = permitted && permittedIdleTarget
                 ? bot->GetMap()->GetSpawnManager().GetGroupIdForObject(permitted->GetObjectGuid()) : 0;
             struct Nearby
             {
@@ -403,13 +406,26 @@ namespace ai { namespace pullback
         Player* owner = Owner(bot);
         return owner ? &OwnState(owner) : nullptr;
     }
+    Unit* AdmittedApproachTarget(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || PlayerbotAI::IsTank(bot)) return nullptr;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai) return nullptr;
+        Unit* target = bot->GetVictim();
+        if (!target)
+            target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        if (!PermittedIdleHostile(bot, target) || AttackAction::ShouldControlThreat(ai, bot, target)
+            || dpsfsm::WaitingForPreparation(ai, target)) return nullptr;
+        return target;
+    }
     bool PositionSafe(Player* bot, float x, float y, float z)
     {
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y))
             return false;
         Player* owner = Owner(bot);
-        return owner ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
+        return owner && !AdmittedApproachTarget(bot)
+            ? (OwnState(owner).routesKnown && Clear({x, y, z}, OwnState(owner).obstacles))
             : Clear({x, y, z}, LiveObstacles(bot));
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
@@ -417,15 +433,16 @@ namespace ai { namespace pullback
     {
         if (checkedPath) checkedPath->clear();
         if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return false;
+        Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return false;
         Player* owner = Owner(bot);
-        if (!ignoreIdleAdds && !permittedIdleTarget && !owner && !bounds && !kargath::Active(bot)
+        if (!ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            || (permittedIdleTarget && (finder.getPathType() & PATHFIND_SHORTCUT)))
+            || ((permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
             return false;
         auto path = finder.getPath();
         if (path.empty()) return false;
@@ -440,7 +457,7 @@ namespace ai { namespace pullback
         }
         // Cached simulation obstacles do not retain unit identity, so a targeted
         // exemption must rebuild the live set along this exact navigation path.
-        State const* state = owner && !permittedIdleTarget ? &OwnState(owner) : nullptr;
+        State const* state = owner && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
         std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path, permittedIdleTarget);
         auto const& obstacles = state ? state->obstacles : live;
         if ((state && (!state->scanned || !state->routesKnown)) || !Clear({x, y, z}, obstacles)) return false;
@@ -467,12 +484,13 @@ namespace ai { namespace pullback
         if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
             return false;
         Player* owner = Owner(bot);
-        if (!owner && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
+        Unit* const approachTarget = AdmittedApproachTarget(bot);
+        if (!owner && !approachTarget && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         Movement::PointsArray path;
         for (Point const& p : points) path.emplace_back(p.x, p.y, p.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-        std::vector<Obstacle> const live = owner ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
-        State const* state = owner ? &OwnState(owner) : nullptr;
+        State const* state = owner && !approachTarget ? &OwnState(owner) : nullptr;
+        std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path);
         auto const& obstacles = state ? state->obstacles : live;
         auto const& end = path.back();
         return (!state || (state->scanned && state->routesKnown))

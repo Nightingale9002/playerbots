@@ -441,9 +441,9 @@ namespace hazard
 
     bool IdleMobHazard(Player* bot, Unit* unit, Hazard& out)
     {
-        (void)bot;
         if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
-            || !ai::pullback::NeedsAggroClearance(unit))
+            || !ai::pullback::NeedsAggroClearance(unit)
+            || unit == ai::pullback::AdmittedApproachTarget(bot))
             return false;
         out = Hazard();
         out.kind = HazardKind::IdleMobCircle;
