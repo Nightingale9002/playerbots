@@ -5,13 +5,14 @@
 namespace bossopening
 {
     constexpr float FollowDistance = 15.0f;
-    constexpr float FollowTolerance = 3.0f;
-
-    inline bool InFollowBand(Player* member, Player* tank)
+    inline bool InSupportRange(Player* member, Player* tank)
     {
-        float const distance = member->GetDistance(tank);
-        return distance >= FollowDistance - FollowTolerance && distance <= FollowDistance + FollowTolerance
-            && member->IsWithinLOSInMap(tank, true);
+        float const range = PlayerbotAI::IsHeal(member)
+            ? std::min(35.0f, partypos::UsableCombatRange(member, tank, partypos::ROLE_HEALER)) : 45.0f;
+        float const dx = member->GetPositionX() - tank->GetPositionX();
+        float const dy = member->GetPositionY() - tank->GetPositionY();
+        float const dz = member->GetPositionZ() - tank->GetPositionZ();
+        return dx * dx + dy * dy + dz * dz <= range * range && member->IsWithinLOSInMap(tank, true);
     }
 
     inline bool IsPulling(Player* tank, Unit* target = nullptr)
@@ -50,7 +51,7 @@ namespace bossopening
             Player* member = ref->getSource();
             if (!member || member == tank || !member->IsAlive() || !member->IsInWorld()
                 || member->IsBeingTeleported() || !member->IsInMap(tank) || !member->GetPlayerbotAI()) continue;
-            if (!InFollowBand(member, tank))
+            if (!InSupportRange(member, tank))
                 return false;
         }
         return true;
@@ -68,9 +69,14 @@ namespace bossopening
             return false;
         }
 
+        bool const nearby = InSupportRange(bot, tank);
+        if (nearby)
+        {
+            motion.StopOwnedBotMovement(MovementOwner::Opening);
+            return false;
+        }
         MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
         if (!motion.ReserveBotMovement(MovementOwner::Opening)) return false;
-        bool const nearby = InFollowBand(bot, tank);
         if (ai->CanMove() && motion.CanChangeMovement()
             && (!motion.OwnsBotMovement(MovementOwner::Opening) || sServerFacade.GetChaseTarget(bot) != tank))
         {
