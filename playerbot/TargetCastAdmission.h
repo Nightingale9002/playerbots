@@ -159,7 +159,8 @@ namespace ai { namespace targetadmission {
         if (damage && !operalovers::AllowsDamage(bot, target)) return false;
         if (direct && !IsReservedOpening(bot, caster, spell, target)
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
-        if (star || interrupt || delrissaControl) return true;
+        if (star || delrissaControl || (interrupt
+            && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
     }
 } }

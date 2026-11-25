@@ -608,6 +608,7 @@ public:
     uint8 GetManaPercent() const;
 
     virtual bool IsInterruptableSpellCasting(Unit* player, std::string spell);
+    bool IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask = EFFECT_MASK_ALL);
     virtual bool HasAuraToDispel(Unit* player, uint32 dispelType);
     bool canDispel(const SpellEntry* entry, uint32 dispelType);
     static bool IsHealSpell(const SpellEntry* entry);

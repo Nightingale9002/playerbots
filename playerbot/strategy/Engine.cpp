@@ -1160,6 +1160,13 @@ bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
         switch (spell->Effect[i])
         {
             case SPELL_EFFECT_INTERRUPT_CAST:
+            {
+                Unit* target = action->GetTarget();
+                if (target && sServerFacade.IsHostileTo(ai->GetBot(), target)
+                    && ai->IsInterruptableSpellCasting(target, action->getName()))
+                    return true;
+                break;
+            }
             case SPELL_EFFECT_DISPEL:
             case SPELL_EFFECT_DISPEL_MECHANIC:
             case SPELL_EFFECT_STEAL_BENEFICIAL_BUFF:
@@ -1350,9 +1357,9 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
                     for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                         interruptAction = interruptAction || spell->Effect[effect] == SPELL_EFFECT_INTERRUPT_CAST;
-            interruptAction = interruptAction || (IsStunAction(action) && actionTarget
+            interruptAction = (interruptAction || IsStunAction(action)) && actionTarget
                 && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
-                && ai->IsInterruptableSpellCasting(actionTarget, action->getName()));
+                && ai->IsInterruptableSpellCasting(actionTarget, action->getName());
             bool const castingSelf = ai->GetBot()->IsNonMeleeSpellCasted(false, false, true);
             if ((IsMechanicCastAction(action) || reach) && castingSelf && !interruptAction)
                 return false;

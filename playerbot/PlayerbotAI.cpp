@@ -7612,17 +7612,25 @@ bool PlayerbotAI::RemoveAura(const std::string& name)
 
 bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 {
-    if (!encountertactics::InterruptAllowed(target)) return false;
     uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
-    if (!spellid || !target || !target->IsNonMeleeSpellCasted(false, false, true))
+    return IsInterruptableSpellCasting(target, spellid);
+}
+
+bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)
+{
+    if (!encountertactics::InterruptAllowed(target)) return false;
+    if (!spellId || !target || !target->IsNonMeleeSpellCasted(false, false, true))
         return false;
 
-    SpellEntry const *spellInfo = sServerFacade.LookupSpellInfo(spellid);
+    SpellEntry const *spellInfo = sServerFacade.LookupSpellInfo(spellId);
     if (!spellInfo)
         return false;
 
     for (uint8 i = EFFECT_INDEX_0; i <= EFFECT_INDEX_2; i++)
     {
+        if (!(effectMask & (1 << i)))
+            continue;
+
         // Only the effect that can stop this cast must land. Damage or other
         // secondary-effect immunity must not hide a usable interrupt/stun.
         bool const control = spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
