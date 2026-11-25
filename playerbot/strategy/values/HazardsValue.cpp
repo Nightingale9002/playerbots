@@ -330,10 +330,10 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Taunt-immune phoenixes must be picked up with damage, so the tank
-        // needs to enter Burn before becoming the phoenix's current victim.
+        // Keep the tank and melee DPS on their targets through Phoenix Burn;
+        // ranged DPS and healers should still leave this aura's area.
         if (source->GetMapId() == 585 && source->GetEntry() == 24674 && value.spell == 44197)
-            return roles & ~DODGE_TANK;
+            return roles & ~(DODGE_TANK | DODGE_MELEE);
 
         if (source->IsCreature() && source->GetVictim() == bot && PlayerbotAI::IsTank(bot))
         {
