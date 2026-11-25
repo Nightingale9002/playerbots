@@ -5,6 +5,7 @@
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/strategy/actions/AutoLearnSpellAction.h"
+#include "playerbot/strategy/actions/UseItemAction.h"
 #include "Entities/Bag.h"
 #include "Entities/GameObject.h"
 #include "Groups/Group.h"
@@ -188,8 +189,8 @@ namespace ai { namespace partysupply
             if (last && now - last < 60) return;
             last = now;
         }
-        // Reuse the existing real potion supply, then store missing seeds and
-        // ritual reagents through the same native inventory entry point.
+        // Reuse the existing real potion supply, then store ritual reagents.
+        // Nightmare Seed uses item cheat directly and needs no stocked item.
         PlayerbotFactory factory(bot, bot->GetLevel());
         factory.AddPotions();
         EnsureTableSpell(ai);
@@ -202,7 +203,6 @@ namespace ai { namespace partysupply
             if (bot->StoreNewItemInInventorySlot(itemId, count - current))
                 sLog.outString("[PB-SUPPLY] bot=%s stock_item=%u count=%u", bot->GetName(), itemId, count - current);
         };
-        if (bot->GetLevel() >= 60) missing(NightmareSeed, 5);
         if (bot->getClass() == CLASS_WARLOCK && bot->HasSpell(SoulwellSpell)) missing(6265, 1);
         if (bot->getClass() == CLASS_MAGE && bot->HasSpell(TableSpell)) missing(17020, 2);
     }
@@ -325,14 +325,70 @@ namespace ai { namespace partysupply
         return TakeHealthstone(ai);
     }
 
-    // Actual inventory only: no fabricated items or triggered casts. Potion and
-    // healthstone/seed category cooldowns remain owned by the core.
-    inline bool TryEmergencyConsumable(PlayerbotAI* ai)
+    struct EmergencyConsumable
+    {
+        Item* item = nullptr;
+        ItemPrototype const* proto = nullptr;
+        uint8 spellIndex = 0;
+    };
+
+    // Read-only selection is shared with reaction admission so an unavailable
+    // consumable does not occupy the emergency action slot.
+    inline EmergencyConsumable SelectEmergencyConsumable(PlayerbotAI* ai, bool allowCastInterrupt = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || !bot->IsAlive() || !bot->IsInCombat() || bot->IsStunned()
-            || bot->IsNonMeleeSpellCasted(false, false, true) || healingpause::Active(ai)
-            || bot->GetHealthPercent() > 50.0f) return false;
+            || (!allowCastInterrupt && bot->IsNonMeleeSpellCasted(false, false, true)) || healingpause::Active(ai)
+            || bot->GetHealthPercent() > 50.0f) return {};
+        EmergencyConsumable stone, potion, seed;
+        auto consider = [&](ItemPrototype const* proto, Item* item)
+        {
+            if (!proto || (item ? bot->CanUseItem(item) : bot->CanUseItem(proto)) != EQUIP_ERR_OK) return;
+            for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+            {
+                auto const& use = proto->Spells[index];
+                if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE
+                    || !bot->IsSpellReady(use.SpellId, proto)) continue;
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+                if (!spell) continue;
+                EmergencyConsumable const candidate{item, proto, index};
+                if (proto->ItemId == NightmareSeed && !bot->HasAura(use.SpellId)) seed = candidate;
+                bool heals = false;
+                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                    if (spell->Effect[effect] == SPELL_EFFECT_HEAL) heals = true;
+                if (!heals) continue;
+                if (use.SpellCategory == 1153 && (!stone.proto || proto->ItemLevel > stone.proto->ItemLevel)) stone = candidate;
+                if (use.SpellCategory == 4 && (!potion.proto || proto->ItemLevel > potion.proto->ItemLevel)) potion = candidate;
+            }
+        };
+        VisitInventory(bot, [&](Item* item) { if (item) consider(item->GetProto(), item); });
+        // The existing item-cheat path retains native item/category cooldowns
+        // without requiring or consuming a seed in the inventory.
+        if (ai->HasCheat(BotCheatMask::item)) consider(sObjectMgr.GetItemPrototype(NightmareSeed), nullptr);
+        return stone.proto ? stone : (seed.proto ? seed : potion);
+    }
+
+    inline bool CanUseEmergencyConsumable(PlayerbotAI* ai, bool allowCastInterrupt = false)
+    {
+        return SelectEmergencyConsumable(ai, allowCastInterrupt).proto != nullptr;
+    }
+
+    class UseSupplyItemAction : public UseAction
+    {
+    public:
+        explicit UseSupplyItemAction(PlayerbotAI* ai) : UseAction(ai, "emergency consumable") {}
+        bool Use(uint32 itemId)
+        {
+            MakeVerbose(false);
+            return UseItem(nullptr, itemId, bot);
+        }
+    };
+
+    inline bool TryEmergencyConsumable(PlayerbotAI* ai)
+    {
+        EmergencyConsumable const selected = SelectEmergencyConsumable(ai);
+        if (!selected.proto) return false;
+        Player* bot = ai->GetBot();
         static std::mutex mutex;
         static std::unordered_map<uint32, time_t> lastFailedTry;
         {
@@ -341,41 +397,29 @@ namespace ai { namespace partysupply
             time_t& last = lastFailedTry[bot->GetGUIDLow()];
             if (last && now - last < 1) return false;
         }
-        Item* stone = nullptr;
-        Item* potion = nullptr;
-        Item* seed = nullptr;
-        auto consider = [&](Item* item)
-        {
-            if (!item || bot->CanUseItem(item) != EQUIP_ERR_OK) return;
-            ItemPrototype const* proto = item->GetProto();
-            for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
-            {
-                auto const& use = proto->Spells[index];
-                if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE
-                    || !bot->IsSpellReady(use.SpellId, proto)) continue;
-                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
-                if (!spell) continue;
-                if (proto->ItemId == NightmareSeed && !bot->HasAura(use.SpellId)) seed = item;
-                bool heals = false;
-                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                    if (spell->Effect[effect] == SPELL_EFFECT_HEAL) heals = true;
-                if (!heals) continue;
-                if (use.SpellCategory == 1153 && (!stone || proto->ItemLevel > stone->GetProto()->ItemLevel)) stone = item;
-                if (use.SpellCategory == 4 && (!potion || proto->ItemLevel > potion->GetProto()->ItemLevel)) potion = item;
-            }
-        };
-        VisitInventory(bot, consider);
         // Stone first, then the seed at the same health threshold. A ready potion has its
         // own category and remains available on the next tick after either one.
-        Item* item = stone ? stone : (seed ? seed : potion);
-        if (!item) return false;
-        ItemPrototype const* proto = item->GetProto();
+        ItemPrototype const* proto = selected.proto;
         uint32 const itemId = proto->ItemId;
         uint32 const health = bot->GetHealth(), maxHealth = bot->GetMaxHealth();
         uint32 const count = bot->GetItemCount(itemId);
-        SpellCastTargets targets;
-        targets.setUnitTarget(bot);
-        bot->CastItemUseSpell(item, targets, 0, 0);
+        bool const itemCheat = itemId == NightmareSeed && ai->HasCheat(BotCheatMask::item);
+        if (itemCheat)
+        {
+            UseSupplyItemAction use(ai);
+            if (!use.Use(itemId))
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                lastFailedTry[bot->GetGUIDLow()] = time(nullptr);
+                return false;
+            }
+        }
+        else
+        {
+            SpellCastTargets targets;
+            targets.setUnitTarget(bot);
+            bot->CastItemUseSpell(selected.item, targets, 0, selected.spellIndex);
+        }
         bool used = bot->GetHealth() != health || bot->GetMaxHealth() != maxHealth || bot->GetItemCount(itemId) < count;
         for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
             if (proto->Spells[index].SpellId && proto->Spells[index].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE
@@ -386,8 +430,9 @@ namespace ai { namespace partysupply
             lastFailedTry[bot->GetGUIDLow()] = time(nullptr);
             return false;
         }
-        sLog.outString("[PB-SUPPLY] bot=%s item=%u used=1 hp=%u->%u maxhp=%u->%u count=%u->%u",
-            bot->GetName(), itemId, health, bot->GetHealth(), maxHealth, bot->GetMaxHealth(), count, bot->GetItemCount(itemId));
+        sLog.outString("[PB-SUPPLY] bot=%s item=%u spell=%u slot=%u mode=%s used=1 hp=%u->%u maxhp=%u->%u count=%u->%u",
+            bot->GetName(), itemId, proto->Spells[selected.spellIndex].SpellId, uint32(selected.spellIndex),
+            itemCheat ? "item_cheat" : "inventory", health, bot->GetHealth(), maxHealth, bot->GetMaxHealth(), count, bot->GetItemCount(itemId));
         return true;
     }
 }}

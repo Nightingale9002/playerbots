@@ -128,6 +128,7 @@ namespace ai
             creators["move toward tank"] = [](PlayerbotAI* ai) { return new MoveTowardTankAction(ai); };
             creators["shoot"] = [](PlayerbotAI* ai) { return new CastShootAction(ai); };
             creators["whipper root tuber"] = [](PlayerbotAI* ai) { return new UseWhipperRootTuberAction(ai); };
+            creators["emergency consumable"] = [](PlayerbotAI* ai) { return new UseEmergencyConsumableAction(ai); };
             creators["healthstone"] = [](PlayerbotAI* ai) { return new UseHealthstoneAction(ai); };
             creators["healing potion"] = [](PlayerbotAI* ai) { return new UseHealingPotionAction(ai); };
             creators["mana potion"] = [](PlayerbotAI* ai) { return new UseManaPotionAction(ai); };

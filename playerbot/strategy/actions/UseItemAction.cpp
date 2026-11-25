@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "UseItemAction.h"
 #include "playerbot/HealingThreatPause.h"
+#include "playerbot/PartySupply.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "Database/DBCStore.h"
@@ -17,6 +18,16 @@
 using namespace ai;
 
 constexpr std::string_view LOS_GOS_PARAM = "los gos";
+
+bool UseEmergencyConsumableAction::isUseful()
+{
+    return partysupply::CanUseEmergencyConsumable(ai, true);
+}
+
+bool UseEmergencyConsumableAction::Execute(Event& event)
+{
+    return partysupply::TryEmergencyConsumable(ai);
+}
 
 SpellCastResult BotUseItemSpell::ForceSpellStart(SpellCastTargets const* targets, Aura* triggeredByAura)
 {
@@ -691,11 +702,11 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
             {
                 if (itemUsed == nullptr && ai->HasCheat(BotCheatMask::item))
                 {
-                    if (!HasItemCooldown(itemId))
-                    {
-                        bot->RemoveSpellCooldown(*spellInfo, false);
-                        bot->AddCooldown(*spellInfo, proto, false);
-                    }
+                    // Without CastItem, Prepare starts the bare spell cooldown.
+                    // Replace this successful cast's cooldown with the item rules
+                    // even when that bare cooldown is already active.
+                    bot->RemoveSpellCooldown(*spellInfo, false);
+                    bot->AddCooldown(*spellInfo, proto, false);
                 }
 
                 if (IsFood(proto) || IsDrink(proto))

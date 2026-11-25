@@ -164,10 +164,20 @@ namespace ai
         SpellEffects effect;
     };
 
-    class UseHealingPotionAction : public UsePotionAction
+    class UseEmergencyConsumableAction : public Action
     {
     public:
-        UseHealingPotionAction(PlayerbotAI* ai) : UsePotionAction(ai, "healing potion", SPELL_EFFECT_HEAL) {}
+        UseEmergencyConsumableAction(PlayerbotAI* ai, std::string name = "emergency consumable") : Action(ai, name) {}
+
+        bool isUseful() override;
+        bool Execute(Event& event) override;
+        bool ShouldReactionInterruptCast() const override { return true; }
+    };
+
+    class UseHealingPotionAction : public UseEmergencyConsumableAction
+    {
+    public:
+        UseHealingPotionAction(PlayerbotAI* ai) : UseEmergencyConsumableAction(ai, "healing potion") {}
     };
 
     class UseManaPotionAction : public UsePotionAction
@@ -189,105 +199,10 @@ namespace ai
         bool ShouldReactionInterruptMovement() const override { return true; }
     };
 
-    class UseHealthstoneAction : public UseItemIdAction
+    class UseHealthstoneAction : public UseEmergencyConsumableAction
     {
     public:
-        UseHealthstoneAction(PlayerbotAI* ai) : UseItemIdAction(ai, "healthstone") {}
-
-        bool isUseful() override { return UseItemIdAction::isUseful() && AI_VALUE2(bool, "combat", "self target"); }
-
-        uint32 GetItemId() override
-        {
-            std::list<Item*> items = AI_VALUE2(std::list<Item*>, "inventory items", getName());
-            if (items.empty())
-            {
-                const uint32 level = bot->GetLevel();
-#ifdef MANGOSBOT_ONE
-                // TBC's highest healthstone is available from level 60.
-                // The 36889/36892 entries below belong to the later expansion.
-                if (level >= 60)
-                    return 22103;
-#endif
-                if(level < 12)
-                {
-                    return 5512;
-                }
-                else if(level >= 12 && level < 24)
-                {
-                    return 5511;
-                }
-                else if(level >= 24 && level < 36)
-                {
-                    return 5509;
-                }
-                else if(level >= 36 && level < 48)
-                {
-                    return 5510;
-                }
-                else if(level >= 48 && level < 61)
-                {
-                    return 9421;
-                }
-                else if(level >= 61 && level < 63)
-                {
-                    return 22103;
-                }
-                else if(level >= 63 && level < 71)
-                {
-                    return 36889;
-                }
-                else
-                {
-                    return 36892;
-                }
-            }
-
-            return items.front()->GetProto()->ItemId;
-        }
-
-        bool Execute(Event& event) override
-        {
-            // Check the chance of using a healthstone (only in pvp)
-            const bool shouldUsePotion = !ai->IsInPvp() || frand(0.0f, 1.0f) < sPlayerbotAIConfig.usePotionChance;
-            if (shouldUsePotion)
-            {
-                return UseItemIdAction::Execute(event);
-            }
-            else
-            {
-                // Force potion cooldown to prevent spamming this action
-                const ItemPrototype* proto = sObjectMgr.GetItemPrototype(GetItemId());
-                if (proto)
-                {
-                    for (int i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-                    {
-                        _Spell const& spellData = proto->Spells[i];
-                        if (spellData.SpellId)
-                        {
-                            // wrong triggering type
-#ifdef MANGOSBOT_ZERO
-                            if (spellData.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE && spellData.SpellTrigger != ITEM_SPELLTRIGGER_ON_NO_DELAY_USE)
-#else
-                            if (spellData.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
-#endif
-                            {
-                                continue;
-                            }
-
-                            const SpellEntry* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(spellData.SpellId);
-                            if (spellInfo)
-                            {
-                                bot->RemoveSpellCooldown(*spellInfo, false);
-                                bot->AddCooldown(*spellInfo, proto, false);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            return true;
-        }
+        UseHealthstoneAction(PlayerbotAI* ai) : UseEmergencyConsumableAction(ai, "healthstone") {}
     };
 
     class UseWhipperRootTuberAction : public UseItemIdAction
