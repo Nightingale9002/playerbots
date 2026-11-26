@@ -13328,7 +13328,7 @@ namespace ai
 
     // [2026-11-01 站长口径] **神圣骑（Holy Paladin）：光之优雅为轴的预读单刷**
     //   · 光之优雅（圣光术 2.5s→2.0s）必须不断档 ⇒ 缺口小时用**低等级圣光术（完整系数最低档）**去刷它
-    //     （判据在 HealOneTarget 里：缺口小 ⇒ 本来要走 filler，此时若 graceAura 将掉就改放固定两档圣光术，
+    //     （判据在 HealOneTarget 里：缺口小 ⇒ 本来要走 filler，此时若 graceAura 将掉就改放按缺口选级的圣光术，
     //      这一发既补了缺口又续了 buff，绝不为了续 buff 在满血坦克身上空刷）；
     //   · 常规填充 = 最高级闪现（蓝耗极低）；大缺口 = 预读高级圣光术（rank 由缺口选）；
     //   · 救急/移动 = 神圣震击（唯一瞬发直接治疗）；驱散 = 清洁（魔法/毒/疾病一个法术全包）；
@@ -13560,9 +13560,8 @@ namespace ai
         return w.rate;
     }
 
-    // 一个法术对**这个目标**的理论治疗量：EffectBasePoints × 系数 + 治疗强度。
-    //   系数口径与核心 `Spell::EffectHeal` 一致：`CalculateSimpleValue()`（= BasePoints + BaseDice）
-    //   加 `EffectRealPointsPerLevel × 施法者等级`，再走 `SpellHealingBonusDone`（含治疗强度/天赋）。
+    // 一个法术对**这个目标**的理论治疗量：核心等级夹持后的基础均值 + 治疗强度。
+    //   复用 MeanBase 的骰均值及无消耗预览，再走 SpellHealingBonusDone（含治疗强度/天赋）。
     //   ⚠️ 这只是**理论值**：暴击、过疗、减益（降低受到治疗）都不在里面 ——
     //      `[DPSFSM-HEAL]` 的 eff 才是落地后的估算有效量。
     static int32 HealTheory(Player* bot, Unit* tgt, uint32 spellId)
@@ -13570,14 +13569,18 @@ namespace ai
         SpellEntry const* entry = spellId ? sServerFacade.LookupSpellInfo(spellId) : nullptr;
         if (!entry || !bot || !tgt)
             return 0;
+        // The core bonus helper consumes finite healing modifiers. As with the
+        // in-flight estimate, decline this preview rather than spend a buff.
+        if (ai::healcast::HasFiniteHealingMod(bot))
+            return 0;
+        Spell probe(bot, entry, TRIGGERED_NONE);
         int32 total = 0;
         for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             // 直接治疗（神圣牧的强效/快速/治疗祷言）
             if (entry->Effect[i] == SPELL_EFFECT_HEAL || entry->Effect[i] == SPELL_EFFECT_HEAL_MECHANICAL)
             {
-                int32 base = entry->CalculateSimpleValue(SpellEffectIndex(i));
-                base += int32(entry->EffectRealPointsPerLevel[i] * float(bot->GetLevel()));
+                int32 const base = ai::healcast::MeanBase(bot, &probe, SpellEffectIndex(i));
                 if (base <= 0)
                     continue;
                 total += int32(bot->SpellHealingBonusDone(tgt, entry, SpellEffectIndex(i), base, HEAL));
@@ -13589,8 +13592,7 @@ namespace ai
             if (entry->Effect[i] == SPELL_EFFECT_APPLY_AURA
                 && entry->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL)
             {
-                int32 base = entry->CalculateSimpleValue(SpellEffectIndex(i));
-                base += int32(entry->EffectRealPointsPerLevel[i] * float(bot->GetLevel()));
+                int32 const base = ai::healcast::MeanBase(bot, &probe, SpellEffectIndex(i));
                 if (base <= 0)
                     continue;
                 int32 const perTick = int32(bot->SpellHealingBonusDone(tgt, entry, SpellEffectIndex(i), base, HEAL));
@@ -13642,41 +13644,49 @@ namespace ai
         return top;
     }
 
-    // The deficit chooses between two fixed ranks, never an intermediate rank.
+    // Cover the predicted deficit with the lowest rank at or above the fixed
+    // full-coefficient floor; never admit a cheaper rank below that floor.
     static uint32 HealPickRank(PlayerbotAI* ai, BotMem* m, Unit* tgt, char const* name,
                                int32 deficit, double safety, int32* outTheory, bool affordableOnly = false)
     {
         if (outTheory) *outTheory = 0;
-        uint32 const top = SpellId(ai, ai->GetBot(), m, name, false);
+        Player* bot = ai->GetBot();
+        uint32 const top = SpellId(ai, bot, m, name, false);
         if (!top || dpsfsm::IsForbiddenRankOneHeal(top) || deficit <= 0) return 0;
         uint32 const low = HealEfficientRank(ai, m, name);
-        int32 const lowTheory = HealTheory(ai->GetBot(), tgt, low);
+        uint32 const topRank = std::max(1u, uint32(sSpellMgr.GetSpellRank(top)));
+        uint32 const lowRank = low == top ? topRank : uint32(sSpellMgr.GetSpellRank(low));
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
-        uint32 id = lowTheory > 0 && double(lowTheory) * safetyMul >= double(deficit) ? low : top;
-        if (affordableOnly)
+        uint32 selected = 0, cheapest = 0, cheapestCost = UINT32_MAX;
+        int32 selectedTheory = 0;
+        for (uint32 rank = lowRank; rank <= topRank; ++rank)
         {
-            auto cost = [&](uint32 spellId)
+            uint32 const id = rank == topRank ? top : SpellIdAtRank(ai, m, name, rank, false);
+            if (!id || !bot->HasSpell(id) || dpsfsm::IsForbiddenRankOneHeal(id)
+                || (rank < topRank && sSpellMgr.GetSpellRank(id) != rank))
+                continue;
+            if (affordableOnly)
             {
-                SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
-                if (!spell) return UINT32_MAX;
-                Spell probe(ai->GetBot(), spell, TRIGGERED_NONE);
-                return Spell::CalculatePowerCost(spell, ai->GetBot(), &probe, nullptr, false);
-            };
-            uint32 const mana = ai->GetBot()->GetPower(POWER_MANA);
-            if (cost(id) > mana)
-            {
-                uint32 const other = id == top ? low : top;
-                if (cost(other) > mana)
+                SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+                if (!spell) continue;
+                Spell probe(bot, spell, TRIGGERED_NONE);
+                uint32 const cost = Spell::CalculatePowerCost(spell, bot, &probe, nullptr, false);
+                if (!cheapest || cost < cheapestCost)
                 {
-                    uint32 const cheapest = cost(id) <= cost(other) ? id : other;
-                    HealLogNoPower(m, ai->GetBot(), tgt, cheapest, cost(cheapest));
-                    return 0;
+                    cheapest = id;
+                    cheapestCost = cost;
                 }
-                id = other;
+                if (cost > bot->GetPower(POWER_MANA)) continue;
             }
+            selected = id;
+            selectedTheory = HealTheory(bot, tgt, id);
+            if (selectedTheory > 0 && double(selectedTheory) * safetyMul >= double(deficit))
+                break;
         }
-        if (outTheory) *outTheory = id == low ? lowTheory : HealTheory(ai->GetBot(), tgt, id);
-        return id;
+        if (!selected && affordableOnly && cheapest)
+            HealLogNoPower(m, bot, tgt, cheapest, cheapestCost);
+        if (outTheory) *outTheory = selectedTheory;
+        return selected;
     }
 
     // 按**具体 id** 施法（rank 选出来的是 id，不是名字）。
@@ -14435,7 +14445,7 @@ namespace ai
         char const* spellName = cfg->bigHeal;
 
         // A full-rank fast heal handles deficits it can cover; larger deficits
-        // use the long heal's two fixed ranks, including predicted incoming damage.
+        // use the long heal at or above its fixed floor, including incoming damage.
         double const safety = TP(m, "rank_safety", 1.0);
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
         bool const smallGap = cfg->filler && double(HealTheory(s.bot, h.u,
@@ -14457,7 +14467,7 @@ namespace ai
             spellName = cfg->filler;
             // [2026-11-01 站长口径] **奶骑：光之优雅不能断档**。
             //   缺口小时的这一发本来就走 filler（闪现），若此刻光之优雅将掉/已掉，就把这一发换成
-            //   固定两档圣光术 —— 同样是"补这个小缺口"，但顺带把 2.5s→2.0s 的增益续上。
+            //   按缺口选级的圣光术，同样是补这个小缺口，并把 2.5s→2.0s 的增益续上。
             //   满血坦克上绝不为了续 buff 空刷（needNow 已经在上面把门守住了）。
             if (cfg->graceAura)
             {
@@ -14506,7 +14516,7 @@ namespace ai
         return false;
     }
 
-    // 按名字治疗：瞬发/快速保持满级，长读条按当前承伤缺口在固定两档间选。
+    // 按名字治疗：瞬发/快速保持满级，长读条按承伤缺口选级，不低于固定完整系数档。
     static bool HealCastNamed(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name,
                               HealTgt const& h, State st)
     {
@@ -15298,7 +15308,7 @@ namespace ai
                     if (HealCastNamed(ai, m, s, cfg->renew, h, State::Tank))
                         return TickResult::Acted;
                 }
-                // 愈合按当前缺口在固定两档间填充
+                // 愈合按当前缺口选级，不低于固定完整系数档。
                 if (cfg->hotFill && !lowMana
                     && TargetAuraRemain(ai, bot, m, cfg->hotFill, h.u) < regRefresh)
                 {
