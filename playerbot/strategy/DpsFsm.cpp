@@ -14060,6 +14060,10 @@ namespace ai
         {
             if (!u->IsAlive())
                 continue;
+            // Reject encounter-imposed unhealable patients before triage, so a
+            // one-health Enfeeble target cannot consume every emergency GCD.
+            if (!encountertactics::AllowsHealingTarget(u))
+                continue;
             if (bot->GetMap() != u->GetMap())
                 continue;
             HealTgt h;

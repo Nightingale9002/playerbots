@@ -44,6 +44,16 @@ namespace encountertactics
         return false;
     }
 
+    inline bool AllowsHealingTarget(Unit const* target)
+    {
+        if (!target) return true;
+        size_t count = 0;
+        auto const* rules = ai::spread::HealingTargetRules(count);
+        for (size_t i = 0; i < count; ++i)
+            if (rules[i].mapId == target->GetMapId() && target->HasAura(rules[i].aura)) return false;
+        return true;
+    }
+
     inline bool InterruptPriorityAllowed(Unit* target)
     {
         int32 const rank = ai::PossibleAttackTargetsValue::PriorityRankOf(target);

@@ -214,6 +214,21 @@ namespace ai { namespace spread {
         return rules;
     }
 
+    struct HealingTargetRule
+    {
+        uint32 mapId, aura;
+    };
+
+    inline HealingTargetRule const* HealingTargetRules(size_t& count)
+    {
+        static HealingTargetRule const rules[] = {
+            // Prince Malchezaar: Enfeeble fixes health at one and prevents healing.
+            {532u, 30843u},
+        };
+        count = sizeof(rules) / sizeof(rules[0]);
+        return rules;
+    }
+
     struct InterruptTimingRule
     {
         uint32 mapId, entry, spell;

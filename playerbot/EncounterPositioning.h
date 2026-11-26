@@ -25,6 +25,7 @@
 //   allowsSupport —— 持有常态站位时仍运行打断等支援动作，移动继续受槽位约束。
 // ---------------------------------------------------------------------------
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/BossPullGeometry.h"
@@ -839,7 +840,8 @@ namespace ai
                     if (anchor && anchor->IsAlive())
                     {
                         uint8 const role = healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED;
-                        float const range = healer ? partypos::UsableCombatRange(bot, anchor, role, false)
+                        float const range = healer ? std::min(partypos::UsableCombatRange(bot, anchor, role, false),
+                            ai::dpsfsm::HealingTargetRange(bot))
                             : partypos::RangedRotationRange(bot, 30.0f);
                         bool const tankLeading = tank && !tank->movespline->Finalized()
                             && (tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
@@ -857,7 +859,8 @@ namespace ai
                             if (tankLeading && (point.x - tank->GetPositionX()) * heading.x
                                 + (point.y - tank->GetPositionY()) * heading.y > 0.0f) return false;
                             float const reach = range + bot->GetCombatReach() + anchor->GetCombatReach();
-                            return anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= reach * reach
+                            float const distSq = anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE);
+                            return (healer ? distSq < reach * reach : distSq <= reach * reach)
                                 && partypos::SlotHasLosTo(anchor, bot->GetMap(), point.x, point.y, point.z);
                         };
                         auto const here = ai::spread::At(bot);
@@ -877,6 +880,13 @@ namespace ai
                         // Do not send ordinary chase through an infernal when no working point is reachable.
                         if (!st.slotValid && safeHere)
                             st.slotValid = true;
+                        if (healer && !canWork(here) && ThrottleLog(st, now, 5000))
+                        {
+                            sLog.outError("[PRINCE-HEAL-POS] healer=%u tank=%u dist=%.2f range=%.2f inRange=%u los=%u slotWorking=%u safeHere=%u",
+                                guid, anchor->GetGUIDLow(), bot->GetDistance(anchor), range,
+                                uint32(bot->IsWithinDistInMap(anchor, ai::dpsfsm::HealingTargetRange(bot))),
+                                uint32(bot->IsWithinLOSInMap(anchor, true)), uint32(canWork(st.slot)), uint32(safeHere));
+                        }
                         st.boom = false;
                         st.returning = false;
                         std::lock_guard<std::mutex> lock(Mutex());
