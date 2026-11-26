@@ -21030,7 +21030,6 @@ namespace ai
             {
                 bool active = false;
                 uint32 checkedAt = 0;
-                uint32 lastCast = 0;
             };
             static std::mutex mutex;
             static std::map<std::tuple<uint32, uint32, ObjectGuid>, CleaveState> groups;
@@ -21056,8 +21055,8 @@ namespace ai
             }
 
             // Track the pack during chains, but only cleave while attacking the boss.
-            if (!state.active || s.target != boss || s.casting || s.gcd
-                || (state.lastCast && WorldTimer::getMSTimeDiff(state.lastCast, now) < 8000))
+            // Native cast/GCD admission controls cadence; teammates share no spell cooldown.
+            if (!state.active || s.target != boss || s.casting || s.gcd)
                 return false;
             auto const ground = [&](char const* spell)
             {
@@ -21084,9 +21083,7 @@ namespace ai
                     default: return false;
                 }
             };
-            bool const cast = tryCleave();
-            if (cast) state.lastCast = now ? now : 1;
-            return cast;
+            return tryCleave();
         }
         return false;
     }
