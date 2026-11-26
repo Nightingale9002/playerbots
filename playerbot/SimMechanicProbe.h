@@ -12,6 +12,7 @@
 #include <sstream>
 #include <limits>
 #include "Groups/Group.h"
+#include "Maps/MapPersistentStateMgr.h"
 #include "Entities/Totem.h"
 #include "Entities/Pet.h"
 #include "Entities/GameObject.h"
@@ -425,7 +426,7 @@ namespace simmechanic
             || (boss == 15688 && entry == 17229);
     }
 
-    inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0)
+    inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0, uint32 savedInstance = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
         bool const karazhan = map == 532 && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688);
@@ -433,6 +434,7 @@ namespace simmechanic
         bool const zulAman = map == 568 && !onlyBoss;
         bool const raid = (karazhan || zulAman) && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL;
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
+            || (savedInstance && !zulAman)
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
             return "mechanic stage requires five dungeon members or ten members for a supported raid";
         std::set<uint32> unique;
@@ -445,9 +447,27 @@ namespace simmechanic
                 for (GroupReference* r = member->GetGroup()->GetFirstMember(); r; r = r->next())
                     if (r->getSource() && !r->getSource()->GetPlayerbotAI()) return "mechanic stage refuses a group containing a human";
         }
+        time_t savedReset = 0;
+        uint32 savedEncounters = 0;
+        if (savedInstance)
+        {
+            // Load an existing native save; never fabricate encounter progress.
+            auto saved = CharacterDatabase.PQuery("SELECT map,difficulty,resettime,encountersMask FROM instance WHERE id=%u", savedInstance);
+            if (!saved || saved->Fetch()[0].GetUInt32() != map || saved->Fetch()[1].GetUInt32() != uint32(difficulty))
+                return "raid stage requires an existing save for this map and difficulty";
+            Map* live = sMapMgr.FindMap(map, savedInstance);
+            if (live && live->HavePlayers()) return "raid stage refuses an occupied saved instance";
+            for (Player* member : members)
+                if (auto bind = member->GetBoundInstance(map, difficulty))
+                    if (bind->perm && bind->state->GetInstanceId() != savedInstance)
+                        return "raid stage refuses a conflicting permanent player save";
+            Field* fields = saved->Fetch();
+            savedReset = time_t(fields[2].GetUInt64());
+            savedEncounters = fields[3].GetUInt32();
+        }
         Player* leader = members.front();
         Group* group=leader->GetGroup();
-        bool reuse=onlyBoss && group && group->GetMembersCount()==members.size() && group->IsRaidGroup()==raid && group->GetLeaderGuid()==leader->GetObjectGuid()
+        bool reuse=(onlyBoss || zulAman) && group && group->GetMembersCount()==members.size() && group->IsRaidGroup()==raid && group->GetLeaderGuid()==leader->GetObjectGuid()
             && group->GetDifficulty()==difficulty;
         for (Player* member : members) if (member->GetGroup()!=group) reuse=false;
         if (!reuse)
@@ -463,9 +483,26 @@ namespace simmechanic
                 if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
             group->SetDifficulty(difficulty);
         }
-        if (onlyBoss == 15690)
+        if (onlyBoss == 15690 || zulAman)
             for (size_t i = 0; i < members.size(); ++i)
                 group->ChangeMembersGroup(members[i], uint8(i / 5), true);
+        if (zulAman)
+        {
+            if (savedInstance)
+            {
+                auto savedState = static_cast<DungeonPersistentState*>(sMapPersistentStateMgr.AddPersistentState(
+                    mapEntry, savedInstance, difficulty, savedReset, false, true, savedEncounters));
+                if (!group->BindToInstance(savedState, false)) return "raid stage saved instance binding failed";
+            }
+            Map* instance = sMapMgr.CreateMap(map, leader);
+            if (!instance || !instance->IsDungeon() || instance->HavePlayers() || instance->GetDifficulty() != difficulty
+                || (savedInstance && instance->GetInstanceId() != savedInstance))
+                return "raid stage refuses missing/shared/mismatched instance";
+            if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(), false))
+                return "raid stage instance binding failed";
+            sLog.outError("[BOSS-STAGE-INSTANCE] leader=%u map=%u inst=%u saved=%u nativeProgress=1",
+                leader->GetGUIDLow(), map, instance->GetInstanceId(), savedInstance);
+        }
         if (onlyBoss)
         {
             static std::map<uint32,std::pair<uint32,uint32>> prepared;
@@ -525,7 +562,7 @@ namespace simmechanic
             member->GetPlayerbotAI()->Unmount();
             member->SetHealth(member->GetMaxHealth());
             member->SetPower(POWER_MANA, member->GetMaxPower(POWER_MANA));
-            if (onlyBoss)
+            if (onlyBoss || zulAman)
             {
                 member->GetPlayerbotAI()->SetScenarioPreparationHold(true);
                 sLog.outError("[BOSS-STAGE-HOLD] guid=%u map=%u boss=%u untilPull=1", member->GetGUIDLow(), map, onlyBoss);

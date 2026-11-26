@@ -6360,19 +6360,22 @@ uint32 stuckFightCleared = 0;
                 bool const zulAman = args[2] == "raidstage";
                 bool const clean = args[2] == "stageclean" || karazhan;
                 size_t const end = (karazhan || zulAman) ? 17u : 12u;
-                if (args.size() != end + (clean ? 1u : 0u) || (clean && !atoi(args[end].c_str()))
+                bool const savedRaid = zulAman && args.size() == end + 1u;
+                if ((!savedRaid && args.size() != end + (clean ? 1u : 0u))
+                    || ((clean || savedRaid) && !atoi(args[end].c_str()))
                     || (args[4] != "normal" && args[4] != "heroic")
                     || (zulAman && (args[3] != "568" || args[4] != "normal"))
                     || (karazhan && (args[3] != "532" || args[4] != "normal"
                         || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688"))))
-                    messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean map normal|heroic x y z remaining_members [boss]");
+                    messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean map normal|heroic x y z remaining_members [boss; raidstage: saved_instance]");
                 else
                 {
                     std::vector<Player*> members = { actor };
                     for (size_t i = 8; i < end; ++i) members.push_back(FindPlayerInWorld(uint32(atoi(args[i].c_str()))));
                     messages.push_back(simmechanic::Stage(members, uint32(atoi(args[3].c_str())),
                         args[4] == "heroic" ? DUNGEON_DIFFICULTY_HEROIC : DUNGEON_DIFFICULTY_NORMAL,
-                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str())), clean ? uint32(atoi(args[end].c_str())) : 0));
+                        float(atof(args[5].c_str())), float(atof(args[6].c_str())), float(atof(args[7].c_str())), clean ? uint32(atoi(args[end].c_str())) : 0,
+                        savedRaid ? uint32(atoi(args[end].c_str())) : 0));
                 }
             }
             else
