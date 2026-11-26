@@ -23,7 +23,10 @@
 #include "Util/Timer.h"      // WorldTimer::getMSTime / getMSTimeDiff（[TANK-SPLIT] 节流）
 
 #include <cstdint>
+#include <algorithm>
 #include <map>
+#include <mutex>
+#include <vector>
 
 namespace tanksplit
 {
@@ -32,6 +35,60 @@ namespace tanksplit
     constexpr int    kOverload      = 2;         // 一个坦同时拉着 >=2 只 ⇒ 该分一只出去
     constexpr uint32 kGiveWayMs     = 8000;      // 空着的队友坦最多等这么久，超时我自己上
     constexpr uint32 kLogIntervalMs = 10000;     // [TANK-SPLIT] 同一 (bot,target) 的节流
+
+    struct PullPlan
+    {
+        ObjectGuid puller, holder, target, requester;
+        std::vector<ObjectGuid> oldPack;
+        uint32 map = 0, instance = 0, at = 0;
+        bool handoff = false, started = false;
+    };
+
+    inline std::mutex& PullPlanMutex() { static std::mutex mutex; return mutex; }
+    inline std::map<uint32, PullPlan>& PullPlans() { static std::map<uint32, PullPlan> plans; return plans; }
+
+    inline PullPlan GetPullPlan(Player* bot, bool includeExpired = false)
+    {
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->FindMap() || !bot->GetGroup()) return {};
+        std::lock_guard<std::mutex> lock(PullPlanMutex());
+        auto& plans = PullPlans();
+        auto it = plans.find(bot->GetGroup()->GetId());
+        if (it == plans.end()) return {};
+        PullPlan const& plan = it->second;
+        if (!includeExpired && WorldTimer::getMSTimeDiff(plan.at, WorldTimer::getMSTime()) >= 45000) return {};
+        if (plan.map != bot->GetMapId() || plan.instance != bot->GetInstanceId()) return {};
+        return plan;
+    }
+
+    inline void SetPullPlan(Player* bot, PullPlan const& plan)
+    {
+        if (!bot || !bot->GetGroup()) return;
+        std::lock_guard<std::mutex> lock(PullPlanMutex());
+        auto& plans = PullPlans();
+        uint32 const now = WorldTimer::getMSTime();
+        for (auto it = plans.begin(); it != plans.end();)
+            if (WorldTimer::getMSTimeDiff(it->second.at, now) >= 45000) it = plans.erase(it);
+            else ++it;
+        if (plan.target) plans[bot->GetGroup()->GetId()] = plan;
+        else plans.erase(bot->GetGroup()->GetId());
+    }
+
+    // Explicit merge assignments supersede automatic load balancing. Otherwise
+    // the newly freed tank immediately taunts its old enemies back again.
+    inline Player* PullOwner(Player* bot, Unit* mob)
+    {
+        if (!bot || !mob) return nullptr;
+        PullPlan const plan = GetPullPlan(bot);
+        if (!plan.target) return nullptr;
+        ObjectGuid owner;
+        if (mob->GetObjectGuid() == plan.target) owner = plan.puller;
+        else if (std::find(plan.oldPack.begin(), plan.oldPack.end(), mob->GetObjectGuid()) != plan.oldPack.end()
+            || (mob->GetVictim() && mob->GetVictim()->GetObjectGuid() == plan.holder)) owner = plan.holder;
+        if (!owner) return nullptr;
+        Player* tank = bot->GetMap()->GetPlayer(owner);
+        return tank && tank->IsAlive() && tank->IsInMap(bot) && tank->GetGroup() == bot->GetGroup()
+            && PlayerbotAI::IsTank(tank) ? tank : nullptr;
+    }
 
     inline float ThreatLead(Unit const& mob, Unit const& tank)
     {
@@ -192,6 +249,17 @@ namespace tanksplit
             v.why  = "taken-by-peer";
             return v;
         }
+        if (Player* assigned = PullOwner(bot, mob))
+        {
+            // During the transfer the original tank may finish holding enemies
+            // still hitting it; it must stop attacking them once they swap.
+            PullPlan const plan = GetPullPlan(bot);
+            v.take = assigned == bot || (plan.handoff && plan.puller == bot->GetObjectGuid()
+                && mob->GetVictim() == bot && mob->GetObjectGuid() != plan.target);
+            v.owner = assigned;
+            v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
+            return v;
+        }
         if (Player* holder = HeldByPeer(bot, mob))
         {
             v.owner = holder;
@@ -215,6 +283,15 @@ namespace tanksplit
             v.why = "single-tank";
         LogSplit(bot, mob, v.why, v.owner);
         return v;
+    }
+
+    inline bool AllowsPullAttack(Player* bot, Unit* mob)
+    {
+        if (!bot || !PlayerbotAI::IsTank(bot)) return true;
+        PullPlan const plan = GetPullPlan(bot);
+        if (plan.handoff && plan.puller == bot->GetObjectGuid()) return false;
+        Player* owner = PullOwner(bot, mob);
+        return !owner || owner == bot;
     }
 
     // 让位：我手里已经有怪、而队里还有空着的队友坦 ⇒ 这个**新**目标先交给他。

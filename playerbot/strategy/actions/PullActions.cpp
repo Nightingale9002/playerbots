@@ -12,6 +12,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/DungeonRoute.h"   // [2026-11-23] [PULLBLOCK] 要打 route stage
 #include "Movement/MoveSpline.h"
+#include "playerbot/TankPullPolicy.h"
+#include "playerbot/strategy/TankSplit.h"
 
 using namespace ai;
 
@@ -185,6 +187,94 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     return attacked;
 }
 
+namespace
+{
+    bool CanCoordinatePull(Player* tank, Player* requester)
+    {
+        PlayerbotAI* tankAI = tank ? tank->GetPlayerbotAI() : nullptr;
+        return tanksplit::UsableTank(tank) && tankAI && !tank->isRealPlayer()
+            && !tank->IsBeingTeleported() && tank->IsInMap(requester)
+            && tank->GetGroup() == requester->GetGroup()
+            && (tankAI->GetMaster() == requester || tank->GetGroup()->GetLeaderGuid() == requester->GetObjectGuid())
+            && !tankAI->HasStrategy("stay", tankAI->GetState())
+            && !dungeonroute::StateOf(tank).manualPullbackUntil;
+    }
+
+    unsigned PullHeldCount(Player* tank)
+    {
+        unsigned count = 0;
+        for (Unit* enemy : tank->getAttackers())
+            if (enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
+                && enemy->IsInWorld() && enemy->IsInMap(tank) && enemy->GetVictim() == tank) ++count;
+        return count;
+    }
+
+    bool StartCoordinatedPull(PlayerbotAI* ai, Unit* target, Player* requester, std::string& feedback)
+    {
+        Player* bot = ai->GetBot();
+        if (!requester || !bot->GetGroup() || !CanCoordinatePull(bot, requester)) return false;
+        auto active = tanksplit::GetPullPlan(bot);
+        if (active.target == target->GetObjectGuid() && active.requester == requester->GetObjectGuid())
+        {
+            feedback = "已按双坦分工执行合波，空闲坦克负责新目标。";
+            return true;
+        }
+        std::vector<tankpull::Candidate> candidates;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!tank || !CanCoordinatePull(tank, requester) || !tank->IsInMap(bot)
+                || bot->GetDistance(tank) > tanksplit::kPeerRange) continue;
+            candidates.push_back({tank->GetGUIDLow(), PullHeldCount(tank),
+                tank->getClass() == CLASS_PALADIN, tank->GetDistance(target)});
+        }
+        auto const roles = tankpull::Choose(candidates);
+        if (!roles.puller || !roles.holder) return false;
+        Player* puller = nullptr;
+        Player* holder = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!tank) continue;
+            if (tank->GetGUIDLow() == roles.puller) puller = tank;
+            if (tank->GetGUIDLow() == roles.holder) holder = tank;
+        }
+        if (!puller || !holder) return false;
+        tanksplit::PullPlan plan;
+        plan.puller = puller->GetObjectGuid();
+        plan.holder = holder->GetObjectGuid();
+        plan.target = target->GetObjectGuid();
+        plan.requester = requester->GetObjectGuid();
+        plan.map = bot->GetMapId();
+        plan.instance = bot->GetInstanceId();
+        plan.at = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        plan.handoff = roles.handoff;
+        for (Player* tank : {puller, holder})
+            for (Unit* enemy : tank->getAttackers())
+                if (enemy && enemy != target && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
+                    && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->GetVictim() == tank)
+                    plan.oldPack.push_back(enemy->GetObjectGuid());
+        // A party command is delivered to every bot. The shared assignment makes
+        // later deliveries acknowledge the existing plan rather than start again.
+        for (Player* tank : {puller, holder})
+        {
+            dpsfsm::CancelCombatPush(tank->GetPlayerbotAI());
+            PullEndAction end(tank->GetPlayerbotAI());
+            Event endEvent;
+            end.Execute(endEvent);
+        }
+        tanksplit::SetPullPlan(bot, plan);
+        feedback = plan.handoff
+            ? "双坦合波：由" + std::string(holder->GetName()) + "嘲讽接怪，确认交接后由"
+                + puller->GetName() + "去拉新一波。"
+            : "双坦合波：由空闲坦克" + std::string(puller->GetName()) + "去拉新一波，"
+                + holder->GetName() + "留住当前怪物。";
+        sLog.outError("[TANK-PULL] puller=%u holder=%u target=%u phase=%s old=%u",
+            roles.puller, roles.holder, target->GetGUIDLow(), plan.handoff ? "handoff" : "fetch", uint32(plan.oldPack.size()));
+        return true;
+    }
+}
+
 bool PullRequestAction::Execute(Event& event)
 {
     ai->TracePullAdmission("pull-request-entry-generic");
@@ -276,7 +366,7 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    bool const combatCarry = manualTank && (push || ranged) && bot->IsInCombat() && IsTankCombatPickup(ai);
+    bool const combatCarry = manualTank && (push || ranged) && IsTankCombatPickup(ai);
     // Explicit combat carry uses the command range, rather than autonomous target
     // admission. Keep the underlying hostility, attackability and target policies.
     bool const validTarget = combatCarry
@@ -295,6 +385,12 @@ bool PullRequestAction::Execute(Event& event)
     // carry intent; selecting the next pack must not replace the current victim.
     if (combatCarry)
     {
+        std::string coordinatedReply;
+        if (StartCoordinatedPull(ai, target, requester, coordinatedReply))
+        {
+            reply(coordinatedReply);
+            return true;
+        }
         PullEndAction end(ai);
         end.Execute(event);
         bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);

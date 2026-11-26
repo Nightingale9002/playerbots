@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/BehaviorAudit.h"
 #include "AttackAction.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "Tools/Formulas.h"
 #include "AI/BaseAI/CreatureAI.h"
@@ -98,6 +99,8 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
         if (!focus) focus = ai::dpsfsm::ActivePriorityTarget(bot);
         if (focus) target = focus;
     }
+    // Engine auto attacks must honor the same handoff as the tank FSM.
+    if (!tanksplit::AllowsPullAttack(bot, target)) return false;
     if (target && target->GetMapId() == 532 && target->GetEntry() == 17167
         && PossibleAttackTargetsValue::IsImmuneToDamage(target, bot))
         return false;

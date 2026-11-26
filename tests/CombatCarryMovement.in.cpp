@@ -110,6 +110,8 @@ namespace targetadmission{bool AllowsAttack(Unit*,Unit*u){return u&&u->admitted&
 namespace partypos{bool EngagedByParty(Player*,Unit*u){return u->engaged;}}
 namespace tanksplit {
 constexpr float kMinimumThreatLead=1000.0f;
+static Player* assignedOwner=nullptr;
+Player* PullOwner(Player*,Unit*){return assignedOwner;}
 float ThreatLead(Unit const&mob,Unit const&){return mob.threat.own-mob.threat.rival;}
 bool HasSecuredMob(Unit const&mob,Unit const&tank,float lead){return mob.GetVictim()==&tank&&lead>=1000.0f;}
 }
@@ -179,9 +181,10 @@ public:
 static int endCalls=0;struct Event{};
 struct PullEndAction{explicit PullEndAction(PlayerbotAI*){}bool Execute(Event&){++endCalls;return true;}};
 using namespace ai;
+bool StartCoordinatedPull(PlayerbotAI*,Unit*,Player*,std::string&){return false;}
 bool CommandBranch(PlayerbotAI*ai,Unit*target,Player*requester,bool manualTank,bool push,bool ranged,bool&fallthrough)
 {
-    Player*bot=ai->GetBot();Event event;auto reply=[](std::string const&){};
+    Player*bot=ai->GetBot();(void)bot;Event event;auto reply=[](std::string const&){};
     // INSERT_COMMAND
     fallthrough=true;return false;
 }
@@ -203,6 +206,7 @@ void reset()
     nowMs=100;combatPickup=true;chargeRange=false;chargeReady=true;castSucceeds=true;casts=stances=focuses=0;lastSpell.clear();
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
+    ai::tanksplit::assignedOwner=nullptr;
 }
 bool start(){return ai::dpsfsm::StartCombatPush(&botAi,&target,&requester);}
 bool tick(bool urgent=false,bool prep=false,bool stable=true)
@@ -238,7 +242,10 @@ int main()
     reset();start();bot.casting=true;tick();check(Movement::launches==0,"active cast does not launch");
     reset();start();bot.motion.allowed=false;tick();check(Movement::launches==0&&active(),"higher movement owner holds intent");
     reset();bool fell=false;check(CommandBranch(&botAi,&target,&requester,true,true,false,fell)&&!fell&&active()&&bot.victim==&old,"combat push branch starts intent without pickup");
-    reset();bot.combat=false;fell=false;CommandBranch(&botAi,&target,&requester,true,true,false,fell);check(fell&&!active()&&!endCalls,"noncombat push falls through original opening path");
+    reset();bot.combat=false;combatPickup=false;fell=false;CommandBranch(&botAi,&target,&requester,true,true,false,fell);check(fell&&!active()&&!endCalls,"noncombat party push falls through original opening path");
+    reset();bot.combat=false;fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(!fell&&active(),"idle tank in fighting party receives combat carry intent");
+    reset();start();ai::tanksplit::assignedOwner=&friendPlayer;target.x=2;target.victim=&friendPlayer;target.engaged=true;tick();check(!active()&&focuses==0&&bot.victim==&old,"old pack joins assigned peer without stealing the new target");
+    reset();start();ai::tanksplit::assignedOwner=&friendPlayer;chargeRange=true;tick();check(casts==0&&Movement::launches==1,"old pack side steps rather than charging the peer destination");
     reset();fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(!fell&&active(),"combat ranged pull starts same carry path");
     reset();requester.real=false;check(!start(),"robot requester denied");
     reset();bot.tank=false;check(!start(),"non tank denied");
