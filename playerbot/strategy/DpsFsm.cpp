@@ -17368,6 +17368,10 @@ namespace ai
         // Immunity drops the phoenix onto a teammate and Righteous Defense cannot
         // recover it. Keep real threat active until this taunt-immune add is gone.
         if (kaelthas::TankPhoenix(bot)) return false;
+        // Nalorakk's troll tank is meant to take Mangle. Keep this recovery
+        // for the bear phase's actual double bleed instead of clearing Mangle.
+        if (ai::nalorakk::ActiveBoss(bot) == boss
+            && (!boss->HasAura(42377) || !bot->HasAura(42395) || !bot->HasAura(42397))) return false;
         uint32 const shield = ruleShield ? ruleShield : SpellId(ai, bot, m, "divine shield", false);
         // Only learned TBC player ranks; same-name NPC spell rows are not candidates.
         if ((shield != 642 && shield != 1020) || !Ready(bot, shield) || !Ready(bot, 31789)
