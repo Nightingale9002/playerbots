@@ -13207,10 +13207,8 @@ namespace ai
     //   ① **预读**：用目标最近 `heal_rate_window_ms`(3000) 的**受伤速率**外推
     //      `预计落地血量 = hp - rate × 读条`；落地时会低于阈值 ⇒ **现在起手**。
     //      读不到速率（窗口没满/一直没掉血）⇒ 退化成"掉血才加"（逐 tick 比阈值）。
-    //   ② **治疗术降级（rank）**：按缺口选"能覆盖缺口的**最小**等级"往上试
-    //      （缺口 = 目标血量 - 目标血量目标值；`rank_safety` < 1 表示理论值先打折再比，
-    //      默认 1.0 = 不打折）。用 `SpellIdAtRank` + 每等级的**实际**治疗量
-    //      （`EffectBasePoints × 系数 + 治疗强度`，见 HealTheory()）。
+    //   ② 瞬发与 1.5 秒治疗仅最高级；长读条治疗仅最高级和完整系数最低级。
+    //      低档可覆盖承伤缺口就用低档，否则最高级；缺蓝也不启用第三档。
     //   ③ **救急**：目标 < `emergency_hp`(35%) ⇒ 先交大 CD（守护之魂/痛苦压制，若学会），不省蓝。
     //
     //   ⚠️ 本服给战士坦克套盾**不会断怒气**（核心自定义行为，DESIGN_dps_fsm_graphs.md §12），
@@ -13241,17 +13239,13 @@ namespace ai
         //   这组字段的默认值 = "神圣牧没有这些能力"，所以神牧那一行照旧不用填。
         char const* curePoison = nullptr;      // 驱散中毒（奶萨 cure poison / 奶骑 cleanse / 奶德 abolish poison）
         char const* filler = nullptr;          // 常规填充（省蓝小治疗）：**缺口小**的时候用它
-        int  fillerRank = 0;                   // filler 用第几级（0 = 最高级；奶骑闪现取 6 级）
-        double fillerDeficitPct = 20.0;        // 缺口 < 最大血量的这个百分比 ⇒ 用 filler 而不是 bigHeal
         char const* instantHeal = nullptr;     // 唯一瞬发直接治疗（奶骑 holy shock）
         char const* tankHot = nullptr;         // 坦克常驻 HoT/护盾（奶萨 earth shield / 奶德 lifebloom）
         int  tankHotStack = 1;                 // 坦克 HoT 想要的层数（奶德三花 = 3）
         char const* selfHot = nullptr;         // 自己身上的常驻（奶萨 water shield）
         char const* graceAura = nullptr;       // 必须维持的自身增益（奶骑 light's grace）
-        int  graceRefreshRank = 0;             // 用第几级 bigHeal 刷它（奶骑 4 级圣光术）
         char const* chainHeal = nullptr;       // 治疗链（奶萨；队伍里受伤人数 ≥ chain_heal_count 就它）
         char const* hotFill = nullptr;         // HoT 填充（奶德 低等级 regrowth，与满级 HoT 共存）
-        int  hotFillRank = 0;
         char const* finisher = nullptr;        // 兑现 HoT 的瞬抬（奶德 swiftmend）
         char const* bigCdInstant = nullptr;    // 大救急的前置瞬发（奶德 nature's swiftness）
         char const* bigCdHeal = nullptr;       // 大救急的治疗本体（奶德 healing touch）
@@ -13333,10 +13327,10 @@ namespace ai
     };
 
     // [2026-11-01 站长口径] **神圣骑（Holy Paladin）：光之优雅为轴的预读单刷**
-    //   · 光之优雅（圣光术 2.5s→2.0s）必须不断档 ⇒ 缺口小时用**低等级圣光术（4 级）**去刷它
-    //     （判据在 HealOneTarget 里：缺口小 ⇒ 本来要走 filler，此时若 graceAura 将掉就改放 4 级圣光术，
+    //   · 光之优雅（圣光术 2.5s→2.0s）必须不断档 ⇒ 缺口小时用**低等级圣光术（完整系数最低档）**去刷它
+    //     （判据在 HealOneTarget 里：缺口小 ⇒ 本来要走 filler，此时若 graceAura 将掉就改放固定两档圣光术，
     //      这一发既补了缺口又续了 buff，绝不为了续 buff 在满血坦克身上空刷）；
-    //   · 常规填充 = 6 级闪现（蓝耗极低）；大缺口 = 预读高级圣光术（rank 由缺口选）；
+    //   · 常规填充 = 最高级闪现（蓝耗极低）；大缺口 = 预读高级圣光术（rank 由缺口选）；
     //   · 救急/移动 = 神圣震击（唯一瞬发直接治疗）；驱散 = 清洁（魔法/毒/疾病一个法术全包）；
     //   · **几乎没有群疗** ⇒ groupHeal/groupHeal2 都留空，Raid 状态只做"闪现/震击"级别的有限支援。
     static HealCfg const kHealPaladinHoly =
@@ -13349,12 +13343,9 @@ namespace ai
         .selfBuffA = "blessing of wisdom",
         .selfBuffB = "devotion aura",
         .curePoison = "cleanse",             // 清洁：中毒
-        .filler = "flash of light",          // 常规填充 6 级闪现
-        .fillerRank = 6,
-        .fillerDeficitPct = 18.0,
+        .filler = "flash of light",          // 常规填充 最高级闪现
         .instantHeal = "holy shock",
         .graceAura = "light's grace",
-        .graceRefreshRank = 4,               // 缺口小时用 4 级圣光术刷新光之优雅
         // [2026-11-17 站长口径] 有人 OT / 换坦时，把坦克承受的伤害分一部分给自己。
         .sacrifice = "blessing of sacrifice",
     };
@@ -13374,7 +13365,6 @@ namespace ai
         .cureDisease = "cure disease",
         .curePoison = "cure poison",
         .filler = "lesser healing wave",
-        .fillerDeficitPct = 30.0,
         .tankHot = "earth shield",           // 大地之盾给主坦
         .tankHotStack = 1,
         .selfHot = "water shield",           // 水盾常驻自己
@@ -13403,7 +13393,6 @@ namespace ai
         .tankHot = "lifebloom",              // 坦克三花
         .tankHotStack = 3,
         .hotFill = "regrowth",               // 树形态下的中等伤害填充
-        .hotFillRank = 6,                    // 低等级 HoT 与满级 HoT 共存
         .finisher = "swiftmend",
         .bigCdInstant = "nature's swiftness",
         .bigCdHeal = "healing touch",
@@ -13628,69 +13617,66 @@ namespace ai
             bot->GetPower(POWER_MANA), cost, target ? target->GetHealthPercent() : 0.0f);
     }
 
-    // 按缺口挑 rank：**能覆盖缺口的最小等级**往上试，禁止一级治疗。
-    //   `safety` < 1 = 理论值先打折再比（更保守，宁可高一档）。
-    //   没有一档覆盖得住（缺口比满级还大）⇒ 直接用最高 rank。
+    // Offline verified against this server's spell_template at level 70:
+    // the lowest rank with the top rank's coefficients and no downrank penalty.
+    // Instant spells, 1.5-second heals and channels always retain their top rank.
+    static uint32 HealEfficientRank(PlayerbotAI* ai, BotMem* m, char const* name)
+    {
+        Player* bot = ai->GetBot();
+        uint32 const top = SpellId(ai, bot, m, name, false);
+        SpellEntry const* entry = top ? sServerFacade.LookupSpellInfo(top) : nullptr;
+        if (!entry || IsChanneledSpell(entry) || GetSpellCastTime(entry, nullptr) <= 1500)
+            return top;
+        struct Preset { char const* name; uint32 rank; };
+        static Preset const presets[] = {
+            { "greater heal", 5 }, { "holy light", 9 }, { "healing wave", 10 },
+            { "healing touch", 11 }, { "regrowth", 9 }, { "chain heal", 4 },
+            { "prayer of healing", 4 }
+        };
+        for (Preset const& preset : presets)
+            if (strcmp(name, preset.name) == 0)
+            {
+                uint32 const id = SpellIdAtRank(ai, m, name, preset.rank, false);
+                return id && bot->HasSpell(id) && !dpsfsm::IsForbiddenRankOneHeal(id) ? id : top;
+            }
+        return top;
+    }
+
+    // The deficit chooses between two fixed ranks, never an intermediate rank.
     static uint32 HealPickRank(PlayerbotAI* ai, BotMem* m, Unit* tgt, char const* name,
                                int32 deficit, double safety, int32* outTheory, bool affordableOnly = false)
     {
+        if (outTheory) *outTheory = 0;
         uint32 const top = SpellId(ai, ai->GetBot(), m, name, false);
-        if (!top || dpsfsm::IsForbiddenRankOneHeal(top))
-            return 0;
-        if (deficit <= 0)
-            return 0;
-
-        SpellChainNode const* node = sSpellMgr.GetSpellChainNode(top);
-        uint32 const topRank = node ? uint32(node->rank) : 1u;
-        if (topRank <= 1)
-        {
-            SpellEntry const* spell = sServerFacade.LookupSpellInfo(top);
-            if (affordableOnly && spell && Spell::CalculatePowerCost(spell, ai->GetBot()) > ai->GetBot()->GetPower(POWER_MANA))
-            {
-                HealLogNoPower(m, ai->GetBot(), tgt, top, Spell::CalculatePowerCost(spell, ai->GetBot()));
-                return 0;
-            }
-            if (outTheory)
-                *outTheory = HealTheory(ai->GetBot(), tgt, top);
-            return top;
-        }
-
+        if (!top || dpsfsm::IsForbiddenRankOneHeal(top) || deficit <= 0) return 0;
+        uint32 const low = HealEfficientRank(ai, m, name);
+        int32 const lowTheory = HealTheory(ai->GetBot(), tgt, low);
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
-        uint32 bestId = affordableOnly ? 0 : top;
-        int32 bestTheory = 0;
-        uint32 cheapest = 0, cheapestCost = UINT32_MAX;
-        for (uint32 rank = 1; rank <= topRank; ++rank)
+        uint32 id = lowTheory > 0 && double(lowTheory) * safetyMul >= double(deficit) ? low : top;
+        if (affordableOnly)
         {
-            uint32 const id = SpellIdAtRank(ai, m, name, rank, false);
-            if (!id || dpsfsm::IsForbiddenRankOneHeal(id))
-                continue;
-            if (affordableOnly)
+            auto cost = [&](uint32 spellId)
             {
-                SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-                if (spell && Spell::CalculatePowerCost(spell, ai->GetBot()) < cheapestCost)
+                SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
+                if (!spell) return UINT32_MAX;
+                Spell probe(ai->GetBot(), spell, TRIGGERED_NONE);
+                return Spell::CalculatePowerCost(spell, ai->GetBot(), &probe, nullptr, false);
+            };
+            uint32 const mana = ai->GetBot()->GetPower(POWER_MANA);
+            if (cost(id) > mana)
+            {
+                uint32 const other = id == top ? low : top;
+                if (cost(other) > mana)
                 {
-                    cheapest = id;
-                    cheapestCost = Spell::CalculatePowerCost(spell, ai->GetBot());
+                    uint32 const cheapest = cost(id) <= cost(other) ? id : other;
+                    HealLogNoPower(m, ai->GetBot(), tgt, cheapest, cost(cheapest));
+                    return 0;
                 }
-                if (!spell || Spell::CalculatePowerCost(spell, ai->GetBot()) > ai->GetBot()->GetPower(POWER_MANA))
-                    continue;
+                id = other;
             }
-            int32 const theory = HealTheory(ai->GetBot(), tgt, id);
-            if (theory <= 0)
-                continue;
-            if (double(theory) * safetyMul >= double(deficit))
-            {
-                if (outTheory)
-                    *outTheory = theory;
-                return id;          // 最小能覆盖的那一档
-            }
-            bestId = id;
-            bestTheory = theory;    // 一直没覆盖住 ⇒ 记住最高档
         }
-        if (outTheory)
-            *outTheory = bestTheory;
-        if (!bestId && cheapest) HealLogNoPower(m, ai->GetBot(), tgt, cheapest, cheapestCost);
-        return bestId;
+        if (outTheory) *outTheory = id == low ? lowTheory : HealTheory(ai->GetBot(), tgt, id);
+        return id;
     }
 
     // 按**具体 id** 施法（rank 选出来的是 id，不是名字）。
@@ -14448,11 +14434,12 @@ namespace ai
         uint32 id = 0;
         char const* spellName = cfg->bigHeal;
 
-        // [2026-11-01 站长口径] **缺口小 ⇒ 先用 filler（省蓝的小治疗）**，缺口大才用 bigHeal。
-        //   神牧没有 filler ⇒ 直接走原来的 rank 降级分支（行为一个字节不变）。
-        //   奶骑：filler = 6 级闪现；奶萨：filler = 次级治疗波（1.5s 抢缺口）。
-        bool const smallGap = cfg->filler
-            && deficitD < maxHp * TP(m, "filler_deficit_pct", cfg->fillerDeficitPct) / 100.0;
+        // A full-rank fast heal handles deficits it can cover; larger deficits
+        // use the long heal's two fixed ranks, including predicted incoming damage.
+        double const safety = TP(m, "rank_safety", 1.0);
+        double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
+        bool const smallGap = cfg->filler && double(HealTheory(s.bot, h.u,
+            SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul >= deficitD;
         if (st == State::Emergency && h.tank && ai::akilzon::ActiveBoss(s.bot))
         {
             id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
@@ -14465,29 +14452,25 @@ namespace ai
         }
         else if (smallGap)
         {
-            // `fillerRank > 0` ⇒ 固定用那一级（奶骑：站长口径点名的"6/7 级闪现"，不改）；
-            // `fillerRank == 0` ⇒ 按**缺口降级**挑最小能用的一档（奶萨的"次级治疗波抢缺口"：
-            //   实测固定满级次级治疗波在 85%~90% 的坦克身上溢出 44~47%，换小缺口能省一半蓝）。
-            if (cfg->fillerRank > 0)
-                id = SpellIdAtRank(ai, m, cfg->filler, uint32(cfg->fillerRank), false);
-            else
-                id = HealPickRank(ai, m, h.u, cfg->filler, int32(deficitD),
-                    TP(m, "rank_safety", 1.0), &theory);
+            id = HealPickRank(ai, m, h.u, cfg->filler, int32(deficitD),
+                TP(m, "rank_safety", 1.0), &theory);
             spellName = cfg->filler;
             // [2026-11-01 站长口径] **奶骑：光之优雅不能断档**。
             //   缺口小时的这一发本来就走 filler（闪现），若此刻光之优雅将掉/已掉，就把这一发换成
-            //   `graceRefreshRank` 级圣光术 —— 同样是"补这个小缺口"，但顺带把 2.5s→2.0s 的增益续上。
+            //   固定两档圣光术 —— 同样是"补这个小缺口"，但顺带把 2.5s→2.0s 的增益续上。
             //   满血坦克上绝不为了续 buff 空刷（needNow 已经在上面把门守住了）。
-            if (cfg->graceAura && cfg->graceRefreshRank > 0)
+            if (cfg->graceAura)
             {
                 int const graceLeft = HealGraceLeft(s.bot);
                 if (graceLeft < int(TP(m, "grace_refresh_ms", 2000.0)))
                 {
-                    uint32 const lid = SpellIdAtRank(ai, m, cfg->bigHeal, uint32(cfg->graceRefreshRank), false);
+                    uint32 const lid = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
+                        TP(m, "rank_safety", 1.0), &theory);
                     if (lid)
                     {
                         id = lid;
                         spellName = cfg->bigHeal;
+                        theory = HealTheory(s.bot, h.u, id);
                     }
                 }
             }
@@ -14523,16 +14506,25 @@ namespace ai
         return false;
     }
 
-    // 按**名字**放一发并记账（不需要选 rank 的那些：盾 / 快速治疗 / 群体治疗 / HoT）。
+    // 按名字治疗：瞬发/快速保持满级，长读条按当前承伤缺口在固定两档间选。
     static bool HealCastNamed(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name,
                               HealTgt const& h, State st)
     {
         if (!name || !h.u)
             return false;
-        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        uint32 id = SpellId(ai, s.bot, m, name, false);
         if (!id)
             return false;
-        int32 const theory = HealTheory(s.bot, h.u, id);
+        int32 theory = HealTheory(s.bot, h.u, id);
+        SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
+        if (entry && st != State::Emergency && !IsChanneledSpell(entry)
+            && GetSpellCastTime(entry, nullptr) > 1500)
+        {
+            int const leadMs = CastMsWithMod(ai, m, s, name, 2500);
+            int32 const deficit = std::max(1, int32(double(h.maxHp - h.hp) + h.rate * double(leadMs) / 1000.0));
+            id = HealPickRank(ai, m, h.u, name, deficit, TP(m, "rank_safety", 1.0), &theory);
+            if (!id) return false;
+        }
         int const castMs = CastMsWithMod(ai, m, s, name, 1500);
         if (!HealCastId(ai, m, s, id, name, h.u))
             return false;
@@ -15306,13 +15298,14 @@ namespace ai
                     if (HealCastNamed(ai, m, s, cfg->renew, h, State::Tank))
                         return TickResult::Acted;
                 }
-                // 愈合的 HoT：用**低等级**填充（低等级 HoT 不覆盖满级 HoT，可共存）
+                // 愈合按当前缺口在固定两档间填充
                 if (cfg->hotFill && !lowMana
                     && TargetAuraRemain(ai, bot, m, cfg->hotFill, h.u) < regRefresh)
                 {
-                    uint32 const id = cfg->hotFillRank > 0
-                        ? SpellIdAtRank(ai, m, cfg->hotFill, uint32(cfg->hotFillRank), false)
-                        : SpellId(ai, bot, m, cfg->hotFill, false);
+                    int32 theory = 0;
+                    uint32 const id = HealPickRank(ai, m, h.u, cfg->hotFill,
+                        std::max(1, int32(double(h.maxHp - h.hp) + h.rate * leadSec)),
+                        TP(m, "rank_safety", 1.0), &theory);
                     if (id && HealCastId(ai, m, s, id, cfg->hotFill, h.u))
                     {
                         HealPending& p = m->healPending;
@@ -15372,9 +15365,10 @@ namespace ai
                 }
                 if (cfg->hotFill && TargetAuraRemain(ai, bot, m, cfg->hotFill, h.u) < regRefresh)
                 {
-                    uint32 const id = cfg->hotFillRank > 0
-                        ? SpellIdAtRank(ai, m, cfg->hotFill, uint32(cfg->hotFillRank), false)
-                        : SpellId(ai, bot, m, cfg->hotFill, false);
+                    int32 theory = 0;
+                    uint32 const id = HealPickRank(ai, m, h.u, cfg->hotFill,
+                        std::max(1, int32(double(h.maxHp - h.hp) + h.rate * leadSec)),
+                        TP(m, "rank_safety", 1.0), &theory);
                     if (id && HealCastId(ai, m, s, id, cfg->hotFill, h.u))
                     {
                         HealPending& p = m->healPending;
@@ -15982,8 +15976,9 @@ namespace ai
                     int const stacks = HealHealingWayStacks(h.u);
                     if (stacks < wantSt)
                     {
-                        uint32 const hwId = SpellIdAtRank(ai, m, cfg->bigHeal,
-                            std::max(2u, uint32(TP(m, "hw_stack_rank", 2.0))), false);
+                        uint32 const hwId = HealPickRank(ai, m, h.u, cfg->bigHeal,
+                            std::max(1, int32(double(h.maxHp - h.hp) + h.rate * 2.5)),
+                            TP(m, "rank_safety", 1.0), nullptr);
                         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
                         if (hwId && HealCastId(ai, m, s, hwId, cfg->bigHeal, h.u))
                         {
