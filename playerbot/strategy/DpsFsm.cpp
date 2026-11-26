@@ -15448,9 +15448,26 @@ namespace ai
 
     static bool HealCastCovers(Player* bot, Spell* cast, Unit* patient)
     {
-        if (!cast || !cast->m_spellInfo || !PlayerbotAI::IsHealSpell(cast->m_spellInfo)) return false;
-        if (cast->m_targets.getUnitTarget() == patient) return true;
+        if (!cast || !cast->m_spellInfo) return false;
         SpellEntry const* entry = cast->m_spellInfo;
+        // Tranquility heals through a periodic trigger, which IsHealSpell does
+        // not classify. Its party area aura already covers these patients;
+        // replacing the channel before its first tick wastes the whole cooldown.
+        if (IsChanneledSpell(entry) && sSpellMgr.GetFirstSpellInChain(entry->Id) == 740)
+        {
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            {
+                if (entry->Effect[i] != SPELL_EFFECT_APPLY_AREA_AURA_PARTY) continue;
+                float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(entry->EffectRadiusIndex[i]));
+                bot->ApplySpellMod(entry->Id, SPELLMOD_RADIUS, radius, false);
+                UnitList recipients;
+                ai::healcast::PartyTargets(bot, entry, radius, recipients);
+                if (std::find(recipients.begin(), recipients.end(), patient) != recipients.end()) return true;
+            }
+            return false;
+        }
+        if (!PlayerbotAI::IsHealSpell(entry)) return false;
+        if (cast->m_targets.getUnitTarget() == patient) return true;
         for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             if (entry->Effect[i] != SPELL_EFFECT_HEAL && entry->EffectApplyAuraName[i] != SPELL_AURA_PERIODIC_HEAL) continue;
