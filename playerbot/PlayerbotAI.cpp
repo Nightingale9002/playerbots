@@ -7643,6 +7643,8 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 
 bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)
 {
+    if (!encountertactics::InterruptPriorityAllowed(target)
+        || ai::partycontrol::Pending(bot, bot, target, ai::partycontrol::StopsCast)) return false;
     if (!encountertactics::InterruptAllowed(target)) return false;
     if (!spellId || !target || !target->IsNonMeleeSpellCasted(false, false, true))
         return false;

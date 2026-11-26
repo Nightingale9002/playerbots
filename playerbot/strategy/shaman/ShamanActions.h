@@ -433,6 +433,12 @@ namespace ai
     {
     public:
         CastEarthShockAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "earth shock") {}
+        std::string GetTargetName() override { return "enemy casting interruptible target"; }
+        bool isUseful() override
+        {
+            return ai->IsInterruptableSpellCasting(GetTarget(), "earth shock")
+                && CastRangedDebuffSpellAction::isUseful();
+        }
     };
 
     class CastFrostShockAction : public CastSnareSpellAction

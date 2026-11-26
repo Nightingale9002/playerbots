@@ -448,7 +448,7 @@ namespace ai
     class ShockTrigger : public DebuffTrigger 
     {
     public:
-        ShockTrigger(PlayerbotAI* ai) : DebuffTrigger(ai, "earth shock") {}
+        ShockTrigger(PlayerbotAI* ai) : DebuffTrigger(ai, "flame shock") {}
         virtual bool IsActive() override;
     };
 

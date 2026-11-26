@@ -184,7 +184,12 @@ bool IsForbiddenRankOneHeal(uint32 id){return sServerFacade.LookupSpellInfo(id)-
 bool SkipEngine(uint32){return false;}}
 namespace bosshealing {bool Allows(Player*,Player*,Unit*,SpellEntry const*,int){return healAllowed;}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit* u){return !u->immune;}}
-namespace encountertactics {bool InterruptAllowed(Unit*){return interruptAllowed;}}
+namespace encountertactics {bool InterruptAllowed(Unit*){return interruptAllowed;}
+bool InterruptPriorityAllowed(Unit*){return true;}}
+// Native party arbitration and rank selection are exercised by InterruptCoordinationTest.py.
+namespace partycontrol {enum {StopsCast=1};
+uint32 Effects(SpellEntry const*){return StopsCast;}
+bool Pending(Player*,Unit*,Unit*,uint32){return false;}}
 }
 namespace encountertactics=ai::encountertactics;
 namespace dpsfsm=ai::dpsfsm;

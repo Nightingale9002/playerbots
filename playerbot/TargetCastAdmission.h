@@ -12,6 +12,7 @@
 #include "playerbot/KaelthasTactics.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PartyControl.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -84,7 +85,10 @@ namespace ai { namespace targetadmission {
             {
                 hostile |= !IsPositiveEffect(spell, SpellEffectIndex(i), caster, target);
                 damage |= IsSpellEffectDamage(*spell, SpellEffectIndex(i));
-                interrupt |= spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST;
+                interrupt |= spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
+                    || (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
+                        && (spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE
+                            || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_PACIFY_SILENCE));
                 disruption |= spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
                     || (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
                         && (spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE
@@ -93,6 +97,10 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        // Interrupt-bearing attacks (including Earth Shock) are not fillers.
+        if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptPriorityAllowed(target)
+            || !target->IsNonMeleeSpellCasted(false, false, true))) return false;
+        if (direct && partycontrol::Pending(bot, caster, target, partycontrol::Effects(spell, mask))) return false;
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.
         if (damage && !kaelthas::AllowsTarget(bot, target)) return false;

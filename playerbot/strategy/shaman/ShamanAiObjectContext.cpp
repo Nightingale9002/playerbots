@@ -254,6 +254,7 @@ namespace ai
         public:
             TriggerFactoryInternal()
             {
+                creators["earth shock interrupt"] = [](PlayerbotAI* ai) { return new InterruptSpellTrigger(ai, "earth shock"); };
                 creators["wind shear"] = [](PlayerbotAI* ai) { return new WindShearInterruptSpellTrigger(ai); };
                 creators["purge"] = [](PlayerbotAI* ai) { return new PurgeTrigger(ai); };
                 creators["shaman weapon"] = [](PlayerbotAI* ai) { return new ShamanWeaponTrigger(ai); };

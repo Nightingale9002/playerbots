@@ -7,6 +7,7 @@
 #include "playerbot/strategy/values/RtiTargetValue.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/DecisionWeights.h"
+#include "playerbot/PartyControl.h"
 #include <algorithm>
 #include <cctype>
 
@@ -42,6 +43,7 @@ public:
         // Ordinary creature CC belongs to priority 4/3, even with an RTI mark.
         if (!PossibleAttackTargetsValue::IsControlEligible(creature, bot))
             return;
+        if (partycontrol::Pending(bot, bot, creature, partycontrol::StopsCast)) return;
 
         bool const marked = AI_VALUE(ObjectGuid,"rti cc target") == creature->GetObjectGuid()
             || PossibleAttackTargetsValue::IsCcMarked(creature, bot);

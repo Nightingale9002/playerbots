@@ -44,6 +44,12 @@ namespace encountertactics
         return false;
     }
 
+    inline bool InterruptPriorityAllowed(Unit* target)
+    {
+        int32 const rank = ai::PossibleAttackTargetsValue::PriorityRankOf(target);
+        return target && rank >= 3 && rank <= 5;
+    }
+
     inline bool InterruptAllowed(Unit* target)
     {
         if (!target) return true;

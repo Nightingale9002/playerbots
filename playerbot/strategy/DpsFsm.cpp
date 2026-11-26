@@ -57,6 +57,7 @@
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/RtiTargetValue.h"
 #include "playerbot/strategy/values/CcTargetValue.h"
+#include "playerbot/PartyControl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -590,7 +591,7 @@ namespace
         //   正式计数见 `[DPSFSM-SH-LS]`，不参与决策。
         uint32 shLsCasts = 0;
         uint32 shLsGated = 0;
-        uint32 shEarthShocks = 0;      // 本场地震击次数（层数达标才震）
+        uint32 shEarthShocks = 0;      // 本场大地震击打断次数
         uint32 shTotemCasts = 0;       // 本场补图腾次数（验收"图腾真的在补"）
         // [2026-11-01 站长口径] A. **脱战准备阶段**补过的图腾次数（`[DPSFSM-SH-PREP]` 的 #n）：
         //   开打前插了几个，就看正式计时前有几条 PREP 行 —— 这是 prep_seconds A/B 的直接证据。
@@ -3013,6 +3014,7 @@ namespace
     static bool EmergencyControlAffects(Player* bot, Unit* enemy, SpellEntry const* spell, AuraType aura)
     {
         if (!ai::spelladmission::CanAffect(bot, spell, enemy)) return false;
+        if (ai::partycontrol::Pending(bot, bot, enemy, ai::partycontrol::Effects(spell))) return false;
         for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (spell->EffectApplyAuraName[i] == uint32(aura)
                 && !enemy->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false)) return true;
@@ -5215,7 +5217,9 @@ namespace
                     if (CastFirst(ai, m, s, { "elemental mastery" })) break;
                     if (CastFirst(ai, m, s, { "chain lightning" })) break;
                 }
-                CastFirst(ai, m, s, { enhance ? "earth shock" : "lightning bolt" });
+                if (!enhance) CastFirst(ai, m, s, { "lightning bolt" });
+                else if (AuraStacks(ai, s.bot, m, "flame shock", s.target) == 0)
+                    CastFirst(ai, m, s, { "flame shock" });
                 break;
             case State::Burn:
             default:
@@ -5229,9 +5233,8 @@ namespace
                     //   被判 TARGET_ENEMY(108) ⇒ 整场 0 次。改 TryCastSelf。
                     if (TryCastSelf(ai, m, s, "shamanistic rage")) break;
                     if (CastFirst(ai, m, s, { "stormstrike" })) break;
-                    // 震击共用冷却：烈焰震击常驻，地球震击补位
+                    // Earth Shock is reserved for the interrupt slice.
                     if (AuraStacks(ai, s.bot, m, "flame shock", s.target) == 0 && CastFirst(ai, m, s, { "flame shock" })) break;
-                    if (CastFirst(ai, m, s, { "earth shock" })) break;
                     break;   // 其余等普攻/风怒
                 }
                 if (CastFirst(ai, m, s, { "elemental mastery" })) break;
@@ -11392,7 +11395,7 @@ namespace ai
 
         // `sh_diag=1`：每 10 秒多一条，专门回答验收的两个问题 ——
         //   ① 图腾到底有没有在补（每槽 entry / 剩余秒，以及**槽位登记**的真相）；
-        //   ② 闪电盾层数读不读得到（earth shock 的 ls_stacks 判据靠它）。
+        //   ② 闪电盾层数读不读得到（保留实战日志采样）。
         if (TP(m, "sh_diag", 0.0) < 1.0)
             return;
         if (m->lastShDiag && WorldTimer::getMSTimeDiff(m->lastShDiag, safeNow) < 10000)
@@ -11513,7 +11516,7 @@ namespace ai
         State st = State::Maintain;
         if (elemental)
         {
-            // 闪电盾：earth shock 的层数来源，也是减伤；没了就是 Prep（开局/被驱散后）。
+            // 闪电盾：常规防护；没了就是 Prep（开局/被驱散后）。
             //   注意顺序：先判"够不着 / 蓝低"，最后才判盾 —— 否则蓝不够放盾时会卡在 Prep 里不出手。
             m->shLightningShield = ShLightningShieldStacks(ai, m, s);
             if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "range_cast", 25.0))))
@@ -11593,7 +11596,7 @@ namespace ai
         else if (result == TickResult::Decline && st == State::Prep && !lsOwn)
         {
             // 改前行为（`sh_ls_own=0` 的 A/B 对照臂，逐字保留）：
-            //   元素开场：闪电盾（earth shock 靠它叠层，也是减伤）。
+            //   元素开场：闪电盾（常规防护）。
             //   ⚠️ 被顶掉时**别紧着补**：本核心的引擎在"状态机 Decline 的 tick"仍会跑它自己的
             //   萨满 buff（实测插 Water Shield 33736），两个盾互顶 ⇒ 45 秒里闪电盾放 7 次、
             //   水盾放 7 次，元素萨 dps 从 900 掉到 450。这里 `ls_recast_ms`(5 秒) 内补过就等一轮，
@@ -11631,17 +11634,10 @@ namespace ai
                 }
                 else
                 {
-                    // 震击**不是常规填充**：只有闪电盾叠到 ls_stacks 才把它震出去换伤害
-                    //   ⚠️ TBC 闪电盾是 3 层（charge），默认 ls_stacks=7 达不到 ⇒ 这条默认不触发；
-                    //     把 ls_stacks 调到 3 就是"每满盾震一次"。层数的读法见 ShLightningShieldStacks()。
-                    int const lsStacks = ShLightningShieldStacks(ai, m, s);
-                    m->shLightningShield = lsStacks;
-                    if (lsStacks >= int(TP(m, "ls_stacks", 7.0))
-                        && CastFirst(ai, m, s, { "earth shock" }))
-                    {
-                        ++m->shEarthShocks;
+                    m->shLightningShield = ShLightningShieldStacks(ai, m, s);
+                    if (ShTargetDebuffRemain(ai, m, s, "flame shock") < int(TP(m, "fs_refresh_ms", 2000.0))
+                        && CastFirst(ai, m, s, { "flame shock" }))
                         result = TickResult::Acted;
-                    }
                     // 蓝够 ⇒ 闪电链优先（1.5 秒读条，DPS 更高）；蓝吃紧 ⇒ 无脑闪电箭
                     else if (m->shClOk
                         && (CastFirst(ai, m, s, { "chain lightning" })
@@ -11682,21 +11678,14 @@ namespace ai
                 result = TickResult::Acted;
             else
             {
-                // ③ 震击（共享 6 秒冷却）
-                //   站长口径的字面顺序是"目标有风暴打击 debuff ⇒ 地震，否则烈焰震击维持 DoT"。
-                //   但风暴打击 debuff 12 秒 > 风暴打击 10 秒 CD ⇒ 它几乎**永远**是 up，
-                //   字面照做烈焰震击会一发都不放 ⇒ 把"维持 DoT"的判断抬到前面：
-                //   DoT 缺 / 快到期 ⇒ 烈焰震击；否则按字面走地震（两者不冲突）。
+                // Maintain Flame Shock; Earth Shock belongs to interrupts only.
                 int const fsRemain = ShTargetDebuffRemain(ai, m, s, "flame shock");
                 bool const fsNeed = (fsRemain < int(TP(m, "fs_refresh_ms", 2000.0)));
-                bool const ssUp = AuraStacks(ai, bot, m, "stormstrike", s.target) > 0;
                 if (fsNeed && CastFirst(ai, m, s, { "flame shock" }))
                     result = TickResult::Acted;
-                else if (ssUp && CastFirst(ai, m, s, { "earth shock" }))
-                    result = TickResult::Acted;
-                else if (!ssUp)
-                    // [2026-11-01 站长口径] 登记为有意等（震击共享 6 秒 CD、两条都用不上）：
-                    //   这一手放别的会把下一次震击预算打乱，等 CD 比硬放值。
+                else
+                    // 烈焰震击无需刷新或共享冷却未就绪时，保留近战普攻。
+                    // 大地震击不参与普通填充。
                     result = HoldWait(m, "shock-cd-wait");
             }
         }
@@ -22395,7 +22384,9 @@ namespace ai
         Unit* caster = ai->GetUnit(guid);
         if (!caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(bot)
             || !bot->CanAttack(caster) || !bot->IsWithinLOSInMap(caster, true)
-            || !caster->IsNonMeleeSpellCasted(true) || !caster->IsInterruptible())
+            || !caster->IsNonMeleeSpellCasted(true) || !caster->IsInterruptible()
+            || !encountertactics::InterruptPriorityAllowed(caster)
+            || partycontrol::Pending(bot, bot, caster, partycontrol::StopsCast))
             return false;
         Snapshot s;
         s.bot = bot;
@@ -22405,6 +22396,7 @@ namespace ai
             if (!CastChecked(ai, m, s, name, caster))
                 continue;
             m->kickAt = WorldTimer::getMSTime();
+            if (bot->getClass() == CLASS_SHAMAN) ++m->shEarthShocks;
             sLog.outError("[DPSFSM-KICK] %s spell=%s target=%s(entry=%u) dist=%.1f",
                 bot->GetName(), name, caster->GetName(), caster->GetEntry(), bot->GetDistance(caster));
             return true;
@@ -22447,19 +22439,6 @@ namespace ai
             kill = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
         if (target == kill && PossibleAttackTargetsValue::PriorityRankOf(target) != 4)
             return false;
-        // 队友已经在读条控它 ⇒ 不抢
-        if (Group* group = bot->GetGroup())
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* member = ref->getSource();
-                if (!member || member == bot || !member->IsInWorld() || !member->IsInMap(target))
-                    continue;
-                Spell* cur = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (cur && cur->m_targets.getUnitTarget() == target && cur->getState() == SPELL_STATE_CASTING
-                    && IsNonDamagingControl(cur->m_spellInfo))
-                    return false;
-            }
-
         Snapshot s;
         s.bot = bot;
         s.target = target;

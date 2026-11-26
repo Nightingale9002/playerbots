@@ -14,14 +14,12 @@ public:
         creators["frostbrand weapon"] = &frostbrand_weapon;
         creators["lesser healing wave"] = &lesser_healing_wave;
         creators["lesser healing wave on party"] = &lesser_healing_wave_on_party;
-        creators["earth shock"] = &earth_shock;
         creators["wind shear"] = &wind_shear;
     }
 
 private:
     ACTION_NODE_A(wind_shear, "wind shear", "earth shock");
 
-    ACTION_NODE_A(earth_shock, "earth shock", "flame shock");
 
     ACTION_NODE_A(flametongue_weapon, "flametongue weapon", "frostbrand weapon");
 
@@ -186,6 +184,10 @@ void ShamanAoeRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& trigg
 void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "earth shock interrupt",
+        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",
@@ -666,6 +668,10 @@ void ShamanAoeRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& trigg
 void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "earth shock interrupt",
+        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",
@@ -1168,6 +1174,10 @@ void ShamanAoeRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& trigg
 void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "earth shock interrupt",
+        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",

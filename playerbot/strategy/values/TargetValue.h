@@ -137,16 +137,18 @@ namespace ai
 
     // ===========================================================================
     // [BOSS 战策略 2026-10-19] `enemy casting target` / `enemy casting interruptible target`
-    //   附近**敌对且正在施放非近战法术**的单位，优先 current target，其次取最近的。
+    //   普通施法目标优先 current target，其次取最近的；可打断目标只选 prio 5/4/3，
+    //   按优先级从高到低、同级按距离选择，并跳过队友已经在读条控制的目标。
     //   为什么需要：原来只有卡拉赞等副本专用触发器，打断全靠各职业策略自己判断
     //   ⇒ 规则行写不出"指定某只怪在读条就打断/控场"。
     //   限定词（逗号分隔，可省略）：
     //     dist::<码数>       扫描半径（默认 30 码；只接受正数）
     //     spellid::<id>      只认这一个法术 id
     //   性能（每条都是刻意做的）：
-    //     · 先看 current target —— 命中就直接返回，**不做范围扫描**（最热路径）；
+    //     · 仅普通施法目标命中 current target 时跳过范围扫描；打断始终比较危险等级；
     //     · 范围扫描用 Cell::VisitAllObjects(range) —— 只走与半径相交的格子，不是全图扫描；
-    //     · 缓存 = ObjectGuidCalculatedValue 的 checkInterval=2：引擎侧
+    //     · checkInterval=1：CalculatedValue::Get 的整数除法判据不缓存，及时复核施法状态。
+    //       历史 checkInterval=2 时，引擎侧
     //       CalculatedValue::Get 的 `now - lastCheckTime >= checkInterval/2` ⇒ 约每 1 秒最多重算一次。
     //       （注意 checkInterval=1 等于**不缓存**：第三个判据 `>= checkInterval/2 == 0` 恒真。）
     //     · 空限定词 / 半径非法 ⇒ 用默认值或直接返回空 guid，绝不去 GetValue("")。
@@ -154,8 +156,7 @@ namespace ai
     {
     public:
         EnemyCastingTargetValue(PlayerbotAI* ai, std::string name = "enemy casting target", bool interruptibleOnly = false) :
-            // [2026-10-18 站长口径] "所有威胁等级都要 1s 内打断高危技能" ⇒ 刷新间隔 1（≈0.5s），
-            //   原来 2（≈1s）会吃掉一半的反应窗口。
+            // 2026-11-26：打断限定 prio 3/4/5，保留及时刷新，避免吃掉反应窗口。
             ObjectGuidCalculatedValue(ai, name, 1), Qualified(), interruptibleOnly(interruptibleOnly) {}
 
         virtual ObjectGuid Calculate() override;

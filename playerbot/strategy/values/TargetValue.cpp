@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/PartyControl.h"
 #include "TargetValue.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
@@ -292,7 +293,9 @@ namespace
         if (!unit->IsNonMeleeSpellCasted(true))
             return false;
 
-        if (interruptibleOnly && (!unit->IsInterruptible() || !encountertactics::InterruptAllowed(unit)))
+        if (interruptibleOnly && (!unit->IsInterruptible() || !encountertactics::InterruptPriorityAllowed(unit)
+            || !encountertactics::InterruptAllowed(unit)
+            || ai::partycontrol::Pending(bot, bot, unit, ai::partycontrol::StopsCast)))
             return false;
 
         if (spellFilter)
@@ -370,7 +373,7 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
     if (Value<ObjectGuid>* currentTargetValue = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target"))
         currentTarget = ai->GetUnit(currentTargetValue->Get());
 
-    if (IsEnemyCastingCandidate(ai, bot, currentTarget, interruptibleOnly, spellFilter) &&
+    if (!interruptibleOnly && IsEnemyCastingCandidate(ai, bot, currentTarget, interruptibleOnly, spellFilter) &&
         sServerFacade.GetDistance2d(bot, currentTarget) <= range)
     {
         ObservePriorityCastOf(currentTarget);
@@ -384,9 +387,12 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
     MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(units, check);
     // 注意 `Cell` 是**全局**命名空间里的 struct（Grids/Cell.h），不在 MaNGOS 里
     Cell::VisitAllObjects((const WorldObject*)bot, searcher, range);
+    if (currentTarget && std::find(units.begin(), units.end(), currentTarget) == units.end())
+        units.push_back(currentTarget);
 
     Unit* best = nullptr;
     float bestDistance = 0.0f;
+    int32 bestPriority = -1;
     for (std::list<Unit*>::iterator i = units.begin(); i != units.end(); ++i)
     {
         Unit* unit = *i;
@@ -399,10 +405,12 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
         if (distance > range)
             continue;
 
-        if (!best || distance < bestDistance)
+        int32 const priority = interruptibleOnly ? PossibleAttackTargetsValue::PriorityRankOf(unit) : 0;
+        if (!best || priority > bestPriority || (priority == bestPriority && distance < bestDistance))
         {
             best = unit;
             bestDistance = distance;
+            bestPriority = priority;
         }
     }
 

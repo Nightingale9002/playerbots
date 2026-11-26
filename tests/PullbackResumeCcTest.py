@@ -114,6 +114,15 @@ cc_stub += r'''
 struct Config { float sightDistance=60,mediumHealth=50,aoeRadius=10,contactDistance=1.5f; } sPlayerbotAIConfig;
 namespace dw { float Get(const char*){return 1;} }
 namespace targetpolicy { bool IgnoresAll(int i){return i==1;} }
+// Native spell-state arbitration is covered by InterruptCoordinationTest.py.
+namespace partycontrol {enum {StopsCast=1};
+bool Pending(Player* bot,Unit* actor,Unit* target,uint32){
+ if(target->controlled)return true;
+ if(auto group=bot->GetGroup())for(auto ref=group->GetFirstMember();ref;ref=ref->next()){
+  auto member=ref->getSource();if(!member||member==actor)continue;
+  auto cast=member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+  if(cast&&cast->m_spellInfo&&cast->m_spellInfo->control&&cast->m_targets.getUnitTarget()==target)return true;
+ }return false;}}
 struct PlayerbotAI {
  Player* bot; AiObjectContext context; bool strategy=false,castOK=true; Unit* castTarget=nullptr;
  int attempts=0; std::map<int,Unit*> units; std::map<std::string,uint32> known; std::set<std::pair<std::string,int>> myAuras;
@@ -196,7 +205,7 @@ int main(){
  SpellEntry fireball{3,{"Fireball"},false};Spell mateCast;mateCast.m_spellInfo=&fireball;mateCast.m_targets.unit=&four;mage.cast=&mateCast;
  m.ccCastAt=0;check(TickCrowdControl(&ai,&m),"ordinary teammate damage cast does not block control");
  mateCast.m_spellInfo=&sServerFacade.spells[1];m.ccCastAt=0;
- check(!TickCrowdControl(&ai,&m),"teammate control cast is not duplicated");group.first=nullptr;
+ check(TickCrowdControl(&ai,&m)&&ai.castTarget==&three,"teammate control cast skips reserved target for rank 3");group.first=nullptr;
  m.ccCastAt=0;four.controlled=true;ai.castTarget=nullptr;
  check(TickCrowdControl(&ai,&m)&&ai.castTarget==&three,"already controlled rank 4 does not starve rank 3");four.controlled=false;
  m.ccCastAt=0;bot.victim=&four;
