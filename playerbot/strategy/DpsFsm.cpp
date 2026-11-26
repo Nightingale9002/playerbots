@@ -2197,6 +2197,26 @@ namespace
         return false;
     }
 
+    static bool TryKaelthasBurst(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = bossburst::KaelthasEncounter(bot);
+        Unit* target = bot->GetVictim();
+        if (!boss || !bossburst::KaelthasBurstTarget(bot, boss, target)
+            || bot->IsNonMeleeSpellCasted(false, false, true)
+            || kaelthas::MovingForCast(bot)
+            || AttackAction::WaitingForTankThreat(ai, bot, target)) return false;
+        for (std::string const& name : EncounterBurstActions(ai, m))
+            if (ai->DoSpecificAction(name, Event("kaelthas burst"), true))
+            {
+                sLog.outError("[KAELTHAS-BURST] inst=%u bot=%u target=%u window=%s action=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(),
+                    target == boss ? "feedback" : "phoenix", name.c_str());
+                return true;
+            }
+        return false;
+    }
+
     static bool TryVexallusBurst(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -22090,7 +22110,10 @@ namespace ai
         if (kaelthas::TickGravity(ai, m->kaelFlight, gravityMoving))
         {
             bool const protection = TickSurvivalInstants(ai, m, bot);
-            if (gravityMoving || protection)
+            // During native gravity flight, melee keep altitude and evade;
+            // their ordinary approach must not try to chase a grounded target.
+            bool const flyingMelee = ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
+            if (gravityMoving || protection || flyingMelee)
             {
                 m->holdThisTick = true;
                 return true;
@@ -23325,7 +23348,8 @@ namespace ai
             // threat hold has already won, and flares (if any) kept the normal
             // flare target selection. When it fires this tick, the class rotation
             // simply gets the next available GCD.
-            if (!healSpec && (TryVexallusBurst(ai, m) || TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
+            if (!healSpec && (TryKaelthasBurst(ai, m) || TryVexallusBurst(ai, m)
+                || TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
                 return true;
 
             ++m->tickCount;

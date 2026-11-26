@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
+#include "playerbot/KaelthasTactics.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -46,6 +47,36 @@ namespace ai { namespace bossburst {
             if (CanHitCuratorFlare(bot, it->second, melee)) return false;
         return true;
     }
+    inline Creature* KaelthasEncounter(Player* bot)
+    {
+        if (!bot || !bot->GetPlayerbotAI() || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
+            || bot->GetMapId() != 585 || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot))
+            return nullptr;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* boss = it->second;
+            if (boss && boss->GetEntry() == 24664 && boss->IsAlive() && boss->IsInWorld()
+                && boss->IsInCombat() && partypos::EngagedByParty(bot, boss)) return boss;
+        }
+        return nullptr;
+    }
+    inline bool KaelthasBurstTarget(Player* bot, Creature* boss, Unit* target)
+    {
+        if (!target || !target->IsAlive() || !target->IsInWorld() || kaelthas::GravityFlight(bot)) return false;
+        bool const phoenix = target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == 24674
+            && kaelthas::PhoenixOf(static_cast<Creature*>(target), boss)
+            && kaelthas::MayFocusPhoenix(bot, target);
+        bool const feedback = target == boss && (boss->HasAura(44233) || boss->HasAura(47109));
+        if ((!phoenix && !feedback) || !bot->CanAttack(target)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot) || !bot->IsWithinLOSInMap(target, true)) return false;
+        if (bot->GetPlayerbotAI()->IsMelee(bot)) return bot->CanReachWithMeleeAttack(target);
+        float const minimum = bot->getClass() == CLASS_HUNTER
+            ? partypos::HunterMinimumShotCenterRange(bot, target) : 0.f;
+        return bot->GetDistance(target, true, DIST_CALC_NONE) >= minimum * minimum
+            && bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
+                <= partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
+    }
     inline Decision ForEncounter(Player* bot)
     {
         if (bot && bot->IsAlive() && bot->IsInWorld() && bot->IsInCombat()
@@ -54,6 +85,8 @@ namespace ai { namespace bossburst {
             auto const plan = vexallus::Current(bot);
             if (plan.active) return plan.overload ? Decision::Release : Decision::Hold;
         }
+        if (Creature* boss = KaelthasEncounter(bot))
+            return KaelthasBurstTarget(bot, boss, bot->GetVictim()) ? Decision::Release : Decision::Hold;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
             || bot->GetMapId() != 532) return Decision::Inherit;
         auto& store = bot->GetMap()->GetObjectsStore();

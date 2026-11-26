@@ -225,8 +225,11 @@ namespace ai { namespace kaelthas {
                 G3D::Vector3(sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ())));
             if (distance < nearest) { nearest = distance; closest = sphere; }
         }
-        float const floor = bot->GetMap()->GetHeight(start.x, start.y, start.z);
+        float floor = bot->GetMap()->GetHeight(start.x, start.y, start.z);
         if (floor <= INVALID_HEIGHT) return true;
+        // Missing room geometry can expose terrain over 100 yards below the
+        // platform. Keep higher ramps, using the native boss floor as the lower bound.
+        if (boss) floor = std::max(floor, boss->GetPositionZ());
         float const speed = bot->GetSpeed(MOVE_FLIGHT);
         if (start.z - floor > 5.f && nearest > SphereAvoidanceDistance)
         {
@@ -254,6 +257,10 @@ namespace ai { namespace kaelthas {
                     float const radius = ring == 0 ? 0.f : (ring == 1 ? 8.f : 12.f);
                     G3D::Vector3 candidate(start.x + std::cos(angle) * radius,
                         start.y + std::sin(angle) * radius, floor + 6.5f + 3.f * height);
+                    // An escape must leave this point; a zero-length route only
+                    // predicts 0.1s and can outscore actually evading an inbound sphere.
+                    float const travel = (candidate - start).length();
+                    if (nearest <= SphereAvoidanceDistance && travel < 1.f) continue;
                     if (boss && std::hypot(candidate.x - boss->GetPositionX(), candidate.y - boss->GetPositionY()) > 28.f)
                         continue;
                     float const ground = bot->GetMap()->GetHeight(candidate.x, candidate.y, candidate.z);
@@ -268,7 +275,7 @@ namespace ai { namespace kaelthas {
                         pathClearance = std::min(pathClearance, FlightClearance(start, candidate, speed, sphere));
                     }
                     if (nearest > SphereClearance && pathClearance < SphereClearance) continue;
-                    float const score = clearance + 0.5f * pathClearance - 0.25f * (candidate - start).length();
+                    float const score = clearance + 0.5f * pathClearance - 0.25f * travel;
                     if (score > best) { best = score; destination = candidate; }
                 }
         if (best == -std::numeric_limits<float>::max())
