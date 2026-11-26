@@ -851,6 +851,7 @@ private:
 
 protected:
     BotTrackedMovement trackedMovement[2];
+    BotMeleeEscapeMovement meleeEscapeMovement;
 	Player* bot;
 	Player* master;
 	uint32 accountId;

@@ -17,3 +17,8 @@ struct BotTrackedMovement
     float issuedX = 0.0f, issuedY = 0.0f, issuedZ = 0.0f;
     std::vector<G3D::Vector3> path;
 };
+
+struct BotMeleeEscapeMovement : BotTrackedMovement
+{
+    uint32 map = 0, instance = 0;
+};

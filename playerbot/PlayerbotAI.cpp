@@ -1,5 +1,6 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
+#include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
 #include "AI/BaseAI/UnitAI.h"
@@ -425,6 +426,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
+
+    // Highest bot movement priority, before heal cancellation, follow, reactions
+    // and the cast/reaction sleep. Applies to both FSM and engine-controlled bots.
+    if (ai::meleeescape::Tick(this, meleeEscapeMovement))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
 
     // Observe active heals before reactions, survival and cast-time AI sleeps.
     // A successful cancellation owns this tick; reconsider healing on the next one.

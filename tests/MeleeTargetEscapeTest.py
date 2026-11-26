@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Compile the production melee escape controller with explicit world/navigation stubs."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output-dir', type=Path)
+args = parser.parse_args()
+module = Path(__file__).resolve().parents[1]
+core = module.parents[2]
+out = args.output_dir or Path(tempfile.mkdtemp(prefix='melee-target-escape-'))
+out.mkdir(parents=True, exist_ok=True)
+header = module / 'playerbot/MeleeTargetEscape.h'
+production = '\n'.join(line for line in header.read_text().splitlines()
+                       if not line.startswith(('#include', '#pragma')))
+state = '\n'.join(line for line in (module/'playerbot/BotMovementState.h').read_text().splitlines()
+                  if not line.startswith(('#include', '#pragma')))
+stub = r'''
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <vector>
+#include <set>
+#include <utility>
+using uint32=uint32_t;
+namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default;
+Vector3(float a,float b,float c):x(a),y(b),z(c) {} }; }
+'''
+stub += '#include "' + (core/'src/game/MotionGenerators/MovementOwnership.h').as_posix() + '"\n'
+stub += state
+stub += r'''
+constexpr int FORCED_MOVEMENT_RUN=1;
+struct Map {};
+struct Unit {
+    float x=0,y=0,z=0,radius=0.5f; uint32 guid=1,map=1,instance=1;
+    bool alive=true,world=true,hostile=true,melee=true,casting=false;
+    Unit* victim=nullptr;
+    virtual ~Unit()=default;
+    bool IsAlive() const { return alive; } bool IsInWorld() const { return world; }
+    bool IsInMap(Unit* other) const { return map==other->map && instance==other->instance; }
+    Unit* GetVictim() const { return victim; }
+    float GetPositionX() const { return x; } float GetPositionY() const { return y; } float GetPositionZ() const { return z; }
+    float GetObjectBoundingRadius() const { return radius; } uint32 GetGUIDLow() const { return guid; }
+    float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
+};
+struct Spline { uint32 id=1; bool finalized=true; uint32 GetId() const { return id; } bool Finalized() const { return finalized; } };
+struct Player;
+class MotionMaster {
+public:
+    Player* bot; MovementOwnership movement; MovementOwner requested=MovementOwner::Ordinary;
+    bool physical=true,launch=true,cyclic=false,flying=false; int submissions=0,stops=0; std::vector<G3D::Vector3> path;
+    explicit MotionMaster(Player* p):bot(p) {}
+    struct MovementScope { MotionMaster& motion; MovementOwner previous;
+        MovementScope(MotionMaster& m,MovementOwner owner):motion(m),previous(m.requested) {m.requested=owner;}
+        ~MovementScope(){motion.requested=previous;} };
+    bool CanChangeMovement() { return physical && movement.MaySubmit(requested); }
+    bool OwnsBotMovement(MovementOwner owner) { return movement.Owns(owner); }
+    bool ReserveBotMovement(MovementOwner owner) { return movement.Reserve(owner); }
+    void StopOwnedBotMovement(MovementOwner owner);
+    void MovePath(std::vector<G3D::Vector3>& points,int,bool flying=false,bool cyclic=true);
+};
+struct Player : Unit {
+    bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false;
+    int interrupts=0; Map worldMap; Spline spline; Spline* movespline=&spline;
+    std::set<Unit*> attackers; MotionMaster motion{this};
+    bool IsBeingTeleported() const { return teleport; } bool isRealPlayer() const { return real; }
+    bool HasCharmer() const { return charmed; } uint32 GetMapId() const { return map; }
+    uint32 GetInstanceId() const { return instance; } Map* GetMap() { return &worldMap; }
+    std::set<Unit*> const& getAttackers() const { return attackers; } MotionMaster* GetMotionMaster() { return &motion; }
+    void InterruptNonMeleeSpells(bool) { ++interrupts; casting=false; }
+};
+void MotionMaster::StopOwnedBotMovement(MovementOwner owner) {
+    if(movement.Owns(owner)) {++stops; bot->spline.finalized=true;} movement.Release(owner);
+}
+void MotionMaster::MovePath(std::vector<G3D::Vector3>& points,int,bool flight,bool cycle) {
+    if(!CanChangeMovement() || !launch) return;
+    ++submissions; flying=flight; cyclic=cycle; path=points; ++bot->spline.id; bot->spline.finalized=false; movement.Commit(requested);
+}
+struct PlayerbotAI {
+    Player* bot; bool movable=true;
+    Player* GetBot() { return bot; } bool CanMove() { return movable; }
+    bool IsRanged(Player* p) { return p->ranged; }
+    static bool IsHeal(Player* p) { return p->heal; } static bool IsTank(Player* p) { return p->tank; }
+};
+struct Facade { bool IsHostileTo(Player*,Unit* enemy) { return enemy->hostile; } } sServerFacade;
+namespace ai {
+struct PossibleAttackTargetsValue { static bool IsMeleeAttacker(Unit* unit,bool ignore) {
+    return unit->melee && (ignore || !unit->casting); } };
+namespace partypos {
+bool terrain=true;
+bool TerrainOK(Map*,float bz,float,float,float& z) { z=bz; return terrain; }
+}
+namespace pullback {
+struct Point {float x,y,z;};
+bool navigable=true,hazardSafe=true,idleSafe=true,arenaSafe=true,empty=false,detour=false;
+bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked) {
+    checked->clear(); if(!navigable || !hazardSafe || !idleSafe || !arenaSafe) return false;
+    if(empty) return true;
+    checked->push_back({bot->x,bot->y,bot->z});
+    if(detour) checked->push_back({bot->x-3,bot->y,bot->z});
+    checked->push_back({x,y,z}); return true;
+}
+}
+}
+namespace WorldTimer { uint32 getMSTime(){return 1000;} uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;} }
+struct Log { template<class... T> void outError(T...) {} } sLog;
+'''
+test = r'''
+int checks=0,failures=0;
+void check(char const* label,bool ok){++checks;if(!ok){++failures;std::cout<<"FAIL "<<label<<std::endl;}}
+struct Scene {
+    Player bot; Unit enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
+    Scene(){enemy.x=-5;enemy.guid=2;enemy.victim=&bot;other.x=20;other.guid=3;other.victim=&bot;bot.attackers={&enemy};
+        ai::partypos::terrain=true; ai::pullback::navigable=ai::pullback::hazardSafe=ai::pullback::idleSafe=ai::pullback::arenaSafe=true;
+        ai::pullback::empty=ai::pullback::detour=false;}
+    bool tick(){bot.motion.movement.BeginUpdate();return ai::meleeescape::Tick(&ai,state);}
+};
+int main(){
+    using namespace ai::meleeescape;
+    { Scene s; s.bot.casting=true; check("full-health ranged immediately escapes",s.tick());
+      check("escape interrupts current cast",!s.bot.casting && s.bot.interrupts==1);
+      check("escape owns highest bot movement",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape));
+      check("destination clears eight yards including both bounding radii",ClearAt(&s.bot,{&s.enemy},s.bot.motion.path.back()));
+      check("command executes a checked path",s.bot.motion.path.size()>=2);
+      check("escape runs once along a ground path",!s.bot.motion.cyclic && !s.bot.motion.flying);
+      check("continuing escape still preempts decisions",s.tick()); }
+    {Scene s;s.bot.heal=true;s.bot.ranged=false;check("melee-class healer escapes too",s.tick());}
+    for(float gap : {0.0f,0.1f,4.0f,7.99f,8.0f,8.01f,15.0f}) {
+      Scene s;s.enemy.x=-(gap+s.enemy.radius+s.bot.radius);
+      check("eight-yard threshold",s.tick()==(gap<8.0f));
+    }
+    {Scene s;s.enemy.x=s.bot.x;s.enemy.y=s.bot.y;check("overlapping actor has escape candidates",s.tick());}
+    {Scene s;s.enemy.casting=true;check("melee temporarily casting still counts",s.tick());}
+    {Scene s;s.enemy.melee=false;check("pure ranged threat does not trigger",!s.tick() && !s.bot.interrupts);}
+    {Scene s;s.enemy.victim=&s.other;check("enemy attacking someone else does not trigger",!s.tick());}
+    {Scene s;s.bot.ranged=false;check("melee DPS excluded",!s.tick());}
+    {Scene s;s.bot.tank=true;s.bot.heal=true;check("tank excluded",!s.tick());}
+    {Scene s;s.bot.real=true;check("real player not controlled",!s.tick());}
+    {Scene s;s.bot.charmed=true;check("charm stays native",!s.tick());}
+    {Scene s;s.enemy.hostile=false;check("friendly attacker excluded",!s.tick());}
+    {Scene s;s.enemy.alive=false;check("dead attacker excluded",!s.tick());}
+    {Scene s;s.enemy.world=false;check("out-of-world attacker excluded",!s.tick());}
+    {Scene s;++s.enemy.instance;check("different instance excluded",!s.tick());}
+    {Scene s;++s.enemy.map;check("different map excluded",!s.tick());}
+    {Scene s;s.bot.alive=false;check("dead bot excluded",!s.tick());}
+    {Scene s;s.bot.world=false;check("out-of-world bot excluded",!s.tick());}
+    {Scene s;s.bot.teleport=true;check("teleport excluded",!s.tick());}
+    {Scene s;s.ai.movable=false;s.bot.casting=true;check("root retains spell decisions",!s.tick() && s.bot.casting);}
+    {Scene s;s.bot.motion.physical=false;check("native movement lock remains authoritative",!s.tick() && !s.bot.interrupts);}
+    for(auto owner : {MovementOwner::Ordinary,MovementOwner::Follow,MovementOwner::Combat,MovementOwner::Stay,
+        MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::ManualPullback,MovementOwner::Arena,
+        MovementOwner::Formation,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,
+        MovementOwner::TrackedCone,MovementOwner::CastAvoidance,MovementOwner::AuraSeparation,MovementOwner::Escape}) {
+      Scene s;s.bot.motion.movement.Commit(owner);check("preempts every existing bot owner",s.tick());
+      check("old owner cannot reclaim movement",!s.bot.motion.movement.MaySubmit(owner));
+    }
+    { Scene s;s.tick();s.enemy.victim=&s.other;check("target switch releases escape immediately",!s.tick() && s.bot.motion.stops==1); }
+    { Scene s;s.tick();s.bot.x=10;check("eight-yard clearance releases escape",!s.tick() && s.bot.motion.stops==1); }
+    { Scene s;s.tick();s.bot.motion.movement.Commit(MovementOwner::Follow);++s.bot.spline.id;
+      s.enemy.victim=&s.other;check("stale escape does not stop another owner",!s.tick() && s.bot.motion.stops==0); }
+    { Scene s;s.tick();s.state.map=9;check("map change discards old route bookkeeping",s.tick() && s.state.map==s.bot.map); }
+    {Scene s;s.other.x=5;s.bot.attackers.insert(&s.other);check("opposed pursuers find side escape",s.tick());
+      check("multi-threat endpoint clears all pursuers",!s.bot.motion.path.empty() && ClearAt(&s.bot,{&s.enemy,&s.other},s.bot.motion.path.back()));}
+    {Scene s;s.other.x=12;s.bot.attackers.insert(&s.other);check("escape never moves toward another pursuer",s.tick());
+      check("whole path has no deeper melee intrusion",RouteClear(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
+    {Scene s;ai::pullback::detour=true;check("detour that first approaches attacker is rejected",!s.tick() && !s.bot.interrupts);}
+    {Scene s;ai::pullback::empty=true;check("empty checked path rejected",!s.tick());}
+    {Scene s;ai::partypos::terrain=false;check("invalid terrain rejected",!s.tick());}
+    {Scene s;ai::pullback::navigable=false;check("no path rejected",!s.tick() && !s.bot.interrupts);}
+    {Scene s;ai::pullback::hazardSafe=false;check("hazard route rejected",!s.tick());}
+    {Scene s;ai::pullback::idleSafe=false;check("unengaged add clearance retained",!s.tick());}
+    {Scene s;ai::pullback::arenaSafe=false;check("arena constraint retained",!s.tick());}
+    {Scene s;s.tick();ai::pullback::hazardSafe=false;check("new hazard stops existing escape",!s.tick() && s.bot.motion.stops==1);}
+    {Scene s;check("null AI is harmless",!Tick(nullptr,s.state));}
+    std::cout<<"checks="<<checks<<" failures="<<failures<<"; production controller and movement ownership, explicit world/navigation stubs\n";
+    return failures?1:0;
+}
+'''
+cpp = out/'melee_target_escape.cpp'
+cpp.write_text(stub+'\n'+production+'\n'+test)
+binary = out/'melee_target_escape'
+subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-g','-O0',
+                '-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],check=True,timeout=60)
+result = subprocess.run([str(binary)],text=True,capture_output=True,timeout=30)
+(out/'result.log').write_text(result.stdout+result.stderr)
+(out/'manifest.json').write_text(json.dumps({'header_sha256':hashlib.sha256(header.read_bytes()).hexdigest(),
+    'limits':'World, role, movement/physics and navigation stubs; no live game, actual pathfinding or damage.'},indent=2))
+print(result.stdout,end='')
+result.check_returncode()
+
+# Verify source ordering of UpdateAI's early dispatch before blocking gates.
+# This does not execute the complete UpdateAI loop or its dependencies.
+update = (module/'playerbot/PlayerbotAI.cpp').read_text()
+begin = update.index('void PlayerbotAI::UpdateAI(')
+end = update.index('void PlayerbotAI::',begin+10)
+update = update[begin:end]
+call = '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))'
+assert update.count(call)==1
+for later in ['dpsfsm::CheckHealCast(this)', 'UpdatePlayerPullFollow();',
+              'dpsfsm::TickSurvival(this)', 'UpdateAIReaction(elapsed', 'CanUpdateAIInternal()']:
+    assert update.index(call)<update.index(later), 'Escape must precede '+later
+print('UpdateAI ordering: five blocking gates follow melee escape')

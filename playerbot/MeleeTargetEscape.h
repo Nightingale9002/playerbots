@@ -1,0 +1,156 @@
+#pragma once
+
+#include "playerbot/playerbot.h"
+#include "playerbot/BotMovementState.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PullbackSafety.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "MotionGenerators/MotionMaster.h"
+#include "Movement/MoveSpline.h"
+#include <algorithm>
+#include <cmath>
+
+namespace ai::meleeescape
+{
+    constexpr float Clearance = 8.0f;
+
+    inline bool Pursuing(Player* bot, Unit* enemy)
+    {
+        // The attacker's live victim is authoritative; no health, threat, LOS,
+        // boss-rule or current offensive-target admission is involved.
+        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+            && enemy->GetVictim() == bot && sServerFacade.IsHostileTo(bot, enemy)
+            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true);
+    }
+
+    inline float Radius(Player* bot, Unit* enemy)
+    {
+        // Match Unit::GetDistance's default bounding-radius distance.
+        return Clearance + bot->GetObjectBoundingRadius() + enemy->GetObjectBoundingRadius();
+    }
+
+    inline bool ClearAt(Player* bot, std::vector<Unit*> const& threats, G3D::Vector3 const& point)
+    {
+        for (Unit* enemy : threats)
+        {
+            float const dx = point.x - enemy->GetPositionX(), dy = point.y - enemy->GetPositionY();
+            float const dz = point.z - enemy->GetPositionZ(), radius = Radius(bot, enemy);
+            if (dx*dx + dy*dy + dz*dz < radius*radius) return false;
+        }
+        return true;
+    }
+
+    inline bool RouteClear(Player* bot, std::vector<Unit*> const& threats,
+        std::vector<G3D::Vector3> const& path)
+    {
+        if (path.size() < 2 || !ClearAt(bot, threats, path.back())) return false;
+        for (size_t i = 1; i < path.size(); ++i)
+            for (Unit* enemy : threats)
+            {
+                float const sx=path[i-1].x-enemy->GetPositionX(), sy=path[i-1].y-enemy->GetPositionY();
+                float const vx=path[i].x-path[i-1].x, vy=path[i].y-path[i-1].y;
+                float const length2=vx*vx+vy*vy;
+                float const t=length2>0 ? std::clamp(-(sx*vx+sy*vy)/length2,0.0f,1.0f) : 0;
+                float const closest=std::hypot(sx+vx*t,sy+vy*t);
+                // Perpendicular escape between opposing pursuers has zero dot
+                // product; tolerate only float roundoff, not a deeper incursion.
+                if (closest+0.001f<std::min(Radius(bot,enemy),std::hypot(sx,sy))) return false;
+            }
+        return true;
+    }
+
+    inline void Release(Player* bot, BotMeleeEscapeMovement& state)
+    {
+        // A stale controller must never stop a different spline or a native effect.
+        if (state.spline && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape)
+            && state.spline == bot->movespline->GetId())
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::MeleeEscape);
+        state = BotMeleeEscapeMovement();
+    }
+
+    inline bool Tick(PlayerbotAI* ai, BotMeleeEscapeMovement& state)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
+        { state = BotMeleeEscapeMovement(); return false; }
+        if (state.map != bot->GetMapId() || state.instance != bot->GetInstanceId())
+            state = BotMeleeEscapeMovement();
+        if (!bot->IsAlive() || bot->isRealPlayer() || bot->HasCharmer() || PlayerbotAI::IsTank(bot)
+            || (!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot)))
+        { Release(bot, state); return false; }
+
+        std::vector<Unit*> threats;
+        Unit* closest = nullptr;
+        float distance = Clearance;
+        for (Unit* enemy : bot->getAttackers())
+            if (Pursuing(bot, enemy))
+            {
+                threats.push_back(enemy);
+                float const gap = bot->GetDistance(enemy);
+                if (gap < distance) { distance = gap; closest = enemy; }
+            }
+        if (!closest) { Release(bot, state); return false; }
+        if (!ai->CanMove()) { Release(bot, state); return false; }
+
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::MeleeEscape);
+        if (!motion.CanChangeMovement()) return false;
+        // Revalidate from the current position, not a cached target position.
+        if (state.spline && state.spline == bot->movespline->GetId()
+            && motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !bot->movespline->Finalized())
+        {
+            std::vector<pullback::Point> checked;
+            auto const& end = state.path.back();
+            if (pullback::MoveAllowed(bot, end.x, end.y, end.z, &checked) && checked.size() >= 2)
+            {
+                std::vector<G3D::Vector3> path;
+                for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+                if (RouteClear(bot, threats, path))
+                {
+                    bot->InterruptNonMeleeSpells(false);
+                    // Execute the path just checked, rather than assuming that a
+                    // newly checked route validates our old spline. MotionMaster
+                    // deduplicates an unchanged destination/path request.
+                    motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                    if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+                    state.spline=bot->movespline->GetId(); state.path=std::move(path);
+                    motion.ReserveBotMovement(MovementOwner::MeleeEscape);
+                    return true;
+                }
+            }
+            Release(bot, state);
+        }
+
+        float const away = std::atan2(bot->GetPositionY()-closest->GetPositionY(),
+            bot->GetPositionX()-closest->GetPositionX());
+        for (float step = 1.0f; step <= 18.0f; step += 1.0f)
+            for (int direction = 0; direction < 24; ++direction)
+            {
+                float const angle = away + float(direction) * float(M_PI) / 12.0f;
+                float const x = bot->GetPositionX()+step*std::cos(angle);
+                float const y = bot->GetPositionY()+step*std::sin(angle);
+                float z;
+                if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ(),x,y,z)
+                    || !ClearAt(bot, threats, {x,y,z})) continue;
+                std::vector<pullback::Point> checked;
+                if (!pullback::MoveAllowed(bot,x,y,z,&checked) || checked.size()<2) continue;
+                std::vector<G3D::Vector3> path;
+                for (auto const& point : checked) path.emplace_back(point.x,point.y,point.z);
+                if (!RouteClear(bot, threats, path)) continue;
+                bot->InterruptNonMeleeSpells(false);
+                motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+                state.map=bot->GetMapId(); state.instance=bot->GetInstanceId();
+                state.spline=bot->movespline->GetId(); state.path=std::move(path);
+                uint32 const now=WorldTimer::getMSTime();
+                if (!state.lastIssuedLog || WorldTimer::getMSTimeDiff(state.lastIssuedLog,now)>=1000)
+                {
+                    state.lastIssuedLog=now?now:1;
+                    sLog.outError("[MELEE-ESCAPE] bot=%u enemy=%u gap=%.2f clearance=8.0 threats=%u",
+                        bot->GetGUIDLow(),closest->GetGUIDLow(),distance,uint32(threats.size()));
+                }
+                return true;
+            }
+        return false;
+    }
+}
