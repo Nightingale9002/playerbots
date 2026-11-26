@@ -110,7 +110,10 @@ namespace ai::meleeescape
         { Release(bot, state); return false; }
 
         bool const healer = PlayerbotAI::IsHeal(bot);
-        if (healer && partypos::MechanicOwnsPosition(bot))
+        // A stationary assigned slot still owns the position. Yield before
+        // cancelling a cast or revalidating/renewing our previous escape path.
+        auto const seatActive = partypos::SeatActiveProvider();
+        if (partypos::MechanicOwnsPosition(bot) || (seatActive && seatActive(bot)))
         { Release(bot, state); return false; }
         Unit* anchor = HealingAnchor(bot);
         std::vector<Unit*> threats;

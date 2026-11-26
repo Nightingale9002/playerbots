@@ -119,12 +119,15 @@ namespace ai {
 struct PossibleAttackTargetsValue { static bool IsMeleeAttacker(Unit* unit,bool ignore) {
     return unit->melee && (ignore || !unit->casting); } };
 namespace partypos {
-bool terrain=true,mechanic=false,los=true; float healRange=35;
+bool terrain=true,mechanic=false,seat=false,los=true; float healRange=35;
 std::list<Unit*> hostiles; std::set<Unit*> engaged;
 std::vector<G3D::Vector3> workingCandidates;
 constexpr int ROLE_HEALER=3;
 bool EngagedByParty(Player*,Unit* enemy){return engaged.count(enemy);}
 bool MechanicOwnsPosition(Player*){return mechanic;}
+using SeatActiveFn=bool(*)(Player*);
+bool AssignedSeat(Player*){return seat;}
+SeatActiveFn SeatActiveProvider(){return &AssignedSeat;}
 std::list<Unit*> ScanHostiles(Player*,float){return hostiles;}
 float UsableCombatRange(Player*,Unit*,int){return healRange;}
 bool SlotHasLosTo(Unit*,Map*,float,float,float){return los;}
@@ -187,7 +190,7 @@ void check(char const* label,bool ok){++checks;if(!ok){++failures;std::cout<<"FA
 struct Scene {
     Player bot; Unit enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
     Scene(){enemy.x=-5;enemy.guid=2;enemy.victim=&bot;other.x=20;other.guid=3;other.victim=&bot;bot.attackers={&enemy};
-        ai::partypos::terrain=true; ai::partypos::mechanic=false; ai::partypos::los=true;
+        ai::partypos::terrain=true; ai::partypos::mechanic=false; ai::partypos::seat=false; ai::partypos::los=true;
         ai::partypos::healRange=35; ai::partypos::hostiles.clear(); ai::partypos::engaged.clear(); ai::partypos::workingCandidates.clear(); ai::pullback::navigable=ai::pullback::hazardSafe=ai::pullback::idleSafe=ai::pullback::arenaSafe=true;
         ai::pullback::empty=ai::pullback::detour=false;}
     bool tick(){bot.motion.movement.BeginUpdate();return ai::meleeescape::Tick(&ai,state);}
@@ -196,7 +199,7 @@ int main(){
     using namespace ai::meleeescape;
     { Scene s; s.bot.casting=true; check("full-health ranged immediately escapes",s.tick());
       check("escape interrupts current cast",!s.bot.casting && s.bot.interrupts==1);
-      check("escape owns highest bot movement",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape));
+      check("escape owns ordinary melee clearance movement",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape));
       check("destination clears eight yards including both bounding radii",ClearAt(&s.bot,{&s.enemy},s.bot.motion.path.back()));
       check("command executes a checked path",s.bot.motion.path.size()>=2);
       check("escape runs once along a ground path",!s.bot.motion.cyclic && !s.bot.motion.flying);
@@ -220,8 +223,18 @@ int main(){
     {Scene s;s.bot.attackers.clear();s.enemy.victim=&s.other;
       ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
       check("ambient party melee does not change ranged DPS behavior",!s.tick());}
-    {Scene s;s.bot.heal=true;ai::partypos::mechanic=true;
-      check("mandatory healer mechanic position retains ownership",!s.tick() && !s.bot.interrupts);}
+    for(bool healer : {false,true}) {
+      {Scene s;s.bot.heal=healer;s.bot.casting=true;ai::partypos::mechanic=true;
+       check("stationary mechanic protects ranged and healer position and cast",!s.tick() && !s.bot.interrupts && s.bot.casting && !s.bot.motion.submissions);}
+      {Scene s;s.bot.heal=healer;s.bot.casting=true;ai::partypos::seat=true;
+       check("stationary Boss seat protects ranged and healer before a movement owner exists",!s.tick() && !s.bot.interrupts && s.bot.casting && !s.bot.motion.submissions);}
+      {Scene s;s.bot.heal=healer;check("escape begins before mechanic activates",s.tick());
+       ai::partypos::mechanic=true;int const interrupts=s.bot.interrupts;
+       check("mechanic activation stops only our old escape and yields immediately",!s.tick() && s.bot.motion.stops==1
+         && s.bot.spline.finalized && !s.state.spline && s.bot.interrupts==interrupts);}
+      {Scene s;s.bot.heal=healer;s.tick();ai::partypos::seat=true;
+       check("Boss seat activation releases an existing escape",!s.tick() && s.bot.motion.stops==1 && !s.state.spline);}
+    }
     {Scene s;Player tank;tank.tank=true;tank.x=-25;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       check("healer escape retains tank healing range",s.tick() && HealingPositionUsable(&s.bot,&tank,s.bot.motion.path.back()));}
     {Scene s;Player tank;tank.tank=true;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
@@ -243,12 +256,22 @@ int main(){
     {Scene s;s.ai.movable=false;s.bot.casting=true;check("root retains spell decisions",!s.tick() && s.bot.casting);}
     {Scene s;s.bot.motion.physical=false;check("native movement lock remains authoritative",!s.tick() && !s.bot.interrupts);}
     for(auto owner : {MovementOwner::Ordinary,MovementOwner::Follow,MovementOwner::Combat,MovementOwner::Stay,
-        MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::ManualPullback,MovementOwner::Arena,
-        MovementOwner::Formation,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,
-        MovementOwner::TrackedCone,MovementOwner::CastAvoidance,MovementOwner::AuraSeparation,MovementOwner::Escape}) {
-      Scene s;s.bot.motion.movement.Commit(owner);check("preempts every existing bot owner",s.tick());
-      check("old owner cannot reclaim movement",!s.bot.motion.movement.MaySubmit(owner));
+        MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::ManualPullback,MovementOwner::Arena}) {
+      Scene s;s.bot.motion.movement.Commit(owner);check("preempts ordinary movement",s.tick());
+      check("ordinary owner cannot reclaim escape movement",!s.bot.motion.movement.MaySubmit(owner));
     }
+    for(auto owner : {MovementOwner::Formation,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,
+        MovementOwner::TrackedCone,MovementOwner::CastAvoidance,MovementOwner::AuraSeparation,MovementOwner::Escape}) {
+      {Scene s;s.bot.casting=true;s.bot.motion.movement.Commit(owner);
+       check("encounter active movement cannot be preempted by melee escape",!s.tick() && !s.bot.interrupts && s.bot.motion.movement.Owns(owner));}
+      {Scene s;s.bot.motion.movement.Reserve(owner);
+       check("stationary encounter reservation blocks melee escape",!ai::meleeescape::Tick(&s.ai,s.state) && !s.bot.interrupts);}
+      {Scene s;s.tick();
+       check("encounter can preempt an already-running escape",s.bot.motion.movement.MaySubmit(owner) && s.bot.motion.movement.Reserve(owner));
+       check("same update escape cannot reclaim encounter reservation",!ai::meleeescape::Tick(&s.ai,s.state));}
+    }
+    {Scene s;s.tick();s.bot.motion.movement.Commit(MovementOwner::Mechanic);++s.bot.spline.id;ai::partypos::mechanic=true;
+      check("yield never stops a newer Boss movement spline",!s.tick() && !s.bot.motion.stops && s.bot.motion.movement.Owns(MovementOwner::Mechanic));}
     { Scene s;s.tick();s.enemy.victim=&s.other;check("target switch releases escape immediately",!s.tick() && s.bot.motion.stops==1); }
     { Scene s;s.tick();s.bot.x=10;check("eight-yard clearance releases escape",!s.tick() && s.bot.motion.stops==1); }
     { Scene s;s.tick();s.bot.motion.movement.Commit(MovementOwner::Follow);++s.bot.spline.id;
@@ -287,7 +310,7 @@ int main(){
       Scene s;UpdateFixture update(&s.bot);ai::dpsfsm::ownsMaintenance=fsmOwned;
       ai::dpsfsm::calls=0;ai::dpsfsm::ready=true;update.Update();
       check("same tick attempts emergency during escape for either AI engine",ai::dpsfsm::calls==1);
-      check("emergency dispatch preserves highest-priority moving path",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !s.bot.spline.finalized);
+      check("emergency dispatch preserves melee escape path",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !s.bot.spline.finalized);
       check("escape still excludes ordinary actions",!update.normalRan && update.resets==1);
     }
     {Scene s;UpdateFixture update(&s.bot);ai::dpsfsm::calls=0;ai::dpsfsm::ready=false;
