@@ -56,6 +56,7 @@
 #include "playerbot/strategy/values/PossibleTargetsValue.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/RtiTargetValue.h"
+#include "playerbot/strategy/values/CcTargetValue.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -22411,7 +22412,7 @@ namespace ai
         return false;
     }
 
-    // ② 控制：消费引擎已有的 `cc target`（星星 / `rti cc` / 优先级 4 的目标，选中逻辑一处不重写）。
+    // ② 控制：传入已学的真实控制技能，复用共享选择器分配 prio4/3。
     //   只做"还没被控就补一手"，已在控制状态的目标不再重复交（递减/免疫）。
     static bool TickCrowdControl(PlayerbotAI* ai, BotMem* m)
     {
@@ -22425,17 +22426,26 @@ namespace ai
         if (m->ccCastAt && WorldTimer::getMSTimeDiff(m->ccCastAt, safeNow) < 500)
             return false;
 
-        Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("cc target")->Get());
+        std::vector<uint32> spells;
+        for (char const* name : HardCcSpellNames(bot))
+            if (uint32 id = SpellId(ai, bot, m, name, false)) spells.push_back(id);
+        if (spells.empty()) return false;
+        std::vector<Unit*> candidates;
+        for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
+            if (Unit* enemy = ai->GetUnit(guid))
+                if (!enemy->IsCrowdControlled() && !enemy->HasBreakableByDamageCrowdControlAura())
+                    candidates.push_back(enemy);
+        Unit* target = CcTargetValue::SelectTarget(ai, spells, nullptr, &candidates);
         if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
             || !bot->CanAttack(target))
             return false;
         if (target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura())
             return false;
-        // 当前击杀目标不拿来控：那是 DPS 的活（`cc target` 里已经排掉 rti target，这里再兜一层）
+        // Priority 4 explicitly requests control, including the last damage target.
         Unit* kill = bot->GetVictim();
         if (!kill)
             kill = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
-        if (target == kill)
+        if (target == kill && PossibleAttackTargetsValue::PriorityRankOf(target) != 4)
             return false;
         // 队友已经在读条控它 ⇒ 不抢
         if (Group* group = bot->GetGroup())
@@ -22445,7 +22455,8 @@ namespace ai
                 if (!member || member == bot || !member->IsInWorld() || !member->IsInMap(target))
                     continue;
                 Spell* cur = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (cur && cur->m_targets.getUnitTarget() == target && cur->getState() == SPELL_STATE_CASTING)
+                if (cur && cur->m_targets.getUnitTarget() == target && cur->getState() == SPELL_STATE_CASTING
+                    && IsNonDamagingControl(cur->m_spellInfo))
                     return false;
             }
 
@@ -22454,8 +22465,24 @@ namespace ai
         s.target = target;
         for (char const* name : HardCcSpellNames(bot))
         {
-            if (!CastChecked(ai, m, s, name, target))
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            if (std::find(spells.begin(), spells.end(), id) == spells.end())
                 continue;
+            // Traps are placed at the hunter's feet and need the enemy nearby.
+            Unit* castTarget = target;
+            if (bot->getClass() == CLASS_HUNTER)
+            {
+                if (bot->GetDistance(target) > sPlayerbotAIConfig.contactDistance
+                    || !bot->IsWithinLOSInMap(target, true)) continue;
+                castTarget = bot;
+            }
+            if (!CastChecked(ai, m, s, name, castTarget))
+                continue;
+            if (target == kill)
+            {
+                SuspendOffense(bot);
+                bot->AttackStop();
+            }
             m->ccCastAt = safeNow;
             sLog.outError("[DPSFSM-CC] %s spell=%s target=%s(entry=%u) dist=%.1f",
                 bot->GetName(), name, target->GetName(), target->GetEntry(), bot->GetDistance(target));
@@ -23308,7 +23335,7 @@ namespace ai
             if (!bot->GetVictim())
                 EngageScenarioTarget(ai);
 
-            if (!bot->IsInCombat() && !bot->GetVictim())
+            if (!bot->GetVictim())
             {
                 if (m->state != State::Idle)
                     m->state = State::Idle;
@@ -23643,7 +23670,11 @@ namespace ai
         {
             // 死/不在世界/被关掉的 bot：状态机自己都不跑，闸门必须放开（否则引擎也动不了）
             bool const eligible = bot->IsInWorld() && bot->IsAlive();
-            if (eligible && (inCombat || m->emergencyVanished || m->emergencyFeignSpell
+            // With no victim, the ordinary selector/attack action must get a
+            // turn to acquire the engaged tank's target after a pullback.
+            if (eligible && ((inCombat && (bot->GetVictim() || PlayerbotAI::IsTank(bot)
+                || PlayerbotAI::IsHeal(bot) || handled || bot->IsNonMeleeSpellCasted(false, false, true)))
+                || m->emergencyVanished || m->emergencyFeignSpell
                 || !m->emergencyBlindTarget.IsEmpty()))
                 owns = true;
             else

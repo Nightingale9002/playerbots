@@ -30,6 +30,9 @@ bool PullEndTrigger::IsActive()
         return true;
     if (strategy && strategy->GetManualPullFailure())
         return true;
+    if (strategy && strategy->HasPullStarted() && !strategy->IsPullPendingToStart()
+        && (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)))
+        return true;
     // The explicit pull-and-return sequence ends at melee contact (or through
     // its own cancellation/timeout), rather than the ordinary ranged hold.
     if (strategy && strategy->IsPlayerPullback())

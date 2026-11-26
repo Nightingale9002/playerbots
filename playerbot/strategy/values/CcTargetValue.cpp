@@ -39,12 +39,13 @@ public:
 
         AiObjectContext* context = ai->GetAiObjectContext();
 
-        // A mark cannot bypass native attackability, priority 5 or spell immunity.
+        // Ordinary creature CC belongs to priority 4/3, even with an RTI mark.
         if (!PossibleAttackTargetsValue::IsControlEligible(creature, bot))
             return;
 
         bool const marked = AI_VALUE(ObjectGuid,"rti cc target") == creature->GetObjectGuid()
             || PossibleAttackTargetsValue::IsCcMarked(creature, bot);
+        int32 const priority = PossibleAttackTargetsValue::PriorityRankOf(creature);
         bool allowsPeriodicDamage = spell == "fear" || spell == "banish";
         if (spells.empty())
         {
@@ -78,19 +79,12 @@ public:
         }
         if (!marked)
         {
-            if (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid()
-                || AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid())
+            if (priority != 4 && (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid()
+                || AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid()))
                 return;
 
-            if (creature->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth || !bot->GetGroup())
+            if (!bot->GetGroup() || (priority != 4 && creature->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth))
                 return;
-
-            if (AI_VALUE(uint8,"aoe count") > 2)
-            {
-                WorldLocation aoe = AI_VALUE(WorldLocation,"aoe position");
-                if (sServerFacade.IsDistanceLessOrEqualThan(sServerFacade.GetDistance2d(creature, aoe.coord_x, aoe.coord_y), sPlayerbotAIConfig.aoeRadius))
-                    return;
-            }
 
             if (creature->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) && !allowsPeriodicDamage)
                 return;
@@ -100,9 +94,8 @@ public:
                 return;
         }
 
-        int32 const priority = PossibleAttackTargetsValue::PriorityRankOf(creature);
         {
-            // Priority 4 first, then descend. Within a rank retain marked targets
+            // Priority 4 first, then 3. Within a rank retain marked targets
             // and the existing ordinary damage/distance comparison.
             float dps = 0.0f;
             Creature* ccCreature = dynamic_cast<Creature*>(creature);

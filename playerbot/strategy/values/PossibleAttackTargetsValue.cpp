@@ -1395,7 +1395,9 @@ bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot)
     return target && bot && target->IsAlive() && target->IsInWorld()
         && target->IsInMap(bot) && bot->CanAttack(target)
         && !target->GetCombatManager().IsInEvadeMode()
-        && PriorityRankOf(target) < 5 && !targetpolicy::IgnoresAll(IgnoreModeOf(target));
+        && (PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
+            || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()))
+        && !targetpolicy::IgnoresAll(IgnoreModeOf(target));
 }
 namespace
 {

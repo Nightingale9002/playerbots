@@ -1765,6 +1765,20 @@ void PlayerbotAI::OnCombatEnded()
 {
     if (!IsStateActive(BotState::BOT_STATE_NON_COMBAT))
     {
+        // Finished combat must release the pull target/multiplier and chase
+        // generators before the lower-priority default follow can run again.
+        if (PullStrategy* pull = PullStrategy::Get(this))
+            if (pull->HasPullStarted() && !pull->IsPullPendingToStart())
+            {
+                PullEndAction end(this);
+                Event event("combat ended");
+                end.Execute(event);
+            }
+        for (MovementOwner owner : { MovementOwner::Combat, MovementOwner::Opening,
+            MovementOwner::Pullback, MovementOwner::ManualPullback })
+            bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+        CancelPlayerPullFollow();
+
         // Reset the combat start timestamp
         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
 
@@ -1776,6 +1790,7 @@ void PlayerbotAI::OnCombatEnded()
         }
 
         ChangeEngine(BotState::BOT_STATE_NON_COMBAT);
+        ResetAIInternalUpdateDelay();
     }
 }
 
