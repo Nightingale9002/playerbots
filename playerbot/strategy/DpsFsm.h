@@ -7,6 +7,8 @@ namespace ai
 {
     namespace dpsfsm
     {
+        // Native SPELL_GO receipt; accepted cast attempts are not successes.
+        void ObserveHealCastSuccess(Unit* caster, uint32 spellId);
         // [2026-10-29 站长口径] DPS 技能释放也用状态机（不是优先级循环表）：
         //   状态 = "现在在做什么"，动作 = 本 GCD 要放的技能/等待，转移 = 资源/目标/距离/触发。
         // [2026-10-29 追加口径] 血量、资源、目标血量、技能释放状态都要进状态机：
@@ -33,7 +35,7 @@ namespace ai
             // [2026-11-01 站长口径] 治疗状态（HealCore，四治疗共用；DPS 专精永远不会进这四个）：
             //   Dispel    —— 分配的驱散，优先级最高（有可驱散的负面效果就先驱散再谈加血）
             //   Emergency —— 有人 < emergency_hp(35%)：先交大 CD（守护之魂/痛苦压制），再盾/快速治疗
-            //   Tank      —— 只盯**分配的主坦**：renew 常驻 → 低级强效维持 → 预判尖刺用高级强效
+            //   Tank      —— 只盯**分配的主坦**：按当前缺口选技能与等级，不低于固定 HPM 档
             //   Raid      —— 其余队友：血量最低者优先 / 小队集中掉血用群体治疗
             //   另有 Recover（蓝 < recover_mana：只放最省的）与 Prep（自身 buff）沿用既有状态。
             Dispel, Emergency, Tank, Raid,

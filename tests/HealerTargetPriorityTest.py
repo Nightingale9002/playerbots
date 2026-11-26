@@ -11,7 +11,7 @@ are recorded in results.json.
 
 These are production-function boundary tests, not a server or gameplay simulation.
 Native target collection, spell-recipient coverage, readiness, cast execution and
-unrelated mitigation actions are controlled seams. Actual HoT arithmetic, rescue
+unrelated mitigation actions are controlled seams. Current-health triage, rescue
 policy, full Disc lead and full survival-instant control flow are extracted.
 Full TickHealFsm and Vex target-collection routing are checked statically only.
 """
@@ -81,7 +81,8 @@ enum State { Emergency, Survival, Tank, Raid };
 namespace ai { namespace dpsfsm { enum class TickResult { Decline, Acted }; } }
 enum { POWER_MANA, SPELL_AURA_PERIODIC_HEAL, DOT,
     CLASS_WARRIOR, CLASS_DRUID, CLASS_MAGE, CLASS_HUNTER, CLASS_PALADIN, CLASS_PRIEST, CLASS_SHAMAN };
-struct SpellEntry { uint32 Id = 0, castMs = 0; bool ready = true; };
+struct SpellEntry { uint32 Id = 0, castMs = 0; bool ready = true; bool channel = false; };
+bool IsChanneledSpell(SpellEntry const* e){return e->channel;}
 struct Modifier { uint32 periodictime = 1000; int m_amount = 0; };
 struct Aura;
 struct Unit {
@@ -167,7 +168,7 @@ bool HealCastNamed(PlayerbotAI*,BotMem*,Snapshot&,char const* name,HealTgt const
 bool DiscShieldBlocked(Unit*){return false;}
 int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
 bool CastChecked(PlayerbotAI*,BotMem*,Snapshot&,char const* n,Unit* u){gLastPatient=u;gLastSpell=n;++gCasts;return gCastSuccess;}
-void DiscNote(Player*,BotMem*,char const*,HealTgt const*,double,char const*){}
+void DiscNote(Player*,BotMem*,char const*,HealTgt const*,char const*){}
 void TankSampleTaken(BotMem*,Player*,uint32){}
 bool TankIsBearForm(Player*){return false;}
 namespace vexallus { bool OverloadBoss(Player*){return false;} }
@@ -190,7 +191,7 @@ void check(std::string const& name,bool actual,bool expected=true){
     ++checks;bool pass=actual==expected;if(!pass)++failures;
     std::cout<<"{\"name\":\""<<name<<"\",\"passed\":"<<(pass?"true":"false")<<",\"actual\":"<<(actual?"true":"false")<<",\"expected\":"<<(expected?"true":"false")<<"}\n";
 }
-HealTgt ht(Unit& u,bool tank=false,float rate=0){return {&u,100.0f*u.hp/u.maxHp,u.hp,u.maxHp,rate,tank};}
+HealTgt ht(Unit& u,bool tank=false,float historicalRate=0){(void)historicalRate;return {&u,100.0f*u.hp/u.maxHp,u.hp,u.maxHp,tank};}
 struct Context {
     Player bot;PlayerbotAI ai;BotMem m;Snapshot s;SpellEntry entry{42,2500,true};Spell cast;
     Context(){s.bot=&bot;s.casting=true;cast.m_spellInfo=&entry;bot.slots[0]=&cast;gLastPatient=nullptr;gLastSpell.clear();gCasts=0;gCastSuccess=true;gNoThreshold=false;gPause=false;gHazardSafe=true;gSpells[1].ready=true;gSpells[2].ready=true;gSpells[3].ready=true;gCfg=HealCfg{};}
@@ -199,13 +200,13 @@ struct Context {
 int main(){
     {
         Context c;Unit tank(1,8000),dps(2,1000);c.bot.hp=500;std::vector<HealTgt> p={ht(tank,true),ht(dps),ht(c.bot)};
-        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestProjected(p,pct);
+        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestCurrent(p,pct);
         check("tank80_over_dps10_self5",p.size()==3&&h&&h->u==&tank&&h->priorityTank);
         check("priority_preserves_self_and_group_hurt_count",DiscHurtCount(p,85)==3&&p[2].u==&c.bot);
     }
     {
         Context c;Unit tank(1,9000),dps(2,1000);std::vector<HealTgt> p={ht(tank,true),ht(dps)};
-        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestProjected(p,pct);
+        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestCurrent(p,pct);
         check("stable_tank90_leaves_dps_rescue",p.size()==2&&h&&h->u==&dps);
     }
     for(int role:{2,3}){
@@ -223,7 +224,7 @@ int main(){
     }
     {
         Context c;Unit tank(1,10000),dps(2,500);std::vector<HealTgt> p={ht(tank,true,1000),ht(dps)};
-        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);check("full_tank_projected75_gets_priority",p.size()==2&&p[0].priorityTank);
+        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);check("full_tank_history_does_not_force_priority",p.size()==2&&!p[0].priorityTank);
     }
     for(uint32 hp:{8499u,8500u,8501u}){
         Context c;Unit tank(1,hp),dps(2,500);std::vector<HealTgt> p={ht(tank,true),ht(dps)};
@@ -235,22 +236,22 @@ int main(){
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);auto h=DiscMostLethal(p,85);
         check("disc_lethal_prioritizes_tank_over_self_dps_pet",h&&h->u==&tank&&p.size()==4);
         check("disc_hurt_count_keeps_all_four",DiscHurtCount(p,85)==4);
-        gCfg.linkHeal="binding";
+        gCfg.linkHeal="binding";gCfg.shield=nullptr; // Exercise binding when the higher-priority shield is unavailable.
         auto result=TickHealDiscLead(&c.ai,&c.m,c.s,&gCfg,p,10000);
         check("disc_k3_still_sees_self_and_casts_binding_on_tank",result==ai::dpsfsm::TickResult::Acted&&gLastSpell=="binding"&&gLastPatient==&tank);
     }
     {
         Context c;Unit tank(1,9500),dps(2,1000);std::vector<HealTgt> p={ht(dps,false,1000),ht(tank,true,1000)};
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);auto h=DiscMostLethal(p,85);
-        check("disc_predicted_tank_above_current_protect_threshold",p[1].priorityTank&&h&&h->u==&tank);
+        check("disc_healthy_tank_history_does_not_hide_critical_dps",!p[1].priorityTank&&h&&h->u==&dps);
     }
     {
         Context c;Unit tank1(1,5000),tank2(2,6000),dps(3,1000);
         std::vector<HealTgt> p={ht(tank1,true,500),ht(dps,false,1000),ht(tank2,true,1000)};
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);auto h=DiscMostLethal(p,85);
-        check("disc_same_priority_tanks_select_shorter_ttd",h&&h->u==&tank2);
-        float pct;auto l=HealLowestProjected(p,pct);
-        check("projected_same_priority_tanks_select_lower_projected",l&&l->u==&tank1);
+        check("disc_same_priority_tanks_select_lower_current_hp",h&&h->u==&tank1);
+        float pct;auto l=HealLowestCurrent(p,pct);
+        check("same_priority_tanks_select_lower_current_hp",l&&l->u==&tank1);
     }
     {
         Context c;Unit tank(1,9000),dps(2,1000);std::vector<HealTgt> p={ht(tank,true),ht(dps,false,1000)};
@@ -262,17 +263,17 @@ int main(){
         std::vector<HealTgt> p={ht(dps),ht(c.bot),ht(tank,true)};
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);gCfg.groupHeal="prayer";
         auto result=TickHealDiscLead(&c.ai,&c.m,c.s,&gCfg,p,10000);
-        check("disc_k4_group_heal_count_keeps_self_dps_tank",DiscHurtCount(p,85)==3&&result==ai::dpsfsm::TickResult::Acted&&gLastSpell=="prayer");
+        check("disc_k4_current_injured_tank_keeps_priority_and_hurt_count",DiscHurtCount(p,85)==3&&result==ai::dpsfsm::TickResult::Decline&&gLastSpell!="prayer");
     }
     {
         Context c;Unit tank(1,8000),dps(2,1000);std::vector<HealTgt> p={ht(tank,true),ht(dps)};
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);p[0].hp=tank.hp=9000;p[0].hpPct=90;
-        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestProjected(p,pct);
+        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestCurrent(p,pct);
         check("repeated_priority_refresh_clears_stable_tank_flag",!p[0].priorityTank&&h&&h->u==&dps);
     }
     {
         Context c;Unit tank(1,9000),dps(2,1000);gNoThreshold=true;std::vector<HealTgt> p={ht(tank,true),ht(dps)};
-        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestProjected(p,pct);
+        HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestCurrent(p,pct);
         check("preserves_existing_no_health_threshold_tank_goal100",p[0].priorityTank&&h&&h->u==&tank);
     }
     {
@@ -292,10 +293,13 @@ int main(){
         check("tank_heal_dying_dps_may_not_preempt",HealInstantMayPreempt(&c.ai,&c.m,&c.bot,p[1],p),false);
         check("rescue_other_dying_dps_retains_tank",HealRescueOther(&c.ai,&c.m,c.s,&gCfg,p),false);
     }
-    for(float ttd:{149.f,150.f,151.f,1499.f,1650.f,1651.f,2000.f}){
-        Context c;Unit tank(1,1000);c.cover(tank,1500);std::vector<HealTgt> p={ht(tank,true,1000000.f/ttd)};
-        bool expected=ttd>150&&ttd<=1650;
-        check("same_target_ttd_"+std::to_string(int(ttd)),HealInstantMayPreempt(&c.ai,&c.m,&c.bot,p[0],p),expected);
+    for(uint32 hp:{3499u,3500u,3501u}){
+        Context c;Unit tank(1,hp);c.cover(tank,1500);std::vector<HealTgt> p={ht(tank,true)};
+        check("same_target_current_hp_"+std::to_string(hp),HealInstantMayPreempt(&c.ai,&c.m,&c.bot,p[0],p),hp<3500);
+    }
+    {
+        Context c;Unit tank(1,1000);c.cover(tank,1500);c.entry.channel=true;std::vector<HealTgt> p={ht(tank,true)};
+        check("same_patient_live_channel_is_preserved",HealInstantMayPreempt(&c.ai,&c.m,&c.bot,p[0],p),false);
     }
     for(uint32 remain:{0u,249u,250u,251u}){
         Context c;Unit tank(1,1000);c.cover(tank,remain);std::vector<HealTgt> p={ht(tank,true,5000)};
@@ -385,10 +389,9 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
     definitions = [
         PREAMBLE, get('HealTgt', struct=True), AFTER_TYPES, 'namespace policy {',
         get('RescueInput', policy, True), get('ShouldRescueOther', policy), '}',
-        get('DiscHurtCount'), get('DiscTtdSec'), get('DiscMostLethal'),
-        get('DiscPredictedPct'), get('TickHealDiscLead'), get('HealIncomingHot'),
+        get('DiscHurtCount'), get('DiscMostLethal'), get('TickHealDiscLead'),
         get('HealPrioritizeTanks'), get('HealRescueOther'), get('HealInstantMayPreempt'),
-        get('HealLowestProjected'), get('TickSurvivalInstants'), TESTS,
+        get('HealLowestCurrent'), get('TickSurvivalInstants'), TESTS,
     ]
     fixture = output_dir / 'HealerTargetPriorityFixture.cpp'
     binary = output_dir / 'healer_target_priority_fixture'
@@ -405,16 +408,16 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         'policy_sha256': hashlib.sha256(policy_bytes).hexdigest(),
         'extracted': metadata, 'compile_command': compile_command,
         'build_exit': build.returncode, 'test_exit': None,
-        'tests': [], 'static_checks': [], 'passed': 0, 'total': 67,
+        'tests': [], 'static_checks': [], 'passed': 0, 'total': 64,
         'limitations': [
             'Native collection, spell coverage recipients, readiness and cast execution are controlled seams.',
-            'Actual HealIncomingHot arithmetic and ShouldRescueOther policy are executed.',
+            'Current-health triage and ShouldRescueOther policy are executed.',
             'Full TickHealDiscLead and TickSurvivalInstants execute; unrelated mitigation actions return false.',
             'Full TickHealFsm and HealCollectTargets routing are checked statically, not executed.',
             'This does not validate native channel tick timing, server builds, real spell hits or gameplay.',
         ],
         'review_notes': [
-            'Same-target rescue permits 150 < TTD <= remaining + 150ms, including a 150ms safety margin.',
+            'Same-target direct-cast rescue requires current HP below 35% and remaining time over 250ms; channels are retained.',
             'An injured/damage-taking tank covered by the current heal retains priority even at 90% HP.',
             'Stable tank90 can yield to DPS with the usual 85% tank target; existing no-threshold mode retains its 100% goal.',
             'Explicit raid/dispel roles receive no new priority marks; cast protection itself has no role exclusion.',
@@ -451,8 +454,8 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         report.update(test_exit=result.returncode, tests=tests, static_checks=static_checks,
                       passed=sum(item['passed'] for item in tests + static_checks),
                       total=len(tests) + len(static_checks))
-        if len(tests) != 62 or len(static_checks) != 5:
-            report['error'] = 'Expected all 62 dynamic and 5 static checks to run.'
+        if len(tests) != 59 or len(static_checks) != 5:
+            report['error'] = 'Expected all 59 dynamic and 5 static checks to run.'
     report['source_unchanged_during_run'] = (
         source_path.read_bytes() == source_bytes and policy_path.read_bytes() == policy_bytes)
     if not report['source_unchanged_during_run']:
@@ -519,7 +522,7 @@ def main() -> int:
         if report.get('diagnostic'):
             print(report['diagnostic'], file=sys.stderr)
         return 0 if (report['build_exit'] == 0 and report['test_exit'] == 0
-                     and report['passed'] == report['total'] == 67
+                     and report['passed'] == report['total'] == 64
                      and not report.get('error')) else 1
 
     try:

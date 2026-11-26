@@ -10,6 +10,7 @@
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/TankSplit.h"      // [2026-11-20 站长口径·双坦分流]
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
@@ -211,30 +212,14 @@ namespace
 
     Spec DetectSpecByTalentsImpl(PlayerbotAI* ai, BotMem* m);
 
-    // ==================================================================================
-    // [2026-11-01 站长口径] **HealCore** 的两块记忆（四治疗共用）
-    // ----------------------------------------------------------------------------------
-    // HealWatch —— 每个"病人"一份**受伤速率**窗口：预读的唯一输入。
-    //   口径：`heal_rate_window_ms`(3000) 内的掉落速率（HP 点/秒）。只累计**血量下降**的增量，
-    //   不累计回复（自己和别的治疗抬起来的血不算"受伤"）⇒ 自己治疗不会污染速率。
-    //   窗口没走满 / 一直没掉血 ⇒ rate=0 ⇒ 退化回"掉血才加"（站长口径的兜底）。
-    // HealPending —— 一次已经放出去、还没落地的治疗：落地后再读一次血量，结算
-    //   `eff = min(理论治疗量, maxHp - 落地前hp)`。**这是估算值**（见 HealFlushPending 注释）。
-    // ==================================================================================
-    struct HealWatch
-    {
-        uint64 prevDamageTaken = 0; // Monotonic player damage counter at the last sample
-        uint32 prevAt = 0;      // 上一次采样的毫秒时刻
-        uint64 dmgAcc = 0;      // 本窗口累计实际承伤（HP 点）
-        uint32 winStart = 0;    // 本窗口起点（毫秒）
-        float  rate = 0.0f;     // 上一次结算出的受伤速率（HP 点/秒）
-    };
-
+    // HealPending records an accepted attempt; only the native SPELL_GO receipt
+    // permits successful-cast estimates. Actual healing comes from core counters.
     struct HealPending
     {
         bool   active = false;
         ObjectGuid tgt;
         uint32 spellId = 0;
+        uint64 successesBefore = 0;
         char   name[40] = {};
         int32  theory = 0;      // 理论治疗量（EffectBasePoints × 系数 + 治疗强度）
         uint32 startAt = 0;     // 开始施法的毫秒时刻
@@ -686,14 +671,13 @@ namespace
         uint32 drInnervates = 0;
         // [2026-11-01 站长口径] **治疗（HealCore，四治疗共用）** —— 只装"病人状态 + 统计"，
         //   配置（技能名/阈值）在 HealCfgFor() 那张表里，不在这里。
-        //   healWatch   —— guid → 受伤速率窗口（预读的唯一输入，见 HealWatch 注释）；
-        //   healPending —— 已经放出去、还没落地的**一次**治疗（治疗都是单目标，不需要队列）；
-        //   healCasts/healEff/healTheory/healOver —— 本场累计（验收数字，只写不参与决策）；
+        //   healPending —— 一次治疗尝试；成功回执后才计入施法/治疗量估算；
+        //   healCasts/healEff/healTheory/healOver —— 成功施法计数与治疗估算，不参与决策；
         //   hps*Win     —— 最近 10 秒窗口的累计（[DPSFSM-HPS] 用，打一条清一次）；
         //   lastHealLog / lastHpsLog —— 两条日志各自的节流（WorldTimer 毫秒）；
         //   healTargetGuid —— 本 tick 选中的病人（只用于日志/诊断，不跨 tick 做决策）。
-        std::map<uint32, HealWatch> healWatch;
         HealPending healPending;
+        std::map<uint32, uint64> healCastSuccesses;
         uint32 healNoPowerLogAt = 0;
         uint32 healCasts = 0;
         uint32 healEff = 0;
@@ -5530,6 +5514,17 @@ namespace ai
 {
     namespace dpsfsm
     {
+        void ObserveHealCastSuccess(Unit* caster, uint32 spellId)
+        {
+            if (!caster || !caster->IsPlayer()) return;
+            std::lock_guard<std::mutex> lock(s_memMutex);
+            auto const found = s_mem.find(caster->GetGUIDLow());
+            if (found == s_mem.end()) return;
+            auto& successes = found->second->healCastSuccesses;
+            auto const spell = successes.find(spellId);
+            if (spell != successes.end()) ++spell->second;
+        }
+
         // [2026-10-31 站长口径] 让位判据 = "放了技能 **或** 有意 Hold"。
         //   消费方（PlayerbotAI 的引擎让位）只问"这一 tick 的施法输出归不归状态机"，
         //   Hold 的语义正是"归状态机、但这一手我什么都不放"，所以两者在这里合并。
@@ -5971,10 +5966,8 @@ namespace ai
             // [2026-11-01 站长口径] B. 猫德回蓝计数同样跨轮清零（A/B 要的是**本轮**的 potion/innerv）
             m->drPotions = 0;
             m->drInnervates = 0;
-            // [2026-11-01 站长口径] 治疗侧：速率窗口/待结算治疗/统计也必须跨轮清零 ——
-            //   上一轮的 healWatch 会把"还在流血"的旧斜率带进来（预读会凭空提前），
+            // 治疗侧：待结算治疗/统计必须跨轮清零。
             //   统计不清则 [DPSFSM-HPS] 的第一条窗口把上一轮的数字算进这一轮。
-            m->healWatch.clear();
             m->healPending = HealPending();
             m->healCasts = m->healEff = m->healTheory = m->healOver = 0;
             m->hpsWinStart = 0;
@@ -6116,7 +6109,6 @@ namespace ai
             if (newRun)
             {
                 BotMem* m = Mem(healerGuid);
-                m->healWatch.clear();
                 m->healPending = HealPending();
                 m->healCasts = m->healEff = m->healTheory = m->healOver = 0;
                 m->hpsWinStart = 0;
@@ -13485,7 +13477,6 @@ namespace ai
         float hpPct = 0.0f;
         uint32 hp = 0;
         uint32 maxHp = 0;
-        float rate = 0.0f;      // 最近窗口的受伤速率（HP 点/秒；0 = 读不到 ⇒ 退化"掉血才加"）
         bool tank = false;      // 是不是"分配的主坦"
         bool priorityTank = false;
     };
@@ -13494,46 +13485,6 @@ namespace ai
     {
         uint32 const ms = WorldTimer::getMSTime();
         return ms ? ms : 1;
-    }
-
-    // 受伤速率：窗口内累计真实承伤事件，不用净血量差，因此采样间掉血后被治疗也不会被抹掉。
-    //   窗口走满 `windowMs` 结算一次，得到 HP 点/秒；窗口没满沿用上次结算值。
-    static float HealSampleRate(BotMem* m, Unit* u, uint32 now, uint32 windowMs)
-    {
-        if (!u || u->GetTypeId() != TYPEID_PLAYER)
-            return 0.0f;
-        uint32 const guid = u->GetGUIDLow();
-        HealWatch& w = m->healWatch[guid];
-        uint64 const damageTaken = static_cast<Player*>(u)->damageTakenTotal;
-        if (!w.prevAt)
-        {
-            w.prevAt = now;
-            w.winStart = now;
-            w.prevDamageTaken = damageTaken;
-            return 0.0f;
-        }
-        if (damageTaken >= w.prevDamageTaken)
-            w.dmgAcc += damageTaken - w.prevDamageTaken;
-        else
-        {
-            // Counter reset after relog/reinitialization: restart this window without a false negative delta.
-            w.dmgAcc = 0;
-            w.rate = 0.0f;
-            w.winStart = now;
-        }
-        w.prevDamageTaken = damageTaken;
-        w.prevAt = now;
-        uint32 const span = WorldTimer::getMSTimeDiff(w.winStart, now);
-        if (windowMs && span >= windowMs)
-        {
-            // [2026-11-08] 用**单调承伤计数**的增量算速率；治疗不回退计数器，
-            //   所以"样本之间被打掉、又被奶回满"不会把速率抹成 0。纯策略在
-            //   DpsFsmPolicy.h → RateFromDamageDelta()，离线测试直接跑同一份实现。
-            w.rate = ai::dpsfsm::policy::RateFromDamageDelta(w.dmgAcc, span);
-            w.dmgAcc = 0;
-            w.winStart = now;
-        }
-        return w.rate;
     }
 
     // 一个法术对**这个目标**的理论治疗量：核心等级夹持后的基础均值 + 治疗强度。
@@ -13679,6 +13630,7 @@ namespace ai
         if (it != m->failUntil.end() && now < it->second)
             return false;
 
+        uint64 const successesBefore = m->healCastSuccesses[id];
         Unit* tgt = target ? target : s.bot;
         // Direct party-heal casts bypass CastSpellBody's movement handling.
         // Clear a stale Follow/Chase generator before starting a hard cast;
@@ -13734,6 +13686,7 @@ namespace ai
                     m->lastCastId = id;
                     m->castThisTick = true;
                     PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), id);
+                    m->healPending.successesBefore = successesBefore;
                     return true;
                 }
                 res = r2;
@@ -13763,6 +13716,7 @@ namespace ai
         m->lastOk[id] = now;
         m->lastCastId = id;
         m->castThisTick = true;
+        m->healPending.successesBefore = successesBefore;
         return true;
     }
 
@@ -13960,32 +13914,6 @@ namespace ai
         return HealOpeningResolve(ai, bot, m, HealSafeNow(), patient, enemy, phase);
     }
 
-    static bool HealOpeningIncoming(Unit* patient, Unit* pullEnemy, uint32 remainingMs)
-    {
-        if (!patient)
-            return false;
-        auto imminent = [&](Unit* enemy)
-        {
-            if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld()
-                || enemy->GetMap() != patient->GetMap())
-                return false;
-            if (enemy->GetVictim() == patient && enemy->CanReachWithMeleeAttack(patient)
-                && enemy->getAttackTimer(BASE_ATTACK) <= remainingMs + 150)
-                return true;
-            Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            return cast && cast->m_spellInfo && !IsPositiveSpell(cast->m_spellInfo)
-                && cast->m_targets.getUnitTarget() == patient
-                && cast->getState() == SPELL_STATE_CASTING
-                && cast->GetCastedTime() <= remainingMs + 150;
-        };
-        if (imminent(pullEnemy))
-            return true;
-        for (Unit* enemy : patient->getAttackers())
-            if (imminent(enemy))
-                return true;
-        return false;
-    }
-
     // 仅 opening 预读：落地前按剩余读条 + 单调承伤计数决定取消。返回 true = 已取消。
     static bool HealOpeningCancel(PlayerbotAI* ai, BotMem* m, Player* bot, uint32 now)
     {
@@ -14022,8 +13950,6 @@ namespace ai
         in.targetHpPct = 100.0f * float(tgt->GetHealth()) / float(maxHp);
         in.cancelHpPct = float(TP(m, "opening_cancel_hp", 98.0));
         in.damageSinceStart = damageSinceStart;
-        Unit* pullEnemy = bot->GetMap() ? bot->GetMap()->GetUnit(m->healOpeningEnemy) : nullptr;
-        in.imminentDamage = HealOpeningIncoming(tgt, pullEnemy, in.remainingMs);
         if (!ai::dpsfsm::policy::ShouldCancelOpeningCast(in))
             return false;
 
@@ -14040,67 +13966,9 @@ namespace ai
     // 直疗的满血开场预读：按最高 rank 的 bigHeal 起手，记 opening pending。
     static bool HealOpeningPrecast(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg, uint32 now)
     {
-        // [2026-11-23 站长口径] **取消开场预读**。
-        //   旧口径（2026-11-08）是"坦克还满血就先起一发直疗"，实战后果：
-        //     ① 开怪瞬间治疗先落一口过量治疗 ⇒ 小怪战没有 Boss 那套治疗仇恨预算
-        //        （`BossHealingThreat::Allows()` 只对 Boss 生效）⇒ 治疗直接 OT 远程怪；
-        //     ② 满血治疗被 `HealthTriggers.cpp → HealTargetFullHealthTrigger` 豁免，
-        //        站长实测"满血都没有打断"。
-        //   现在回到"有真实缺口才读条"：预读语义（受伤速率外推）由 `HealOneTarget()`
-        //   原有链路保留，只有"满血起手"这一条被撤掉。函数保留空转是为了让
-        //   `HealOpeningResolve()/HealOpeningCancel()` 的记账继续编译、便于回滚。
+        // Full-health precasting and incoming-damage forecasts are disabled.
         (void)ai; (void)m; (void)s; (void)cfg; (void)now;
         return false;
-
-        if (!cfg->hotModel || !cfg->bigHeal)
-            return false;
-        if (s.casting || s.bot->HasGCD(nullptr) || m->healPending.active)
-            return false;
-
-        Player* patient = nullptr;
-        Unit* enemy = nullptr;
-        uint8 phase = 0;
-        if (!HealOpeningResolve(ai, s.bot, m, now, patient, enemy, phase))
-            return false;
-        if (!patient || !enemy)
-            return false;
-
-        uint32 const id = SpellId(ai, s.bot, m, cfg->bigHeal, false);
-        if (!id)
-            return false;
-        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
-        if (patient->GetHealthPercent() >= 99.0f
-            && !HealOpeningIncoming(patient, enemy, uint32(castMs > 0 ? castMs : 0)))
-            return false;
-        int32 const theory = HealTheory(s.bot, patient, id);
-        if (!HealCastId(ai, m, s, id, cfg->bigHeal, patient))
-            return false;
-
-        HealPending& p = m->healPending;
-        p.active = true;
-        p.opening = true;
-        p.tgt = patient->GetObjectGuid();
-        p.spellId = id;
-        snprintf(p.name, sizeof(p.name), "%s", cfg->bigHeal);
-        p.theory = theory;
-        p.startAt = now;
-        p.castEndAt = now + uint32(castMs > 0 ? castMs : 0);
-        p.preHp = patient->GetHealth();
-        p.hp0Pct = 100.0f * float(patient->GetHealth()) / float(patient->GetMaxHealth() ? patient->GetMaxHealth() : 1);
-        p.preDamageTaken = patient->GetTypeId() == TYPEID_PLAYER
-            ? static_cast<Player*>(patient)->damageTakenTotal : 0;
-
-        m->healOpeningUsedPhase = phase;
-        m->healTargetGuid = patient->GetGUIDLow();
-        m->state = State::Tank;
-        if (!m->healOpeningLogged)
-        {
-            m->healOpeningLogged = true;
-            sLog.outError("[DPSFSM-HEAL-OPEN] %s start tgt=%s enemy=%s spell=%s cast=%dms phase=%u hp=%.0f%%",
-                s.bot->GetName(), patient->GetName(), enemy->GetName(), cfg->bigHeal,
-                castMs, uint32(phase), p.hp0Pct);
-        }
-        return true;
     }
 
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
@@ -14198,7 +14066,6 @@ namespace ai
             h.hp = u->GetHealth();
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
-            h.rate = HealSampleRate(m, u, HealSafeNow(), uint32(TP(m, "heal_rate_window_ms", 3000.0)));
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
                 h.tank = mp && ((tankGuid && mp->GetGUIDLow() == tankGuid)
@@ -14252,7 +14119,11 @@ namespace ai
 
         HealPending& p = m->healPending;
         Unit* u = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(p.tgt) : nullptr;
-        if (u)
+        bool const completed = m->healCastSuccesses[p.spellId] > p.successesBefore;
+        if (!completed)
+            sLog.outError("[DPSFSM-HEAL] %s cast=%s spell=%u status=not-completed",
+                s.bot->GetName(), p.name[0] ? p.name : "-", p.spellId);
+        if (u && completed)
         {
             uint32 const maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             uint32 const hp1 = u->GetHealth();
@@ -14278,7 +14149,7 @@ namespace ai
             if (!m->lastHealLog || WorldTimer::getMSTimeDiff(m->lastHealLog, now) >= 1000)
             {
                 m->lastHealLog = now;
-                sLog.outError("[DPSFSM-HEAL] %s cast=%s tgt=%s hp0=%.0f%% hp1=%.0f%% heal=%d eff=%d over=%d",
+                sLog.outError("[DPSFSM-HEAL] %s cast=%s tgt=%s hp0=%.0f%% hp1=%.0f%% status=cast-success estimate_heal=%d estimate_eff=%d estimate_over=%d",
                     s.bot->GetName(), p.name[0] ? p.name : "-", u->GetName(),
                     double(p.hp0Pct), double(100.0f * float(hp1) / float(maxHp)),
                     int(p.theory), int(eff), int(over));
@@ -14384,34 +14255,25 @@ namespace ai
         uint32 const now = HealSafeNow();
         double const maxHp = double(h.maxHp);
         double const hpNow = double(h.hp);
-        double const rate = double(h.rate);       // HP 点/秒（0 = 读不到速率）
 
         // [2026-11-05][DISC] **低蓝恢复不能被"1 级治疗"无限喂饱**：共享骨架在 lowMana 时
         //   每个 tick 都能放出一发 1 级强效（永远够蓝）⇒ `⑤ HealPrep/UseManaPotion` 永远轮不到，
-        //   蓝就停在 10~19% 不动。戒律牧在没有"预计致死"的病人时把这一手让给回蓝
+        //   蓝就停在 10~19% 不动。戒律牧在没有低于保留血线的病人时把这一手让给回蓝
         //   （法力药水，见 TickHealFsm ⑤；喝水/魔杖归引擎）；濒死线以下照旧出手。
         if (cfg->disc && lowMana)
         {
-            double const ttd = (rate > 0.5) ? hpNow / rate : 1.0e9;
-            if (h.hpPct >= float(TP(m, "disc_mana_guard_hp", 50.0))
-                && ttd >= TP(m, "disc_mana_guard_ttd", 8.0))
+            if (h.hpPct >= float(TP(m, "disc_mana_guard_hp", 50.0)))
                 return false;
         }
 
-        // 先按"大治疗"的实际读条做预读（读条时长受急速/天赋影响，用 CastMsWithMod 同一口径）。
         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
-        double const lead = double(castMs) / 1000.0;
-        double const predicted = hpNow - rate * lead;     // 预计落地时的血量
-        double const predictedPct = 100.0 * predicted / maxHp;
-
-        // 窗口里读不到速率（rate == 0）⇒ 退化"掉血才加"：直接看当前血量。
-        bool const needNow = (rate > 0.5) ? (predictedPct < targetPct) : (h.hpPct < targetPct);
+        bool const needNow = h.hpPct < targetPct;
         if (!needNow)
             return false;
 
-        // 缺口 = "治到 hpGoal" 还差多少（预读落地血量算）；至少 1 点，避免 0 缺口仍出手。
+        // 缺口 = "治到 hpGoal" 按当前血量还差多少；至少 1 点，避免 0 缺口仍出手。
         double const goalHp = maxHp * hpGoalPct / 100.0;
-        double deficitD = goalHp - predicted;
+        double deficitD = goalHp - hpNow;
         if (deficitD < 1.0)
             deficitD = 1.0;
 
@@ -14421,7 +14283,7 @@ namespace ai
         char const* spellName = cfg->bigHeal;
 
         // A full-rank fast heal handles deficits it can cover; larger deficits
-        // use the long heal at or above its fixed floor, including incoming damage.
+        // use the long heal at or above its fixed floor for the current deficit.
         double const safety = TP(m, "rank_safety", 1.0);
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
         bool const smallGap = cfg->filler && double(HealTheory(s.bot, h.u,
@@ -14506,8 +14368,7 @@ namespace ai
         if (entry && st != State::Emergency && !IsChanneledSpell(entry)
             && GetSpellCastTime(entry, nullptr) > 1500)
         {
-            int const leadMs = CastMsWithMod(ai, m, s, name, 2500);
-            int32 const deficit = std::max(1, int32(double(h.maxHp - h.hp) + h.rate * double(leadMs) / 1000.0));
+            int32 const deficit = std::max(1, int32(h.maxHp - h.hp));
             id = HealPickRank(ai, m, h.u, name, deficit, TP(m, "rank_safety", 1.0), &theory);
             if (!id) return false;
         }
@@ -14548,7 +14409,7 @@ namespace ai
     //   ⚠️ 所有阈值都是 `TP()` 键（默认值写在调用处），可热加载 A/B，不声称是"万能最优数值"；
     //     能表达的都走现有字段/消费者，只有"愈合祷言槽"是新增的最小扩展（`HealCfg::pom`）。
     // ==========================================================================
-    static void DiscNote(Player* bot, BotMem* m, char const* act, HealTgt const* h, double ttd,
+    static void DiscNote(Player* bot, BotMem* m, char const* act, HealTgt const* h,
                          char const* why)
     {
         if (!bot || !m)
@@ -14557,9 +14418,9 @@ namespace ai
         if (m->discLogAt && WorldTimer::getMSTimeDiff(m->discLogAt, now) < 3000)
             return;
         m->discLogAt = now;
-        sLog.outError("[DPSFSM-DISC] %s act=%s tgt=%s hp=%.0f%% rate=%.0f ttd=%.1f why=%s",
+        sLog.outError("[DPSFSM-DISC] %s act=%s tgt=%s hp=%.0f%% why=%s",
             bot->GetName(), act, (h && h->u) ? h->u->GetName() : "-",
-            h ? double(h->hpPct) : 0.0, h ? double(h->rate) : 0.0, ttd, why);
+            h ? double(h->hpPct) : 0.0, why);
     }
 
     static int DiscHurtCount(std::vector<HealTgt> const& list, double hpBelow)
@@ -14580,46 +14441,17 @@ namespace ai
         return u->GetSpellAuraHolder(6788) != nullptr;
     }
 
-    // 粗口径 TTD（秒）：hp / 最近窗口受伤速率。读不到速率（0）⇒ 视为不会马上死。
-    //   ⚠️ 速率窗口是 heal_rate_window_ms(3000)，只反映"刚刚"的伤害，不是完整的伤害模型。
-    static double DiscTtdSec(HealTgt const& h)
-    {
-        if (h.rate <= 0.5f)
-            return 1.0e9;
-        return double(h.hp) / double(h.rate);
-    }
-
-    // 最危险的目标：在 `hpPct < protectHp` 里按 **TTD 最短**（不是血量百分比最低）挑。
+    // Current-health triage retains assigned-tank priority.
     static HealTgt const* DiscMostLethal(std::vector<HealTgt> const& list, double protectHp)
     {
         HealTgt const* best = nullptr;
-        double bestTtd = 0.0;
         for (HealTgt const& h : list)
         {
-            if (!h.u || (!h.priorityTank && double(h.hpPct) >= protectHp))
-                continue;
-            double const ttd = DiscTtdSec(h);
+            if (!h.u || (!h.priorityTank && double(h.hpPct) >= protectHp)) continue;
             if (!best || (h.priorityTank && !best->priorityTank)
-                || (h.priorityTank == best->priorityTank
-                    && (ttd < bestTtd || (ttd == bestTtd && h.hpPct < best->hpPct))))
-            {
-                best = &h;
-                bestTtd = ttd;
-            }
+                || (h.priorityTank == best->priorityTank && h.hpPct < best->hpPct)) best = &h;
         }
         return best;
-    }
-
-    // 预读判据与 `HealOneTarget` 同一口径：按**大治疗的实际读条**外推落地血量。
-    static double DiscPredictedPct(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
-                                   HealTgt const& h)
-    {
-        if (!cfg || !cfg->bigHeal)
-            return double(h.hpPct);
-        int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
-        double const lead = double(castMs) / 1000.0;
-        double const maxHp = double(h.maxHp ? h.maxHp : 1);
-        return 100.0 * (double(h.hp) - double(h.rate) * lead) / maxHp;
     }
 
     static ai::dpsfsm::TickResult TickHealDiscLead(PlayerbotAI* ai, BotMem* m, Snapshot& s,
@@ -14633,8 +14465,6 @@ namespace ai
 
         double const emergencyHp = TP(m, "emergency_hp", 35.0);
         double const tankPct = TP(m, "heal_tank_target", 85.0);
-        double const lethalTtd = TP(m, "disc_lethal_ttd", 3.0);
-        double const psTtd = TP(m, "disc_ps_ttd", 6.0);
         double const psHp = TP(m, "disc_ps_hp", 55.0);
         double const shieldHp = TP(m, "disc_shield_hp", 70.0);
         double const groupHp = TP(m, "group_heal_hp", 85.0);
@@ -14646,25 +14476,20 @@ namespace ai
         bool const tankPriority = std::any_of(list.begin(), list.end(),
             [](HealTgt const& h) { return h.priorityTank; });
         HealTgt const* const lethal = DiscMostLethal(list, tankPct);
-        double const lethalTtdNow = lethal ? DiscTtdSec(*lethal) : 1.0e9;
 
-        // ---- K1 预计致死：压制 → 盾 → 快速治疗（不是"只等 <35%"）----
-        //   判据 = 已低于救急线，或按当前受伤速率 TTD < `disc_lethal_ttd`(3s)。
-        //   ⚠️ 这里**不做角色排除**（旧骨架的 `role != 1` 会把"只奶坦克"的戒律牧的
-        //      痛苦压制整场关掉；压制恰恰是坦克高压期最该交的牌）。
-        if (lethal && (double(lethal->hpPct) < emergencyHp || lethalTtdNow < lethalTtd))
+        // K1: current HP below the emergency threshold; PS, shield, then Flash Heal.
+        if (lethal && double(lethal->hpPct) < emergencyHp)
         {
             HealTgt const& t = *lethal;
-            char const* const why = double(t.hpPct) < emergencyHp ? "hp<emergency" : "ttd<lethal";
-            // 1) 痛苦压制：高承伤 / 濒死都交，不只 <35%
+            char const* const why = "hp<emergency";
+            // 1) 痛苦压制：当前血量已低于救急线。
             if (cfg->emergencyA
-                && (double(t.hpPct) < emergencyHp || lethalTtdNow < psTtd)
                 && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
             {
                 if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
                 {
                     m->state = State::Emergency;
-                    DiscNote(s.bot, m, "k1-ps", &t, lethalTtdNow, why);
+                    DiscNote(s.bot, m, "k1-ps", &t, why);
                     return TickResult::Acted;
                 }
             }
@@ -14675,62 +14500,59 @@ namespace ai
             {
                 if (HealCastNamed(ai, m, s, cfg->shield, t, State::Emergency))
                 {
-                    DiscNote(s.bot, m, "k1-shield", &t, lethalTtdNow, "absorb-before-flash");
+                    DiscNote(s.bot, m, "k1-shield", &t, "absorb-before-flash");
                     return TickResult::Acted;
                 }
             }
             // 3) 快速治疗（1.5s，比强效先落地）
             if (cfg->flashHeal && HealCastNamed(ai, m, s, cfg->flashHeal, t, State::Emergency))
             {
-                DiscNote(s.bot, m, "k1-flash", &t, lethalTtdNow, why);
+                DiscNote(s.bot, m, "k1-flash", &t, why);
                 return TickResult::Acted;
             }
         }
 
-        // ---- K2 高承伤预判：坦克/队员"预计要被打穿"之前先交压制/盾 ----
-        //   判据 = 受伤速率 > 0 且 **预读落地血量**（hp - rate × 大治疗读条）< `disc_shield_hp`(70)。
-        //   坦克优先；压制只在"坦克 + 预计 < `disc_ps_hp`(55) + TTD < ps_ttd(6s)"时交（2 分钟 CD）。
+        // K2: current HP below the mitigation thresholds; tanks first.
         HealTgt const* risky = nullptr;
-        double riskyPredicted = 1.0e9;
+        double riskyHp = 1.0e9;
         for (HealTgt const& h : list)
         {
             if (!h.u || (tankPriority && !h.priorityTank)
-                || h.rate <= 0.5f || double(h.hpPct) >= tankPct)
+                || double(h.hpPct) >= tankPct)
                 continue;
-            double const predicted = DiscPredictedPct(ai, m, s, cfg, h);
-            if (predicted >= shieldHp)
+            double const currentHp = h.hpPct;
+            if (currentHp >= shieldHp)
                 continue;
             bool const better = !risky
                 || (h.tank && !risky->tank)
-                || (bool(h.tank) == bool(risky->tank) && predicted < riskyPredicted);
+                || (bool(h.tank) == bool(risky->tank) && currentHp < riskyHp);
             if (better)
             {
                 risky = &h;
-                riskyPredicted = predicted;
+                riskyHp = currentHp;
             }
         }
         if (risky)
         {
             HealTgt const& t = *risky;
-            double const ttd = DiscTtdSec(t);
-            if (t.tank && riskyPredicted < psHp && ttd < psTtd && cfg->emergencyA
+            if (t.tank && riskyHp < psHp && cfg->emergencyA
                 && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
             {
                 if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
                 {
                     m->state = State::Tank;
-                    DiscNote(s.bot, m, "k2-ps", &t, ttd, "tank-predicted<ps_hp");
+                    DiscNote(s.bot, m, "k2-ps", &t, "tank-hp<ps_hp");
                     return TickResult::Acted;
                 }
             }
             // 选择性盾：低蓝时不铺"非致死"的盾（省蓝），但 K1 的救命盾不受此限
-            if (cfg->shield && (!lowMana || riskyPredicted < emergencyHp)
+            if (cfg->shield && (!lowMana || riskyHp < emergencyHp)
                 && !DiscShieldBlocked(t.u)
                 && TargetAuraRemain(ai, s.bot, m, cfg->shield, t.u) <= 0)
             {
                 if (HealCastNamed(ai, m, s, cfg->shield, t, t.tank ? State::Tank : State::Raid))
                 {
-                    DiscNote(s.bot, m, "k2-shield", &t, ttd, "predicted<shield_hp");
+                    DiscNote(s.bot, m, "k2-shield", &t, "hp<shield_hp");
                     return TickResult::Acted;
                 }
             }
@@ -14759,11 +14581,11 @@ namespace ai
             if (self && ally
                 && double(self->hpPct) < bindingSelfHp
                 && double(ally->hpPct) < bindingAllyHp
-                && DiscTtdSec(*self) >= lethalTtd && DiscTtdSec(*ally) >= lethalTtd)
+                && self->hpPct >= emergencyHp && ally->hpPct >= emergencyHp)
             {
                 if (HealCastNamed(ai, m, s, cfg->linkHeal, *ally, State::Raid))
                 {
-                    DiscNote(s.bot, m, "k3-binding", ally, DiscTtdSec(*ally), "self+ally hurt");
+                    DiscNote(s.bot, m, "k3-binding", ally, "self+ally hurt");
                     return TickResult::Acted;
                 }
             }
@@ -14779,9 +14601,9 @@ namespace ai
             bool tankDying = false;
             for (HealTgt const& h : list)
             {
-                if (!h.u || !h.tank || h.rate <= 0.5f)
+                if (!h.u || !h.tank)
                     continue;
-                if (DiscPredictedPct(ai, m, s, cfg, h) < tankPct)
+                if (h.hpPct < tankPct)
                 {
                     tankDying = true;
                     break;
@@ -14800,14 +14622,14 @@ namespace ai
                 if (lowestHurt
                     && HealCastNamed(ai, m, s, cfg->groupHeal, *lowestHurt, State::Raid))
                 {
-                    DiscNote(s.bot, m, "k4-poh", lowestHurt, DiscTtdSec(*lowestHurt), "hurt>=need");
+                    DiscNote(s.bot, m, "k4-poh", lowestHurt, "hurt>=need");
                     return TickResult::Acted;
                 }
             }
         }
 
-        // ---- K5 愈合祷言：**持续中等承伤**（不是濒死救急）----
-        //   判据 = 正在掉血（rate>0.5）、血量在 (emergency_hp, `disc_pom_hp`(85))、目标身上没有
+        // ---- K5 愈合祷言：当前中等缺血（不是濒死救急）----
+        //   判据 = 血量在 (emergency_hp, `disc_pom_hp`(85))、目标身上没有
         //   愈合祷言、队伍里至少 2 个受伤目标（有弹跳机会）。它排在所有即时救急之后 ⇒
         //   绝不会在濒死那一刻抢盾/快速治疗。坦优先。
         if (cfg->pom && !lowMana && DiscHurtCount(list, pomHp) >= 2)
@@ -14815,7 +14637,7 @@ namespace ai
             HealTgt const* pomTgt = nullptr;
             for (HealTgt const& h : list)
             {
-                if (!h.u || (tankPriority && !h.priorityTank) || h.rate <= 0.5f)
+                if (!h.u || (tankPriority && !h.priorityTank))
                     continue;
                 if (double(h.hpPct) < emergencyHp || double(h.hpPct) >= pomHp)
                     continue;
@@ -14826,7 +14648,7 @@ namespace ai
             }
             if (pomTgt && HealCastNamed(ai, m, s, cfg->pom, *pomTgt, State::Raid))
             {
-                DiscNote(s.bot, m, "k5-pom", pomTgt, DiscTtdSec(*pomTgt), "sustained-damage");
+                DiscNote(s.bot, m, "k5-pom", pomTgt, "current-health-deficit");
                 return TickResult::Acted;
             }
         }
@@ -15064,25 +14886,9 @@ namespace ai
     //     · 优先级：三层花不断档 > 回春 > 愈合的 HoT；GCD 冲突时**先保花**。
     //   救急只有两张牌：swiftmend（兑现目标身上在跳的 HoT，留给血线还在往下走的目标）、
     //   自然迅捷 + 治疗之触（**必须切出树形态**，放完由 Prep 切回来）。
-    //   宁静 = 可预见的持续团队伤害窗口；激活给自己、约 15% 蓝就开（不要等见底）。
+    //   宁静按当前受伤人数触发；激活给自己、约 15% 蓝就开（不要等见底）。
     // ==========================================================================
-    static double HealIncomingHot(Unit* target, double seconds)
-    {
-        if (!target || seconds <= 0.0) return 0.0;
-        double heal = 0.0;
-        for (Aura* aura : target->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
-        {
-            Unit* caster = aura->GetCaster();
-            Modifier const* mod = aura->GetModifier();
-            if (!caster || !mod->periodictime || mod->m_amount <= 0) continue;
-            double const left = aura->GetAuraDuration() < 0 ? seconds
-                : std::min(seconds, double(aura->GetAuraDuration()) / 1000.0);
-            uint32 const amount = target->SpellHealingBonusTaken(caster, aura->GetSpellProto(),
-                aura->GetEffIndex(), uint32(mod->m_amount), DOT, aura->GetStackAmount());
-            heal += double(amount) * left * 1000.0 / double(mod->periodictime);
-        }
-        return heal;
-    }
+
 
     static bool HealEmergencyCooldown(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
         HealTgt const& patient, bool instantOnly = false)
@@ -15114,8 +14920,7 @@ namespace ai
             }
             return true;
         }
-        float const ttd = patient.rate > 0.5f ? float(patient.hp) / patient.rate : 1.0e9f;
-        if ((patient.hpPct >= TP(m, "hot_ns_hp", 20.0) && ttd >= 3.0f)
+        if (patient.hpPct >= TP(m, "hot_ns_hp", 20.0)
             || !Ready(bot, buff) || !Ready(bot, heal) || bot->HasGCD(entry)
             || Spell::CalculatePowerCost(entry, bot) > bot->GetPower(POWER_MANA)
             || !bot->IsWithinLOSInMap(patient.u, true)
@@ -15144,22 +14949,20 @@ namespace ai
     static void HealPrioritizeTanks(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
         std::vector<HealTgt>& patients)
     {
+        (void)cfg;
         if (!PlayerbotAI::IsHeal(s.bot)) return;
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);
         if (role == 2 || role == 3) return;
         double const targetPct = HealWithoutHealthThreshold(ai, s.bot)
             ? 100.0 : TP(m, "heal_tank_target", 85.0);
-        double const lead = double(CastMsWithMod(ai, m, s, cfg->bigHeal, 2500)) / 1000.0;
         for (HealTgt& h : patients)
         {
             if (!h.tank) continue;
-            double const predicted = 100.0 * (double(h.hp) - double(h.rate) * lead
-                + HealIncomingHot(h.u, lead)) / double(h.maxHp);
-            h.priorityTank = h.hpPct < targetPct || predicted < targetPct;
+            h.priorityTank = h.hpPct < targetPct;
         }
     }
 
-    static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct);
+    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct);
 
     static ai::dpsfsm::TickResult TickHealHot(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                                               std::vector<HealTgt> const& list, uint32 now)
@@ -15176,9 +14979,9 @@ namespace ai
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);
 
         // 最危险的目标（救急用）
-        float projectedPct;
-        HealTgt const* lowest = HealLowestProjected(list, projectedPct);
-        bool const emergency = lowest && projectedPct < emergencyHp;
+        float currentPct;
+        HealTgt const* lowest = HealLowestCurrent(list, currentPct);
+        bool const emergency = lowest && currentPct < emergencyHp;
 
         // ---- ① 激活（给自己，约 15% 就开；放在最前面：它是回蓝，不占治疗节奏）----
         if (!emergency && cfg->selfDraw && role != 3 && s.power < TP(m, "innervate_mana", 15.0)
@@ -15237,10 +15040,9 @@ namespace ai
         if (emergency)
         {
             HealTgt const& t = *lowest;
-            bool const falling = t.rate > 0.5f;
             // ③-a 迅捷治愈：**只在目标身上真有在跳的 HoT 时**可用（它消耗回春/愈合换瞬抬）；
-            //   留给"血线正在快速下降"的目标 —— 平稳掉血时留着它更值。
-            if (cfg->finisher && falling
+            //   当前血量已低于救急线，不再要求历史承伤速率。
+            if (cfg->finisher
                 && (TargetAuraRemain(ai, bot, m, "rejuvenation", t.u) > 0
                     || TargetAuraRemain(ai, bot, m, cfg->hotFill, t.u) > 0))
             {
@@ -15260,9 +15062,7 @@ namespace ai
                 return TickResult::Acted;
         }
 
-        // ---- ④ 第三层：填充（坦克回春/愈合续期 → 可预见团队伤害预铺）----
-        //   预铺判据 = 剩余时间 + 受伤速率：`预计落地血量 = hp - rate × hot_lead_sec`。
-        double const leadSec = TP(m, "hot_lead_sec", 3.0);
+        // ---- ④ 第三层：按当前缺口补坦克/团队 HoT，并检查剩余时间避免重复覆盖。----
         int const rejRefresh = int(TP(m, "renew_refresh_ms", 3000.0));
         int const regRefresh = int(TP(m, "regrowth_refresh_ms", 3000.0));
 
@@ -15273,9 +15073,7 @@ namespace ai
             {
                 if (!h.tank)
                     continue;
-                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec
-                    + HealIncomingHot(h.u, leadSec)) / double(h.maxHp ? h.maxHp : 1);
-                bool const want = (h.hpPct < tankPct) || (h.rate > 0.5f && predictedPct < tankPct);
+                bool const want = h.hpPct < tankPct;
                 if (!want)
                     break;
                 if (cfg->renew && !lowMana
@@ -15290,7 +15088,7 @@ namespace ai
                 {
                     int32 theory = 0;
                     uint32 const id = HealPickRank(ai, m, h.u, cfg->hotFill,
-                        std::max(1, int32(double(h.maxHp - h.hp) + h.rate * leadSec)),
+                        std::max(1, int32(h.maxHp - h.hp)),
                         TP(m, "rank_safety", 1.0), &theory);
                     if (id && HealCastId(ai, m, s, id, cfg->hotFill, h.u))
                     {
@@ -15313,14 +15111,14 @@ namespace ai
             }
         }
 
-        // 团队：预铺（不是反应）—— 按"剩余时间 + 受伤速率"决定先给谁挂 HoT
+        // 团队：按当前血量从低到高补 HoT。
         if (role != 1 && !lowMana)
         {
             std::vector<HealTgt> sorted(list);
             std::sort(sorted.begin(), sorted.end(),
                 [](HealTgt const& a, HealTgt const& b) { return a.hpPct < b.hpPct; });
 
-            // 宁静：可预见的**持续**团队伤害窗口内提前引导（受伤人数够多 + 有速率才开）
+            // 宁静：当前受伤人数达到配置门槛时引导。
             if (cfg->groupChannel)
             {
                 int const need = int(TP(m, "tranq_count", 4.0));
@@ -15339,10 +15137,8 @@ namespace ai
 
             for (HealTgt const& h : sorted)
             {
-                double const predictedPct = 100.0 * (double(h.hp) - double(h.rate) * leadSec
-                    + HealIncomingHot(h.u, leadSec)) / double(h.maxHp ? h.maxHp : 1);
-                // 预铺：预计会更低就先铺；HoT 剩余还够就等（不重复铺同一条 HoT）
-                if (predictedPct >= raidPct && h.hpPct >= raidPct)
+                // 当前血量达到目标就跳过；不重复覆盖剩余时间充足的 HoT。
+                if (h.hpPct >= raidPct)
                     continue;
                 if (cfg->renew && TargetAuraRemain(ai, bot, m, cfg->renew, h.u) < rejRefresh)
                 {
@@ -15353,7 +15149,7 @@ namespace ai
                 {
                     int32 theory = 0;
                     uint32 const id = HealPickRank(ai, m, h.u, cfg->hotFill,
-                        std::max(1, int32(double(h.maxHp - h.hp) + h.rate * leadSec)),
+                        std::max(1, int32(h.maxHp - h.hp)),
                         TP(m, "rank_safety", 1.0), &theory);
                     if (id && HealCastId(ai, m, s, id, cfg->hotFill, h.u))
                     {
@@ -15400,16 +15196,14 @@ namespace ai
         if (!cur || !cur->m_spellInfo || !PlayerbotAI::IsHealSpell(cur->m_spellInfo)
             || cur->getState() != SPELL_STATE_CASTING) return false;
         if (cur->GetCastTime() <= 0 || !cur->GetCastedTime() || cur->GetCastedTime() > 500) return false;
-        std::vector<std::pair<Unit*, float>> rates;
-        for (HealTgt const& h : patients)
-            if (h.u) rates.emplace_back(h.u, std::max(0.0f, h.rate));
-        auto const estimate = ai::healcast::Estimate(s.bot, cur, cur->GetCastedTime(), rates);
+        (void)patients;
+        auto const estimate = ai::healcast::Estimate(s.bot, cur);
         ai::dpsfsm::policy::DirectHealCancelInput in;
         // A group heal is one decision only after summing all native recipients.
         in.singleTargetDirect = estimate.supported;
         in.remainingMs = cur->GetCastedTime();
         in.expectedHeal = estimate.raw;
-        in.projectedDeficit = estimate.effective;
+        in.currentDeficit = estimate.effective;
         if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
         uint32 const cancelledId = cur->m_spellInfo->Id;
         s.bot->InterruptSpell(CURRENT_GENERIC_SPELL);
@@ -15467,25 +15261,23 @@ namespace ai
         CurrentSpellTypes slot = CURRENT_GENERIC_SPELL;
         if (!current) { current = s.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL); slot = CURRENT_CHANNELED_SPELL; }
         if (!current || !current->m_spellInfo || !current->CanBeInterrupted() || current->GetCastedTime() <= 250) return false;
-        float currentTtd = 1.0e9f;
+        float currentHp = 100.0f;
         bool healingTank = false;
         for (HealTgt const& patient : patients)
             if (HealCastCovers(s.bot, current, patient.u))
             {
-                healingTank = healingTank || (patient.tank && (patient.hp < patient.maxHp || patient.rate > 0.5f));
-                if (patient.rate > 0.5f)
-                    currentTtd = std::min(currentTtd, float(patient.hp) * 1000.0f / patient.rate);
+                healingTank = healingTank || (patient.tank && patient.hp < patient.maxHp);
+                currentHp = std::min(currentHp, patient.hpPct);
             }
         HealTgt const* selected = nullptr;
         char const* selectedSpell = nullptr;
-        float bestTtd = 1.0e9f;
+        float bestHp = 100.0f;
         uint32 const remaining = current->GetCastedTime();
         for (HealTgt const& patient : patients)
         {
-            if (patient.hpPct >= TP(m, "emergency_hp", 35.0) || patient.rate <= 0.5f
+            if (patient.hpPct >= TP(m, "emergency_hp", 35.0)
                 || (healingTank && !patient.tank)
                 || HealCastCovers(s.bot, current, patient.u)) continue;
-            float const ttd = float(patient.hp) * 1000.0f / patient.rate;
             for (char const* name : { cfg->shield, cfg->flashHeal, cfg->instantHeal, cfg->finisher,
                 cfg->bigCdHeal, cfg->filler, cfg->hotFill, cfg->bigHeal })
             {
@@ -15500,14 +15292,13 @@ namespace ai
                 in.replacementReady = true;
                 in.patientHpPct = patient.hpPct;
                 in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
-                in.patientTtdMs = ttd;
-                in.currentTargetTtdMs = currentTtd;
+                in.currentTargetHpPct = currentHp;
                 in.remainingMs = remaining;
                 in.replacementMs = GetSpellCastTime(entry, s.bot, &probe);
                 if (policy::ShouldRescueOther(in) && (!selected
                     || (patient.priorityTank && !selected->priorityTank)
-                    || (patient.priorityTank == selected->priorityTank && ttd < bestTtd)))
-                { selected = &patient; selectedSpell = name; bestTtd = ttd; }
+                    || (patient.priorityTank == selected->priorityTank && patient.hpPct < bestHp)))
+                { selected = &patient; selectedSpell = name; bestHp = patient.hpPct; }
             }
         }
         if (!selected) return false;
@@ -15516,8 +15307,8 @@ namespace ai
         m->healPending.active = m->healPending.opening = false;
         s.casting = false;
         bool const acted = HealCastNamed(ai, m, s, selectedSpell, *selected, State::Emergency);
-        sLog.outError("[DPSFSM-HEAL-RESCUE] bot=%s previous=%u remaining=%u target=%u hp=%.1f ttd=%.0f replacement=%s result=%u",
-            s.bot->GetName(), previous, remaining, selected->u->GetGUIDLow(), selected->hpPct, bestTtd, selectedSpell, uint32(acted));
+        sLog.outError("[DPSFSM-HEAL-RESCUE] bot=%s previous=%u remaining=%u target=%u hp=%.1f replacement=%s result=%u",
+            s.bot->GetName(), previous, remaining, selected->u->GetGUIDLow(), selected->hpPct, selectedSpell, uint32(acted));
         return true; // Cancellation itself owns this tick even if the native start raced.
     }
 
@@ -15528,17 +15319,15 @@ namespace ai
         if (!current) current = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         if (!current || !current->m_spellInfo) return true;
         bool healing = false, healingTank = false;
-        float currentTtd = 1.0e9f;
+        float currentHp = 100.0f;
         for (HealTgt const& covered : patients)
             if (HealCastCovers(bot, current, covered.u))
             {
                 healing = true;
-                healingTank = healingTank || (covered.tank && (covered.hp < covered.maxHp || covered.rate > 0.5f));
-                if (covered.rate > 0.5f)
-                    currentTtd = std::min(currentTtd, float(covered.hp) * 1000.0f / covered.rate);
+                healingTank = healingTank || (covered.tank && covered.hp < covered.maxHp);
+                currentHp = std::min(currentHp, covered.hpPct);
             }
         if (!healing) return true; // An offensive cast may still yield to rescue.
-        float const ttd = patient.rate > 0.5f ? float(patient.hp) * 1000.0f / patient.rate : 1.0e9f;
         uint32 const remaining = current->GetCastedTime();
         bool const same = HealCastCovers(bot, current, patient.u);
         policy::RescueInput in;
@@ -15547,22 +15336,22 @@ namespace ai
         in.replacementReady = true; // Native readiness is checked by the caller.
         in.patientHpPct = patient.hpPct;
         in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
-        in.patientTtdMs = ttd;
-        in.currentTargetTtdMs = currentTtd;
+        in.currentTargetHpPct = currentHp;
         in.remainingMs = remaining;
         bool const allowed = !(healingTank && !patient.tank) && (same
-            ? (in.interruptible && remaining > 250 && ttd > 150 && ttd <= float(remaining + 150))
+            ? (in.interruptible && remaining > 250 && patient.hpPct < in.emergencyHpPct
+                && !IsChanneledSpell(current->m_spellInfo))
             : policy::ShouldRescueOther(in));
         uint32 const now = HealSafeNow();
         if (std::getenv("BOT_KARA_AUDIT") && (!m->healPreemptNoteAt
             || WorldTimer::getMSTimeDiff(m->healPreemptNoteAt, now) >= 1000))
         {
             m->healPreemptNoteAt = now;
-            sLog.outError("[DPSFSM-HEAL-PREEMPT] healer=%s previous=%u previousTarget=%u remaining=%u healingTank=%u candidate=%u pet=%u same=%u ttd=%.0f currentTtd=%.0f allowed=%u",
+            sLog.outError("[DPSFSM-HEAL-PREEMPT] healer=%s previous=%u previousTarget=%u remaining=%u healingTank=%u candidate=%u pet=%u same=%u hp=%.1f currentHp=%.1f allowed=%u",
                 bot->GetName(), current->m_spellInfo->Id,
                 current->m_targets.getUnitTarget() ? current->m_targets.getUnitTarget()->GetGUIDLow() : 0,
                 remaining, uint32(healingTank),
-                patient.u->GetGUIDLow(), uint32(!patient.u->IsPlayer()), uint32(same), ttd, currentTtd, uint32(allowed));
+                patient.u->GetGUIDLow(), uint32(!patient.u->IsPlayer()), uint32(same), patient.hpPct, currentHp, uint32(allowed));
         }
         (void)ai;
         return allowed;
@@ -15588,21 +15377,16 @@ namespace ai
         return HealCancelRedundantCast(ai, m, s, cfg, patients);
     }
 
-    static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct)
+    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct)
     {
         HealTgt const* lowest = nullptr;
-        projectedPct = 101.0f;
+        currentPct = 101.0f;
         for (HealTgt const& h : list)
         {
-            uint32 const maxHp = h.u->GetMaxHealth();
-            // Reserve the same 1.5-second maintenance GCD as the healer planner.
-            float const projected = h.hpPct - (maxHp ? h.rate * 150.0f / float(maxHp) : 0.0f);
+            if (!h.u) continue;
             if (!lowest || (h.priorityTank && !lowest->priorityTank)
-                || (h.priorityTank == lowest->priorityTank && projected < projectedPct))
-            {
-                lowest = &h;
-                projectedPct = projected;
-            }
+                || (h.priorityTank == lowest->priorityTank && h.hpPct < currentPct))
+            { lowest = &h; currentPct = h.hpPct; }
         }
         return lowest;
     }
@@ -15661,14 +15445,10 @@ namespace ai
     {
         encountertactics::Rule rule;
         if (s.casting || !encountertactics::Enemy(s.bot,&rule) || rule.healFloor <= 0) return false;
-        float projected;
-        HealTgt const* patient = HealLowestProjected(list,projected);
+        float currentPct;
+        HealTgt const* patient = HealLowestCurrent(list,currentPct);
         // Keep native emergency cooldown selection for genuinely critical cases.
-        if (!patient || projected < TP(m,"emergency_hp",35.0) || projected >= rule.healFloor
-            || (patient->rate > 0.5f && float(patient->hp)/patient->rate < 3.0f)) return false;
-        if (cfg->disc)
-            for (HealTgt const& h : list)
-                if (DiscTtdSec(h) < TP(m,"disc_ps_ttd",6.0)) return false;
+        if (!patient || currentPct < TP(m,"emergency_hp",35.0) || currentPct >= rule.healFloor) return false;
         char const* fast = cfg->hotModel ? cfg->hotFill : cfg->flashHeal;
         if (fast && HealCastNamed(ai,m,s,fast,*patient,State::Raid)) return true;
         return HealOneTarget(ai,m,s,cfg,*patient,rule.healFloor,TP(m,"heal_cap",90.0),false,State::Raid);
@@ -15730,9 +15510,9 @@ namespace ai
 
         if (s.bot->getClass() == CLASS_PRIEST && !s.casting && s.power <= 40.0f)
         {
-            float projectedPct;
-            HealTgt const* patient = HealLowestProjected(list, projectedPct);
-            if ((!patient || projectedPct >= TP(m, "emergency_hp", 35.0))
+            float currentPct;
+            HealTgt const* patient = HealLowestCurrent(list, currentPct);
+            if ((!patient || currentPct >= TP(m, "emergency_hp", 35.0))
                 && TryPriestShadowfiend(ai, m, s))
                 return TickResult::Acted;
         }
@@ -15786,9 +15566,9 @@ namespace ai
         if (s.casting)
             return HoldWait(m, "healing");
 
-        float lowestProjectedPct;
-        HealTgt const* lowest = HealLowestProjected(list, lowestProjectedPct);
-        bool const emergencyPending = lowest && lowestProjectedPct < emergencyHp;
+        float lowestCurrentPct;
+        HealTgt const* lowest = HealLowestCurrent(list, lowestCurrentPct);
+        bool const emergencyPending = lowest && lowestCurrentPct < emergencyHp;
 
         // Direct-heal specs get an immediate emergency action before dispel or upkeep.
         if (!cfg->hotModel && emergencyPending)
@@ -15884,8 +15664,7 @@ namespace ai
                 //   强效前面（对 HoT 模型合理），戒律牧没有 HoT 收益，压力期先续 HoT 会把
                 //   最该补的那一手延后一个 GCD。`HealOneTarget` 自己判 needNow，不紧急时返回
                 //   false，下面 renew 的判据完全不变。
-                if (disc && h.rate > 0.5f
-                    && DiscPredictedPct(ai, m, s, cfg, h) < tankPct
+                if (disc && h.hpPct < tankPct
                     && HealOneTarget(ai, m, s, cfg, h, tankPct, goalPct, lowMana, State::Tank))
                     return TickResult::Acted;
                 // renew 常驻：剩余 < `renew_refresh_ms` 才续（别每 tick 重挂）
@@ -15973,14 +15752,14 @@ namespace ai
             {
                 if (!h.tank) continue;
                 if (!emergencyPending && cfg->hwStack && TP(m, "hw_stack_enabled", 1.0) >= 1.0
-                    && !lowMana && (h.hpPct < 95.0f || h.rate > 0.5f))
+                    && !lowMana && h.hpPct < 95.0f)
                 {
                     int const wantSt = int(TP(m, "hw_stack_max", 3.0));
                     int const stacks = HealHealingWayStacks(h.u);
                     if (stacks < wantSt)
                     {
                         uint32 const hwId = HealPickRank(ai, m, h.u, cfg->bigHeal,
-                            std::max(1, int32(double(h.maxHp - h.hp) + h.rate * 2.5)),
+                            std::max(1, int32(h.maxHp - h.hp)),
                             TP(m, "rank_safety", 1.0), nullptr);
                         int const castMs = CastMsWithMod(ai, m, s, cfg->bigHeal, 2500);
                         if (hwId && HealCastId(ai, m, s, hwId, cfg->bigHeal, h.u))
@@ -20031,11 +19810,11 @@ namespace ai
         s.bot = bot;
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
-        float projectedPct;
+        float currentPct;
         encountertactics::Rule rule;
         float const floor = encountertactics::Enemy(bot,&rule) ? rule.healFloor : 0.0f;
-        return HealLowestProjected(list, projectedPct)
-            && projectedPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
+        return HealLowestCurrent(list, currentPct)
+            && currentPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
     }
 
     bool OwnsMaintenance(PlayerbotAI* ai)
@@ -21411,9 +21190,9 @@ namespace ai
                 || h.u->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) <= -100
                 || (!canTry(fast, h) && !canTry(large, h));
         }), patients.end());
-        float projectedPct;
-        HealTgt const* patient = HealLowestProjected(patients, projectedPct);
-        if (!patient || projectedPct >= TP(m, "emergency_hp", 35.0)) return false;
+        float currentPct;
+        HealTgt const* patient = HealLowestCurrent(patients, currentPct);
+        if (!patient || currentPct >= TP(m, "emergency_hp", 35.0)) return false;
 
         // Preserve friendly casts; interrupt only a voluntary hostile cast for rescue.
         for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
@@ -21441,8 +21220,8 @@ namespace ai
         for (char const* name : { fast, large })
             if (canTry(name, *patient) && HealCastNamed(ai, m, s, name, *patient, State::Emergency))
             {
-                sLog.outDetail("[DPSFSM-HYBRID-HEAL] %s target=%s spell=%s hp=%.1f projected=%.1f",
-                    bot->GetName(), patient->u->GetName(), name, patient->hpPct, projectedPct);
+                sLog.outDetail("[DPSFSM-HYBRID-HEAL] %s target=%s spell=%s hp=%.1f selectedHp=%.1f",
+                    bot->GetName(), patient->u->GetName(), name, patient->hpPct, currentPct);
                 return true;
             }
         return m->castThisTick || ai->SkillIssuedThisTick();
@@ -21493,15 +21272,26 @@ namespace ai
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
+        std::vector<Unit*> meleeThreats;
+        for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
+            if (meleeescape::ThreatensHealer(bot, enemy)) meleeThreats.push_back(enemy);
+        auto allowed = [&](float px, float py, float pz)
+        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}); };
         float x, y, z;
-        if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z, false, true)) return false;
+        if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z,
+            false, true, false, false, false, allowed)) return false;
         float const mx = x-bot->GetPositionX(), my = y-bot->GetPositionY(), mz = z-bot->GetPositionZ();
         if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
         float const tx = x - tank->GetPositionX(), ty = y - tank->GetPositionY(), tz = z - tank->GetPositionZ();
         if (tx * tx + ty * ty + tz * tz > range * range) return false;
 
-        if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
-        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        if (!meleeescape::ClearAt(bot, meleeThreats, {x,y,z})) return false;
+        std::vector<pullback::Point> checked;
+        if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return false;
+        std::vector<G3D::Vector3> path;
+        for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+        if (!meleeescape::RouteClear(bot, meleeThreats, path)) return false;
+        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         return true;
     }
 
@@ -21605,9 +21395,9 @@ namespace ai
             HealCollectTargets(ai, m, support, patients, true);
             std::vector<HealTgt> const allPatients = patients;
             HealPrioritizeTanks(ai, m, support, cfg, patients);
-            float projected;
-            HealTgt const* patient = HealLowestProjected(patients, projected);
-            if (patient && projected < TP(m, "emergency_hp", 35.0)
+            float currentPct;
+            HealTgt const* patient = HealLowestCurrent(patients, currentPct);
+            if (patient && currentPct < TP(m, "emergency_hp", 35.0)
                 && HealInstantMayPreempt(ai, m, bot, *patient, allPatients))
             {
                 if (HealEmergencyCooldown(ai, m, support, cfg, *patient, true)) return true;

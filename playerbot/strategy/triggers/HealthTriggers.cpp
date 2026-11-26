@@ -13,7 +13,9 @@ float HealthInRangeTrigger::GetValue()
 bool HealthInRangeTrigger::IsActive()
 {
     bool healthCheck = false;
-    if (ai->HasStrategy("preheal", BotState::BOT_STATE_COMBAT))
+    // Healing targets always use current HP, including a healer healing itself.
+    if (GetTargetName() != "party member to heal" && !PlayerbotAI::IsHeal(bot)
+        && ai->HasStrategy("preheal", BotState::BOT_STATE_COMBAT))
     {
         Unit* target = GetTarget();
         if (target)

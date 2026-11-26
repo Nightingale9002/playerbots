@@ -184,11 +184,11 @@ int main()
     using ai::healcast::Estimate;
     Player bot, patient; patient.health = 960;
     SpellEntry direct = Direct(); Spell cast(&bot,&direct,&patient);
-    auto e = Estimate(&bot,&cast,500,{{&patient,40.0f}});
-    Check(e.supported && Near(e.raw,100) && Near(e.effective,60), "remaining-time injury adds to actual deficit");
+    auto e = Estimate(&bot,&cast);
+    Check(e.supported && Near(e.raw,100) && Near(e.effective,40), "only the current deficit counts, without incoming damage");
     Check(bot.nonPreviewMods == 0, "all estimator spellmod applications are previews");
     patient.takenMultiplier = 0.5f; bot.doneMultiplier = 2.0f;
-    e = Estimate(&bot,&cast,500,{});
+    e = Estimate(&bot,&cast);
     Check(Near(e.raw,100) && Near(e.effective,40), "done and target-specific taken bonuses are applied");
     bot.doneMultiplier = patient.takenMultiplier = 1.0f;
     direct.EffectBaseDice[0]=1; direct.EffectDieSides[0]=11;
@@ -208,10 +208,10 @@ int main()
     binding.EffectImplicitTargetA[1]=TARGET_UNIT_CASTER;
     Spell link(&bot,&binding,&patient); link.m_currentBasePoints[1]=200;
     patient.health=900; bot.health=1000;
-    e=Estimate(&bot,&link,500,{});
+    e=Estimate(&bot,&link);
     Check(e.supported && Near(e.raw,300) && Near(e.effective,100), "binding heal includes full caster and injured ally independently");
     link.m_targets.unit=&bot; bot.health=850;
-    e=Estimate(&bot,&link,500,{});
+    e=Estimate(&bot,&link);
     Check(Near(e.raw,300) && Near(e.effective,150), "multiple effects on one patient share one health deficit");
 
     Player ally, otherSubgroup, far; Pet pet;
@@ -220,24 +220,24 @@ int main()
     bot.health=1000; patient.health=900; ally.health=1000; pet.health=950;
     SpellEntry prayer=Direct(TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE);
     prayer.EffectRadiusIndex[0]=1; Spell aoe(&bot,&prayer,&patient);
-    e=Estimate(&bot,&aoe,500,{});
+    e=Estimate(&bot,&aoe);
     Check(e.supported && Near(e.raw,400) && Near(e.effective,150), "party heal uses caster subgroup, pets, full members and caster-centred radius");
     ally.health=900; pet.health=1000;
-    e=Estimate(&bot,&aoe,500,{});
+    e=Estimate(&bot,&aoe);
     ai::dpsfsm::policy::DirectHealCancelInput groupInput;
     groupInput.singleTargetDirect=true; groupInput.remainingMs=500;
-    groupInput.expectedHeal=e.raw; groupInput.projectedDeficit=e.effective;
+    groupInput.expectedHeal=e.raw; groupInput.currentDeficit=e.effective;
     Check(Near(e.raw,400) && Near(e.effective,200)
         && !ai::dpsfsm::policy::ShouldCancelDirectHeal(groupInput), "multiple injured party members at exactly 50 percent retain the cast");
-    patient.health=901; e=Estimate(&bot,&aoe,500,{});
-    groupInput.projectedDeficit=e.effective;
+    patient.health=901; e=Estimate(&bot,&aoe);
+    groupInput.currentDeficit=e.effective;
     Check(Near(e.effective,199) && ai::dpsfsm::policy::ShouldCancelDirectHeal(groupInput), "aggregate party healing below 50 percent cancels");
     patient.health=900; ally.health=1000; pet.health=950;
     bot.radiusBonus=1;
-    e=Estimate(&bot,&aoe,500,{});
+    e=Estimate(&bot,&aoe);
     Check(Near(e.raw,500), "radius spellmod includes a member on its new boundary");
     bot.radiusBonus=0; bot.moving=true;
-    Check(Near(Estimate(&bot,&aoe,500,{}).raw,500), "moving caster uses the core AOE leeway");
+    Check(Near(Estimate(&bot,&aoe).raw,500), "moving caster uses the core AOE leeway");
     bot.moving=false;
 
     // A low-health chain candidate out of hop range must not hide a reachable one.
@@ -250,47 +250,47 @@ int main()
     SpellEntry chain=Direct(TARGET_UNIT_FRIEND_CHAIN_HEAL);
     chain.EffectChainTarget[0]=3; chain.DmgMultiplier[0]=0.5f;
     Spell bounce(&bot,&chain,&primary);
-    e=Estimate(&bot,&bounce,500,{});
+    e=Estimate(&bot,&bounce);
     Check(e.supported && Near(e.raw,175) && Near(e.effective,175), "chain walks reachable low-HP targets with 1,1/2,1/4 weights and group filtering");
     last.noLos=true;
-    e=Estimate(&bot,&bounce,500,{});
+    e=Estimate(&bot,&bounce);
     Check(Near(e.raw,150), "chain LOS failure prevents the third hop");
     last.noLos=false; next.valid=false;
-    e=Estimate(&bot,&bounce,500,{});
+    e=Estimate(&bot,&bounce);
     Check(Near(e.raw,125), "post-selection target failure retains attenuation and does not retarget");
     next.valid=true;
     primary.group=nullptr; stranger.group=nullptr;
     worldUnits={&primary,&stranger};
-    e=Estimate(&bot,&bounce,500,{});
+    e=Estimate(&bot,&bounce);
     Check(Near(e.raw,150), "ungrouped primary uses the core assistable-world candidate path");
 
     SpellEntry regrowth=Direct(); regrowth.Effect[1]=SPELL_EFFECT_APPLY_AURA;
     regrowth.EffectApplyAuraName[1]=SPELL_AURA_PERIODIC_HEAL;
     Spell hot(&bot,&regrowth,&patient);
-    e=Estimate(&bot,&hot,500,{});
+    e=Estimate(&bot,&hot);
     Check(e.supported && Near(e.raw,100), "Regrowth only includes its direct effect");
     regrowth.Effect[0]=0;
-    Check(!Estimate(&bot,&hot,500,{}).supported, "pure HoT has no cancellable direct estimate");
+    Check(!Estimate(&bot,&hot).supported, "pure HoT has no cancellable direct estimate");
     regrowth=Direct(); regrowth.channel=true;
-    Check(!Estimate(&bot,&hot,500,{}).supported, "channeled healing is excluded");
+    Check(!Estimate(&bot,&hot).supported, "channeled healing is excluded");
     regrowth.channel=false; hot.script=true;
-    Check(!Estimate(&bot,&hot,500,{}).supported, "scripted casts retain their own semantics");
+    Check(!Estimate(&bot,&hot).supported, "scripted casts retain their own semantics");
     hot.script=false;
     SpellModifier finite{true,SPELLMOD_DAMAGE}; Aura aura{&finite}; bot.modifiers={&aura};
     int const before=bot.bonusCalls;
-    Check(!Estimate(&bot,&hot,500,{}).supported && bot.bonusCalls==before, "finite healing buffs never reach a consuming bonus API");
+    Check(!Estimate(&bot,&hot).supported && bot.bonusCalls==before, "finite healing buffs never reach a consuming bonus API");
     finite.op=SPELLMOD_COST;
-    Check(Estimate(&bot,&hot,500,{}).supported, "finite cost-only buffs do not disable the pure healing observation");
+    Check(Estimate(&bot,&hot).supported, "finite cost-only buffs do not disable the pure healing observation");
     bot.modifiers.clear(); bot.group=nullptr;
 
     // Feed actual estimated values to the production policy for the strict 50% edge.
     patient.health=951; cast.m_targets.unit=&patient;
     for (uint32 deficit : {49u,50u,51u})
     {
-        patient.health=1000-deficit; e=Estimate(&bot,&cast,500,{});
+        patient.health=1000-deficit; e=Estimate(&bot,&cast);
         ai::dpsfsm::policy::DirectHealCancelInput input;
         input.singleTargetDirect=true; input.remainingMs=500; input.targetHpPct=99;
-        input.expectedHeal=e.raw; input.projectedDeficit=e.effective; input.minEffectiveFraction=0.5f;
+        input.expectedHeal=e.raw; input.currentDeficit=e.effective; input.minEffectiveFraction=0.5f;
         Check(ai::dpsfsm::policy::ShouldCancelDirectHeal(input)==(deficit<50), "strictly over 50 percent overheal cancels; equality stays");
     }
     Check(bot.nonPreviewMods==0, "all target models preserve spellmod preview mode");

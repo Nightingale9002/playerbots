@@ -23,6 +23,36 @@ namespace ai::meleeescape
             && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true);
     }
 
+    inline bool ThreatensHealer(Player* bot, Unit* enemy)
+    {
+        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+            && sServerFacade.IsHostileTo(bot, enemy) && partypos::EngagedByParty(bot, enemy)
+            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true);
+    }
+
+    inline Unit* HealingAnchor(Player* bot)
+    {
+        if (!PlayerbotAI::IsHeal(bot)) return nullptr;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member != bot && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                    && PlayerbotAI::IsTank(member)) return member;
+            }
+        return nullptr;
+    }
+
+    inline bool HealingPositionUsable(Player* bot, Unit* anchor, G3D::Vector3 const& point)
+    {
+        if (!anchor) return true;
+        float const dx=point.x-anchor->GetPositionX(), dy=point.y-anchor->GetPositionY();
+        float const dz=point.z-anchor->GetPositionZ();
+        float const range=partypos::UsableCombatRange(bot,anchor,partypos::ROLE_HEALER);
+        return dx*dx+dy*dy+dz*dz <= range*range
+            && partypos::SlotHasLosTo(anchor,bot->GetMap(),point.x,point.y,point.z);
+    }
+
     inline float Radius(Player* bot, Unit* enemy)
     {
         // Match Unit::GetDistance's default bounding-radius distance.
@@ -79,6 +109,10 @@ namespace ai::meleeescape
             || (!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot)))
         { Release(bot, state); return false; }
 
+        bool const healer = PlayerbotAI::IsHeal(bot);
+        if (healer && partypos::MechanicOwnsPosition(bot))
+        { Release(bot, state); return false; }
+        Unit* anchor = HealingAnchor(bot);
         std::vector<Unit*> threats;
         Unit* closest = nullptr;
         float distance = Clearance;
@@ -89,6 +123,16 @@ namespace ai::meleeescape
                 float const gap = bot->GetDistance(enemy);
                 if (gap < distance) { distance = gap; closest = enemy; }
             }
+        // A melee enemy can kick a nearby healer while its live victim is the tank.
+        // Only already-engaged enemies count; idle packs never drive this movement.
+        if (healer)
+            for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
+                if (ThreatensHealer(bot, enemy))
+                {
+                    if (std::find(threats.begin(), threats.end(), enemy) == threats.end()) threats.push_back(enemy);
+                    float const gap = bot->GetDistance(enemy);
+                    if (gap < distance) { distance = gap; closest = enemy; }
+                }
         if (!closest) { Release(bot, state); return false; }
         if (!ai->CanMove()) { Release(bot, state); return false; }
 
@@ -105,7 +149,7 @@ namespace ai::meleeescape
             {
                 std::vector<G3D::Vector3> path;
                 for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-                if (RouteClear(bot, threats, path))
+                if (RouteClear(bot, threats, path) && HealingPositionUsable(bot, anchor, path.back()))
                 {
                     bot->InterruptNonMeleeSpells(false);
                     // Execute the path just checked, rather than assuming that a
@@ -131,7 +175,7 @@ namespace ai::meleeescape
                 float const y = bot->GetPositionY()+step*std::sin(angle);
                 float z;
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ(),x,y,z)
-                    || !ClearAt(bot, threats, {x,y,z})) continue;
+                    || !ClearAt(bot, threats, {x,y,z}) || !HealingPositionUsable(bot, anchor, {x,y,z})) continue;
                 std::vector<pullback::Point> checked;
                 if (!pullback::MoveAllowed(bot,x,y,z,&checked) || checked.size()<2) continue;
                 std::vector<G3D::Vector3> path;

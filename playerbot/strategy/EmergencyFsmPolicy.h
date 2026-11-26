@@ -99,22 +99,20 @@ namespace ai { namespace dpsfsm { namespace policy
         bool replacementReady = false;
         float patientHpPct = 100.0f;
         float emergencyHpPct = 35.0f;
-        float patientTtdMs = 1.0e9f;
-        float currentTargetTtdMs = 1.0e9f;
+        float currentTargetHpPct = 100.0f;
         unsigned remainingMs = 0;
         unsigned replacementMs = 0;
         unsigned gcdRemainingMs = 0;
     };
 
-    // Switch only when the current cast cannot land before the other patient
-    // dies, and an available replacement can. Retain a more endangered patient.
+    // Rescue a currently critical, lower-health patient only when the ready
+    // replacement arrives sooner than finishing the useful cast already in flight.
     inline bool ShouldRescueOther(RescueInput const& in)
     {
         unsigned const arrival = in.gcdRemainingMs + in.replacementMs + 150;
         return in.differentTarget && in.interruptible && in.replacementReady
             && in.remainingMs > 250 && in.patientHpPct < in.emergencyHpPct
-            && in.patientTtdMs <= float(in.remainingMs + in.replacementMs + 150)
-            && in.patientTtdMs > float(arrival)
-            && in.currentTargetTtdMs > in.patientTtdMs;
+            && arrival < in.remainingMs
+            && in.currentTargetHpPct > in.patientHpPct;
     }
 }}}

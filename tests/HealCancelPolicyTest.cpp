@@ -11,14 +11,14 @@ int main()
     in.singleTargetDirect = true;
     in.remainingMs = 500;
     in.expectedHeal = 10000;
-    in.projectedDeficit = 4999;
+    in.currentDeficit = 4999;
     in.targetHpPct = 50; // No former 95% gate: a big heal can over-heal an injured target.
     check(ShouldCancelDirectHeal(in));
-    in.projectedDeficit = 5000;
+    in.currentDeficit = 5000;
     check(!ShouldCancelDirectHeal(in)); // Exactly 50% is allowed.
-    in.projectedDeficit = 5001;
+    in.currentDeficit = 5001;
     check(!ShouldCancelDirectHeal(in));
-    in.projectedDeficit = 0;
+    in.currentDeficit = 0;
     in.remainingMs = 501;
     check(!ShouldCancelDirectHeal(in));
     in.remainingMs = 1;

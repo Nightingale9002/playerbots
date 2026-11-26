@@ -125,7 +125,7 @@ namespace ai
                 uint32_t remainingMs = 0;
                 uint32_t cancelWindowMs = 500;
                 float targetHpPct = 100.0f;
-                float projectedDeficit = 0.0f;
+                float currentDeficit = 0.0f;
                 float expectedHeal = 0.0f;
                 float minEffectiveFraction = 0.5f;
             };
@@ -135,7 +135,7 @@ namespace ai
                 return in.singleTargetDirect && !in.imminentDamage
                     && in.remainingMs > 0 && in.remainingMs <= in.cancelWindowMs
                     && in.expectedHeal > 0.0f
-                    && in.projectedDeficit < in.expectedHeal * in.minEffectiveFraction;
+                    && in.currentDeficit < in.expectedHeal * in.minEffectiveFraction;
             }
 
             // Heal rate is computed from a monotonic damage counter, never from a

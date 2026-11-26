@@ -113,11 +113,7 @@ ObjectGuid PartyMemberToHeal::Calculate()
             if (player->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) <= -100)
                 continue;
 
-            uint32 incomingDamage = 0;
-            if (ai->HasStrategy("preheal", BotState::BOT_STATE_COMBAT))
-                incomingDamage = getIncomingdamage(player);
-
-            uint8 health = (((player->GetHealth() - incomingDamage) * 100.0f) / player->GetMaxHealth());
+            uint8 health = player->GetHealthPercent();
             if (isTank || (health < sPlayerbotAIConfig.almostFullHealth && !IsTargetOfSpellCast(player, predicate)))
             { 
                 needHeals.push_back(player);
@@ -151,20 +147,15 @@ ObjectGuid PartyMemberToHeal::Calculate()
         needHeals = tankTargets;
     }
 
-    bool preHealing = ai->HasStrategy("preheal", BotState::BOT_STATE_COMBAT);
-
     // [决策参数化 2026-10-18] 治疗目标打分（权重表可离线调）
     float const wMissing = dw::Get("heal.missing_health");
     float const wTank = dw::Get("heal.tank_bonus");
-    float const wIncoming = dw::Get("heal.incoming_damage");
     float const wDistance = dw::Get("heal.distance");
     auto healScore = [&](Unit const* unit) -> float
     {
         if (!unit) return -1e18f;
         uint32 maxHealth = unit->GetMaxHealth() ? unit->GetMaxHealth() : 1;
         float missing = float(maxHealth - unit->GetHealth()) / float(maxHealth);
-        if (preHealing)
-            missing += wIncoming * float(getIncomingdamage(unit)) / float(maxHealth);
         float score = wMissing * missing * 100.0f;
         if (unit->GetTypeId() == TYPEID_PLAYER && ai->IsTank(const_cast<Player*>(static_cast<Player const*>(unit))))
             score += wTank;

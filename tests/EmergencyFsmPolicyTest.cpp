@@ -81,24 +81,27 @@ int main()
     RescueInput rescue;
     rescue.differentTarget = rescue.interruptible = rescue.replacementReady = true;
     rescue.patientHpPct = 10;
-    rescue.patientTtdMs = 1100;
-    rescue.currentTargetTtdMs = 8000;
+    rescue.currentTargetHpPct = 80;
     rescue.remainingMs = 2000;
-    rescue.replacementMs = 0; // An available instant shield saves the other patient.
+    rescue.replacementMs = 0; // Ready instant rescues the lower-health patient.
     assert(ShouldRescueOther(rescue));
-    rescue.replacementMs = 1500; // Flash Heal cannot land before death: retain the cast.
+    rescue.replacementMs = 1500;
+    assert(ShouldRescueOther(rescue));
+    rescue.replacementMs = 1850; // Equal arrival time does not justify losing a useful cast.
     assert(!ShouldRescueOther(rescue));
-    rescue.patientTtdMs = 2200; // Flash Heal now has a real rescue window.
-    assert(ShouldRescueOther(rescue));
+    rescue.replacementMs = 1500;
     rescue.remainingMs = 200; // Finish an almost-landed useful heal.
     assert(!ShouldRescueOther(rescue));
     rescue.remainingMs = 2000;
-    rescue.patientTtdMs = 5000; // Finishing the original cast leaves enough time.
+    rescue.patientHpPct = 35; // The emergency threshold is strict.
     assert(!ShouldRescueOther(rescue));
-    rescue.patientTtdMs = 2200;
-    rescue.currentTargetTtdMs = 1000; // Do not abandon the more endangered patient.
+    rescue.patientHpPct = 10;
+    rescue.currentTargetHpPct = 9; // Do not abandon the lower-health patient.
     assert(!ShouldRescueOther(rescue));
-    rescue.currentTargetTtdMs = 8000;
+    rescue.currentTargetHpPct = 80;
+    rescue.gcdRemainingMs = 400; // A delayed replacement cannot arrive first.
+    assert(!ShouldRescueOther(rescue));
+    rescue.gcdRemainingMs = 0;
     rescue.replacementReady = false;
     assert(!ShouldRescueOther(rescue));
     rescue.replacementReady = true;
@@ -107,5 +110,5 @@ int main()
     rescue.differentTarget = true;
     rescue.interruptible = false;
     assert(!ShouldRescueOther(rescue));
-    std::cout << "Emergency policy: " << plans << " plans and rescue timeline boundaries passed\n";
+    std::cout << "Emergency policy: " << plans << " plans and current-health rescue boundaries passed\n";
 }

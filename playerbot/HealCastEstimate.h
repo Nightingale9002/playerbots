@@ -154,8 +154,7 @@ namespace ai::healcast
         }
     }
 
-    inline EstimateResult Estimate(Player* bot, Spell* cast, uint32 remainingMs,
-        std::vector<std::pair<Unit*, float>> const& rates)
+    inline EstimateResult Estimate(Player* bot, Spell* cast)
     {
         EstimateResult result;
         if (!bot || !cast || !cast->m_spellInfo || !bot->IsInWorld()
@@ -225,11 +224,7 @@ namespace ai::healcast
         for (auto const& value : rawByTarget)
         {
             Unit* target = value.first;
-            float rate = 0.0f;
-            for (auto const& sample : rates)
-                if (sample.first == target && std::isfinite(sample.second)) rate = std::max(rate, sample.second);
-            float const deficit = std::max(0.0f, float(target->GetMaxHealth()) - float(target->GetHealth()))
-                + rate * float(remainingMs) / 1000.0f;
+            float const deficit = std::max(0.0f, float(target->GetMaxHealth()) - float(target->GetHealth()));
             result.raw += value.second;
             result.effective += std::min(value.second, deficit);
         }

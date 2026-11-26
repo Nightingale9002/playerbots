@@ -1713,7 +1713,8 @@ namespace partypos
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
-        bool admittedPullTarget = false, bool playerDirected = false, bool ignoreIdleAdds = false)
+        bool admittedPullTarget = false, bool playerDirected = false, bool ignoreIdleAdds = false,
+        std::function<bool(float, float, float)> const& positionAllowed = {})
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         CombatPositionDiagnostic observations;
@@ -1737,6 +1738,7 @@ namespace partypos
                 return reject(CombatPositionDiagnostic::Terrain, px, py, pz);
             if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
                 return reject(CombatPositionDiagnostic::Los, px, py, pz);
+            if (positionAllowed && !positionAllowed(px, py, pz)) return false;
             if (!playerDirected)
             {
                 if (!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))

@@ -32,6 +32,7 @@ ai_source = (module/'playerbot/PlayerbotAI.cpp').read_text()
 fsm_source = (module/'playerbot/strategy/DpsFsm.cpp').read_text()
 dispatch = extract(ai_source, '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))')
 emergency_entry = extract(fsm_source, '    bool TickEmergencyInstants(PlayerbotAI* ai)')
+working_position = extract(fsm_source, '    static bool CorrectHealerWorkingPosition(')
 production = '\n'.join(line for line in header.read_text().splitlines()
                        if not line.startswith(('#include', '#pragma')))
 state = '\n'.join(line for line in (module/'playerbot/BotMovementState.h').read_text().splitlines()
@@ -43,6 +44,8 @@ stub = r'''
 #include <iostream>
 #include <vector>
 #include <set>
+#include <list>
+#include <functional>
 #include <utility>
 using uint32=uint32_t;
 namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default;
@@ -67,6 +70,9 @@ struct Unit {
 };
 struct Spline { uint32 id=1; bool finalized=true; uint32 GetId() const { return id; } bool Finalized() const { return finalized; } };
 struct Player;
+struct GroupReference { Player* member=nullptr; GroupReference* following=nullptr;
+    Player* getSource(){return member;} GroupReference* next(){return following;} };
+struct Group { GroupReference first; GroupReference* GetFirstMember(){return &first;} };
 class MotionMaster {
 public:
     Player* bot; MovementOwnership movement; MovementOwner requested=MovementOwner::Ordinary;
@@ -84,12 +90,16 @@ public:
 struct Player : Unit {
     bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false;
     int interrupts=0; Map worldMap; Spline spline; Spline* movespline=&spline;
+    Group* group=nullptr; Group* GetGroup(){return group;}
     std::set<Unit*> attackers; MotionMaster motion{this};
     bool IsBeingTeleported() const { return teleport; } bool isRealPlayer() const { return real; }
     bool HasCharmer() const { return charmed; } uint32 GetMapId() const { return map; }
     uint32 GetInstanceId() const { return instance; } Map* GetMap() { return &worldMap; }
     std::set<Unit*> const& getAttackers() const { return attackers; } MotionMaster* GetMotionMaster() { return &motion; }
     void InterruptNonMeleeSpells(bool) { ++interrupts; casting=false; }
+    bool HasAura(int){return false;} bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
+    bool IsInCombat(){return true;} bool IsMoving(){return !spline.finalized;}
+    bool IsWithinLOSInMap(Unit*,bool){return true;}
 };
 void MotionMaster::StopOwnedBotMovement(MovementOwner owner) {
     if(movement.Owns(owner)) {++stops; bot->spline.finalized=true;} movement.Release(owner);
@@ -109,7 +119,21 @@ namespace ai {
 struct PossibleAttackTargetsValue { static bool IsMeleeAttacker(Unit* unit,bool ignore) {
     return unit->melee && (ignore || !unit->casting); } };
 namespace partypos {
-bool terrain=true;
+bool terrain=true,mechanic=false,los=true; float healRange=35;
+std::list<Unit*> hostiles; std::set<Unit*> engaged;
+std::vector<G3D::Vector3> workingCandidates;
+constexpr int ROLE_HEALER=3;
+bool EngagedByParty(Player*,Unit* enemy){return engaged.count(enemy);}
+bool MechanicOwnsPosition(Player*){return mechanic;}
+std::list<Unit*> ScanHostiles(Player*,float){return hostiles;}
+float UsableCombatRange(Player*,Unit*,int){return healRange;}
+bool SlotHasLosTo(Unit*,Map*,float,float,float){return los;}
+bool MeleeFrontUnsafe(Player*,Unit*,float,float){return false;}
+bool FindNearestCombatPosition(Player*,Unit*,float,float,float& x,float& y,float& z,bool,bool,bool,bool,bool,
+    std::function<bool(float,float,float)> const& allowed){
+    for(auto const& p:workingCandidates) if(allowed(p.x,p.y,p.z)){x=p.x;y=p.y;z=p.z;return true;}
+    return false;
+}
 bool TerrainOK(Map*,float bz,float,float,float& z) { z=bz; return terrain; }
 }
 namespace pullback {
@@ -133,7 +157,10 @@ struct Log { template<class... T> void outError(T...) {} } sLog;
 # this fixture isolates same-tick dispatch, cooldown failure and FSM ownership.
 integration = r'''
 namespace ai::dpsfsm {
-struct BotMem {};
+struct BotMem {uint32 hunterRangeMoveAt=0;};
+bool CombatPrepActive(Player*,BotMem*,uint32){return false;}
+bool PartyInCombat(Player*,bool){return true;}
+'''+working_position+r'''
 BotMem memory;
 bool ownsMaintenance=true,ready=true;
 int calls=0;
@@ -160,7 +187,8 @@ void check(char const* label,bool ok){++checks;if(!ok){++failures;std::cout<<"FA
 struct Scene {
     Player bot; Unit enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
     Scene(){enemy.x=-5;enemy.guid=2;enemy.victim=&bot;other.x=20;other.guid=3;other.victim=&bot;bot.attackers={&enemy};
-        ai::partypos::terrain=true; ai::pullback::navigable=ai::pullback::hazardSafe=ai::pullback::idleSafe=ai::pullback::arenaSafe=true;
+        ai::partypos::terrain=true; ai::partypos::mechanic=false; ai::partypos::los=true;
+        ai::partypos::healRange=35; ai::partypos::hostiles.clear(); ai::partypos::engaged.clear(); ai::partypos::workingCandidates.clear(); ai::pullback::navigable=ai::pullback::hazardSafe=ai::pullback::idleSafe=ai::pullback::arenaSafe=true;
         ai::pullback::empty=ai::pullback::detour=false;}
     bool tick(){bot.motion.movement.BeginUpdate();return ai::meleeescape::Tick(&ai,state);}
 };
@@ -183,6 +211,24 @@ int main(){
     {Scene s;s.enemy.melee=false;check("pure ranged threat does not trigger",!s.tick() && !s.bot.interrupts);}
     {Scene s;s.enemy.victim=&s.other;check("enemy attacking someone else does not trigger",!s.tick());}
     {Scene s;s.bot.ranged=false;check("melee DPS excluded",!s.tick());}
+    {Scene s;s.bot.heal=true;s.bot.attackers.clear();s.enemy.victim=&s.other;
+      ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      check("healer escapes melee enemy attacking tank",s.tick());
+      check("tank-targeted enemy remains outside healer clearance",ClearAt(&s.bot,{&s.enemy},s.bot.motion.path.back()));}
+    {Scene s;s.bot.heal=true;s.bot.attackers.clear();s.enemy.victim=nullptr;ai::partypos::hostiles={&s.enemy};
+      check("idle enemies do not move healer",!s.tick() && !s.bot.interrupts);}
+    {Scene s;s.bot.attackers.clear();s.enemy.victim=&s.other;
+      ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      check("ambient party melee does not change ranged DPS behavior",!s.tick());}
+    {Scene s;s.bot.heal=true;ai::partypos::mechanic=true;
+      check("mandatory healer mechanic position retains ownership",!s.tick() && !s.bot.interrupts);}
+    {Scene s;Player tank;tank.tank=true;tank.x=-25;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      check("healer escape retains tank healing range",s.tick() && HealingPositionUsable(&s.bot,&tank,s.bot.motion.path.back()));}
+    {Scene s;Player tank;tank.tank=true;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      ai::partypos::los=false;check("healer does not escape into lost tank LOS",!s.tick() && !s.bot.interrupts);}
+    {Scene s;Player tank;tank.tank=true;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      check("healer begins usable escape",s.tick());ai::partypos::los=false;
+      check("healer revalidates tank LOS on existing escape",!s.tick() && s.bot.motion.stops==1);}
     {Scene s;s.bot.tank=true;s.bot.heal=true;check("tank excluded",!s.tick());}
     {Scene s;s.bot.real=true;check("real player not controlled",!s.tick());}
     {Scene s;s.bot.charmed=true;check("charm stays native",!s.tick());}
@@ -221,6 +267,22 @@ int main(){
     {Scene s;ai::pullback::arenaSafe=false;check("arena constraint retained",!s.tick());}
     {Scene s;s.tick();ai::pullback::hazardSafe=false;check("new hazard stops existing escape",!s.tick() && s.bot.motion.stops==1);}
     {Scene s;check("null AI is harmless",!Tick(nullptr,s.state));}
+    {Scene s;Player tank;tank.tank=true;tank.x=40;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      s.enemy.x=20;s.enemy.victim=&tank;ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      ai::partypos::workingCandidates={{14,0,0},{10,0,0}};ai::dpsfsm::BotMem m;
+      check("working position search skips melee-unsafe candidate",ai::dpsfsm::CorrectHealerWorkingPosition(&s.ai,&m,&s.bot)
+        && s.bot.motion.path.back().x==10);
+      check("working correction follows checked route outside melee",RouteClear(&s.bot,{&s.enemy},s.bot.motion.path));}
+    {Scene s;Player tank;tank.tank=true;tank.x=40;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      s.enemy.x=-5;s.enemy.victim=&tank;ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      ai::partypos::workingCandidates={{10,0,0}};ai::pullback::detour=true;ai::dpsfsm::BotMem m;
+      check("working correction rejects route that cuts through melee",!ai::dpsfsm::CorrectHealerWorkingPosition(&s.ai,&m,&s.bot)
+        && s.bot.motion.submissions==0);}
+    {Scene s;Player tank;tank.tank=true;tank.x=40;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+      s.enemy.x=20;s.enemy.victim=nullptr;ai::partypos::hostiles={&s.enemy};
+      ai::partypos::workingCandidates={{14,0,0}};ai::dpsfsm::BotMem m;
+      check("working correction does not classify idle pack as engaged melee",ai::dpsfsm::CorrectHealerWorkingPosition(&s.ai,&m,&s.bot)
+        && s.bot.motion.path.back().x==14);}
     for(bool fsmOwned : {false,true}) {
       Scene s;UpdateFixture update(&s.bot);ai::dpsfsm::ownsMaintenance=fsmOwned;
       ai::dpsfsm::calls=0;ai::dpsfsm::ready=true;update.Update();
