@@ -4,6 +4,9 @@
 #include "playerbot/strategy/generic/KarazhanDungeonStrategies.h"
 #include "playerbot/strategy/Action.h"
 #include "playerbot/EncounterSpread.h"
+#include "playerbot/BigBadWolfKite.h"
+#include "Movement/MoveSpline.h"
+#include "Movement/MoveSplineInit.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include <cmath>
@@ -149,205 +152,250 @@ bool NetherspiteInfernalMoveAwayAction::Execute(Event& event)
 
 namespace
 {
-	struct WolfKiteState
-	{
-		ObjectGuid wolf;
-		uint32 repathAt = 0;
-		uint32 reverseCooldownUntil = 0;
-		unsigned failures = 0;
-		int direction = ai::bigbadwolfkite::KITE_ROTATE_DIR;
-		bool hasTarget = false;
-		ai::spread::Point target;
-	};
+    using ai::bigbadwolfkite::Point;
+    struct WolfKiteState
+    {
+        ObjectGuid wolf;
+        uint32 instance = 0;
+        uint32 spline = 0;
+        uint32 attemptedAt = 0;
+        int direction = 0;
+    };
 
-	std::mutex& WolfKiteMutex()
-	{
-		static std::mutex mutex;
-		return mutex;
-	}
+    std::mutex& WolfKiteMutex()
+    {
+        static std::mutex mutex;
+        return mutex;
+    }
 
-	std::map<uint32, WolfKiteState>& WolfKiteStates()
-	{
-		static std::map<uint32, WolfKiteState> states;
-		return states;
-	}
+    std::map<uint32, WolfKiteState>& WolfKiteStates()
+    {
+        static std::map<uint32, WolfKiteState> states;
+        return states;
+    }
 
-	void ForgetWolfKite(uint32 guid)
-	{
-		std::lock_guard<std::mutex> lock(WolfKiteMutex());
-		WolfKiteStates().erase(guid);
-	}
+    void ForgetWolfKite(Player* bot)
+    {
+        WolfKiteState state;
+        {
+            std::lock_guard<std::mutex> lock(WolfKiteMutex());
+            auto& states = WolfKiteStates();
+            auto it = states.find(bot->GetGUIDLow());
+            if (it == states.end()) return;
+            state = it->second;
+            states.erase(it);
+        }
+        // Never stop fear, a new encounter, or another caller's movement.
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::Mechanic);
+        if (bot->GetMapId() == 532 && state.instance == bot->GetInstanceId()
+            && state.spline && state.spline == bot->movespline->GetId()
+            && motion.OwnsBotMovement(MovementOwner::Mechanic) && motion.CanChangeMovement())
+            motion.StopOwnedBotMovement(MovementOwner::Mechanic);
+    }
 
-	// The live wolf on the bot's map; a fixated pull always has exactly one.
-	Creature* FindKiteWolf(Player* bot)
-	{
-		if (!bot || !bot->GetMap())
-			return nullptr;
-		Creature* wolf = nullptr;
-		auto& store = bot->GetMap()->GetObjectsStore();
-		for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-		{
-			Creature* creature = it->second;
-			if (!creature || !creature->IsAlive() || !creature->IsInWorld())
-				continue;
-			if (creature->GetEntry() != ai::bigbadwolfkite::WOLF_ENTRY)
-				continue;
-			if (!wolf || bot->GetDistance(creature) < bot->GetDistance(wolf))
-				wolf = creature;
-		}
-		return wolf;
-	}
+    Creature* FindKiteWolf(Player* bot)
+    {
+        Creature* wolf = nullptr;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* creature = it->second;
+            if (!creature || !creature->IsAlive() || !creature->IsInWorld() || !creature->IsInCombat()
+                || creature->GetEntry() != ai::bigbadwolfkite::WOLF_ENTRY) continue;
+            if (!wolf || bot->GetDistance(creature) < bot->GetDistance(wolf)) wolf = creature;
+        }
+        return wolf;
+    }
 
-	// One unreachable waypoint event. Two consecutive failures flip the orbit
-	// direction; a flip is blocked for 2 s. Returns true when the direction flipped.
-	bool NoteKiteFailure(uint32 guid, uint32 now, int& direction)
-	{
-		std::lock_guard<std::mutex> lock(WolfKiteMutex());
-		WolfKiteState& state = WolfKiteStates()[guid];
-		state.repathAt = now;
-		if (++state.failures < 2)
-			return false;
-		if (state.reverseCooldownUntil && now < state.reverseCooldownUntil)
-			return false;
-		state.direction = -state.direction;
-		state.failures = 0;
-		state.reverseCooldownUntil = now + 2000;
-		direction = state.direction;
-		return true;
-	}
+    bool AppendKiteSegment(Player* bot, G3D::Vector3 const& from, G3D::Vector3 const& to,
+        Movement::PointsArray& route, bool entering = false)
+    {
+        PathFinder finder(bot);
+        if (!finder.calculate(from, to)
+            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT
+                | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT))) return false;
+        auto const& path = finder.getPath();
+        if (path.size() < 2 || (path.front()-from).length() > 0.5f || (path.back()-to).length() > 0.5f)
+            return false;
+        // The envelope is convex, so admitting every navigation vertex also
+        // admits the complete linear segments, including obstacle detours.
+        float outside = ai::bigbadwolfkite::OutsideDistance({from.x,from.y,from.z});
+        for (auto const& point : path)
+        {
+            Point const p{point.x,point.y,point.z};
+            if (!ai::bigbadwolfkite::Inside(p))
+            {
+                // A marked member near a wall may start outside the inset box.
+                // Its entry must stay on the stage floor and only move inward.
+                float const next = ai::bigbadwolfkite::OutsideDistance(p);
+                if (!entering || outside <= 0 || next > outside+0.01f || p.z < 89.5f || p.z > 91.5f)
+                    return false;
+                outside = next;
+            }
+            else outside = 0;
+        }
+        if (!ai::bigbadwolfkite::Inside({path.back().x,path.back().y,path.back().z})) return false;
+        if (route.empty()) route.push_back(from);
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            if (!castavoid::SegmentSafe(bot, route.back(), path[i])) return false;
+            if ((route.back()-path[i]).length() > 0.01f) route.push_back(path[i]);
+        }
+        return true;
+    }
+
+    float KiteLength(Movement::PointsArray const& route)
+    {
+        float length = 0;
+        for (size_t i = 1; i < route.size(); ++i) length += (route[i]-route[i-1]).length();
+        return length;
+    }
+}
+
+bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld() || !bot->GetMap()) return false;
+    if (bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
+        || !bot->HasAura(MARKED_AURA) || bot->HasCharmer() || bot->IsBeingTeleported())
+    {
+        ForgetWolfKite(bot);
+        return false;
+    }
+    // Native fear/root/stun owns control. Resume from its actual endpoint.
+    if (bot->hasUnitState(UNIT_STAT_CAN_NOT_MOVE | UNIT_STAT_LOST_CONTROL)) return true;
+    Creature* wolf = FindKiteWolf(bot);
+    if (!wolf)
+    {
+        ForgetWolfKite(bot);
+        return false;
+    }
+    auto& motion = *bot->GetMotionMaster();
+    MotionMaster::MovementScope owner(motion, MovementOwner::Mechanic);
+    if (!motion.CanChangeMovement()) return true;
+    motion.ReserveBotMovement(MovementOwner::Mechanic);
+    uint32 const guid = bot->GetGUIDLow();
+    uint32 const now = WorldTimer::getMSTime();
+    WolfKiteState state;
+    {
+        std::lock_guard<std::mutex> lock(WolfKiteMutex());
+        state = WolfKiteStates()[guid];
+    }
+    bool const samePull = state.wolf == wolf->GetObjectGuid() && state.instance == bot->GetInstanceId();
+    float const remaining = bot->movespline->Initialized() && bot->movespline->Duration()
+        ? bot->movespline->Duration() * (1.0f-bot->movespline->GetElapsedValue()) / 1000.0f : 0;
+    if (samePull && KeepRunning(state.spline, bot->movespline->GetId(), bot->movespline->Finalized(), remaining))
+        return true;
+    // Only failed planning is throttled. A stopped/replaced spline is repaired
+    // immediately, even if the last successful launch was less than 500 ms ago.
+    if (samePull && state.attemptedAt
+        && WorldTimer::getMSTimeDiff(state.attemptedAt, now) < 250) return true;
+
+    if (!bot->movespline->Finalized()) bot->UpdateSplinePosition();
+    G3D::Vector3 const origin(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    float const speed = bot->GetSpeed(MOVE_RUN);
+    Movement::PointsArray best;
+    float bestScore = -std::numeric_limits<float>::infinity();
+    int direction = samePull ? state.direction : 0;
+    // Find both directions in this tick instead of spending two failed ticks
+    // standing still before trying the other direction.
+    for (int sign : {1, -1})
+    {
+        if (direction && direction != sign) continue;
+        std::vector<Movement::PointsArray> legs(TrackPoints);
+        bool valid = true;
+        for (unsigned i = 0; i < TrackPoints; ++i)
+        {
+            Point const a = TrackPoint(int(i));
+            Point const b = TrackPoint(int(i)+sign);
+            G3D::Vector3 from(a.x,a.y,a.z), to(b.x,b.y,b.z);
+            bot->UpdateGroundPositionZ(from.x,from.y,from.z);
+            bot->UpdateGroundPositionZ(to.x,to.y,to.z);
+            if (!AppendKiteSegment(bot, from, to, legs[i])) { valid = false; break; }
+        }
+        if (!valid) continue;
+        for (unsigned entry = 0; entry < TrackPoints; ++entry)
+        {
+            Movement::PointsArray route;
+            if (!AppendKiteSegment(bot, origin, legs[entry].front(), route, true)) continue;
+            float const entryLength = KiteLength(route);
+            float length = entryLength;
+            int index = int(entry);
+            bool joined = true;
+            // Cover the full twenty-second mark plus a two-second margin, independent of the
+            // wolf's changing position. No shortened emergency endpoint.
+            for (unsigned count = 0; length < speed*PlanSeconds && count < TrackPoints*4; ++count)
+            {
+                auto const& leg = legs[index];
+                // Do not turn the endpoint projection tolerance into a lateral
+                // shortcut when joining two independently calculated segments.
+                if (std::hypot(route.back().x-leg.front().x, route.back().y-leg.front().y) > 0.01f
+                    || !castavoid::SegmentSafe(bot, route.back(), leg[1]))
+                { joined = false; break; }
+                route.insert(route.end(), leg.begin()+1, leg.end());
+                length += KiteLength(leg);
+                index = (index+sign+int(TrackPoints)) % int(TrackPoints);
+            }
+            if (!joined) continue;
+            std::vector<Point> points;
+            for (auto const& p : route) points.push_back({p.x,p.y,p.z});
+            float const score = EntryScore(points, {wolf->GetPositionX(),wolf->GetPositionY(),wolf->GetPositionZ()}, speed, entryLength);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = std::move(route);
+                state.direction = sign;
+            }
+        }
+    }
+    if (best.empty())
+    {
+        sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=stage-route-blocked dist=%.2f",
+            guid, wolf->GetGUIDLow(), bot->GetDistance(wolf));
+        // Leave any still-running checked route intact while retrying.
+        state.attemptedAt = now ? now : 1;
+        state.wolf = wolf->GetObjectGuid();
+        state.instance = bot->GetInstanceId();
+        if (bot->movespline->Finalized() || state.spline != bot->movespline->GetId()) state.spline = 0;
+        std::lock_guard<std::mutex> lock(WolfKiteMutex());
+        WolfKiteStates()[guid] = state;
+        return true;
+    }
+    bool const continuing = samePull && state.spline == bot->movespline->GetId()
+        && !bot->movespline->Finalized();
+    if (!continuing)
+    {
+        motion.Clear(false, true);
+        motion.MoveIdle();
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+    }
+    bot->InterruptNonMeleeSpells(false);
+    Movement::MoveSplineInit movement(*bot);
+    movement.MovebyPath(best);
+    movement.SetWalk(false);
+    if (!movement.Launch()) return true;
+    motion.AdoptBotSpline();
+    state.wolf = wolf->GetObjectGuid();
+    state.instance = bot->GetInstanceId();
+    state.spline = bot->movespline->GetId();
+    state.attemptedAt = 0;
+    {
+        std::lock_guard<std::mutex> lock(WolfKiteMutex());
+        WolfKiteStates()[guid] = state;
+    }
+    sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=%s dist=%.2f dir=%+d points=%u duration=%u",
+        guid, wolf->GetGUIDLow(), continuing ? "stage-renew" : "stage-run", bot->GetDistance(wolf),
+        state.direction, unsigned(best.size()), bot->movespline->Duration());
+    return true;
 }
 
 bool BigBadWolfKiteAction::isPossible()
 {
-	return MovementAction::isPossible();
+    return MovementAction::isPossible();
 }
 
-bool BigBadWolfKiteAction::Execute(Event& event)
+bool BigBadWolfKiteAction::Execute(Event&)
 {
-	using namespace ai::bigbadwolfkite;
-
-	Player* bot = ai->GetBot();
-	if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() || !bot->IsInCombat())
-		return false;
-
-	uint32 const guid = bot->GetGUIDLow();
-	if (!bot->HasAura(MARKED_AURA))
-	{
-		ForgetWolfKite(guid);
-		return false;
-	}
-	// Fear from Terrifying Howl (or any other loss of control) owns the movement.
-	if (bot->hasUnitState(UNIT_STAT_LOST_CONTROL))
-		return false;
-
-	Creature* wolf = FindKiteWolf(bot);
-	if (!wolf)
-	{
-		ForgetWolfKite(guid);
-		return false;
-	}
-
-	uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-	WolfKiteState state;
-	{
-		std::lock_guard<std::mutex> lock(WolfKiteMutex());
-		state = WolfKiteStates()[guid];
-		// MoveTo()/MovePath() clear the spline; do not re-issue every tick.
-		if (state.repathAt && WorldTimer::getMSTimeDiff(state.repathAt, now) < KITE_REPATH_MS)
-			return true;
-	}
-
-	int direction = state.direction;
-	float const distance = bot->GetDistance(wolf);
-	if (!(distance >= 0.0f))
-		return true;
-
-	bool const emergency = distance < KITE_EMERGENCY_DIST;
-	bool const tooFar = distance > KITE_RADIUS_OUTER + KITE_RADIUS_TOLERANCE;
-	float const targetRadius = tooFar ? KITE_RADIUS : KITE_RADIUS_OUTER;
-	float const bearing = std::atan2(bot->GetPositionY() - wolf->GetPositionY(),
-									 bot->GetPositionX() - wolf->GetPositionX());
-	unsigned const samples = emergency ? 1u : KITE_ARC_POINTS;
-	float const step = emergency ? 0.0f : KITE_ANGLE_STEP;
-
-	// Arc samples at +1..+KITE_ARC_POINTS angle steps: the polyline between them
-	// is the rounded corner, not a straight radial escape.
-	Movement::PointsArray arc;
-	float targetAngle = bearing;
-	bool reachable = true;
-	for (unsigned sample = 1; sample <= samples; ++sample)
-	{
-		targetAngle = bearing + direction * step * float(sample);
-		float x = wolf->GetPositionX() + targetRadius * std::cos(targetAngle);
-		float y = wolf->GetPositionY() + targetRadius * std::sin(targetAngle);
-		// Stage clamp: stay inside the Opera arena around the stage centre so a
-		// chase cannot drag the orbit into the audience or behind the backdrop.
-		float const awayX = x - KITE_ARENA_CENTER_X;
-		float const awayY = y - KITE_ARENA_CENTER_Y;
-		float const away = std::hypot(awayX, awayY);
-		if (away > KITE_ARENA_RADIUS)
-		{
-			x = KITE_ARENA_CENTER_X + awayX / away * KITE_ARENA_RADIUS;
-			y = KITE_ARENA_CENTER_Y + awayY / away * KITE_ARENA_RADIUS;
-		}
-		// The stage (z ~90.5) and the hall (z ~92) differ by a step: snap every
-		// waypoint to the real floor before validating it.
-		float z = wolf->GetPositionZ();
-		bot->UpdateGroundPositionZ(x, y, z);
-		WorldPosition const point(bot->GetMapId(), x, y, z);
-		if (!WorldPosition(bot).canPathTo(point, bot))
-		{
-			reachable = false;
-			break;
-		}
-		arc.push_back(point.getVector3());
-	}
-
-	ai::spread::Point destination;
-	char const* failure = "route";
-	Movement::PointsArray route;
-	float cost = 0;
-	if (reachable && !arc.empty())
-	{
-		destination.x = arc.back().x;
-		destination.y = arc.back().y;
-		destination.z = arc.back().z;
-		if (!ai::spread::Route(bot, destination, route, cost, 1.0f, &failure))
-			reachable = false;
-	}
-	else
-		reachable = false;
-
-	if (!reachable)
-	{
-		bool const reversed = NoteKiteFailure(guid, now, direction);
-		sLog.outError("[WOLF-KITE] guid=%u wolf=%u dist=%.2f radius=%.2f angle=%.2f dir=%+d step=%.2f reason=%s",
-			guid, wolf->GetGUIDLow(), distance, targetRadius, targetAngle, direction, 0.0f,
-			reversed ? "reverse" : "route-blocked");
-		return true;
-	}
-
-	bool const targetMoved = !state.hasTarget
-		|| std::hypot(destination.x - state.target.x, destination.y - state.target.y) >= KITE_TARGET_DRIFT;
-	bool const stopped = !bot->IsMoving();
-	{
-		std::lock_guard<std::mutex> lock(WolfKiteMutex());
-		WolfKiteState& next = WolfKiteStates()[guid];
-		next.wolf = wolf->GetObjectGuid();
-		next.repathAt = now;
-		next.failures = 0;
-		next.direction = direction;
-		next.hasTarget = true;
-		next.target = destination;
-	}
-	if (!targetMoved && !stopped)
-		return true;
-
-	bot->GetMotionMaster()->Clear(false);
-	bot->GetMotionMaster()->MovePath(arc, FORCED_MOVEMENT_RUN, false, false);
-
-	char const* const reason = emergency ? "emergency" : (tooFar ? "radius" : "arc");
-	sLog.outError("[WOLF-KITE] guid=%u wolf=%u dist=%.2f radius=%.2f angle=%.2f dir=%+d step=%.2f reason=%s",
-		guid, wolf->GetGUIDLow(), distance, targetRadius, targetAngle, direction, step, reason);
-	return true;
+    return ai::bigbadwolfkite::Tick(ai);
 }

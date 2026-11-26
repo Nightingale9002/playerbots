@@ -1,6 +1,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/MeleeTargetEscape.h"
+#include "playerbot/BigBadWolfKite.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
 #include "AI/BaseAI/UnitAI.h"
@@ -435,6 +436,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
+
+    // The fixate must start/renew before reaction and cast sleeps, and stop
+    // on aura removal even when its strategy trigger is inactive.
+    if (ai::bigbadwolfkite::Tick(this))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
 
     // Highest bot movement priority, before heal cancellation, follow, reactions
     // and the cast/reaction sleep. Applies to both FSM and engine-controlled bots.
