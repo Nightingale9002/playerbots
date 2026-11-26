@@ -979,7 +979,15 @@ namespace ai { namespace spread {
             for(Player* member:movable)
                 (profile.layout.IsInner(partypos::RoleOf(member,boss))?innerMembers:outerMembers)
                     .push_back({member->GetGUIDLow(),At(member)});
-            SeatAssignment const inner=AssignSeats(innerMembers,innerSeats,profile.geometry.maxOccupants);
+            Player* driver=nullptr;
+            for(Player* member:movable)
+                if(PlayerbotAI::IsTank(member))
+                {
+                    if(!driver || member==bot)driver=member;
+                    if(boss->GetVictim()==member){driver=member;break;}
+                }
+            plan.profile.mainTank=driver?driver->GetGUIDLow():0;
+            SeatAssignment const inner=AssignSeats(innerMembers,innerSeats,profile.geometry.maxOccupants,{},plan.profile.mainTank);
             SeatAssignment const outer=AssignSeats(outerMembers,outerSeats,profile.geometry.maxOccupants);
             plan.slots=inner.seats;
             plan.slots.insert(outer.seats.begin(),outer.seats.end());
@@ -1305,6 +1313,31 @@ namespace ai { namespace spread {
         }
         return boss;
     }
+    inline void UpdateSlotFirstTank(Plan& plan,Unit* boss,std::vector<Player*> const& movable)
+    {
+        if(!plan.profile.layout.slotFirst || !boss)return;
+        Unit* victim=boss->GetVictim();
+        Player* tank=victim && victim->GetTypeId()==TYPEID_PLAYER?static_cast<Player*>(victim):nullptr;
+        if(!tank || !PlayerbotAI::IsTank(tank)
+            || std::find(movable.begin(),movable.end(),tank)==movable.end())return;
+        uint32 const previous=plan.profile.mainTank,current=tank->GetGUIDLow();
+        if(!RebindDriverSeat(plan.slots,previous,current))return;
+        plan.profile.mainTank=current;
+        // Cached paths belong to their original member, not just to an endpoint.
+        // Re-admit only the two exchanged seats; keep everyone else's plan frozen.
+        for(Player* member:movable)
+            if(member->GetGUIDLow()==previous || member->GetGUIDLow()==current)
+            {
+                uint32 const guid=member->GetGUIDLow();
+                plan.routes.erase(guid);
+                auto const seat=plan.slots.find(guid);
+                Movement::PointsArray path;float cost=0;
+                if(seat!=plan.slots.end() && Route(member,seat->second,path,cost,plan.profile.geometry.arrivalTolerance)
+                    && path.size()>=2)plan.routes[guid]=std::move(path);
+            }
+        sLog.outError("[SPREAD-TANK-DRIVER] inst=%u entry=%u previous=%u current=%u",
+            tank->GetInstanceId(),boss->GetEntry(),previous,current);
+    }
     inline bool Slot(Player* bot,Point& destination,Profile& profile,Unit* preparedBoss=nullptr,Unit** liveBoss=nullptr)
     {
         if(!bot || !bot->IsAlive() || !bot->IsInWorld() || (!bot->IsInCombat() && !preparedBoss) || !bot->GetGroup())return false;
@@ -1429,11 +1462,13 @@ namespace ai { namespace spread {
             else if(!plan.gate.latched)plan.gate.scope=scope;
             BuildPlanLocked(*team,bot,boss,profile,all,movable,fixed,roster,preserve);
         }
+        UpdateSlotFirstTank(plan,boss,movable);
+        if(plan.profile.layout.slotFirst)profile=plan.profile;
+        if(liveBoss)*liveBoss=boss;
         auto found=plan.slots.find(bot->GetGUIDLow());
         if(found==plan.slots.end())return false;
-        // Keep the chosen slots for this pull, including during target switches.
+        // The formation stays fixed; only the live tank inherits its driver seat.
         destination=found->second;
-        if(liveBoss)*liveBoss=boss;
         return true;
     }
     // Starts (or reuses) the single spread plan for a pull. A solved plan is

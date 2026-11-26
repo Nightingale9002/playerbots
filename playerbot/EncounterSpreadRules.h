@@ -16,7 +16,7 @@ namespace ai { namespace spread {
         LayoutPolicy layout;
         Point center;
         bool centerSet=false;
-        uint32 mainTank=0; // live spread plan only
+        uint32 mainTank=0; // live melee tank or the current fixed-formation driver
         float tankBearing=0, bossTolerance=2;
         float dpsBossRangeMax=0, healerMemberRangeMax=0;
         bool local=false, pairLos=false;

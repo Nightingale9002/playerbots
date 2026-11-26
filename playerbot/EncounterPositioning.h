@@ -423,6 +423,29 @@ namespace ai
 
             // true = 本 tick 该成员的位置由本机制拥有（FSM 让开 Boss 机制与基础站位，
             // 但不消耗旋转 tick：仇恨/治疗循环继续跑）。
+            inline bool OwnsMaidenTrip(Player* bot, Unit* maiden, MaidenTrip& trip)
+            {
+                if (maiden->GetVictim() != bot)
+                {
+                    if (trip.driver == bot->GetObjectGuid()
+                        || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic))
+                    {
+                        auto& route = dungeonroute::StateOf(bot);
+                        ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Mechanic);
+                        route.bossCarryWasMoving = false;
+                        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Mechanic);
+                    }
+                    return false;
+                }
+                if (trip.driver != bot->GetObjectGuid())
+                {
+                    ai::spread::Point home; ai::spread::Profile profile;
+                    if (!ai::spread::Slot(bot, home, profile)) return false;
+                    trip.driver = bot->GetObjectGuid(); trip.home = home;
+                    trip.moveAt = 0; trip.pullLogAt = 0;
+                }
+                return true;
+            }
             inline bool TickMaidenWake(PlayerbotAI* ai, ai::spread::PositionRule const& rule)
             {
                 Player* bot = ai ? ai->GetBot() : nullptr;
@@ -499,7 +522,7 @@ namespace ai
                     if (bot->IsMoving()) ai->StopMoving();
                     return true;
                 }
-                if (trip.driver != bot->GetObjectGuid()) return false;
+                if (!OwnsMaidenTrip(bot, maiden, trip)) return false;
                 Unit* healer = ai->GetUnit(trip.healer);
                 if (!trip.returning && (!healer || !healer->IsAlive() || !healer->IsInMap(bot)
                     || !healer->HasAura(MaidenRepentanceAura)))
@@ -1489,10 +1512,17 @@ namespace ai
             ai::spread::Point destination;
             ai::spread::Profile profile;
             Unit* boss = nullptr;
-            if (!ai::spread::Slot(bot,destination,profile,nullptr,&boss)) return false;
+            bool const assigned = ai::spread::Slot(bot,destination,profile,nullptr,&boss);
             bool const akilzon = boss && boss->GetMapId() == 568 && boss->GetEntry() == NPC_AKILZON;
             bool const drivesBoss = PlayerbotAI::IsTank(bot)
-                && (!akilzon || boss->GetVictim() == bot);
+                && ((!akilzon && !profile.layout.slotFirst) || (boss && boss->GetVictim() == bot));
+            if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst && !drivesBoss)
+            {
+                auto& route = dungeonroute::StateOf(bot);
+                ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Seat);
+                route.bossCarryWasMoving = false;
+            }
+            if (!assigned) return false;
             if (drivesBoss && profile.layout.slotFirst)
             {
                 DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt);
