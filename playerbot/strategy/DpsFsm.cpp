@@ -559,6 +559,7 @@ namespace
         // Throttle for [DPSFSM-HEAL-EXCLUDE]: patients silently dropped by range/LOS.
         // 被距离/视野丢弃的病人此前完全无记录，导致"没奶"查不到原因。
         uint32 healExcludeAt = 0;
+        uint32 healPreemptNoteAt = 0;
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
         ObjectGuid encounterFocus;
         ObjectGuid priorityFocus;
@@ -13521,6 +13522,7 @@ namespace ai
         uint32 maxHp = 0;
         float rate = 0.0f;      // 最近窗口的受伤速率（HP 点/秒；0 = 读不到 ⇒ 退化"掉血才加"）
         bool tank = false;      // 是不是"分配的主坦"
+        bool priorityTank = false;
     };
 
     static uint32 HealSafeNow()
@@ -14616,10 +14618,12 @@ namespace ai
         double bestTtd = 0.0;
         for (HealTgt const& h : list)
         {
-            if (!h.u || double(h.hpPct) >= protectHp)
+            if (!h.u || (!h.priorityTank && double(h.hpPct) >= protectHp))
                 continue;
             double const ttd = DiscTtdSec(h);
-            if (!best || ttd < bestTtd || (ttd == bestTtd && h.hpPct < best->hpPct))
+            if (!best || (h.priorityTank && !best->priorityTank)
+                || (h.priorityTank == best->priorityTank
+                    && (ttd < bestTtd || (ttd == bestTtd && h.hpPct < best->hpPct))))
             {
                 best = &h;
                 bestTtd = ttd;
@@ -14661,6 +14665,8 @@ namespace ai
         double const pomHp = TP(m, "disc_pom_hp", 85.0);
         bool const lowMana = s.power < TP(m, "recover_mana", 20.0);
 
+        bool const tankPriority = std::any_of(list.begin(), list.end(),
+            [](HealTgt const& h) { return h.priorityTank; });
         HealTgt const* const lethal = DiscMostLethal(list, tankPct);
         double const lethalTtdNow = lethal ? DiscTtdSec(*lethal) : 1.0e9;
 
@@ -14710,7 +14716,8 @@ namespace ai
         double riskyPredicted = 1.0e9;
         for (HealTgt const& h : list)
         {
-            if (!h.u || h.rate <= 0.5f || double(h.hpPct) >= tankPct)
+            if (!h.u || (tankPriority && !h.priorityTank)
+                || h.rate <= 0.5f || double(h.hpPct) >= tankPct)
                 continue;
             double const predicted = DiscPredictedPct(ai, m, s, cfg, h);
             if (predicted >= shieldHp)
@@ -14767,7 +14774,8 @@ namespace ai
                     self = &h;
                     continue;
                 }
-                if (!ally || h.hpPct < ally->hpPct)
+                if (!ally || (h.priorityTank && !ally->priorityTank)
+                    || (h.priorityTank == ally->priorityTank && h.hpPct < ally->hpPct))
                     ally = &h;
             }
             if (self && ally
@@ -14829,7 +14837,7 @@ namespace ai
             HealTgt const* pomTgt = nullptr;
             for (HealTgt const& h : list)
             {
-                if (!h.u || h.rate <= 0.5f)
+                if (!h.u || (tankPriority && !h.priorityTank) || h.rate <= 0.5f)
                     continue;
                 if (double(h.hpPct) < emergencyHp || double(h.hpPct) >= pomHp)
                     continue;
@@ -15153,6 +15161,26 @@ namespace ai
         return EmergencyCast(ai, m, s, cfg->bigCdInstant, bot, true);
     }
 
+    // An injured tank owns healer target selection before self/raid triage.
+    // Keep the existing health goals, HoT coverage, range/LOS and explicit roles.
+    static void HealPrioritizeTanks(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt>& patients)
+    {
+        if (!PlayerbotAI::IsHeal(s.bot)) return;
+        int const role = int(TP(m, "heal_role", 0.0) + 0.5);
+        if (role == 2 || role == 3) return;
+        double const targetPct = HealWithoutHealthThreshold(ai, s.bot)
+            ? 100.0 : TP(m, "heal_tank_target", 85.0);
+        double const lead = double(CastMsWithMod(ai, m, s, cfg->bigHeal, 2500)) / 1000.0;
+        for (HealTgt& h : patients)
+        {
+            if (!h.tank) continue;
+            double const predicted = 100.0 * (double(h.hp) - double(h.rate) * lead
+                + HealIncomingHot(h.u, lead)) / double(h.maxHp);
+            h.priorityTank = h.hpPct < targetPct || predicted < targetPct;
+        }
+    }
+
     static HealTgt const* HealLowestProjected(std::vector<HealTgt> const& list, float& projectedPct);
 
     static ai::dpsfsm::TickResult TickHealHot(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
@@ -15443,9 +15471,14 @@ namespace ai
         if (!current) { current = s.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL); slot = CURRENT_CHANNELED_SPELL; }
         if (!current || !current->m_spellInfo || !current->CanBeInterrupted() || current->GetCastedTime() <= 250) return false;
         float currentTtd = 1.0e9f;
+        bool healingTank = false;
         for (HealTgt const& patient : patients)
-            if (HealCastCovers(s.bot, current, patient.u) && patient.rate > 0.5f)
-                currentTtd = std::min(currentTtd, float(patient.hp) * 1000.0f / patient.rate);
+            if (HealCastCovers(s.bot, current, patient.u))
+            {
+                healingTank = healingTank || (patient.tank && (patient.hp < patient.maxHp || patient.rate > 0.5f));
+                if (patient.rate > 0.5f)
+                    currentTtd = std::min(currentTtd, float(patient.hp) * 1000.0f / patient.rate);
+            }
         HealTgt const* selected = nullptr;
         char const* selectedSpell = nullptr;
         float bestTtd = 1.0e9f;
@@ -15453,6 +15486,7 @@ namespace ai
         for (HealTgt const& patient : patients)
         {
             if (patient.hpPct >= TP(m, "emergency_hp", 35.0) || patient.rate <= 0.5f
+                || (healingTank && !patient.tank)
                 || HealCastCovers(s.bot, current, patient.u)) continue;
             float const ttd = float(patient.hp) * 1000.0f / patient.rate;
             for (char const* name : { cfg->shield, cfg->flashHeal, cfg->instantHeal, cfg->finisher,
@@ -15473,7 +15507,9 @@ namespace ai
                 in.currentTargetTtdMs = currentTtd;
                 in.remainingMs = remaining;
                 in.replacementMs = GetSpellCastTime(entry, s.bot, &probe);
-                if (policy::ShouldRescueOther(in) && ttd < bestTtd)
+                if (policy::ShouldRescueOther(in) && (!selected
+                    || (patient.priorityTank && !selected->priorityTank)
+                    || (patient.priorityTank == selected->priorityTank && ttd < bestTtd)))
                 { selected = &patient; selectedSpell = name; bestTtd = ttd; }
             }
         }
@@ -15488,6 +15524,53 @@ namespace ai
         return true; // Cancellation itself owns this tick even if the native start raced.
     }
 
+    static bool HealInstantMayPreempt(PlayerbotAI* ai, BotMem* m, Player* bot,
+        HealTgt const& patient, std::vector<HealTgt> const& patients)
+    {
+        Spell* current = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!current) current = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!current || !current->m_spellInfo) return true;
+        bool healing = false, healingTank = false;
+        float currentTtd = 1.0e9f;
+        for (HealTgt const& covered : patients)
+            if (HealCastCovers(bot, current, covered.u))
+            {
+                healing = true;
+                healingTank = healingTank || (covered.tank && (covered.hp < covered.maxHp || covered.rate > 0.5f));
+                if (covered.rate > 0.5f)
+                    currentTtd = std::min(currentTtd, float(covered.hp) * 1000.0f / covered.rate);
+            }
+        if (!healing) return true; // An offensive cast may still yield to rescue.
+        float const ttd = patient.rate > 0.5f ? float(patient.hp) * 1000.0f / patient.rate : 1.0e9f;
+        uint32 const remaining = current->GetCastedTime();
+        bool const same = HealCastCovers(bot, current, patient.u);
+        policy::RescueInput in;
+        in.differentTarget = !same;
+        in.interruptible = current->CanBeInterrupted();
+        in.replacementReady = true; // Native readiness is checked by the caller.
+        in.patientHpPct = patient.hpPct;
+        in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
+        in.patientTtdMs = ttd;
+        in.currentTargetTtdMs = currentTtd;
+        in.remainingMs = remaining;
+        bool const allowed = !(healingTank && !patient.tank) && (same
+            ? (in.interruptible && remaining > 250 && ttd > 150 && ttd <= float(remaining + 150))
+            : policy::ShouldRescueOther(in));
+        uint32 const now = HealSafeNow();
+        if (std::getenv("BOT_KARA_AUDIT") && (!m->healPreemptNoteAt
+            || WorldTimer::getMSTimeDiff(m->healPreemptNoteAt, now) >= 1000))
+        {
+            m->healPreemptNoteAt = now;
+            sLog.outError("[DPSFSM-HEAL-PREEMPT] healer=%s previous=%u previousTarget=%u remaining=%u healingTank=%u candidate=%u pet=%u same=%u ttd=%.0f currentTtd=%.0f allowed=%u",
+                bot->GetName(), current->m_spellInfo->Id,
+                current->m_targets.getUnitTarget() ? current->m_targets.getUnitTarget()->GetGUIDLow() : 0,
+                remaining, uint32(healingTank),
+                patient.u->GetGUIDLow(), uint32(!patient.u->IsPlayer()), uint32(same), ttd, currentTtd, uint32(allowed));
+        }
+        (void)ai;
+        return allowed;
+    }
+
     bool CheckHealCast(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -15500,6 +15583,7 @@ namespace ai
         s.bot = bot;
         std::vector<HealTgt> patients;
         HealCollectTargets(ai, m, s, patients, true);
+        HealPrioritizeTanks(ai, m, s, cfg, patients);
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* mem; bool value; ~Restore() { mem->insideFsm = value; } } restore{m, previous};
@@ -15516,7 +15600,8 @@ namespace ai
             uint32 const maxHp = h.u->GetMaxHealth();
             // Reserve the same 1.5-second maintenance GCD as the healer planner.
             float const projected = h.hpPct - (maxHp ? h.rate * 150.0f / float(maxHp) : 0.0f);
-            if (!lowest || projected < projectedPct)
+            if (!lowest || (h.priorityTank && !lowest->priorityTank)
+                || (h.priorityTank == lowest->priorityTank && projected < projectedPct))
             {
                 lowest = &h;
                 projectedPct = projected;
@@ -15616,6 +15701,7 @@ namespace ai
         int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
+        HealPrioritizeTanks(ai, m, s, cfg, list);
         HealFlushPending(ai, m, s, now);
         HealLogHps(m, s, now);
         if (cfg->hotModel)
@@ -16413,6 +16499,7 @@ namespace ai
     {
         if (!m || !enemy || !enemy->IsAlive())
             return false;
+        if (kaelthas::PhoenixBoss(enemy)) return false;
 
         // ① 站长口径：直接对敌人放
         if (PalCastOnEnemyRaw(ai, m, s, "righteous defense", enemy))
@@ -17306,6 +17393,9 @@ namespace ai
             || !bot->IsInCombat() || !bot->IsSelfMover() || bot->HasCharmer()
             || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_POSSESSED)
             || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        // Immunity drops the phoenix onto a teammate and Righteous Defense cannot
+        // recover it. Keep real threat active until this taunt-immune add is gone.
+        if (kaelthas::TankPhoenix(bot)) return false;
         uint32 const shield = ruleShield ? ruleShield : SpellId(ai, bot, m, "divine shield", false);
         // Only learned TBC player ranks; same-name NPC spell rows are not candidates.
         if ((shield != 642 && shield != 1020) || !Ready(bot, shield) || !Ready(bot, 31789)
@@ -17593,6 +17683,9 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        Creature* const phoenixFocus = kaelthas::TankPhoenix(bot);
+        if (phoenixFocus && (s.target != phoenixFocus || bot->GetVictim() != phoenixFocus))
+            TankFocusTarget(ai, m, s, phoenixFocus);
         if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
             if (Unit* boss = ai::kargath::ActiveBoss(bot))
                 TankFocusTarget(ai, m, s, boss);
@@ -17669,6 +17762,11 @@ namespace ai
         {
             if (!u || !u->IsAlive() || !PossibleAttackTargetsValue::AllowsTarget(u, bot))
                 continue;
+            if (phoenixFocus && u != phoenixFocus)
+            {
+                if (u->GetVictim() == bot) ++onMe;
+                continue;
+            }
             if (ai::nalorakk::DeferPickup(bot, u))
             {
                 if (u->GetVictim() == bot) ++onMe;
@@ -17777,8 +17875,8 @@ namespace ai
             }
         }
 
-        bool const phoenixRescue = tankPickupAdds >= 1.0 && rescue
-            && rescue->GetMapId() == 585 && rescue->GetEntry() == 24674;
+        bool const phoenixRescue = phoenixFocus || (tankPickupAdds >= 1.0 && rescue
+            && rescue->GetMapId() == 585 && rescue->GetEntry() == 24674);
         // ---- ① Prep：姿态 / 形态 / 长 buff（没有敌人也要补，开打前先站对）----
         bool needPrep = false;
         if (kind == TankKind::WarriorProt)
@@ -17809,7 +17907,7 @@ namespace ai
             ++m->tankSurvivals;
             return TickResult::Acted;
         }
-        if (!survivalNeeded && tankPickupAdds >= 1.0 && bot->IsInCombat()
+        if (!phoenixFocus && !survivalNeeded && tankPickupAdds >= 1.0 && bot->IsInCombat()
             && (kind == TankKind::WarriorProt || (kind == TankKind::Bear && TankIsBearForm(bot)))
             && TankRescueAreaTaunt(ai, m, s, kind))
         {
@@ -17825,8 +17923,8 @@ namespace ai
         else if (Unit* pending = TankInterceptPending(ai, m))
         {
             Unit* const victim = pending->GetVictim();
-            if (!heldThreatStable
-                && !rescueAdmitted(pending, victim, bot->GetDistance(pending), TankRescueMelee(pending, victim)))
+            if ((phoenixFocus && pending != phoenixFocus) || (!heldThreatStable
+                && !rescueAdmitted(pending, victim, bot->GetDistance(pending), TankRescueMelee(pending, victim))))
             {
                 m->tankInterceptStartedAt = 0;
                 m->tankInterceptTarget = ObjectGuid();
@@ -17853,6 +17951,8 @@ namespace ai
             st = State::Idle;
         else if (needPrep)
             st = State::Prep;
+        else if (phoenixFocus)
+            st = State::Maintain; // Taunt-immune: establish threat with the real damage rotation.
         else if (fresh || (tankPickupAdds >= 1.0 && rescue))
             st = State::Pickup;
         else if (lost)
@@ -17899,7 +17999,7 @@ namespace ai
 
         // Idle can mean the selected skull is outside the local pickup scan.
         // Rescue, pickup, survival and required preparation retain priority.
-        if (!acted && !needPrep && !rescue && (st == State::Maintain || st == State::Idle)
+        if (!acted && !phoenixFocus && !needPrep && !rescue && (st == State::Maintain || st == State::Idle)
             && TryTankSkullApproach(ai, m, s))
             return HoldWait(m, "tank-skull-approach");
 
@@ -18000,7 +18100,8 @@ namespace ai
                 if (kind == TankKind::WarriorProt && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE
                     && TryCastSelf(ai,m,s,"defensive stance")) { acted=true; break; }
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
-                if (pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
+                if (!kaelthas::PhoenixBoss(pick)
+                    && pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
                     // [2026-11-01 站长口径] 防骑没有 taunt/growl：走 `PalTaunt()` 的三档（rd 优先）
                     if (kind == TankKind::PaladinProt)
@@ -18144,7 +18245,7 @@ namespace ai
                 return HoldWait(m, "tanking");
             }
 
-            if (lowThreat && !rescue && bot->CanReachWithMeleeAttack(lowThreat))
+            if (!phoenixFocus && lowThreat && !rescue && bot->CanReachWithMeleeAttack(lowThreat))
                 TankFocusTarget(ai, m, s, lowThreat);
 
             int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));
@@ -21469,9 +21570,12 @@ namespace ai
         {
             std::vector<HealTgt> patients;
             HealCollectTargets(ai, m, support, patients, true);
+            std::vector<HealTgt> const allPatients = patients;
+            HealPrioritizeTanks(ai, m, support, cfg, patients);
             float projected;
             HealTgt const* patient = HealLowestProjected(patients, projected);
-            if (patient && projected < TP(m, "emergency_hp", 35.0))
+            if (patient && projected < TP(m, "emergency_hp", 35.0)
+                && HealInstantMayPreempt(ai, m, bot, *patient, allPatients))
             {
                 if (HealEmergencyCooldown(ai, m, support, cfg, *patient, true)) return true;
                 for (char const* name : { cfg->emergencyA, cfg->emergencyB, cfg->shield, cfg->flashHeal, cfg->instantHeal })

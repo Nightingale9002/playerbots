@@ -15,6 +15,12 @@ python3 tests/EmergencyExecutionTest.py
 
 世界对象、DBC、法术结果和伤害采样均为显式接口桩；这些测试不证明真实技能命中、驱散生效、递减、导航或副本死亡率。完整模块仍需本地 WSL 构建，游戏效果需另行实测。
 
+治疗选人和读条保护另运行 `python3 tests/HealerTargetPriorityTest.py`。67项检查中62项实际执行抽取的生产函数、5项为静态接入检查，覆盖需照顾的坦克优先于治疗/DPS/宠物、既有HoT与显式治疗职责、保留有用坦克读条及确有时序收益才抢占。目标收集、技能可用性和命中采用接口桩；不代表真实治疗吞吐或游戏生存率。
+
+## 凯尔萨斯凤凰仇恨与近战避让
+
+从模块根目录运行 `python3 tests/KaelthasPhoenixPolicyTest.py`。C++17 ASan/UBSan执行1307次断言，覆盖生产凤凰/蛋归属、坦克持续目标、远程60%转火、Boss清场门、近战安全位置准入及Burn角色掩码。`TankFocusTarget()` 实际执行；完整FSM的目标入口、状态分支、嘲讽与无敌限制为单独抽取的生产片段，另有4项静态接入检查。世界对象、近战可达和动作接口使用显式桩，不证明实际仇恨、导航、技能生效或原生P2稳定性。
+
 ## 当前攻击目标接敌移动
 
 从 PlayerBots 模块根目录运行 `python3 tests/ApproachMovementTest.py`。

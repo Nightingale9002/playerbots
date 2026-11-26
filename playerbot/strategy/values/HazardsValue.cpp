@@ -330,10 +330,10 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Keep the tank and melee DPS on their targets through Phoenix Burn;
-        // ranged DPS and healers should still leave this aura's area.
+        // Only the tank holds Phoenix Burn. All damage dealers and healers
+        // leave its area; melee may wait safely for the egg instead of chasing.
         if (source->GetMapId() == 585 && source->GetEntry() == 24674 && value.spell == 44197)
-            return roles & ~(DODGE_TANK | DODGE_MELEE);
+            return roles & ~DODGE_TANK;
 
         if (source->IsCreature() && source->GetVictim() == bot && PlayerbotAI::IsTank(bot))
         {

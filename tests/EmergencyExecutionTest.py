@@ -218,7 +218,8 @@ float PartyRadius(Player*,SpellEntry const*,int){return 30;}
 void PartyTargets(Player*,SpellEntry const*,float,UnitList& out){out=party;}
 void ChainTargets(Player*,SpellEntry const*,int,Unit* first,UnitList& out){out.push_back(first);}
 }
-struct HealTgt {Unit* u=nullptr;float hpPct=100;uint32 hp=1000;float rate=0;};
+struct HealTgt {Unit* u=nullptr;float hpPct=100;uint32 hp=1000;float rate=0;
+    uint32 maxHp=1000;bool tank=false;bool priorityTank=false;};
 struct HealCfg {char const* shield="shield";char const* flashHeal="flash";
     char const* instantHeal=nullptr;char const* finisher=nullptr;char const* bigCdHeal=nullptr;
     char const* filler=nullptr;char const* hotFill=nullptr;char const* bigHeal=nullptr;

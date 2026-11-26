@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/HazardModel.h"
 #include "Entities/Creature.h"
 #include "Entities/Pet.h"
 #include "Maps/Map.h"
@@ -20,10 +21,14 @@ namespace ai { namespace kaelthas {
     constexpr float SphereClearance = 5.f + AOE_LEEWAY + 3.f;
     constexpr float SphereAvoidanceDistance = SphereClearance + 6.f;
     constexpr float BossCleanupHealth = 60.f;
-    // Nine native Burn ticks cross this line (~21s from spawn), leaving
-    // ~24s before the next phoenix to finish it and its egg. Melee DPS
-    // stays in Burn rather than spending this window escaping it.
+    // Ranged DPS help finish a weakened phoenix; melee wait for its egg.
     constexpr float PhoenixFocusHealth = 60.f;
+
+    inline bool MeleeDamage(Player* bot)
+    {
+        return bot && bot->GetPlayerbotAI() && !PlayerbotAI::IsTank(bot)
+            && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI()->IsMelee(bot);
+    }
 
     inline Creature* PhoenixBoss(Unit const* phoenix)
     {
@@ -41,9 +46,9 @@ namespace ai { namespace kaelthas {
     {
         if (!bot || !target || !target->IsInMap(bot)) return true;
         Creature* boss = PhoenixBoss(target);
-        return !boss || PlayerbotAI::IsTank(bot)
-            || boss->GetHealthPercent() <= BossCleanupHealth
-            || target->GetHealthPercent() <= PhoenixFocusHealth;
+        return !boss || PlayerbotAI::IsTank(bot) || (!MeleeDamage(bot)
+            && (boss->GetHealthPercent() <= BossCleanupHealth
+                || target->GetHealthPercent() <= PhoenixFocusHealth));
     }
 
     inline bool PhoenixOf(Unit const* actor, Unit const* boss)
@@ -70,9 +75,47 @@ namespace ai { namespace kaelthas {
         return false;
     }
 
+    inline Creature* TankPhoenix(Player* bot)
+    {
+        if (!bot || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || !bot->IsInWorld()
+            || !bot->IsInCombat() || bot->GetMapId() != 585) return nullptr;
+        Creature* selected = nullptr;
+        auto& objects = bot->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+        {
+            Creature* phoenix = it->second;
+            Creature* boss = PhoenixBoss(phoenix);
+            if (!boss || !bot->IsWithinDistInMap(boss, 100.0f) || !bot->CanAttack(phoenix)) continue;
+            // Pick up an unheld phoenix first, then keep generating real threat
+            // on the held one. Its taunt immunity makes a taunt-only rescue futile.
+            if (!selected || (selected->GetVictim() == bot && phoenix->GetVictim() != bot)
+                || ((selected->GetVictim() == bot) == (phoenix->GetVictim() == bot)
+                    && bot->GetDistance(phoenix) < bot->GetDistance(selected))) selected = phoenix;
+        }
+        return selected;
+    }
+
     inline bool AllowsTarget(Player const* bot, Unit const* target)
     {
-        return !bot || !target || !bot->IsInMap(target) || !PhoenixCleanupRequired(target);
+        if (!bot || !target || !bot->IsInMap(target)) return true;
+        if (PhoenixCleanupRequired(target)) return false;
+        if (target->GetMapId() != 585 || target->GetEntry() != 24664
+            || !MeleeDamage(const_cast<Player*>(bot))) return true;
+        auto& objects = target->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+            if (PhoenixOf(it->second, target))
+            {
+                // An egg remains an immediate damage target. While its parent
+                // lives, never chase the boss through Burn: attack only from an
+                // already-reachable safe position, otherwise wait for the egg.
+                if (it->second->GetEntry() != 24674) continue;
+                if (!bot->CanReachWithMeleeAttack(target)) return false;
+                float const dx = bot->GetPositionX() - it->second->GetPositionX();
+                float const dy = bot->GetPositionY() - it->second->GetPositionY();
+                float const clear = 8.0f + hazard::HAZARD_MARGIN;
+                if (dx * dx + dy * dy <= clear * clear) return false;
+            }
+        return true;
     }
 
     inline bool GravityFlight(Player const* bot)
