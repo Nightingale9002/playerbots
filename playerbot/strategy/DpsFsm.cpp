@@ -33,6 +33,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/AkilzonTactics.h"
+#include "playerbot/NalorakkTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
@@ -292,6 +293,7 @@ namespace
         uint32 palRecoveryLogAt = 0;
         bool palRecoveryLanded = false;
         std::vector<std::pair<uint32, uint32>> palRecoveryDebuffs;
+        ai::nalorakk::BopRecovery nalorakkBop;
         ai::debuff_recovery::Candidate debuffRecovery;
         uint32 debuffRecoveryAt = 0;
         bool debuffRecoveryPending = false, debuffRecoveryObserved = false;
@@ -3079,6 +3081,7 @@ namespace
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
         if (!ai::targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(id), target)
             && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return SPELL_FAILED_NOT_READY;
+        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
@@ -3191,6 +3194,7 @@ namespace
             return false;
 
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
         if (s.bot->getClass() == CLASS_MAGE
@@ -3311,6 +3315,7 @@ namespace
     static bool EmergencySpellReady(PlayerbotAI* ai, Player* bot, uint32 id, Unit* target,
         bool instantOnly, bool selfArea = false)
     {
+        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return false;
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
         if (!entry || !target || ai::dpsfsm::IsForbiddenRankOneHeal(id) || !Ready(bot, id) || bot->HasGCD(entry)
             || ai->SkillIssuedThisTick() || IsChanneledSpell(entry)) return false;
@@ -21579,6 +21584,24 @@ namespace ai
             ? 100.0f * float(bot->GetPower(POWER_MANA)) / float(bot->GetMaxPower(POWER_MANA)) : 0.0f;
         uint32 const now = WorldTimer::getMSTime();
         // Existing tank mitigation also needs to run before cast-time sleeps.
+        if (nalorakk::TryProtection(ai, m->nalorakkBop,
+            [](Player* caster, uint32 id, Unit* target)
+            {
+                PlayerbotAI* casterAi = caster ? caster->GetPlayerbotAI() : nullptr;
+                return casterAi && EmergencySpellReady(casterAi, caster, id, target, true);
+            },
+            [&](char const* name, Unit* target) -> uint32
+            {
+                return EmergencyCast(ai, m, support, name, target, true) ? m->lastCastId : 0;
+            },
+            [&](Unit* boss) -> uint32
+            {
+                return PalBeginBossRecovery(ai, m, support, boss) ? m->lastCastId : 0;
+            }))
+        {
+            m->state = State::Survival;
+            return true;
+        }
         bool dying = support.selfHp <= TP(m, "tank_surv_emerg", 20.0);
         if (PlayerbotAI::IsTank(bot))
         {
