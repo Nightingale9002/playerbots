@@ -2459,7 +2459,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             || bot->getClass() != CLASS_DRUID || IsRealPlayer()
             || bot->GetMapId() != m_manualInnervateMap
             || bot->GetInstanceId() != m_manualInnervateInstance
-            || (m_manualInnervateInCombat && !bot->IsInCombat())
+            || !bot->IsInCombat()
             || !requester || !requester->IsAlive() || !requester->isRealPlayer()
             || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
             || !bot->IsWithinDistInMap(requester, 30.0f)
@@ -2504,7 +2504,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             || bot->getClass() != CLASS_PRIEST || IsRealPlayer()
             || bot->GetMapId() != m_manualPowerInfusionMap
             || bot->GetInstanceId() != m_manualPowerInfusionInstance
-            || (m_manualPowerInfusionInCombat && !bot->IsInCombat())
+            || !bot->IsInCombat()
             || !requester || !requester->IsAlive() || !requester->isRealPlayer()
             || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
             || !bot->IsWithinDistInMap(requester, 30.0f)
@@ -2767,6 +2767,10 @@ void PlayerbotAI::HandleTeleportAck()
 
 void PlayerbotAI::Reset(bool full)
 {
+    m_manualInnervateUntil = 0;
+    m_manualPowerInfusionUntil = 0;
+    m_manualPartyHasteUntil = 0;
+
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
     ResetTrackedMovement();
@@ -2964,6 +2968,26 @@ static std::string ResolveBotChatCommand(const std::string& text)
     return "";
 }
 
+// Out of combat these commands only query cooldowns. A real spell cooldown
+// rejects the request; the update thread may still wait through a short GCD.
+static bool ManualCooldownCommandCanQueue(PlayerbotAI* ai, Player* bot, Player* requester,
+    uint32 spellId, std::string const& name)
+{
+    SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
+    if (!spell)
+        return false;
+
+    uint32 const remainingMs = bot->GetSpellCooldownLeftMs(*spell);
+    if (bot->IsInCombat() && !remainingMs)
+        return true;
+
+    uint32 const remainingSeconds = (remainingMs + 999) / 1000;
+    ai->TellPlayerNoFacing(requester, name + (remainingSeconds
+        ? "冷却剩余 " + std::to_string(remainingSeconds) + " 秒。"
+        : "已就绪。"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false, true);
+    return false;
+}
+
 void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang)
 {
     std::string filtered = text;
@@ -3014,10 +3038,13 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && fromPlayer.GetMap() == bot->GetMap() && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
             && fromPlayer.GetMaxPower(POWER_MANA) > 0)
         {
+            m_manualInnervateUntil = 0;
+            if (!ManualCooldownCommandCanQueue(this, bot, &fromPlayer, 29166, "激活"))
+                return;
+
             m_manualInnervateOwner = fromPlayer.GetObjectGuid();
             m_manualInnervateMap = bot->GetMapId();
             m_manualInnervateInstance = bot->GetInstanceId();
-            m_manualInnervateInCombat = bot->IsInCombat();
             m_manualInnervateUntil = time(nullptr) + 10;
         }
         return;
@@ -3036,10 +3063,13 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && fromPlayer.GetMap() == bot->GetMap() && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
             && fromPlayer.GetMaxPower(POWER_MANA) > 0)
         {
+            m_manualPowerInfusionUntil = 0;
+            if (!ManualCooldownCommandCanQueue(this, bot, &fromPlayer, 10060, "灌注"))
+                return;
+
             m_manualPowerInfusionOwner = fromPlayer.GetObjectGuid();
             m_manualPowerInfusionMap = bot->GetMapId();
             m_manualPowerInfusionInstance = bot->GetInstanceId();
-            m_manualPowerInfusionInCombat = bot->IsInCombat();
             m_manualPowerInfusionUntil = time(nullptr) + 10;
         }
         return;
@@ -3057,32 +3087,21 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
             && (!fromPlayer.GetPlayerbotAI() || fromPlayer.GetPlayerbotAI()->IsRealPlayer()))
         {
-            if (!bot->IsInCombat())
+            m_manualPartyHasteUntil = 0;
+            for (uint32 spellId : { 32182u, 2825u })
             {
-                m_manualPartyHasteUntil = 0;
-                for (uint32 spellId : { 32182u, 2825u })
-                {
-                    if (!bot->HasSpell(spellId))
-                        continue;
-                    SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
-                    if (!spell)
-                        continue;
+                if (!bot->HasSpell(spellId))
+                    continue;
+                std::string const name = spellId == 32182u ? "英勇" : "嗜血";
+                if (!ManualCooldownCommandCanQueue(this, bot, &fromPlayer, spellId, name))
+                    return;
 
-                    uint32 const remainingMs = bot->GetSpellCooldownLeftMs(*spell);
-                    uint32 const remainingSeconds = (remainingMs + 999) / 1000;
-                    std::string const name = spellId == 32182u ? "英勇" : "嗜血";
-                    TellPlayerNoFacing(&fromPlayer, name + (remainingSeconds
-                        ? "冷却剩余 " + std::to_string(remainingSeconds) + " 秒。"
-                        : "已就绪。"), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false, true);
-                    break;
-                }
-                return;
+                m_manualPartyHasteOwner = fromPlayer.GetObjectGuid();
+                m_manualPartyHasteMap = bot->GetMapId();
+                m_manualPartyHasteInstance = bot->GetInstanceId();
+                m_manualPartyHasteUntil = time(nullptr) + 10;
+                break;
             }
-
-            m_manualPartyHasteOwner = fromPlayer.GetObjectGuid();
-            m_manualPartyHasteMap = bot->GetMapId();
-            m_manualPartyHasteInstance = bot->GetInstanceId();
-            m_manualPartyHasteUntil = time(nullptr) + 10;
         }
         return;
     }
