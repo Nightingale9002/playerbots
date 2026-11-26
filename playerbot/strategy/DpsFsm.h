@@ -66,7 +66,7 @@ namespace ai
 
         char const* StateName(State s);
         char const* SpecName(Spec s);
-        // Successful instant spell sequence; carry also observes sustained native threat.
+        // Successful hostile instant spells pace warrior/bear carry steps.
         uint32 TankThreatSequence(Player* bot);
         bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester);
         void CancelCombatPush(PlayerbotAI* ai);

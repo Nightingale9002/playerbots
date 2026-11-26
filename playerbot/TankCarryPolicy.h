@@ -11,12 +11,12 @@
 namespace ai::tankcarry
 {
     constexpr float Pi = 3.14159265358979323846f;
-    constexpr float MaxStep = 2.0f;
+    constexpr float MaxStep = 5.0f;
 
     struct Point { float x = 0, y = 0, z = 0; };
     enum class Progress { Ready, Moving, Threat };
 
-    struct ThreatSample { std::uint64_t enemy = 0; float threat = 0; };
+    struct ThreatSample { std::uint64_t enemy = 0; };
 
     // No server objects: the same lifecycle is exercised by the standalone test.
     struct State
@@ -40,7 +40,7 @@ namespace ai::tankcarry
     };
 
     inline Progress Advance(State& state, Observation const& observed, std::uint32_t sequence,
-        bool threatProgress = false, bool threatSecured = true)
+        bool requiresThreatBeat = true, bool threatSecured = true)
     {
         if (state.spline)
         {
@@ -61,21 +61,22 @@ namespace ai::tankcarry
             state.needsThreat = true;
             state.threatSequence = sequence;
             state.threatDeferred = !observed.canRequest;
-            return Progress::Threat;
+            if (requiresThreatBeat) return Progress::Threat;
         }
         if (!state.needsThreat)
             return Progress::Ready;
-        if (!observed.canRequest || state.threatDeferred)
+        if (!observed.canRequest || (requiresThreatBeat && state.threatDeferred))
         {
             // Casts made while a mechanic owns movement cannot pay for our next step.
             state.threatSequence = sequence;
             state.threatDeferred = !observed.canRequest;
             return Progress::Threat;
         }
-        if (!threatSecured || (sequence == state.threatSequence && !threatProgress))
+        if (!threatSecured || (requiresThreatBeat && sequence == state.threatSequence))
             return Progress::Threat;
         state.needsThreat = false;
         state.threatSequence = sequence;
+        state.threatDeferred = false;
         return Progress::Ready;
     }
 

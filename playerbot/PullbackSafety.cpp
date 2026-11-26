@@ -8,6 +8,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/TankCarryPolicy.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MoveSplineInit.h"
 #include "MotionGenerators/PathFinder.h"
@@ -508,7 +510,7 @@ namespace ai { namespace pullback
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            || ((permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
+            || ((ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
@@ -565,13 +567,18 @@ namespace ai { namespace pullback
     }
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& points)
     {
-        if (!PathAllowed(bot, points)) return false;
+        if (!bot || points.size() < 2) return false;
+        // An explicit player return admits idle packs, like combat pull/push.
+        // Its caller supplies the complete native navmesh route.
+        auto const bounds = kargath::OccupiedBounds(bot);
+        if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p)
+            { return !bossarena::Inside(*bounds, p.x, p.y); })) return false;
         Movement::PointsArray path;
         for (Point const& point : points) path.emplace_back(point.x, point.y, point.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         return LiveHazardRouteSafe(bot, path);
     }
-    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred)
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred, bool lateral)
     {
         if (!tank || !tank->IsInWorld() || tank->GetTransport() || points.size() < 2)
             return false;
@@ -595,7 +602,7 @@ namespace ai { namespace pullback
         auto& motion = *tank->GetMotionMaster();
         if (!motion.CanChangeMovement()) return false;
         auto const& destination = points.back();
-        if (enemy && !tank->movespline->Finalized() && tank->movespline->isFacingTarget()
+        if (!lateral && enemy && !tank->movespline->Finalized() && tank->movespline->isFacingTarget()
             && tank->movespline->GetFacing().target == enemy->GetObjectGuid().GetRawValue()
             && (tank->movespline->FinalDestination() - G3D::Vector3(destination.x, destination.y, destination.z)).squaredLength() < 0.25f)
             return true;
@@ -609,7 +616,22 @@ namespace ai { namespace pullback
 
         Movement::MoveSplineInit movement(*tank);
         movement.MovebyPath(path);
-        if (enemy)
+        if (lateral)
+        {
+            std::vector<tankcarry::Point> route, threats;
+            for (auto const& point : points) route.push_back({point.x, point.y, point.z});
+            for (Unit* attacker : tank->getAttackers())
+                if (attackingTank(attacker) && attacker->CanReachWithMeleeAttack(tank)
+                    && PossibleAttackTargetsValue::IsMeleeAttacker(attacker))
+                    threats.push_back({attacker->GetPositionX(), attacker->GetPositionY(), attacker->GetPositionZ()});
+            tankcarry::Point anchor;
+            if (enemy) anchor = {enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ()};
+            auto const facing = tankcarry::ChooseFacing(route, threats, tank->GetOrientation(), enemy ? &anchor : nullptr);
+            movement.SetFacing(facing.orientation);
+            movement.SetWalk(false);
+            movement.SetVelocity(tank->GetSpeed(facing.backward ? MOVE_RUN_BACK : MOVE_RUN));
+        }
+        else if (enemy)
         {
             movement.SetFacing(enemy);
             movement.SetWalk(true);

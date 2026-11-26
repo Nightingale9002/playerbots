@@ -63,15 +63,26 @@ int main()
 
     // Prefix follows a bend and samples its arclength midpoint, with no corner cutting.
     std::vector<Point> const bent{{0, 0, 0}, {1, 0, 0}, {1, 3, 0}};
-    auto const prefix = ShortPrefix(bent);
+    auto const prefix = ShortPrefix(bent, 2.0f);
     check(prefix.size() == 3);
     check(std::fabs(prefix.back().x - 1) < 0.0001f && std::fabs(prefix.back().y - 1) < 0.0001f);
     check(std::fabs(PathLength(prefix) - 2) < 0.0001f);
     auto const samples = Samples(prefix);
     check(std::fabs(samples[1].x - 1) < 0.0001f && std::fabs(samples[1].y) < 0.0001f);
-    check(ShortPrefix(bent, 20).size() == prefix.size());
+    check(PathLength(ShortPrefix(bent)) <= 5.0f);
+    check(std::fabs(PathLength(ShortPrefix(bent)) - 4.0f) < 0.0001f);
     check(ShortPrefix(bent, 0).empty());
     check(ShortPrefix(std::vector<Point>{{0, 0, 0}, {0, 0, 0}}).empty());
+
+    // Default side steps truncate long routes at five yards along the checked
+    // bends. Even a caller requesting a larger limit cannot exceed that cap.
+    std::vector<Point> const longRoute{{0, 0, 0}, {3, 0, 0}, {3, 9, 0}};
+    auto const defaultStep = ShortPrefix(longRoute);
+    check(defaultStep.size() == 3);
+    check(PathLength(defaultStep) <= 5.0f);
+    check(std::fabs(PathLength(defaultStep) - 5.0f) < 0.0001f);
+    check(std::fabs(defaultStep.back().x - 3) < 0.0001f && std::fabs(defaultStep.back().y - 2) < 0.0001f);
+    check(std::fabs(PathLength(ShortPrefix(longRoute, 20.0f)) - 5.0f) < 0.0001f);
 
     // A cast during movement is not the post-arrival threat beat.
     State state;
@@ -109,21 +120,47 @@ int main()
     state.threatSequence = 0xffffffffu;
     check(Advance(state, {}, 0) == Progress::Ready);
     check(Advance(state, {}, 0) == Progress::Ready);
-    // Long-cooldown tanks can renew threat through ongoing native damage instead
-    // of a fresh cast, but neither signal permits leaving an unsecured pack.
+    // Warriors and bears require a new post-arrival cast even with secured
+    // threat. White swings/periodic increases cannot change the cast sequence.
     state = State();
     state.spline = 20;
     check(Advance(state, {20, false, false, true, true}, 100, true, true) == Progress::Moving);
     check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Threat);
-    check(Advance(state, {20, true, true, false, true}, 100, false, true) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Threat);
     check(Advance(state, {20, true, true, false, true}, 100, true, false) == Progress::Threat);
-    check(Advance(state, {20, true, true, false, true}, 101, false, false) == Progress::Threat);
-    check(Advance(state, {20, true, true, false, true}, 100, true, true) == Progress::Ready);
+    check(Advance(state, {20, true, true, false, true}, 101, true, false) == Progress::Threat);
+    check(Advance(state, {20, true, true, false, true}, 101, true, true) == Progress::Ready);
+
+    // Protection paladins can immediately begin the next small step on secured
+    // threat, without a new cast and without a compulsory stationary update.
+    state = State();
+    state.spline = 21;
+    check(Advance(state, {21, false, false, true, true}, 100, false, true) == Progress::Moving);
+    check(Advance(state, {21, true, true, false, true}, 100, false, true) == Progress::Ready);
+    check(!state.spline && !state.needsThreat);
+    state.spline = 22;
+    check(Advance(state, {22, true, true, false, true}, 100, false, false) == Progress::Threat);
+    check(Advance(state, {22, true, true, false, true}, 101, false, false) == Progress::Threat);
+    check(Advance(state, {22, true, true, false, true}, 101, false, true) == Progress::Ready);
+
+    // Secured threat never takes movement from a higher owner. A continuous
+    // step can resume when control returns, without paying an unused cast beat.
+    state = State();
+    state.spline = 23;
+    check(Advance(state, {23, true, true, false, false}, 100, false, true) == Progress::Threat);
+    check(Advance(state, {24, false, false, false, false}, 101, false, true) == Progress::Threat);
+    check(Advance(state, {24, true, true, false, true}, 101, false, true) == Progress::Ready);
+    check(!state.threatDeferred);
+
+    // No living carried enemy requires no threat beat, for any tank. If a
+    // living enemy is acquired while waiting, the fresh-cast rule applies again.
+    state = State();
     state.needsThreat = true;
     state.threatSequence = 100;
-    check(Advance(state, {21, false, false, false, false}, 100, true, true) == Progress::Threat);
-    check(Advance(state, {21, true, true, false, true}, 100, true, true) == Progress::Threat);
-    check(Advance(state, {21, true, true, false, true}, 100, false, true) == Progress::Threat);
-    check(Advance(state, {21, true, true, false, true}, 100, true, true) == Progress::Ready);
+    check(Advance(state, {}, 100, false, true) == Progress::Ready);
+    state.needsThreat = true;
+    check(Advance(state, {}, 100, true, true) == Progress::Threat);
+    check(Advance(state, {}, 101, true, true) == Progress::Ready);
     std::cout << "TankCarryPolicy: " << checks << " checks passed\n";
 }

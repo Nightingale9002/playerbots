@@ -4,6 +4,7 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/values/AttackersValue.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/strategy/values/PossibleTargetsValue.h"
 #include "PullActions.h"
 #include "AttackAction.h"
 #include "playerbot/strategy/values/PositionValue.h"
@@ -231,7 +232,7 @@ bool PullRequestAction::Execute(Event& event)
     if (!target)
     {
         if (manual) reply("未执行：没有可用目标，请先选中敌人或设置团队标记。");
-        else ai->TellPlayerNoFacing(requester,BOT_TEXT("You have no target"));
+        else ai->TellPlayerNoFacing(requester, "没有可用目标，请先选中敌人或设置团队标记。");
         return false;
     }
 
@@ -271,26 +272,34 @@ bool PullRequestAction::Execute(Event& event)
     if (distanceToPullTarget > maxPullDistance)
     {
         if (manual) reply("未执行：目标距离过远，超出拉怪指令允许的范围。");
-        else ai->TellPlayerNoFacing(requester,BOT_TEXT("The target is too far away"));
+        else ai->TellPlayerNoFacing(requester, "目标距离过远，超出拉怪指令允许的范围。");
         return false;
     }
 
-    if (!AttackersValue::IsValid(target, bot, nullptr, false))
+    bool const combatCarry = manualTank && (push || ranged) && bot->IsInCombat() && IsTankCombatPickup(ai);
+    // Explicit combat carry uses the command range, rather than autonomous target
+    // admission. Keep the underlying hostility, attackability and target policies.
+    bool const validTarget = combatCarry
+        ? PossibleTargetsValue::IsValid(target, bot, false, true)
+            && AttackersValue::IsValid(target, bot, nullptr, false, false)
+            && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false)
+        : AttackersValue::IsValid(target, bot, nullptr, false);
+    if (!validTarget)
     {
         if (manual) reply("未执行：目标不满足可攻击条件，无法拉怪。");
-        else ai->TellPlayerNoFacing(requester,BOT_TEXT("The target can't be pulled"));
+        else ai->TellPlayerNoFacing(requester, "目标不满足可攻击条件，无法拉怪。");
         return false;
     }
 
-    // Noncombat push retains the opening path below. Combat adds a separate
+    // Noncombat pull/push retain the opening path below. Combat adds a separate
     // carry intent; selecting the next pack must not replace the current victim.
-    if (manualTank && push && bot->IsInCombat() && IsTankCombatPickup(ai))
+    if (combatCarry)
     {
         PullEndAction end(ai);
         end.Execute(event);
         bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
-        reply(accepted ? "已接收战斗推进：侧移小步并穿插仇恨技能，向目标合波：" + std::string(target->GetName()) + "。"
-            : "本次战斗推进未接受，请检查坦克、目标及队伍状态。");
+        reply(accepted ? "已接收战斗合波：带着当前怪物侧移小步，并穿插仇恨技能，向目标推进：" + std::string(target->GetName()) + "。"
+            : "本次战斗合波未接受，请检查坦克、目标及队伍状态。");
         return accepted;
     }
 

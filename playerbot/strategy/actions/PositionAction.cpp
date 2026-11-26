@@ -7,6 +7,8 @@
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
 #include <cmath>
 #include <cstdlib>
@@ -45,7 +47,7 @@ bool PositionAction::Execute(Event& event)
             || requester->GetGroup() != bot->GetGroup()
             || (requester != GetMaster() && bot->GetGroup()->GetLeaderGuid() != requester->GetObjectGuid()))
         {
-            ai->TellPlayer(requester, "Pullback requires your tank in the same party and instance.");
+            ai->TellPlayer(requester, "拉回需要同队、同副本内存活的坦克，并由主人或队长下令。");
             return false;
         }
         auto& st = dungeonroute::StateOf(bot);
@@ -66,8 +68,9 @@ bool PositionAction::Execute(Event& event)
         {
             st.manualPullbackUntil = 0;
             st.manualPullbackSet = false;
+            st.manualPullbackHeld.clear();
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
-            ai->TellPlayer(requester, "Pullback cancelled.");
+            ai->TellPlayer(requester, "已取消拉回并清除拉回位置。");
             return true;
         }
         if (action == "set" || immediate)
@@ -79,15 +82,17 @@ bool PositionAction::Execute(Event& event)
                 radius = std::strtof(radiusText.c_str(), &end);
                 if (!end || *end || !std::isfinite(radius) || radius < 2.0f || radius > 10.0f || (input >> extra))
                 {
-                    ai->TellPlayer(requester, "Use position pullback set [radius 2..10].");
+                    ai->TellPlayer(requester, "用法：position pullback set [半径]，半径为 2 至 10 码。");
                     return false;
                 }
             }
             if (requester->GetDistance(bot) > 60.0f)
             {
-                ai->TellPlayer(requester, "Stand within 60 yards to choose the pullback area.");
+                ai->TellPlayer(requester, "请在坦克 60 码内设置拉回位置。");
                 return false;
             }
+            st.manualPullbackHeld.clear();
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackSet = true;
             st.manualPullbackUntil = 0;
             st.manualPullbackMap = bot->GetMapId();
@@ -99,7 +104,7 @@ bool PositionAction::Execute(Event& event)
             st.manualPullbackRadius = radius;
             if (!immediate)
             {
-                ai->TellPlayer(requester, "Pullback area saved at your position. Use position pullback go after engaging.");
+                ai->TellPlayer(requester, "已将你当前位置保存为拉回区域；进入战斗后使用 position pullback go。");
                 return true;
             }
             if (!bot->IsInCombat())
@@ -119,17 +124,24 @@ bool PositionAction::Execute(Event& event)
             && st.manualPullbackMap == bot->GetMapId() && st.manualPullbackInstance == bot->GetInstanceId()
             && bot->IsInCombat() && bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ) <= 60.0f)
         {
+            PullEndAction end(ai);
+            end.Execute(event);
+            st.manualPullbackHeld.clear();
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackOwner = requester->GetObjectGuid();
             st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
             st.manualPullbackMoveAt = 0;
-            ai->TellPlayer(requester, "Pulling back into your area; rescue and hazards take priority.");
+            for (Unit* enemy : bot->getAttackers())
+                if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() == bot)
+                    st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
+            ai->TellPlayer(requester, "已接收战斗拉回：仇恨稳定后侧移带怪到指定区域，优先救人和躲避危险。");
             sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=start center=(%.2f,%.2f,%.2f) radius=%.1f",
                 bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), st.manualPullbackX,
                 st.manualPullbackY, st.manualPullbackZ, st.manualPullbackRadius);
             return true;
         }
-        ai->TellPlayer(requester, "Use position pullback set [radius], then go in combat, or cancel.");
+        ai->TellPlayer(requester, "用法：position pullback set [半径] 设置位置，战斗中用 position pullback go 拉回，或 cancel 取消。");
         return false;
     }
 
@@ -205,9 +217,10 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     bool const afterPull = pull && pull->IsPlayerPullback();
     uint32 const now = WorldTimer::getMSTime();
     Player* owner = bot->GetMap()->GetPlayer(st.manualPullbackOwner);
-    auto finish = [&](char const* reason)
+    auto finish = [&](char const* reason, char const* message)
     {
         st.manualPullbackUntil = 0;
+        st.manualPullbackHeld.clear();
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         if (afterPull)
         {
@@ -217,7 +230,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         }
         sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=%s",
             bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), reason);
-        if (owner) ai->TellPlayer(owner, std::string("Pullback: ") + reason);
+        if (owner) ai->TellPlayer(owner, std::string("[pullback] ") + message);
     };
     if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || (!afterPull && !bot->IsInCombat())
         || (afterPull && (!pull->GetTarget() || !pull->GetTarget()->IsAlive()
@@ -229,7 +242,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         || (owner != ai->GetMaster() && bot->GetGroup()->GetLeaderGuid() != owner->GetObjectGuid())
         || int32(now - st.manualPullbackUntil) >= 0)
     {
-        finish("ended");
+        finish("ended", "拉回已结束：状态已变化或指令已超时。");
         return false;
     }
     // CastSpell can accept a cast before its projectile is emitted. Auto-repeat
@@ -247,7 +260,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 && (mate->GetHealthPercent() <= 40.0f
                     || (enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && enemy->CanReachWithMeleeAttack(mate))))
             {
-                finish("rescue");
+                finish("rescue", "已中止拉回，优先接怪救援队友。");
                 return false;
             }
     }
@@ -261,32 +274,69 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                     && enemy->GetVictim() == mate && bot->CanReachWithMeleeAttack(enemy)
                     && bot->IsWithinLOSInMap(enemy, true))
                 {
-                    finish("arrived");
+                    finish("arrived", "目标已进入近战范围，开始接怪。");
                     MotionMaster::MovementScope pickup(*bot->GetMotionMaster(), MovementOwner::Combat);
                     return ExecuteTankCombatPickup(ai, enemy, owner);
                 }
         }
+    if (!afterPull)
+    {
+        // Keep the accepted pack across stops, OT and movement preemption.
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                && enemy->GetVictim() == bot
+                && std::find(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(), enemy->GetObjectGuid())
+                    == st.manualPullbackHeld.end())
+                st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
+        bool const secured = std::all_of(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(),
+            [&](ObjectGuid guid)
+            {
+                Unit* enemy = ai->GetUnit(guid);
+                return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
+                    || tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot));
+            });
+        if (!secured) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
+        // Only movement belongs to this command; the tank FSM must keep casting.
+        if (!secured) return false;
+    }
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)
     {
+        if (!afterPull)
+        {
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+            bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
+            bool const gathered = std::all_of(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(),
+                [&](ObjectGuid guid)
+                {
+                    Unit* enemy = ai->GetUnit(guid);
+                    return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
+                        || !PossibleAttackTargetsValue::IsMeleeAttacker(enemy)
+                        || (bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true));
+                });
+            if (gathered) finish("arrived", "已带怪到指定拉回区域。");
+            return false;
+        }
         if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         for (Unit* enemy : bot->getAttackers())
         {
             if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot
                 && bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true))
             {
-                finish("arrived");
+                finish("arrived", "已到达拉回区域并接住目标。");
                 return false;
             }
         }
         return true; // Stay inside the chosen area while the pulled target approaches.
     }
-    if (distance > 60.0f) { finish("out-of-range"); return false; }
+    if (distance > 60.0f) { finish("out-of-range", "拉回已结束：指定位置超出 60 码。"); return false; }
+    if (!afterPull && (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))) return false;
     if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::ManualPullback)
         && !bot->movespline->Finalized())
-        return true;
+        return afterPull;
     if (st.manualPullbackMoveAt && WorldTimer::getMSTimeDiff(st.manualPullbackMoveAt, now) < 500)
-        return true;
+        return afterPull;
     st.manualPullbackMoveAt = now ? now : 1;
     if (afterPull)
     {
@@ -328,12 +378,18 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         std::vector<ai::pullback::Point> route;
         for (auto const& point : path.getPath()) route.push_back({point.x, point.y, point.z});
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        if (!afterPull)
+        {
+            if (!ai::pullback::PlayerPullbackPathAllowed(bot, route)) continue;
+            ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true);
+            return false;
+        }
         // The player explicitly requested this return. Do not reclassify a
         // native reachable path as unsafe; the complete navmesh path is required.
         bot->InterruptNonMeleeSpells(false);
         return ai::pullback::MoveFacingEnemy(bot, route);
     }
-    finish("unreachable");
+    finish("unreachable", "拉回已结束：暂时没有可达且安全的路线。");
     return false;
 }
 

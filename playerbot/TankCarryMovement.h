@@ -29,17 +29,8 @@ namespace ai::tankcarry
         std::vector<ThreatSample> result;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->GetVictim() == bot)
-                result.push_back({enemy->GetObjectGuid().GetRawValue(), enemy->getThreatManager().getThreat(bot)});
+                result.push_back({enemy->GetObjectGuid().GetRawValue()});
         return result;
-    }
-
-    inline void ResetThreatBaseline(Player* bot, State& state)
-    {
-        for (ThreatSample& sample : state.threatBaseline)
-        {
-            Unit* enemy = ThreatEnemy(bot, sample);
-            sample.threat = enemy ? enemy->getThreatManager().getThreat(bot) : 0.0f;
-        }
     }
 
     inline bool ThreatSecured(Player* bot, std::vector<ThreatSample> const& samples)
@@ -48,20 +39,6 @@ namespace ai::tankcarry
             if (Unit* enemy = ThreatEnemy(bot, sample))
                 if (!tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot))) return false;
         return true;
-    }
-
-    inline bool ThreatAdvanced(Player* bot, State const& state)
-    {
-        bool alive = false, advanced = false;
-        for (ThreatSample const& sample : state.threatBaseline)
-            if (Unit* enemy = ThreatEnemy(bot, sample))
-            {
-                alive = true;
-                float const threat = enemy->getThreatManager().getThreat(bot);
-                advanced = advanced || (std::isfinite(threat) && threat > sample.threat);
-            }
-        // With no carried enemy left there is no threat beat to maintain.
-        return advanced || !alive;
     }
 
     inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence)
@@ -78,15 +55,17 @@ namespace ai::tankcarry
         bool const finalized = bot->movespline->Finalized();
         bool const completed = finalized && bot->movespline->Initialized() && bot->movespline->Duration()
             && bot->movespline->GetElapsedValue() >= 1.0f;
-        bool const waiting = state.needsThreat, deferred = state.threatDeferred;
-        bool const secured = !waiting || (ThreatSecured(bot, state.threatBaseline)
-            && ThreatSecured(bot, CollectThreat(bot)));
-        bool const threatProgress = waiting && secured && canRequest && !deferred && ThreatAdvanced(bot, state);
-        Progress const progress = Advance(state, {bot->movespline->GetId(), finalized, completed,
-            !finalized && motion.OwnsBotMovement(owner), canRequest}, threatSequence, threatProgress, secured);
-        // Movement and higher-priority mechanics cannot pay for the next step.
-        if (progress == Progress::Threat && (!waiting || !canRequest || deferred)) ResetThreatBaseline(bot, state);
-        return progress;
+        auto const current = CollectThreat(bot);
+        bool const secured = ThreatSecured(bot, state.threatBaseline) && ThreatSecured(bot, current);
+        bool const hasCarriedEnemy = !current.empty() || std::any_of(state.threatBaseline.begin(),
+            state.threatBaseline.end(), [&](ThreatSample const& sample) { return ThreatEnemy(bot, sample) != nullptr; });
+        // Protection paladins can keep stepping on secured threat. Warriors and
+        // bears need a new successful hostile instant cast after each arrival;
+        // white swings and periodic threat never replace that stationary beat.
+        bool const requiresThreatBeat = hasCarriedEnemy
+            && !(bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsTank(bot));
+        return Advance(state, {bot->movespline->GetId(), finalized, completed,
+            !finalized && motion.OwnsBotMovement(owner), canRequest}, threatSequence, requiresThreatBeat, secured);
     }
 
     inline void Stop(Player* bot, State& state, MovementOwner owner)
@@ -106,7 +85,7 @@ namespace ai::tankcarry
     }
 
     // A live chase can invalidate a guide endpoint before its short step ends.
-    // Finish only our own active step, and still require a new threat beat.
+    // Finish only our own active step; the tank's threat policy still applies.
     inline bool FinishEarlyForThreat(Player* bot, State& state, MovementOwner owner, uint32 threatSequence)
     {
         if (!Available(bot) || !state.spline || state.spline != bot->movespline->GetId()
@@ -121,7 +100,6 @@ namespace ai::tankcarry
         state.needsThreat = true;
         state.threatSequence = threatSequence;
         state.threatDeferred = false;
-        ResetThreatBaseline(bot, state);
         return true;
     }
 

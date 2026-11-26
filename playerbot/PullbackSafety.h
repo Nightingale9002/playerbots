@@ -130,9 +130,10 @@ namespace ai { namespace pullback
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
         bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
-    // A manual pullback may leave a hazard it already occupies, but must finish
-    // outside every hazard and must not intrude farther on any path segment.
+    // Explicit returns admit idle packs, retaining arena and hazard checks.
+    // They may leave an occupied hazard, must finish outside every hazard,
+    // and must not intrude farther on any path segment.
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path);
-    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr);
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr, bool lateral = false);
     bool Tick(PlayerbotAI* ai);
 } }

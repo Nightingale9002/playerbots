@@ -365,11 +365,13 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
 void PullStrategy::ClearManualPull()
 {
     dpsfsm::CancelCombatPush(ai);
-    if (playerPullback)
+    Player* bot = ai->GetBot();
+    auto& st = dungeonroute::StateOf(bot);
+    if (playerPullback || st.manualPullbackUntil)
     {
         playerPullback = false;
-        Player* bot = ai->GetBot();
-        dungeonroute::StateOf(bot).manualPullbackUntil = 0;
+        st.manualPullbackUntil = 0;
+        st.manualPullbackHeld.clear();
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
     }
     manualPullTarget.Clear();
@@ -495,6 +497,8 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
     if (key == "dead") text = "尚未复活";
     else if (key == "regroup") text = "尚未归队，距离过远";
     else if (key == "casting") text = "仍在施法";
+    else if (key == "mana") text = "仍在恢复法力";
+    else if (key == "supply") text = "尚未完成补给准备";
     else if (key == "combat") text = "仍在战斗中";
     else if (key == "fsm-pending") text = "尚未完成开怪准备";
     else if (key == "request-no-active-prep" || key == "execute-no-active-prep")
@@ -503,10 +507,13 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
         text = "当前开怪准备由另一名队员负责，请向开怪坦克下令";
     else if (key == "request-target-mismatch" || key == "execute-target-mismatch" || key == "execute-pending-mismatch")
         text = "当前准备目标与本次指令不一致，请重新发送 pull";
-    else if (key == "execute-invalid-local-target" || key == "request-invalid-input")
+    else if (key == "execute-invalid-local-target" || key == "request-invalid-input" || key == "execute-invalid-input")
         text = "自身或目标已失效，无法起手";
+    else if (key == "execute-prep-pending")
+        text = "队伍尚未完成开怪准备";
     else return;
-    ReportStatus((member.empty() ? "暂未起手：" : "暂未起手，等待 " + member + "：") + text + "。");
+    std::string const who = member == "offline" ? "离线队员" : member;
+    ReportStatus((who.empty() ? "暂未起手：" : "暂未起手，等待 " + who + "：") + text + "。");
 }
 
 void PullStrategy::OnPullStarted()

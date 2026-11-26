@@ -90,7 +90,7 @@ bool PossibleTargetsValue::IsAttackable(Unit* target, Player* player)
            player->CanAttack(target);
 }
 
-bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
+bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos, bool ignoreCandidateAdmission)
 {
     // If the target is available
     if (target && target->IsInWorld() && (target->GetMapId() == player->GetMapId()))
@@ -130,7 +130,7 @@ bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
         // [2026-11-23 站长口径] **点名豁免**：真人摆的骷髅 / prio5 的目标，即使还没接战
         //   也必须能进候选 —— 否则 `EngagedByParty()` 第一行 `!IsInCombat()` 就把它判掉，
         //   标记和优先级永远只是"排序输入"，DPS 根本转不了火（实测：骷髅+prio5 都拉不动）。
-        if (!partypos::EngagedByParty(player, target)
+        if (!ignoreCandidateAdmission && !partypos::EngagedByParty(player, target)
             && !PossibleAttackTargetsValue::AllowsIdleTarget(target, player)
             && !PossibleAttackTargetsValue::IsOrderedFocus(target, player)
             && !CanFreeMoveValue::CanFreeAttack(player->GetPlayerbotAI(), target)

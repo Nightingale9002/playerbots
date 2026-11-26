@@ -17237,20 +17237,26 @@ namespace ai
         Unit* target = CombatPushTarget(ai);
         if (!target) return false;
         auto& state = dungeonroute::StateOf(bot);
-        bool const lostHeld = std::any_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
+        bool const unsecuredHeld = std::any_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
             [&](ObjectGuid guid)
             {
                 Unit* old = ai->GetUnit(guid);
-                Unit* victim = old && old->IsAlive() && old->IsInWorld() && old->IsInMap(bot) ? old->GetVictim() : nullptr;
-                return victim && victim != bot && bot->IsFriend(victim);
+                return old && old->IsAlive() && old->IsInWorld() && old->IsInMap(bot)
+                    && !tanksplit::HasSecuredMob(*old, *bot, tanksplit::ThreatLead(*old, *bot));
             });
-        if (urgent || lostHeld)
+        if (urgent)
         {
             tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
             return false;
         }
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
+        if (unsecuredHeld || !heldThreatStable)
+        {
+            tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
+            if (motion.CanChangeMovement()) motion.ReserveBotMovement(MovementOwner::Opening);
+            return false;
+        }
         tankcarry::Progress const progress = tankcarry::Poll(bot, state.combatPushCarry,
             MovementOwner::Opening, TankThreatSequence(bot));
         if (!motion.CanChangeMovement()) return false;
@@ -17277,7 +17283,7 @@ namespace ai
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         std::vector<ai::pullback::Point> path;
         if (!ai::pullback::MoveAllowed(bot, target->GetPositionX(), target->GetPositionY(),
-            target->GetPositionZ(), &path, true, target)) return false;
+            target->GetPositionZ(), &path, true)) return false;
         // A player-directed push admits idle packs along the route. Charge and
         // walking still share the navigation, arena and hazard checks.
         // Keep native stance, rage, cooldown, immunity and charge-path checks.
@@ -23021,7 +23027,7 @@ namespace ai
                 }
             }
 
-            if (!spreadAssigned && !encounteradds::PolicyBoss(bot) && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            if (!spreadAssigned && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 m->holdThisTick = true;
                 if (PullStrategy* pull = PullStrategy::Get(ai))

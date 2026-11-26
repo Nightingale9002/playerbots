@@ -670,6 +670,7 @@ namespace dungeonroute
         float manualPullbackX = 0, manualPullbackY = 0, manualPullbackZ = 0;
         float manualPullbackRadius = 4.0f;
         uint32 manualPullbackUntil = 0, manualPullbackMoveAt = 0;
+        std::vector<ObjectGuid> manualPullbackHeld;
         uint32 pullBackPending = 0;        // [2026-10-24 站长口径] 拉完/挪位后的新站位：生效期间不再回原拉怪位
         float standOverrideX = 0, standOverrideY = 0, standOverrideZ = 0;
         uint32 standOverrideUntil = 0;
