@@ -178,13 +178,13 @@ fsm = read('playerbot/strategy/DpsFsm.cpp')
 for marker in ['    bool TickShaman(', '    ai::dpsfsm::TickResult TickShamanFsm(']:
     rotation = block(fsm, marker)
     assert '"earth shock"' not in rotation, marker + ' still spends Earth Shock on damage'
-    assert '"flame shock"' in rotation
+    assert '"flame shock"' not in rotation, marker + ' still casts Flame Shock'
 for name in ['EnhancementShamanStrategy.cpp', 'ElementalShamanStrategy.cpp']:
     strategy = read('playerbot/strategy/shaman/' + name)
     assert '"earth shock"' not in strategy
-    assert strategy.count('new NextAction("flame shock", ACTION_NORMAL)') == 3
+    assert 'new NextAction("flame shock"' not in strategy
 legacy = read('playerbot/strategy/shaman/ShamanStrategy.cpp')
 assert 'ACTION_NODE_A(earth_shock' not in legacy
 assert legacy.count('"earth shock interrupt"') == 3
 assert 'DebuffTrigger(ai, "flame shock")' in read('playerbot/strategy/shaman/ShamanTriggers.h')
-print('Shaman wiring: both FSM rotations, six normal strategies, three interrupt entries and no damage fallback verified')
+print('Shaman wiring: both FSM rotations exclude Flame Shock, six normal strategies omit Flame Shock, three interrupt entries and no damage fallback verified')

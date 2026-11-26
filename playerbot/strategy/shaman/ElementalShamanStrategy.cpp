@@ -48,10 +48,6 @@ NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
-
-    triggers.push_back(new TriggerNode(
-        "shock",
-        NextAction::array(0, new NextAction("flame shock", ACTION_NORMAL), NULL)));
 }
 
 void ElementalShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -492,10 +488,6 @@ NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
-
-    triggers.push_back(new TriggerNode(
-        "shock",
-        NextAction::array(0, new NextAction("flame shock", ACTION_NORMAL), NULL)));
 }
 
 void ElementalShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -940,10 +932,6 @@ NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
-
-    triggers.push_back(new TriggerNode(
-        "shock",
-        NextAction::array(0, new NextAction("flame shock", ACTION_NORMAL), NULL)));
 }
 
 void ElementalShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

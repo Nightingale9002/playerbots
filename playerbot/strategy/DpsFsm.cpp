@@ -1736,9 +1736,6 @@ namespace
                 out[0] = "moonfire";
                 out[1] = "insect swarm";
                 return 2;
-            case Spec::Elemental:
-                out[0] = "flame shock";
-                return 1;
             case Spec::Fire:
                 // 火法没有"能读到剩余时间"的 DoT（点燃不是 aura）⇒ 这张表只用来选 AoE 牌。
                 return 0;
@@ -5219,8 +5216,6 @@ namespace
                     if (CastFirst(ai, m, s, { "chain lightning" })) break;
                 }
                 if (!enhance) CastFirst(ai, m, s, { "lightning bolt" });
-                else if (AuraStacks(ai, s.bot, m, "flame shock", s.target) == 0)
-                    CastFirst(ai, m, s, { "flame shock" });
                 break;
             case State::Burn:
             default:
@@ -5235,11 +5230,9 @@ namespace
                     if (TryCastSelf(ai, m, s, "shamanistic rage")) break;
                     if (CastFirst(ai, m, s, { "stormstrike" })) break;
                     // Earth Shock is reserved for the interrupt slice.
-                    if (AuraStacks(ai, s.bot, m, "flame shock", s.target) == 0 && CastFirst(ai, m, s, { "flame shock" })) break;
                     break;   // 其余等普攻/风怒
                 }
                 if (CastFirst(ai, m, s, { "elemental mastery" })) break;
-                if (AuraStacks(ai, s.bot, m, "flame shock", s.target) == 0 && CastFirst(ai, m, s, { "flame shock" })) break;
                 if (CastFirst(ai, m, s, { "chain lightning" })) break;
                 CastFirst(ai, m, s, { "lightning bolt" });
                 break;
@@ -11615,16 +11608,9 @@ namespace ai
         // ---------------- 元素萨（蓝色驱动） ----------------
         if (result == TickResult::Decline && elemental)
         {
-            if (st == State::Maintain || st == State::Burst)
+            if (!s.moving && (st == State::Maintain || st == State::Burst))
             {
-                if (s.moving)
-                {
-                    // 移动中读条会被打断 ⇒ 只有瞬发烈焰震击能放；其余交回引擎走位
-                    if (AuraStacks(ai, bot, m, "flame shock", s.target) == 0
-                        && CastFirst(ai, m, s, { "flame shock" }))
-                        result = TickResult::Acted;
-                }
-                else if (st == State::Burst && UseTrinket(ai, m, s))
+                if (st == State::Burst && UseTrinket(ai, m, s))
                 {
                     result = TickResult::Acted;      // 爆发窗口：先开饰品
                 }
@@ -11636,11 +11622,8 @@ namespace ai
                 else
                 {
                     m->shLightningShield = ShLightningShieldStacks(ai, m, s);
-                    if (ShTargetDebuffRemain(ai, m, s, "flame shock") < int(TP(m, "fs_refresh_ms", 2000.0))
-                        && CastFirst(ai, m, s, { "flame shock" }))
-                        result = TickResult::Acted;
                     // 蓝够 ⇒ 闪电链优先（1.5 秒读条，DPS 更高）；蓝吃紧 ⇒ 无脑闪电箭
-                    else if (m->shClOk
+                    if (m->shClOk
                         && (CastFirst(ai, m, s, { "chain lightning" })
                             || CastFirst(ai, m, s, { "lightning bolt" })))
                         result = TickResult::Acted;
@@ -11679,15 +11662,8 @@ namespace ai
                 result = TickResult::Acted;
             else
             {
-                // Maintain Flame Shock; Earth Shock belongs to interrupts only.
-                int const fsRemain = ShTargetDebuffRemain(ai, m, s, "flame shock");
-                bool const fsNeed = (fsRemain < int(TP(m, "fs_refresh_ms", 2000.0)));
-                if (fsNeed && CastFirst(ai, m, s, { "flame shock" }))
-                    result = TickResult::Acted;
-                else
-                    // 烈焰震击无需刷新或共享冷却未就绪时，保留近战普攻。
-                    // 大地震击不参与普通填充。
-                    result = HoldWait(m, "shock-cd-wait");
+                // 等待风暴打击冷却，保留近战普攻；大地震击仅用于打断。
+                result = HoldWait(m, "stormstrike-cd-wait");
             }
         }
 
