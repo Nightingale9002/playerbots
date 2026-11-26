@@ -22648,10 +22648,9 @@ namespace ai
             bool const threatWaitAtStart = threatwait::Active(ai);
             if (threatWaitAtStart)
             {
-                // Stop stale ordinary movement even when interrupt/CC/recovery
-                // consumes the tick before the main threat gate. Survival keeps
-                // its normal movement priority; the main gate reserves position.
-                threatwait::Hold(ai, false);
+                // Stop offense before interrupt/CC/recovery early returns,
+                // preserving range recovery and survival movement.
+                threatwait::Hold(ai);
                 recovery->holdThisTick = true;
                 recovery->openingHoldThisTick = true;
             }
@@ -23003,7 +23002,7 @@ namespace ai
             //   计算/容差/读条门都不在这里，仍由 encounterposition::ExecuteSeatMove()
             //   判定（与老 Spread() 逐条等价）；holdThisTick 语义不变。
             // ==============================================================
-            if (!waitingForThreat && !mechanic.ownsPosition && partypos::SeatActiveProvider()
+            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
                 && partypos::SeatActiveProvider()(bot))
             {
                 MoveToPartySlotAction seatPosition(ai);
@@ -23016,7 +23015,7 @@ namespace ai
                 }
             }
             bool spreadAssigned = mechanic.ownsPosition;
-            if (!waitingForThreat && !mechanic.ownsPosition && !curatorBurnPhase)
+            if (!mechanic.ownsPosition && !curatorBurnPhase)
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
@@ -23036,25 +23035,20 @@ namespace ai
                 return true;
             }
 
-            if (!waitingForThreat && !spreadAssigned && bot->IsInCombat() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+            // Hold fire independently of range recovery, including a party
+            // fight that has not yet put this distant DPS in combat.
+            if (!spreadAssigned && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
             {
                 Unit* target = ActiveEncounterFocusTarget(bot);
                 if (!target) target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
                 if (!target) target = bot->GetVictim();
-                if (CorrectOffensivePosition(ai, m, bot, target))
+                bool const combatTarget = target && target->IsAlive() && target->IsInWorld()
+                    && target->IsInMap(bot) && (bot->IsInCombat() || partypos::EngagedByParty(bot, target));
+                bool const hunter = bot->getClass() == CLASS_HUNTER;
+                if (combatTarget && (hunter ? HunterCorrectRange(ai, m, bot, target)
+                    : CorrectOffensivePosition(ai, m, bot, target)))
                 {
-                    m->holdThisTick = true;
-                    return true;
-                }
-            }
-
-            if (!waitingForThreat && !spreadAssigned && bot->getClass() == CLASS_HUNTER && bot->IsInCombat())
-            {
-                Unit* rangedTarget = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
-                if (!rangedTarget) rangedTarget = bot->GetVictim();
-                if (HunterCorrectRange(ai, m, bot, rangedTarget))
-                {
-                    bot->InterruptNonMeleeSpells(false);
+                    if (hunter) bot->InterruptNonMeleeSpells(false);
                     m->holdThisTick = true;
                     return true;
                 }

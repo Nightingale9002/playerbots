@@ -7,10 +7,10 @@ namespace ai
    namespace threatwait
    {
        bool Active(PlayerbotAI* ai);
-       void Hold(PlayerbotAI* ai, bool reservePosition = true);
+       void Hold(PlayerbotAI* ai);
    }
 
-   // Keep the legacy action names; threat waits now hold the current position.
+   // Keep the legacy action names; threat waits suspend offense, not movement.
    class MoveTowardTankAction : public MovementAction
    {
    public:

@@ -391,6 +391,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
+    // A stale corpse/despawned selection must not hold the non-combat engine.
+    if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
