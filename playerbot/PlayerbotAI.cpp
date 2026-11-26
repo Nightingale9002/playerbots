@@ -431,6 +431,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // and the cast/reaction sleep. Applies to both FSM and engine-controlled bots.
     if (ai::meleeescape::Tick(this, meleeEscapeMovement))
     {
+        dpsfsm::TickEmergencyInstants(this);
         ResetAIInternalUpdateDelay();
         return;
     }

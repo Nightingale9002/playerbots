@@ -15,6 +15,23 @@ core = module.parents[2]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='melee-target-escape-'))
 out.mkdir(parents=True, exist_ok=True)
 header = module / 'playerbot/MeleeTargetEscape.h'
+
+
+def extract(source, marker):
+    begin = source.index(marker)
+    brace = source.index('{', begin)
+    depth = 1
+    end = brace + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[begin:end]
+
+
+ai_source = (module/'playerbot/PlayerbotAI.cpp').read_text()
+fsm_source = (module/'playerbot/strategy/DpsFsm.cpp').read_text()
+dispatch = extract(ai_source, '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))')
+emergency_entry = extract(fsm_source, '    bool TickEmergencyInstants(PlayerbotAI* ai)')
 production = '\n'.join(line for line in header.read_text().splitlines()
                        if not line.startswith(('#include', '#pragma')))
 state = '\n'.join(line for line in (module/'playerbot/BotMovementState.h').read_text().splitlines()
@@ -110,6 +127,33 @@ bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked
 namespace WorldTimer { uint32 getMSTime(){return 1000;} uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;} }
 struct Log { template<class... T> void outError(T...) {} } sLog;
 '''
+
+# Execute the actual UpdateAI escape branch and actual emergency admission.
+# The existing EmergencyExecutionTest.py tests the native instant executor;
+# this fixture isolates same-tick dispatch, cooldown failure and FSM ownership.
+integration = r'''
+namespace ai::dpsfsm {
+struct BotMem {};
+BotMem memory;
+bool ownsMaintenance=true,ready=true;
+int calls=0;
+bool OwnsMaintenance(PlayerbotAI*) { return ownsMaintenance; }
+BotMem* Mem(uint32) { return &memory; }
+bool TickSurvivalInstants(PlayerbotAI*,BotMem*,Player*) { ++calls; return ready; }
+'''+emergency_entry+r'''
+}
+namespace dpsfsm=ai::dpsfsm;
+struct UpdateFixture : PlayerbotAI {
+    BotMeleeEscapeMovement meleeEscapeMovement;
+    int resets=0; bool normalRan=false;
+    explicit UpdateFixture(Player* player):PlayerbotAI{player} {}
+    void ResetAIInternalUpdateDelay(){++resets;}
+    void Update(){
+'''+dispatch+r'''
+        normalRan=true;
+    }
+};
+'''
 test = r'''
 int checks=0,failures=0;
 void check(char const* label,bool ok){++checks;if(!ok){++failures;std::cout<<"FAIL "<<label<<std::endl;}}
@@ -177,12 +221,26 @@ int main(){
     {Scene s;ai::pullback::arenaSafe=false;check("arena constraint retained",!s.tick());}
     {Scene s;s.tick();ai::pullback::hazardSafe=false;check("new hazard stops existing escape",!s.tick() && s.bot.motion.stops==1);}
     {Scene s;check("null AI is harmless",!Tick(nullptr,s.state));}
+    for(bool fsmOwned : {false,true}) {
+      Scene s;UpdateFixture update(&s.bot);ai::dpsfsm::ownsMaintenance=fsmOwned;
+      ai::dpsfsm::calls=0;ai::dpsfsm::ready=true;update.Update();
+      check("same tick attempts emergency during escape for either AI engine",ai::dpsfsm::calls==1);
+      check("emergency dispatch preserves highest-priority moving path",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !s.bot.spline.finalized);
+      check("escape still excludes ordinary actions",!update.normalRan && update.resets==1);
+    }
+    {Scene s;UpdateFixture update(&s.bot);ai::dpsfsm::calls=0;ai::dpsfsm::ready=false;
+      update.Update();check("unavailable emergency still attempts without stopping escape",ai::dpsfsm::calls==1 && !s.bot.spline.finalized && !update.normalRan);}
+    {Scene s;ai::dpsfsm::ownsMaintenance=false;ai::dpsfsm::calls=0;
+      check("non-FSM bypass limited to owned melee escape",!ai::dpsfsm::TickEmergencyInstants(&s.ai) && !ai::dpsfsm::calls);}
+    {Scene s;ai::dpsfsm::ownsMaintenance=true;ai::dpsfsm::ready=true;ai::dpsfsm::calls=0;
+      check("existing FSM emergency admission retained",ai::dpsfsm::TickEmergencyInstants(&s.ai) && ai::dpsfsm::calls==1);}
+    {ai::dpsfsm::calls=0;check("null emergency AI is harmless",!ai::dpsfsm::TickEmergencyInstants(nullptr) && !ai::dpsfsm::calls);}
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; production controller and movement ownership, explicit world/navigation stubs\n";
     return failures?1:0;
 }
 '''
 cpp = out/'melee_target_escape.cpp'
-cpp.write_text(stub+'\n'+production+'\n'+test)
+cpp.write_text(stub+'\n'+production+'\n'+integration+'\n'+test)
 binary = out/'melee_target_escape'
 subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-g','-O0',
                 '-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],check=True,timeout=60)
@@ -195,7 +253,7 @@ result.check_returncode()
 
 # Verify source ordering of UpdateAI's early dispatch before blocking gates.
 # This does not execute the complete UpdateAI loop or its dependencies.
-update = (module/'playerbot/PlayerbotAI.cpp').read_text()
+update = ai_source
 begin = update.index('void PlayerbotAI::UpdateAI(')
 end = update.index('void PlayerbotAI::',begin+10)
 update = update[begin:end]

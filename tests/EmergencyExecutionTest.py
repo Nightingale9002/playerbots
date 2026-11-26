@@ -48,7 +48,7 @@ constexpr int MAX_EFFECT_INDEX=3, TYPEID_PLAYER=1, TYPEID_UNIT=2,
     SPELL_EFFECT_INTERRUPT_CAST=2, EFFECT_INDEX_0=0, EFFECT_INDEX_2=2,
     UNIT_STAT_MELEE_ATTACKING=1, SPELLMOD_RADIUS=1, EFFECT_MASK_ALL=7, CHASE_MOTION_TYPE=1,
     CURRENT_GENERIC_SPELL=0, CURRENT_CHANNELED_SPELL=1, TRIGGERED_NONE=0,
-    SPELL_EFFECT_HEAL=3, SPELL_AURA_PERIODIC_HEAL=9,
+    SPELL_EFFECT_HEAL=3, SPELL_AURA_PERIODIC_HEAL=9, SPELL_EFFECT_APPLY_AREA_AURA_PARTY=9,
     SPELL_EFFECT_SCHOOL_DAMAGE=4, SPELL_EFFECT_WEAPON_DAMAGE=5,
     SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL=6, SPELL_EFFECT_NORMALIZED_WEAPON_DMG=7,
     SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=8, DIST_CALC_NONE=0, CLASS_PALADIN=2,
@@ -142,6 +142,7 @@ struct PlayerbotAI {
     Context* GetAiObjectContext(){return &context;}
     bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,int* result){*result=castCheck;return canCast;}
     bool IsInterruptableSpellCasting(Unit*,std::string);
+    bool IsInterruptableSpellCasting(Unit*,uint32,uint8=EFFECT_MASK_ALL);
     static PlayerbotAI* active;static void RecordSpellCast(int,uint32){active->issued=true;}
     static bool IsHealSpell(SpellEntry const* s){return s->heal;}
     static bool IsTank(Player*){return false;}
@@ -189,6 +190,7 @@ namespace encountertactics=ai::encountertactics;
 namespace dpsfsm=ai::dpsfsm;
 using ai::dpsfsm::IsForbiddenRankOneHeal;
 namespace healingpause {bool RestoresHealth(SpellEntry const* s){return s->heal;}bool Active(PlayerbotAI*){return healingPaused;}}
+namespace kaelthas {bool MovingForCast(Player* bot){return bot->moving;}}
 namespace partypos {bool EngagedByParty(Player*,Unit* unit){return unit->engaged;}
 bool SafeFromHazards(Player*,float,float){return true;}
 bool CastCoverActive(Player*){return false;}}
@@ -236,7 +238,8 @@ functions = ''.join(extract(fsm, marker) for marker in (
     '    static bool HealEmergencyCooldown(',
     '    static bool EmergencyFearSafe(', '    static bool HealCastCovers(',
     '    static bool HealRescueOther(', '    static bool TickChannelReeval('))
-interrupt = extract(ai_source, 'bool PlayerbotAI::IsInterruptableSpellCasting(')
+interrupt = extract(ai_source, 'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string')
+interrupt += extract(ai_source, 'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32')
 driver = r'''
 int main(){
     Player bot,ally;Unit enemy,pet;PlayerbotAI ai;ai.bot=&bot;PlayerbotAI::active=&ai;

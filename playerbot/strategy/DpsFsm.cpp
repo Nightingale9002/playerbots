@@ -21496,8 +21496,13 @@ namespace ai
 
     bool TickEmergencyInstants(PlayerbotAI* ai)
     {
-        if (!OwnsMaintenance(ai)) return false;
-        Player* bot = ai->GetBot();
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld()) return false;
+        // The common melee escape also owns engine-controlled ranged/healers.
+        // It may use the same instant rescue executor without opting into an
+        // FSM rotation or releasing the higher-priority escape path.
+        if (!OwnsMaintenance(ai)
+            && !bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape)) return false;
         return TickSurvivalInstants(ai, Mem(bot->GetGUIDLow()), bot);
     }
 
