@@ -510,6 +510,23 @@ namespace ai { namespace interrupts {
             && targetadmission::Allows(caster, info, target, EFFECT_MASK_ALL, true));
     }
 
+    struct Cooldowns { uint32 own, category; };
+
+    static Cooldowns CooldownLengths(Unit* caster, SpellEntry const* info)
+    {
+        // Full DBC recovery with native spell mods, not remaining cooldown or
+        // GCD. This probe must not consume finite spell-mod charges.
+        int32 own = static_cast<int32>(info->RecoveryTime);
+        int32 category = info->Category ? static_cast<int32>(info->CategoryRecoveryTime) : 0;
+        bool const modCategory = caster->GetTypeId() == TYPEID_PLAYER || !own;
+        if (Player* owner = caster->GetSpellModOwner())
+        {
+            if (own) owner->ApplySpellMod(info->Id, SPELLMOD_COOLDOWN, own, false);
+            if (category && modCategory) owner->ApplySpellMod(info->Id, SPELLMOD_COOLDOWN, category, false);
+        }
+        return {own > 0 ? uint32(own) : 0, category > 0 ? uint32(category) : 0};
+    }
+
     Decision Select(PlayerbotAI* ai)
     {
         // Another member's tick flag may describe its previous AI update.
@@ -536,7 +553,6 @@ namespace ai { namespace interrupts {
         Memory& memory = value->InterruptMemory();
         if (memory.map != bot->GetMapId() || memory.instance != bot->GetInstanceId())
         {
-            memory.casters.clear();
             memory.healers.clear();
             memory.map = bot->GetMapId();
             memory.instance = bot->GetInstanceId();
@@ -550,7 +566,6 @@ namespace ai { namespace interrupts {
                 Memory const& known = other->InterruptMemory();
                 if (known.map == memory.map && known.instance == memory.instance)
                 {
-                    memory.casters.insert(known.casters.begin(), known.casters.end());
                     memory.healers.insert(known.healers.begin(), known.healers.end());
                 }
             }
@@ -567,19 +582,11 @@ namespace ai { namespace interrupts {
                 {
                     enemies.push_back(enemy);
                     ObservePriorityCastOf(enemy);
-                    if (enemy->IsNonMeleeSpellCasted(true) && enemy->IsInterruptible())
-                        memory.casters.insert(enemy->GetObjectGuid());
                     if (PossibleAttackTargetsValue::IsHealerCaster(enemy)) memory.healers.insert(enemy->GetObjectGuid());
                 }
         }
         // Combat/native control state releases the reserve; no synthetic timeout
         // keeps a dead, controlled or departed enemy consuming an interrupter.
-        for (auto it = memory.casters.begin(); it != memory.casters.end(); )
-        {
-            Unit* enemy = anchor->GetMap()->GetUnit(*it);
-            if (!Enemy(ai, enemy)) it = memory.casters.erase(it);
-            else ++it;
-        }
         for (auto it = memory.healers.begin(); it != memory.healers.end(); )
         {
             Unit* enemy = anchor->GetMap()->GetUnit(*it);
@@ -597,63 +604,126 @@ namespace ai { namespace interrupts {
             return da != db ? da < db : a->GetObjectGuid() < b->GetObjectGuid();
         });
 
-        struct Task { Unit* target; std::vector<Decision> choices; };
-        std::vector<Task> healing, high, low;
-        std::vector<bool> reserveActors(actors.size(), false);
-        std::vector<bool> healReserveActors(actors.size(), false);
+        struct Skill
+        {
+            size_t actor;
+            Unit* caster;
+            SpellEntry const* info;
+            char const* name;
+            Cooldowns cooldown;
+            uint32 Duration() const { return std::max(cooldown.own, cooldown.category); }
+        };
+        std::vector<Skill> skills;
+        for (size_t actor = 0; actor < actors.size(); ++actor)
+            for (char const* name : SpellNames(actors[actor]))
+            {
+                Player* member = actors[actor];
+                uint32 const id = member->GetPlayerbotAI()->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+                SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+                Pet* pet = member->GetPet();
+                Unit* caster = member->HasSpell(id) ? static_cast<Unit*>(member)
+                    : pet && pet->HasSpell(id) ? static_cast<Unit*>(pet) : nullptr;
+                if (id && info && caster) skills.push_back({actor, caster, info, name, CooldownLengths(caster, info)});
+            }
+        std::stable_sort(skills.begin(), skills.end(), [](Skill const& a, Skill const& b)
+        {
+            return a.Duration() < b.Duration();
+        });
+        auto ready = [&](Skill const& skill, Unit* enemy, bool execute)
+        {
+            if (std::string(skill.name) == "arcane torrent")
+            {
+                float radius = 0;
+                for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(skill.info->EffectRadiusIndex[i])));
+                if (skill.caster->GetDistance(enemy) > radius) return false;
+            }
+            return Ready(actors[skill.actor], enemy, skill.info->Id, execute);
+        };
+
+        // Keep only one concrete, longest-recovery skill for observed healers.
+        // Its owner may still use another independent, shorter interrupt.
+        size_t reserve = skills.size();
+        for (Unit* enemy : enemies)
+            if (memory.healers.count(enemy->GetObjectGuid()))
+                for (size_t i = 0; i < skills.size(); ++i)
+                    if (skills[i].Duration() && (reserve == skills.size() || skills[i].Duration() > skills[reserve].Duration())
+                        && ready(skills[i], enemy, false)) reserve = i;
+        auto usesReserve = [&](Skill const& skill)
+        {
+            if (reserve == skills.size()) return false;
+            Skill const& kept = skills[reserve];
+            return skill.caster == kept.caster && (skill.info->Id == kept.info->Id
+                || (kept.info->Category && skill.info->Category == kept.info->Category && skill.cooldown.category));
+        };
+
+        struct Task { Unit* target; std::vector<Decision> choices; std::vector<uint32> cooldowns; };
+        std::vector<Task> healing, ordinary;
         for (Unit* enemy : enemies)
         {
             bool const due = encountertactics::InterruptWindowOpen(enemy) && encountertactics::InterruptAllowed(enemy)
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
-            bool const protect = PossibleAttackTargetsValue::PriorityRankOf(enemy) >= 3
-                && memory.casters.count(enemy->GetObjectGuid());
-            bool const protectHeal = memory.healers.count(enemy->GetObjectGuid());
-            if (!due && !protect && !protectHeal) continue;
-            bool const chooseReserve = protect && std::find(reserveActors.begin(), reserveActors.end(), true) == reserveActors.end();
-            bool const chooseHealReserve = protectHeal && std::find(healReserveActors.begin(), healReserveActors.end(), true) == healReserveActors.end();
-            Task task{enemy, std::vector<Decision>(actors.size())};
-            for (size_t actor = 0; actor < actors.size(); ++actor)
-                for (char const* name : SpellNames(actors[actor]))
+            if (!due) continue;
+            bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
+            Task task{enemy, std::vector<Decision>(actors.size()), std::vector<uint32>(actors.size())};
+            for (size_t i = 0; i < skills.size(); ++i)
+            {
+                Skill const& skill = skills[i];
+                // A normal spell sharing the reserved category can still stop
+                // a heal, but may not spend that category on ordinary damage.
+                if (i == reserve || (!heal && usesReserve(skill)) || task.choices[skill.actor].spell) continue;
+                if (ready(skill, enemy, true))
                 {
-                    uint32 const id = actors[actor]->GetPlayerbotAI()->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
-                    if (std::string(name) == "arcane torrent")
-                    {
-                        SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-                        float radius = 0;
-                        if (info) for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[i])));
-                        if (actors[actor]->GetDistance(enemy) > radius) continue;
-                    }
-                    // Enemies are ordered by priority. Preserve coverage of the
-                    // highest eligible threat, not merely any high-rank enemy.
-                    if ((chooseReserve || chooseHealReserve) && Ready(actors[actor], enemy, id, false))
-                    {
-                        if (chooseReserve) reserveActors[actor] = true;
-                        if (chooseHealReserve) healReserveActors[actor] = true;
-                    }
-                    if (due && !task.choices[actor].spell && Ready(actors[actor], enemy, id, true))
-                        task.choices[actor] = {enemy, id, name};
+                    task.choices[skill.actor] = {enemy, skill.info->Id, skill.name};
+                    task.cooldowns[skill.actor] = skill.Duration();
                 }
-            if (due) (PossibleAttackTargetsValue::IsHealerCaster(enemy) ? healing
-                : PossibleAttackTargetsValue::PriorityRankOf(enemy) >= 3 ? high : low).push_back(task);
+            }
+            (heal ? healing : ordinary).push_back(task);
         }
-        std::vector<AllocationTask> tasks;
-        auto append = [&](Task const& task)
+        auto allocate = [&](std::vector<Task> const& heals)
         {
-            AllocationTask edges;
-            for (size_t i = 0; i < actors.size(); ++i) if (task.choices[i].spell) edges.actors.push_back(i);
-            tasks.push_back(edges);
+            std::vector<AllocationTask> tasks;
+            auto append = [&](Task const& task)
+            {
+                AllocationTask edges;
+                for (size_t i = 0; i < actors.size(); ++i) if (task.choices[i].spell) edges.actors.push_back(i);
+                std::stable_sort(edges.actors.begin(), edges.actors.end(), [&](size_t a, size_t b)
+                {
+                    return task.cooldowns[a] < task.cooldowns[b];
+                });
+                tasks.push_back(edges);
+            };
+            for (auto const& task : heals) append(task);
+            for (auto const& task : ordinary) append(task);
+            return Allocate(tasks, actors.size());
         };
-        for (auto const& task : healing) append(task);
-        for (auto const& task : high) append(task);
-        AllocationTask healReserve;
-        for (size_t i = 0; i < actors.size(); ++i) if (healReserveActors[i]) healReserve.actors.push_back(i);
-        tasks.push_back(healReserve);
-        AllocationTask reserve;
-        for (size_t i = 0; i < actors.size(); ++i) if (reserveActors[i]) reserve.actors.push_back(i);
-        tasks.push_back(reserve);
-        for (auto const& task : low) append(task);
-        auto const owners = Allocate(tasks, actors.size());
+        auto owners = allocate(healing);
+        auto coveredHeals = [&](std::vector<int> const& assignments)
+        {
+            size_t covered = 0;
+            for (size_t i = 0; i < healing.size(); ++i) if (assignments[i] >= 0) ++covered;
+            return covered;
+        };
+        size_t const normalHeals = coveredHeals(owners);
+        if (reserve != skills.size() && normalHeals < healing.size())
+        {
+            auto emergency = healing;
+            Skill const& kept = skills[reserve];
+            for (Task& task : emergency)
+                if (!task.choices[kept.actor].spell && ready(kept, task.target, true))
+                {
+                    task.choices[kept.actor] = {task.target, kept.info->Id, kept.name};
+                    task.cooldowns[kept.actor] = kept.Duration();
+                }
+            auto retry = allocate(emergency);
+            // Never spend the emergency merely to free a normal interrupt for
+            // a lower-priority damage cast. It must cover an additional heal.
+            if (coveredHeals(retry) > normalHeals)
+            {
+                healing = std::move(emergency);
+                owners = std::move(retry);
+            }
+        }
         auto decision = [&](size_t task, Task const& data) -> Decision
         {
             int const actor = owners[task];
@@ -661,10 +731,8 @@ namespace ai { namespace interrupts {
         };
         for (size_t i = 0; i < healing.size(); ++i)
             if (Decision d = decision(i, healing[i]); d.spell) return d;
-        for (size_t i = 0; i < high.size(); ++i)
-            if (Decision d = decision(healing.size() + i, high[i]); d.spell) return d;
-        for (size_t i = 0; i < low.size(); ++i)
-            if (Decision d = decision(healing.size() + high.size() + 2 + i, low[i]); d.spell) return d;
+        for (size_t i = 0; i < ordinary.size(); ++i)
+            if (Decision d = decision(healing.size() + i, ordinary[i]); d.spell) return d;
         return {};
     }
 } }

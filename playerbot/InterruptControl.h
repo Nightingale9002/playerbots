@@ -11,7 +11,6 @@ namespace ai { namespace interrupts {
     struct Memory
     {
         uint32 map = 0, instance = 0;
-        std::set<ObjectGuid> casters;
         std::set<ObjectGuid> healers;
     };
 
