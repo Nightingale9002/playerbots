@@ -76,6 +76,7 @@
 #include "strategy/values/LootValues.h"
 #include "strategy/values/AttackersValue.h"
 #include "strategy/values/PossibleAttackTargetsValue.h"
+#include "strategy/values/PossibleTargetsValue.h"
 #include "strategy/actions/AttackAction.h"
 #include "Entities/Transports.h"
 #include "Guilds/GuildMgr.h"
@@ -3805,10 +3806,19 @@ bool PlayerbotAI::TryAutoAttack()
         return false;
     }
 
-    if (!IsStateActive(BotState::BOT_STATE_NON_COMBAT) || !bot->IsAlive() || bot->IsInCombat() ||
-        bot->GetVictim() || bot->IsMounted() || !CanMove() ||
+    if (!bot->IsAlive() || bot->IsMounted() || !CanMove() ||
         HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) ||
         (IsHeal(bot) && !HasStrategy("offdps", BotState::BOT_STATE_COMBAT)))
+        return false;
+
+    auto const hasLiveTarget = [this](Unit* target)
+    {
+        return target && IsSafe(target) && target->IsInWorld() && target->IsAlive()
+            && target->IsInMap(bot) && bot->CanAttack(target) && !target->IsCrowdControlled()
+            && PossibleAttackTargetsValue::AllowsTarget(target, bot);
+    };
+    if (hasLiveTarget(bot->GetVictim()) ||
+        hasLiveTarget(GetUnit(aiObjectContext->GetValue<ObjectGuid>("current target")->Get())))
         return false;
 
     if (PullStrategy* pull = PullStrategy::Get(this); pull && pull->HasTarget())
@@ -3820,11 +3830,18 @@ bool PlayerbotAI::TryAutoAttack()
 
     Unit* closest = nullptr;
     float closestDistance = sPlayerbotAIConfig.sightDistance;
-    for (ObjectGuid guid : aiObjectContext->GetValue<std::list<ObjectGuid>>("possible targets")->Get())
+    // Aggressive acquisition is centered on the bot, including when an earlier
+    // fight still holds combat state. Formation range must not hide nearby enemies.
+    std::list<Unit*> targets;
+    MaNGOS::AnyUnitInObjectRangeCheck check(bot, closestDistance);
+    MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(targets, check);
+    Cell::VisitAllObjects(bot, searcher, closestDistance);
+    for (Unit* target : targets)
     {
-        Unit* target = GetUnit(guid);
         if (!target || !IsSafe(target) || target->GetTypeId() != TYPEID_UNIT ||
             static_cast<Creature*>(target)->IsCivilian() || !bot->CanAttackOnSight(target) ||
+            !PossibleTargetsValue::IsValid(target, bot, false, true) ||
+            !target->IsVisibleForOrDetect(bot, bot->GetCamera().GetBody(), true) ||
             target->IsCrowdControlled() || !PossibleAttackTargetsValue::AllowsTarget(target, bot))
             continue;
         float const distance = bot->GetDistance(target);
