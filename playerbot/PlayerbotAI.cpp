@@ -1139,6 +1139,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         ResetAIInternalUpdateDelay();
         return;
     }
+    // Final-500ms cast windows cannot wait for an ordinary rotation's sleep.
+    // Survival/movement still run first; native readiness decides who can act.
+    if (dpsfsm::TickInterrupt(this))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
     if (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this))
         return;
 
@@ -7697,7 +7704,7 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string spell)
 
 bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)
 {
-    if (!encountertactics::InterruptPriorityAllowed(target)
+    if (!encountertactics::InterruptWindowOpen(target)
         || ai::partycontrol::Pending(bot, bot, target, ai::partycontrol::StopsCast)) return false;
     if (!encountertactics::InterruptAllowed(target)) return false;
     if (!spellId || !target || !target->IsNonMeleeSpellCasted(false, false, true))
@@ -7720,7 +7727,8 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint
                 || spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_CONFUSE);
         bool const interrupt = spellInfo->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
             || (spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
-                && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE);
+                && (spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE
+                    || spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_PACIFY_SILENCE));
         if (!control && !(interrupt && target->IsInterruptible()))
             continue;
 

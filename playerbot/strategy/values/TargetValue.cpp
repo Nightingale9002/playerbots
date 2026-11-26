@@ -2,6 +2,8 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/InterruptAllocation.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "TargetValue.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
@@ -286,14 +288,14 @@ namespace
         if (unit->GetMapId() != bot->GetMapId())
             return false;
 
-        if (ai->IsSafe(unit) || !sServerFacade.IsHostileTo(unit, bot))
+        if (!ai->IsSafe(unit) || !sServerFacade.IsHostileTo(unit, bot))
             return false;
 
         // IsNonMeleeSpellCasted = 正在施放/引导非近战法术（近战平砍/自动射击不算）
         if (!unit->IsNonMeleeSpellCasted(true))
             return false;
 
-        if (interruptibleOnly && (!unit->IsInterruptible() || !encountertactics::InterruptPriorityAllowed(unit)
+        if (interruptibleOnly && (!unit->IsInterruptible() || !encountertactics::InterruptWindowOpen(unit)
             || !encountertactics::InterruptAllowed(unit)
             || ai::partycontrol::Pending(bot, bot, unit, ai::partycontrol::StopsCast)))
             return false;
@@ -416,3 +418,253 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
 
     return best ? best->GetObjectGuid() : ObjectGuid();
 }
+
+namespace ai { namespace interrupts {
+    std::vector<char const*> SpellNames(Player* bot)
+    {
+        std::vector<char const*> names;
+        switch (bot->getClass())
+        {
+            case CLASS_WARRIOR: names = {"pummel", "shield bash", "concussion blow", "intercept"}; break;
+            case CLASS_ROGUE: names = {"kick", "kidney shot"}; break;
+            case CLASS_MAGE: names = {"counterspell"}; break;
+            case CLASS_SHAMAN: names = {"earth shock"}; break;
+            case CLASS_PALADIN: names = {"hammer of justice"}; break;
+            case CLASS_DRUID: names = {"bash", "feral charge"}; break;
+            case CLASS_WARLOCK: names = {"spell lock", "shadowfury"}; break;
+            default: break;
+        }
+        names.push_back("arcane torrent");
+        return names;
+    }
+
+    bool IsInterruptSpell(Player* bot, uint32 spell)
+    {
+        for (char const* name : SpellNames(bot))
+            if (uint32 const id = bot->GetPlayerbotAI()->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get())
+                if (id == spell) return true;
+        return false;
+    }
+
+    static bool Enemy(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && ai->IsSafe(target) && bot->CanAttack(target)
+            && partypos::EngagedByParty(bot, target)
+            && !target->IsCrowdControlled() && !target->HasBreakableByDamageCrowdControlAura()
+            && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(target));
+    }
+
+    static uint8 StopMask(Unit* caster, Unit* target, SpellEntry const* spell, bool execute)
+    {
+        uint8 mask = 0;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            bool const stun = spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
+                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN;
+            bool const interrupt = spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST
+                || (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
+                    && (spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_PACIFY_SILENCE));
+            if ((stun || (interrupt && (!execute || target->IsInterruptible())))
+                && !target->IsImmuneToSpell(spell, false, uint8(1 << i), caster)
+                && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false)) mask |= 1 << i;
+        }
+        return mask;
+    }
+
+    static bool Ready(Player* bot, Unit* target, uint32 id, bool execute)
+    {
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+        Pet* pet = bot->GetPet();
+        Unit* caster = bot->HasSpell(id) ? static_cast<Unit*>(bot)
+            : pet && pet->HasSpell(id) ? static_cast<Unit*>(pet) : nullptr;
+        if (!id || !info || !caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(target)
+            || !caster->IsSpellReady(id)
+            || caster->IsNonMeleeSpellCasted(false, false, true)
+            || bot->IsMounted() || !caster->IsWithinLOSInMap(target, true)) return false;
+        uint8 const mask = StopMask(caster, target, info, execute);
+        if (!mask || GetSpellCastTime(info, caster) != 0) return false;
+        // CheckCast is a probe, not SpellStart/CheckBotTargets. In particular an
+        // idle, previously observed caster can still require a reserved cooldown.
+        Spell probe(caster, info, false);
+        probe.m_targets.setUnitTarget(target);
+        SpellCastResult const result = probe.CheckCast(true);
+        if (result != SPELL_CAST_OK)
+        {
+            if (result != SPELL_FAILED_NOT_INFRONT && result != SPELL_FAILED_UNIT_NOT_INFRONT) return false;
+            // A charge's root/path checks run after facing in CheckCast. Do not
+            // count it until the complete native probe succeeds.
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (info->Effect[i] == SPELL_EFFECT_CHARGE) return false;
+            SpellCastResult const range = probe.CheckRange(true);
+            uint32 param = 0;
+            if ((range != SPELL_CAST_OK && range != SPELL_FAILED_UNIT_NOT_INFRONT)
+                || probe.CheckItems() != SPELL_CAST_OK || probe.CheckPower(true) != SPELL_CAST_OK
+                || probe.CheckCasterAuras(param) != SPELL_CAST_OK) return false;
+        }
+        if (!dpsfsm::CanStartDamageArea(bot, info, target)) return false;
+        return !execute || (ai->IsInterruptableSpellCasting(target, id, mask)
+            && targetadmission::Allows(caster, info, target, EFFECT_MASK_ALL, true));
+    }
+
+    Decision Select(PlayerbotAI* ai)
+    {
+        // Another member's tick flag may describe its previous AI update.
+        // Team capacity is native state; only gate the calling actor's budget.
+        if (ai->SkillIssuedThisTick()) return {};
+        Player* bot = ai->GetBot();
+        std::vector<Player*> actors;
+        auto addActor = [&](Player* member)
+        {
+            if (member && member->GetPlayerbotAI() && !member->isRealPlayer()
+                && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                && !member->IsBeingTeleported()) actors.push_back(member);
+        };
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next()) addActor(ref->getSource());
+        else addActor(bot);
+        std::sort(actors.begin(), actors.end(), [](Player* a, Player* b) { return a->GetObjectGuid() < b->GetObjectGuid(); });
+        if (actors.empty()) return {};
+
+        Player* anchor = actors.front();
+        auto* value = dynamic_cast<EnemyCastingTargetValue*>(anchor->GetPlayerbotAI()->GetAiObjectContext()
+            ->GetValue<ObjectGuid>("enemy casting interruptible target"));
+        if (!value) return {};
+        Memory& memory = value->InterruptMemory();
+        if (memory.map != bot->GetMapId() || memory.instance != bot->GetInstanceId())
+        {
+            memory.casters.clear();
+            memory.healers.clear();
+            memory.map = bot->GetMapId();
+            memory.instance = bot->GetInstanceId();
+        }
+        // Every surviving member retains the observation. Losing the lowest
+        // GUID member must not silently release the party's last interrupt.
+        for (Player* actor : actors)
+            if (auto* other = dynamic_cast<EnemyCastingTargetValue*>(actor->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<ObjectGuid>("enemy casting interruptible target")))
+            {
+                Memory const& known = other->InterruptMemory();
+                if (known.map == memory.map && known.instance == memory.instance)
+                {
+                    memory.casters.insert(known.casters.begin(), known.casters.end());
+                    memory.healers.insert(known.healers.begin(), known.healers.end());
+                }
+            }
+
+        std::vector<Unit*> enemies;
+        for (Player* actor : actors)
+        {
+            std::list<Unit*> nearby;
+            MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(actor, sPlayerbotAIConfig.sightDistance);
+            MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(nearby, check);
+            Cell::VisitAllObjects(static_cast<WorldObject const*>(actor), searcher, sPlayerbotAIConfig.sightDistance);
+            for (Unit* enemy : nearby)
+                if (Enemy(ai, enemy) && std::find(enemies.begin(), enemies.end(), enemy) == enemies.end())
+                {
+                    enemies.push_back(enemy);
+                    ObservePriorityCastOf(enemy);
+                    if (enemy->IsNonMeleeSpellCasted(true) && enemy->IsInterruptible())
+                        memory.casters.insert(enemy->GetObjectGuid());
+                    if (PossibleAttackTargetsValue::IsHealerCaster(enemy)) memory.healers.insert(enemy->GetObjectGuid());
+                }
+        }
+        // Combat/native control state releases the reserve; no synthetic timeout
+        // keeps a dead, controlled or departed enemy consuming an interrupter.
+        for (auto it = memory.casters.begin(); it != memory.casters.end(); )
+        {
+            Unit* enemy = anchor->GetMap()->GetUnit(*it);
+            if (!Enemy(ai, enemy)) it = memory.casters.erase(it);
+            else ++it;
+        }
+        for (auto it = memory.healers.begin(); it != memory.healers.end(); )
+        {
+            Unit* enemy = anchor->GetMap()->GetUnit(*it);
+            if (!Enemy(ai, enemy)) it = memory.healers.erase(it);
+            else ++it;
+        }
+        for (Player* actor : actors)
+            if (auto* other = dynamic_cast<EnemyCastingTargetValue*>(actor->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<ObjectGuid>("enemy casting interruptible target"))) other->InterruptMemory() = memory;
+        std::sort(enemies.begin(), enemies.end(), [&](Unit* a, Unit* b)
+        {
+            int32 const pa = PossibleAttackTargetsValue::PriorityRankOf(a), pb = PossibleAttackTargetsValue::PriorityRankOf(b);
+            if (pa != pb) return pa > pb;
+            float const da = anchor->GetDistance(a), db = anchor->GetDistance(b);
+            return da != db ? da < db : a->GetObjectGuid() < b->GetObjectGuid();
+        });
+
+        struct Task { Unit* target; std::vector<Decision> choices; };
+        std::vector<Task> healing, high, low;
+        std::vector<bool> reserveActors(actors.size(), false);
+        std::vector<bool> healReserveActors(actors.size(), false);
+        for (Unit* enemy : enemies)
+        {
+            bool const due = encountertactics::InterruptWindowOpen(enemy) && encountertactics::InterruptAllowed(enemy)
+                && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
+            bool const protect = PossibleAttackTargetsValue::PriorityRankOf(enemy) >= 3
+                && memory.casters.count(enemy->GetObjectGuid());
+            bool const protectHeal = memory.healers.count(enemy->GetObjectGuid());
+            if (!due && !protect && !protectHeal) continue;
+            bool const chooseReserve = protect && std::find(reserveActors.begin(), reserveActors.end(), true) == reserveActors.end();
+            bool const chooseHealReserve = protectHeal && std::find(healReserveActors.begin(), healReserveActors.end(), true) == healReserveActors.end();
+            Task task{enemy, std::vector<Decision>(actors.size())};
+            for (size_t actor = 0; actor < actors.size(); ++actor)
+                for (char const* name : SpellNames(actors[actor]))
+                {
+                    uint32 const id = actors[actor]->GetPlayerbotAI()->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+                    if (std::string(name) == "arcane torrent")
+                    {
+                        SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
+                        float radius = 0;
+                        if (info) for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[i])));
+                        if (actors[actor]->GetDistance(enemy) > radius) continue;
+                    }
+                    // Enemies are ordered by priority. Preserve coverage of the
+                    // highest eligible threat, not merely any high-rank enemy.
+                    if ((chooseReserve || chooseHealReserve) && Ready(actors[actor], enemy, id, false))
+                    {
+                        if (chooseReserve) reserveActors[actor] = true;
+                        if (chooseHealReserve) healReserveActors[actor] = true;
+                    }
+                    if (due && !task.choices[actor].spell && Ready(actors[actor], enemy, id, true))
+                        task.choices[actor] = {enemy, id, name};
+                }
+            if (due) (PossibleAttackTargetsValue::IsHealerCaster(enemy) ? healing
+                : PossibleAttackTargetsValue::PriorityRankOf(enemy) >= 3 ? high : low).push_back(task);
+        }
+        std::vector<AllocationTask> tasks;
+        auto append = [&](Task const& task)
+        {
+            AllocationTask edges;
+            for (size_t i = 0; i < actors.size(); ++i) if (task.choices[i].spell) edges.actors.push_back(i);
+            tasks.push_back(edges);
+        };
+        for (auto const& task : healing) append(task);
+        for (auto const& task : high) append(task);
+        AllocationTask healReserve;
+        for (size_t i = 0; i < actors.size(); ++i) if (healReserveActors[i]) healReserve.actors.push_back(i);
+        tasks.push_back(healReserve);
+        AllocationTask reserve;
+        for (size_t i = 0; i < actors.size(); ++i) if (reserveActors[i]) reserve.actors.push_back(i);
+        tasks.push_back(reserve);
+        for (auto const& task : low) append(task);
+        auto const owners = Allocate(tasks, actors.size());
+        auto decision = [&](size_t task, Task const& data) -> Decision
+        {
+            int const actor = owners[task];
+            return actor >= 0 && actors[actor] == bot ? data.choices[actor] : Decision{};
+        };
+        for (size_t i = 0; i < healing.size(); ++i)
+            if (Decision d = decision(i, healing[i]); d.spell) return d;
+        for (size_t i = 0; i < high.size(); ++i)
+            if (Decision d = decision(healing.size() + i, high[i]); d.spell) return d;
+        for (size_t i = 0; i < low.size(); ++i)
+            if (Decision d = decision(healing.size() + high.size() + 2 + i, low[i]); d.spell) return d;
+        return {};
+    }
+} }

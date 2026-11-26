@@ -60,6 +60,7 @@
 #include "playerbot/strategy/values/RtiTargetValue.h"
 #include "playerbot/strategy/values/CcTargetValue.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/InterruptControl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -20621,6 +20622,8 @@ namespace ai
         return false;
     }
 
+    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
+
     static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -20635,30 +20638,8 @@ namespace ai
             Unit* target = bot->GetMap()->GetUnit(guid);
             if (!target || delrissa::Reserved(bot, target)
                 || !PossibleAttackTargetsValue::IsHealerCaster(target)) continue;
-            Player* owner = nullptr;
-            char const* interrupt = nullptr;
-            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* member = ref->getSource();
-                if (!delrissa::Member(member, bot) || !member->GetPlayerbotAI()
-                    || PlayerbotAI::IsHeal(member)) continue;
-                for (char const* name : {"counterspell", "kick", "pummel", "shield bash", "earth shock"})
-                {
-                    uint32 const id = delrissa::Known(member, name);
-                    if (!id || !member->IsSpellReady(id)) continue;
-                    if (!member->GetPlayerbotAI()->CanCastSpell(id, target, 0)) continue;
-                    if (!owner || member->GetGUIDLow() < owner->GetGUIDLow())
-                    { owner = member; interrupt = name; }
-                    break;
-                }
-            }
-            if (owner == bot)
-            {
-                Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (cast && cast->m_targets.getUnitTarget() && !bot->IsFriend(cast->m_targets.getUnitTarget()))
-                    bot->InterruptNonMeleeSpells(false);
-                if (TryCast(ai, m, s, interrupt, target)) return true;
-            }
+            interrupts::Decision const decision = interrupts::Select(ai);
+            if (decision.target == target && TickInterrupt(ai, m)) return true;
         }
         // A warlock can own Fear and Banish at once. Finish an assigned control
         // before considering its other task, otherwise each task cancels the other.
@@ -22480,22 +22461,8 @@ namespace ai
     //   三个切片都排在 `MaintainStar()` 之后、专精派发之前：谁先抢到算这一手。
     //   名字按法术书解析（`SpellId()`），没学会/等级不到⇒解析成 0 自动跳过。
     //   TBC 口径：萨满的打断是**大地震击**（wind shear 是 WotLK），
-    //   猎人/牧师/术士没有自身打断（术士靠宠物法术封锁、走宠物自动施法）。
+    //   通用打断表与团队分配统一维护在 interrupts::SpellNames()/Select()。
     // ==========================================================================
-    std::vector<char const*> InterruptSpellNames(Player* bot)
-    {
-        switch (bot->getClass())
-        {
-            case CLASS_WARRIOR: return {"pummel", "shield bash"};
-            case CLASS_ROGUE:   return {"kick"};
-            case CLASS_MAGE:    return {"counterspell"};
-            case CLASS_SHAMAN:  return {"earth shock"};
-            case CLASS_PALADIN: return {"hammer of justice"};
-            case CLASS_DRUID:   return {"bash", "feral charge"};
-            default:            return {};
-        }
-    }
-
     // 硬控（不靠伤害打破的）：变羊/闷棍/冰冻陷阱/束缚亡灵/放逐/休眠。
     //   恐惧/魅惑不进表：会把怪拉出阵型、还会被平砍打破（那是 `MaintainStar` 的活）。
     std::vector<char const*> HardCcSpellNames(Player* bot)
@@ -22512,34 +22479,44 @@ namespace ai
         }
     }
 
-    // ① 打断：消费引擎已有的 `enemy casting interruptible target`（30 码 + 可打断 + 波次准入）。
+    // ① 打断：团队按 prio 分配，普通读条最后 500ms 出手，富余能力才处理低档目标。
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
-            return false;
-        ObjectGuid const guid = ai->GetAiObjectContext()->GetValue<ObjectGuid>("enemy casting interruptible target")->Get();
-        Unit* caster = ai->GetUnit(guid);
-        if (!caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(bot)
-            || !bot->CanAttack(caster) || !bot->IsWithinLOSInMap(caster, true)
-            || !caster->IsNonMeleeSpellCasted(true) || !caster->IsInterruptible()
-            || !encountertactics::InterruptPriorityAllowed(caster)
-            || partycontrol::Pending(bot, bot, caster, partycontrol::StopsCast))
-            return false;
-        Snapshot s;
-        s.bot = bot;
-        s.target = caster;
-        for (char const* name : InterruptSpellNames(bot))
-        {
-            if (!CastChecked(ai, m, s, name, caster))
-                continue;
-            m->kickAt = WorldTimer::getMSTime();
-            if (bot->getClass() == CLASS_SHAMAN) ++m->shEarthShocks;
-            sLog.outError("[DPSFSM-KICK] %s spell=%s target=%s(entry=%u) dist=%.1f",
-                bot->GetName(), name, caster->GetName(), caster->GetEntry(), bot->GetDistance(caster));
-            return true;
-        }
-        return false;
+        interrupts::Decision const decision = interrupts::Select(ai);
+        if (!decision.target) return false;
+        Spell* cast = partycontrol::ActiveCast(decision.target);
+        uint32 const remaining = cast ? cast->GetCastedTime() : 0;
+        Pet* pet = bot->GetPet();
+        Unit* caster = bot->HasSpell(decision.spell) ? static_cast<Unit*>(bot)
+            : pet && pet->HasSpell(decision.spell) ? static_cast<Unit*>(pet) : nullptr;
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(decision.spell);
+        if (!caster || !info || !CanStartDamageArea(bot, info, decision.target)) return false;
+        if (caster == bot) FaceForCombat(bot, decision.target);
+        // The planner checked the effect that stops this cast. Generic damage
+        // filler checks would reject valid stuns on damage-immune targets and
+        // cannot execute a pet's Spell Lock. Native emission rechecks all gates.
+        if (bottrace::Cast(caster, "TickInterrupt", decision.target, decision.spell,
+            uint32(TRIGGERED_NONE)) != SPELL_CAST_OK) return false;
+        PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), decision.spell);
+        ++m->castCount;
+        m->castThisTick = true;
+        m->lastCastId = decision.spell;
+        m->lastOk[decision.spell] = time(nullptr);
+        m->kickAt = WorldTimer::getMSTime();
+        if (bot->getClass() == CLASS_SHAMAN) ++m->shEarthShocks;
+        sLog.outError("[DPSFSM-KICK] %s spell=%s target=%s(entry=%u) prio=%d remaining=%u dist=%.1f",
+            bot->GetName(), decision.name, decision.target->GetName(), decision.target->GetEntry(),
+            PossibleAttackTargetsValue::PriorityRankOf(decision.target), remaining,
+            bot->GetDistance(decision.target));
+        return true;
+    }
+
+    bool TickInterrupt(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
+        return TickInterrupt(ai, Mem(bot->GetGUIDLow()));
     }
 
     // ② 控制：传入已学的真实控制技能，复用共享选择器分配 prio4/3。

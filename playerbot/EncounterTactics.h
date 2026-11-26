@@ -54,10 +54,19 @@ namespace encountertactics
         return true;
     }
 
-    inline bool InterruptPriorityAllowed(Unit* target)
+    inline bool InterruptWindowOpen(Unit* target)
     {
-        int32 const rank = ai::PossibleAttackTargetsValue::PriorityRankOf(target);
-        return target && rank >= 3 && rank <= 5;
+        if (!target) return false;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+            if (Spell* spell = target->GetCurrentSpell(type))
+            {
+                // Channel timers describe their remaining duration, not a cast
+                // which can still be prevented. Interrupt channels immediately.
+                if (spell->getState() == SPELL_STATE_CHANNELING) return true;
+                if (spell->getState() == SPELL_STATE_CASTING
+                    && spell->GetCastedTime() > 0 && spell->GetCastedTime() <= 500) return true;
+            }
+        return false;
     }
 
     inline bool InterruptAllowed(Unit* target)

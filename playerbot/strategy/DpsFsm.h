@@ -328,6 +328,7 @@ namespace ai
         bool TickSurvival(PlayerbotAI* ai);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
+        bool TickInterrupt(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);
         bool KeepTankFacing(Player* bot, Unit* target);
 

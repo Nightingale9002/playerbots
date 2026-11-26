@@ -1,3 +1,4 @@
+#include "playerbot/InterruptControl.h"
 
 #include "playerbot/playerbot.h"
 #include "GenericTriggers.h"
@@ -537,93 +538,12 @@ bool ItemCountTrigger::IsActive()
 
 bool InterruptSpellTrigger::IsActive()
 {
-    // Interrupt discovery does not require a normal attack/current target.
-    // Healers and bots between target switches still owe interrupts.
-
-	// [2026-10-18 站长口径] "所有威胁等级都需要 1s 内打断高危技能"：
-	//   本触发器 checkInterval=1（≈每个 AI tick，200~500ms）⇒ 反应天然 <1s；
-	//   但下面原来只扫"可攻击目标"，而副本按波推进 / 威胁等级表过滤后，正在读条的怪可能不在候选里
-	//   （还没轮到它、或它不在当前波）⇒ 会漏打断。这里用 `enemy casting interruptible target`
-	//   （附近敌对、可打断、正在读条的兜底值，刷新 interval=1）补一条：
-	//   **与威胁等级 / 波次无关，谁在高危读条就先打断谁**。
-	if (Unit* caster = ai->GetUnit(AI_VALUE(ObjectGuid, "enemy casting interruptible target")))
-	{
-		if (ai->IsInterruptableSpellCasting(caster, getName()) &&
-			sServerFacade.GetDistance2d(ai->GetBot(), caster) <= ai->GetRange("spell"))
-		{
-			context->GetValue<ObjectGuid>("current target")->Set(caster->GetObjectGuid());
-			return true;
-		}
-	}
-
-	Unit* currentTarget = GetTarget();
-    if (currentTarget && sServerFacade.IsHostileTo(ai->GetBot(), currentTarget)
-        && ai->IsInterruptableSpellCasting(currentTarget, getName()))
-        return true;
-
-	// [interrupt 2026-10-16 站长口径] 原来只检查"当前目标"能否打断 ⇒ 治疗职业（当前目标常是队友）
-	// 或主目标是不会施法的近战怪时，永远不打断。这里补一条：从"可攻击目标"里找一个正在施放
-	// **可打断法术**的敌人，把它切成当前目标再打断（各职业的打断动作都打"当前目标"）。
-	// 注意：不限制"只有有益法术才打断" —— 敌人的伤害吟唱同样要打断。
-    uint32 const spellId = context->GetValue<uint32>("spell id", getName())->Get();
-    SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
-    if (!spellInfo)
-        return false;
-
-    Unit* bot = ai->GetBot();
-    bool stun = false;
-    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
-        stun = stun || (spellInfo->Effect[i] == SPELL_EFFECT_APPLY_AURA
-            && spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN);
-    if (stun)
-    {
-        // The interruptible-only value cannot see these casts, and a single
-        // nearest-caster value would let an immune enemy hide the next one.
-        float const range = ai->GetRange("spell");
-        std::list<Unit*> units;
-        MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(bot, range);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(units, check);
-        Cell::VisitAllObjects((const WorldObject*)bot, searcher, range);
-        Unit* best = nullptr;
-        float bestDistance = range;
-        for (Unit* unit : units)
-        {
-            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->GetMapId() != bot->GetMapId()
-                || !ai->IsSafe(unit) || !sServerFacade.IsHostileTo(unit, bot)
-                || !ai->IsInterruptableSpellCasting(unit, getName()))
-                continue;
-            float const distance = sServerFacade.GetDistance2d(bot, unit);
-            if (distance <= bestDistance)
-            {
-                best = unit;
-                bestDistance = distance;
-            }
-        }
-        if (best)
-        {
-            context->GetValue<ObjectGuid>("current target")->Set(best->GetObjectGuid());
-            return true;
-        }
-    }
-
-	std::list<ObjectGuid> const attackers = AI_VALUE(std::list<ObjectGuid>, "possible attack targets");
-	for (ObjectGuid const& guid : attackers)
-	{
-		Unit* unit = ai->GetUnit(guid);
-		if (!unit || unit == GetTarget())
-			continue;
-
-		if (sServerFacade.GetDistance2d(bot, unit) > ai->GetRange("spell"))
-			continue;
-
-		if (!ai->IsInterruptableSpellCasting(unit, getName()))
-			continue;
-
-		context->GetValue<ObjectGuid>("current target")->Set(guid);
-		return true;
-	}
-
-	return false;
+    interrupts::Decision const decision = interrupts::Select(ai);
+    uint32 const spellId = context->GetValue<uint32>("spell id", spell)->Get();
+    if (!decision.target || decision.spell != spellId) return false;
+    GetTargetValue()->Set(decision.target->GetObjectGuid());
+    context->GetValue<ObjectGuid>("current target")->Set(decision.target->GetObjectGuid());
+    return true;
 }
 
 bool DeflectSpellTrigger::IsActive()
@@ -1244,6 +1164,14 @@ bool TargetChangedTrigger::IsActive()
 Value<ObjectGuid>* InterruptEnemyHealerTrigger::GetTargetValue()
 {
     return context->GetValue<ObjectGuid>("enemy healer target", spell);
+}
+
+bool InterruptEnemyHealerTrigger::IsActive()
+{
+    uint32 const spellId = context->GetValue<uint32>("spell id", spell)->Get();
+    // Non-interrupt control such as Repentance keeps its original trigger.
+    return interrupts::IsInterruptSpell(ai->GetBot(), spellId)
+        ? InterruptSpellTrigger::IsActive() : SpellTrigger::IsActive();
 }
 
 Value<ObjectGuid>* SnareTargetTrigger::GetTargetValue()

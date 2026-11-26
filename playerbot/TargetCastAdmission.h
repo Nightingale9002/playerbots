@@ -13,6 +13,7 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/InterruptControl.h"
 
 namespace ai { namespace targetadmission {
     inline Player* Controller(Unit* caster)
@@ -98,8 +99,14 @@ namespace ai { namespace targetadmission {
             }
         if (!hostile) return true;
         // Interrupt-bearing attacks (including Earth Shock) are not fillers.
-        if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptPriorityAllowed(target)
+        if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptWindowOpen(target)
             || !target->IsNonMeleeSpellCasted(false, false, true))) return false;
+        // Instant class stuns used to stop a live cast share its deadline.
+        // Ordinary cast-time crowd control and stuns on idle targets keep their
+        // own control rules.
+        if (disruption && target->IsNonMeleeSpellCasted(false, false, true)
+            && interrupts::IsInterruptSpell(bot, spell->Id)
+            && !encountertactics::InterruptWindowOpen(target)) return false;
         if (direct && partycontrol::Pending(bot, caster, target, partycontrol::Effects(spell, mask))) return false;
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.

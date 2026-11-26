@@ -3,12 +3,20 @@
 #include "EnemyHealerTargetValue.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/InterruptControl.h"
 
 using namespace ai;
 
 ObjectGuid EnemyHealerTargetValue::Calculate()
 {
     std::string spell = qualifier;
+
+    uint32 const spellId = ai->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
+    if (interrupts::IsInterruptSpell(bot, spellId))
+    {
+        interrupts::Decision const decision = interrupts::Select(ai);
+        return decision.spell == spellId && decision.target ? decision.target->GetObjectGuid() : ObjectGuid();
+    }
 
     std::list<ObjectGuid> attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible attack targets")->Get();
     Unit* target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());

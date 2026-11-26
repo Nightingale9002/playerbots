@@ -968,10 +968,11 @@ namespace ai
         virtual bool IsActive() override;
     };
 
-    class InterruptEnemyHealerTrigger : public SpellTrigger
+    class InterruptEnemyHealerTrigger : public InterruptSpellTrigger
     {
     public:
-        InterruptEnemyHealerTrigger(PlayerbotAI* ai, std::string spell) : SpellTrigger(ai, spell) {}
+        InterruptEnemyHealerTrigger(PlayerbotAI* ai, std::string spell) : InterruptSpellTrigger(ai, spell) {}
+        virtual bool IsActive() override;
         virtual Value<ObjectGuid>* GetTargetValue() override;
         virtual std::string getName() override { return spell + " on enemy healer"; }
     };

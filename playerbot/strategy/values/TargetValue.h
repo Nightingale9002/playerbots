@@ -2,6 +2,7 @@
 #include "playerbot/strategy//AiObject.h"
 #include "playerbot/strategy/Value.h"
 #include "playerbot/TravelMgr.h"
+#include "playerbot/InterruptControl.h"
 
 namespace ai
 {
@@ -137,7 +138,7 @@ namespace ai
 
     // ===========================================================================
     // [BOSS 战策略 2026-10-19] `enemy casting target` / `enemy casting interruptible target`
-    //   普通施法目标优先 current target，其次取最近的；可打断目标只选 prio 5/4/3，
+    //   普通施法目标优先 current target，其次取最近的；可打断目标覆盖 prio 0～5，
     //   按优先级从高到低、同级按距离选择，并跳过队友已经在读条控制的目标。
     //   为什么需要：原来只有卡拉赞等副本专用触发器，打断全靠各职业策略自己判断
     //   ⇒ 规则行写不出"指定某只怪在读条就打断/控场"。
@@ -156,13 +157,16 @@ namespace ai
     {
     public:
         EnemyCastingTargetValue(PlayerbotAI* ai, std::string name = "enemy casting target", bool interruptibleOnly = false) :
-            // 2026-11-26：打断限定 prio 3/4/5，保留及时刷新，避免吃掉反应窗口。
+            // Final 500ms interrupts require native cast state on every query.
             ObjectGuidCalculatedValue(ai, name, 1), Qualified(), interruptibleOnly(interruptibleOnly) {}
 
         virtual ObjectGuid Calculate() override;
 
+        interrupts::Memory& InterruptMemory() { return interruptMemory; }
+
     private:
         bool interruptibleOnly;
+        interrupts::Memory interruptMemory;
     };
 
     class FriendlyManualTargetsValue : public ManualSetValue<std::list<ObjectGuid>>
