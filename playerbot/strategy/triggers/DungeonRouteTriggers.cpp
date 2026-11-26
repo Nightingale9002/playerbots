@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/DungeonRoute.h"
 #include "DungeonRouteTriggers.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 
 #include <cfloat>
 
@@ -409,24 +410,7 @@ bool DungeonDpsHoldFireTrigger::IsActive()
     Unit* tgt = bot->GetVictim();
     if (!tgt)
         return false;
-    float const tankThreat = dungeonroute::ThreatOfTankOn(bot, tgt);
-    float const selfThreat = tgt->getThreatManager().getThreat(bot);
-    uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
-    if (tgt->GetTypeId() == TYPEID_UNIT)
-    {
-        Creature* tc = static_cast<Creature*>(tgt);
-        if (dungeonroute::IsRouteBoss(tgt->GetMapId(), tc->GetGUIDLow()))
-            absLead = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
-        if (dungeonroute::IsImmuneToTaunt(tc))
-            absLead = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
-    }
-    if (absLead != 0 && tankThreat < float(absLead))
-        return true;
-    uint32 const pct = sPlayerbotAIConfig.waitForAttackThreatPercent
-        ? sPlayerbotAIConfig.waitForAttackThreatPercent : 90;
-    if (selfThreat > 1.0f && tankThreat * 100.0f < selfThreat * float(pct))
-        return true;
-    return false;
+    return AttackAction::WaitingForTankThreat(ai, bot, tgt);
 }
 
 

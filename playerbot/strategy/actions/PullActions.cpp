@@ -567,7 +567,29 @@ bool PullAction::Execute(Event& event)
         if (!bot->HasInArc(target))
             sServerFacade.SetFacingTo(bot, target);
         if (!ai->CastSpell(spell, target))
+        {
+            // Explicit pull/push bypass the action wrapper below. Preserve the
+            // same failure evidence here instead of silently retrying forever.
+            static thread_local std::map<uint32, uint32> lastFailure;
+            uint32 const now = WorldTimer::getMSTime();
+            uint32& last = lastFailure[bot->GetGUIDLow()];
+            if (!last || WorldTimer::getMSTimeDiff(last, now) >= 2000)
+            {
+                last = now ? now : 1;
+                uint32 const id = context->GetValue<uint32>("spell id", spell)->Get();
+                SpellCastResult result = SPELL_CAST_OK;
+                bool const canCast = id && ai->CanCastSpell(id, target, 0, false,
+                    nullptr, false, false, false, &result);
+                bool const area = ai::dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(id), target);
+                sLog.outError("[PULLWHY] %s opener=%s id=%u target=%u entry=%u dist=%.2f canCast=%u res=%d area=%u castlock=%u issued=%u moving=%u casting=%u los=%u mana=%d/%u",
+                    bot->GetName(), spell.c_str(), id, target->GetGUIDLow(), target->GetEntry(),
+                    bot->GetDistance(target), uint32(canCast), int(result), uint32(area),
+                    uint32(ai->IsEngineCastLocked()), uint32(ai->SkillIssuedThisTick()),
+                    uint32(sServerFacade.isMoving(bot)), uint32(bot->IsNonMeleeSpellCasted(true, false, true)),
+                    uint32(bot->IsWithinLOSInMap(target, true)), bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
+            }
             return false;
+        }
 
         PositionMap& positions = AI_VALUE(PositionMap&, "position");
         bool const rangedOpening = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Ranged;

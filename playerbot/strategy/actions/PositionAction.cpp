@@ -135,7 +135,7 @@ bool PositionAction::Execute(Event& event)
                 if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
                     && enemy->GetVictim() == bot)
                     st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
-            ai->TellPlayer(requester, "已接收战斗拉回：仇恨稳定后侧移带怪到指定区域，优先救人和躲避危险。");
+            ai->TellPlayer(requester, "已接收战斗拉回：立即侧移返回指定区域，一次走完整段路线。");
             sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=start center=(%.2f,%.2f,%.2f) radius=%.1f",
                 bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), st.manualPullbackX,
                 st.manualPullbackY, st.manualPullbackZ, st.manualPullbackRadius);
@@ -206,6 +206,17 @@ bool PositionAction::Execute(Event& event)
     return false;
 }
 
+bool ai::TickCombatPlayerPullback(PlayerbotAI* ai)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot)
+        || !dungeonroute::StateOf(bot).manualPullbackUntil) return false;
+    PullStrategy* pull = PullStrategy::Get(ai);
+    if (pull && pull->IsPlayerPullback()) return false;
+    (void)TickPlayerPullback(ai);
+    return dungeonroute::StateOf(bot).manualPullbackUntil != 0;
+}
+
 bool ai::TickPlayerPullback(PlayerbotAI* ai)
 {
     Player* bot = ai ? ai->GetBot() : nullptr;
@@ -251,19 +262,20 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (afterPull && (bot->IsNonMeleeSpellCasted(false, false, true)
         || (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && !bot->IsInCombat()))) return true;
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* mate = ref->getSource();
-        if (!mate || mate == bot || !mate->IsAlive() || !mate->IsInMap(bot) || PlayerbotAI::IsTank(mate)) continue;
-        for (Unit* enemy : mate->getAttackers())
-            if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate
-                && (mate->GetHealthPercent() <= 40.0f
-                    || (enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && enemy->CanReachWithMeleeAttack(mate))))
-            {
-                finish("rescue", "已中止拉回，优先接怪救援队友。");
-                return false;
-            }
-    }
+    if (afterPull)
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mate = ref->getSource();
+            if (!mate || mate == bot || !mate->IsAlive() || !mate->IsInMap(bot) || PlayerbotAI::IsTank(mate)) continue;
+            for (Unit* enemy : mate->getAttackers())
+                if (enemy && enemy->IsAlive() && enemy->GetVictim() == mate
+                    && (mate->GetHealthPercent() <= 40.0f
+                        || (enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING) && enemy->CanReachWithMeleeAttack(mate))))
+                {
+                    finish("rescue", "已中止拉回，优先接怪救援队友。");
+                    return false;
+                }
+        }
     if (afterPull)
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
@@ -279,27 +291,10 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                     return ExecuteTankCombatPickup(ai, enemy, owner);
                 }
         }
+    // Combat pullback is an immediate player movement order. Threat, rescue
+    // and rotation cadence never postpone or cancel the complete return route.
     if (!afterPull)
-    {
-        // Keep the accepted pack across stops, OT and movement preemption.
-        for (Unit* enemy : bot->getAttackers())
-            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
-                && enemy->GetVictim() == bot
-                && std::find(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(), enemy->GetObjectGuid())
-                    == st.manualPullbackHeld.end())
-                st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
-        bool const secured = std::all_of(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(),
-            [&](ObjectGuid guid)
-            {
-                Unit* enemy = ai->GetUnit(guid);
-                return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
-                    || tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot));
-            });
-        if (!secured) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-        // Only movement belongs to this command; the tank FSM must keep casting.
-        if (!secured) return false;
-    }
     float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
     if (distance <= st.manualPullbackRadius)
     {
@@ -307,15 +302,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         {
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-            bool const gathered = std::all_of(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(),
-                [&](ObjectGuid guid)
-                {
-                    Unit* enemy = ai->GetUnit(guid);
-                    return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
-                        || !PossibleAttackTargetsValue::IsMeleeAttacker(enemy)
-                        || (bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true));
-                });
-            if (gathered) finish("arrived", "已带怪到指定拉回区域。");
+            finish("arrived", "已到达指定拉回区域。");
             return false;
         }
         if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
@@ -331,7 +318,11 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         return true; // Stay inside the chosen area while the pulled target approaches.
     }
     if (distance > 60.0f) { finish("out-of-range", "拉回已结束：指定位置超出 60 码。"); return false; }
-    if (!afterPull && (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true))) return false;
+    if (!afterPull)
+    {
+        if (!ai->CanMove()) return false;
+        bot->InterruptNonMeleeSpells(false);
+    }
     if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::ManualPullback)
         && !bot->movespline->Finalized())
         return afterPull;
@@ -380,7 +371,6 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         if (!afterPull)
         {
-            if (!ai::pullback::PlayerPullbackPathAllowed(bot, route)) continue;
             ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true);
             return false;
         }
@@ -389,7 +379,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         bot->InterruptNonMeleeSpells(false);
         return ai::pullback::MoveFacingEnemy(bot, route);
     }
-    finish("unreachable", "拉回已结束：暂时没有可达且安全的路线。");
+    finish("unreachable", "拉回已结束：暂时没有可达路线。");
     return false;
 }
 

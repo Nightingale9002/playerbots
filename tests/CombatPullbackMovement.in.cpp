@@ -1,0 +1,211 @@
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <list>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+#include "playerbot/TankCarryPolicy.h"
+using uint32=std::uint32_t; using uint64=std::uint64_t; using int32=std::int32_t;
+constexpr float M_PI_F=3.14159265358979323846f;
+struct ObjectGuid {
+    uint64 v=0; ObjectGuid(uint64 n=0):v(n){} void Clear(){v=0;} uint64 GetRawValue()const{return v;}
+    explicit operator bool()const{return v!=0;} bool operator==(ObjectGuid b)const{return v==b.v;}
+    bool operator!=(ObjectGuid b)const{return v!=b.v;} bool operator<(ObjectGuid b)const{return v<b.v;}
+};
+class Player; class Unit; class PlayerbotAI;
+namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default; Vector3(float a,float b,float c):x(a),y(b),z(c){}
+    Vector3 operator-(Vector3 const&p)const{return {x-p.x,y-p.y,z-p.z};} float squaredLength()const{return x*x+y*y+z*z;} }; }
+enum class MovementOwner { Native,Combat,Opening,ManualPullback,Hazard };
+enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,CURRENT_AUTOREPEAT_SPELL=1,
+    UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,
+    UNIT_STAT_MELEE_ATTACKING=16,MOVE_RUN_BACK=0,MOVE_RUN=1,
+    PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2,PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16 };
+struct Spline {
+    uint32 id=1; bool finalized=true,initialized=true; float elapsed=1;
+    bool faceTarget=false;struct Facing {uint64 target=0;float angle=0;}facing;G3D::Vector3 destination;
+    bool Finalized()const{return finalized;} bool Initialized()const{return initialized;} uint32 GetId()const{return id;}
+    uint32 Duration()const{return 100;} float GetElapsedValue()const{return elapsed;}
+    bool isFacingTarget()const{return faceTarget;}bool isFacingAngle()const{return !faceTarget;}Facing const&GetFacing()const{return facing;}
+    G3D::Vector3 FinalDestination()const{return destination;}
+};
+struct MotionMaster {
+    MovementOwner owned=MovementOwner::Native,scope=MovementOwner::Native;
+    bool allowed=true; int stopRequests=0,stopped=0,reserved=0,cleared=0; Spline* spline=nullptr;
+    bool CanChangeMovement()const{return allowed;} bool OwnsBotMovement(MovementOwner o)const{return owned==o;}
+    void StopOwnedBotMovement(MovementOwner o){++stopRequests;if(owned==o&&allowed){++stopped;owned=MovementOwner::Native;if(spline){spline->finalized=true;spline->elapsed=0;}}}
+    void ReserveBotMovement(MovementOwner o){++reserved;if(allowed)owned=o;}
+    void Clear(bool,bool){++cleared;} void MoveIdle(){} void AdoptBotSpline(){owned=scope;}
+    struct MovementScope { MotionMaster& m; MovementOwner previous;
+        MovementScope(MotionMaster& x,MovementOwner o):m(x),previous(x.scope){m.scope=o;} ~MovementScope(){m.scope=previous;} };
+};
+struct GroupReference { Player* player=nullptr; GroupReference* nextRef=nullptr; Player*getSource(){return player;} GroupReference*next(){return nextRef;} };
+struct Group { ObjectGuid leader{2}; GroupReference* first=nullptr; ObjectGuid GetLeaderGuid()const{return leader;} GroupReference*GetFirstMember(){return first;} };
+struct Map { uint32 id=1,instance=1; std::map<ObjectGuid,Player*>players; std::map<ObjectGuid,Unit*>units; Player*GetPlayer(ObjectGuid); Unit*GetUnit(ObjectGuid); };
+struct HostileReference { ObjectGuid guid; float threat=0; ObjectGuid getUnitGuid()const{return guid;} float getThreat()const{return threat;} };
+struct ThreatManager {
+    float own=2000,rival=0; mutable HostileReference ownRef,rivalRef; mutable std::vector<HostileReference const*>refs;
+    std::vector<HostileReference const*>const&getThreatList()const {ownRef={{1},own};rivalRef={{2},rival};refs={&ownRef,&rivalRef};return refs;}
+};
+struct CombatManager { bool evade=false; bool IsInEvadeMode()const{return evade;} };
+class Unit {
+public:
+    ObjectGuid guid; Map*map=nullptr; Unit*victim=nullptr; ThreatManager threat; CombatManager combatManager;
+    float x=0,y=0,z=0; bool alive=true,world=true,melee=true,meleeAttacking=false; std::set<Unit*>attackers;
+    bool IsAlive()const{return alive;} bool IsInWorld()const{return world;} bool IsInMap(Unit const*b)const{return b&&map&&map==b->map;}
+    Unit*GetVictim()const{return victim;} ObjectGuid GetObjectGuid()const{return guid;} uint32 GetGUIDLow()const{return guid.v;}
+    ThreatManager const&getThreatManager()const{return threat;} CombatManager&GetCombatManager(){return combatManager;}
+    float GetPositionX()const{return x;} float GetPositionY()const{return y;} float GetPositionZ()const{return z;}
+    bool CanReachWithMeleeAttack(Unit const*b)const{return b&&std::hypot(x-b->x,y-b->y)<=3;}
+    bool hasUnitState(int)const{return meleeAttacking;} std::set<Unit*>const&getAttackers()const{return attackers;}
+};
+class Player:public Unit {
+public:
+    Group*group=nullptr; bool tank=true,teleport=false,combat=true,casting=false,los=true,autoRepeat=false;
+    int klass=CLASS_WARRIOR,interrupts=0; float health=100; MotionMaster motion; Spline spline; Spline*movespline=&spline;
+    Group*GetGroup()const{return group;} bool IsBeingTeleported()const{return teleport;} bool IsInCombat()const{return combat;}
+    bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;} void*GetCurrentSpell(int)const{return autoRepeat?(void*)this:nullptr;}
+    bool IsWithinLOSInMap(Unit const*,bool)const{return los;} Map*GetMap()const{return map;} uint32 GetMapId()const{return map?map->id:0;}
+    uint32 GetInstanceId()const{return map?map->instance:0;} MotionMaster*GetMotionMaster(){return &motion;} void*GetTransport()const{return nullptr;}
+    void UpdateSplinePosition(){} void clearUnitState(int){} float GetOrientation()const{return 0;} float GetSpeed(int t)const{return t?7:4.5f;}
+    int getClass()const{return klass;} bool IsMoving()const{return !spline.finalized;} float GetHealthPercent()const{return health;}
+    float GetDistance(float a,float b,float c)const{return std::sqrt((x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c));}
+    float GetDistance(Unit const*b)const{return GetDistance(b->x,b->y,b->z);} void InterruptNonMeleeSpells(bool){++interrupts;casting=false;autoRepeat=false;}
+};
+Player*Map::GetPlayer(ObjectGuid g){auto p=players.find(g);return p==players.end()||!p->second->world?nullptr:p->second;}
+Unit*Map::GetUnit(ObjectGuid g){auto u=units.find(g);return u==units.end()?nullptr:u->second;}
+class PlayerbotAI {
+public:
+    Player*bot=nullptr,*master=nullptr; bool movable=true,acceptPull=true; std::map<ObjectGuid,Unit*>units; std::vector<std::string>messages;
+    Player*GetBot()const{return bot;} Player*GetMaster()const{return master;} bool CanMove()const{return movable;}
+    static bool IsTank(Player*p){return p&&p->tank;} Unit*GetUnit(ObjectGuid g){auto i=units.find(g);return i==units.end()?nullptr:i->second;}
+    void TellPlayer(Player*,std::string const&s){messages.push_back(s);} template<class T>bool DoSpecificAction(char const*,T&,bool){return acceptPull;}
+};
+namespace tanksplit {
+// INSERT_TANKSPLIT_CONSTANT
+// INSERT_TANKSPLIT
+}
+namespace Movement {
+using PointsArray=std::vector<G3D::Vector3>; static int launches=0; static PointsArray route;static bool walking=false;static float velocity=0;
+class MoveSplineInit { Player&bot; public: explicit MoveSplineInit(Player&b):bot(b){}
+    void MovebyPath(PointsArray const&p){route=p;} void SetFacing(float a){bot.spline.faceTarget=false;bot.spline.facing.angle=a;}
+    void SetFacing(Unit*u){bot.spline.faceTarget=true;bot.spline.facing.target=u->guid.v;}void SetWalk(bool b){walking=b;} void SetVelocity(float v){velocity=v;}
+    bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;bot.spline.destination=route.back();return true;} };
+}
+static bool navAllowed=true,navBend=false; static uint32 navFlags=0; static int navCalls=0;
+class PathFinder { Player*bot; Movement::PointsArray path; public: explicit PathFinder(Player*b):bot(b){}
+    bool calculate(float x,float y,float z){++navCalls;path={{bot->x,bot->y,bot->z}};if(navBend)path.push_back({5,2,0});path.push_back({x,y,z});return navAllowed;}
+    uint32 getPathType()const{return navFlags;} Movement::PointsArray const&getPath()const{return path;} };
+namespace ai {
+struct PossibleAttackTargetsValue {static bool IsMeleeAttacker(Unit*u){return u->melee;}};
+namespace kargath { struct Bounds {float x=0;};static bool bounded=false; std::optional<Bounds>OccupiedBounds(Player*){return bounded?std::optional<Bounds>(Bounds{}):std::nullopt;} }
+namespace bossarena { static bool allowed=true;bool Inside(kargath::Bounds const&,float,float){return allowed;} }
+namespace pullback {
+struct Point {float x=0,y=0,z=0;};static bool hazardSafe=true,idleAdd=false;static int hazardCalls=0;
+bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&){++hazardCalls;return hazardSafe;}
+// INSERT_PATH_ALLOWED
+bool MoveFacingEnemy(Player*,std::vector<Point>const&,Unit* =nullptr,bool=false);
+// INSERT_MOVE_FACING
+}
+namespace dungeonroute {struct State {
+    bool manualPullbackSet=false; uint32 manualPullbackUntil=0,manualPullbackMap=0,manualPullbackInstance=0,manualPullbackMoveAt=0;
+    ObjectGuid manualPullbackOwner;float manualPullbackX=20,manualPullbackY=0,manualPullbackZ=0,manualPullbackRadius=4;
+    std::vector<ObjectGuid>manualPullbackHeld;
+};static State state;State&StateOf(Player*){return state;} }
+}
+static uint32 nowMs=100;
+struct WorldTimer {static uint32 getMSTime(){return nowMs;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
+struct Logger {template<class...T>void outError(char const*,T...) {}}sLog;
+enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE};struct SpellEntry{};static SpellEntry spell;
+static bool spellAffects=true,spellAreaAllowed=true,spellPositive=false,spellChanneled=false,spellNextMelee=false;static int spellCastTime=0;
+static SpellCastResult castResult=SPELL_CAST_OK;
+struct Facade {SpellEntry const*LookupSpellInfo(uint32){return &spell;}}sServerFacade;
+bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEntry const*,Player*){return spellCastTime;}
+bool IsChanneledSpell(SpellEntry const*){return spellChanneled;}bool IsNextMeleeSwingSpell(SpellEntry const*){return spellNextMelee;}
+namespace ai::spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit*){return spellAffects;}}
+namespace ai::bottrace {SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){return castResult;}}
+namespace ai {
+class PullStrategy {public:
+    enum class OpeningMode{Ranged,Push};static PullStrategy*installed;bool playerPullback=false,pending=true,hasRoute=true;Unit*target=nullptr;std::vector<pullback::Point>route;
+    static PullStrategy*Get(PlayerbotAI*){return installed;}bool IsPlayerPullback()const{return playerPullback;}Unit*GetTarget()const{return target;}
+    bool GetPlayerPullbackReturnPath(std::vector<pullback::Point>&out){out=route;return hasRoute;}
+    bool HasPendingManualPull()const{return pending;}OpeningMode GetOpeningMode()const{return OpeningMode::Ranged;}void RequestPlayerPullback(){playerPullback=true;}
+};PullStrategy*PullStrategy::installed=nullptr;
+bool TickPlayerPullback(PlayerbotAI*);
+bool TickCombatPlayerPullback(PlayerbotAI*);
+}
+static int endCalls=0,pickupCalls=0;
+struct Event {std::string name,param;Player*owner=nullptr;Event(std::string n="",std::string p="",Player*o=nullptr):name(n),param(p),owner(o){} };
+struct PullEndAction {explicit PullEndAction(PlayerbotAI*){}bool Execute(Event&){++endCalls;if(ai::PullStrategy::installed)ai::PullStrategy::installed->playerPullback=false;return true;}};
+bool ExecuteTankCombatPickup(PlayerbotAI*,Unit*,Player*){++pickupCalls;return true;}
+using namespace ai;
+bool Command(PlayerbotAI*ai,Player*requester,std::string param) {Player*bot=ai->GetBot();Event event("position",param,requester);auto GetMaster=[&](){return ai->GetMaster();};
+// INSERT_COMMAND
+return false;}
+// INSERT_TICK
+// INSERT_EARLY_GATE
+static Map world,other;static Group group;static GroupReference botRef,ownerRef,mateRef;static Player bot,owner,mate;static Unit enemy,second;static PlayerbotAI botAi;static PullStrategy strategy;
+static int checks=0,failures=0;void check(bool b,char const*label){++checks;std::cout<<(b?"PASS ":"FAIL ")<<label<<"\n";if(!b)++failures;}
+void reset(){world=Map();other=Map();other.instance=2;group=Group();bot=Player();owner=Player();mate=Player();enemy=Unit();second=Unit();
+    bot.movespline=&bot.spline;owner.movespline=&owner.spline;mate.movespline=&mate.spline;bot.motion.spline=&bot.spline;owner.motion.spline=&owner.spline;mate.motion.spline=&mate.spline;
+    bot.guid={1};owner.guid={2};mate.guid={3};enemy.guid={4};second.guid={5};bot.group=owner.group=mate.group=&group;owner.tank=mate.tank=false;
+    botRef={&bot,&ownerRef};ownerRef={&owner,&mateRef};mateRef={&mate,nullptr};group.first=&botRef;owner.x=20;
+    botAi=PlayerbotAI();botAi.bot=&bot;botAi.master=&owner;
+    for(Unit*u:std::vector<Unit*>{&bot,&owner,&mate,&enemy,&second}){u->map=&world;world.units[u->guid]=u;botAi.units[u->guid]=u;}world.players[owner.guid]=&owner;
+    enemy.victim=&bot;enemy.x=1;bot.victim=&enemy;bot.attackers.insert(&enemy);second.x=8;
+    dungeonroute::state=dungeonroute::State();auto&st=dungeonroute::state;st.manualPullbackSet=true;st.manualPullbackMap=st.manualPullbackInstance=1;st.manualPullbackOwner=owner.guid;
+    nowMs=100;navAllowed=true;navBend=false;navFlags=0;navCalls=0;Movement::launches=0;Movement::route.clear();Movement::walking=false;Movement::velocity=0;endCalls=pickupCalls=0;
+    pullback::hazardSafe=true;pullback::idleAdd=false;pullback::hazardCalls=0;kargath::bounded=false;bossarena::allowed=true;
+    strategy=PullStrategy();strategy.target=&enemy;strategy.route={{0,0,0},{4,1,0},{17,1,0}};PullStrategy::installed=&strategy;
+    spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
+}
+bool start(){return Command(&botAi,&owner,"pullback go");}bool tick(){return TickPlayerPullback(&botAi);}bool active(){return dungeonroute::state.manualPullbackUntil!=0;}
+void finishRoute(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.z=Movement::route.back().z;bot.spline.finalized=true;bot.spline.elapsed=1;nowMs+=600;}
+void afterPull(){strategy.playerPullback=true;dungeonroute::state.manualPullbackUntil=nowMs+30000;enemy.x=10;}
+int main(){
+    reset();check(start()&&active(),"combat command accepted");
+    check(!tick()&&Movement::launches==1,"combat first tick immediately launches");
+    check(Movement::route.size()==2&&tankcarry::PathLength(Movement::route)>5&&std::fabs(Movement::route.back().x-16.5f)<0.01f,"complete native route reaches chosen area");
+    check(!bot.spline.faceTarget&&!Movement::walking&&std::fabs(std::cos(bot.spline.facing.angle))<0.0001f,"combat route uses lateral facing and run mode");
+    std::vector<tankcarry::Point> sampled;for(auto p:Movement::route)sampled.push_back({p.x,p.y,p.z});bool covered=true;
+    for(auto p:tankcarry::Samples(sampled))covered=covered&&tankcarry::InFront(p,{enemy.x,enemy.y,enemy.z},bot.spline.facing.angle);
+    check(covered,"enemy stays in front at sampled route positions");
+    int initialNav=navCalls;nowMs+=1000;check(!tick()&&Movement::launches==1&&navCalls==initialNav,"active route continues without replanning or relaunch");
+    reset();navBend=true;start();tick();check(Movement::launches==1&&Movement::route.size()==3&&Movement::route[1].x==5&&Movement::route[1].y==2,"complete route retains native bend");
+    reset();enemy.threat.own=0;enemy.threat.rival=10000;start();tick();check(Movement::launches==1&&active(),"zero tank threat and negative lead never block return");
+    reset();start();tick();enemy.victim=&mate;bot.attackers.erase(&enemy);nowMs+=600;tick();
+    check(Movement::launches==1&&!bot.motion.stopped&&active(),"OT and attacker-list removal never stop return");
+    reset();start();tick();enemy.threat.own=0;nowMs+=600;tick();check(!bot.motion.stopped&&Movement::launches==1&&active(),"threat loss during route does not pause it");
+    for(int klass:{CLASS_WARRIOR,CLASS_DRUID,CLASS_PALADIN}){reset();bot.klass=klass;start();tick();check(!tick()&&Movement::launches==1&&tankcarry::PathLength(Movement::route)>5,"each tank class returns in one route without skill cadence");}
+    reset();start();tick();finishRoute();bot.los=false;enemy.x=0;tick();check(!active()&&dungeonroute::state.manualPullbackHeld.empty(),"arrival completes without waiting for pack or LOS");
+    reset();pullback::idleAdd=true;pullback::hazardSafe=false;kargath::bounded=true;bossarena::allowed=false;start();tick();
+    check(Movement::launches==1&&pullback::hazardCalls==0,"idle add hazard and arena business gates do not postpone explicit return");
+    reset();navAllowed=false;start();tick();check(!Movement::launches&&navCalls==10&&!active(),"native nav failure still cannot launch a path");
+    for(uint32 f:{PATHFIND_NOPATH,PATHFIND_INCOMPLETE,PATHFIND_SHORTCUT,PATHFIND_NOT_USING_PATH,PATHFIND_SHORT}){reset();navFlags=f;start();tick();check(!Movement::launches&&navCalls==10,"native invalid path flags reject unreachable route");}
+    reset();start();tick();int stops=bot.motion.stopRequests;int clears=bot.motion.cleared;++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;bot.motion.allowed=false;
+    check(!tick()&&Movement::launches==1&&bot.motion.stopRequests==stops&&bot.motion.cleared==clears&&active(),"native higher movement ownership remains intact");
+    reset();start();bot.casting=true;bot.autoRepeat=true;tick();check(Movement::launches==1&&!bot.casting&&!bot.autoRepeat&&bot.interrupts>0,"active cast is interrupted and return launches immediately");
+    reset();start();botAi.movable=false;tick();check(!Movement::launches&&active(),"physical cannot-move retains order without illegal movement");
+    reset();start();second.victim=&bot;second.threat.own=0;bot.attackers.insert(&second);tick();check(Movement::launches==1,"new weak-threat add never blocks return");
+    reset();start();enemy.victim=&mate;mate.attackers.insert(&enemy);mate.health=1;bot.health=1;tick();check(active()&&Movement::launches==1,"low tank or teammate health and rescue do not cancel explicit return");
+    reset();start();tick();check(Command(&botAi,&owner,"pullback cancel")&&!active()&&!dungeonroute::state.manualPullbackSet&&bot.motion.stopped==1,"cancel stops own route and clears command");
+    reset();start();tick();bot.motion.owned=MovementOwner::Hazard;bot.motion.allowed=false;++bot.spline.id;Command(&botAi,&owner,"pullback cancel");check(!active()&&bot.motion.owned==MovementOwner::Hazard&&!bot.motion.stopped,"cancel preserves superseding movement owner");
+    reset();start();nowMs+=30000;check(!tick()&&!active(),"expired command ends");
+    reset();start();owner.group=nullptr;check(!tick()&&!active(),"requester leaving party ends command");
+    reset();bot.combat=false;afterPull();bot.casting=true;check(tick()&&!Movement::launches&&active(),"legacy afterPull waits for opening cast");
+    reset();bot.combat=false;afterPull();bot.autoRepeat=true;check(tick()&&!Movement::launches&&active(),"legacy afterPull waits for first shot");
+    reset();bot.combat=false;afterPull();check(tick()&&Movement::launches==1&&Movement::route.size()==3&&bot.spline.faceTarget&&Movement::walking,"legacy afterPull keeps full recorded trail");
+    check(tick()&&Movement::launches==1,"legacy active route avoids relaunch");
+    reset();bot.combat=false;afterPull();strategy.hasRoute=false;check(tick()&&Movement::launches==1&&Movement::route.size()==2,"legacy native fallback route retained");
+    reset();bot.combat=false;afterPull();bot.x=20;enemy.x=0;check(tick()&&active(),"legacy arrival waits for enemy");enemy.x=20;check(tick()&&!active()&&endCalls==1&&pickupCalls==1,"legacy arrival still finishes with combat pickup");
+    reset();bot.combat=false;check(Command(&botAi,&owner,"pullback")&&strategy.playerPullback&&!active(),"noncombat command keeps ranged opening first");
+    reset();start();bot.casting=true;check(TickCombatPlayerPullback(&botAi)&&Movement::launches==1&&!bot.casting,"outer update immediately interrupts cast and launches full combat return");
+    strategy.playerPullback=true;check(!TickCombatPlayerPullback(&botAi)&&Movement::launches==1,"legacy afterPull stays in existing executor");
+    reset();check(!TickCombatPlayerPullback(nullptr)&&!TickCombatPlayerPullback(&botAi)&&Movement::launches==0,"outer executor ignores absent combat commands");
+    start();TickCombatPlayerPullback(&botAi);finishRoute();check(!TickCombatPlayerPullback(&botAi)&&!active(),"outer executor releases normal AI on arrival");
+    std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
+}

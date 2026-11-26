@@ -300,7 +300,7 @@ public:
     uint8 waitForAttackThreatMeleePercent;
     // Required tank lead: self+lead must be strictly below tank threat.
     uint32 waitForAttackThreatLead;
-    // Boss and taunt-immune overrides default to the same 3000 lead.
+    // Elites/bosses default to 1500; taunt-immune creatures to 3000. Normal mobs cap at 500.
     uint32 waitForAttackThreatLeadBoss;
     uint32 waitForAttackThreatLeadImmune;
     // [threat 2026-10-16 站长口径] 开场"等坦克 pull back"的秒数上限（默认值，游戏内可单 bot 覆盖）

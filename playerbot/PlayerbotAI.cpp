@@ -420,6 +420,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             return;
     }
 
+    // A direct combat return owns this update before reactions, survival and
+    // cast-time sleeps; the executor interrupts casting and starts the full route.
+    if (ai::TickCombatPlayerPullback(this))
+    {
+        ResetAIInternalUpdateDelay();
+        return;
+    }
+
     // Stay is renewed each update, so removing the strategy releases the hold.
     // Survival and encounter movement can still preempt this ordinary command.
     if (HasStrategy("stay", GetState()))

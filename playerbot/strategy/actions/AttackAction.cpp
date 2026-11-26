@@ -478,7 +478,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
         uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
         float const pct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
-        // [2026-10-24 站长口径] 分档：起手 500 / boss 级 1000 / 不吃嘲讽 1500
+        // [2026-11-26] Normal mobs retain the 500 cap; elites/bosses use 1500, taunt-immune 3000.
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
         if (target->GetTypeId() == TYPEID_UNIT)
         {

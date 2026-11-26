@@ -662,8 +662,8 @@ bool PlayerbotAIConfig::Initialize()
     waitForAttackThreatPercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatPercent", 120);
     waitForAttackThreatMeleePercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatMeleePercent", 100);
     // Both self*pct/100 < tank and self+fixed < tank are required.
-    waitForAttackThreatLead = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLead", 500);
-    waitForAttackThreatLeadBoss = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadBoss", 3000);
+    waitForAttackThreatLead = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLead", 1500);
+    waitForAttackThreatLeadBoss = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadBoss", 1500);
     waitForAttackThreatLeadImmune = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadImmune", 3000);
     // [threat 2026-10-16 站长口径] 开场"等坦克 pull back"的秒数上限（默认 5；游戏内可单 bot 覆盖）
     waitForAttackTime = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackTime", 5);
