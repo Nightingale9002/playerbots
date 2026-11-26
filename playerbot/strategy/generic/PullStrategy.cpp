@@ -7,14 +7,12 @@
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
+#include <sstream>
 
 using namespace ai;
-
-namespace
-{
-    constexpr time_t ManualPullTimeout = 45;
-}
 
 class PullStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -399,6 +397,7 @@ void PullStrategy::ClearManualPull()
     manualPullRequester.Clear();
     acceptedPlayerPull = false;
     manualPullSpline = 0;
+    manualPullDiagnosticAt = manualPullNoticeAt = 0;
     playerPullbackReturning = false;
     playerPullbackTrail.Clear();
     openingMode = OpeningMode::Automatic;
@@ -425,9 +424,14 @@ void PullStrategy::RecordPlayerPullbackPath()
         return;
     }
     auto const& movement = *bot->movespline;
-    if (!movement.Initialized() || movement.Finalized() || movement.isCyclic()
-        || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE
-        || sServerFacade.GetChaseTarget(bot) != GetTarget()) return;
+    if (!movement.Initialized() || movement.isCyclic()) return;
+    auto& motion = *bot->GetMotionMaster();
+    bool const manualSpline = manualPullSpline && manualPullSpline == movement.GetId()
+        && motion.OwnsBotMovement(MovementOwner::ManualPull);
+    bool const targetChase = !movement.Finalized()
+        && motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
+        && sServerFacade.GetChaseTarget(bot) == GetTarget();
+    if (!manualSpline && !targetChase) return;
     auto const& spline = movement._Spline();
     std::vector<pullback::Point> path;
     for (int i = spline.first(); i <= spline.last(); ++i)
@@ -450,7 +454,7 @@ bool PullStrategy::IsManualPullTarget(Unit* target) const
 {
     Player* bot = ai->GetBot();
     return target && manualPullTarget == target->GetObjectGuid() && manualPullAt
-        && time(0) - manualPullAt < (HasPendingManualPull() ? ManualPullTimeout : GetMaxPullTime())
+        && (HasPendingManualPull() || time(0) - manualPullAt < GetMaxPullTime())
         && ai->IsTank(bot) && bot->IsAlive()
         && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
 }
@@ -470,17 +474,83 @@ char const* PullStrategy::GetManualPullFailure() const
         || !target->IsInMap(bot) || !bot->CanAttackSpell(target)
         || (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()))
         return "目标或自身状态已失效";
-    if (time(0) - manualPullAt >= ManualPullTimeout)
-        return "等待移动或起手超时";
     return nullptr;
+}
+
+bool PullStrategy::RefreshManualPullOpener()
+{
+    if (!HasPendingManualPull()) return true;
+    if (GetManualPullFailure()) return false;
+    Player* bot = ai->GetBot();
+    Unit* target = GetTarget();
+    std::string const name = GetSpellName();
+    uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+    SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+    if (!spell) return true; // Non-spell openers retain their existing action path.
+    uint32 own = 0, category = 0, gcd = 0;
+    bool permanent = false;
+    bot->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);
+    if (own || category || gcd || permanent)
+        ReportManualPullSpellFailure(name, target, SPELL_FAILED_NOT_READY, -1);
+    return true;
+}
+
+void PullStrategy::ReportManualPullSpellFailure(std::string const& name, Unit* target, SpellCastResult result, int area,
+    char const* waitReason)
+{
+    if (!HasPendingManualPull() || !target) return;
+    uint32 const now = WorldTimer::getMSTime();
+    if (manualPullDiagnosticAt && WorldTimer::getMSTimeDiff(manualPullDiagnosticAt, now) < 2000) return;
+    manualPullDiagnosticAt = now ? now : 1;
+    Player* bot = ai->GetBot();
+    uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+    SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+    uint32 own = 0, category = 0, gcd = 0;
+    bool permanent = false;
+    if (spell) bot->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);
+    bool const gate = spell && (!Spell::BotCastGateProvider()
+        || Spell::BotCastGateProvider()(bot, spell, nullptr, target));
+    bool const targetAllowed = PossibleAttackTargetsValue::AllowsTarget(target, bot);
+    bool const affects = spelladmission::CanAffect(bot, spell, target);
+    sLog.outError("[PULLSTATUS] %s opener=%s id=%u target=%u entry=%u res=%d area=%d nativeReady=%u nativeBotGate=%u targetAllowed=%u spellAffects=%u targetFlags=0x%x spellCD=%u category=%u categoryCD=%u gcdCategory=%u gcdCD=%u permanent=%u wait=%s",
+        bot->GetName(), name.c_str(), id, target->GetGUIDLow(), target->GetEntry(), waitReason ? -1 : int(result), area,
+        uint32(spell && bot->IsSpellReady(id)), uint32(gate), uint32(targetAllowed), uint32(affects),
+        target->GetUInt32Value(UNIT_FIELD_FLAGS), own, spell ? spell->Category : 0, category,
+        spell ? spell->StartRecoveryCategory : 0, gcd, uint32(permanent), waitReason ? waitReason : "cast-failed");
+    std::ostringstream text;
+    text << "起手暂未成功：" << name << "(" << id << ")，技能CD=" << own
+        << "毫秒，分类CD=" << category << "毫秒，公共CD=" << gcd << "毫秒"
+        << "，区域检查=" << (area < 0 ? "未检查" : (area ? "通过" : "拒绝")) << "，核心结果=";
+    if (waitReason) text << "未检查，等待原因=" << waitReason;
+    else text << int(result);
+    if (permanent) text << "，事件冷却尚未解除";
+    text << "。";
+    ReportStatus(text.str());
+    if (!manualPullNoticeAt || WorldTimer::getMSTimeDiff(manualPullNoticeAt, now) >= 5000)
+    {
+        manualPullNoticeAt = now ? now : 1;
+        if (Player* requester = sObjectMgr.GetPlayer(manualPullRequester))
+            ai->TellPlayerNoFacing(requester, text.str(), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+    }
 }
 
 void PullStrategy::ReportManualPullFailure(char const* reason) const
 {
     if (Player* requester = sObjectMgr.GetPlayer(manualPullRequester))
+    {
+        std::string const name = GetSpellName();
+        uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        uint32 own = 0, category = 0, gcd = 0;
+        bool permanent = false;
+        if (spell) ai->GetBot()->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);
+        std::ostringstream cooldown;
+        cooldown << " 起手=" << name << "(" << id << ")，技能CD=" << own
+            << "毫秒，分类CD=" << category << "毫秒，公共CD=" << gcd << "毫秒。";
         ai->TellPlayerNoFacing(requester, std::string(openingMode == OpeningMode::Push ? "[push]" : "[pull]")
-            + " 已取消开怪：" + reason + "。",
+            + " 已取消开怪：" + reason + "。" + cooldown.str(),
             PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+    }
 }
 
 bool PullStrategy::IsManualPullMoving() const

@@ -36,16 +36,19 @@ stub = r'''
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
 #include "playerbot/InterruptAllocation.h"
-using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;
+using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,MECHANIC_BANISH=1,
- SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_DAMAGE=3,SPELL_EFFECT_CHARGE=4,
+ MECHANIC_POLYMORPH=2,MECHANIC_SAPPED=3,MECHANIC_SLEEP=4,MECHANIC_FREEZE=5,MECHANIC_SHACKLE=6,
+ SPELL_EFFECT_NONE=0,SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_DAMAGE=3,SPELL_EFFECT_CHARGE=4,
+ SPELL_EFFECT_HEALTH_LEECH=5,SPELL_EFFECT_HEAL=6,SPELL_EFFECT_ATTACK_ME=7,SPELL_AURA_PERIODIC_LEECH=20,SPELL_AURA_MOD_TAUNT=21,
  SPELL_AURA_MOD_CONFUSE=1,SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CHARM,
  SPELL_AURA_MOD_POSSESS,SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE,SPELL_AURA_MOD_ROOT,
- SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3,TRIGGERED_NONE=0,
+ SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3,SPELL_STATE_TRAVELING=4,TRIGGERED_NONE=0,
  SPELLMOD_COOLDOWN=1,TYPEID_PLAYER=4,
  CLASS_WARRIOR=1,CLASS_PALADIN,CLASS_HUNTER,CLASS_ROGUE,CLASS_PRIEST,CLASS_SHAMAN,CLASS_MAGE,CLASS_WARLOCK,CLASS_DRUID};
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
@@ -61,9 +64,10 @@ stub += control
 stub += r'''
 struct Unit;struct Player;struct PlayerbotAI;
 struct SpellEntry {uint32 Id=0,Mechanic=0;int Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={},EffectRadiusIndex[3]={};
- uint32 castTime=0,RecoveryTime=0,CategoryRecoveryTime=0,Category=0;float range=30;};
+ uint32 castTime=0,RecoveryTime=0,CategoryRecoveryTime=0,Category=0,StartRecoveryCategory=133,StartRecoveryTime=1500;float range=30;};
 struct Spell {Unit* actor=nullptr;SpellEntry const* m_spellInfo=nullptr;uint32 remaining=500;int state=SPELL_STATE_CASTING;
- struct Targets {Unit* target=nullptr;void setUnitTarget(Unit* u){target=u;}ObjectGuid getUnitTargetGuid();}m_targets;
+ bool m_ignoreGCD=false,m_IsTriggeredSpell=false;
+ struct Targets {Unit* target=nullptr;void setUnitTarget(Unit* u){target=u;}ObjectGuid getUnitTargetGuid();Unit* getUnitTarget(){return target;}}m_targets;
  Spell(SpellEntry const* info,uint32 ms):m_spellInfo(info),remaining(ms){}
  Spell(Unit* actor,SpellEntry const* info,bool):actor(actor),m_spellInfo(info){}
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}
@@ -72,17 +76,23 @@ struct Spell {Unit* actor=nullptr;SpellEntry const* m_spellInfo=nullptr;uint32 r
 };
 struct Map {std::map<int,Unit*> units;Unit* GetUnit(ObjectGuid g){auto i=units.find(g.id);return i==units.end()?nullptr:i->second;}}worldMap;
 bool NativeCooldownReady(Unit*,uint32);
+struct AuraHolder {SpellEntry const* info=nullptr;SpellEntry const* GetSpellProto()const{return info;}bool IsDeleted()const{return false;}};
 struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,breakable=false,engaged=true,healing=false;
  uint8 immuneMask=0;Spell* casts[2]={};virtual ~Unit()=default;
- bool power=true,auras=true,items=true,stance=true,facing=true,gcd=false;
+ bool power=true,auras=true,items=true,stance=true,facing=true,gcd=false,mechanic=false;
  std::set<uint32> known,cooldowns,categoryCooldowns,immuneSpells;Player* modOwner=nullptr;
  Player* GetSpellModOwner(){return modOwner;}virtual uint32 GetTypeId(){return 0;}
+ Player const* GetControllingPlayer() const;
+ bool CanAttack(Unit* u){return u->hostile;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map&&instance==u->instance;}
  ObjectGuid GetObjectGuid(){return guid;}uint32 GetMapId(){return map;}uint32 GetInstanceId(){return instance;}uint32 GetEntry(){return entry;}
+ uint32 GetGUIDLow(){return guid;}
  char const* GetName(){return "fixture unit";}
  Map* GetMap(){return &worldMap;}float GetDistance(Unit* u){return std::abs(x-u->x);}
  Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
+ int interruptions=0;void InterruptSpell(CurrentSpellTypes type,bool){if(casts[type]){++interruptions;casts[type]->state=SPELL_STATE_FINISHED;casts[type]=nullptr;}}
+ std::map<int,AuraHolder*> auraHolders;auto const& GetSpellAuraHolderMap(){return auraHolders;}
  bool IsCrowdControlled(){return controlled;}bool HasAuraType(int aura){return aura==SPELL_AURA_MOD_ROOT&&rooted;}
  bool HasBreakableByDamageCrowdControlAura(){return breakable;}
  bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){for(auto p:casts)if(p&&p->state!=SPELL_STATE_FINISHED)return true;return false;}
@@ -103,8 +113,9 @@ struct Player:Unit {PlayerbotAI* ai=nullptr;Group* group=nullptr;Pet* pet=nullpt
   ++modReads;if(consume)++modConsumes;duration=T(std::max<int64_t>(0,int64_t(duration)+cooldownMods[id]));}
  Group* GetGroup(){return group;}Pet* GetPet(){return pet;}PlayerbotAI* GetPlayerbotAI(){return ai;}
  bool isRealPlayer(){return real;}bool IsBeingTeleported(){return teleport;}bool IsMounted(){return mounted;}
- int getClass(){return clz;}bool CanAttack(Unit* u){return u->hostile;}
+ int getClass(){return clz;}
 };
+Player const* Unit::GetControllingPlayer()const{return modOwner;}
 struct Untyped {virtual ~Untyped()=default;};
 template<class T>struct Value:Untyped {T v{};T Get(){return v;}};
 struct EnemyCastingTargetValue:Value<ObjectGuid> {ai::interrupts::Memory memory;
@@ -127,20 +138,25 @@ std::map<uint32,SpellEntry> spells;
  bool NativeCooldownReady(Unit* actor,uint32 id){auto i=spells.find(id);return i!=spells.end()&&!actor->cooldowns.count(id)
   &&(!i->second.Category||!actor->categoryCooldowns.count(i->second.Category));}
 struct Facade {SpellEntry const* LookupSpellInfo(uint32 id){auto i=spells.find(id);return i==spells.end()?nullptr:&i->second;}}sServerFacade;
-struct Config {float sightDistance=60;}sPlayerbotAIConfig;
+struct Config {float sightDistance=60;uint32 reactDelay=100;}sPlayerbotAIConfig;
 uint32 GetSpellCastTime(SpellEntry const* info,Unit*){return info->castTime;}
 struct RadiusStore {float radii[3]={0,8,10};float const* LookupEntry(int id){return &radii[id];}}sSpellRadiusStore;
 float GetSpellRadius(float const* entry){return *entry;}
 void ObservePriorityCastOf(Unit*){}
 bool IsAuraApplyEffect(SpellEntry const* s,int i){return s->Effect[i]==SPELL_EFFECT_APPLY_AURA;}
 int rangeChecks=0,powerChecks=0,auraChecks=0,itemChecks=0;
+bool nativeCastAdmission=true,targetAdmission=true;
+int exactPlanningProbes=0,nativeReadyProbes=0;
 SpellCastResult Spell::CheckRange(bool){++rangeChecks;return actor->GetDistance(m_targets.target)<=m_spellInfo->range?
  (actor->facing?SPELL_CAST_OK:SPELL_FAILED_UNIT_NOT_INFRONT):SPELL_FAILED_OUT_OF_RANGE;}
 SpellCastResult Spell::CheckItems(){++itemChecks;return actor->items?SPELL_CAST_OK:SPELL_FAILED_BAD_TARGETS;}
 SpellCastResult Spell::CheckPower(bool){++powerChecks;return actor->power?SPELL_CAST_OK:SPELL_FAILED_NO_POWER;}
 SpellCastResult Spell::CheckCasterAuras(uint32&){++auraChecks;return actor->auras?SPELL_CAST_OK:SPELL_FAILED_BAD_TARGETS;}
 SpellCastResult Spell::CheckCast(bool){
- if(!actor->stance||actor->gcd)return SPELL_FAILED_NOT_READY;
+ ++nativeReadyProbes;
+ if(!nativeCastAdmission||!NativeCooldownReady(actor,m_spellInfo->Id)||!actor->stance
+  ||(actor->gcd&&m_spellInfo->StartRecoveryCategory&&!m_ignoreGCD))return SPELL_FAILED_NOT_READY;
+ if(m_ignoreGCD&&ai::interrupts::IsPlanningProbe(actor,m_spellInfo,m_targets.target))++exactPlanningProbes;
  // Model the native early facing return, before later range/resource checks.
  if(!actor->facing)return SPELL_FAILED_NOT_INFRONT;
  uint32 param=0;for(auto result:{CheckRange(true),CheckItems(),CheckPower(true),CheckCasterAuras(param)})
@@ -153,10 +169,16 @@ struct PossibleAttackTargetsValue {static int PriorityRankOf(Unit* u){return u?u
 namespace ai {using ::PossibleAttackTargetsValue;namespace spread {
  struct TimingRule {uint32 mapId,entry,spell,remainingMs;};std::vector<TimingRule> rules;
  TimingRule const* InterruptTimingRules(size_t& count){count=rules.size();return rules.data();}
-}namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
+}namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}
+ bool MechanicOwnsPosition(Player* p){return p&&p->mechanic;}}
  namespace targetpolicy {bool IgnoresAll(int mode){return mode!=0;}}
- namespace targetadmission {bool Allows(Unit*,SpellEntry const*,Unit* target,uint8,bool){return !target->ignore;}}
+ namespace targetadmission {bool Allows(Unit*,SpellEntry const*,Unit*,uint8,bool);}
 }
+uint32 GetAllSpellMechanicMask(SpellEntry const* s){return s->Mechanic|s->EffectMechanic[0]|s->EffectMechanic[1]|s->EffectMechanic[2];}
+uint32 GetSpellMechanicMask(SpellEntry const* s,uint8){return GetAllSpellMechanicMask(s);}
+bool IsSpellEffectDamage(SpellEntry const& s,SpellEffectIndex i){return s.Effect[i]==SPELL_EFFECT_DAMAGE||s.Effect[i]==SPELL_EFFECT_HEALTH_LEECH;}
+bool IsSpellEffectsDamage(SpellEntry const& s){for(auto e:s.Effect)if(e&&e!=SPELL_EFFECT_DAMAGE&&e!=SPELL_EFFECT_HEALTH_LEECH)return false;return true;}
+bool IsPositiveEffect(SpellEntry const*,SpellEffectIndex,Unit*,Unit* target){return !target->hostile;}
 using WorldObject=Unit;std::list<Unit*> nearby;
 namespace MaNGOS {struct AnyUnfriendlyUnitInObjectRangeCheck {Unit* bot;float range;
  AnyUnfriendlyUnitInObjectRangeCheck(Unit* b,float r):bot(b),range(r){}};
@@ -164,7 +186,8 @@ namespace MaNGOS {struct AnyUnfriendlyUnitInObjectRangeCheck {Unit* bot;float ra
 struct Cell {template<class Search>static void VisitAllObjects(WorldObject const*,Search& s,float range){
  for(auto u:nearby)if(s.check.bot->GetDistance(u)<=range&&u->hostile&&u->los)s.units.push_back(u);}};
 namespace WorldTimer {uint32 getMSTime(){return 1000;}}
-struct Log {template<class... T>void outError(char const*,T...) {}}sLog;
+struct Log {int assignments=0;template<class... T>void outError(char const* text,T...) {
+ if(std::string(text).find("[DPSFSM-KICK-ASSIGN]")!=std::string::npos)++assignments;}}sLog;
 struct BotMem {int castCount=0,shEarthShocks=0;bool castThisTick=false;uint32 lastCastId=0,kickAt=0;std::map<uint32,time_t>lastOk;};
 bool areaAdmission=true;int faces=0;
 bool CanStartDamageArea(Player*,SpellEntry const*,Unit*){return areaAdmission;}
@@ -181,6 +204,25 @@ production = '\n'.join(line for line in read('playerbot/PartyControl.h').splitli
 production += '\nnamespace encountertactics {\n' + '\n'.join(
     block(read('playerbot/EncounterTactics.h'), marker) for marker in [
         '    inline bool InterruptWindowOpen(', '    inline bool InterruptAllowed(']) + '\n}\n'
+# Use the real admission classifier and both real timing guards. Other encounter
+# admission is represented by an explicit independent veto, never by an always-OK
+# substitute for timing. This catches preparation being blocked after CheckCast.
+admission = read('playerbot/TargetCastAdmission.h')
+timing_start = admission.index('        bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;')
+timing_end = admission.index('        if (direct && partycontrol::Pending(', timing_start)
+boss_timing_start = admission.index('            bool const allowed = encountertactics::InterruptAllowed(target)')
+boss_timing_end = admission.index(';', boss_timing_start) + 1
+production += '\nnamespace ai { namespace targetadmission {\n' + r'''
+bool Allows(Unit* caster,SpellEntry const* spell,Unit* target,uint8 mask,bool direct){
+ Player* bot=caster->GetSpellModOwner();if(!bot)return true;
+''' + admission[timing_start:timing_end] + r'''
+''' + '\nif(disruption){\n' + admission[boss_timing_start:boss_timing_end] + r'''
+ if(!allowed)return false;}
+ (void)damage;(void)taunt;
+ return targetAdmission&&!target->ignore;
+}
+} }
+'''
 production += '\n' + block(read('playerbot/PlayerbotAI.cpp'),
     'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)')
 target = read('playerbot/strategy/values/TargetValue.cpp')
@@ -198,7 +240,9 @@ int main(){
  SpellEntry cast;cast.Id=9000;Spell current{&cast,500},early{&cast,2000};
  spells[1001].Id=1001;spells[1001].Effect[0]=SPELL_EFFECT_INTERRUPT_CAST;
  spells[1001].range=30;spells[1001].RecoveryTime=24000;
+ spells[1001].StartRecoveryCategory=spells[1001].StartRecoveryTime=0;
  spells[1002]=spells[1001];spells[1002].Id=1002;spells[1002].range=5;spells[1002].RecoveryTime=10000;
+ spells[1002].StartRecoveryCategory=133;spells[1002].StartRecoveryTime=1500;
  spells[1003]=spells[1002];spells[1003].Id=1003;
  spells[1004].Id=1004;spells[1004].Effect[0]=SPELL_EFFECT_APPLY_AURA;
  spells[1004].EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;spells[1004].range=10;spells[1004].RecoveryTime=20000;
@@ -206,6 +250,7 @@ int main(){
  spells[1006]=spells[1004];spells[1006].Id=1006;spells[1006].range=100;spells[1006].RecoveryTime=120000;
  spells[1006].EffectApplyAuraName[0]=SPELL_AURA_MOD_SILENCE;spells[1006].EffectRadiusIndex[0]=1;
  spells[1007]=spells[1001];spells[1007].Id=1007;
+ spells[1007].StartRecoveryCategory=133;spells[1007].StartRecoveryTime=1500;
  spells[1008]=spells[1004];spells[1008].Id=1008;spells[1008].range=5;spells[1008].RecoveryTime=45000;
  spells[1009]=spells[1004];spells[1009].Id=1009;spells[1009].RecoveryTime=60000;
  auto const baseSpells=spells;
@@ -221,11 +266,11 @@ int main(){
   for(auto ref:refs){ref->following=nullptr;if(previous)previous->following=ref;else group.first=ref;previous=ref;}
  };
  auto reset=[&](){
-  nearby.clear();spells=baseSpells;ai::spread::rules.clear();areaAdmission=true;
+  nearby.clear();spells=baseSpells;ai::spread::rules.clear();areaAdmission=true;nativeCastAdmission=targetAdmission=true;sPlayerbotAIConfig.reactDelay=100;
   one.following=two.following=three.following=four.following=nullptr;group.first=&one;
   current.remaining=500;current.state=SPELL_STATE_CASTING;early.remaining=2000;early.state=SPELL_STATE_CASTING;
   for(Player* p:{&mage,&warrior,&rogue,&paladin}){
-   p->map=p->instance=1;p->alive=p->world=true;p->real=p->teleport=p->mounted=p->gcd=false;
+   p->map=p->instance=1;p->alive=p->world=true;p->real=p->teleport=p->mounted=p->gcd=p->mechanic=false;
    p->power=p->auras=p->items=p->stance=p->facing=true;p->cooldowns.clear();p->categoryCooldowns.clear();
    p->cooldownMods.clear();p->modReads=p->modConsumes=0;p->modOwner=p;p->immuneSpells.clear();
    p->casts[0]=p->casts[1]=nullptr;p->x=0;p->ai->issued=false;p->pet=nullptr;
@@ -248,7 +293,7 @@ int main(){
   low.rank=2;second.rank=1;third.rank=0;high.rank=5;healer.rank=otherHealer.rank=0;
   low.x=1;second.x=2;third.x=3;high.x=25;healer.x=3;otherHealer.x=25;
  };
- using ai::interrupts::Ready;using ai::interrupts::Select;using ai::interrupts::Decision;
+ using ai::interrupts::Ready;using ai::interrupts::Select;using ai::interrupts::Decision;using ai::interrupts::Reservation;
  auto count=[](std::initializer_list<Decision> decisions){int n=0;for(auto d:decisions)n+=bool(d.spell);return n;};
  auto observe=[&](PlayerbotAI& observer,Unit& unit){
   unit.healing=true;unit.casts[0]=&early;(void)Select(&observer);unit.casts[0]=nullptr;unit.healing=false;
@@ -257,14 +302,14 @@ int main(){
  reset();nearby={&low};check(Select(&ma).target==&low,"one actor uses last interrupt without healer demand");
  for(int rank=0;rank<=5;++rank){low.rank=rank;check(Select(&ma).target==&low,"all six ordinary priorities are interruptible");}
  reset();nearby={&low,&high};high.casts[0]=&early;
- check(Select(&ma).target==&low,"observed early non-healing priority 5 does not reserve a skill");
+ check(Reservation(&ma).target==&high&&!Select(&ma).spell,"early high priority cast receives a concrete owner who waits to fire");
  high.casts[0]=nullptr;check(Select(&ma).target==&low,"remembered non-healing high caster does not retain a reserve");
  high.casts[0]=&current;check(Select(&ma).target==&high,"ordinary priority 5 outranks priority 2");
  high.rank=3;low.rank=4;check(Select(&ma).target==&low,"ordinary priority 4 outranks priority 3");
  high.rank=0;low.rank=1;check(Select(&ma).target==&low,"ordinary priority 1 outranks priority 0");
  reset();team({&one,&two,&three});nearby={&low,&second,&third,&high};high.casts[0]=&early;
  auto md=Select(&ma),wd=Select(&wa),rd=Select(&ra),pd=Decision{};
- check(count({md,wd,rd})==3,"non-healing high threat permits all three ordinary interrupts");
+ check(count({md,wd,rd})==2,"early priority task keeps one owner while two due ordinary casts can fire");
  check(md.target!=wd.target&&md.target!=rd.target&&wd.target!=rd.target,"ordinary team assignments cover three distinct casts");
  check(Select(&ra).target==rd.target&&Select(&ma).target==md.target,"assignment is independent of caller evaluation order");
  high.casts[0]=&current;high.x=3;
@@ -394,7 +439,8 @@ int main(){
  low.los=false;check(!Ready(&mage,&low,1001,true),"missing LOS rejects coverage");low.los=true;
  mage.cooldowns.insert(1001);check(!Ready(&mage,&low,1001,true),"cooldown rejects coverage");mage.cooldowns.clear();
  ma.issued=true;check(!Select(&ma).spell,"calling actor already issued a skill this tick cannot execute");ma.issued=false;
- mage.gcd=true;check(!Ready(&mage,&low,1001,true),"native GCD rejects coverage");mage.gcd=false;
+ mage.gcd=true;check(!Ready(&mage,&low,1004,true),"native GCD rejects an ability in its actual GCD category");
+ check(Ready(&mage,&low,1001,true),"zero-GCD Counterspell remains usable during ordinary GCD");mage.gcd=false;
  mage.stance=false;check(!Ready(&mage,&low,1001,true),"native form or stance rejects coverage");mage.stance=true;
  mage.mounted=true;check(!Ready(&mage,&low,1001,true),"mounted actor cannot cover cast");mage.mounted=false;
  mage.casts[0]=&early;check(!Ready(&mage,&low,1001,true),"busy actor cannot cover cast");mage.casts[0]=nullptr;
@@ -467,7 +513,9 @@ int main(){
  check(denseMage.target!=denseRogue.target&&denseMage.target!=densePaladin.target&&denseRogue.target!=densePaladin.target,
   "dense ordinary high casts each have exactly one actor");
  for(size_t i=0;i<3;++i)dense[i].casts[0]=&early;
- check(count({Select(&ma),Select(&ra),Select(&pa)})==3,"dense early non-healing high casts do not retain any reserve");
+ check(count({Reservation(&ma),Reservation(&ra),Reservation(&pa)})==3
+  &&count({Select(&ma),Select(&ra),Select(&pa)})==0,"dense early casts get three distinct assignments without firing early");
+ for(size_t i=0;i<3;++i)dense[i].casts[0]=&current;
  observe(ma,dense[20]);observe(ma,dense[21]);
  denseMage=Select(&ma);denseRogue=Select(&ra);densePaladin=Select(&pa);
  check(count({denseMage,denseRogue,densePaladin})==2&&!densePaladin.spell,
@@ -501,6 +549,185 @@ int main(){
   "actual FSM emits through actual pet and does not face owner for pet cast");
  check(petExecution.castCount==1&&petExecution.lastCastId==1007,
   "pet interrupt success is accounted to owner FSM once");mage.clz=CLASS_MAGE;
+ // Execute real planning, Ready and admission with explicit engine state.
+ using ai::interrupts::ShouldHoldForInterrupt;
+ using ai::interrupts::CanYieldDamageCast;
+ using ai::interrupts::IsPlanningProbe;
+ using ai::interrupts::AllowsSpellUse;
+ SpellEntry damageInfo;damageInfo.Id=9100;damageInfo.Effect[0]=SPELL_EFFECT_DAMAGE;
+ Spell damageCast{&damageInfo,1800};damageCast.m_targets.setUnitTarget(&low);
+ reset();nearby={&healer};healer.healing=true;mage.casts[0]=&damageCast;
+ auto const beforeProbeCasts=bottrace::casts;auto const beforeProbeRecords=PlayerbotAI::recorded;
+ auto yielding=Select(&ma);
+ check(CanYieldDamageCast(&mage)&&yielding.target==&healer&&yielding.healing,
+  "busy pure damage caster remains assignable for a current healing interrupt");
+ check(mage.casts[0]==&damageCast&&damageCast.state==SPELL_STATE_CASTING
+  &&bottrace::casts==beforeProbeCasts&&PlayerbotAI::recorded==beforeProbeRecords,
+  "readiness and allocation probes neither cancel nor issue the current damage spell");
+ healer.healing=false;check(!Select(&ma).spell,"busy damage caster cannot yield for ordinary damage interruption");
+ healer.healing=true;damageInfo.Effect[1]=SPELL_EFFECT_HEAL;
+ check(!CanYieldDamageCast(&mage)&&!Select(&ma).spell,"mixed healing damage cast is protected");
+ damageInfo.Effect[1]=SPELL_EFFECT_APPLY_AURA;damageInfo.EffectApplyAuraName[1]=SPELL_AURA_MOD_STUN;
+ check(!CanYieldDamageCast(&mage)&&!Select(&ma).spell,"damage plus control cast is protected");
+ damageInfo.Effect[1]=damageInfo.EffectApplyAuraName[1]=0;damageInfo.Mechanic=MECHANIC_BANISH;
+ check(!CanYieldDamageCast(&mage),"mechanic-bearing damage cast is protected");damageInfo.Mechanic=0;
+ mage.mechanic=true;check(!CanYieldDamageCast(&mage),"encounter-owned current cast is protected");mage.mechanic=false;
+ low.hostile=false;check(!CanYieldDamageCast(&mage),"friendly-target cast cannot yield as hostile damage");low.hostile=true;
+ damageInfo.Effect[0]=SPELL_EFFECT_HEALTH_LEECH;
+ check(!CanYieldDamageCast(&mage),"health-restoring leech is not a pure damage cast");damageInfo.Effect[0]=SPELL_EFFECT_DAMAGE;
+ damageCast.m_IsTriggeredSpell=true;check(!CanYieldDamageCast(&mage),"triggered current cast is protected");damageCast.m_IsTriggeredSpell=false;
+ mage.casts[0]=nullptr;mage.casts[1]=&damageCast;damageCast.state=SPELL_STATE_CHANNELING;
+ check(CanYieldDamageCast(&mage)&&Select(&ma).healing,"pure damage channel may yield for healing interruption");
+ damageCast.state=SPELL_STATE_CASTING;mage.casts[1]=nullptr;
+ mage.casts[0]=&damageCast;mage.interruptions=0;BotMem yieldedExecution;
+ check(TickInterrupt(&ma,&yieldedExecution)&&mage.interruptions==1
+  &&damageCast.state==SPELL_STATE_FINISHED&&bottrace::target==&healer,
+  "actual FSM cancels only selected pure damage and emits its assigned healing interrupt");
+ damageCast.state=SPELL_STATE_CASTING;mage.casts[0]=&damageCast;mage.interruptions=0;
+ nativeCastAdmission=false;
+ check(!TickInterrupt(&ma,&yieldedExecution)&&mage.interruptions==0&&mage.casts[0]==&damageCast,
+  "native readiness veto leaves current damage untouched before actual execution");nativeCastAdmission=true;
+ damageInfo.Effect[1]=SPELL_EFFECT_HEAL;
+ check(!TickInterrupt(&ma,&yieldedExecution)&&mage.interruptions==0,
+  "actual FSM never cancels healing mixed into an existing cast");damageInfo.Effect[1]=0;
+ mage.mechanic=true;
+ check(!TickInterrupt(&ma,&yieldedExecution)&&mage.interruptions==0,
+  "actual FSM never cancels encounter-owned current damage");mage.mechanic=false;
+ healer.healing=false;
+ check(!TickInterrupt(&ma,&yieldedExecution)&&mage.interruptions==0,
+  "actual FSM does not cancel damage merely for an ordinary enemy cast");
+
+ reset();team({&four});nearby={&healer};healer.healing=true;healer.casts[0]=&early;early.remaining=10000;
+ int const beforeEarly=exactPlanningProbes;
+ auto const firstAssignment=Reservation(&pa);
+ check(firstAssignment.spell==1009&&firstAssignment.target==&healer,"a concrete healing skill is assigned at the beginning of a long native cast");
+ check(exactPlanningProbes>beforeEarly,"native readiness probe sees exact synchronous planning context");
+ check(!ShouldHoldForInterrupt(&pa)&&!Select(&pa).spell,"long cast protects its skill without holding ordinary GCD or firing early");
+ check(Ready(&paladin,&healer,1009,true),"native actual admission accepts a valid cast before the old hard 500ms deadline");
+ check(!IsPlanningProbe(&paladin,&spells[1009],&healer),"planning context does not leak outside readiness scope");
+ early.remaining=2001;check(!ShouldHoldForInterrupt(&pa),"normal GCD is not held before the final 1500 plus 500ms");
+ early.remaining=2000;check(ShouldHoldForInterrupt(&pa),"GCD hold starts at its exact final normal-GCD plus firing window boundary");
+ healer.healing=false;memoryOf(pa)={};check(ShouldHoldForInterrupt(&pa)&&Reservation(&pa).spell==1009,
+  "ordinary active casts receive the same early skill allocation and late GCD protection");healer.healing=true;
+ {
+  ai::interrupts::PlanningProbeScope scope(&paladin,&spells[1009],&healer,true);
+  check(IsPlanningProbe(&paladin,&spells[1009],&healer),"context matches exact candidate triple");
+  check(!IsPlanningProbe(&mage,&spells[1009],&healer)
+   &&!IsPlanningProbe(&paladin,&spells[1004],&healer)
+   &&!IsPlanningProbe(&paladin,&spells[1009],&otherHealer),"planning cannot widen another actor spell or target");
+  check(Ready(&paladin,&healer,1009,true),"nested actual readiness retains normal native admission");
+  check(IsPlanningProbe(&paladin,&spells[1009],&healer),"nested probe restores exact outer context");
+ }
+ check(!IsPlanningProbe(&paladin,&spells[1009],&healer),"outer scope also restores actual timing context");
+ paladin.gcd=true;check(ShouldHoldForInterrupt(&pa),"current normal GCD does not prevent assigning its future interrupt");
+ early.remaining=500;
+ check(!Select(&pa).spell,"planning never bypasses actual native GCD at the firing deadline");
+ paladin.gcd=false;check(Select(&pa).spell==1009,"actual firing becomes valid only after native GCD is ready");
+ early.remaining=2000;paladin.cooldowns.insert(1009);
+ check(!Reservation(&pa).spell&&!ShouldHoldForInterrupt(&pa),"planning does not ignore skill cooldown");paladin.cooldowns.clear();
+ spells[1009].Category=77;paladin.categoryCooldowns.insert(77);
+ check(!Reservation(&pa).spell,"planning does not ignore category cooldown");paladin.categoryCooldowns.clear();
+ nativeCastAdmission=false;check(!Reservation(&pa).spell,"native admission veto remains authoritative during planning");nativeCastAdmission=true;
+ targetAdmission=false;check(!Reservation(&pa).spell,"non-timing target admission veto remains authoritative during planning");targetAdmission=true;
+ paladin.power=false;check(!Reservation(&pa).spell,"planning still checks actual resources");paladin.power=true;
+ paladin.auras=false;check(!Reservation(&pa).spell,"planning still checks native silence or control");paladin.auras=true;
+ healer.x=11;check(!Reservation(&pa).spell,"planning cannot claim out-of-range coverage");healer.x=3;
+ healer.los=false;check(!Reservation(&pa).spell,"planning cannot claim blocked LOS coverage");healer.los=true;
+ healer.immuneSpells.insert(1009);check(!Reservation(&pa).spell,"planning cannot claim immune stop effect coverage");healer.immuneSpells.clear();
+ healer.casts[0]=nullptr;check(!ShouldHoldForInterrupt(&pa),"canceled or completed cast releases its hold");healer.casts[0]=&early;
+ healer.alive=false;check(!ShouldHoldForInterrupt(&pa),"dead caster releases its hold");
+ reset();team({&two,&four});nearby={&healer};healer.healing=true;healer.casts[0]=&early;
+ check(ShouldHoldForInterrupt(&wa)&&!ShouldHoldForInterrupt(&pa),
+  "normal-first plan holds one short-CD owner instead of every possible interrupter");
+ paladin.cooldowns.insert(1009);
+ check(ShouldHoldForInterrupt(&wa)&&!ShouldHoldForInterrupt(&pa),
+  "reserved long skill on cooldown falls through to available short skill");
+ warrior.cooldowns.insert(1002);paladin.cooldowns.clear();
+ check(!ShouldHoldForInterrupt(&wa)&&ShouldHoldForInterrupt(&pa),
+  "when short skill becomes unavailable the ready reserve gets the sole hold");
+ reset();team({&one,&four});nearby={&healer};healer.healing=true;healer.casts[0]=&early;
+ check(!ShouldHoldForInterrupt(&ma)&&!ShouldHoldForInterrupt(&pa),
+  "normal zero-GCD Counterspell coverage needs no owner's offensive GCD hold");
+ reset();nearby={&healer};healer.healing=true;healer.casts[0]=&early;mage.clz=CLASS_WARLOCK;mage.pet=&pet;
+ ma.context.GetValue<uint32>("spell id","spell lock")->v=1007;mage.gcd=true;
+ check(!ShouldHoldForInterrupt(&ma),"pet Spell Lock never holds independent owner offensive GCD");
+ healer.casts[0]=&current;check(Select(&ma).spell==1007,"owner GCD does not block pet's native interrupt");
+ pet.gcd=true;check(!Select(&ma).spell,"pet's own actual GCD blocks Spell Lock");
+
+ reset();nearby={&low};low.casts[0]=&early;early.remaining=10000;
+ check(Reservation(&ma).spell==1001&&!Select(&ma).spell,"ordinary long cast is assigned from native cast start and fires late");
+ ma.issued=true;check(Reservation(&ma).spell==1001&&!Select(&ma).spell,
+  "an ordinary skill already issued this tick does not erase its concrete reservation");ma.issued=false;
+ check(!AllowsSpellUse(&ma,1001,&low)&&!AllowsSpellUse(&ma,1001,&second),"assigned exact skill cannot be spent on any target before firing time");
+ spells[1001].Category=77;spells[1001].CategoryRecoveryTime=24000;
+ spells[1005].Category=77;spells[1005].CategoryRecoveryTime=1000;
+ check(!AllowsSpellUse(&ma,1005,&second),"a different spell sharing actual caster's assigned category cannot consume its cooldown");
+ int const beforeFiller=nativeReadyProbes;
+ check(AllowsSpellUse(&ma,1004,&second),"independent ordinary skill remains usable during early reservation");
+ check(nativeReadyProbes==beforeFiller,"independent filler performs zero additional native readiness probes");
+ spells[1005].CategoryRecoveryTime=0;
+ check(AllowsSpellUse(&ma,1005,&second),"category member that adds no shared cooldown does not consume the reserved category");
+ spells[1005].CategoryRecoveryTime=1000;
+ early.remaining=501;check(!Select(&ma).spell,"default firing waits beyond 500ms");
+ early.remaining=500;
+ check(Select(&ma).spell==1001&&AllowsSpellUse(&ma,1001,&low)
+  &&!AllowsSpellUse(&ma,1001,&second)&&!AllowsSpellUse(&ma,1005,&low),
+  "only exact assigned skill and exact current due target may spend assigned cooldown");
+ early.remaining=901;sPlayerbotAIConfig.reactDelay=900;
+ check(!Select(&ma).spell,"slow reaction margin has a strict upper boundary");early.remaining=900;
+ check(Select(&ma).spell==1001,"slow reaction can fire before 500ms to leave one configured scheduling interval");
+ early.remaining=2401;spells[1001].StartRecoveryCategory=133;spells[1001].StartRecoveryTime=1500;
+ check(!ShouldHoldForInterrupt(&ma),"slow reaction GCD hold does not start before its exact combined window");early.remaining=2400;
+ check(ShouldHoldForInterrupt(&ma),"slow reaction GCD hold expands with its firing margin");
+ early.state=SPELL_STATE_CHANNELING;early.remaining=10000;
+ check(Select(&ma).spell==1001&&AllowsSpellUse(&ma,1001,&low),"channels fire immediately independent of remaining duration");
+
+ reset();nearby={&low};low.casts[0]=&early;early.remaining=8000;mage.casts[0]=&damageCast;
+ check(Reservation(&ma).spell==1001&&!Select(&ma).spell&&mage.casts[0]==&damageCast,
+  "early allocation may project pure damage occupancy for ordinary cast without canceling it");
+ damageInfo.Effect[1]=SPELL_EFFECT_HEAL;check(!Reservation(&ma).spell,"healing occupancy cannot be projected as available capacity");damageInfo.Effect[1]=0;
+
+ reset();nearby={&low};spells[1004].Effect[0]=SPELL_EFFECT_INTERRUPT_CAST;spells[1004].EffectApplyAuraName[0]=0;
+ ma.context.GetValue<uint32>("spell id","arcane torrent")->v=1004;spells[1004].EffectRadiusIndex[0]=1;
+ mage.gcd=true;
+ check(Reservation(&ma).spell==1004&&Select(&ma).spell==1001,
+  "when assigned shorter GCD skill is not actually ready Select reallocates to ready independent zero-GCD skill");
+
+ reset();nearby={&low};mage.clz=CLASS_WARLOCK;mage.pet=&pet;
+ ma.context.GetValue<uint32>("spell id","spell lock")->v=1007;
+ spells[1007].Category=spells[1004].Category=77;spells[1007].CategoryRecoveryTime=spells[1004].CategoryRecoveryTime=24000;
+ low.casts[0]=&early;early.remaining=10000;
+ check(Reservation(&ma).spell==1007&&AllowsSpellUse(&ma,1004,&second),
+  "pet assigned category does not block owner spell with numerically identical category");
+ pet.known.insert(1014);spells[1014]=spells[1007];spells[1014].Id=1014;
+ check(!AllowsSpellUse(&ma,1014,&second),"pet's own shared category is reserved independently of owner");
+
+ reset();team({&four});nearby={&low};low.casts[0]=&early;early.remaining=10000;
+ ai::spread::rules.push_back({1,uint32(low.entry),cast.Id,300});
+ check(Reservation(&pa).spell==1009&&!Select(&pa).spell,
+  "Boss cast receives assignment at cast start while its special timing still delays actual emission");
+ check(!Ready(&paladin,&low,1009,true)&&!IsPlanningProbe(&paladin,&spells[1009],&low),
+  "Boss timing is not bypassed by actual readiness or leaked planning scope");
+ early.remaining=500;second.entry=2;nearby.push_back(&second);
+ check(Reservation(&pa).target==&low&&!Select(&pa).spell,
+  "before Boss timing opens its assigned skill cannot be reallocated to a lower priority due cast");
+ nearby={&low};early.remaining=10000;
+ {
+  ai::interrupts::PlanningProbeScope scope(&paladin,&spells[1009],&low,true);
+  check(IsPlanningProbe(&paladin,&spells[1009],&low),"Boss planning context permits only exact current triple");
+  check(!Ready(&paladin,&low,1009,true),"nested actual native readiness suspends outer Boss planning exception");
+  check(IsPlanningProbe(&paladin,&spells[1009],&low),"nested actual check restores outer planning scope");
+ }
+ early.remaining=301;check(!Select(&pa).spell,"Boss earliest fire rule stays stricter than ordinary scheduling margin");
+ early.remaining=300;check(Select(&pa).spell==1009,"Boss fires only once its own special timing opens");
+ int const loggedBefore=sLog.assignments;
+ (void)Reservation(&pa);(void)Reservation(&pa);
+ check(sLog.assignments==loggedBefore,"repeated same assignment probes do not spam changes");
+ early.remaining=250;(void)Reservation(&pa);check(sLog.assignments==loggedBefore,"decreasing cast timer is not logged per frame");
+ early.remaining=2000;(void)Reservation(&pa);check(sLog.assignments==loggedBefore+1,"new native cast with increased timer emits one assignment observation");
+ cast.Id=9001;(void)Reservation(&pa);check(sLog.assignments==loggedBefore+2,"a changed native enemy spell emits one assignment observation");
+ low.casts[0]=nullptr;(void)Reservation(&pa);(void)Reservation(&pa);
+ check(sLog.assignments==loggedBefore+3&&AllowsSpellUse(&pa,1009,&second),"canceled native cast logs one release and immediately frees assigned cooldown");
  std::cout<<checks<<" interrupt planner/readiness checks, "<<failures<<" failures\n";return failures?1:0;
 }
 '''

@@ -13,6 +13,7 @@
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/EncounterSpread.h"
 #include "PossibleTargetsValue.h"
 
@@ -1106,6 +1107,13 @@ bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 {
+    // Keep existing controls protected until their target reaches the kill queue.
+    return AllowsTargetWithoutControl(target, bot)
+        && !ProtectStar(target, bot) && !ProtectBreakableCC(target, bot);
+}
+
+bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot)
+{
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
@@ -1140,25 +1148,22 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
             && (!pull || !pull->IsManualPullTarget(target))) return false;
     }
     if (!kargath::AllowsTarget(bot, target)
-        || !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
-        || ProtectStar(target, bot))
+        || !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot)))
         return false;
 
-    // [2026-11-23 站长口径] **不许打醒控制**。
-    //   候选层（`RemoveNonThreating`）早就会把"可被伤害打破的控制"摘掉，但**正在打的目标**
-    //   根本不走候选层 ⇒ 坦克/近战的当前 victim 被变羊/闷棍/冰冻之后继续平砍，把控制打醒。
-    //   这里补同一条判据，豁免与候选层保持一致：`HasIgnoreCCRti()`（站长明确要打醒）
-    //   与坦克手动拉怪目标（`IsManualPullTarget`）。
-    if (ProtectBreakableCC(target, bot)) return false;
-
     return true;
+}
+
+bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot)
+{
+    return target && bot && AllowsTarget(target, bot) && !IsImmuneToDamage(target, bot);
 }
 
 bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT
         || HasIgnoreCCRti(target, bot) || delrissa::ReleasedFocus(bot, target)
-        || !HasBreakableCC(target, bot)) return false;
+        || !HasBreakableCC(target, bot) || !ShouldProtectCrowdControl(target, bot)) return false;
     PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
     return !(pull && pull->IsManualPullTarget(target));
 }
@@ -1399,6 +1404,85 @@ bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot)
             || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()))
         && !targetpolicy::IgnoresAll(IgnoreModeOf(target));
 }
+
+namespace
+{
+    bool MechanicControlActor(Unit* target)
+    {
+        // These encounter planners inspect star protection while holding their
+        // plan mutex. Do not enter those planners again from the ordinary queue.
+        return target && (delrissa::Leader(target)
+            || (target->GetMapId() == vexallus::MapId && target->GetEntry() == vexallus::PureEnergy));
+    }
+
+    Unit* ControlKillTarget(Player* bot, Unit* caster)
+    {
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetPlayerbotAI()) return nullptr;
+        std::list<Unit*> enemies;
+        MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(bot, sPlayerbotAIConfig.sightDistance);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(enemies, check);
+        Cell::VisitAllObjects(static_cast<WorldObject const*>(bot), searcher, sPlayerbotAIConfig.sightDistance);
+        Unit* best = nullptr;
+        auto better = [&](Unit* candidate)
+        {
+            if (!best) return true;
+            int const rank = PossibleAttackTargetsValue::PriorityRankOf(candidate);
+            int const previous = PossibleAttackTargetsValue::PriorityRankOf(best);
+            if (rank != previous) return rank > previous;
+            bool const marked = PossibleAttackTargetsValue::IsSkullMarked(candidate, bot);
+            if (marked != PossibleAttackTargetsValue::IsSkullMarked(best, bot)) return marked;
+            if (candidate->GetHealthPercent() != best->GetHealthPercent())
+                return candidate->GetHealthPercent() < best->GetHealthPercent();
+            return candidate->GetObjectGuid() < best->GetObjectGuid();
+        };
+        // First retain a live damage target. If every remaining target is in
+        // breakable control, release exactly one in the same priority order.
+        for (bool includeControlled : {false, true})
+        {
+            for (Unit* enemy : enemies)
+            {
+                if (!enemy || enemy->GetTypeId() != TYPEID_UNIT || !enemy->IsAlive()
+                    || !enemy->IsInWorld() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)
+                    || !partypos::EngagedByParty(bot, enemy)
+                    || !PossibleAttackTargetsValue::AllowsTargetWithoutControl(enemy, bot)
+                    || PossibleAttackTargetsValue::IsImmuneToDamage(enemy, bot)
+                    || partycontrol::PendingLongControl(bot, caster, enemy)) continue;
+                if (!includeControlled && (partycontrol::HasLongControl(enemy)
+                    || PossibleAttackTargetsValue::HasBreakableCC(enemy, bot))) continue;
+                if (better(enemy)) best = enemy;
+            }
+            if (best) break;
+        }
+        return best;
+    }
+}
+
+bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot, Unit* caster)
+{
+    if (!IsControlEligible(target, bot)) return false;
+    // A charmed party member needs protection, never a place in the kill queue.
+    if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
+    if (MechanicControlActor(target)) return false;
+    if (target->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth
+        || IsImmuneToDamage(target, bot) || !bot->GetGroup()
+        || partycontrol::PendingLongControl(bot, caster ? caster : bot, target)) return false;
+    Unit* kill = ControlKillTarget(bot, caster ? caster : bot);
+    if (!kill || kill == target || IsSkullMarked(target, bot)) return false;
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->getSource())
+            if (member->IsAlive() && member->IsInWorld() && member->IsInMap(target)
+                && member->GetVictim() == target) return false;
+    return true;
+}
+
+bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player* bot)
+{
+    if (!target || !bot) return false;
+    if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
+    if (MechanicControlActor(target)) return true;
+    if (!partypos::EngagedByParty(bot, target)) return true;
+    return ControlKillTarget(bot, nullptr) != target;
+}
 namespace
 {
     std::vector<uint32> StarControlSpells(Player* player)
@@ -1484,7 +1568,9 @@ namespace
 bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
 {
     if (!IsControlEligible(target, bot) || !IsCcMarked(target, bot)) return false;
+    if (!ShouldProtectCrowdControl(target, bot)) return false;
     if (StarControlled(target)) return true;
+    if (!MechanicControlActor(target) && !CanStartCrowdControl(target, bot)) return false;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->getSource();
@@ -1592,7 +1678,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
 int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
     if (!kaelthas::MayFocusPhoenix(bot, target)) return -1;
-    if (!AllowsTarget(target, bot)) return -1;
+    if (!AllowsDamageTarget(target, bot)) return -1;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
         return 5;
@@ -1664,7 +1750,8 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
             targets.erase(tIter2);
         }
         else if (!HasIgnoreCCRti(target, bot) &&
-            !(pull && pull->IsManualPullTarget(target)) && HasBreakableCC(target, bot))
+            !(pull && pull->IsManualPullTarget(target)) && HasBreakableCC(target, bot)
+            && ShouldProtectCrowdControl(target, bot))
         {
             breakableCC.push_back(*tIter);
             std::list<ObjectGuid>::iterator tIter2 = tIter;
@@ -1672,7 +1759,8 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
             targets.erase(tIter2);
         }
         else if (!HasIgnoreCCRti(target, bot) &&
-            !(pull && pull->IsManualPullTarget(target)) && HasUnBreakableCC(target, bot))
+            !(pull && pull->IsManualPullTarget(target)) && HasUnBreakableCC(target, bot)
+            && ShouldProtectCrowdControl(target, bot))
         {
             unBreakableCC.push_back(*tIter);
             std::list<ObjectGuid>::iterator tIter2 = tIter;
@@ -1695,10 +1783,8 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
         }
     }
 
-    // [2026-10-18 站长口径] 被控制的目标一律**不当攻击候选**：
-    //   "吃控制的怪，如果被控制了 就是最低优先级 最后击杀，不应该打醒控制"。
-    //   ⇒ 这里不再把 breakableCC / unBreakableCC 加回候选（以前会加回 ⇒ bot 会去打醒羊/闷棍/恐惧）。
-    //   控制一结束（下一 tick 它不再带 CC）自然恢复成正常候选；这等价于"最后才轮到它"。
+    // [2026-11-27 替代 2026-10-18] 控制目标后推；没有自由目标时，
+    // ShouldProtectCrowdControl 按 prio 放开一个，避免最后一只永久等控。
     (void)breakableCC;
     (void)unBreakableCC;
 }
@@ -1765,6 +1851,7 @@ bool PossibleAttackTargetsValue::HasUnBreakableCC(Unit* target, Player* player)
 bool PossibleAttackTargetsValue::IsCcTarget(Unit* attacker, Player* player)
 {
     if (!IsControlEligible(attacker, player)) return false;
+    if (!ShouldProtectCrowdControl(attacker, player)) return false;
     if (IsCcMarked(attacker, player)) return ProtectStar(attacker, player);
     PlayerbotAI* ai = player->GetPlayerbotAI();
     if (ai)
@@ -1837,7 +1924,13 @@ bool PossibleAttackTargetsValue::IsImmuneToDamage(Unit* target, Player* player)
         }
     }
 
-    return false;
+    // The core mask query means "any overlapping school". Total immunity must
+    // test every school separately, including physical damage.
+    for (uint32 school = SPELL_SCHOOL_NORMAL; school < MAX_SPELL_SCHOOL; ++school)
+        if (!target->IsImmuneToDamage(SpellSchoolMask(1u << school)))
+            return false;
+
+    return true;
 }
 
 std::string PossibleAttackTargetsValue::Format()
@@ -1905,7 +1998,7 @@ bool PossibleAttackTargetsValue::IsTapped(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float range, bool ignoreCC, bool checkAttackerValid)
 {
-    if (!AllowsTarget(target, player)) return false;
+    if (!AllowsDamageTarget(target, player)) return false;
     auto const addRange=encounteradds::Inspect(target);
     if (addRange.urgent && partypos::EngagedByParty(player,addRange.anchor))
         return IsPossibleTarget(target,player,range,ignoreCC);
@@ -1950,7 +2043,7 @@ bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float ran
 
 bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC)
 {
-    if (!AllowsTarget(target, player)) return false;
+    if (!AllowsDamageTarget(target, player)) return false;
     if (wizardofoz::ReservedLion(player, target)) return false;
     if(target)
     {
@@ -1981,17 +2074,12 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
             return false;
         }
 
-        // If the target is immune to any damage
-        if (IsImmuneToDamage(target, player))
-        {
-            return false;
-        }
-
         // If the target is CC'ed or is a CC target (don't place a dot before we recast cc...)
         PullStrategy* pull = PullStrategy::Get(player->GetPlayerbotAI());
         if (!(pull && pull->IsManualPullTarget(target)) &&
             ((!ignoreCC && !HasIgnoreCCRti(target, player) &&
-                (HasBreakableCC(target, player) || HasUnBreakableCC(target, player))) || IsCcTarget(target, player)))
+                (HasBreakableCC(target, player) || HasUnBreakableCC(target, player))
+                && ShouldProtectCrowdControl(target, player)) || IsCcTarget(target, player)))
         {
             return false;
         }

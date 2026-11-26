@@ -38,7 +38,8 @@ bool PullEndTrigger::IsActive()
     if (strategy && strategy->IsPlayerPullback())
         return false;
     if (strategy && strategy->IsPullPendingToStart()
-        && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic)
+        && (strategy->HasPendingManualPull()
+            || strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic))
         return false;
     if (ai::pullback::Returning(bot))
         return false;

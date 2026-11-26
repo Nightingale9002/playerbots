@@ -40,6 +40,56 @@ namespace ai { namespace partycontrol {
         return nullptr;
     }
 
+    // Long control removes an enemy from the kill queue. Instant stuns and
+    // silences used as interrupts keep their separate, single-target rules.
+    inline bool IsLongControl(SpellEntry const* spell)
+    {
+        if (!spell) return false;
+        uint32 const mechanics = GetSpellMechanicMask(spell, EFFECT_MASK_ALL);
+        for (uint32 mechanic : {MECHANIC_POLYMORPH, MECHANIC_SAPPED, MECHANIC_SLEEP,
+            MECHANIC_FREEZE, MECHANIC_BANISH, MECHANIC_SHACKLE})
+            if (mechanics & (1u << (mechanic - 1))) return true;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (IsAuraApplyEffect(spell, SpellEffectIndex(i)))
+                switch (spell->EffectApplyAuraName[i])
+                {
+                    case SPELL_AURA_MOD_CONFUSE: case SPELL_AURA_MOD_FEAR:
+                    case SPELL_AURA_MOD_CHARM: case SPELL_AURA_MOD_POSSESS: return true;
+                    default: break;
+                }
+        return false;
+    }
+
+    inline bool HasLongControl(Unit* target)
+    {
+        if (!target) return false;
+        for (auto const& application : target->GetSpellAuraHolderMap())
+            if (auto const* holder = application.second)
+                if (!holder->IsDeleted() && IsLongControl(holder->GetSpellProto())) return true;
+        return false;
+    }
+
+    inline bool PendingLongControl(Player* bot, Unit* actor, Unit* target)
+    {
+        auto pending = [&](Unit* member)
+        {
+            if (!member || member == actor || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(target)) return false;
+            Spell* cast = ActiveCast(member);
+            return cast && IsLongControl(cast->m_spellInfo)
+                && cast->m_targets.getUnitTargetGuid() == target->GetObjectGuid();
+        };
+        if (!bot || !target) return false;
+        if (Group* group = bot->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (pending(member) || pending(member->GetPet())) return true;
+        }
+        else if (pending(bot) || pending(bot->GetPet())) return true;
+        return false;
+    }
+
     // Read native spell/aura state rather than reserving failed attempts or a
     // fixed timeout. A control which cannot land before the enemy cast ends
     // must not prevent another party member's immediate interrupt.

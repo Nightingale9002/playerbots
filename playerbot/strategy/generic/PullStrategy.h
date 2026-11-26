@@ -108,6 +108,10 @@ namespace ai
         void RecordPlayerPullbackPath();
         bool GetPlayerPullbackReturnPath(std::vector<pullback::Point>& route);
         char const* GetManualPullFailure() const;
+        // True: current opener can continue. False: GetManualPullFailure explains cancellation.
+        bool RefreshManualPullOpener();
+        void ReportManualPullSpellFailure(std::string const& spell, Unit* target, SpellCastResult result, int area,
+            char const* waitReason = nullptr);
         void ReportManualPullFailure(char const* reason) const;
         void SetManualPullMovement(uint32 spline) { manualPullSpline = spline; }
         bool IsManualPullMoving() const;
@@ -156,6 +160,7 @@ namespace ai
         uint32 playerPullbackMap = 0, playerPullbackInstance = 0;
         PullbackTrail<pullback::Point> playerPullbackTrail;
         uint32 manualPullSpline = 0;
+        uint32 manualPullDiagnosticAt = 0, manualPullNoticeAt = 0;
         OpeningMode openingMode = OpeningMode::Automatic;
         std::string openingSpell;
         ObjectGuid openingSpellTarget;

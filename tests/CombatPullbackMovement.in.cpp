@@ -24,7 +24,8 @@ enum class MovementOwner { Native,Combat,Opening,ManualPullback,Hazard };
 enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,CURRENT_AUTOREPEAT_SPELL=1,
     UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,
     UNIT_STAT_MELEE_ATTACKING=16,MOVE_RUN_BACK=0,MOVE_RUN=1,
-    PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2,PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16 };
+    PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2,PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16,
+    DIST_CALC_NONE=0,DIST_CALC_BOUNDING_RADIUS=1 };
 struct Spline {
     uint32 id=1; bool finalized=true,initialized=true; float elapsed=1;
     bool faceTarget=false;struct Facing {uint64 target=0;float angle=0;}facing;G3D::Vector3 destination;
@@ -73,7 +74,10 @@ public:
     uint32 GetInstanceId()const{return map?map->instance:0;} MotionMaster*GetMotionMaster(){return &motion;} void*GetTransport()const{return nullptr;}
     void UpdateSplinePosition(){} void clearUnitState(int){} float GetOrientation()const{return 0;} float GetSpeed(int t)const{return t?7:4.5f;}
     int getClass()const{return klass;} bool IsMoving()const{return !spline.finalized;} float GetHealthPercent()const{return health;}
-    float GetDistance(float a,float b,float c)const{return std::sqrt((x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c));}
+    float boundingRadius=0.4f;
+    float GetDistance(float a,float b,float c,int calculation=DIST_CALC_BOUNDING_RADIUS)const{
+        float const squared=(x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);
+        return calculation==DIST_CALC_NONE?squared:std::max(0.0f,std::sqrt(squared)-boundingRadius);}
     float GetDistance(Unit const*b)const{return GetDistance(b->x,b->y,b->z);} void InterruptNonMeleeSpells(bool){++interrupts;casting=false;autoRepeat=false;}
 };
 Player*Map::GetPlayer(ObjectGuid g){auto p=players.find(g);return p==players.end()||!p->second->world?nullptr:p->second;}
@@ -182,6 +186,8 @@ int main(){
     reset();start();tick();enemy.threat.own=0;nowMs+=600;tick();check(!bot.motion.stopped&&Movement::launches==1&&active(),"threat loss during route does not pause it");
     for(int klass:{CLASS_WARRIOR,CLASS_DRUID,CLASS_PALADIN}){reset();bot.klass=klass;start();tick();check(!tick()&&Movement::launches==1&&tankcarry::PathLength(Movement::route)>5,"each tank class returns in one route without skill cadence");}
     reset();start();tick();finishRoute();bot.los=false;enemy.x=0;tick();check(!active()&&dungeonroute::state.manualPullbackHeld.empty(),"arrival completes without waiting for pack or LOS");
+    reset();start();bot.x=15.8f;tick();check(active()&&Movement::launches==1,"center outside area does not arrive by subtracting bounding radius");
+    reset();start();bot.x=16.0f;tick();check(!active()&&Movement::launches==0,"center exactly on chosen radius arrives");
     reset();pullback::idleAdd=true;pullback::hazardSafe=false;kargath::bounded=true;bossarena::allowed=false;start();tick();
     check(Movement::launches==1&&pullback::hazardCalls==0,"idle add hazard and arena business gates do not postpone explicit return");
     reset();navAllowed=false;start();tick();check(!Movement::launches&&navCalls==10&&!active(),"native nav failure still cannot launch a path");
@@ -201,6 +207,12 @@ int main(){
     reset();bot.combat=false;afterPull();check(tick()&&Movement::launches==1&&Movement::route.size()==3&&bot.spline.faceTarget&&Movement::walking,"legacy afterPull keeps full recorded trail");
     check(tick()&&Movement::launches==1,"legacy active route avoids relaunch");
     reset();bot.combat=false;afterPull();strategy.hasRoute=false;check(tick()&&Movement::launches==1&&Movement::route.size()==2,"legacy native fallback route retained");
+    reset();afterPull();enemy.x=1;check(tick()&&active()&&Movement::launches==1&&pickupCalls==0,"pulled enemy in tank melee before chosen area cannot finish return early");
+    reset();afterPull();enemy.victim=&mate;enemy.x=1;mate.attackers.insert(&enemy);
+    check(tick()&&active()&&Movement::launches==1&&pickupCalls==0,"nearby healthy teammate enemy cannot finish return outside chosen area");
+    reset();afterPull();enemy.victim=&mate;mate.health=30;mate.attackers.insert(&enemy);
+    check(!tick()&&!active()&&Movement::launches==0,"after-pull emergency rescue still interrupts return");
+    reset();afterPull();bot.x=15.8f;enemy.x=0;check(tick()&&active()&&Movement::launches==1,"after-pull arrival also uses center distance");
     reset();bot.combat=false;afterPull();bot.x=20;enemy.x=0;check(tick()&&active(),"legacy arrival waits for enemy");enemy.x=20;check(tick()&&!active()&&endCalls==1&&pickupCalls==1,"legacy arrival still finishes with combat pickup");
     reset();bot.combat=false;check(Command(&botAi,&owner,"pullback")&&strategy.playerPullback&&!active(),"noncombat command keeps ranged opening first");
     reset();start();bot.casting=true;check(TickCombatPlayerPullback(&botAi)&&Movement::launches==1&&!bot.casting,"outer update immediately interrupts cast and launches full combat return");

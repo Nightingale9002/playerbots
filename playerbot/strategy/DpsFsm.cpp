@@ -61,6 +61,7 @@
 #include "playerbot/strategy/values/CcTargetValue.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -3076,6 +3077,8 @@ namespace
     SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
     {
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
+        if (!ai::targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(id), target)
+            && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return SPELL_FAILED_NOT_READY;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
@@ -5564,7 +5567,7 @@ namespace ai
             if (m->mode != int(DecisionMode::Fsm) || !bot->IsInCombat()
                 || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
                 || !PossibleAttackTargetsValue::IsFocusEligible(target, bot)
-                || !PossibleAttackTargetsValue::AllowsTarget(target, bot)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
                 || (PossibleAttackTargetsValue::ThreatTier(target, bot) <= 0
                     && !PossibleAttackTargetsValue::IsSkullMarked(target, bot))
                 || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target))
@@ -7606,18 +7609,45 @@ namespace ai
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat);
         m->hunterRangeMoveAt = now ? now : 1;
         spread::Point goal;
-        if (partypos::FindNearestCombatPosition(bot, target, minimum,
-            std::max(minimum, maximum - 0.5f), goal.x, goal.y, goal.z, false, true,
-            partypos::AdmitApproachTarget(bot, target))
-            && partypos::TcMayMoveTo(bot, goal.x, goal.y, goal.z))
+        bool const visible = bot->IsWithinLOSInMap(target, true);
+        float const limit = std::max(minimum, maximum - 0.5f);
+        auto castVisible = [&](float x, float y, float z)
+        {
+            return bot->GetMap()->IsInLineOfSight(x, y, z + bot->GetCollisionHeight(),
+                target->GetPositionX(), target->GetPositionY(),
+                target->GetPositionZ() + target->GetCollisionHeight(), true);
+        };
+        char const* failure = nullptr;
+        bool const nearby = !visible && partypos::FindNearbyCastPosition(bot, target, minimum,
+            limit, goal.x, goal.y, goal.z, &failure);
+        bool const found = nearby || partypos::FindNearestCombatPosition(bot, target, minimum,
+            limit, goal.x, goal.y, goal.z, false, true,
+            partypos::AdmitApproachTarget(bot, target), false, false, castVisible);
+        if (found && partypos::TcMayMoveTo(bot, goal.x, goal.y, goal.z))
         {
             G3D::Vector3 const end(goal.x, goal.y, goal.z);
             if (!bot->movespline->Finalized()
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat)
                 && (bot->movespline->FinalDestination() - end).squaredLength() <= 0.25f)
                 return true;
-            if (encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f))
+            if (encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f, false, &failure))
                 return true;
+        }
+        if (!visible)
+        {
+            struct Last { uint32 at = 0; ObjectGuid target; };
+            static thread_local std::map<uint32, Last> logs;
+            Last& last = logs[bot->GetGUIDLow()];
+            if (last.target != target->GetObjectGuid() || !last.at
+                || WorldTimer::getMSTimeDiff(last.at, now) >= 5000)
+            {
+                last.at = now ? now : 1;
+                last.target = target->GetObjectGuid();
+                sLog.outError("[DPS-LOS] bot=%u map=%u inst=%u target=%u entry=%u distance=%.1f nearby=%u found=%u reason=%s",
+                    bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), target->GetGUIDLow(),
+                    target->GetEntry(), bot->GetDistance(target), uint32(nearby), uint32(found),
+                    failure ? failure : found ? "position-denied" : "no-safe-position");
+            }
         }
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
         return false;
@@ -8956,6 +8986,7 @@ namespace ai
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
         if (!spell) return false;
+        if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (bot->getClass() == CLASS_MAGE && bot->GetPlayerbotAI()
             && spell->Id == SpellId(bot->GetPlayerbotAI(), bot, Mem(bot->GetGUIDLow()), "frost nova", false)
             && EmergencyNovaPressure(bot, spell))
@@ -22492,6 +22523,16 @@ namespace ai
             : pet && pet->HasSpell(decision.spell) ? static_cast<Unit*>(pet) : nullptr;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(decision.spell);
         if (!caster || !info || !CanStartDamageArea(bot, info, decision.target)) return false;
+        if (caster->IsNonMeleeSpellCasted(false, false, true))
+        {
+            if (!decision.healing || !interrupts::CanYieldDamageCast(caster)) return false;
+            // Select already passed native readiness. Only ordinary damage may
+            // yield to this assigned heal interrupt; healing/mechanics retain ownership.
+            for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* current = caster->GetCurrentSpell(type))
+                    if (current->getState() != SPELL_STATE_FINISHED && current->getState() != SPELL_STATE_TRAVELING)
+                        caster->InterruptSpell(type, false);
+        }
         if (caster == bot) FaceForCombat(bot, decision.target);
         // The planner checked the effect that stops this cast. Generic damage
         // filler checks would reject valid stuns on damage-immune targets and
@@ -22548,11 +22589,11 @@ namespace ai
             return false;
         if (target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura())
             return false;
-        // Priority 4 explicitly requests control, including the last damage target.
+        // Keep the active kill target and push long control down the queue.
         Unit* kill = bot->GetVictim();
         if (!kill)
             kill = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
-        if (target == kill && PossibleAttackTargetsValue::PriorityRankOf(target) != 4)
+        if (target == kill || !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot))
             return false;
         Snapshot s;
         s.bot = bot;
@@ -22572,11 +22613,6 @@ namespace ai
             }
             if (!CastChecked(ai, m, s, name, castTarget))
                 continue;
-            if (target == kill)
-            {
-                SuspendOffense(bot);
-                bot->AttackStop();
-            }
             m->ccCastAt = safeNow;
             sLog.outError("[DPSFSM-CC] %s spell=%s target=%s(entry=%u) dist=%.1f",
                 bot->GetName(), name, target->GetName(), target->GetEntry(), bot->GetDistance(target));
@@ -22691,7 +22727,7 @@ namespace ai
                         && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
                         bot->InterruptSpell(slot, false);
             if (Unit* victim = bot->GetVictim())
-                if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot)
+                if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
                     || !kaelthas::MayFocusPhoenix(bot, victim) || wizardofoz::ReservedLion(bot, victim))
                 {
                     bool const deferringKaelTarget = !kaelthas::AllowsTarget(bot, victim)
@@ -22721,7 +22757,7 @@ namespace ai
                 }
             if (Pet* pet = bot->GetPet())
                 if (Unit* victim = pet->GetVictim())
-                    if (!PossibleAttackTargetsValue::AllowsTarget(victim, bot)
+                    if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
                         || !kaelthas::MayFocusPhoenix(bot, victim) || wizardofoz::ReservedLion(bot, victim))
                     {
                         pet->AttackStop();
@@ -22777,24 +22813,24 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
-            if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsTarget(bot->GetVictim(), bot))
+            if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsDamageTarget(bot->GetVictim(), bot))
             {
                 dpsfsm::SuspendOffense(bot);
                 bot->AttackStop();
             }
-            if (PossibleAttackTargetsValue::MaintainStar(ai))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
-
             // [2026-11-23 站长口径] 打断 / 控制 / 引导重判：三个切片排在所有专精派发之前。
             //   顺序：先按"这一发还有没有意义"掐引导，再抢打断（读条窗口短），最后补控制。
             if (TickChannelReeval(ai, m))
                 return true;
             if (TickInterrupt(ai, m))
                 return true;
-            if (TickCrowdControl(ai, m))
+            bool const interruptHold = interrupts::ShouldHoldForInterrupt(ai);
+            if (!interruptHold && PossibleAttackTargetsValue::MaintainStar(ai))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+            if (!interruptHold && TickCrowdControl(ai, m))
                 return true;
 
             bool const curatorFight = TryCuratorFocus(ai, m);
@@ -22861,7 +22897,7 @@ namespace ai
             if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
             {
                 Unit* target=opening->GetTarget();
-                if (opening->GetManualPullFailure())
+                if (!opening->RefreshManualPullOpener() || opening->GetManualPullFailure())
                 {
                     Event event("manual pull expired");
                     ai->DoSpecificAction("pull end", event, true);
@@ -23097,6 +23133,13 @@ namespace ai
             {
                 if (DispatchHealFsm(ai, m, bot))
                     return true;
+            }
+
+            if (interruptHold && interrupts::ShouldHoldForInterrupt(ai))
+            {
+                HoldWait(m, "interrupt-window");
+                m->holdThisTick = true;
+                return true;
             }
 
             // Native non-combat resurrection owns this recovery window. In particular,

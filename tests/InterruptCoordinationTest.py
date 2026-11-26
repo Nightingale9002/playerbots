@@ -39,21 +39,23 @@ stub = r'''
 #include <string>
 #include <vector>
 using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;
-enum { EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,MECHANIC_BANISH=1,
- SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_ATTACK_ME=3,SPELL_EFFECT_DAMAGE=4,
- SPELL_AURA_MOD_CONFUSE=1,SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CHARM,
- SPELL_AURA_MOD_POSSESS,SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE,SPELL_AURA_MOD_ROOT,SPELL_AURA_MOD_TAUNT,
+/* native spell enums */
+constexpr uint32 SPELL_EFFECT_DAMAGE=SPELL_EFFECT_SCHOOL_DAMAGE;
+enum { EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,
  SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3 };
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
 using SpellEffectIndex=int;
 struct ObjectGuid {int id=0;ObjectGuid(int id=0):id(id){}bool operator==(ObjectGuid o)const{return id==o.id;}bool operator!=(ObjectGuid o)const{return id!=o.id;}};
 struct SpellEntry {uint32 Id=1,Mechanic=0;int Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={};bool positive=false;};
+struct SpellAuraHolder {SpellEntry const* info=nullptr;bool deleted=false;
+ SpellEntry const* GetSpellProto()const{return info;}bool IsDeleted()const{return deleted;}};
 struct Spell {SpellEntry const* m_spellInfo=nullptr;uint32 remaining=1000;int state=SPELL_STATE_CASTING;
  struct Targets{ObjectGuid guid;ObjectGuid getUnitTargetGuid(){return guid;}}m_targets;
  Spell(SpellEntry const* info,uint32 ms):m_spellInfo(info),remaining(ms){}
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}};
 struct Unit {int guid=1,map=1,instance=1,entry=1,rank=3;float distance=10;bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,legacyControl=true;
- Spell* casts[2]={};virtual ~Unit()=default;
+ Spell* casts[2]={};std::map<int,SpellAuraHolder*> auras;virtual ~Unit()=default;
+ auto const& GetSpellAuraHolderMap()const{return auras;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map&&instance==u->instance;}
  ObjectGuid GetObjectGuid(){return guid;}int GetMapId(){return map;}int GetInstanceId(){return instance;}int GetEntry(){return entry;}
  Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
@@ -66,7 +68,7 @@ struct Player;
 struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;Player* getSource(){return player;}GroupReference* next(){return following;}};
 struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
 struct Player:Unit {Group* group=nullptr;Pet* pet=nullptr;Group* GetGroup(){return group;}Pet* GetPet(){return pet;}};
-bool IsAuraApplyEffect(SpellEntry const* s,int i){return s->Effect[i]==SPELL_EFFECT_APPLY_AURA;}
+/* native spell helpers */
 bool IsPositiveEffect(SpellEntry const* s,int,Unit*,Unit*){return s->positive;}
 bool IsSpellEffectDamage(SpellEntry const& s,int i){return s.Effect[i]==SPELL_EFFECT_DAMAGE;}
 template<class T>struct Value {T v{};T Get(){return v;}void Set(T value){v=value;}};
@@ -99,6 +101,8 @@ namespace ai {namespace spread {
 } namespace interrupts {
  struct Decision{Unit* target=nullptr;uint32 spell=0;};Decision selected;int selectCalls=0;
  bool IsInterruptSpell(Player*,uint32 id){return id==200||id==700;}
+ // This fixture exercises actual emission; planning scope is tested separately.
+ bool IsPlanningProbe(Unit*,SpellEntry const*,Unit*){return false;}
  Decision Select(PlayerbotAI*){++selectCalls;return selected;}
 }}
 bool IsPositiveSpell(SpellEntry const* info){return info->positive;}
@@ -113,6 +117,16 @@ struct EnemyHealerTargetValue {PlayerbotAI* ai;Player* bot;std::string qualifier
 int checks=0,failures=0;
 void check(bool result,char const* description){++checks;if(!result){++failures;std::cerr<<"FAIL "<<description<<'\n';}}
 '''
+
+core = '../../game/'
+stub = stub.replace('/* native spell enums */', '\n'.join(block(read(path), marker) + ';' for path, marker in [
+    (core + 'Globals/SharedDefines.h', 'enum Mechanics'),
+    (core + 'Spells/SpellAuraDefines.h', 'enum AuraType'),
+    (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects')]))
+stub = stub.replace('/* native spell helpers */', 'template<class T>\n' +
+    block(read(core + 'Globals/FlagConvertibleEnum.h'), 'constexpr uint32 const convertEnumToFlag(T item)') + '\n' +
+    block(read(core + 'Spells/SpellMgr.h'), 'inline uint32 GetSpellMechanicMask(') + '\n' +
+    block(read(core + 'Spells/SpellMgr.h'), 'inline bool IsAuraApplyEffect('))
 
 production = '\n'.join(line for line in read('playerbot/PartyControl.h').splitlines()
                        if not line.startswith(('#include', '#pragma')))
@@ -164,15 +178,15 @@ int main(){
  ai::spread::timingRules={{1,1,100,1}};check(value.Calculate()==ObjectGuid{},"encounter interrupt timing still applies");ai::spread::timingRules.clear();
  nearby={&ordinary};ordinary.rank=2;ai.context.GetValue<ObjectGuid>("current target")->v=0;
  for(uint32 ms:{501u,500u,499u,0u}){
-  damageCast.remaining=ms;bool due=ms>0&&ms<=500;
-  check(encountertactics::InterruptWindowOpen(&ordinary)==due,"real 500ms deadline boundary");
-  check((value.Calculate()==ordinary.GetObjectGuid())==due,"selector shares 500ms deadline boundary");
-  check(Admitted(&bot,&bot,&earth,&ordinary)==due,"native admission shares 500ms deadline boundary");
+  damageCast.remaining=ms;bool due=ms>0;
+  check(encountertactics::InterruptWindowOpen(&ordinary)==due,"native admission accepts the full positive cast timer");
+  check((value.Calculate()==ordinary.GetObjectGuid())==due,"native candidate discovery covers full active cast");
+  check(Admitted(&bot,&bot,&earth,&ordinary)==due,"native emission has no artificial 500ms hard gate");
   check(Admitted(&bot,&bot,&fire,&ordinary),"ordinary damage ignores interrupt deadline");
   check(Admitted(&bot,&bot,&sheep,&ordinary),"ordinary crowd control ignores interrupt deadline");
  }
  damageCast.remaining=500;ai::spread::timingRules={{1,1,100,300}};
- check(value.Calculate()==ObjectGuid{},"boss 300ms window intersects common 500ms window");
+ check(value.Calculate()==ObjectGuid{},"boss 300ms rule still constrains native candidate execution");
  damageCast.remaining=300;check(value.Calculate()==ordinary.GetObjectGuid(),"boss intersection opens at 300ms");
  damageCast.remaining=2000;damageCast.state=SPELL_STATE_CHANNELING;
  check(encountertactics::InterruptWindowOpen(&ordinary),"channel is eligible immediately before last 500ms");
@@ -182,7 +196,7 @@ int main(){
  damageCast.state=SPELL_STATE_CASTING;damageCast.remaining=500;nearby={&three,&four,&five};
  ordinary.instance=2;nearby={&ordinary};check(value.Calculate()==ObjectGuid{},"same-map different-instance caster is unsafe");ordinary.instance=1;nearby={&three,&four,&five};
  SpellEntry stun;stun.Id=200;stun.Effect[0]=SPELL_EFFECT_APPLY_AURA;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
- damageCast.remaining=501;check(!Admitted(&bot,&bot,&stun,&ordinary),"registered instant stun waits for cast deadline");
+ damageCast.remaining=501;check(Admitted(&bot,&bot,&stun,&ordinary),"registered instant stun admission covers the full active cast");
  check(Admitted(&bot,&bot,&sheep,&ordinary),"ordinary cast-time control is not delayed by stun deadline");
  damageCast.remaining=500;check(Admitted(&bot,&bot,&stun,&ordinary),"registered instant stun is admitted at cast deadline");
  ordinary.casts[0]=nullptr;check(Admitted(&bot,&bot,&stun,&ordinary),"ordinary idle-target stun keeps control use");ordinary.casts[0]=&damageCast;
@@ -236,7 +250,7 @@ int main(){
 cpp, exe = out / 'fixture.cpp', out / 'fixture'
 cpp.write_text(stub + production + driver, encoding='utf-8')
 build = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-    '-Wno-misleading-indentation', '-Wno-unused-parameter', '-fsanitize=address,undefined',
+    '-Wno-misleading-indentation', '-Wno-unused-parameter', '-Wno-ignored-qualifiers', '-fsanitize=address,undefined',
     '-fno-pie', '-no-pie', str(cpp), '-o', str(exe)], capture_output=True, text=True)
 (out / 'compile.log').write_text(build.stdout + build.stderr)
 if build.returncode:

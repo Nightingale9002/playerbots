@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Compile production crowd-control ordering against a controlled engine fixture.
+
+The native spell-state readers, mechanic-mask functions, shared CC policy and
+damage protection are extracted verbatim. World perception and encounter state
+are fixtures; this does not simulate DBC contents or gameplay.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    module = Path(__file__).resolve().parents[1]
+    output = args.output_dir or Path(tempfile.mkdtemp(prefix='cc-order-'))
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = []
+
+    def read(relative):
+        return (module / relative).read_text(encoding='utf-8-sig')
+
+    def block(relative, marker):
+        source = read(relative)
+        start = source.index(marker)
+        opening = source.index('{', start)
+        end, depth = opening + 1, 1
+        while depth:
+            depth += (source[end] == '{') - (source[end] == '}')
+            end += 1
+        result = source[start:end]
+        manifest.append({'file': relative, 'marker': marker,
+                         'sha256': hashlib.sha256(result.encode()).hexdigest()})
+        return result
+
+    possible = 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp'
+    party = 'playerbot/PartyControl.h'
+    core = '../../game/'
+    # Check real broad entry points without copying their engine implementation.
+    cc_strategy = block('playerbot/strategy/values/CcTargetValue.cpp', '    virtual void CheckAttacker(')
+    assert 'CanStartCrowdControl(creature, bot)' in cc_strategy
+    non_cc = block('playerbot/strategy/values/TargetValue.cpp', 'bool FindNonCcTargetStrategy::IsCcTarget(')
+    assert non_cc.index('ShouldProtectCrowdControl') < non_cc.index('IsCcMarked')
+    fsm = block('playerbot/strategy/DpsFsm.cpp', '    static bool TickCrowdControl(')
+    assert fsm.index('CanStartCrowdControl(target, bot)') < fsm.index('if (!CastChecked(')
+    route = block('playerbot/strategy/actions/DungeonRouteActions.cpp', 'bool DungeonDpsHoldFireAction::Execute(')
+    assert 'ShouldProtectCrowdControl(victim, bot)' in route
+    assert 'if (!ShouldProtectCrowdControl(target, bot)) return false;' in block(possible, 'bool PossibleAttackTargetsValue::ProtectStar(')
+    admission = read('playerbot/TargetCastAdmission.h')
+    native_gate = admission[admission.index('        bool const delrissaControl ='):
+                            admission.index('        if (delrissa::Reserved(')]
+    manifest.append({'file': 'playerbot/TargetCastAdmission.h', 'marker': 'native long-control gate',
+                     'sha256': hashlib.sha256(native_gate.encode()).hexdigest()})
+
+    parts = [r'''
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <list>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
+using SpellEffectIndex=int;
+struct ObjectGuid {
+    uint32 value=0;ObjectGuid(uint32 value=0):value(value){}
+    bool operator==(ObjectGuid other)const{return value==other.value;}
+    bool operator!=(ObjectGuid other)const{return value!=other.value;}
+    bool operator<(ObjectGuid other)const{return value<other.value;}
+    explicit operator bool()const{return value!=0;}
+    bool IsPlayer()const{return value>=100;}
+};
+constexpr uint8 EFFECT_MASK_ALL=7;
+constexpr int MAX_EFFECT_INDEX=3,TYPEID_UNIT=1,TYPEID_PLAYER=2;
+constexpr int UNIT_FIELD_TARGET=0;
+constexpr uint32 SPELL_SCHOOL_NORMAL=0,MAX_SPELL_SCHOOL=7;
+enum SpellSchoolMask {SPELL_SCHOOL_MASK_ALL=127};
+enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
+enum {SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3};
+''']
+    for file, marker in [(core + 'Globals/SharedDefines.h', 'enum Mechanics'),
+                         (core + 'Spells/SpellAuraDefines.h', 'enum AuraType'),
+                         (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects')]:
+        parts.append(block(file, marker) + ';')
+    parts.append(r'''
+struct SpellEntry {
+    uint32 Id=0,Mechanic=0,Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={};
+};
+''')
+    parts.append('template<class T>\n' + block(core + 'Globals/FlagConvertibleEnum.h',
+        'constexpr uint32 const convertEnumToFlag(T item)'))
+    parts.append(block(core + 'Spells/SpellMgr.h', 'inline uint32 GetSpellMechanicMask('))
+    parts.append(block(core + 'Spells/SpellMgr.h', 'inline uint32 GetAllSpellMechanicMask('))
+    parts.append(block(core + 'Spells/SpellMgr.h', 'inline bool IsAuraApplyEffect('))
+    parts.append(r'''
+struct Spell {
+    SpellEntry const* m_spellInfo=nullptr;int state=SPELL_STATE_CASTING;uint32 remaining=1000;
+    struct Targets {ObjectGuid guid=0;ObjectGuid getUnitTargetGuid(){return guid;}} m_targets;
+    int getState(){return state;}uint32 GetCastedTime(){return remaining;}
+};
+struct SpellAuraHolder {SpellEntry const* info;bool positive=false,deleted=false;
+    SpellEntry const* GetSpellProto()const{return info;}bool IsPositive()const{return positive;}
+    bool IsDeleted()const{return deleted;}};
+struct Player;struct PlayerbotAI;
+struct CombatManager {bool evade=false;bool IsInEvadeMode(){return evade;}};
+struct Unit {
+    virtual ~Unit()=default;
+    uint32 guid=1;int type=TYPEID_UNIT,rank=4,instance=1,ignore=0,map=1,entry=1;
+    bool alive=true,world=true,attackable=true,engaged=true,allowed=true,cc=false,
+        breakable=false,skull=false,charmed=false,team=false,hasCharmer=false,scripted=false,
+        stunned=false,feared=false,rooted=false,marked=false;
+    float health=100;uint32 immune=0;Spell* casts[2]={};CombatManager combat;
+    std::map<uint32,SpellAuraHolder*> auras;
+    bool IsAlive(){return alive;}bool IsInWorld(){return world;}
+    bool IsInMap(Unit* other){return instance==other->instance;}
+    bool IsPlayer(){return type==TYPEID_PLAYER;}bool IsCreature(){return type==TYPEID_UNIT;}
+    bool IsInTeam(Player*,bool){return team;}bool HasCharmer(){return hasCharmer;}
+    int GetTypeId(){return type;}ObjectGuid GetObjectGuid(){return guid;}
+    uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
+    ObjectGuid GetGuidValue(int){return {};}
+    bool IsInCombat(){return engaged;}bool IsStunned(){return stunned;}
+    float GetHealthPercent(){return health;}bool IsCrowdControlled(){return cc;}
+    bool HasBreakableByDamageCrowdControlAura(){return breakable;}
+    bool HasAura(uint32 id){return auras.count(id)&&auras[id]&&!auras[id]->deleted;}
+    bool HasAuraType(int){return false;}CombatManager& GetCombatManager(){return combat;}
+    Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
+    auto const& GetSpellAuraHolderMap(){return auras;}
+    bool IsImmuneToDamage(SpellSchoolMask mask){return (immune&uint32(mask))!=0;}
+};
+struct CreatureInfo {uint32 SchoolImmuneMask=0;};
+struct Creature:Unit {CreatureInfo info;CreatureInfo* GetCreatureInfo(){return &info;}
+    bool IsCritter(){return false;}};
+struct Pet:Unit {};
+struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;
+    Player* getSource(){return player;}GroupReference* next(){return following;}};
+struct Group {
+    struct MemberSlot {ObjectGuid guid;};using MemberSlotList=std::vector<MemberSlot>;
+    using member_citerator=MemberSlotList::const_iterator;MemberSlotList slots;
+    GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}
+    MemberSlotList const& GetMemberSlots(){return slots;}uint64 GetTargetIcon(int){return 0;}
+};
+struct Player:Unit {
+    Group* group=nullptr;Pet* pet=nullptr;Unit* victim=nullptr;PlayerbotAI* ai=nullptr;
+    Player(){type=TYPEID_PLAYER;}
+    Group* GetGroup(){return group;}Pet* GetPet(){return pet;}
+    Unit* GetVictim(){return victim;}PlayerbotAI* GetPlayerbotAI(){return ai;}
+    bool CanAttack(Unit* target){return target->attackable;}
+    bool IsInGroup(Player* member){return group&&group==member->group;}
+    bool IsWithinDistInMap(Unit* target,float){return IsInMap(target);}
+};
+struct PlayerbotAI {
+    Player* bot=nullptr;
+    std::map<ObjectGuid,Unit*> units;
+    Unit* GetUnit(ObjectGuid guid){return units.count(guid)?units[guid]:nullptr;}
+    bool HasActivePlayerMaster(){return false;}
+    Player* GetBot(){return bot;}bool IsSafe(Unit* unit){return unit&&unit->world;}
+};
+#define PAI_VALUE(type, name) type{}
+struct {float sightDistance=60,mediumHealth=50;bool skipCritters=true;}sPlayerbotAIConfig;
+struct ThreatManager {Unit* getCurrentVictim(){return nullptr;}};
+struct {
+    bool IsCharmed(Unit* u){return u->charmed;}
+    bool IsAlive(Unit* u){return u->alive;}
+    bool IsFeared(Unit* u){return u->feared;}bool IsInRoots(Unit* u){return u->rooted;}
+    ThreatManager& GetThreatManager(Unit*){static ThreatManager threat;return threat;}
+}sServerFacade;
+struct {Player* GetPlayer(ObjectGuid){return nullptr;}}sObjectMgr;
+struct RtiTargetValue {static int GetRtiIndex(std::string){return 0;}};
+struct AttackersValue {static bool IsValid(Unit* target,Player*){return target&&target->alive&&target->world;}};
+namespace encounteradds {struct Range {bool urgent=false;Unit* anchor=nullptr;};Range Inspect(Unit*){return {};}}
+using WorldObject=Unit;
+std::list<Unit*> nearby;
+int perceptions=0;
+namespace MaNGOS {
+struct AnyUnfriendlyUnitInObjectRangeCheck {AnyUnfriendlyUnitInObjectRangeCheck(Player*,float){}};
+template<class Check>struct UnitListSearcher {std::list<Unit*>& units;
+    UnitListSearcher(std::list<Unit*>& units,Check&):units(units){}};
+}
+namespace Cell {template<class Search>void VisitAllObjects(WorldObject const*,Search& search,float){
+    ++perceptions;search.units=nearby;}}
+namespace partypos {bool EngagedByParty(Player*,Unit* target){return target->engaged;}}
+namespace targetpolicy {bool IgnoresAll(int ignore){return ignore!=0;}}
+namespace delrissa {bool assigned=false;
+    Creature* Leader(Unit* target){return target->scripted?static_cast<Creature*>(target):nullptr;}
+    bool ReleasedFocus(Player*,Unit*){return false;}
+    bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}}
+namespace wizardofoz {bool assigned=false;
+    bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}
+    bool ReleaseLion(Player*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
+struct PullStrategy {static PullStrategy* Get(PlayerbotAI*){return nullptr;}
+    bool IsManualPullTarget(Unit*){return false;}};
+std::vector<uint32> StarControlSpells(Player*){return {};}
+bool CanControlStarWith(Player*,Unit*,uint32){return false;}
+struct PossibleAttackTargetsValue {
+    Player* bot;PlayerbotAI* ai;
+    PossibleAttackTargetsValue(Player* bot,PlayerbotAI* ai):bot(bot),ai(ai){}
+    static int PriorityRankOf(Unit* target){return target->rank;}
+    static int IgnoreModeOf(Unit* target){return target->ignore;}
+    static bool AllowsTargetWithoutControl(Unit* target,Player*){return target->allowed;}
+    static bool IsSkullMarked(Unit* target,Player*){return target->skull;}
+    static bool HasIgnoreCCRti(Unit* target,Player*){return target->skull;}
+    static bool HasBreakableCC(Unit* target,Player*){return target->breakable;}
+    static bool HasUnBreakableCC(Unit*,Player*);
+    static bool IsCcTarget(Unit*,Player*);
+    static bool IsCcMarked(Unit* target,Player*){return target->marked;}
+    static bool IsTapped(Unit*,Player*){return true;}
+    static bool AllowsIdleTarget(Unit*,Player*){return false;}
+    static bool IsValid(Unit*,Player*,float,bool,bool);
+    static bool IsPossibleTarget(Unit*,Player*,float,bool);
+    bool IsInstanceTankGateActive()const{return false;}
+    bool IsAllowedForNonTank(Unit*)const{return true;}
+    void RemoveNonThreating(std::list<ObjectGuid>&,bool);
+    static bool ProtectStar(Unit*,Player*);
+    static bool IsImmuneToDamage(Unit*,Player*);
+    static bool IsControlEligible(Unit*,Player*);
+    static bool CanStartCrowdControl(Unit*,Player*,Unit* =nullptr);
+    static bool ShouldProtectCrowdControl(Unit*,Player*);
+    static bool ProtectBreakableCC(Unit*,Player*);
+    static bool AllowsTarget(Unit*,Player*);
+    static bool AllowsDamageTarget(Unit*,Player*);
+};
+''')
+    parts.append('namespace vexallus {\n' + '\n'.join(line for line in read('playerbot/VexallusTactics.h').splitlines()
+        if 'constexpr uint32 MapId =' in line or 'constexpr uint32 PureEnergy =' in line) + '\n}')
+    party_source = read(party)
+    manifest.append({'file': party, 'marker': 'complete header',
+                     'sha256': hashlib.sha256(party_source.encode()).hexdigest()})
+    parts.append('\n'.join(line for line in party_source.splitlines()
+                           if not line.startswith(('#include', '#pragma'))))
+    parts.append('namespace partycontrol=ai::partycontrol;')
+    for marker in ['bool PossibleAttackTargetsValue::IsImmuneToDamage(',
+                   'bool PossibleAttackTargetsValue::IsControlEligible(',
+                   '    bool MechanicControlActor(',
+                   '    bool StarControlled(',
+                   '    Unit* ControlKillTarget(',
+                   'bool PossibleAttackTargetsValue::CanStartCrowdControl(',
+                   'bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(',
+                   'bool PossibleAttackTargetsValue::ProtectStar(',
+                   'bool PossibleAttackTargetsValue::ProtectBreakableCC(',
+                   'bool PossibleAttackTargetsValue::AllowsTarget(',
+                   'bool PossibleAttackTargetsValue::AllowsDamageTarget(',
+                   'bool PossibleAttackTargetsValue::HasUnBreakableCC(',
+                   'bool PossibleAttackTargetsValue::IsCcTarget(',
+                   'bool PossibleAttackTargetsValue::IsPossibleTarget(',
+                   'bool PossibleAttackTargetsValue::IsValid(',
+                   'void PossibleAttackTargetsValue::RemoveNonThreating(']:
+        parts.append(block(possible, marker))
+    parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
+                 + native_gate + '\nreturn true;\n}')
+    parts.append(r'''
+int main(){
+    int checks=0,failures=0;
+    auto check=[&](bool result,char const* name){++checks;if(!result){++failures;std::cerr<<"FAIL "<<name<<'\n';}};
+    Player bot,mage,teammate;PlayerbotAI ai;ai.bot=&bot;bot.ai=mage.ai=&ai;bot.guid=101;mage.guid=102;teammate.guid=103;
+    GroupReference first{&bot},second{&mage},third{&teammate};first.following=&second;second.following=&third;
+    Group group;group.first=&first;bot.group=mage.group=teammate.group=&group;
+    Creature kill,a,b;kill.guid=1;kill.rank=5;a.guid=2;a.rank=4;b.guid=3;b.rank=3;
+    SpellEntry sheep;sheep.Mechanic=MECHANIC_POLYMORPH;sheep.Effect[0]=SPELL_EFFECT_APPLY_AURA;sheep.EffectApplyAuraName[0]=SPELL_AURA_MOD_CONFUSE;
+    SpellEntry banish;banish.Mechanic=MECHANIC_BANISH;banish.Effect[0]=SPELL_EFFECT_APPLY_AURA;
+    SpellEntry stun;stun.Mechanic=MECHANIC_STUN;stun.Effect[0]=SPELL_EFFECT_APPLY_AURA;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
+    SpellEntry counter;counter.Mechanic=MECHANIC_INTERRUPT;counter.Effect[0]=SPELL_EFFECT_INTERRUPT_CAST;
+    ai.units={{a.guid,&a},{b.guid,&b},{kill.guid,&kill},{teammate.guid,&teammate}};
+    PossibleAttackTargetsValue candidateValue{&bot,&ai};
+    SpellAuraHolder sheepAura{&sheep},stunAura{&stun},counterAura{&counter},deletedSheep{&sheep,false,true},missingInfo{nullptr};
+    check(!partycontrol::IsLongControl(&stun),"ordinary Hammer of Justice is not long control");
+    check(!partycontrol::IsLongControl(&counter),"Counterspell is not long control");
+    check(partycontrol::IsLongControl(&sheep),"polymorph is long control");
+    check(partycontrol::IsLongControl(&banish),"mechanic-only banish is long control");
+    check(!partycontrol::HasLongControl(nullptr),"null target has no long control");
+    a.auras={{1,nullptr},{2,&deletedSheep},{3,&missingInfo}};
+    check(!partycontrol::HasLongControl(&a),"null deleted and missing-prototype holders do not reserve queue");
+    a.auras[4]=&sheepAura;check(partycontrol::HasLongControl(&a),"live native sheep aura reserves long-control queue");
+    a.auras={{1,&stunAura},{2,&counterAura}};a.cc=true;
+    check(!partycontrol::HasLongControl(&a),"active HoJ and silence never become long control");a.auras.clear();a.cc=false;
+    std::set<uint32> longMechanics={MECHANIC_POLYMORPH,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,MECHANIC_BANISH,MECHANIC_SHACKLE};
+    for(uint32 mechanic=MECHANIC_CHARM;mechanic<=MECHANIC_SAPPED;++mechanic){
+        SpellEntry data;data.Mechanic=mechanic;
+        check(partycontrol::IsLongControl(&data)==(longMechanics.count(mechanic)!=0),"native main mechanic bit classification");
+        data.Mechanic=0;data.EffectMechanic[1]=mechanic;
+        check(partycontrol::IsLongControl(&data)==(longMechanics.count(mechanic)!=0),"native effect mechanic bit classification");
+    }
+    nearby={&kill,&a,&b};
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"priority-four off target can be controlled");
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&b,&bot),"priority-three off target can be controlled");
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&kill,&bot),"priority-five is retained as kill target");
+    a.health=49.99f;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"below configured health threshold rejects new control");
+    a.health=50;check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"exact threshold retains strict-less-than semantics");
+    a.health=50.01f;check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"above threshold allows other legal control");a.health=100;
+    teammate.victim=&a;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"group member victim is never newly controlled");teammate.victim=nullptr;
+    a.skull=true;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"skull target is not newly controlled");a.skull=false;
+    teammate.hasCharmer=teammate.charmed=teammate.team=true;teammate.health=1;teammate.rank=0;
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&teammate,&bot),"charmed group member bypasses creature health and kill queue");
+    check(PossibleAttackTargetsValue::ShouldProtectCrowdControl(&teammate,&bot),"charmed group member remains protected");
+    check(!PossibleAttackTargetsValue::AllowsDamageTarget(&teammate,&bot),"charmed group member remains immune to friendly damage selection");
+    a.scripted=true;perceptions=0;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot)&&perceptions==0,"scripted Delrissa actor does not re-enter ordinary kill queue");a.scripted=false;
+    a.map=vexallus::MapId;a.entry=vexallus::PureEnergy;perceptions=0;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot)&&perceptions==0,"Vexallus actor does not re-enter ordinary kill queue");a.map=a.entry=1;
+    Spell pending;pending.m_spellInfo=&sheep;pending.m_targets.guid=a.guid;bot.casts[0]=&pending;
+    check(partycontrol::PendingLongControl(&mage,&mage,&a),"native first cast reserves target for second bot");
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&mage),"second bot cannot duplicate pending control");
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&b,&mage),"second bot may control a different off target while kill target lives");
+    nearby={&a,&b};
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&b,&mage),"pending first control preserves final free enemy for damage");
+    check(!partycontrol::PendingLongControl(&bot,&bot,&a),"actor's own cast is excluded from reservation");
+    pending.state=SPELL_STATE_FINISHED;
+    check(!partycontrol::PendingLongControl(&mage,&mage,&a),"finished native cast releases reservation immediately");
+    pending.state=SPELL_STATE_CASTING;pending.m_spellInfo=&stun;
+    check(!partycontrol::PendingLongControl(&mage,&mage,&a),"pending instant stun does not reserve long-control queue");
+    pending.m_spellInfo=&counter;
+    check(!partycontrol::PendingLongControl(&mage,&mage,&a),"pending Counterspell does not reserve long-control queue");
+    pending.m_spellInfo=&sheep;Pet pet;bot.casts[0]=nullptr;bot.pet=&pet;pet.casts[0]=&pending;
+    check(partycontrol::PendingLongControl(&mage,&mage,&a),"pet's native long control also reserves target");
+    pet.instance=2;check(!partycontrol::PendingLongControl(&mage,&mage,&a),"pet in another instance does not reserve");bot.pet=nullptr;
+    nearby={&a};a.cc=a.breakable=true;
+    check(!PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot),"last breakable target is released from protection");
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"last released target cannot receive new long control");
+    check(PossibleAttackTargetsValue::AllowsDamageTarget(&a,&bot),"last breakable target admits damage to break control");
+    SpellAuraHolder held{&banish};a.auras[1]=&held;a.cc=true;a.breakable=false;
+    check(!PossibleAttackTargetsValue::AllowsDamageTarget(&a,&bot),"last banished target remains unavailable for damage");
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"last banished target is not refreshed");a.auras.clear();
+    a.cc=a.breakable=true;b.cc=b.breakable=true;a.rank=b.rank=4;a.health=b.health=100;
+    nearby={&b,&a};
+    for(int i=0;i<8;++i){nearby.reverse();
+        check(!PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot)&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&b,&bot),"all-controlled release is stable across perception order");
+        check(!PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&mage)&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&b,&mage),"all party members agree on one released target");}
+    b.rank=5;check(ControlKillTarget(&bot,nullptr)==&b,"all-controlled release preserves priority order");
+    b.rank=4;b.skull=true;check(ControlKillTarget(&bot,nullptr)==&b,"equal-priority release respects skull");b.skull=false;
+    b.health=90;check(ControlKillTarget(&bot,nullptr)==&b,"equal-priority equal-mark release finishes lower health target");
+    b.health=100;a.rank=4;b.rank=3;b.cc=b.breakable=false;
+    check(ControlKillTarget(&bot,nullptr)==&b&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot),"live free target is retained before releasing existing control");
+    a.cc=a.breakable=false;check(ControlKillTarget(&bot,nullptr)==&a,"free target priority order remains intact");
+    a.cc=a.breakable=true;a.auras={{1,&sheepAura}};b.cc=b.stunned=true;b.auras={{1,&stunAura}};
+    nearby={&a,&b};bot.victim=&b;
+    check(ControlKillTarget(&bot,nullptr)==&b&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot),"HoJ on current kill target does not release higher-priority sheep");
+    check(PossibleAttackTargetsValue::IsPossibleTarget(&b,&bot,60,false)&&!PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,false),"actual possible-target gate retains HoJ target and protects sheep");
+    std::list<ObjectGuid> candidates={a.guid,b.guid};candidateValue.RemoveNonThreating(candidates,false);
+    check(candidates==std::list<ObjectGuid>{b.guid},"actual candidate removal retains stunned kill target");bot.victim=nullptr;
+    b.cc=b.stunned=false;b.auras.clear();nearby={&a};
+    check(PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,false),"last sheep passes actual possible-target CC filter");
+    candidates={a.guid};candidateValue.RemoveNonThreating(candidates,false);
+    check(candidates==std::list<ObjectGuid>{a.guid},"last sheep survives actual candidate removal");
+    candidates={a.guid};candidateValue.RemoveNonThreating(candidates,true);
+    check(candidates==std::list<ObjectGuid>{a.guid},"last sheep survives get-one candidate removal");
+    a.marked=true;
+    check(!PossibleAttackTargetsValue::IsCcTarget(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot),"last controlled star is released by real CC-target and star gates");
+    check(PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,false),"last controlled star passes actual possible-target filter");
+    candidates={a.guid};candidateValue.RemoveNonThreating(candidates,false);
+    check(candidates==std::list<ObjectGuid>{a.guid},"last controlled star survives actual candidate removal");
+    nearby={&kill,&a};
+    check(PossibleAttackTargetsValue::IsCcTarget(&a,&bot)&&PossibleAttackTargetsValue::ProtectStar(&a,&bot),"controlled star stays protected while a free kill target remains");
+    check(!PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,false),"protected controlled star stays outside actual possible-target candidates");
+    candidates={a.guid,kill.guid};candidateValue.RemoveNonThreating(candidates,false);
+    check(candidates==std::list<ObjectGuid>{kill.guid},"actual candidate removal preserves controlled star until last");a.marked=false;nearby={&a};
+    a.auras={{1,&held}};a.breakable=false;
+    check(!PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,false)&&!PossibleAttackTargetsValue::IsPossibleTarget(&a,&bot,60,true),"actual possible-target gate rejects last banish even ignoring CC");
+    candidates={a.guid};candidateValue.RemoveNonThreating(candidates,false);
+    check(candidates.empty(),"actual candidate removal still rejects last banish");a.auras.clear();a.cc=a.breakable=false;
+    a.engaged=false;check(PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot),"unengaged control remains protected");a.engaged=true;
+    nearby={&kill,&a};a.health=1;
+    check(!NativeLongControlGate(&bot,&bot,&sheep,&a),"native final admission rejects late low-health long control");
+    check(NativeLongControlGate(&bot,&bot,&stun,&a),"native long-control gate leaves ordinary HoJ to interrupt rules");
+    check(NativeLongControlGate(&bot,&bot,&counter,&a),"native long-control gate leaves Counterspell to interrupt rules");
+    delrissa::assigned=true;check(NativeLongControlGate(&bot,&bot,&sheep,&a),"Delrissa assigned control retains script authority");delrissa::assigned=false;
+    wizardofoz::assigned=true;check(NativeLongControlGate(&bot,&bot,&sheep,&a),"Oz assigned fear retains script authority");wizardofoz::assigned=false;
+    std::cout<<checks<<" crowd-control policy checks, "<<failures<<" failures; extracted production; controlled world, not gameplay\n";
+    return failures?1:0;
+}
+''')
+    fixture = output / 'crowd_control_order_fixture.cpp'
+    fixture.write_text('\n'.join(parts))
+    (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2))
+    binary = output / 'crowd_control_order_fixture'
+    subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
+                    str(fixture), '-o', str(binary)], check=True, timeout=60)
+    result = subprocess.run([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, timeout=30)
+    (output / 'result.log').write_text(result.stdout)
+    print(result.stdout, end='')
+    result.check_returncode()
+
+
+if __name__ == '__main__':
+    main()

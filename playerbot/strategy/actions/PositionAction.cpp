@@ -276,27 +276,12 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                     return false;
                 }
         }
-    if (afterPull)
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* mate = ref->getSource();
-            if (!mate || !mate->IsAlive() || !mate->IsInMap(bot)) continue;
-            for (Unit* enemy : mate->getAttackers())
-                if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
-                    && enemy->GetVictim() == mate && bot->CanReachWithMeleeAttack(enemy)
-                    && bot->IsWithinLOSInMap(enemy, true))
-                {
-                    finish("arrived", "目标已进入近战范围，开始接怪。");
-                    MotionMaster::MovementScope pickup(*bot->GetMotionMaster(), MovementOwner::Combat);
-                    return ExecuteTankCombatPickup(ai, enemy, owner);
-                }
-        }
     // Combat pullback is an immediate player movement order. Threat, rescue
     // and rotation cadence never postpone or cancel the complete return route.
     if (!afterPull)
         bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-    float const distance = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ);
-    if (distance <= st.manualPullbackRadius)
+    float const distanceSq = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ, DIST_CALC_NONE);
+    if (distanceSq <= st.manualPullbackRadius * st.manualPullbackRadius)
     {
         if (!afterPull)
         {
@@ -306,6 +291,20 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
             return false;
         }
         if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mate = ref->getSource();
+            if (!mate || !mate->IsAlive() || !mate->IsInMap(bot)) continue;
+            for (Unit* enemy : mate->getAttackers())
+                if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() == mate && bot->CanReachWithMeleeAttack(enemy)
+                    && bot->IsWithinLOSInMap(enemy, true))
+                {
+                    finish("arrived", "已到达拉回区域，开始接怪。");
+                    MotionMaster::MovementScope pickup(*bot->GetMotionMaster(), MovementOwner::Combat);
+                    return ExecuteTankCombatPickup(ai, enemy, owner);
+                }
+        }
         for (Unit* enemy : bot->getAttackers())
         {
             if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot
@@ -317,7 +316,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         }
         return true; // Stay inside the chosen area while the pulled target approaches.
     }
-    if (distance > 60.0f) { finish("out-of-range", "拉回已结束：指定位置超出 60 码。"); return false; }
+    if (distanceSq > 60.0f * 60.0f) { finish("out-of-range", "拉回已结束：指定位置超出 60 码。"); return false; }
     if (!afterPull)
     {
         if (!ai->CanMove()) return false;

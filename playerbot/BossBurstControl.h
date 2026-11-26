@@ -150,6 +150,9 @@ namespace ai { namespace bossburst {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
+        // Native cooldown, power, range, LOS and target validity still run after
+        // this gate. Explicit pull commands do not inherit rotation restrictions.
+        if (!item && targetadmission::IsManualOpening(bot, caster, spell, target)) return true;
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,

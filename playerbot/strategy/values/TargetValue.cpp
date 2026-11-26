@@ -39,6 +39,7 @@ Unit* TargetValue::FindTarget(FindTargetStrategy* strategy)
 bool FindNonCcTargetStrategy::IsCcTarget(Unit* attacker)
 {
     if (!PossibleAttackTargetsValue::IsControlEligible(attacker, ai->GetBot())) return false;
+    if (!PossibleAttackTargetsValue::ShouldProtectCrowdControl(attacker, ai->GetBot())) return false;
     if (PossibleAttackTargetsValue::IsCcMarked(attacker, ai->GetBot()))
         return PossibleAttackTargetsValue::ProtectStar(attacker, ai->GetBot());
     Group* group = ai->GetBot()->GetGroup();
@@ -474,16 +475,91 @@ namespace ai { namespace interrupts {
         return mask;
     }
 
-    static bool Ready(Player* bot, Unit* target, uint32 id, bool execute)
+    bool CanYieldDamageCast(Unit* caster)
+    {
+        if (!caster || !caster->IsInWorld()) return false;
+        Player const* owner = caster->GetControllingPlayer();
+        if (owner && partypos::MechanicOwnsPosition(const_cast<Player*>(owner))) return false;
+        bool active = false;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        {
+            Spell* cast = caster->GetCurrentSpell(type);
+            if (!cast || cast->getState() == SPELL_STATE_FINISHED || cast->getState() == SPELL_STATE_TRAVELING) continue;
+            SpellEntry const* info = cast->m_spellInfo;
+            Unit* target = cast->m_targets.getUnitTarget();
+            if (!info || !target || !caster->CanAttack(target) || cast->m_IsTriggeredSpell
+                || GetAllSpellMechanicMask(info) || !IsSpellEffectsDamage(*info)) return false;
+            bool damage = false;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            {
+                // Leech also restores health; it is not a pure damage cast.
+                if (info->Effect[i] == SPELL_EFFECT_HEALTH_LEECH
+                    || info->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_LEECH) return false;
+                damage |= info->Effect[i] != SPELL_EFFECT_NONE;
+            }
+            if (!damage) return false;
+            active = true;
+        }
+        return active;
+    }
+
+    struct PlanningProbe
+    {
+        Unit* caster = nullptr;
+        SpellEntry const* spell = nullptr;
+        Unit* target = nullptr;
+    };
+    static thread_local PlanningProbe planningProbe;
+
+    bool IsPlanningProbe(Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return caster && spell && target && planningProbe.caster == caster
+            && planningProbe.spell == spell && planningProbe.target == target
+            && encountertactics::InterruptWindowOpen(target);
+    }
+
+    class PlanningProbeScope
+    {
+        PlanningProbe previous;
+    public:
+        PlanningProbeScope(Unit* caster, SpellEntry const* spell, Unit* target, bool prediction)
+            : previous(planningProbe)
+        {
+            planningProbe = prediction ? PlanningProbe{caster, spell, target} : PlanningProbe{};
+        }
+        ~PlanningProbeScope() { planningProbe = previous; }
+    };
+
+    static Unit* CasterFor(Player* bot, uint32 id)
+    {
+        if (bot->HasSpell(id)) return bot;
+        Pet* pet = bot->GetPet();
+        return pet && pet->HasSpell(id) ? static_cast<Unit*>(pet) : nullptr;
+    }
+
+    static bool Due(Unit* target, uint32 lead = 0)
+    {
+        if (!target) return false;
+        uint64 const window = uint64(std::max(uint32(500), sPlayerbotAIConfig.reactDelay)) + lead;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+            if (Spell* cast = target->GetCurrentSpell(type))
+            {
+                if (cast->getState() == SPELL_STATE_CHANNELING) return true;
+                if (cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime() > 0
+                    && cast->GetCastedTime() <= window) return true;
+            }
+        return false;
+    }
+
+    static bool Ready(Player* bot, Unit* target, uint32 id, bool execute, bool prediction = false)
     {
         PlayerbotAI* ai = bot->GetPlayerbotAI();
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-        Pet* pet = bot->GetPet();
-        Unit* caster = bot->HasSpell(id) ? static_cast<Unit*>(bot)
-            : pet && pet->HasSpell(id) ? static_cast<Unit*>(pet) : nullptr;
+        Unit* caster = CasterFor(bot, id);
         if (!id || !info || !caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(target)
             || !caster->IsSpellReady(id)
-            || caster->IsNonMeleeSpellCasted(false, false, true)
+            || (caster->IsNonMeleeSpellCasted(false, false, true)
+                && (!(prediction || PossibleAttackTargetsValue::IsHealerCaster(target)) || !CanYieldDamageCast(caster)))
             || bot->IsMounted() || !caster->IsWithinLOSInMap(target, true)) return false;
         uint8 const mask = StopMask(caster, target, info, execute);
         if (!mask || GetSpellCastTime(info, caster) != 0) return false;
@@ -491,6 +567,11 @@ namespace ai { namespace interrupts {
         // idle, previously observed caster can still require a reserved cooldown.
         Spell probe(caster, info, false);
         probe.m_targets.setUnitTarget(target);
+        PlanningProbeScope const scope(caster, info, target, prediction);
+        // Assignment starts with the cast, before its future firing window.
+        // Project only ordinary GCD, never skill/category cooldowns or any
+        // native resource, range, LOS, immunity or encounter admission.
+        probe.m_ignoreGCD = prediction;
         SpellCastResult const result = probe.CheckCast(true);
         if (result != SPELL_CAST_OK)
         {
@@ -506,7 +587,7 @@ namespace ai { namespace interrupts {
                 || probe.CheckCasterAuras(param) != SPELL_CAST_OK) return false;
         }
         if (!dpsfsm::CanStartDamageArea(bot, info, target)) return false;
-        return !execute || (ai->IsInterruptableSpellCasting(target, id, mask)
+        return !execute || ((prediction || ai->IsInterruptableSpellCasting(target, id, mask))
             && targetadmission::Allows(caster, info, target, EFFECT_MASK_ALL, true));
     }
 
@@ -527,11 +608,11 @@ namespace ai { namespace interrupts {
         return {own > 0 ? uint32(own) : 0, category > 0 ? uint32(category) : 0};
     }
 
-    Decision Select(PlayerbotAI* ai)
+    static Decision Plan(PlayerbotAI* ai, bool prediction)
     {
         // Another member's tick flag may describe its previous AI update.
         // Team capacity is native state; only gate the calling actor's budget.
-        if (ai->SkillIssuedThisTick()) return {};
+        if (!ai || (!prediction && ai->SkillIssuedThisTick())) return {};
         Player* bot = ai->GetBot();
         std::vector<Player*> actors;
         auto addActor = [&](Player* member)
@@ -638,7 +719,7 @@ namespace ai { namespace interrupts {
                     radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(skill.info->EffectRadiusIndex[i])));
                 if (skill.caster->GetDistance(enemy) > radius) return false;
             }
-            return Ready(actors[skill.actor], enemy, skill.info->Id, execute);
+            return Ready(actors[skill.actor], enemy, skill.info->Id, execute, prediction);
         };
 
         // Keep only one concrete, longest-recovery skill for observed healers.
@@ -661,10 +742,11 @@ namespace ai { namespace interrupts {
         std::vector<Task> healing, ordinary;
         for (Unit* enemy : enemies)
         {
-            bool const due = encountertactics::InterruptWindowOpen(enemy) && encountertactics::InterruptAllowed(enemy)
+            bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
+            bool const due = encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
+                && (prediction || encountertactics::InterruptAllowed(enemy))
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
             if (!due) continue;
-            bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
             Task task{enemy, std::vector<Decision>(actors.size()), std::vector<uint32>(actors.size())};
             for (size_t i = 0; i < skills.size(); ++i)
             {
@@ -674,7 +756,7 @@ namespace ai { namespace interrupts {
                 if (i == reserve || (!heal && usesReserve(skill)) || task.choices[skill.actor].spell) continue;
                 if (ready(skill, enemy, true))
                 {
-                    task.choices[skill.actor] = {enemy, skill.info->Id, skill.name};
+                    task.choices[skill.actor] = {enemy, skill.info->Id, skill.name, heal};
                     task.cooldowns[skill.actor] = skill.Duration();
                 }
             }
@@ -712,7 +794,7 @@ namespace ai { namespace interrupts {
             for (Task& task : emergency)
                 if (!task.choices[kept.actor].spell && ready(kept, task.target, true))
                 {
-                    task.choices[kept.actor] = {task.target, kept.info->Id, kept.name};
+                    task.choices[kept.actor] = {task.target, kept.info->Id, kept.name, true};
                     task.cooldowns[kept.actor] = kept.Duration();
                 }
             auto retry = allocate(emergency);
@@ -734,5 +816,97 @@ namespace ai { namespace interrupts {
         for (size_t i = 0; i < ordinary.size(); ++i)
             if (Decision d = decision(healing.size() + i, ordinary[i]); d.spell) return d;
         return {};
+    }
+
+    Decision Select(PlayerbotAI* ai)
+    {
+        if (!ai || ai->SkillIssuedThisTick()) return {};
+        Decision const assigned = Reservation(ai);
+        if (assigned.spell)
+        {
+            if (!Due(assigned.target) || !encountertactics::InterruptAllowed(assigned.target)) return {};
+            if (Ready(ai->GetBot(), assigned.target, assigned.spell, true)) return assigned;
+        }
+        // A projected GCD/current cast may still block the assigned skill at
+        // execution. Rebuild due tasks from actual readiness for a usable fallback.
+        return Plan(ai, false);
+    }
+
+    Decision Reservation(PlayerbotAI* ai)
+    {
+        Decision const assigned = Plan(ai, true);
+        if (!ai || !ai->GetBot()) return assigned;
+        uint32 targetSpell = 0, remaining = 0;
+        if (assigned.target)
+            for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = assigned.target->GetCurrentSpell(type))
+                    if (cast->getState() == SPELL_STATE_CASTING || cast->getState() == SPELL_STATE_CHANNELING)
+                    {
+                        targetSpell = cast->m_spellInfo->Id;
+                        remaining = cast->GetCastedTime();
+                        break;
+                    }
+        // Observation only: never consulted by Plan, and never retains an
+        // expired assignment. Decreasing timers do not produce per-tick logs.
+        struct Trace
+        {
+            ObjectGuid target;
+            uint32 spell = 0, targetSpell = 0, remaining = 0, map = 0, instance = 0;
+        };
+        static std::mutex mutex;
+        static std::map<ObjectGuid, Trace> traces;
+        Player* bot = ai->GetBot();
+        ObjectGuid const target = assigned.target ? assigned.target->GetObjectGuid() : ObjectGuid();
+        std::lock_guard<std::mutex> lock(mutex);
+        Trace& previous = traces[bot->GetObjectGuid()];
+        if (previous.spell != assigned.spell || previous.target != target || previous.targetSpell != targetSpell
+            || (assigned.spell && (remaining > previous.remaining || previous.map != bot->GetMapId()
+                || previous.instance != bot->GetInstanceId())))
+            sLog.outError("[DPSFSM-KICK-ASSIGN] bot=%s phase=%s target=%u entry=%u targetSpell=%u interrupt=%u remaining=%u",
+                bot->GetName(), assigned.spell ? "assign" : "release", assigned.target ? assigned.target->GetGUIDLow() : 0,
+                assigned.target ? assigned.target->GetEntry() : 0, targetSpell, assigned.spell, remaining);
+        previous = {target, assigned.spell, targetSpell, remaining, bot->GetMapId(), bot->GetInstanceId()};
+        return assigned;
+    }
+
+    bool AllowsSpellUse(PlayerbotAI* ai, uint32 spell, Unit* target)
+    {
+        if (!ai || !spell) return true;
+        Player* bot = ai->GetBot();
+        Unit* caster = CasterFor(bot, spell);
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(spell);
+        if (!caster || !info) return true;
+        bool const category = info->Category && CooldownLengths(caster, info).category;
+        bool candidate = false;
+        for (char const* name : SpellNames(bot))
+        {
+            uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+            if (!id || CasterFor(bot, id) != caster) continue;
+            SpellEntry const* interrupt = sServerFacade.LookupSpellInfo(id);
+            if (id == spell || (category && interrupt && info->Category == interrupt->Category))
+            { candidate = true; break; }
+        }
+        // Ordinary independent fillers cannot consume an interrupt's native
+        // cooldown. Avoid a full party/native readiness scan on that hot path.
+        if (!candidate) return true;
+        Decision const assigned = Reservation(ai);
+        if (!assigned.spell || caster != CasterFor(bot, assigned.spell)) return true;
+        SpellEntry const* kept = sServerFacade.LookupSpellInfo(assigned.spell);
+        bool const same = spell == assigned.spell;
+        bool const shared = category && kept && kept->Category && info->Category == kept->Category;
+        if (!same && !shared) return true;
+        return same && target == assigned.target && Due(target) && encountertactics::InterruptAllowed(target);
+    }
+
+    bool ShouldHoldForInterrupt(PlayerbotAI* ai)
+    {
+        if (!ai) return false;
+        Decision const next = Reservation(ai);
+        if (!next.spell || !Due(next.target, 1500)) return false;
+        Player* bot = ai->GetBot();
+        SpellEntry const* info = sServerFacade.LookupSpellInfo(next.spell);
+        // A pet's GCD is independent of its owner's offense. A spell outside
+        // the normal GCD likewise needs no offensive hold.
+        return bot->HasSpell(next.spell) && info && info->StartRecoveryCategory && info->StartRecoveryTime;
     }
 } }

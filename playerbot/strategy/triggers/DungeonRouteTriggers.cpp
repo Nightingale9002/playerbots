@@ -383,7 +383,8 @@ bool DungeonDpsHoldFireTrigger::IsActive()
     {
         std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
         auto it = dungeonroute::CcAssign().find(cv->GetObjectGuid().GetRawValue());
-        if (it != dungeonroute::CcAssign().end() && it->second > WorldTimer::getMSTime())
+        if (it != dungeonroute::CcAssign().end() && it->second > WorldTimer::getMSTime()
+            && PossibleAttackTargetsValue::ShouldProtectCrowdControl(cv, bot))
             return true;
     }
 

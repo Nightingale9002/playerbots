@@ -1706,10 +1706,119 @@ namespace partypos
         }
     };
 
+    // A cheap first attempt for cast LOS recovery. This only proposes a point;
+    // the caller retains its preparation/CC and movement-owner gates.
+    inline bool FindNearbyCastPosition(Player* member, Unit* target, float minCenterRange,
+        float maxCenterRange, float& x, float& y, float& z, char const** failure = nullptr)
+    {
+        auto fail = [&](char const* reason)
+        { if (failure) *failure = reason; return false; };
+        if (failure) *failure = nullptr;
+        if (!member || !target || !member->IsInMap(target) || !member->GetMap())
+            return fail("invalid-target");
+        if (!std::isfinite(minCenterRange) || !std::isfinite(maxCenterRange)
+            || minCenterRange < 0.0f || maxCenterRange < minCenterRange)
+            return fail("invalid-range");
+        Map* const map = member->GetMap();
+        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+        float const tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
+        float const minSq = minCenterRange * minCenterRange, maxSq = maxCenterRange * maxCenterRange;
+        auto castable = [&](float px, float py, float pz)
+        {
+            float const dx = px - tx, dy = py - ty, dz = pz - tz;
+            float const distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq < minSq || distanceSq > maxSq) return fail("range");
+            if (!map->IsInLineOfSight(px, py, pz + member->GetCollisionHeight(),
+                tx, ty, tz + target->GetCollisionHeight(), true)) return fail("los");
+            return true;
+        };
+        std::list<Unit*> hostiles;
+        bool scanned = false;
+        auto safeSlot = [&](float px, float py, float pz)
+        {
+            if (!scanned)
+            {
+                hostiles = ScanHostiles(member, 40.0f);
+                if (AdmitApproachTarget(member, target)) hostiles.remove(target);
+                scanned = true;
+            }
+            if (!SafeFromIdleHostiles(member, px, py, hostiles)) return fail("idle");
+            if (!SafeFromHazards(member, px, py)) return fail("hazard");
+            if (!TcMayMoveTo(member, px, py, pz)) return fail("tracked-cone");
+            if (!PlayerbotAI::IsTank(member))
+            {
+                if (MeleeFrontUnsafe(member, target, px, py) || EpochBreathUnsafe(target, px, py))
+                    return fail("front");
+                for (Unit* enemy : hostiles)
+                    if (enemy != target && MeleeFrontUnsafe(member, enemy, px, py)) return fail("front");
+                float sx = px, sy = py;
+                EnforceSectors(tx, ty, target->GetOrientation(), AvoidMaskFor(target->GetEntry()), sx, sy);
+                if (Dist2d(px, py, sx, sy) > 0.05f) return fail("sector");
+            }
+            return true;
+        };
+        // Fixed directions avoid trigonometry and cap cheap probes at 3 * 8.
+        static float const radii[] = {1.5f, 3.0f, 5.0f};
+        static float const directions[][2] = {{1,0}, {0.70710678f,0.70710678f}, {0,1},
+            {-0.70710678f,0.70710678f}, {-1,0}, {-0.70710678f,-0.70710678f}, {0,-1},
+            {0.70710678f,-0.70710678f}};
+        unsigned routeChecks = 0;
+        for (float radius : radii)
+            for (auto const& direction : directions)
+            {
+                float const px = cx + radius * direction[0], py = cy + radius * direction[1];
+                if (!MaNGOS::IsValidMapCoord(px, py, cz)) { fail("terrain"); continue; }
+                float pz = map->GetHeight(px, py, cz, true);
+                if (!std::isfinite(pz) || pz <= INVALID_HEIGHT || fabsf(pz - cz) > 3.0f)
+                { fail("terrain"); continue; }
+                if (!castable(px, py, pz)) continue;
+                if (!TerrainOK(map, cz, px, py, pz)) { fail("terrain"); continue; }
+                if (!safeSlot(px, py, pz)) continue;
+                if (routeChecks == 4) return fail("route-budget");
+                ++routeChecks;
+                std::vector<ai::pullback::Point> path;
+                ai::pullback::FailureDetails detail;
+                // Reuse the native path and complete combat-safety gate once.
+                // An early allow without a checked path is insufficient here.
+                if (!ai::pullback::MoveAllowed(member, px, py, pz, &path, false, nullptr, &detail))
+                { fail(detail.reason ? detail.reason : "route"); continue; }
+                if (path.size() < 2) { fail("unchecked-route"); continue; }
+                auto const& end = path.back();
+                float const ex = end.x - px, ey = end.y - py, ez = end.z - pz;
+                if (ex * ex + ey * ey + ez * ez > 0.25f) { fail("endpoint"); continue; }
+                if (!castable(end.x, end.y, end.z) || !safeSlot(end.x, end.y, end.z)) continue;
+                bool safe = true;
+                for (size_t i = 1; i < path.size() && safe; ++i)
+                {
+                    auto const& a = path[i - 1];
+                    auto const& b = path[i];
+                    if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z))
+                    { fail("route-hazard"); safe = false; break; }
+                    float const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+                    unsigned const samples = std::max(1u, unsigned(std::ceil(std::sqrt(dx*dx + dy*dy + dz*dz) * 2.0f)));
+                    for (unsigned n = 0; n <= samples; ++n)
+                    {
+                        float const t = float(n) / float(samples);
+                        float const sx = a.x + dx * t, sy = a.y + dy * t, sz = a.z + dz * t;
+                        if (!SafeFromIdleHostiles(member, sx, sy, hostiles))
+                        { fail("route-idle"); safe = false; break; }
+                        if (!TcMayMoveTo(member, sx, sy, sz))
+                        { fail("route-tracked-cone"); safe = false; break; }
+                    }
+                }
+                if (!safe) continue;
+                x = end.x; y = end.y; z = end.z;
+                if (failure) *failure = nullptr;
+                return true;
+            }
+        return false;
+    }
+
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false,
         bool center3d = false, bool requireBehind = false, bool playerDirected = false, bool ignoreIdleAdds = false,
-        CombatPositionDiagnostic* diagnostic = nullptr);
+        CombatPositionDiagnostic* diagnostic = nullptr,
+        std::function<bool(float, float, float)> const& positionAllowed = {});
 
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
@@ -1869,7 +1978,7 @@ namespace partypos
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
         bool const found = FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
-            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic);
+            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic, positionAllowed);
         if (!found && diagnostic && ai::pullback::CombatPositionDiagnosticDue(member, true))
         {
             if (diagnostic->idleObserved && !diagnostic->obstacle.reason)
@@ -1910,7 +2019,8 @@ namespace partypos
     //   只把采样中心从"自己"换成"目标"，并按"离自己最近"挑第一个可用点。
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,
-        bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic)
+        bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic,
+        std::function<bool(float, float, float)> const& positionAllowed)
     {
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
@@ -1934,6 +2044,7 @@ namespace partypos
                 { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Terrain, px, py, pz); continue; }
                 if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
                 { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Los, px, py, pz); continue; }
+                if (positionAllowed && !positionAllowed(px, py, pz)) continue;
                 if (!playerDirected)
                 {
                     if (!ignoreIdleAdds && !SafeFromIdleHostiles(member, px, py, hostiles))

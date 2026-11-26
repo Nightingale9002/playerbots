@@ -72,7 +72,12 @@ namespace ai
         // Does not grant priority or bypass role, threat, CC or attackability rules.
         static bool AllowsIdleTarget(Unit* target, Player* bot);
         static bool AllowsTarget(Unit* target, Player* bot);
+        static bool AllowsTargetWithoutControl(Unit* target, Player* bot);
+        // Damage selection excludes total immunity; control/interrupt admission stays separate.
+        static bool AllowsDamageTarget(Unit* target, Player* bot);
         static bool ProtectBreakableCC(Unit* target, Player* bot);
+        static bool CanStartCrowdControl(Unit* target, Player* bot, Unit* caster = nullptr);
+        static bool ShouldProtectCrowdControl(Unit* target, Player* bot);
         // 已战斗、被动、不能进战，或由 DB 授权的未接战机制目标才具备集火资格。
         //   这里只判集火资格；原有攻击、控制保护和仇恨门仍由调用方执行。
         static bool IsFocusEligible(Unit* target, Player* bot);

@@ -43,6 +43,7 @@ public:
         // Ordinary creature CC belongs to priority 4/3, even with an RTI mark.
         if (!PossibleAttackTargetsValue::IsControlEligible(creature, bot))
             return;
+        if (!PossibleAttackTargetsValue::CanStartCrowdControl(creature, bot)) return;
         if (partycontrol::Pending(bot, bot, creature, partycontrol::StopsCast)) return;
 
         bool const marked = AI_VALUE(ObjectGuid,"rti cc target") == creature->GetObjectGuid()
@@ -81,11 +82,11 @@ public:
         }
         if (!marked)
         {
-            if (priority != 4 && (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid()
-                || AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid()))
+            if (AI_VALUE(ObjectGuid,"current target") == creature->GetObjectGuid()
+                || AI_VALUE(ObjectGuid,"rti target") == creature->GetObjectGuid())
                 return;
 
-            if (!bot->GetGroup() || (priority != 4 && creature->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth))
+            if (!bot->GetGroup())
                 return;
 
             if (creature->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) && !allowsPeriodicDamage)

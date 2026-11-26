@@ -6684,6 +6684,10 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     if (!target)
         target = bot;
 
+    if (!IsRealPlayer() && !targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(spellId), target)
+        && !interrupts::AllowsSpellUse(this, spellId, target))
+        return false;
+
     if (!IsRealPlayer() && !dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(spellId), target))
         return false;
 

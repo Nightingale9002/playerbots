@@ -3260,7 +3260,8 @@ bool DungeonDpsHoldFireAction::Execute(Event& event)
     {
         std::lock_guard<std::mutex> lock(dungeonroute::CcMutex());
         auto it = dungeonroute::CcAssign().find(victim->GetObjectGuid().GetRawValue());
-        if (it != dungeonroute::CcAssign().end() && it->second > WorldTimer::getMSTime())
+        if (it != dungeonroute::CcAssign().end() && it->second > WorldTimer::getMSTime()
+            && PossibleAttackTargetsValue::ShouldProtectCrowdControl(victim, bot))
         {
             stopOwnedAttacks();
             return true;

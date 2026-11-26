@@ -25,7 +25,7 @@ namespace ai { namespace targetadmission {
     inline bool AllowsAttack(Unit* caster, Unit* target)
     {
         Player* bot = Controller(caster);
-        return !bot || (PossibleAttackTargetsValue::AllowsTarget(target, bot)
+        return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
             && delrissa::AllowsDamage(bot, target) && nalorakk::AllowsDamage(bot, target));
@@ -57,6 +57,16 @@ namespace ai { namespace targetadmission {
         // Cancellation clears the target and cannot use this branch.
         return pull->HasPullStarted();
     }
+    inline bool IsManualOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* primary)
+    {
+        if (!bot || caster != bot || !spell || !primary || !bot->GetPlayerbotAI()) return false;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        PullStrategy* pull = PullStrategy::Get(ai);
+        return pull && pull->GetTarget() == primary && pull->IsManualPullTarget(primary)
+            && !pull->GetManualPullFailure()
+            && (pull->IsPullPendingToStart() || pull->HasPullStarted())
+            && ai->GetAiObjectContext()->GetValue<uint32>("spell id", pull->GetSpellName())->Get() == spell->Id;
+    }
     inline bool AllowsVexallusSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask)
     {
         // Overload is a damage race. Apply before both CheckCast and emission,
@@ -70,10 +80,18 @@ namespace ai { namespace targetadmission {
                 && IsSpellEffectDamage(*spell, SpellEffectIndex(i))) return true;
         return false;
     }
-    inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct)
+    inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct, Unit* primary = nullptr)
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        // A manual command authorizes its original opener and native chain
+        // targets. Keep automatic rotations behind their ordinary safety gates.
+        bool chain = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            chain |= spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY;
+        Unit* const openingTarget = direct ? target : primary;
+        if ((direct || chain) && IsManualOpening(bot, caster, spell, openingTarget)
+            && IsReservedOpening(bot, caster, spell, openingTarget)) return true;
         if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         if (spell->Id == 31789 && bot->IsFriend(target))
             if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
@@ -129,6 +147,9 @@ namespace ai { namespace targetadmission {
         if (damage && !direct && bot->getClass() == CLASS_HUNTER
             && !partypos::EngagedByParty(bot, target)) return false;
         bool const delrissaControl = delrissa::AssignedControl(bot, caster, spell, target);
+        if (partycontrol::IsLongControl(spell) && !delrissaControl
+            && !wizardofoz::AssignedFear(bot, caster, spell, target)
+            && !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster)) return false;
         if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
         if (damage && !delrissa::AllowsDamage(bot, target)) return false;
         if (damage && !nalorakk::AllowsDamage(bot, target)) return false;
@@ -151,7 +172,8 @@ namespace ai { namespace targetadmission {
         }
         if (disruption)
         {
-            bool const allowed = encountertactics::InterruptAllowed(target);
+            bool const allowed = encountertactics::InterruptAllowed(target)
+                || interrupts::IsPlanningProbe(caster, spell, target);
             if (std::getenv("BOT_KARA_AUDIT"))
             {
                 size_t count = 0;

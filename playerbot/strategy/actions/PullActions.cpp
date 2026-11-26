@@ -77,6 +77,7 @@ bool ReachPullAction::Execute(Event& event)
 {
     PullStrategy* pull = PullStrategy::Get(ai);
     if (pull) pull->RecordPlayerPullbackPath();
+    if (pull && !pull->RefreshManualPullOpener()) return false;
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target) return false;
     float maximum = pull->GetRange();
@@ -114,9 +115,39 @@ bool ReachPullAction::Execute(Event& event)
     MotionMaster::MovementScope owner(motion, pull->HasPendingManualPull()
         ? MovementOwner::ManualPull : MovementOwner::Opening);
     if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
-        && sServerFacade.GetChaseTarget(bot) == target)
+        && sServerFacade.GetChaseTarget(bot) == target && !bot->movespline->Finalized())
         return true;
-    if (!motion.CanChangeMovement()) return trace("movement-disabled", false);
+    if (!motion.CanChangeMovement())
+    {
+        if (pull->HasPendingManualPull())
+        {
+            pull->ReportStatus("暂未移动：当前移动由其他动作占用。");
+            pull->ReportManualPullSpellFailure(pull->GetSpellName(), target, SPELL_CAST_OK, -1,
+                "当前移动由其他动作占用");
+        }
+        return trace("movement-disabled", false);
+    }
+    if (!bot->IsWithinLOSInMap(target, true))
+    {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        char const* failure = nullptr;
+        if (partypos::FindNearbyCastPosition(bot, target, minimum,
+            spellRange ? PullMaxDistance(minimum, maximum) : maximum, x, y, z, &failure))
+        {
+            uint32 const oldSpline = bot->movespline->GetId();
+            bool const moved = MoveTo(bot->GetMapId(), x, y, z);
+            if (pull->HasPendingManualPull() && moved && !bot->movespline->Finalized()
+                && bot->movespline->GetId() != oldSpline)
+            {
+                pull->SetManualPullMovement(bot->movespline->GetId());
+                pull->RecordPlayerPullbackPath();
+            }
+            return trace("recover-los", moved);
+        }
+        // A distant target may have no cast position in this local search.
+        // Native chase still follows its navmesh route and only cuts it where
+        // both the opening range and target LOS are satisfied.
+    }
     // 核心追击的 offset 是"目标战斗触及 + offset"：要停在起手距离，得先减掉触及。
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
     float const chaseGap = std::max(0.0f, aim - target->GetCombatReach());
@@ -126,7 +157,11 @@ bool ReachPullAction::Execute(Event& event)
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)
         pull->SetManualPullMovement(bot->movespline->GetId());
-    return trace("move-result", true);
+    bool const moving = !bot->movespline->Finalized();
+    if (pull->HasPendingManualPull() && !moving)
+        pull->ReportManualPullSpellFailure(pull->GetSpellName(), target, SPELL_CAST_OK, -1,
+            "原生追击暂未生成移动路线");
+    return trace("move-result", moving);
 }
 
 bool ai::IsTankCombatPickup(PlayerbotAI* ai)
@@ -566,7 +601,7 @@ Unit* PullRTITargetAction::GetTarget(Event& event)
 bool PullStartAction::Execute(Event& event)
 {
     if (PullStrategy* pull = PullStrategy::Get(ai))
-        if (pull->GetManualPullFailure())
+        if (!pull->RefreshManualPullOpener() || pull->GetManualPullFailure())
             return false;
     // Actions are cached: a previous form change must not delay a later pull
     // whose opening stance is already ready.
@@ -625,6 +660,7 @@ PullAction::PullAction(PlayerbotAI* ai, std::string name) : CastSpellAction(ai, 
 bool PullAction::Execute(Event& event)
 {
     PullStrategy* command = PullStrategy::Get(ai);
+    if (command && !command->RefreshManualPullOpener()) return false;
     MotionMaster::MovementScope commandOwner(*bot->GetMotionMaster(), command && command->HasPendingManualPull()
         ? MovementOwner::ManualPull : MovementOwner::Opening);
     if (PullStrategy* pull = PullStrategy::Get(ai)) pull->RecordPlayerPullbackPath();
@@ -684,6 +720,7 @@ bool PullAction::Execute(Event& event)
                 bool const canCast = id && ai->CanCastSpell(id, target, 0, false,
                     nullptr, false, false, false, &result);
                 bool const area = ai::dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(id), target);
+                strategy->ReportManualPullSpellFailure(spell, target, result, area);
                 sLog.outError("[PULLWHY] %s opener=%s id=%u target=%u entry=%u dist=%.2f canCast=%u res=%d area=%u castlock=%u issued=%u moving=%u casting=%u los=%u mana=%d/%u",
                     bot->GetName(), spell.c_str(), id, target->GetGUIDLow(), target->GetEntry(),
                     bot->GetDistance(target), uint32(canCast), int(result), uint32(area),

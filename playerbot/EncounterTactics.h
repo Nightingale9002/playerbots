@@ -60,11 +60,11 @@ namespace encountertactics
         for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
             if (Spell* spell = target->GetCurrentSpell(type))
             {
-                // Channel timers describe their remaining duration, not a cast
-                // which can still be prevented. Interrupt channels immediately.
+                // Admission covers the whole active cast. The interrupt planner
+                // chooses a late firing time with the configured reaction margin.
                 if (spell->getState() == SPELL_STATE_CHANNELING) return true;
                 if (spell->getState() == SPELL_STATE_CASTING
-                    && spell->GetCastedTime() > 0 && spell->GetCastedTime() <= 500) return true;
+                    && spell->GetCastedTime() > 0) return true;
             }
         return false;
     }
