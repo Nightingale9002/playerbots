@@ -44,7 +44,7 @@ def main():
     admission_start = attack.index('bool AttackAction::ShouldControlThreat(')
     admission_end = attack.index('    if ((!target || !target->IsIgnoringMisdirection())', admission_start)
     admission = attack[admission_start:admission_end] + '    return true;\n}'
-    movement_start = fsm.index('            if (!', fsm.index('TickPlayerPullback(ai))', fsm.index('static bool TickInner(')))
+    movement_start = fsm.index('            if (!', fsm.rindex('TickPlayerPullback(ai))'))
     movement_end = fsm.index('            // ==================================================================', movement_start)
     movement = fsm[movement_start:movement_end]
     if not args.before_dir:

@@ -4,6 +4,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/BotSummonRevive.h"
+#include "playerbot/strategy/actions/ChatShortcutActions.h"
 
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
@@ -24,6 +25,32 @@ namespace
 {
     constexpr uint32 MEETING_STONE_PORTAL_ENTRY = 179944;
     constexpr uint32 ZUL_AMAN_MAP = 568;
+
+    void PrepareSummon(Player* player, ObjectGuid requesterGuid)
+    {
+        using namespace ai;
+        if (!player || player->isRealPlayer()) return;
+        player->CombatStopWithPets(true);
+        if (player->IsTaxiFlying())
+            player->TaxiFlightInterrupt();
+        if (PlayerbotAI* botAi = player->GetPlayerbotAI())
+        {
+            botAi->Reset(true);
+            botAi->CancelPlayerPullFollow();
+            if (Player* requester = sObjectAccessor.FindPlayer(requesterGuid))
+            {
+                FollowChatShortcutAction follow(botAi);
+                Event event("follow", "", requester);
+                follow.Execute(event);
+                // A summon explicitly follows its sender, including a GM outside
+                // the group. Ordinary follow/reset commands clear this override.
+                botAi->GetAiObjectContext()->GetValue<GuidPosition>("summon follow target")->Set(GuidPosition(requester));
+                botAi->GetAiObjectContext()->GetValue<ObjectGuid>("follow target")->Reset();
+            }
+        }
+        if (player->getClass() == CLASS_SHAMAN)
+            player->UnsummonAllTotems();
+    }
 
     // [2026-11-07] summon 静默失败诊断（站长报：对机器人喊 summon，有时它原地不动、也不回话）。
     //   云端 `AiPlayerbot.NonGmFreeSummon = 1` ⇒ 走 Execute() 的第一分支，**成功/失败都不说话**，
@@ -392,8 +419,10 @@ bool SummonAction::Execute(Event& event)
 
     // Repair on every summon command, not just when the bot AI is created.
     // Keep item/stat updates on the bot's owner thread; never repair the requester.
-    ai->RunOnOwningThread(bot, [](Player* p)
+    ObjectGuid const requesterGuid = requester->GetObjectGuid();
+    ai->RunOnOwningThread(bot, [requesterGuid](Player* p)
     {
+        PrepareSummon(p, requesterGuid);
         if (!p->isRealPlayer())
         {
             p->DurabilityRepairAll(false, 1.0f, false);

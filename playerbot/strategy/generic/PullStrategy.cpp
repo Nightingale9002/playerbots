@@ -94,6 +94,23 @@ std::string PullStrategy::GetPullActionName() const
     }
     std::string modPullActionName = pullActionName;
 
+    // Select without CheckCast: target admission calls GetSpellName itself.
+    // Once emission starts, keep the chosen spell despite its new cooldown.
+    Player* bot = ai->GetBot();
+    Unit* target = GetTarget();
+    if (!target && manualPullTarget) target = ai->GetUnit(manualPullTarget);
+    if (target && target->GetObjectGuid() == openingSpellTarget && !openingSpell.empty())
+        return openingSpell;
+    if (bot->getClass() == CLASS_PALADIN && ai->IsTank(bot) && target
+        && (target->GetCreatureType() == CREATURE_TYPE_UNDEAD || target->GetCreatureType() == CREATURE_TYPE_DEMON)
+        && ai->HasSpell("exorcism"))
+    {
+        uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "exorcism")->Get();
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (spell && bot->IsSpellReady(id)
+            && bot->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(spell, bot)) return "exorcism";
+    }
+
     // Select the faerie fire based on druid strategy
     if (ai->GetBot()->getClass() == CLASS_DRUID)
     {
@@ -202,6 +219,7 @@ float PullStrategy::GetRange() const
 
 std::string PullStrategy::GetPreActionName() const
 {
+    if (GetPullActionName() == "exorcism") return "";
     if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return ai->GetBot()->GetShapeshiftForm() == FORM_BATTLESTANCE ? "" : "battle stance";
     if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_PALADIN)
@@ -364,6 +382,8 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
 
 void PullStrategy::ClearManualPull()
 {
+    openingSpell.clear();
+    openingSpellTarget.Clear();
     dpsfsm::CancelCombatPush(ai);
     Player* bot = ai->GetBot();
     auto& st = dungeonroute::StateOf(bot);
@@ -576,6 +596,14 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
     bool const before = pendingToStart;
     time_t const started = pullStartTime;
     SetTarget(target);
+    if (target && ai->GetBot()->getClass() == CLASS_PALADIN
+        && (!pendingToStart || openingSpellTarget != target->GetObjectGuid()))
+    {
+        openingSpell.clear();
+        openingSpellTarget.Clear();
+        openingSpell = GetPullActionName();
+        openingSpellTarget = target->GetObjectGuid();
+    }
     pendingToStart = true;
     if (target && !manualPullRequester.IsEmpty())
         acceptedPlayerPull = true;

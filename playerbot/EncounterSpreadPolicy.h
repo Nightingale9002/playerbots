@@ -318,7 +318,6 @@ namespace ai { namespace spread {
             { 554u, 19219u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
             { 554u, 19220u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
             { 554u, 19221u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 555u, 18667u, 0u, AB_TANK_WALL, nullptr, 0, "", "away_group", 0, nullptr },
             { 555u, 18708u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
             { 555u, 18732u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "away_group", 0, "adds_then_boss_ground_only" },
             { 532u, 16524u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "open", 0, "adds_then_boss_ground_only" },

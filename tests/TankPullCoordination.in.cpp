@@ -21,7 +21,7 @@ struct ObjectGuid
 static uint32 now=100;
 struct WorldTimer{static uint32 getMSTime(){return now;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
 enum {TYPEID_UNIT=1,CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,TRIGGERED_NONE=0};
-enum class MovementOwner{Opening};
+enum class MovementOwner{Opening,ManualPull};
 enum class PlayerbotSecurityLevel{PLAYERBOT_SECURITY_ALLOW_ALL};
 class Player;class PlayerbotAI;struct Group;struct Map;
 struct Unit

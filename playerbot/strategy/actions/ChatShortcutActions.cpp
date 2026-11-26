@@ -39,6 +39,7 @@ bool FollowChatShortcutAction::Execute(Event& event)
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     if (!requester)
         return false;
+    context->GetValue<GuidPosition>("summon follow target")->Reset();
     if (event.getOwner() && event.getOwner()->isRealPlayer())
     {
         if (PullStrategy* pull = PullStrategy::Get(ai))

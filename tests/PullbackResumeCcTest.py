@@ -225,7 +225,7 @@ int main(){
 
 resume_stub = r'''
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
-enum class MovementOwner { Ordinary, Follow, Combat, Opening, Pullback, ManualPullback, MeleeEscape, Native };
+enum class MovementOwner { Ordinary, Follow, Combat, Opening, Pullback, ManualPullback, ManualPull, MeleeEscape, Native };
 struct MotionMaster { MovementOwner owner=MovementOwner::Ordinary; bool moving=false;
  void StopOwnedBotMovement(MovementOwner o){if(moving&&owner==o){moving=false;owner=MovementOwner::Ordinary;}} };
 struct Unit { bool alive=true,world=true,sameMap=true; bool IsAlive(){return alive;} bool IsInWorld(){return world;}
@@ -272,7 +272,7 @@ lifetime = lifetime[:lifetime.index('    if (strategy && strategy->IsPullPending
 resume_production += '\nbool EndBeforePullbackHold(PullStrategy* strategy,Unit* target,Player* bot){\n' + lifetime + '\nreturn false;\n}\n'
 resume_driver = r'''
 int main(){
- for(MovementOwner owner:{MovementOwner::Combat,MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::ManualPullback}){
+ for(MovementOwner owner:{MovementOwner::Combat,MovementOwner::Opening,MovementOwner::ManualPull,MovementOwner::Pullback,MovementOwner::ManualPullback}){
   Player bot;bot.motion={owner,true};PlayerbotAI ai(&bot);PullStrategy pull;ai.pull=&pull;ai.OnCombatEnded();
   check(!bot.motion.moving,"combat owner released before idle follow");
   check(!pull.target&&pull.ends==1,"completed pull target cleared through pull-end action");

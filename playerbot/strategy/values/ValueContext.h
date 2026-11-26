@@ -337,6 +337,7 @@ namespace ai
             creators["pull target"] = [](PlayerbotAI* ai) { return new PullTargetValue(ai); };
             creators["follow target"] = [](PlayerbotAI* ai) { return new FollowTargetValue(ai); };
             creators["manual follow target"] = [](PlayerbotAI* ai) { return new ManualFollowTargetValue(ai); };
+            creators["summon follow target"] = [](PlayerbotAI* ai) { return new ManualFollowTargetValue(ai, "summon follow target"); };
             creators["focus heal targets"] = [](PlayerbotAI* ai) { return new FocusHealTargetValue(ai); };
             creators["boost targets"] = [](PlayerbotAI* ai) { return new BoostTargetsValue(ai); };
             creators["revive targets"] = [](PlayerbotAI* ai) { return new ReviveTargetsValue(ai); };

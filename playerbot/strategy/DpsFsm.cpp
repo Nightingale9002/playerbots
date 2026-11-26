@@ -16633,7 +16633,7 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot) return;
         auto& state = dungeonroute::StateOf(bot);
-        tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
+        tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::ManualPull);
         state.combatPushTarget.Clear();
         state.combatPushRequester.Clear();
         state.combatPushHeld.clear();
@@ -16682,7 +16682,7 @@ namespace ai
         Unit* target = ai->GetUnit(state.combatPushTarget);
         Player* requester = bot->GetMap()->GetPlayer(state.combatPushRequester);
         bool const valid = bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported()
-            && PlayerbotAI::IsTank(bot) && !ai->HasStrategy("stay", ai->GetState())
+            && PlayerbotAI::IsTank(bot)
             && bot->GetGroup() && bot->GetGroup()->GetId() == state.combatPushGroup
             && bot->GetMapId() == state.combatPushMap && bot->GetInstanceId() == state.combatPushInstance
             && requester && requester->GetGroup() == bot->GetGroup()
@@ -16695,6 +16695,26 @@ namespace ai
         sLog.outError("[COMBAT-PUSH] bot=%u phase=cancelled", bot->GetGUIDLow());
         CancelCombatPush(ai);
         return nullptr;
+    }
+
+    static bool PlayerPullMovement(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
+            || !PlayerbotAI::IsTank(bot)) return false;
+        if (CombatPushTarget(ai) || dungeonroute::StateOf(bot).manualPullbackUntil) return true;
+        PullStrategy* pull = PullStrategy::Get(ai);
+        return pull && (pull->HasPendingManualPull() || pull->HasAcceptedPlayerPull());
+    }
+
+    static void ReservePlayerPullMovement(Player* bot)
+    {
+        MovementOwner const owner = dungeonroute::StateOf(bot).manualPullbackUntil
+            ? MovementOwner::ManualPullback : MovementOwner::ManualPull;
+        auto& motion = *bot->GetMotionMaster();
+        // A reservation alone does not stop an already running automatic route.
+        if (!motion.OwnsBotMovement(owner)) motion.HoldBotPosition(owner);
+        else motion.ReserveBotMovement(owner);
     }
 
     static void MaintainCoordinatedPull(PlayerbotAI* ai)
@@ -16760,7 +16780,7 @@ namespace ai
             else
             {
                 if (bot->GetObjectGuid() == plan.puller)
-                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
                 else
                     for (ObjectGuid guid : plan.oldPack)
                     {
@@ -17131,7 +17151,7 @@ namespace ai
         auto pause = [&]()
         {
             auto baseline = std::move(state.combatPushCarry.threatBaseline);
-            tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::Opening);
+            tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::ManualPull);
             state.combatPushCarry.threatBaseline = std::move(baseline);
         };
         if (urgent)
@@ -17140,11 +17160,11 @@ namespace ai
             return false;
         }
         auto& motion = *bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion, MovementOwner::Opening);
+        MotionMaster::MovementScope owner(motion, MovementOwner::ManualPull);
         if (!motion.CanChangeMovement()) return false;
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
-            motion.ReserveBotMovement(MovementOwner::Opening);
+            motion.ReserveBotMovement(MovementOwner::ManualPull);
             if (!peerDestination && bot->GetVictim() != target) TankFocusTarget(ai, m, s, target);
             bool const gathered = std::all_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
                 [&](ObjectGuid guid)
@@ -17173,7 +17193,7 @@ namespace ai
         if (!heldThreatStable)
         {
             pause();
-            if (motion.CanChangeMovement()) motion.ReserveBotMovement(MovementOwner::Opening);
+            if (motion.CanChangeMovement()) motion.ReserveBotMovement(MovementOwner::ManualPull);
             uint32 const now = WorldTimer::getMSTime();
             if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
             {
@@ -17184,9 +17204,9 @@ namespace ai
             return false;
         }
         tankcarry::Progress const progress = tankcarry::Poll(bot, state.combatPushCarry,
-            MovementOwner::Opening, TankThreatSequence(bot), approaching);
+            MovementOwner::ManualPull, TankThreatSequence(bot), approaching);
         if (!motion.CanChangeMovement()) return false;
-        motion.ReserveBotMovement(MovementOwner::Opening);
+        motion.ReserveBotMovement(MovementOwner::ManualPull);
         if (progress != tankcarry::Progress::Ready) return false;
 
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -17200,7 +17220,7 @@ namespace ai
             return true;
         if (needPrep) return false;
         path = tankcarry::ShortPrefix(path);
-        if (!tankcarry::Launch(bot, path, bot->GetVictim(), MovementOwner::Opening,
+        if (!tankcarry::Launch(bot, path, bot->GetVictim(), MovementOwner::ManualPull,
             state.combatPushCarry, TankThreatSequence(bot), approaching)) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
@@ -22201,6 +22221,13 @@ namespace ai
         }
         if (!OwnsMaintenance(ai)) return false;
         Player* bot = ai->GetBot();
+        // Explicit movement orders take precedence over autonomous escape/slots.
+        // Native movement control and the command's own path/threat checks remain.
+        if (PlayerPullMovement(ai))
+        {
+            ReservePlayerPullMovement(bot);
+            return TickPlayerPullback(ai);
+        }
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
         BotMem* m = Mem(bot->GetGUIDLow());
         if (bot->getClass() == CLASS_MAGE && vexallus::OverloadBoss(bot)
@@ -22661,8 +22688,13 @@ namespace ai
             if (observed) return true;
             if (Unit* target = CombatPushTarget(ai)) // expire/cancel and observe preemption before early returns
                 tankcarry::Poll(bot, dungeonroute::StateOf(bot).combatPushCarry,
-                    MovementOwner::Opening, TankThreatSequence(bot), target);
+                    MovementOwner::ManualPull, TankThreatSequence(bot), target);
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
+            bool const playerPullMovement = PlayerPullMovement(ai);
+            if (playerPullMovement)
+                ReservePlayerPullMovement(bot);
+            else
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
             // [2026-11-08] 按身份撤销超过1.5秒未刷新的宠物动作限制，反应状态不变。
             RefreshOffenseSuspension(bot);
             if (!bot->IsInWorld() || !bot->IsAlive())
@@ -22845,6 +22877,8 @@ namespace ai
                         bot->InterruptSpell(type, false);
                 }
             }
+            if (playerPullMovement && TickPlayerPullback(ai))
+            { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
             if (bossopening::MoveEntry(ai))
             { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
             if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
@@ -22867,7 +22901,7 @@ namespace ai
                     }
                     else
                     {
-                        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
+                        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
                         m->holdThisTick = true;
                         m->openingHoldThisTick = true;
                         return true;
@@ -22945,7 +22979,8 @@ namespace ai
             // tick, or report that it consumed this tick's movement/rotation; either
             // way the FSM must not run a second positioning decision. The current
             // Maiden wake mechanic owns the slot but never consumes the tick.
-            ai::encounterposition::Result const mechanic = ai::encounterposition::TickMechanic(ai);
+            ai::encounterposition::Result const mechanic = playerPullMovement
+                ? ai::encounterposition::Result{} : ai::encounterposition::TickMechanic(ai);
             if (mechanic.consumesTick)
             {
                 m->holdThisTick = true;
@@ -22966,7 +23001,7 @@ namespace ai
             // [2026-11-19] 座位槽位（Maiden/Curator 等）**不在这段执行**：它统一走
             //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
             //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
-            if ((!mechanic.ownsPosition || mechanic.allowsSupport) && TryBossMechanicDecision(ai, m))
+            if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport) && TryBossMechanicDecision(ai, m))
                 return true;
 
             if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
@@ -23003,7 +23038,7 @@ namespace ai
             //   计算/容差/读条门都不在这里，仍由 encounterposition::ExecuteSeatMove()
             //   判定（与老 Spread() 逐条等价）；holdThisTick 语义不变。
             // ==============================================================
-            if (!mechanic.ownsPosition && partypos::SeatActiveProvider()
+            if (!playerPullMovement && !mechanic.ownsPosition && partypos::SeatActiveProvider()
                 && partypos::SeatActiveProvider()(bot))
             {
                 MoveToPartySlotAction seatPosition(ai);
@@ -23016,7 +23051,7 @@ namespace ai
                 }
             }
             bool spreadAssigned = mechanic.ownsPosition;
-            if (!mechanic.ownsPosition && !curatorBurnPhase)
+            if (!playerPullMovement && !mechanic.ownsPosition && !curatorBurnPhase)
             {
                 ai::encounterposition::Result const base =
                     ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);

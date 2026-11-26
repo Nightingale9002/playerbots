@@ -65,7 +65,7 @@ bool ReachPullAction::isUseful()
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target || !target->IsAlive() || !bot->IsInMap(target) || !pull->IsPullPendingToStart()
         || pull->GetManualPullFailure() || IsTankCombatPickup(ai)
-        || ai->HasStrategy("stay", ai->GetState())
+        || (!pull->HasPendingManualPull() && ai->HasStrategy("stay", ai->GetState()))
         || bot->IsNonMeleeSpellCasted(true, false, true))
         return false;
     // Form preparation and movement are separate prerequisites. A not-yet-ready
@@ -111,6 +111,8 @@ bool ReachPullAction::Execute(Event& event)
     //   MoveTo"那样把移动包刷成一帧一个（观感"鬼畜"）。
     //   已经在追这一只 ⇒ 直接返回，绝不重发。
     auto& motion = *bot->GetMotionMaster();
+    MotionMaster::MovementScope owner(motion, pull->HasPendingManualPull()
+        ? MovementOwner::ManualPull : MovementOwner::Opening);
     if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
         && sServerFacade.GetChaseTarget(bot) == target)
         return true;
@@ -285,6 +287,8 @@ bool PullRequestAction::Execute(Event& event)
     bool const manual = event.getOwner() && event.getOwner()->isRealPlayer()
         && (ranged || push || source == "do");
     bool const manualTank = manual && ai->IsTank(bot);
+    MotionMaster::MovementScope commandOwner(*bot->GetMotionMaster(), manualTank
+        ? MovementOwner::ManualPull : MovementOwner::Combat);
     if (manual && (push || ranged) && !manualTank && !PullFallsBackToAttack(ai))
         return false;
     struct CommandReply
@@ -620,6 +624,9 @@ PullAction::PullAction(PlayerbotAI* ai, std::string name) : CastSpellAction(ai, 
 
 bool PullAction::Execute(Event& event)
 {
+    PullStrategy* command = PullStrategy::Get(ai);
+    MotionMaster::MovementScope commandOwner(*bot->GetMotionMaster(), command && command->HasPendingManualPull()
+        ? MovementOwner::ManualPull : MovementOwner::Opening);
     if (PullStrategy* pull = PullStrategy::Get(ai)) pull->RecordPlayerPullbackPath();
     if (PullStrategy* pull = PullStrategy::Get(ai))
         if (pull->GetManualPullFailure())
@@ -1003,6 +1010,7 @@ bool PullEndAction::Execute(Event& event)
         if (char const* reason = strategy->GetManualPullFailure())
             strategy->ReportManualPullFailure(reason);
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Opening);
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
 
         // Restore the pet react state
         Pet* pet = bot->GetPet();

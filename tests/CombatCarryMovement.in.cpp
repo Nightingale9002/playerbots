@@ -17,7 +17,7 @@ struct ObjectGuid
     bool operator<(ObjectGuid b)const{return v<b.v;}
 };
 class Player; class Unit; class PlayerbotAI;
-enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard };
+enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull };
 struct Spline
 {
     uint32 id=1; bool finalized=true,initialized=true; float elapsed=1;
@@ -173,6 +173,7 @@ class PullStrategy
 public:
     PlayerbotAI*ai;bool playerPullback=false,acceptedPlayerPull=true;ObjectGuid manualPullTarget{9},manualPullRequester{2};
     uint32 manualPullAt=100,manualPullSpline=0;enum class OpeningMode{Automatic,Push};OpeningMode openingMode=OpeningMode::Push;
+    std::string openingSpell;ObjectGuid openingSpellTarget;
     bool playerPullbackReturning=false;struct Trail{void Clear(){}}playerPullbackTrail;
     void ClearManualPull();
 };
@@ -269,7 +270,7 @@ int main()
     reset();start();botAi.master=&friendPlayer;group.leader={99};check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"lost command authority cancels");
     reset();start();bot.teleport=true;check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"teleport cancels");
     reset();start();bot.alive=false;check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"tank death cancels");
-    reset();start();botAi.stay=true;check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"stay strategy cancels");
+    reset();start();botAi.stay=true;check(ai::dpsfsm::CombatPushTarget(&botAi)==&target&&active(),"manual carry overrides existing stay strategy");
     reset();start();bot.map=nullptr;check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"mapless tank cancels before target lookup");
     reset();start();bot.world=false;check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"tank outside world cancels");
     reset();start();botAi.units.erase(target.guid);check(!ai::dpsfsm::CombatPushTarget(&botAi)&&!active(),"unresolvable target GUID cancels");
@@ -287,8 +288,8 @@ int main()
     check(!active()&&bot.motion.stopped==1&&bot.victim==&old,"manual follow cleanup cancels only own carry");
     reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;PullStrategy newer;newer.ai=&botAi;newer.ClearManualPull();
     check(!active()&&!bot.motion.stopRequests&&bot.motion.owned==MovementOwner::Hazard,"cancel cannot stop superseding hazard spline");
-    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::Opening;PullStrategy sameOwner; sameOwner.ai=&botAi;sameOwner.ClearManualPull();
-    check(!active()&&!bot.motion.stopRequests&&bot.motion.owned==MovementOwner::Opening,"cancel cannot stop another spline with same owner");
+    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::ManualPull;PullStrategy sameOwner; sameOwner.ai=&botAi;sameOwner.ClearManualPull();
+    check(!active()&&!bot.motion.stopRequests&&bot.motion.owned==MovementOwner::ManualPull,"cancel cannot stop another spline with same owner");
     reset();spellPositive=true;ai::dpsfsm::FsmCast(&bot,"buff",&bot,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"positive spell cannot pay threat beat");
     reset();castResult=SPELL_FAILED_OTHER;ai::dpsfsm::FsmCast(&bot,"failed",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"failed spell cannot pay threat beat");
     reset();spellCastTime=1000;ai::dpsfsm::FsmCast(&bot,"cast-time",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"cast-time start cannot pay threat beat");
@@ -331,7 +332,7 @@ int main()
     bool shortSteps=true;int loops=0;
     while(active()&&loops++<12){
 #ifndef OLD_CARRY
-        ai::tankcarry::Poll(&bot,ai::dungeonroute::state.combatPushCarry,MovementOwner::Opening,ai::dpsfsm::TankThreatSequence(&bot),&target);
+        ai::tankcarry::Poll(&bot,ai::dungeonroute::state.combatPushCarry,MovementOwner::ManualPull,ai::dpsfsm::TankThreatSequence(&bot),&target);
 #endif
         tick();
         if(!bot.spline.finalized){shortSteps=shortSteps&&ai::tankcarry::PathLength(Movement::route)<=5.001f;finish();old.x=bot.x;}

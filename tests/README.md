@@ -138,3 +138,11 @@ python3 tests/PushOpeningTest.py
 夹具以 ASan/UBSan 编译真实停手函数、DPS 射程移动分派和仇恨准入的目标有效性前置判断。检查等待仇恨不占用移动、不会逐 tick 取消接近路径、尚未进入战斗的 DPS 可接近正在攻击队伍的目标，以及猎人独立射程分派和座位/机制/避险移动优先级。失效的尸体、已移除或跨地图目标不再阻塞脱战引擎。`--before-dir` 可指定修复前源码快照作负对照；原有输出仇恨阈值由 `DpsThreatThresholdTest.py` 单独检查。
 
 世界对象、具体射程执行与技能停手是接口桩；不证明真实导航、完整战斗循环或游戏内恢复输出效果。
+
+## 手动拉怪优先级与 summon 收尾
+
+从模块根目录运行 `python3 tests/ManualPullOrdersTest.py`。
+
+夹具以 ASan/UBSan 编译真实防骑起手选择、召唤准备、跟随发送者分支、手动移动预占函数及核心移动仲裁。检查驱邪术仅用于亡灵/恶魔，冷却、缺蓝、未学会时回退，技能发出后保留同一技能准入；手动 pull/push/pullback 优先于自动移动且不逐 tick 重启路线。summon 取消当前战斗与施法、重置待执行动作并清除萨满图腾，发送者优先于队长成为跟随目标，普通 follow/reset 可解除覆盖；真人角色不被重置。
+
+世界对象、完整 AI Reset 和 Follow 动作采用接口桩；不证明实际传送、导航或游戏内战斗效果。`CombatCarryMovementTest.py` 继续检查五码小步、仇恨节奏与指令取消，`CombatPullbackMovementTest.py` 检查完整返程。

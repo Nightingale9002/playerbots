@@ -157,6 +157,8 @@ namespace ai
         PullbackTrail<pullback::Point> playerPullbackTrail;
         uint32 manualPullSpline = 0;
         OpeningMode openingMode = OpeningMode::Automatic;
+        std::string openingSpell;
+        ObjectGuid openingSpellTarget;
     };
 
     class PullMultiplier : public Multiplier

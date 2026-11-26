@@ -1792,7 +1792,7 @@ void PlayerbotAI::OnCombatEnded()
                 Event event("combat ended");
                 end.Execute(event);
             }
-        for (MovementOwner owner : { MovementOwner::Combat, MovementOwner::Opening,
+        for (MovementOwner owner : { MovementOwner::Combat, MovementOwner::Opening, MovementOwner::ManualPull,
             MovementOwner::Pullback, MovementOwner::ManualPullback })
             bot->GetMotionMaster()->StopOwnedBotMovement(owner);
         CancelPlayerPullFollow();
@@ -2801,6 +2801,7 @@ void PlayerbotAI::Reset(bool full)
     RESET_AI_VALUE(ObjectGuid,"current target");
     RESET_AI_VALUE(ObjectGuid,"pull target");
     RESET_AI_VALUE(ObjectGuid,"attack target");
+    RESET_AI_VALUE(GuidPosition,"summon follow target");
     RESET_AI_VALUE(GuidPosition,"rpg target");
     RESET_AI_VALUE(LootObject,"loot target");
     RESET_AI_VALUE(uint32,"lfg proposal");
@@ -8820,6 +8821,9 @@ std::string PlayerbotAI::BotStateToString(BotState state)
 
 Unit* PlayerbotAI::GetFollowTarget()
 {
+    GuidPosition summonTarget = aiObjectContext->GetValue<GuidPosition>("summon follow target")->Get();
+    if (summonTarget.IsPlayer() && summonTarget != bot->GetObjectGuid())
+        return summonTarget.GetPlayer();
     GuidPosition manualTarget = aiObjectContext->GetValue<GuidPosition>("manual follow target")->Get();
     if (Group* group = bot->GetGroup())
     {
