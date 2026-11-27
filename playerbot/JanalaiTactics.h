@@ -133,6 +133,13 @@ namespace ai::janalai
         return add->GetVictim() == tank && add->getThreatManager().getThreat(tank) > 0.0f;
     }
 
+    inline bool CollectingHatchlings(Player* bot)
+    {
+        if (!ActiveInstance(bot)) return false;
+        auto const tanks = AssignTanks(bot);
+        return bot == (tanks.adds ? tanks.adds : tanks.main) && !Hatchlings(bot).empty();
+    }
+
     inline bool DamageTargetCollected(Player* bot, Unit* target)
     {
         if (target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot) || PlayerbotAI::IsTank(bot))

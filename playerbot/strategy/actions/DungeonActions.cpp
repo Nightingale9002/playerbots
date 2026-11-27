@@ -12,6 +12,8 @@
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/PullbackSafety.h"
+#include <map>
+#include <mutex>
 
 using namespace ai;
 
@@ -183,6 +185,55 @@ bool MoveAwayFromHazard::Execute(Event& event)
             const WorldPosition initialPosition(closestHazard->first);
             const WorldPosition origin(bot);
             const float maxEscapeDistance = std::min(hazard::MaxEscapeRange, hazardRadius * 2.0f + 3.0f);
+            bool const traceEscape = sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
+                && bot->GetMapId() == 568;
+            enum EscapeGate
+            {
+                Terrain, Wall, EndHazard, Route, Walkable, Los, NavCalc, NavType,
+                PathSize, PathEnd, PathHazard, WallPath, FsmCastMove, CanMove, Transport, MovePath, GateCount
+            };
+            uint32 passed[GateCount] = {}, rejected[GateCount] = {};
+            uint32 candidates = 0, splineBefore = 0, splineAfter = 0;
+            char const* failureStage = "no-candidate";
+            auto gate = [&](EscapeGate stage, bool accepted)
+            {
+                if (traceEscape) ++(accepted ? passed[stage] : rejected[stage]);
+                return accepted;
+            };
+            auto traceFailure = [&]()
+            {
+                if (!traceEscape) return;
+                uint32 const now = WorldTimer::getMSTime();
+                static std::mutex traceMutex;
+                static std::map<uint32, uint32> lastTrace;
+                {
+                    std::lock_guard<std::mutex> lock(traceMutex);
+                    auto previous = lastTrace.emplace(bot->GetGUIDLow(), now);
+                    if (!previous.second)
+                    {
+                        if (WorldTimer::getMSTimeDiff(previous.first->second, now) < 1000) return;
+                        previous.first->second = now;
+                    }
+                }
+                sLog.outError("[ESCAPE-FAIL] tick=%u guid=%u map=%u inst=%u stage=%s pos=%.3f,%.3f,%.3f motion=%u requestedOwner=%u activeOwner=unavailable nearest=" UI64FMTD " nearestDistance=%.3f radius=%.3f maxrange=%.3f hazards=%u candidates=%u splineBefore=%u splineAfter=%u finalized=%u terrain=%u/%u wall=%u/%u endhazard=%u/%u route=%u/%u walkable=%u/%u los=%u/%u navcalc=%u/%u navtype=%u/%u pathsize=%u/%u pathend=%u/%u pathhazard=%u/%u wallpath=%u/%u fsmcastmove=%u/%u canmove=%u/%u transport=%u/%u movepath=%u/%u counts=pass/fail",
+                    now, bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), failureStage,
+                    origin.getX(), origin.getY(), origin.getZ(), uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                    uint32(MovementOwner::Escape), closestHazard->info.source.GetRawValue(), closestHazardDistance,
+                    hazardRadius, maxEscapeDistance, uint32(hazards.size()), candidates, splineBefore, splineAfter,
+                    uint32(bot->movespline->Finalized()), passed[Terrain], rejected[Terrain], passed[Wall], rejected[Wall],
+                    passed[EndHazard], rejected[EndHazard], passed[Route], rejected[Route], passed[Walkable], rejected[Walkable],
+                    passed[Los], rejected[Los], passed[NavCalc], rejected[NavCalc], passed[NavType], rejected[NavType],
+                    passed[PathSize], rejected[PathSize], passed[PathEnd], rejected[PathEnd], passed[PathHazard], rejected[PathHazard],
+                    passed[WallPath], rejected[WallPath], passed[FsmCastMove], rejected[FsmCastMove],
+                    passed[CanMove], rejected[CanMove], passed[Transport], rejected[Transport], passed[MovePath], rejected[MovePath]);
+                uint32 index = 0;
+                for (HazardPosition const& value : hazards)
+                    sLog.outError("[ESCAPE-HAZARD] tick=%u guid=%u index=%u source=" UI64FMTD " sourceLow=%u spell=%u kind=%u map=%u center=%.3f,%.3f,%.3f radius=%.3f reach=%.3f blocks=%u",
+                        now, bot->GetGUIDLow(), index++, value.info.source.GetRawValue(), value.info.source.GetCounter(),
+                        value.info.spell, uint32(value.info.kind), value.first.getMapId(),
+                        value.first.getX(), value.first.getY(), value.first.getZ(), value.second, hazard::Reach(value.info),
+                        uint32(hazard::HazardBlocks(bot, value.info, origin.getX(), origin.getY(), origin.getZ())));
+            };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
             if (!bot->GetTransport() && !bot->movespline->Finalized()
                 && lastMove.hazardEscapeSpline == bot->movespline->GetId())
@@ -207,38 +258,60 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 for (float distance = 0.75f; distance <= maxEscapeDistance; distance += 0.75f)
                 for (uint8 i = 0; i < attempts; i++)
                 {
+                    if (traceEscape) ++candidates;
                     WorldPosition point = origin + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
                     if (onFloor) point.setZ(ground);
 
                     // Exit the current floor hazard without entering another one.
-                    if (onFloor && (!wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
-                        && !IsHazardNearby(point, hazards) && EscapeRouteSafe(bot, origin, point, hazards)
-                        && partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
-                            point.getX(), point.getY(), point.getZ()))
+                    if (gate(Terrain, onFloor)
+                        && gate(Wall, !wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
+                        && gate(EndHazard, !IsHazardNearby(point, hazards))
+                        && gate(Route, EscapeRouteSafe(bot, origin, point, hazards))
+                        && gate(Walkable, partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
+                            point.getX(), point.getY(), point.getZ())))
                     {
-                        if (bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight()))
+                        if (gate(Los, bot->IsWithinLOS(point.getX(), point.getY(), point.getZ() + bot->GetCollisionHeight())))
                         {
                             PathFinder finder(bot);
-                            if (finder.calculate(point.getX(), point.getY(), point.getZ())
-                                && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+                            if (gate(NavCalc, finder.calculate(point.getX(), point.getY(), point.getZ()))
+                                && gate(NavType, !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))))
                             {
                                 Movement::PointsArray path = finder.getPath();
                                 if (!path.empty()) path.front() = origin.getVector3();
-                                if (path.size() >= 2
-                                    && (path.back() - point.getVector3()).squaredLength() <= 1.0f
-                                    && EscapePathSafe(bot, path, hazards)
-                                    && (!wallBoss || PathFollowsWall(wallBoss, path)))
+                                if (gate(PathSize, path.size() >= 2)
+                                    && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
+                                    && gate(PathHazard, EscapePathSafe(bot, path, hazards))
+                                    && gate(WallPath, !wallBoss || PathFollowsWall(wallBoss, path)))
                                 {
                                     if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
                                         bot->SummonCreature(15631, path.back().x, path.back().y, path.back().z, 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
 
                                     if (IsReaction()) bot->InterruptNonMeleeSpells(false);
-                                    if (!ai->CanMoveDuringFsmCast() || !ai->CanMove() || bot->GetTransport())
+                                    if (!gate(FsmCastMove, ai->CanMoveDuringFsmCast()))
+                                    {
+                                        failureStage = "fsmcastmove";
                                         return false;
+                                    }
+                                    if (!gate(CanMove, ai->CanMove()))
+                                    {
+                                        failureStage = "canmove";
+                                        return false;
+                                    }
+                                    if (!gate(Transport, !bot->GetTransport()))
+                                    {
+                                        failureStage = "transport";
+                                        return false;
+                                    }
+                                    if (traceEscape) splineBefore = bot->movespline->GetId();
                                     bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-                                    if (bot->movespline->Finalized()) return false;
+                                    if (traceEscape) splineAfter = bot->movespline->GetId();
+                                    if (!gate(MovePath, !bot->movespline->Finalized()))
+                                    {
+                                        failureStage = "movepath-no-spline";
+                                        return false;
+                                    }
                                     lastMove.hazardEscapeSpline = bot->movespline->GetId();
                                     if (closestHazard->info.kind == hazard::HazardKind::SelfAuraAoe
                                         || closestHazard->info.kind == hazard::HazardKind::EnemyBuffGround)
@@ -270,7 +343,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 if (partypos::WallBehind(boss, origin.getX(), origin.getY(), origin.getZ())
                     && escape(boss)) return true;
             }
-            return escape(nullptr);
+            bool const escaped = escape(nullptr);
+            if (!escaped) traceFailure();
+            return escaped;
         }
     }
 

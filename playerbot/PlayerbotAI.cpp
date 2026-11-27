@@ -6312,6 +6312,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
+    if (!IsRealPlayer() && !dpsfsm::DungeonFrostNovaAllowed(bot, spellInfo))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_SPELL_UNAVAILABLE;
+        return false;
+    }
+
     if (healingpause::RestoresHealth(spellInfo) && ((dpsfsm::IsNonCombatRecovery(this)
             && Spell::CalculatePowerCost(spellInfo, bot) > 0)
         || healingpause::Active(this)
@@ -6551,6 +6557,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, uint8 effec
         return false;
     }
 
+    if (!IsRealPlayer() && !dpsfsm::DungeonFrostNovaAllowed(bot, spellInfo))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_SPELL_UNAVAILABLE;
+        return false;
+    }
+
     bool damage = false;
     for (int32 i = EFFECT_INDEX_0; i <= EFFECT_INDEX_2; i++)
     {
@@ -6665,6 +6677,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, uint8 
             *checkResult = SPELL_FAILED_NOT_KNOWN;
         }
 
+        return false;
+    }
+
+    if (!IsRealPlayer() && !dpsfsm::DungeonFrostNovaAllowed(bot, spellInfo))
+    {
+        if (checkResult) *checkResult = SPELL_FAILED_SPELL_UNAVAILABLE;
         return false;
     }
 

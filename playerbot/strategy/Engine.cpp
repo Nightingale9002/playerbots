@@ -6,6 +6,7 @@
 
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterAddRange.h"
+#include "playerbot/JanalaiTactics.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/BehaviorAudit.h"
 #include "Engine.h"
@@ -1222,6 +1223,20 @@ bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
         && (!(protection || emergencyFullHeal) || float(target->GetHealth()) * 100.0f / target->GetMaxHealth() <= sPlayerbotAIConfig.lowHealth);
 }
 
+static bool TankCollectionDispelDeferred(Player* bot, Unit* target)
+{
+    if (!target || !janalai::CollectingHatchlings(bot) || !sServerFacade.IsFriendlyTo(bot, target))
+        return false;
+    // The collector's GCDs establish the pack. Critical saves and removal of
+    // control retain support priority; ordinary upkeep waits for collection.
+    return target->GetHealthPercent() > sPlayerbotAIConfig.criticalHealth
+        && !target->HasAuraType(SPELL_AURA_MOD_ROOT)
+        && !target->HasAuraType(SPELL_AURA_MOD_STUN)
+        && !target->HasAuraType(SPELL_AURA_MOD_FEAR)
+        && !target->HasAuraType(SPELL_AURA_MOD_CONFUSE)
+        && !target->HasAuraType(SPELL_AURA_MOD_SILENCE);
+}
+
 bool Engine::TryBossMechanicAction(bool minimal)
 {
     struct MechanicCandidate
@@ -1344,7 +1359,8 @@ bool Engine::TryBossMechanicAction(bool minimal)
                 return false;
 
             Unit* const actionTarget = action->GetTarget();
-            if (ai::dpsfsm::HasPendingEmergencyHeal(ai))
+            if (ai::dpsfsm::HasPendingEmergencyHeal(ai)
+                || TankCollectionDispelDeferred(ai->GetBot(), actionTarget))
                 if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
                     if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
                         for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)

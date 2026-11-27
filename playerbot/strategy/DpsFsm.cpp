@@ -9133,9 +9133,17 @@ namespace ai
         return true;
     }
 
+    bool DungeonFrostNovaAllowed(Player* bot, SpellEntry const* spell)
+    {
+        // Native IsDungeon includes raids. Apply to every rank before manual
+        // opening or emergency exceptions, while leaving outdoor control intact.
+        return !bot || !spell || !bot->GetMap() || !bot->GetMap()->IsDungeon()
+            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 122;
+    }
+
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
-        if (!spell) return false;
+        if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (bot->getClass() == CLASS_MAGE && bot->GetPlayerbotAI()
             && spell->Id == SpellId(bot->GetPlayerbotAI(), bot, Mem(bot->GetGUIDLow()), "frost nova", false)
@@ -9159,7 +9167,7 @@ namespace ai
 
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)
     {
-        return FsmAreaCanAffect(bot, spell, x, y, z);
+        return DungeonFrostNovaAllowed(bot, spell) && FsmAreaCanAffect(bot, spell, x, y, z);
     }
 
     // [2026-11-01 站长口径] "目标预期存活"的简化估计（DoT 判据的输入）：

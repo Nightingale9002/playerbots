@@ -171,6 +171,7 @@ namespace akilzon {constexpr uint32 Eagle=24858,SeedExplosion=27285;bool Opening
 namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(Unit*){return false;}bool ActiveInstance(Player*){return false;}
  bool DamageTargetCollected(Player*,Unit*){return true;}
  struct Tanks{Player* main=nullptr;};Tanks AssignTanks(Player*){return {};}}
+namespace dpsfsm {bool DungeonFrostNovaAllowed(Player*,SpellEntry const*){return true;}}
 namespace kargath {bool AllowsTarget(Player*,Unit*){return true;}}
 namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){return true;}}
 namespace wizardofoz {bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}

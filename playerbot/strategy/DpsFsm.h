@@ -73,6 +73,7 @@ namespace ai
         bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester);
         bool PartyInCombat(Player* bot, bool includeVictim = true);
         void CancelCombatPush(PlayerbotAI* ai);
+        bool DungeonFrostNovaAllowed(Player* bot, SpellEntry const* spell);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z);
 
