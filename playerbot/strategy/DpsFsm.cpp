@@ -11,6 +11,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/MeleeTargetEscape.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/TankSplit.h"      // [2026-11-20 站长口径·双坦分流]
 #include "playerbot/TankPullPolicy.h"
@@ -40,6 +41,9 @@
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
 #include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/strategy/RaidDebuffPolicy.h"
+#include "AI/ScriptDevAI/base/CombatAI.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/CuratorActions.h"
 #include "playerbot/CreatureThreatRules.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
@@ -444,6 +448,11 @@ namespace
         int wlCurseTries = 0;
         int drFormFails = 0;   // [2026-11-02] 鸟德枭兽形态连续失败次数（>=3 放弃形态）
         uint32 wlCurseSkipUntil = 0;
+        ObjectGuid wlCurseTarget;
+        uint32 wlCurseSpell = 0;
+        ObjectGuid rogueExposeTarget;
+        bool rogueExposeSaving = false;
+        int rogueExposeRemain = 0;
         // [2026-11-01 站长口径] 牧师·暗影（mode=5，**GCD 时间轮**）专用：
         //   spBeat / spBeatAt —— 拍钟：`spBeat` 是"现在是第几拍"，`spBeatAt` 是**下一拍开始**的毫秒时刻。
         //                        一拍 = 一个 GCD(1.5s)；引导技（精神鞭笞 3s）额外再吃一拍。
@@ -4802,7 +4811,7 @@ namespace
                 char const* finisher = mutilate ? "envenom" : "eviscerate";
                 int const builderCost = SpellCost(ai, m, builder);
                 int const finisherCost = SpellCost(ai, m, finisher);
-                int const sndCp = int(TP(m, "snd_cp", 4.0));      // 切割要几星
+                int const sndCp = int(TP(m, "snd_cp", m->spec == Spec::Combat ? 3.0 : 4.0));      // 切割要几星
                 int const finCp = int(TP(m, "fin_cp", 5.0));      // 终结技要几星
                 int const evisEnergy = int(TP(m, "fin_energy", 45.0));  // 放终结技前至少留这么多能量
 
@@ -6596,7 +6605,8 @@ namespace ai
         if (!s.target)                                     return State::Idle;
 
         // [2026-10-31 站长口径] 先保命：血太低先撤（风筝），不做"站桩换血"
-        if (s.selfHp < float(TP(m, "flee_hp", 30.0)) && !vexallus::OverloadBoss(s.bot))
+        if (s.selfHp < float(TP(m, "flee_hp", 30.0)) && !vexallus::OverloadBoss(s.bot)
+            && fleerules::HasDanger(s.bot, s.target))
             return State::Flee;
 
         if (s.power < float(TP(m, "recover_enter", 8.0)))  return State::Recover;
@@ -8537,6 +8547,111 @@ namespace ai
     // Maintain 动作表（顺序，命中即停）：
     //   ① 切割（剩余 < snd_refresh 且星够 snd_cp）→ ② 满星且能量 >= fin_energy 放终结技
     //   → ③ 满星但能量不够 ⇒ Hold（等能量、不攒星）→ ④ 攒星：刺杀毁伤 / 其他邪恶攻击。
+    bool RaidDebuffTarget(Player* bot, Unit* target);
+
+    int32 RogueFivePointExpose(Player* player, Unit* target, SpellEntry const* spell)
+    {
+        int const combo = player->GetComboTargetGuid() == target->GetObjectGuid() ? player->GetComboPoints() : 0;
+        int32 const base = spell->CalculateSimpleValue(EFFECT_INDEX_0)
+            + int32(spell->EffectPointsPerComboPoint[EFFECT_INDEX_0] * (5 - combo));
+        return player->CalculateSpellEffectValue(target, spell, EFFECT_INDEX_0, &base, true, false);
+    }
+
+    int RogueExposeLeadMs(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        int const combo = bot->GetComboTargetGuid() == target->GetObjectGuid() ? bot->GetComboPoints() : 0;
+        int const needed = std::max(0, 5 - combo);
+        int lead = 3000;
+        for (char const* name : {"sinister strike", "mutilate"})
+        {
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+            if (!spell) continue;
+            int points = 0;
+            for (int effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                if (spell->Effect[effect] == SPELL_EFFECT_ADD_COMBO_POINTS)
+                    points += std::max(0, spell->CalculateSimpleValue(SpellEffectIndex(effect)));
+            if (!points) points = 1; // Triggered builders can hide their combo-point effect.
+            int const casts = (needed + points - 1) / points;
+            int const deficit = std::max(0, casts * SpellCost(ai, m, name)
+                + SpellCost(ai, m, "expose armor") - int(bot->GetPower(POWER_ENERGY)));
+            // Rogues regenerate 20 energy per 2s. Reserve an extra energy tick
+            // and two seconds for decision timing, in addition to builder GCDs.
+            lead = std::max(lead, std::max(deficit * 100 + 4000, casts * 1000 + 3000));
+        }
+        return lead;
+    }
+
+    bool RogueExposeDue(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        uint32 const id = SpellId(ai, ai->GetBot(), m, "expose armor", false);
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!spell) return false;
+        int32 const required = RogueFivePointExpose(ai->GetBot(), target, spell);
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
+        for (auto const& item : target->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder* holder = item.second;
+            uint32 const otherFirst = sSpellMgr.GetFirstSpellInChain(holder->GetId());
+            if ((otherFirst ? otherFirst : holder->GetId()) != (first ? first : id)) continue;
+            Aura* aura = holder->GetAuraByEffectIndex(EFFECT_INDEX_0);
+            if (aura && aura->GetModifier()->m_amount <= required
+                && (holder->GetAuraDuration() < 0 || holder->GetAuraDuration() > 3000)) return false;
+        }
+        return true;
+    }
+
+    bool RogueExposeDuty(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        if (!RaidDebuffTarget(bot, target)) return false;
+        Player* selected = nullptr;
+        int32 required = 0;
+        auto consider = [&](Player* player)
+        {
+            if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsBeingTeleported()
+                || !player->IsInMap(target) || player->getClass() != CLASS_ROGUE || !player->GetPlayerbotAI()
+                || player->GetVictim() != target || !player->CanReachWithMeleeAttack(target)) return;
+            BotMem* memory = player == bot ? m : Mem(player->GetGUIDLow());
+            uint32 const id = SpellId(player->GetPlayerbotAI(), player, memory, "expose armor", false);
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+            if (!spell) return;
+            int32 const amount = RogueFivePointExpose(player, target, spell);
+            if (amount < required || (amount == required && selected && player->GetObjectGuid() < selected->GetObjectGuid()))
+            { selected = player; required = amount; }
+        };
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next()) consider(ref->getSource());
+        else consider(bot);
+        if (m->rogueExposeTarget != target->GetObjectGuid() || selected != bot)
+        {
+            m->rogueExposeTarget = target->GetObjectGuid();
+            m->rogueExposeSaving = false;
+            m->rogueExposeRemain = 0;
+        }
+        if (!selected || selected != bot) return false;
+        int remaining = 0;
+        uint32 const id = SpellId(ai, bot, m, "expose armor", false);
+        if (!id) return false;
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
+        for (auto const& item : target->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder* holder = item.second;
+            uint32 const otherFirst = sSpellMgr.GetFirstSpellInChain(holder->GetId());
+            if ((otherFirst ? otherFirst : holder->GetId()) != (first ? first : id)) continue;
+            Aura* aura = holder->GetAuraByEffectIndex(EFFECT_INDEX_0);
+            if (aura && aura->GetModifier()->m_amount <= required)
+                remaining = std::max(remaining, holder->GetAuraDuration() < 0 ? 999999 : holder->GetAuraDuration());
+        }
+        // Once saving starts it survives the shrinking estimate as points and
+        // energy accumulate. A teammate's fresh application releases that hold.
+        if (remaining > m->rogueExposeRemain + 1000) m->rogueExposeSaving = false;
+        m->rogueExposeRemain = remaining;
+        if (remaining <= RogueExposeLeadMs(ai, m, target)) m->rogueExposeSaving = true;
+        return m->rogueExposeSaving;
+    }
+
     ai::dpsfsm::TickResult TickRogueMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8545,13 +8660,36 @@ namespace ai
         int const finCp = std::max(1, std::min(5, int(TP(m, "fin_cp", 5.0))));
         int const finCost = SpellCost(ai, m, assassination ? "envenom" : "eviscerate");
         int const finEnergy = std::max(finCost, int(TP(m, "fin_energy", double(finCost))));
-        bool const dumpCombo = s.targetHp <= float(TP(m, "fin_dump_hp", 25.0))
+        bool const dumpCombo = m->spec != Spec::Combat && s.targetHp <= float(TP(m, "fin_dump_hp", 25.0))
             && s.combo >= std::max(1, int(TP(m, "fin_dump_cp", 2.0)));
 
         // ① 切割常驻：单位目标必须是**当前敌人** —— 核心对连击点法术要求
         //   unitTarget == GetComboTargetGuid()，对自己放会判 NO_COMBO_POINTS(73)（legacy 实测切割整场 0 次）。
+        // The assigned rogue saves every point for the real five-point debuff.
+        // Slice and Dice and low-health finishers must not spend those points.
+        if (RogueExposeDuty(ai, m, s.target))
+        {
+            if (s.combo == 5 && s.bot->GetComboPoints() == 5
+                && s.bot->GetComboTargetGuid() == s.target->GetObjectGuid())
+            {
+                if (!RogueExposeDue(ai, m, s.target)) return HoldWait(m, "expose-armor-refresh-wait");
+                int const cost = SpellCost(ai, m, "expose armor");
+                if (s.energy >= cost && TryCast(ai, m, s, "expose armor", nullptr))
+                {
+                    m->rogueExposeSaving = false;
+                    return TickResult::Acted;
+                }
+                return HoldWait(m, "expose-armor-energy-wait");
+            }
+            if (assassination ? CastFirst(ai, m, s, { "mutilate", "sinister strike" })
+                              : CastFirst(ai, m, s, { "sinister strike" }))
+                return TickResult::Acted;
+            return HoldWait(m, "expose-armor-combo-wait");
+        }
+
+        // Combat uses three points for Slice and Dice, five for damage finishers.
         int const sndRefreshMs = int(TP(m, "snd_refresh", 3.0) * 1000.0);
-        int const sndCp = int(TP(m, "snd_cp", 4.0));
+        int const sndCp = int(TP(m, "snd_cp", m->spec == Spec::Combat ? 3.0 : 4.0));
         if (!dumpCombo && TryTable(ai, m, s, {
                 { "slice and dice", nullptr, nullptr, sndRefreshMs, nullptr, sndCp, 0 } }))
             return TickResult::Acted;
@@ -9291,24 +9429,194 @@ namespace ai
     // [2026-11-01 实测修正] 诅咒位：用 TargetAuraRemain（任意 rank）判"有没有"，
     //   旧的 `AuraStacks()==0` 在"挂上了但读不到层数"时会每 tick 重放诅咒。
     //   另加保护：连续 2 次放出去仍读不到 ⇒ 退避 30 秒，避免整场空转。
+    // A world-boss rank is distinct from an ordinary level-73 elite. The core
+    // reports a world boss's effective level relative to this attacking player.
+    bool RaidDebuffTarget(Player* bot, Unit* target)
+    {
+        return bot && target && target->GetTypeId() == TYPEID_UNIT
+            && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && static_cast<Creature*>(target)->IsWorldBoss()
+            && target->GetLevelForTarget(bot) == 73
+            && (!target->GetMap()->IsDungeon() || target->GetMap()->IsRaid());
+    }
+
+    std::vector<ai::raiddebuff::Curse> RaidCurseAuras(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        std::vector<ai::raiddebuff::Curse> curses;
+        for (int slot = 0; slot < ai::raiddebuff::CurseCount; ++slot)
+        {
+            uint32 const id = SpellId(ai, ai->GetBot(), m, ai::raiddebuff::CurseName(slot), false);
+            if (!id) continue;
+            uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
+            for (auto const& item : target->GetSpellAuraHolderMap())
+            {
+                SpellAuraHolder* holder = item.second;
+                uint32 const otherFirst = sSpellMgr.GetFirstSpellInChain(holder->GetId());
+                if ((otherFirst ? otherFirst : holder->GetId()) != (first ? first : id)) continue;
+                int const remain = holder->GetAuraDuration();
+                if (remain != 0)
+                    curses.push_back({slot, holder->GetCasterGuid().GetRawValue(), remain < 0 ? 999999 : remain});
+            }
+        }
+        return curses;
+    }
+
+    std::vector<ai::raiddebuff::Warlock> RaidWarlocks(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        std::vector<ai::raiddebuff::Warlock> members;
+        auto add = [&](Player* player)
+        {
+            if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsBeingTeleported()
+                || !player->IsInMap(target) || player->getClass() != CLASS_WARLOCK
+                || !player->GetPlayerbotAI()) return;
+            bool const involved = player->GetVictim() == target
+                || target->getThreatManager().getThreat(player) > 0
+                || (player->IsInCombat() && player->IsWithinDistInMap(target, sPlayerbotAIConfig.sightDistance));
+            bool ownsCurse = false;
+            for (auto const& item : target->GetSpellAuraHolderMap())
+                if (item.second->GetCasterGuid() == player->GetObjectGuid()) ownsCurse = true;
+            if (!involved && !ownsCurse) return;
+            unsigned known = 0;
+            BotMem* memory = player == ai->GetBot() ? m : Mem(player->GetGUIDLow());
+            for (int slot = 0; slot < ai::raiddebuff::CurseCount; ++slot)
+                if (SpellId(player->GetPlayerbotAI(), player, memory, ai::raiddebuff::CurseName(slot), false))
+                    known |= 1u << slot;
+            members.push_back({player->GetObjectGuid().GetRawValue(), known});
+        };
+        if (Group* group = ai->GetBot()->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next()) add(ref->getSource());
+        else add(ai->GetBot());
+        return members;
+    }
+
+    // Read the native flare timer and actual power cost; never infer a cycle
+    // from the bot's first target acquisition (which can happen mid-fight).
+    bool CuratorDoomWindow(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        if (!target || target->GetMapId() != 532 || target->GetEntry() != 15691
+            || ai::bossburst::Evocation(target) || target->HasAura(30403)) return false;
+        auto* combat = dynamic_cast<CombatAI*>(static_cast<Creature*>(target)->AI());
+        uint32 remaining = 0;
+        if (!combat || !combat->GetCombatActionRemaining(CURATOR_ACTION_FLARE, remaining)) return false;
+        uint32 cost = 0;
+        for (uint32 id : {30236u, 30239u, 30240u, 30241u})
+        {
+            SpellEntry const* flare = sServerFacade.LookupSpellInfo(id);
+            if (!flare) return false;
+            uint32 const thisCost = Spell::CalculatePowerCost(flare, target);
+            if (!thisCost || (cost && cost != thisCost)) return false;
+            cost = thisCost;
+        }
+        uint32 const flares = std::max(1u, target->GetPower(POWER_MANA) / cost);
+        uint32 const until = remaining + (flares - 1) * 11000u;
+        uint32 const doomId = SpellId(ai, ai->GetBot(), m, "curse of doom", false);
+        SpellEntry const* doom = sServerFacade.LookupSpellInfo(doomId);
+        SpellEntry const* evocation = sServerFacade.LookupSpellInfo(30254);
+        return doom && evocation && ai::raiddebuff::DoomWindow(until,
+            GetSpellDuration(evocation), GetSpellDuration(doom));
+    }
+
+    int RaidWarlockCurse(PlayerbotAI* ai, BotMem* m, Unit* target)
+    {
+        using namespace ai::raiddebuff;
+        auto curses = RaidCurseAuras(ai, m, target);
+        auto members = RaidWarlocks(ai, m, target);
+        bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
+        bool doomUp = false;
+        if (curator)
+            for (Curse const& curse : curses)
+                if (curse.slot == Doom)
+                {
+                    doomUp = true;
+                    // Keep a scheduled Doom until it detonates, including the
+                    // solo warlock that temporarily gave up Elements to cast it.
+                    members.erase(std::remove_if(members.begin(), members.end(), [&](Warlock const& w)
+                        { return w.guid == curse.caster; }), members.end());
+                }
+        auto const plan = Assign(members, curses);
+        uint64 const self = ai->GetBot()->GetObjectGuid().GetRawValue();
+        int assigned = -1;
+        for (Assignment const& duty : plan) if (duty.guid == self) assigned = duty.slot;
+        if (curator && !doomUp && CuratorDoomWindow(ai, m, target))
+        {
+            uint64 executor = 0;
+            for (Assignment const& duty : plan) if (duty.slot == Doom) executor = duty.guid;
+            if (!executor)
+                for (Warlock const& w : members)
+                    if (w.known & (1u << Doom)) executor = std::max(executor, w.guid);
+            if (executor == self) return Doom;
+        }
+        // During the rest of Curator's cycle reserve Doom for the timed cast.
+        return curator && assigned == Doom ? -1 : assigned;
+    }
+
+    bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
+    {
+        for (ai::raiddebuff::Curse const& curse : RaidCurseAuras(ai, m, target))
+            if (curse.slot == slot && curse.remaining >
+                ((slot == ai::raiddebuff::Doom || slot == ai::raiddebuff::Agony) ? 0 : 1500))
+                return false;
+        return true;
+    }
+
+    bool TryCuratorTimedDoom(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (s.bot->GetMapId() != 532 || !s.bot->IsInCombat()) return false;
+        auto& store = s.bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* boss = it->second;
+            if (!boss || boss->GetEntry() != 15691 || !boss->IsAlive() || !boss->IsInCombat()
+                || !RaidDebuffTarget(s.bot, boss) || !partypos::EngagedByParty(s.bot, boss)
+                || RaidWarlockCurse(ai, m, boss) != ai::raiddebuff::Doom
+                || !RaidCurseDue(ai, m, boss, ai::raiddebuff::Doom)) continue;
+            // The current damage target can be a flare; cast on the boss without
+            // changing that target or interrupting an existing cast/channel.
+            return TryCast(ai, m, s, "curse of doom", boss);
+        }
+        return false;
+    }
+
     bool WarlockCurseTick(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.target)
             return false;
+        char const* curse = "curse of the elements";
+        bool const coordinated = RaidDebuffTarget(s.bot, s.target);
+        if (coordinated)
+        {
+            int const slot = RaidWarlockCurse(ai, m, s.target);
+            if (slot < 0) return false;
+            if (!RaidCurseDue(ai, m, s.target, slot))
+            {
+                m->wlCurseTries = 0;
+                m->wlCurseSkipUntil = 0;
+                return false;
+            }
+            curse = ai::raiddebuff::CurseName(slot);
+        }
+        uint32 const id = SpellId(ai, s.bot, m, curse, false);
+        if (m->wlCurseTarget != s.target->GetObjectGuid() || m->wlCurseSpell != id)
+        {
+            m->wlCurseTarget = s.target->GetObjectGuid();
+            m->wlCurseSpell = id;
+            m->wlCurseTries = 0;
+            m->wlCurseSkipUntil = 0;
+        }
         uint32 const nowMs = WorldTimer::getMSTime();
         if (m->wlCurseSkipUntil && nowMs < m->wlCurseSkipUntil)
             return false;
-        bool const cursed =
+        bool const cursed = !coordinated && (
             TargetAuraRemain(ai, s.bot, m, "curse of the elements", s.target) > 0 ||
             TargetAuraRemain(ai, s.bot, m, "curse of shadows", s.target) > 0 ||
             TargetAuraRemain(ai, s.bot, m, "curse of agony", s.target) > 0 ||
-            TargetAuraRemain(ai, s.bot, m, "curse of doom", s.target) > 0;
+            TargetAuraRemain(ai, s.bot, m, "curse of doom", s.target) > 0);
         if (cursed)
         {
             m->wlCurseTries = 0;
             return false;
         }
-        if (!TryCast(ai, m, s, "curse of the elements", nullptr))
+        if (!TryCast(ai, m, s, curse, nullptr))
             return false;
         if (++m->wlCurseTries >= 2)
         {
@@ -9510,6 +9818,10 @@ namespace ai
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
             && TryCastSelf(ai, m, s, "life tap"))
+            return TickResult::Acted;
+
+        if (TryCuratorTimedDoom(ai, m, s)
+            || (RaidDebuffTarget(s.bot, s.target) && WarlockCurseTick(ai, m, s)))
             return TickResult::Acted;
 
         ThreatLevel const threat = EvalThreat(m, s);
@@ -16812,14 +17124,14 @@ namespace ai
             {
                 Unit* enemy = ai->GetUnit(guid);
                 return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
-                    || tanksplit::HasSecuredMob(*enemy, *holder, tanksplit::ThreatLead(*enemy, *holder));
+                    || enemy->GetVictim() == holder;
             });
             if (tankpull::Released(remaining, secured))
             {
                 plan.handoff = false;
                 tanksplit::SetPullPlan(bot, plan);
-                sLog.outError("[TANK-PULL] puller=%u holder=%u phase=released minimumLead=%.0f",
-                    puller->GetGUIDLow(), holder->GetGUIDLow(), tanksplit::kMinimumThreatLead);
+                sLog.outError("[TANK-PULL] puller=%u holder=%u phase=released reason=current-victim",
+                    puller->GetGUIDLow(), holder->GetGUIDLow());
             }
             else
             {
@@ -17189,7 +17501,7 @@ namespace ai
             {
                 Unit* old = ai->GetUnit(guid);
                 return old && old->IsAlive() && old->IsInWorld() && old->IsInMap(bot)
-                    && !tanksplit::HasSecuredMob(*old, *bot, tanksplit::ThreatLead(*old, *bot));
+                    && old->GetVictim() != bot;
             });
         // Pausing must not forget enemies picked up during an earlier step.
         auto pause = [&]()
@@ -17232,8 +17544,8 @@ namespace ai
             target->GetObjectGuid()) != state.combatPushHeld.end();
         Unit* approaching = wasHeld ? nullptr : target;
         bool const heldThreatStable = !unsecuredHeld
-            && tankcarry::ThreatSecured(bot, state.combatPushCarry.threatBaseline)
-            && tankcarry::ThreatSecured(bot, tankcarry::CollectThreat(bot, approaching));
+            && tankcarry::ThreatSecured(bot, state.combatPushCarry.threatBaseline, false)
+            && tankcarry::ThreatSecured(bot, tankcarry::CollectThreat(bot, approaching), false);
         if (!heldThreatStable)
         {
             pause();
@@ -17242,13 +17554,13 @@ namespace ai
             if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
             {
                 state.combatPushLogAt = now ? now : 1;
-                sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=wait reason=held-threat dist=%.2f minimumLead=%.0f",
-                    bot->GetGUIDLow(), target->GetGUIDLow(), bot->GetDistance(target), tanksplit::kMinimumThreatLead);
+                sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=wait reason=held-victim dist=%.2f",
+                    bot->GetGUIDLow(), target->GetGUIDLow(), bot->GetDistance(target));
             }
             return false;
         }
         tankcarry::Progress const progress = tankcarry::Poll(bot, state.combatPushCarry,
-            MovementOwner::ManualPull, TankThreatSequence(bot), approaching);
+            MovementOwner::ManualPull, TankThreatSequence(bot), approaching, false);
         if (!motion.CanChangeMovement()) return false;
         motion.ReserveBotMovement(MovementOwner::ManualPull);
         if (progress != tankcarry::Progress::Ready) return false;
@@ -17265,7 +17577,7 @@ namespace ai
         if (needPrep) return false;
         path = tankcarry::ShortPrefix(path);
         if (!tankcarry::Launch(bot, path, bot->GetVictim(), MovementOwner::ManualPull,
-            state.combatPushCarry, TankThreatSequence(bot), approaching)) return false;
+            state.combatPushCarry, TankThreatSequence(bot), approaching, false)) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
         {
@@ -22750,7 +23062,7 @@ namespace ai
             if (observed) return true;
             if (Unit* target = CombatPushTarget(ai)) // expire/cancel and observe preemption before early returns
                 tankcarry::Poll(bot, dungeonroute::StateOf(bot).combatPushCarry,
-                    MovementOwner::ManualPull, TankThreatSequence(bot), target);
+                    MovementOwner::ManualPull, TankThreatSequence(bot), target, false);
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
             bool const playerPullMovement = PlayerPullMovement(ai);
             if (playerPullMovement)
@@ -23913,3 +24225,15 @@ namespace ai
     }
     }
 }
+
+namespace ai { namespace raiddebuff {
+    bool AllowsAutomaticCurse(Player* bot, Unit* target, char const* name)
+    {
+        if (!dpsfsm::RaidDebuffTarget(bot, target)) return true;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai) return true;
+        BotMem* memory = Mem(bot->GetGUIDLow());
+        int const slot = dpsfsm::RaidWarlockCurse(ai, memory, target);
+        return slot >= 0 && std::string(name) == CurseName(slot) && dpsfsm::RaidCurseDue(ai, memory, target, slot);
+    }
+} }

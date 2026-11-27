@@ -1176,6 +1176,85 @@ BotSpecialization const* GearSpecialization(Player* bot)
     return nullptr;
 }
 
+namespace
+{
+    bool SyncRogueExposeTalents(Player* bot, std::string& error, bool& changed)
+    {
+        changed = false;
+        if (bot->getClass() != CLASS_ROGUE || bot->HasSpell(14169)) return true;
+        if (!bot->IsInWorld() || !bot->FindMap())
+        { error = "盗贼强化破甲同步等待角色进入地图"; return false; }
+
+        uint32 const stored = sRandomPlayerbotMgr.GetValue(bot, "specNo");
+        TalentPath const* path = nullptr;
+        for (auto const& candidate : sPlayerbotAIConfig.classSpecs[CLASS_ROGUE].talentPath)
+            if (stored && candidate.id == int(stored - 1)) { path = &candidate; break; }
+        if (!path || path->talentSpec.empty())
+        { error = "盗贼强化破甲同步缺少原天赋模板编号，保留现有天赋"; return false; }
+
+        TalentSpec const* selected = nullptr;
+        for (auto const& candidate : path->talentSpec)
+            if (!selected || candidate.points > selected->points) selected = &candidate;
+        TalentSpec desired = *selected;
+        desired.CropTalents(bot);
+        desired.points = 0;
+        for (auto const& entry : desired.talents)
+            desired.points += entry.rank;
+        std::ostringstream details;
+        if (desired.points != bot->CalculateTalentsPoints() || !desired.CheckTalents(bot, &details))
+        { error = "盗贼原天赋模板未完整配置强化破甲：" + details.str(); return false; }
+        bool improvedExpose = false;
+        for (auto const& entry : desired.talents)
+            if (entry.rank > 0 && entry.talentInfo->RankID[entry.rank - 1] == 14169) improvedExpose = true;
+        if (!improvedExpose)
+        { error = "盗贼原天赋模板未完整配置强化破甲"; return false; }
+
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        TalentSpec const original(bot);
+        PlayerSpellMap const originalSpells = bot->GetSpellMap();
+        uint32 const oldHealth = bot->GetHealth();
+        std::array<uint32, MAX_POWERS> oldPowers{};
+        for (uint8 power = 0; power < MAX_POWERS; ++power) oldPowers[power] = bot->GetPower(Powers(power));
+        SetExactTalents(bot, desired);
+        bool const okay = SameTalents(bot, desired) && bot->HasSpell(14169);
+        if (!okay)
+        {
+            std::vector<uint32> remove;
+            for (auto const& spell : bot->GetSpellMap())
+                if (spell.second.state != PLAYERSPELL_REMOVED && (!originalSpells.count(spell.first)
+                    || originalSpells.at(spell.first).state == PLAYERSPELL_REMOVED)) remove.push_back(spell.first);
+            for (uint32 id : remove) bot->removeSpell(id, false, false);
+            SetExactTalents(bot, original);
+            for (auto const& spell : originalSpells)
+                if (spell.second.state != PLAYERSPELL_REMOVED)
+                    bot->addSpell(spell.first, spell.second.active, false, spell.second.dependent, spell.second.disabled);
+            error = "盗贼强化破甲同步校验失败，已恢复原天赋";
+            if (!SameTalents(bot, original))
+            {
+                sRandomPlayerbotMgr.SetValue(bot, "specQuarantine", 1);
+                ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_ALL);
+                ai->SetActionDuration(60000);
+                error = "盗贼强化破甲同步恢复校验失败，角色已隔离";
+            }
+        }
+        ai->UpdateTalentSpec();
+        ai::dpsfsm::InvalidateSpecialization(bot->GetGUIDLow());
+        bot->UpdateAllStats();
+        bot->SetHealth(std::min(oldHealth, bot->GetMaxHealth()));
+        for (uint8 power = 0; power < MAX_POWERS; ++power)
+            bot->SetPower(Powers(power), std::min(oldPowers[power], bot->GetMaxPower(Powers(power))));
+        if (!okay) return false;
+
+        // Keep the original path number, equipment and strategies. Only refresh
+        // its exact talent allocation and persisted link after verification.
+        sRandomPlayerbotMgr.SetValue(bot, "specLink", 1, desired.GetTalentLink());
+        TalentSpec::SetPublicNote(bot);
+        bot->SaveToDB();
+        changed = true;
+        return true;
+    }
+}
+
 bool UpdateFixedBotGear(Player* bot, std::string& error)
 {
     error.clear();
@@ -1183,6 +1262,8 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() || bot->IsBeingTeleported() ||
         bot->IsNonMeleeSpellCasted(false) || sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
     { error = "固定换装需存活、脱战且未施法/传送"; return false; }
+    bool talentsChanged = false;
+    if (!SyncRogueExposeTalents(bot, error, talentsChanged)) return false;
     BotSpecialization const* spec = GearSpecialization(bot);
     if (!spec) { error = "无法确定固定装备专精"; return false; }
     uint8 const phase = FixedBotGearPhase(bot);
@@ -1208,7 +1289,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
             bot->SaveToDB();
         if (replanMeta)
             sRandomPlayerbotMgr.SetValue(bot, "metaGemColorsPlanned", 1, "", INT32_MAX);
-        return changed;
+        return changed || talentsChanged;
     }
     SpecializationTransaction transaction(bot,*spec,weight,"");
     return transaction.RunGear(error);

@@ -2,6 +2,7 @@
 #include "playerbot/strategy/Trigger.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/strategy/generic/CombatStrategy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/Formations.h"
@@ -21,6 +22,7 @@ namespace ai
                 ai->HasStrategy("wander", BotState::BOT_STATE_COMBAT))
                         return false; 
             Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
+            target = fleerules::Source(bot, target);
             if (target)
             {
                 const bool canMove = !PossibleAttackTargetsValue::HasBreakableCC(target, bot) && !PossibleAttackTargetsValue::HasUnBreakableCC(target, bot);

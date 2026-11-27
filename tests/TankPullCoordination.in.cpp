@@ -165,8 +165,8 @@ int main()
     check(dpsfsm::TryHandoffTaunt(&palAI,&memory,snapshot,TankKind::PaladinProt,&old[0])&&castTarget==&war,"righteous defense targets the friendly tank");
     tick(warAI);check(starts==0&&tanksplit::GetPullPlan(&war).handoff,"accepted taunt without victim transfer cannot release");
     held(old[0],pal);tick(warAI);check(starts==0,"partial transfer cannot release");
-    held(old[2],pal);old[2].lead=999;tick(warAI);check(starts==0,"transferred pack below threat lead waits");
-    old[2].lead=1000;tick(warAI);check(starts==2&&!tanksplit::GetPullPlan(&war).handoff,"whole secured pack releases warrior");
+    held(old[2],pal);old[2].lead=1;tick(warAI);
+    check(starts==2&&!tanksplit::GetPullPlan(&war).handoff,"whole pack targeting assigned recipient releases warrior without absolute threat lead");
     check(tanksplit::PullOwner(&war,&old[0])==&pal&&tanksplit::PullOwner(&war,&next)==&war,"ownership reserves old and new waves separately");
     check(!tanksplit::Decide(&war,&old[0]).take,"freed tank cannot automatically steal its old pack back");
     check(!tanksplit::Decide(&pal,&next).take,"receiver cannot steal the puller's new target");

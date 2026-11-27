@@ -9,8 +9,9 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path)
+parser.add_argument('--module', type=Path, help='Explicit module source for a temporary fixture copy')
 args = parser.parse_args()
-module = Path(__file__).resolve().parents[1]
+module = args.module or Path(__file__).resolve().parents[1]
 core = module.parents[2]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='melee-target-escape-'))
 out.mkdir(parents=True, exist_ok=True)
@@ -35,6 +36,8 @@ emergency_entry = extract(fsm_source, '    bool TickEmergencyInstants(PlayerbotA
 working_position = extract(fsm_source, '    static bool CorrectHealerWorkingPosition(')
 production = '\n'.join(line for line in header.read_text().splitlines()
                        if not line.startswith(('#include', '#pragma')))
+flee_policy = '\n'.join(line for line in (module/'playerbot/FleeTargetPolicy.h').read_text().splitlines()
+                       if not line.startswith(('#include', '#pragma')))
 state = '\n'.join(line for line in (module/'playerbot/BotMovementState.h').read_text().splitlines()
                   if not line.startswith(('#include', '#pragma')))
 stub = r'''
@@ -47,23 +50,35 @@ stub = r'''
 #include <list>
 #include <functional>
 #include <utility>
+#include <string>
+#include <map>
+#include <ctime>
 using uint32=uint32_t;
+struct ObjectGuid { uint32 id=0; void Clear(){id=0;} };
+struct LastMovement { uint32 aiFleeSpline=0; ObjectGuid aiFleeTarget; time_t lastFlee=0; };
+struct Context {
+    LastMovement movement;
+    template<class T> struct Value {LastMovement* data; T Get(){return *data;}};
+    template<class T> Value<T>* GetValue(char const*){static Value<T> value;value.data=&movement;return &value;}
+};
 namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default;
 Vector3(float a,float b,float c):x(a),y(b),z(c) {} }; }
 '''
 stub += '#include "' + (core/'src/game/MotionGenerators/MovementOwnership.h').as_posix() + '"\n'
+stub += '#include "' + (module/'playerbot/TargetRulePolicy.h').as_posix() + '"\n'
 stub += state
 stub += r'''
 constexpr int FORCED_MOVEMENT_RUN=1;
 struct Map {};
 struct Unit {
     float x=0,y=0,z=0,radius=0.5f; uint32 guid=1,map=1,instance=1;
-    bool alive=true,world=true,hostile=true,melee=true,casting=false;
+    bool alive=true,world=true,hostile=true,melee=true,casting=false,ignored=false;
     Unit* victim=nullptr;
     virtual ~Unit()=default;
     bool IsAlive() const { return alive; } bool IsInWorld() const { return world; }
     bool IsInMap(Unit* other) const { return map==other->map && instance==other->instance; }
     Unit* GetVictim() const { return victim; }
+    ObjectGuid GetObjectGuid() const {return {guid};}
     float GetPositionX() const { return x; } float GetPositionY() const { return y; } float GetPositionZ() const { return z; }
     float GetObjectBoundingRadius() const { return radius; } uint32 GetGUIDLow() const { return guid; }
     float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
@@ -85,15 +100,17 @@ public:
     bool OwnsBotMovement(MovementOwner owner) { return movement.Owns(owner); }
     bool ReserveBotMovement(MovementOwner owner) { return movement.Reserve(owner); }
     void StopOwnedBotMovement(MovementOwner owner);
+    void Clear(bool){++stops;movement.Reset();}
     void MovePath(std::vector<G3D::Vector3>& points,int,bool flying=false,bool cyclic=true);
 };
 struct Player : Unit {
-    bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false;
+    bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false,crowd=false;
     int interrupts=0; Map worldMap; Spline spline; Spline* movespline=&spline;
     Group* group=nullptr; Group* GetGroup(){return group;}
     std::set<Unit*> attackers; MotionMaster motion{this};
     bool IsBeingTeleported() const { return teleport; } bool isRealPlayer() const { return real; }
     bool HasCharmer() const { return charmed; } uint32 GetMapId() const { return map; }
+    bool IsCrowdControlled(){return crowd;} void StopMoving(){spline.finalized=true;}
     uint32 GetInstanceId() const { return instance; } Map* GetMap() { return &worldMap; }
     std::set<Unit*> const& getAttackers() const { return attackers; } MotionMaster* GetMotionMaster() { return &motion; }
     void InterruptNonMeleeSpells(bool) { ++interrupts; casting=false; }
@@ -110,6 +127,9 @@ void MotionMaster::MovePath(std::vector<G3D::Vector3>& points,int,bool flight,bo
 }
 struct PlayerbotAI {
     Player* bot; bool movable=true;
+    Context context{};
+    Context* GetAiObjectContext(){return &context;}
+    Unit* GetUnit(ObjectGuid guid){for(Unit* u:bot->attackers)if(u->guid==guid.id)return u;return nullptr;}
     Player* GetBot() { return bot; } bool CanMove() { return movable; }
     bool IsRanged(Player* p) { return p->ranged; }
     static bool IsHeal(Player* p) { return p->heal; } static bool IsTank(Player* p) { return p->tank; }
@@ -117,7 +137,9 @@ struct PlayerbotAI {
 struct Facade { bool IsHostileTo(Player*,Unit* enemy) { return enemy->hostile; } } sServerFacade;
 namespace ai {
 struct PossibleAttackTargetsValue { static bool IsMeleeAttacker(Unit* unit,bool ignore) {
-    return unit->melee && (ignore || !unit->casting); } };
+    return unit->melee && (ignore || !unit->casting); }
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* unit){return static_cast<targetpolicy::IgnoreMode>(unit->ignored?16:0);}
+};
 namespace partypos {
 bool terrain=true,mechanic=false,seat=false,los=true; float healRange=35;
 std::list<Unit*> hostiles; std::set<Unit*> engaged;
@@ -154,13 +176,14 @@ bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked
 namespace WorldTimer { uint32 getMSTime(){return 1000;} uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;} }
 struct Log { template<class... T> void outError(T...) {} } sLog;
 '''
+stub += '\n'+flee_policy+'\n'
 
 # Execute the actual UpdateAI escape branch and actual emergency admission.
 # The existing EmergencyExecutionTest.py tests the native instant executor;
 # this fixture isolates same-tick dispatch, cooldown failure and FSM ownership.
 integration = r'''
 namespace ai::dpsfsm {
-struct BotMem {uint32 hunterRangeMoveAt=0;};
+struct BotMem {uint32 hunterRangeMoveAt=0; time_t burstUntil=0,lastBurst=0;};
 bool CombatPrepActive(Player*,BotMem*,uint32){return false;}
 bool PartyInCombat(Player*,bool){return true;}
 '''+working_position+r'''
@@ -183,6 +206,48 @@ struct UpdateFixture : PlayerbotAI {
         normalRan=true;
     }
 };
+'''
+frost = extract(fsm_source, '    State EvalFrost(')
+integration += r'''
+namespace ai::dpsfsm {
+enum class State {Idle,Flee,Recover,Aoe,Burst,Approach,Burn};
+enum class ThreatLevel {Open};
+struct Snapshot {Player* bot;Unit* target;float selfHp=20,power=100;};
+double TP(BotMem*,char const*,double fallback){return fallback;}
+int AoeCount30(Snapshot&,BotMem*){return 0;} int AoEPack(BotMem*){return 3;}
+ThreatLevel EvalThreat(BotMem*,Snapshot&){return ThreatLevel::Open;}
+float RangedDistance(Snapshot&){return 10;} float MageCastRange(PlayerbotAI*,BotMem*){return 30;}
+namespace vexallus {bool OverloadBoss(Player*){return false;}}
+'''+frost+r'''
+}
+'''
+movement_source = (module/'playerbot/strategy/actions/MovementActions.cpp').read_text()
+flee_body = extract(movement_source, 'bool MovementAction::Flee(')
+flee_entry = flee_body[flee_body.index('{')+1:flee_body.index('    if (!sPlayerbotAIConfig.fleeingEnabled)')]
+flee_track_gate = next(line for line in flee_body.splitlines() if 'if (succeeded && respectFleeRules)' in line)
+integration += r'''
+namespace encounteradds {bool PolicyBoss(Player*){return false;}}
+namespace fleerules=ai::fleerules;
+struct Event {std::string source;std::string getSource(){return source;}};
+class MovementAction {
+public:
+ PlayerbotAI* ai;Player* bot;ObjectGuid currentGuid,masterGuid;
+ explicit MovementAction(PlayerbotAI* a):ai(a),bot(a->GetBot()){}
+ Player* GetMaster(){return nullptr;}
+ bool Flee(Unit* target,bool respectFleeRules=true) {
+'''+flee_entry+r'''
+  return true; // The fixture isolates actual source selection before navigation.
+ }
+ bool FinishFlee(Unit* target,bool succeeded,bool respectFleeRules,uint32 previousSpline) {
+'''+flee_track_gate+r'''
+  return succeeded;
+ }
+};
+class FleeAction:public MovementAction {public:using MovementAction::MovementAction;bool Execute(Event&);};
+class RunAwayAction:public MovementAction {public:using MovementAction::MovementAction;bool Execute(Event&);};
+#define AI_VALUE(T,name) (std::string(name)=="current target"?currentGuid:masterGuid)
+'''+extract(movement_source,'bool FleeAction::Execute(')+'\n'+extract(movement_source,'bool RunAwayAction::Execute(')+r'''
+#undef AI_VALUE
 '''
 test = r'''
 int checks=0,failures=0;
@@ -320,6 +385,44 @@ int main(){
     {Scene s;ai::dpsfsm::ownsMaintenance=true;ai::dpsfsm::ready=true;ai::dpsfsm::calls=0;
       check("existing FSM emergency admission retained",ai::dpsfsm::TickEmergencyInstants(&s.ai) && ai::dpsfsm::calls==1);}
     {ai::dpsfsm::calls=0;check("null emergency AI is harmless",!ai::dpsfsm::TickEmergencyInstants(nullptr) && !ai::dpsfsm::calls);}
+    {Scene s;s.enemy.ignored=true;check("ignored sole pursuer does not trigger melee flight",!s.tick() && !s.bot.interrupts);
+      ai::dpsfsm::Snapshot snap{&s.bot,&s.enemy};
+      check("ignored sole pursuer does not trigger low health Frost flight",
+        ai::dpsfsm::EvalFrost(&s.ai,&ai::dpsfsm::memory,snap)!=ai::dpsfsm::State::Flee);}
+    {Scene s;s.enemy.ignored=true;s.other.x=4;s.bot.attackers.insert(&s.other);
+      check("nonignored secondary pursuer still triggers melee flight",s.tick());
+      check("source selection uses nonignored secondary attacker",ai::fleerules::Source(&s.bot,&s.enemy)==&s.other);
+      ai::dpsfsm::Snapshot snap{&s.bot,&s.enemy};
+      check("mixed pursuers preserve low health Frost flight",ai::dpsfsm::EvalFrost(&s.ai,&ai::dpsfsm::memory,snap)==ai::dpsfsm::State::Flee);}
+    {Scene s;check("escape launches before ignore rule changes",s.tick());s.enemy.ignored=true;
+      check("ignore rule change releases own active melee escape",!s.tick() && s.bot.motion.stops==1 && !s.state.spline);}
+    {Scene s;s.bot.heal=true;s.bot.attackers.clear();s.enemy.victim=&s.other;s.enemy.ignored=true;
+      ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      check("ignored enemy does not trigger healer active escape",!s.tick());
+      check("ignored enemy still counts as healer working-position danger",ThreatensHealer(&s.bot,&s.enemy));}
+    {Scene s;s.bot.spline.finalized=false;ai::fleerules::Track(&s.ai,&s.enemy,0);s.enemy.ignored=true;
+      ai::fleerules::StopObsolete(&s.ai);
+      check("legacy flee stops exact recorded spline when source becomes ignored",s.bot.spline.finalized && s.bot.motion.stops==1 && !s.ai.context.movement.aiFleeSpline);}
+    {Scene s;s.bot.spline.finalized=false;ai::fleerules::Track(&s.ai,&s.enemy,0);s.enemy.ignored=true;++s.bot.spline.id;
+      ai::fleerules::StopObsolete(&s.ai);check("new mechanic spline is never stopped",!s.bot.spline.finalized && !s.bot.motion.stops);}
+    {Scene s;s.bot.spline.finalized=false;ai::fleerules::Track(&s.ai,&s.enemy,0);s.enemy.ignored=true;s.bot.crowd=true;
+      ai::fleerules::StopObsolete(&s.ai);check("native fear control never gets stopped",!s.bot.spline.finalized && !s.bot.motion.stops);}
+    {Scene s;s.bot.spline.finalized=false;ai::fleerules::Track(&s.ai,&s.enemy,0);s.enemy.ignored=true;s.bot.attackers.insert(&s.other);
+      ai::fleerules::StopObsolete(&s.ai);check("mixed pursuit retains recorded legacy flee",!s.bot.spline.finalized && !s.bot.motion.stops);}
+    {Scene s;MovementAction action(&s.ai);s.bot.spline.finalized=false;uint32 old=s.bot.spline.id;
+      check("real Flee completion accepts MoveTo wait without fabricating ownership",action.FinishFlee(&s.enemy,true,true,old) && !s.ai.context.movement.aiFleeSpline);
+      s.enemy.ignored=true;ai::fleerules::StopObsolete(&s.ai);
+      check("unchanged script spline remains active after ignored source",!s.bot.spline.finalized && !s.bot.motion.stops);
+      ++s.bot.spline.id;action.FinishFlee(&s.enemy,true,true,old);
+      check("real Flee completion records only newly submitted spline",s.ai.context.movement.aiFleeSpline==s.bot.spline.id);
+      ai::fleerules::StopObsolete(&s.ai);check("newly submitted ignored flee is stopped",s.bot.spline.finalized && s.bot.motion.stops==1);}
+    {Scene s;s.enemy.ignored=true;FleeAction flee(&s.ai);flee.currentGuid={s.enemy.guid};Event normal{"panic"};
+      check("production legacy Flee preflight rejects ignored sole pursuit",!flee.Execute(normal));
+      Event aoe{"has area debuff"};check("AvoidAoe source preserves explicit escape",flee.Execute(aoe));
+      Event script{"val::boss mechanic"};check("script source preserves explicit escape",flee.Execute(script));
+      s.bot.attackers.insert(&s.other);check("production legacy Flee preflight retains mixed pursuit",flee.Execute(normal));
+      RunAwayAction kite(&s.ai);kite.masterGuid={s.enemy.guid};Event aggro{"has aggro"};
+      check("legacy kite uses all pursuers when master/current source ignored",kite.Execute(aggro));}
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; production controller and movement ownership, explicit world/navigation stubs\n";
     return failures?1:0;
 }

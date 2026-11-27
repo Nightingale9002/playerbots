@@ -152,7 +152,10 @@ bool ReachPullAction::Execute(Event& event)
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
     float const chaseGap = std::max(0.0f, aim - target->GetCombatReach());
     uint32 const oldSpline = bot->movespline->GetId();
-    motion.MoveChase(target, chaseGap, bot->GetAngle(target));
+    // Chase expects an angle relative to the target's orientation. Zero keeps
+    // the current approach side; a world bearing can select the far side of a
+    // wall or ledge even when the near side is a valid ranged opening point.
+    motion.MoveChase(target, chaseGap, 0.0f);
     pull->RecordPlayerPullbackPath();
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)

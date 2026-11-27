@@ -74,6 +74,7 @@ public:
     bool IsFriend(Unit*unit)const{return unit&&unit->guid.v<=3;}
     uint32 GetMapId()const{return map?map->id:0;}uint32 GetInstanceId()const{return map?map->instance:0;}
     MotionMaster*GetMotionMaster(){return &motion;}void*GetTransport()const{return nullptr;}
+    PlayerbotAI*GetPlayerbotAI()const{return nullptr;}
     void UpdateSplinePosition(){}void clearUnitState(int){}float GetOrientation()const{return 0;}
     int getClass()const{return kind==TankKind::Paladin?CLASS_PALADIN:kind==TankKind::Bear?CLASS_DRUID:CLASS_WARRIOR;}
     float GetSpeed(int type)const{return type?7:4.5f;}ShapeshiftForm GetShapeshiftForm()const{return form;}
@@ -140,7 +141,8 @@ struct Logger{template<class...Args>void outError(char const*,Args...) {}}sLog;
 static bool combatPickup=true,chargeRange=false,chargeReady=true,castSucceeds=true;
 static int casts=0,stances=0,focuses=0;static std::string lastSpell;
 bool IsTankCombatPickup(PlayerbotAI*){return combatPickup;}
-enum SpellCastResult { SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE };
+enum SpellCastResult { SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE,
+    SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS };
 struct SpellEntry{};
 static SpellEntry spell;
 static bool spellAffects=true,spellAreaAllowed=true,spellPositive=false,spellChanneled=false,spellNextMelee=false;
@@ -150,6 +152,9 @@ bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEnt
 bool IsChanneledSpell(SpellEntry const*){return spellChanneled;}bool IsNextMeleeSwingSpell(SpellEntry const*){return spellNextMelee;}
 namespace ai::spelladmission{bool CanAffect(Player*,SpellEntry const*,Unit*){return spellAffects;}}
 namespace ai::bottrace{SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){return castResult;}}
+namespace ai::targetadmission{bool IsManualOpening(Player*,Player*,SpellEntry const*,Unit*){return false;}}
+namespace ai::interrupts{bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return true;}}
+namespace ai::nalorakk{bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace ai::dpsfsm {
 struct BotMem{uint32 tankThreatSequence=0;bool castThisTick=false;};static BotMem memory;
 BotMem*Mem(uint32){return &memory;}
@@ -172,7 +177,8 @@ class PullStrategy
 {
 public:
     PlayerbotAI*ai;bool playerPullback=false,acceptedPlayerPull=true;ObjectGuid manualPullTarget{9},manualPullRequester{2};
-    uint32 manualPullAt=100,manualPullSpline=0;enum class OpeningMode{Automatic,Push};OpeningMode openingMode=OpeningMode::Push;
+    uint32 manualPullAt=100,manualPullSpline=0,manualPullDiagnosticAt=0,manualPullNoticeAt=0;
+    enum class OpeningMode{Automatic,Push};OpeningMode openingMode=OpeningMode::Push;
     std::string openingSpell;ObjectGuid openingSpellTarget;
     bool playerPullbackReturning=false;struct Trail{void Clear(){}}playerPullbackTrail;
     void ClearManualPull();
@@ -236,7 +242,17 @@ int main()
     check(Movement::launches==0,"held enemy OT pauses even if no admitted urgent rescue");
     reset();start();chargeRange=true;check(tick()&&casts==1&&lastSpell=="intercept","warrior combat intercept allowed");
     reset();start();bot.kind=TankKind::Bear;bot.form=FORM_BEAR;chargeRange=true;check(tick()&&casts==1&&lastSpell=="feral charge","bear combat charge allowed");
-    reset();start();chargeRange=true;old.threat.own=999.0f;tick(false,false,false);check(casts==0&&Movement::launches==0,"unstable held threat blocks charge and ordinary first step");
+    reset();start();chargeRange=true;old.threat.own=999.0f;check(tick(false,false,false)&&casts==1,"manual merge accepts current tank victim below absolute threat lead");
+    for (TankKind kind : {TankKind::WarriorProt,TankKind::Bear,TankKind::Paladin})
+    {
+        reset();bot.kind=kind;old.threat.own=1.0f;start();tick();
+        check(Movement::launches==1,"all manual merge tank classes step with current victim and low threat lead");
+        check(!ai::tankcarry::ThreatSecured(&bot,ai::tankcarry::CollectThreat(&bot))
+            && ai::tankcarry::ThreatSecured(&bot,ai::tankcarry::CollectThreat(&bot),false),
+            "automatic carry retains strict threat lead while explicit merge permits current victim");
+        finish();old.x=bot.x;tick();ai::dpsfsm::FsmCast(&bot,"threat",&old,100,0);tick();
+        check(Movement::launches==2,"manual low-lead merge continues after its normal threat beat");
+    }
     reset();start();chargeRange=true;ai::pullback::allowed=false;check(!tick()&&casts==0&&Movement::launches==0,"unsafe path blocks charge and walk");
     reset();start();tick(false,true);check(Movement::launches==0,"prep holds walking");
     reset();start();botAi.movable=false;tick();check(Movement::launches==0,"cannot move does not launch");
@@ -309,8 +325,8 @@ int main()
     ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,false,false,&target);
 #endif
     check(Movement::launches==1&&ai::pullback::broad,"rescue during explicit carry uses the same admitted lateral route");
-    reset();target.x=13;target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);start();old.threat.own=999;tick(false,false,false);
-    check(!Movement::launches,"excluding remote destination never exempts unstable original pack");
+    reset();target.x=13;target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);start();old.victim=&friendPlayer;tick(false,false,false);
+    check(!Movement::launches,"excluding remote destination never exempts original pack attacking another player");
     reset();start();target.x=2;target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);tick(false,false,false);
     check(focuses==1&&!Movement::launches&&active(),"reached low-threat destination can receive ordinary melee threat rotation");
     reset();start();target.x=2;bot.motion.allowed=false;tick();
@@ -319,8 +335,10 @@ int main()
     check(!carry.threatBaseline.empty(),"first step captures original carried enemy");
     old.victim=&friendPlayer;tick(false,false,false);
     check(!carry.threatBaseline.empty(),"threat pause retains already-carried baseline");
-    old.victim=&bot;old.x=20;bot.attackers.erase(&old);old.threat.own=999;tick(false,false,false);
+    old.x=20;bot.attackers.erase(&old);old.threat.own=999;tick(false,false,false);
     check(Movement::launches==1,"previously carried enemy remains protected after leaving attacker set");
+    old.victim=&bot;tick(false,false,false);
+    check(Movement::launches==2,"previously carried enemy back on tank resumes despite low absolute threat lead");
     reset();bot.kind=TankKind::Paladin;start();tick();finish();old.x=bot.x;tick();tick();
     check(Movement::launches==2,"protection paladin continues on secured threat without a fresh GCD");
     reset();target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);
@@ -332,7 +350,7 @@ int main()
     bool shortSteps=true;int loops=0;
     while(active()&&loops++<12){
 #ifndef OLD_CARRY
-        ai::tankcarry::Poll(&bot,ai::dungeonroute::state.combatPushCarry,MovementOwner::ManualPull,ai::dpsfsm::TankThreatSequence(&bot),&target);
+        ai::tankcarry::Poll(&bot,ai::dungeonroute::state.combatPushCarry,MovementOwner::ManualPull,ai::dpsfsm::TankThreatSequence(&bot),&target,false);
 #endif
         tick();
         if(!bot.spline.finalized){shortSteps=shortSteps&&ai::tankcarry::PathLength(Movement::route)<=5.001f;finish();old.x=bot.x;}

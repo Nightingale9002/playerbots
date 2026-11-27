@@ -33,11 +33,12 @@ namespace ai
 	class FleeManager
 	{
 	public:
-        FleeManager(Player* bot, float maxAllowedDistance, float followAngle, bool forceMaxDistance = false, WorldPosition startPosition = WorldPosition()) {
+        FleeManager(Player* bot, float maxAllowedDistance, float followAngle, bool forceMaxDistance = false, WorldPosition startPosition = WorldPosition(), bool respectFleeRules = false) {
 			this->bot = bot;
 			this->maxAllowedDistance = maxAllowedDistance;
 			this->followAngle = followAngle;
             this->forceMaxDistance = forceMaxDistance;
+            this->respectFleeRules = respectFleeRules;
 			this->startPosition = startPosition ? startPosition : WorldPosition(bot);
 		}
 
@@ -58,6 +59,7 @@ namespace ai
 		float maxAllowedDistance;
 		float followAngle;
         bool forceMaxDistance;
+        bool respectFleeRules;
 		WorldPosition startPosition;
 	};
 

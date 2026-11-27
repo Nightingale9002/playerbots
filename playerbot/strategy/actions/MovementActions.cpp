@@ -14,6 +14,7 @@
 #include "MotionGenerators/MotionMaster.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/FleeManager.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -3287,18 +3288,27 @@ void MovementAction::WaitForReach(const Movement::PointsArray& path)
     WaitForReach(distance);
 }
 
-bool MovementAction::Flee(Unit *target)
+bool MovementAction::Flee(Unit *target, bool respectFleeRules)
 {
     Player* master = GetMaster();
     if (encounteradds::PolicyBoss(bot)) return false;
     if (!target)
         target = master;
 
+    if (respectFleeRules)
+    {
+        fleerules::StopObsolete(ai);
+        target = fleerules::Source(bot, target);
+    }
+    else fleerules::Forget(ai);
+
     if (!target)
         return false;
 
     if (!sPlayerbotAIConfig.fleeingEnabled)
         return false;
+
+    uint32 const previousSpline = bot->movespline->GetId();
 
     if (!ai->CanMove())
     {
@@ -3466,10 +3476,13 @@ bool MovementAction::Flee(Unit *target)
             ChaseMovementGenerator* chase = (ChaseMovementGenerator*)mm->GetCurrent();
 
             if (chase->GetCurrentTarget() == target && sServerFacade.GetChaseOffset(bot) == distance)
+            {
                 return true;
+            }
         }
 
         mm->MoveChase(target, distance, WorldPosition(bot).getAngleTo(target), true, false, true, false);
+        if (respectFleeRules) fleerules::Track(ai, target, previousSpline);
         return true;
     }
 
@@ -3500,7 +3513,8 @@ bool MovementAction::Flee(Unit *target)
         if (WorldPosition(bot).isOverworld())
             fullDistance = true;
 
-        FleeManager manager(bot, fullDistance ? (ai->GetRange("flee") * 2) : ai->GetRange("flee"), bot->GetAngle(target) + M_PI);
+        FleeManager manager(bot, fullDistance ? (ai->GetRange("flee") * 2) : ai->GetRange("flee"), bot->GetAngle(target) + M_PI,
+            false, WorldPosition(), respectFleeRules);
         if (!manager.isUseful())
         {
             return false;
@@ -3535,6 +3549,7 @@ bool MovementAction::Flee(Unit *target)
         }
     }
 
+    if (succeeded && respectFleeRules) fleerules::Track(ai, target, previousSpline);
     return succeeded;
 }
 
@@ -3708,11 +3723,14 @@ bool MovementAction::GeneratePathAvoidingHazards(std::vector<WorldPosition>& mov
 
 bool FleeAction::Execute(Event& event)
 {
-    return Flee(ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
+    return Flee(ai->GetUnit(AI_VALUE(ObjectGuid, "current target")), fleerules::AutomaticSource(event.getSource()));
 }
 
 bool FleeWithPetAction::Execute(Event& event)
 {
+    Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
+    bool const automatic = fleerules::AutomaticSource(event.getSource());
+    if (automatic && !fleerules::HasDanger(bot, target)) return false;
     Pet* pet = bot->GetPet();
     if (pet)
     {
@@ -3724,12 +3742,12 @@ bool FleeWithPetAction::Execute(Event& event)
         }
     }
 
-    return Flee(ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
+    return Flee(target, automatic);
 }
 
 bool RunAwayAction::Execute(Event& event)
 {
-    return Flee(ai->GetUnit(AI_VALUE(ObjectGuid, "master target")));
+    return Flee(ai->GetUnit(AI_VALUE(ObjectGuid, "master target")), fleerules::AutomaticSource(event.getSource()));
 }
 
 bool MoveToLootAction::Execute(Event& event)

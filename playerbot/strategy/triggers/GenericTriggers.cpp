@@ -1,6 +1,7 @@
 #include "playerbot/InterruptControl.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "GenericTriggers.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/actions/OffensiveDispelActions.h"
@@ -146,7 +147,8 @@ bool BeingMeleedLowHealthTrigger::IsActive()
     if (AI_VALUE2(uint8, "health", "self target") >= sPlayerbotAIConfig.selfDefendHealth)
         return false;
 
-    return AI_VALUE(uint8, "my attacker count") > 0;
+    return AI_VALUE(uint8, "my attacker count") > 0
+        && fleerules::HasDanger(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
 }
 
 bool HasLooseMobsTrigger::IsActive()
@@ -169,7 +171,7 @@ bool TargetAttackingHealerTrigger::IsActive()
 
 bool PanicTrigger::IsActive()
 {
-    return !ai->IsInPvp() &&
+    return !ai->IsInPvp() && fleerules::HasDanger(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target"))) &&
            AI_VALUE2(uint8, "health", "self target") < sPlayerbotAIConfig.criticalHealth &&
 		   (!AI_VALUE2(bool, "has mana", "self target") || 
             AI_VALUE2(uint8, "mana", "self target") < sPlayerbotAIConfig.lowMana);
@@ -196,6 +198,9 @@ bool OutNumberedTrigger::IsActive()
     {
         Creature* creature = ai->GetCreature(attacker);
         if (!creature)
+            continue;
+
+        if (fleerules::Ignored(creature))
             continue;
 
         if (!creature->CanAttackOnSight(bot))
@@ -1142,7 +1147,9 @@ bool IsSwimmingTrigger::IsActive()
 bool HasNearestAddsTrigger::IsActive()
 {
     std::list<ObjectGuid> targets = AI_VALUE(std::list<ObjectGuid>, "nearest adds");
-    return targets.size();
+    for (ObjectGuid guid : targets)
+        if (Unit* enemy = ai->GetUnit(guid); enemy && !fleerules::Ignored(enemy)) return true;
+    return false;
 }
 
 bool HasItemForSpellTrigger::IsActive()

@@ -84,7 +84,7 @@ namespace ai
 
         bool IsMovingAllowed(Unit* target);
         bool IsMovingAllowed(uint32 mapId, float x, float y, float z);
-        bool Flee(Unit *target);
+        bool Flee(Unit *target, bool respectFleeRules = true);
         void ClearIdleState();
         void UpdateMovementState();
 

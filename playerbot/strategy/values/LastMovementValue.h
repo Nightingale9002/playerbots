@@ -23,6 +23,8 @@ namespace ai
             lastPath = other.lastPath;
             lastMoveShort = other.lastMoveShort;
             nextTeleport = other.nextTeleport;
+            aiFleeSpline = other.aiFleeSpline;
+            aiFleeTarget = other.aiFleeTarget;
             hazardEscapeSpline = other.hazardEscapeSpline;
             hazardEscapeAuraSource = other.hazardEscapeAuraSource;
             hazardEscapeAuraSpell = other.hazardEscapeAuraSpell;
@@ -37,6 +39,8 @@ namespace ai
             lastAreaTrigger = 0;
             lastTransportEntry = 0;
             lastFlee = 0;
+            aiFleeSpline = 0;
+            aiFleeTarget.Clear();
             lastMoveShort = WorldPosition();
             nextTeleport = 0;
             hazardEscapeSpline = 0;
@@ -60,6 +64,8 @@ namespace ai
         uint32 lastAreaTrigger;
         uint32 lastTransportEntry;
         time_t lastFlee;
+        uint32 aiFleeSpline;
+        ObjectGuid aiFleeTarget;
         TravelPath lastPath;
         WorldPosition lastMoveShort;
         time_t nextTeleport;

@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/strategy/RaidDebuffPolicy.h"
 
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/actions/UseItemAction.h"
@@ -152,10 +153,26 @@ namespace ai
 		CastDrainLifeAction(PlayerbotAI* ai) : CastSpellAction(ai, "drain life") {}
 	};
 
-    class CastCurseOfExhaustionAction : public CastRangedDebuffSpellAction
+    template<class Base> class CoordinatedWarlockCurseAction : public Base
     {
     public:
-		CastCurseOfExhaustionAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of exhaustion") {}
+        CoordinatedWarlockCurseAction(PlayerbotAI* ai, std::string name) : Base(ai, name) {}
+        bool isUseful() override
+        {
+            return raiddebuff::AllowsAutomaticCurse(this->bot, this->GetTarget(), this->GetSpellName().c_str())
+                && Base::isUseful();
+        }
+        bool Execute(Event& event) override
+        {
+            return raiddebuff::AllowsAutomaticCurse(this->bot, this->GetTarget(), this->GetSpellName().c_str())
+                && Base::Execute(event);
+        }
+    };
+
+    class CastCurseOfExhaustionAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
+    {
+    public:
+        CastCurseOfExhaustionAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of exhaustion") {}
     };
 
 	class CastCorruptionAction : public CastRangedDebuffSpellAction
@@ -182,88 +199,88 @@ namespace ai
 		CastUnstableAfflictionOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "unstable affliction") {}
     };
 
-    class CastCurseOfAgonyAction : public CastRangedDebuffSpellAction
+    class CastCurseOfAgonyAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfAgonyAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of agony") {}
+        CastCurseOfAgonyAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of agony") {}
     };
 
-    class CastCurseOfAgonyOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfAgonyOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfAgonyOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of agony") {}
+        CastCurseOfAgonyOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of agony") {}
     };
 
-    class CastCurseOfDoomAction : public CastRangedDebuffSpellAction
+    class CastCurseOfDoomAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-		CastCurseOfDoomAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of doom") {}
+        CastCurseOfDoomAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of doom") {}
     };
 
-    class CastCurseOfDoomOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfDoomOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-		CastCurseOfDoomOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of doom") {}
+        CastCurseOfDoomOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of doom") {}
     };
 
-    class CastCurseOfTheElementsAction : public CastRangedDebuffSpellAction
+    class CastCurseOfTheElementsAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfTheElementsAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of the elements") {}
+        CastCurseOfTheElementsAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of the elements") {}
     };
 
-    class CastCurseOfTheElementsOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfTheElementsOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfTheElementsOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of the elements") {}
+        CastCurseOfTheElementsOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of the elements") {}
     };
 
-    class CastCurseOfRecklessnessAction : public CastRangedDebuffSpellAction
+    class CastCurseOfRecklessnessAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfRecklessnessAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of recklessness") {}
+        CastCurseOfRecklessnessAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of recklessness") {}
     };
 
-    class CastCurseOfRecklessnessOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfRecklessnessOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfRecklessnessOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of recklessness") {}
+        CastCurseOfRecklessnessOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of recklessness") {}
     };
 
-    class CastCurseOfWeaknessAction : public CastRangedDebuffSpellAction
+    class CastCurseOfWeaknessAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfWeaknessAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of weakness") {}
+        CastCurseOfWeaknessAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of weakness") {}
     };
 
-    class CastCurseOfWeaknessOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfWeaknessOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfWeaknessOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of weakness") {}
+        CastCurseOfWeaknessOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of weakness") {}
     };
 
-    class CastCurseOfTonguesAction : public CastRangedDebuffSpellAction
+    class CastCurseOfTonguesAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfTonguesAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of tongues") {}
+        CastCurseOfTonguesAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of tongues") {}
     };
 
-    class CastCurseOfTonguesOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfTonguesOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfTonguesOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of tongues") {}
+        CastCurseOfTonguesOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of tongues") {}
     };
 
-    class CastCurseOfShadowAction : public CastRangedDebuffSpellAction
+    class CastCurseOfShadowAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>
     {
     public:
-        CastCurseOfShadowAction(PlayerbotAI* ai) : CastRangedDebuffSpellAction(ai, "curse of shadow") {}
+        CastCurseOfShadowAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellAction>(ai, "curse of shadow") {}
     };
 
-    class CastCurseOfShadowOnAttackerAction : public CastRangedDebuffSpellOnAttackerAction
+    class CastCurseOfShadowOnAttackerAction : public CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>
     {
     public:
-        CastCurseOfShadowOnAttackerAction(PlayerbotAI* ai) : CastRangedDebuffSpellOnAttackerAction(ai, "curse of shadow") {}
+        CastCurseOfShadowOnAttackerAction(PlayerbotAI* ai) : CoordinatedWarlockCurseAction<CastRangedDebuffSpellOnAttackerAction>(ai, "curse of shadow") {}
     };
 
     class CastDemonicSacrificeAction : public CastBuffSpellAction

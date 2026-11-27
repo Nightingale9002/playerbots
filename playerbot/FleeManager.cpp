@@ -1,6 +1,7 @@
 
 #include "playerbot.h"
 #include "FleeManager.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "Groups/Group.h"
 #include "strategy/values/MoveStyleValue.h"
@@ -16,7 +17,7 @@ void FleeManager::calculateDistanceToCreatures(FleePoint *point)
 	for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
     {
 		Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-		if (!unit)
+        if (!unit || (respectFleeRules && fleerules::Ignored(unit)))
 		    continue;
 
         // do not count non-LOS mobs
@@ -57,7 +58,7 @@ void FleeManager::calculatePossibleDestinations(std::list<FleePoint*> &points)
     for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
     {
         Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-        if (!unit)
+        if (!unit || (respectFleeRules && fleerules::Ignored(unit)))
             continue;
 
         float ori = bot->GetAngle(unit);
@@ -181,7 +182,7 @@ bool FleeManager::isUseful()
         for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
         {
             Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-            if (unit)
+            if (unit && (!respectFleeRules || !fleerules::Ignored(unit)))
             {
                 float const distanceSquared = startPosition.sqDistance(WorldPosition(unit));
                 float attackDistanceSquared = unit->GetAttackDistance(bot);

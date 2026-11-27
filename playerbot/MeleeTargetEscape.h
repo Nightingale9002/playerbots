@@ -4,6 +4,7 @@
 #include "playerbot/BotMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
@@ -103,6 +104,7 @@ namespace ai::meleeescape
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
         { state = BotMeleeEscapeMovement(); return false; }
+        fleerules::StopObsolete(ai);
         if (state.map != bot->GetMapId() || state.instance != bot->GetInstanceId())
             state = BotMeleeEscapeMovement();
         if (!bot->IsAlive() || bot->isRealPlayer() || bot->HasCharmer() || PlayerbotAI::IsTank(bot)
@@ -120,7 +122,7 @@ namespace ai::meleeescape
         Unit* closest = nullptr;
         float distance = Clearance;
         for (Unit* enemy : bot->getAttackers())
-            if (Pursuing(bot, enemy))
+            if (Pursuing(bot, enemy) && !fleerules::Ignored(enemy))
             {
                 threats.push_back(enemy);
                 float const gap = bot->GetDistance(enemy);
@@ -130,7 +132,7 @@ namespace ai::meleeescape
         // Only already-engaged enemies count; idle packs never drive this movement.
         if (healer)
             for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
-                if (ThreatensHealer(bot, enemy))
+                if (ThreatensHealer(bot, enemy) && !fleerules::Ignored(enemy))
                 {
                     if (std::find(threats.begin(), threats.end(), enemy) == threats.end()) threats.push_back(enemy);
                     float const gap = bot->GetDistance(enemy);

@@ -23,7 +23,8 @@
 | [维萨鲁斯连锁闪电间距](<20261125_vexallus_chain_separation.sql>) | 需247建立encounter_tactics与encounter_cooldown。仅缺少585/24744行时INSERT IGNORE间隔11，其余战术字段0、enabled1；已有手调或禁用行完整保留。`EncounterTactics.h → For()`由现有站位逻辑读取。保留治疗射程/LOS等约束，不能由静态配置推断宠物、固定坦克或近战已经零连跳；遭遇效果以本地隔离实测为准。 |
 | [有符号prio与独立仇恨开关](<20261120_signed_target_rules.sql>) | 需已有 priority_target。为拆分 ignore 之前的迁移，仅旧库升级时使用。已添加 ignore_mode 的库须使用下方新补丁。priority改为有符号，缺列时添加no_threat_wait并迁移旧六项及馆长光芒的仇恨豁免。四种光芒设为-1，复跑保留已手调的光芒仇恨开关。旧6转5并保留豁免，埃兰开启开关并保留现有优先级，邪蹄的17267设为-1。独立临时库验证了首次执行、复跑和负值读写。 |
 | [独立的目标忽略档位](<20261120_target_ignore.sql>) | 先应用上方有符号补丁。新增 ignore_mode，旧负值转换为忽略档位和默认排序。四种光芒初始设 prio 5、ignore 1。复跑保留后续配置。 |
-| [未接战机制目标许可](<20261126_attack_unengaged_targets.sql>) | 角色库，需已有 priority_target 与 ignore_mode。新增 `attack_unengaged`，默认0；设1允许 bot 已在战斗中时主动攻击该 entry 的未接战目标。仅增加候选/主动攻击许可，不赋予优先级，不跳过角色忽略、仇恨、控制保护或原生不可攻击状态。首次加列时为17954纳迦蒸馏器、17248恶魔之链、24675凤凰卵开启；已有 prio/ignore 等列保留，复跑保留后续手调。旧库缺列按0读取，沿用原规则；加载沿用300秒按需刷新，无需 reload。 |
+| [旧未接战机制目标许可](<20261126_attack_unengaged_targets.sql>) | 旧版结构入口，先于下项迁移使用。首次加列为17954纳迦蒸馏器、17248恶魔之链、24675凤凰卵开启；2026-11-27起由ignore掩码8替代，迁移后不要重放本项恢复旧列。 |
+| [未接战许可迁入ignore掩码](<20261127_ignore_combat_mask.sql>) | 角色库，需已有priority_target与ignore_mode。将所有旧attack_unengaged=1的许可按位合并到ignore_mode的8位，再删除旧列；没有旧列时跳过。魔导师平台魔能水晶24722新增8位，保留既有prio及其余位。`.bot ignore combat`等于8，`flee`等于16，数字0..31可组合，13=坦克跳过+忽略仇恨+未接战许可。combat仅bot已战斗时允许攻击未接战目标；flee使该类追兵不触发bot主动逃跑，其他未豁免追兵仍按正常规则处理。原生不可攻击、角色、控制和仇恨门继续生效；运行时只读ignore_mode，可复跑，无需reload。 |
 | [凯尔萨斯凤凰仇恨豁免](<20261126_kaelthas_phoenix_threat.sql>) | 角色库，需已有 priority_target 与 ignore_mode。按站长指定将24674凤凰设 ignore4（仅忽略仇恨），已有 prio 和其余列保持；转火由副本血量/清场策略决定。静态幂等写入，可复跑。 |
 | [邪蹄小鬼群伤仇恨豁免](<20261126_illhoof_imp_threat.sql>) | 角色库，需已有 priority_target 与 ignore_mode。将17267小鬼设 ignore5（坦克不主动攻击、DPS忽略仇恨），已有 prio 和其余列保持；缺行默认prio0。仅作用于小鬼，邪蹄本体仍检查仇恨；可复跑。 |
 | [break_los结构升级](<20261112_avoid_spell_break_los.sql>) | 从contrib迁入。旧版无条件ADD COLUMN在当前schema实测1060；现改为缺列才加。缺列时首次/复跑、已有列且手调值为1时复跑均通过，缺基础表仍报错。 |

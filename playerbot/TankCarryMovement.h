@@ -36,15 +36,18 @@ namespace ai::tankcarry
         return result;
     }
 
-    inline bool ThreatSecured(Player* bot, std::vector<ThreatSample> const& samples)
+    inline bool ThreatSecured(Player* bot, std::vector<ThreatSample> const& samples, bool requireThreatLead = true)
     {
         for (ThreatSample const& sample : samples)
             if (Unit* enemy = ThreatEnemy(bot, sample))
-                if (!tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot))) return false;
+                if (requireThreatLead
+                    ? !tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot))
+                    : enemy->GetVictim() != bot) return false;
         return true;
     }
 
-    inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence, Unit* approaching = nullptr)
+    inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence,
+        Unit* approaching = nullptr, bool requireThreatLead = true)
     {
         if (!Available(bot) || (state.actor && (state.actor != bot->GetObjectGuid().GetRawValue()
             || state.map != bot->GetMapId() || state.instance != bot->GetInstanceId())))
@@ -59,7 +62,8 @@ namespace ai::tankcarry
         bool const completed = finalized && bot->movespline->Initialized() && bot->movespline->Duration()
             && bot->movespline->GetElapsedValue() >= 1.0f;
         auto const current = CollectThreat(bot, approaching);
-        bool const secured = ThreatSecured(bot, state.threatBaseline) && ThreatSecured(bot, current);
+        bool const secured = ThreatSecured(bot, state.threatBaseline, requireThreatLead)
+            && ThreatSecured(bot, current, requireThreatLead);
         bool const hasCarriedEnemy = !current.empty() || std::any_of(state.threatBaseline.begin(),
             state.threatBaseline.end(), [&](ThreatSample const& sample) { return ThreatEnemy(bot, sample) != nullptr; });
         // Protection paladins can keep stepping on secured threat. Warriors and
@@ -109,9 +113,9 @@ namespace ai::tankcarry
     // checkedPath is the caller's already admitted route, possibly ShortPrefix(route).
     // Do not re-route or repeat idle-add admission here: push and boss callers own that policy.
     inline bool Launch(Player* bot, std::vector<ai::pullback::Point> const& checkedPath, Unit* preferred,
-        MovementOwner owner, State& state, uint32 threatSequence, Unit* approaching = nullptr)
+        MovementOwner owner, State& state, uint32 threatSequence, Unit* approaching = nullptr, bool requireThreatLead = true)
     {
-        Progress const progress = Poll(bot, state, owner, threatSequence, approaching);
+        Progress const progress = Poll(bot, state, owner, threatSequence, approaching, requireThreatLead);
         if (progress == Progress::Moving) return true;
         if (progress != Progress::Ready || !Available(bot) || owner == MovementOwner::Native
             || checkedPath.size() < 2 || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -123,7 +127,9 @@ namespace ai::tankcarry
         for (ThreatSample const& sample : CollectThreat(bot, approaching))
             if (std::none_of(carried.begin(), carried.end(), [&](ThreatSample const& old) { return old.enemy == sample.enemy; }))
                 carried.push_back(sample);
-        if (!ThreatSecured(bot, carried)) return false;
+        // Explicit combat merges may advance while the carried enemies still
+        // target this tank. Automatic positioning keeps the full threat lead.
+        if (!ThreatSecured(bot, carried, requireThreatLead)) return false;
 
         float const length = PathLength(checkedPath);
         if (!std::isfinite(length) || length <= 0.01f || length > MaxStep + 0.001f) return false;
