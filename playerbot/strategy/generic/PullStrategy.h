@@ -6,12 +6,12 @@
 
 namespace ai
 {
-    // A real fight needs an enemy: a victim or at least one attacker. A stale
-    // UNIT_FLAG_IN_COMBAT with neither must never be treated as combat - that is the
-    // "combat=1 victim=0" state which diverted pending pulls into the pickup path.
+    // Attack() can assign a victim and attacker links before combat starts.
+    // Require core combat state as well as an enemy; a stale combat flag alone
+    // must not divert a pending pull into the pickup path either.
     inline bool HasCombatEnemy(Unit* unit)
     {
-        if (!unit)
+        if (!unit || !unit->IsInCombat())
             return false;
         if (unit->GetVictim())
             return true;
