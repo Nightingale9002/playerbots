@@ -4366,17 +4366,15 @@ namespace
         return Spec::Unknown;
     }
 
-    // [2026-10-29 站长口径] 法力职业的**法力药水**：在背包里找"使用后回蓝"的消耗品，
-    //   蓝低于阈值就喝（核心的 CastItemUseSpell 会正常消耗物品并应用效果）。
-    //   注意：不用 ai->DoSpecificAction("mana potion")，那个动作的 isUseful 依赖 AI 自己的战斗状态，
-    //   假人场景里会被判成"不 useful"，实测一次都没喝到。
+    // Fixed Super Mana Potion; share native admission/item-cheat execution with reactions.
+    // Bypass isUseful's combat trigger so the existing dummy/FSM entry remains usable.
     bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride)
     {
         // [2026-10-31 站长口径] 改成按**蓝缺口**判断：缺得超过 `potion_mana_deficit`（默认 3000）就喝。
         //   比按百分比准——不同职业/装备的蓝上限差很多，35% 对 8000 蓝的号是缺 5200、对 14000 蓝的号是缺 9100。
         //   `potion_mana` 保留为兜底（没有蓝上限信息时按百分比）。
         // [2026-11-01 站长口径] B. 猫德：`mana_potion_pct`(默认 40%) 这道新阈值经 `pctOverride` 传进来，
-        //   走**同一段扫包/施放代码**，只换判据（不再看 3000 点的蓝缺口）。
+        //   走同一固定药水入口，只换判据（不再看 3000 点的蓝缺口）。
         uint32 const maxMana = s.bot->GetMaxPower(POWER_MANA);
         int32 const deficit = int32(maxMana) - int32(s.bot->GetPower(POWER_MANA));
         bool byDeficit = false;
@@ -4396,54 +4394,16 @@ namespace
             return false;
         m->lastPotionTry = now;
 
-        std::vector<Item*> consumables;
-        for (int slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-            if (Item* item = s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) consumables.push_back(item);
-        for (int bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-            if (Bag* bag = dynamic_cast<Bag*>(s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot)))
-                for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                    if (Item* item = bag->GetItemByPos(slot)) consumables.push_back(item);
-        for (Item* item : consumables)
-        {
-            ItemPrototype const* proto = item->GetProto();
-            if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || s.bot->CanUseItem(item) != EQUIP_ERR_OK)
-                continue;
-
-            for (int e = 0; e < MAX_ITEM_PROTO_SPELLS; ++e)
-            {
-                uint32 const spellId = proto->Spells[e].SpellId;
-                if (!spellId || proto->Spells[e].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
-                    continue;
-                SpellEntry const* entry = sServerFacade.LookupSpellInfo(spellId);
-                if (!entry)
-                    continue;
-
-                bool energize = false;
-                for (int i = 0; i < 3; ++i)
-                    if (entry->Effect[i] == SPELL_EFFECT_ENERGIZE && entry->EffectMiscValue[i] == POWER_MANA)
-                        energize = true;
-                if (!energize || !s.bot->IsSpellReady(spellId, proto))
-                    continue;
-
-                uint32 const itemId = proto->ItemId;
-                uint32 const manaBefore = s.bot->GetPower(POWER_MANA);
-                SpellCastTargets targets;
-                targets.setUnitTarget(s.bot);
-                s.bot->CastItemUseSpell(item, targets, 0, 0);
-                bool const used = s.bot->GetPower(POWER_MANA) > manaBefore || !s.bot->IsSpellReady(spellId, proto);
-                if (!used) continue;
-                sLog.outError("[DPSFSM] %s 法力药水生效（item=%u, mana=%u->%u）",
-                    s.bot->GetName(), itemId, manaBefore, s.bot->GetPower(POWER_MANA));
-                return true;
-            }
-        }
-        return false;
+        uint32 const manaBefore = s.bot->GetPower(POWER_MANA);
+        if (!potions::Use(s.bot->GetPlayerbotAI(), potions::Mana)) return false;
+        sLog.outError("[DPSFSM] %s 法力药水生效（item=%u, mana=%u->%u）",
+            s.bot->GetName(), potions::Mana, manaBefore, s.bot->GetPower(POWER_MANA));
+        return true;
     }
 
     // [2026-10-31 站长口径] **没有蓝的职业（战士/盗贼）用加速药水当爆发消耗品**：
     //   只在 Burst 状态里喝；有蓝的职业一律走 UseManaPotion（这里直接返回 false）。
-    //   识别方式：按物品名匹配（本服 DB 是英文，`Haste Potion`），也可用参数 `haste_potion_item`
-    //   直接指定物品 id（换了自定义药水时用）。
+    //   固定使用加速药水，复用完整核心准入和物品作弊；不按名称/自定义ID扫包。
     // [2026-11-01 站长口径] 惩戒骑的爆发药水：骑士**有蓝**但加速药水一样有用（爆发窗口里换的是伤害，
     //   不是续航），所以给 UseHastePotion 加一个"允许有蓝职业"的开关，默认关闭 ——
     //   战士/盗贼的调用点不传这个参数，行为一个字节不变。
@@ -4457,37 +4417,9 @@ namespace
             return false;
         m->lastPotionTry = now;
 
-        uint32 const wantId = uint32(TP(m, "haste_potion_item", 0.0));
-        for (int slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        {
-            Item* item = s.bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (!item)
-                continue;
-            ItemPrototype const* proto = item->GetProto();
-            if (!proto)
-                continue;
-
-            bool const match = wantId ? (proto->ItemId == wantId)
-                                      : (std::string(proto->Name1).find("Haste Potion") != std::string::npos);
-            if (!match)
-                continue;
-
-            for (int e = 0; e < MAX_ITEM_PROTO_SPELLS; ++e)
-            {
-                uint32 const spellId = proto->Spells[e].SpellId;
-                if (!spellId || proto->Spells[e].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
-                    continue;
-                if (!s.bot->IsSpellReady(spellId))
-                    continue;
-
-                SpellCastTargets targets;
-                targets.setUnitTarget(s.bot);
-                s.bot->CastItemUseSpell(item, targets, 0, 0);
-                sLog.outError("[DPSFSM] %s 喝加速药水（item=%u）", s.bot->GetName(), proto->ItemId);
-                return true;
-            }
-        }
-        return false;
+        if (!potions::Use(s.bot->GetPlayerbotAI(), potions::Haste)) return false;
+        sLog.outError("[DPSFSM] %s 喝加速药水（item=%u）", s.bot->GetName(), potions::Haste);
+        return true;
     }
 
     // [2026-10-29 站长口径] 近战输出要**找背**：毁伤/背刺/撕碎都要求站在目标背后，

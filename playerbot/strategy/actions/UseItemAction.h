@@ -2,6 +2,7 @@
 #include "GenericActions.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/RandomItemMgr.h"
+#include "playerbot/FixedPotionPolicy.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 
 namespace ai
@@ -97,20 +98,11 @@ namespace ai
     class UsePotionAction : public UseItemIdAction
     {
     public:
-        UsePotionAction(PlayerbotAI* ai, std::string name, SpellEffects effect) : UseItemIdAction(ai, name), effect(effect) {}
+        UsePotionAction(PlayerbotAI* ai, std::string name, uint32 itemId) : UseItemIdAction(ai, name), itemId(itemId) {}
 
         bool isUseful() override { return UseItemIdAction::isUseful() && AI_VALUE2(bool, "combat", "self target"); }
 
-        virtual uint32 GetItemId() override
-        {
-            std::list<Item*> items = AI_VALUE2(std::list<Item*>, "inventory items", getName());
-            if (items.empty())
-            {
-                return sRandomItemMgr.GetRandomPotion(bot->GetLevel(), effect);
-            }
-
-            return items.front()->GetProto()->ItemId;
-        }
+        uint32 GetItemId() override { return itemId; }
 
         bool Execute(Event& event) override
         {
@@ -161,7 +153,7 @@ namespace ai
         }
 
     private:
-        SpellEffects effect;
+        uint32 itemId;
     };
 
     class UseEmergencyConsumableAction : public Action
@@ -183,7 +175,7 @@ namespace ai
     class UseManaPotionAction : public UsePotionAction
     {
     public:
-        UseManaPotionAction(PlayerbotAI* ai) : UsePotionAction(ai, "mana potion", SPELL_EFFECT_ENERGIZE) {}
+        UseManaPotionAction(PlayerbotAI* ai) : UsePotionAction(ai, "mana potion", potions::Mana) {}
     };
 
     class UseHearthStoneAction : public UseAction

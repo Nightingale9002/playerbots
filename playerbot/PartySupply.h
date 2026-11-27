@@ -361,13 +361,17 @@ namespace ai { namespace partysupply
                     if (spell->Effect[effect] == SPELL_EFFECT_HEAL) heals = true;
                 if (!heals) continue;
                 if (use.SpellCategory == 1153 && (!stone.proto || proto->ItemLevel > stone.proto->ItemLevel)) stone = candidate;
-                if (use.SpellCategory == 4 && (!potion.proto || proto->ItemLevel > potion.proto->ItemLevel)) potion = candidate;
+                if (proto->ItemId == potions::Healing && potions::CanUse(ai, proto->ItemId)) potion = candidate;
             }
         };
         VisitInventory(bot, [&](Item* item) { if (item) consider(item->GetProto(), item); });
         // The existing item-cheat path retains native item/category cooldowns
         // without requiring or consuming a seed in the inventory.
-        if (ai->HasCheat(BotCheatMask::item)) consider(sObjectMgr.GetItemPrototype(NightmareSeed), nullptr);
+        if (ai->HasCheat(BotCheatMask::item))
+        {
+            consider(sObjectMgr.GetItemPrototype(NightmareSeed), nullptr);
+            consider(sObjectMgr.GetItemPrototype(potions::Healing), nullptr);
+        }
         return stone.proto ? stone : (seed.proto ? seed : potion);
     }
 
@@ -406,7 +410,7 @@ namespace ai { namespace partysupply
         uint32 const itemId = proto->ItemId;
         uint32 const health = bot->GetHealth(), maxHealth = bot->GetMaxHealth();
         uint32 const count = bot->GetItemCount(itemId);
-        bool const itemCheat = itemId == NightmareSeed && ai->HasCheat(BotCheatMask::item);
+        bool const itemCheat = (itemId == NightmareSeed || potions::IsFixed(itemId)) && ai->HasCheat(BotCheatMask::item);
         if (itemCheat)
         {
             UseSupplyItemAction use(ai);

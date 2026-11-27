@@ -234,6 +234,49 @@ bool RequiresItemToUse(const ItemPrototype* itemProto, PlayerbotAI* ai, Player* 
     return false;
 }
 
+bool ai::potions::CanUse(PlayerbotAI* ai, uint32 itemId)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+    if (!bot || bot->isRealPlayer() || !IsFixed(itemId) || !proto
+        || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
+
+    Item* castItem = nullptr;
+    if (RequiresItemToUse(proto, ai, bot))
+    {
+        auto items = ai->GetAiObjectContext()->GetValue<std::list<Item*>>("inventory items", ChatHelper::formatQItem(itemId))->Get();
+        if (items.empty()) return false;
+        castItem = items.front();
+    }
+
+    for (auto const& use : proto->Spells)
+    {
+        if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
+        SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+        if (!info) continue;
+        // Item cheat removes possession/consumption, not native item/category cooldowns.
+        if (!bot->IsSpellReady(use.SpellId, proto)) return false;
+        BotUseItemSpell probe(bot, info, TRIGGERED_NONE);
+        probe.m_clientCast = true;
+        probe.m_targets.setUnitTarget(bot);
+        probe.m_targets.m_targetMask = TARGET_FLAG_SELF;
+        probe.SetCastItem(castItem);
+        SpellCastResult const result = probe.CheckCast(true);
+        // A probe must not clear an actual item's in-use flag in Spell::~Spell().
+        probe.SetCastItem(nullptr);
+        return result == SPELL_CAST_OK;
+    }
+    return false;
+}
+
+bool ai::potions::Use(PlayerbotAI* ai, uint32 itemId)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || bot->IsNonMeleeSpellCasted(false, false, true) || !CanUse(ai, itemId)) return false;
+    partysupply::UseSupplyItemAction action(ai);
+    return action.Use(itemId);
+}
+
 bool UseAction::Execute(Event& event)
 {
     Player* requester = event.getOwner();
@@ -649,6 +692,12 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
             targets.setUnitTarget(bot);
             targets.m_targetMask = TARGET_FLAG_SELF;
             validTarget = true;
+        }
+
+        if (potions::IsFixed(itemId))
+        {
+            targets.setUnitTarget(bot);
+            targets.m_targetMask = TARGET_FLAG_SELF;
         }
 
         if (validTarget)
@@ -1181,6 +1230,9 @@ bool UseItemIdAction::isPossible()
     ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
     if (!proto)
         return false;
+
+    if (proto->Class == ITEM_CLASS_CONSUMABLE && proto->SubClass == ITEM_SUBCLASS_POTION)
+        return potions::CanUse(ai, itemId);
 
     if (HasItemCooldown(itemId))
         return false;

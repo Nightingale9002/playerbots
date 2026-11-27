@@ -2,9 +2,36 @@
 #include "playerbot/playerbot.h"
 
 #include "ReactionEngine.h"
+#include "Spells/Spell.h"
+#include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 
 using namespace ai;
+
+namespace
+{
+    void TraceReaction(PlayerbotAI* ai, Action* action, Event const& event, char const* phase, int result)
+    {
+        static uint32 const tracedGuid = []()
+        {
+            uint32 guid = 0;
+            char trailing = 0;
+            char const* selector = std::getenv("PB_REACTION_TRACE");
+            return selector && std::sscanf(selector, "%u%c", &guid, &trailing) == 1 ? guid : 0;
+        }();
+        Player* bot = ai->GetBot();
+        if (!tracedGuid || !bot || bot->isRealPlayer() || bot->GetGUIDLow() != tracedGuid)
+            return;
+
+        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        sLog.outError("[BOT-REACTION] ms=%u tick=%u guid=%u map=%u inst=%u phase=%s action=\"%s\" source=\"%s\" interruptCast=%u interruptMove=%u cast=%u mana=%u hp=%u result=%d",
+            WorldTimer::getMSTime(), ai->GetAITick(), bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), phase,
+            action->getName().c_str(), event.getSource().c_str(), uint32(action->ShouldReactionInterruptCast()),
+            uint32(action->ShouldReactionInterruptMovement()), cast ? cast->m_spellInfo->Id : 0,
+            bot->GetPower(POWER_MANA), bot->GetHealth(), result);
+    }
+}
 
 void Reaction::SetAction(Action* inAction)
 {
@@ -109,6 +136,7 @@ bool ReactionEngine::FindReaction(bool isStunned)
                                 // Reaction found
                                 incomingReaction.SetAction(reaction);
                                 incomingReaction.SetEvent(reactionEvent);
+                                TraceReaction(ai, reaction, reactionEvent, "selected", -1);
                                 delete reactionNode;
                                 break;
                             }
@@ -255,6 +283,7 @@ bool ReactionEngine::ListenAndExecute(Action* action, Event& event)
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);
+    TraceReaction(ai, action, event, "executed", actionExecuted ? 1 : 0);
     return actionExecuted;
 }
 

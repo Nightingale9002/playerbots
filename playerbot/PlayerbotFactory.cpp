@@ -16,6 +16,7 @@
 #include "BotSpecialization.h"
 #include "RandomPlayerbotFactory.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/FixedPotionPolicy.h"
 #include "playerbot/AiFactory.h"
 #include "Guilds/GuildMgr.h"
 
@@ -5046,30 +5047,17 @@ void PlayerbotFactory::InitMounts()
 void PlayerbotFactory::InitPotions()
 {
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Potions");
-    uint32 effects[] = { SPELL_EFFECT_HEAL, SPELL_EFFECT_ENERGIZE };
-    for (int i = 0; i < 2; ++i)
+    for (uint32 itemId : ai::potions::Items)
     {
-        uint32 effect = effects[i];
-
-        if (effect == SPELL_EFFECT_ENERGIZE && !bot->HasMana()) //Do not give manapots to non-mana users.
+        if ((itemId == ai::potions::Mana || itemId == ai::potions::Destruction) && !bot->HasMana())
             continue;
-
-        FindPotionVisitor visitor(bot, effect);
-        ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
-        if (!visitor.GetResult().empty()) continue;
-
-        uint32 itemId = sRandomItemMgr.GetRandomPotion(level, effect);
-        if (!itemId)
-        {
-            sLog.outDetail("No potions (type %d) available for bot %s (%d level)", effect, bot->GetName(), bot->GetLevel());
-            continue;
-        }
 
         ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
-        if (!proto) continue;
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) continue;
 
         uint32 maxCount = proto->GetMaxStackSize();
-        Item* newItem = bot->StoreNewItemInInventorySlot(itemId, urand(maxCount / 2, maxCount));
+        uint32 const current = bot->GetItemCount(itemId);
+        if (current < maxCount) bot->StoreNewItemInInventorySlot(itemId, maxCount - current);
     }
 }
 
