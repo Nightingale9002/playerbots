@@ -19,7 +19,7 @@ bool CombatStartTrigger::IsActive()
 bool CombatEndTrigger::IsActive()
 {
     // Check if the bot is currently in combat
-    if (ai->IsStateActive(BotState::BOT_STATE_COMBAT))
+    if (ai->IsStateActive(BotState::BOT_STATE_COMBAT) && ai->CanEndCombat())
     {
         // Check if any member of the group (near this bot) is getting attacked
         return !AI_VALUE(bool, "has attackers");

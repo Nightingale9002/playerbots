@@ -286,6 +286,9 @@ int main(){
     {Scene s;s.seats();ai::dpsfsm::emergency=true;check("ordinary seat preserves emergency cast",!s.move()&&s.bot.casts[0]&&s.bot.motion.launches==0);}
     {Scene s;s.seats();s.ai.resurrect=true;check("ordinary seat preserves resurrection",!s.move()&&s.bot.casts[0]&&s.bot.motion.launches==0);}
     {Scene s;s.seats();s.bot.tank=true;check("tank casting retains its original pause",!s.move()&&s.bot.casts[0]&&ai::tankcarry::launches==0);}
+    {Scene s;s.bot.tank=true;check("ordinary mechanic cannot cancel a tank collection cast",!s.move()&&s.bot.casts[0]&&s.ai.interrupts==0);}
+    {Scene s;s.bot.tank=true;partypos::mayInterrupt=true;
+        check("urgent danger still interrupts a tank collection cast",s.move()&&s.ai.interrupts==1&&s.ordered());}
     {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;
         check("tank still launches a short step without consuming threat tick",!s.move()&&ai::tankcarry::polls==1&&ai::tankcarry::launches==1
             &&ai::tankcarry::lastStep.back().length()<=1.501f&&s.ai.interrupts==0);}

@@ -34,6 +34,7 @@ mock = r'''
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 namespace policy=ai::dpsfsm::policy;
@@ -55,7 +56,7 @@ constexpr int MAX_EFFECT_INDEX=3, TYPEID_PLAYER=1, TYPEID_UNIT=2,
     TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE=1, TARGET_UNIT_FRIEND_CHAIN_HEAL=2,
     TARGET_UNIT_CASTER=3, TARGET_UNIT_FRIEND=4,
     SPELL_CAST_OK=0, SPELL_FAILED_SPELL_IN_PROGRESS=1, SPELL_FAILED_NOT_READY=2,
-    SPELL_STATE_CASTING=1, POWER_MANA=0, SPELL_AURA_MOD_SHAPESHIFT=10;
+    SPELL_STATE_CASTING=1, POWER_MANA=0, SPELL_AURA_MOD_SHAPESHIFT=10,SPELL_AURA_MOD_PACIFY_SILENCE=11;
 struct SpellEntry {
     uint32 Id=1, EffectRadiusIndex[3]={10,0,0}, Effect[3]={SPELL_EFFECT_APPLY_AURA,0,0},
         EffectApplyAuraName[3]={SPELL_AURA_MOD_ROOT,0,0};
@@ -79,6 +80,8 @@ struct Spell {
     static uint32 CalculatePowerCost(SpellEntry const* entry,Player*){return entry->cost;}
 };
 struct Unit {
+    uint32 GetEntry(){return 0;}
+    uint32 GetMapId(){return map;}
     int type=TYPEID_UNIT, map=1; bool alive=true, world=true, friendly=false,
         melee=true, casting=false, evade=false, immune=false, effectImmune=false,
         rooted=false, cc=false, dots=false, engaged=true, los=true, interruptible=true,threatHold=false,chasing=true;
@@ -136,6 +139,7 @@ struct Context {Action action;Value value;
     Action* GetAction(char const*){return &action;}
     template<class T>Value* GetValue(char const*,std::string const&){return &value;}};
 struct PlayerbotAI {
+    static bool PullAdmissionTraceEnabled(){return false;}
     Player* bot;Context context;Context* aiObjectContext=&context;
     bool issued=false,canCast=true;int castCheck=SPELL_CAST_OK;
     Player* GetBot(){return bot;}bool SkillIssuedThisTick(){return issued;}
@@ -176,15 +180,19 @@ uint32 SpellId(PlayerbotAI* ai,Player*,BotMem*,char const* name,bool){
     return ai->context.value.id;}
 bool areaAllowed=true,healAllowed=true,healingPaused=false,interruptAllowed=true;
 int nativeResult=SPELL_CAST_OK,nativeCasts=0;
+struct Config {bool simMode=false;}sPlayerbotAIConfig;
 SpellCastResult FsmCast(Player*,char const*,Unit*,uint32,uint32){++nativeCasts;return nativeResult;}
 struct Log {template<class... T>void outError(const char*,T...){}}sLog;
 namespace ai {
+namespace janalai {bool DamageTargetCollected(Player*,Unit*){return true;}}
+namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace dpsfsm {bool CanStartDamageArea(Player*,SpellEntry const*,Unit*){return areaAllowed;}
 bool IsForbiddenRankOneHeal(uint32 id){return sServerFacade.LookupSpellInfo(id)->forbidden;}
 bool SkipEngine(uint32){return false;}}
 namespace bosshealing {bool Allows(Player*,Player*,Unit*,SpellEntry const*,int){return healAllowed;}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit* u){return !u->immune;}}
 namespace encountertactics {bool InterruptAllowed(Unit*){return interruptAllowed;}
+bool InterruptWindowOpen(Unit*){return interruptAllowed;}
 bool InterruptPriorityAllowed(Unit*){return true;}}
 // Native party arbitration and rank selection are exercised by InterruptCoordinationTest.py.
 namespace partycontrol {enum {StopsCast=1};
@@ -193,6 +201,7 @@ bool Pending(Player*,Unit*,Unit*,uint32){return false;}}
 }
 namespace encountertactics=ai::encountertactics;
 namespace dpsfsm=ai::dpsfsm;
+namespace janalai=ai::janalai;
 using ai::dpsfsm::IsForbiddenRankOneHeal;
 namespace healingpause {bool RestoresHealth(SpellEntry const* s){return s->heal;}bool Active(PlayerbotAI*){return healingPaused;}}
 namespace kaelthas {bool MovingForCast(Player* bot){return bot->moving;}}

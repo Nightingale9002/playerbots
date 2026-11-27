@@ -1595,6 +1595,9 @@ namespace ai
         {
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || ai->IsResurrectingPartyMember() || ai::dpsfsm::HasPendingEmergencyHeal(ai)) return false;
+            // A tank's collection/threat cast must finish before an ordinary
+            // standing-slot correction. Urgent mechanic escape has its own gate.
+            if (PlayerbotAI::IsTank(bot) && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
             if (bot->IsInCombat()) return true;
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())

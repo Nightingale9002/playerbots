@@ -71,6 +71,7 @@ namespace ai
         // Successful hostile instant spells pace warrior/bear carry steps.
         uint32 TankThreatSequence(Player* bot);
         bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester);
+        bool PartyInCombat(Player* bot, bool includeVictim = true);
         void CancelCombatPush(PlayerbotAI* ai);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target);
         bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z);

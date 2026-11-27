@@ -42,8 +42,11 @@ assert slot.index(entry_slot) < slot.index('if (dragonhawk && !JanalaiRingActive
 assert slot.index(entry_slot) < slot.index('if (tank)')
 tick_start = dps.index('if (bossopening::MoveEntry(ai))')
 tick = dps[tick_start:dps.index('if (mechanic.consumesTick)', tick_start)]
-assert tick.index('TickSurvival(ai)') < tick.index('janalai::TryPickup(ai,')
-assert tick.index('TickEmergencySkills(ai, m, bot)') < tick.index('janalai::TryPickup(ai,')
+assert tick.index('TickSurvival(ai)') < tick.index('janalai::TryAreaSlow(ai,')
+assert tick.index('TickEmergencySkills(ai, m, bot)') < tick.index('janalai::TryAreaSlow(ai,')
+update = extract(read('playerbot/PlayerbotAI.cpp'), 'void PlayerbotAI::UpdateAI(')
+assert update.index('dpsfsm::TickSurvival(this)') < update.index('ai::janalai::TryPickup(')
+assert update.index('ai::janalai::TryPickup(') < update.index('&& ai::encounterposition::SlotMayInterruptCast(this)')
 assert tick.index('TickSurvival(ai)') < tick.index('ai::encounterposition::TickMechanic(ai)')
 assert '!bot->IsInCombat()' in extract(opening, '    inline bool MoveEntry(')
 

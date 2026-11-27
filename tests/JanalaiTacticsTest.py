@@ -77,9 +77,10 @@ struct Unit
 struct Creature : Unit {};
 struct instance_zulaman
 {
-    uint32 left=0,right=0;
+    uint32 left=0,right=0,waves=0;
     Creature* boss=nullptr;
     uint32 GetJanalaiHatchedEggs(bool side) const{return side?left:right;}
+    uint32 GetJanalaiHatcherWaves() const{return waves;}
     Creature* GetSingleCreatureFromStorage(uint32,bool) const{return boss;}
 } instance;
 struct Player : Unit
@@ -282,7 +283,7 @@ void seedCases()
     {Fixture f;f.a.budget=false;expect(f.seed()==&f.b,"try another budget-admitted center");
      f.b.canCast=false;expect(f.seed()==&f.c,"skip native inadmissible center");}
     {Fixture f;f.b.victim=f.c.victim=f.far.victim=&f.bot;
-     expect(f.seed()==&f.a,"one held host may seed a footprint containing loose hatchlings");
+     expect(f.seed()==&f.a,"seed selection delegates the loose sidecar to the native footprint budget");
      f.a.budget=false;expect(f.seed()==nullptr,"real footprint budget may still reject the only held host");
      f.a.budget=true;f.a.heldThreat=true;expect(f.seed()==nullptr,"held host retains ordinary threat gate");
      f.a.heldThreat=false;f.a.threat=0;expect(f.seed()==nullptr,"host requires positive collector threat");}
@@ -353,8 +354,10 @@ void productionEntryCases()
          "existing own trap returns both branches to ordinary scheduling");}
     {Fixture f;f.bot.tank=true;f.bot.clazz=CLASS_PALADIN;janalai::tanks={&f.main,&f.bot};
      f.a.victim=&f.main;janalai::hatchlings={&f.a};janalai::tauntOk=true;
-     expect(ProductionFsmActions(&f.control)&&janalai::tauntTarget==&f.a,
-         "actual FSM branch executes remote collector pickup without legacy engine");
+     expect(!ProductionFsmActions(&f.control)&&!janalai::tauntTarget,
+         "FSM does not issue the outer collector pickup twice");
+     expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&janalai::tauntTarget==&f.a,
+         "outer collector pickup retains remote taunt admission");
      f.bot.map=532;expect(!ProductionFsmActions(&f.control),"FSM encounter branch leaves other maps alone");}
 }
 int main()
@@ -370,11 +373,28 @@ int main()
      f.a.melee=false;f.bot.victim=nullptr;
      expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&!f.bot.victim,"remote-only collector stays parked");
      janalai::tauntOk=false;expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&f.control.lastCast==&f.b,"shield fallback keeps pickup remote");}
-    {Fixture f;float x,y,z;expect(janalai::Center(&f.bot,x,y,z)&&x==-34&&y==1150&&z==19,"center follows native spell position");
+    {Fixture f;janalai::hatchlings.clear();float x,y,z;expect(janalai::Center(&f.bot,x,y,z)&&x==-34&&y==1150&&z==19,"center follows native spell position");
      expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first receiving side south");
-     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"second receiving side north");
-     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1150,"finished sides center");
+     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"twenty first-wave eggs cannot open northern side");
+     instance.waves=1;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first native summon holds southern receiving point");
+     instance.waves=2;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"second native summon opens northern receiving point");
+     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1150,"cleared finished second wave returns center");
      sSpellMgr.position.target_mapId=532;expect(!janalai::Center(&f.bot,x,y,z),"native center map validation");}
+    {Fixture f;float x,y,z;instance.right=20;instance.waves=1;f.a.y=1140;f.b.y=1160;f.c.y=1160;
+     janalai::hatchlings={&f.a,&f.b,&f.c};
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first wave holds south despite more northern live adds");
+     janalai::hatchlings={&f.b,&f.c};
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"clearing first wave cannot open north before second summon");
+     instance.waves=2;instance.left=20;janalai::hatchlings={&f.a,&f.b,&f.c};
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"second wave keeps northern point until living adds clear");
+     janalai::hatchlings={&f.a,&f.b};
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"living side counts do not change second-wave receiving point");}
+    {Fixture f;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"collector-held damage target admitted");
+     f.a.victim=&f.main;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"main tank cannot stand in for collector");
+     f.a.victim=&f.collector;f.a.threat=0;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"victim alone is not positive collector threat");
+     f.bot.tank=true;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"tank threat generation is never collection-blocked");
+     f.bot.tank=false;f.a.entry=23818;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"hatcher targeting unchanged");
+     f.a.entry=NPC_HATCHLING;f.bot.map=532;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"other encounters unchanged");}
     {Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();
      expect(janalai::NeedsFrostTrapPlacement(&f.control),"safe preplacement planned with no hatchlings");
      expect(!janalai::TryAreaSlow(&f.control,janalai::hatchlings),"do not preplace at remote seat");
@@ -405,18 +425,25 @@ def main():
     positioning = (module / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
     player_ai = (module / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
     tick = extract(fsm, '    static bool TickInner(')
-    actions = extract(tick, 'if (auto* instance = janalai::ActiveInstance(bot))')
+    actions = extract(tick, 'if (janalai::ActiveInstance(bot))')
     ordered = [tick.index(marker) for marker in (
         'if (TickSurvival(ai))', 'if (TickEmergencySkills(ai, m, bot))', actions,
         'ai::encounterposition::TickMechanic(ai)', 'if (waitingForThreat)', 'TickTankFsm(ai, m, ts)')]
-    if ordered != sorted(ordered) or tick.count('janalai::TryPickup(') != 1 or tick.count('janalai::TryAreaSlow(') != 1:
-        raise AssertionError('Janalai actions must run once after survival/emergency and before positioning, threat hold and role dispatch')
+    if ordered != sorted(ordered) or tick.count('janalai::TryPickup(') != 0 or tick.count('janalai::TryAreaSlow(') != 1:
+        raise AssertionError('Janalai slow must run once after survival/emergency; pickup belongs to the outer survival update')
+    update = extract(player_ai, 'void PlayerbotAI::UpdateAI(')
+    pickup_at = update.index('ai::janalai::TryPickup(')
+    if not (update.index('dpsfsm::TickSurvival(this)') < pickup_at
+            < update.index('&& ai::encounterposition::SlotMayInterruptCast(this)')):
+        raise AssertionError('Outer pickup must follow survival and precede ordinary slot correction')
+    if update.count('ai::janalai::TryPickup(') != 1:
+        raise AssertionError('Outer pickup must have one production entry')
     if any(call in extract(player_ai, 'void PlayerbotAI::DoNextAction(')
            for call in ('janalai::TryPickup(', 'janalai::TryAreaSlow(')):
         raise AssertionError('Do not leave the Janalai actions in the bypassed legacy scheduler')
     position_branch = extract(extract(positioning, '            inline bool ZulAmanSlot('), 'if (dragonhawk)\n')
     generated = STUBS.replace('// TACTICS', '\n'.join(extract(tactics, name) for name in
-        ('    inline bool Center(', '    inline bool PickupPoint(', '    inline bool TryPickup(')))
+        ('    inline bool Center(', '    inline bool PickupPoint(', '    inline bool DamageTargetCollected(', '    inline bool TryPickup(')))
     generated = generated.replace('// SLOWS', '\n'.join(extract(slows, name) for name in
         ('    inline bool NeedsFrostTrapPlacement(', '    inline unsigned CountUnslowed(', '    inline bool TryFrostTrap(')))
     generated = generated.replace('// AREA_SLOW', extract(slows, '    inline bool TryAreaSlow('))

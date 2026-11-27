@@ -1,6 +1,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/MeleeTargetEscape.h"
+#include "playerbot/JanalaiTactics.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
@@ -421,6 +422,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             return;
     }
 
+    // Native combat edges must not depend on an engine action that the FSM,
+    // a reaction or a cast-time wait can keep from running.
+    if (!bot->IsBeingTeleported() && !bot->HasCharmer()) UpdateCombatState();
+
     // A direct combat return owns this update before reactions, survival and
     // cast-time sleeps; the executor interrupts casting and starts the full route.
     if (ai::TickCombatPlayerPullback(this))
@@ -441,15 +446,6 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // on aura removal even when its strategy trigger is inactive.
     if (ai::bigbadwolfkite::Tick(this))
     {
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-
-    // Highest bot movement priority, before heal cancellation, follow, reactions
-    // and the cast/reaction sleep. Applies to both FSM and engine-controlled bots.
-    if (ai::meleeescape::Tick(this, meleeEscapeMovement))
-    {
-        dpsfsm::TickEmergencyInstants(this);
         ResetAIInternalUpdateDelay();
         return;
     }
@@ -882,29 +878,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         bot->ResolvePendingMount();
 #endif
 
-    // wake up if in combat
-    bool isCasting = bot->IsNonMeleeSpellCasted(true);
-    if (sServerFacade.IsInCombat(bot))
-    {
-        if (!inCombat && !isCasting && !isWaiting)
-        {
-            ResetAIInternalUpdateDelay();
-        }
-        else if (!AllowActivity())
-        {
-            if (AllowActivity(ALL_ACTIVITY, true))
-                ResetAIInternalUpdateDelay();
-        }
-
-        inCombat = true;
-    }
-    else
-    {
-        if (inCombat && !isCasting && !isWaiting)
-            ResetAIInternalUpdateDelay();
-
-        inCombat = false;
-    }
+    // State edges are observed before early returns. Activity throttling can
+    // still wake an already fighting bot when it becomes active again.
+    if (sServerFacade.IsInCombat(bot) && !AllowActivity() && AllowActivity(ALL_ACTIVITY, true))
+        ResetAIInternalUpdateDelay();
 
     // force stop if moving but should not
 #ifndef MANGOSBOT_TWO
@@ -1151,6 +1128,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         ResetAIInternalUpdateDelay();
         return;
     }
+    // Survival registers this frame's warnings before an ordinary escape path
+    // is considered. Its full route still goes through the shared hazard gate.
+    if (ai::meleeescape::Tick(this, meleeEscapeMovement))
+    {
+        dpsfsm::TickEmergencyInstants(this);
+        ResetAIInternalUpdateDelay();
+        return;
+    }
     // Final-500ms cast windows cannot wait for an ordinary rotation's sleep.
     // Survival/movement still run first; native readiness decides who can act.
     if (dpsfsm::TickInterrupt(this))
@@ -1160,6 +1145,15 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     }
     if (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this))
         return;
+
+    // Add collection must not wait behind a permanent pickup/standing slot.
+    // A real taunt or shield cast owns this turn; bomb escape already ran above.
+    if (instance_zulaman* instance = ai::janalai::ActiveInstance(bot))
+        if (ai::janalai::TryPickup(this, instance, ai::janalai::Hatchlings(bot)))
+        {
+            ResetAIInternalUpdateDelay();
+            return;
+        }
 
     if (bot->IsInWorld() && bot->IsAlive() && bot->GetMap()->IsDungeon()
         && ai::encounterposition::SlotMayInterruptCast(this)
@@ -1176,6 +1170,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             return;
         }
     }
+
+    // Ordinary follow owns movement only. Healing, target discovery and FSM
+    // preparation must continue; their combat casts may stop this lower intent.
+    if (UpdateCombatFollow()) ResetAIInternalUpdateDelay();
 
     // Update facing
     UpdateFaceTarget(elapsed, minimal);
@@ -1802,9 +1800,19 @@ void PlayerbotAI::OnCombatStarted()
     }
 }
 
+bool PlayerbotAI::CanEndCombat()
+{
+    // A member can drop its personal combat flag while the party is still
+    // fighting. Likewise a new pending pull owns its opening until it starts.
+    if (dpsfsm::PartyInCombat(bot, false)) return false;
+    PullStrategy* pull = PullStrategy::Get(this);
+    return !pull || !pull->IsPullPendingToStart();
+}
+
 void PlayerbotAI::OnCombatEnded()
 {
-    if (!IsStateActive(BotState::BOT_STATE_NON_COMBAT))
+    if (!CanEndCombat()) return;
+    if (partyInCombat || !IsStateActive(BotState::BOT_STATE_NON_COMBAT))
     {
         // Finished combat must release the pull target/multiplier and chase
         // generators before the lower-priority default follow can run again.
@@ -1815,9 +1823,20 @@ void PlayerbotAI::OnCombatEnded()
                 Event event("combat ended");
                 end.Execute(event);
             }
-        for (MovementOwner owner : { MovementOwner::Combat, MovementOwner::Opening, MovementOwner::ManualPull,
-            MovementOwner::Pullback, MovementOwner::ManualPullback })
-            bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+        ReleaseEndedCombatMovement();
+        ResetTrackedMovement();
+        meleeEscapeMovement = {};
+        combatFollowTarget.Clear();
+        reactionEngine->Reset();
+        isWaiting = false;
+        AiObjectContext* context = aiObjectContext;
+        RESET_AI_VALUE(LastMovement&, "last movement");
+        RESET_AI_VALUE(ObjectGuid, "old target");
+        RESET_AI_VALUE(ObjectGuid, "current target");
+        RESET_AI_VALUE(ObjectGuid, "attack target");
+        RESET_AI_VALUE(ObjectGuid, "dps target");
+        RESET_AI_VALUE(ObjectGuid, "pull target");
+        RESET_AI_VALUE(ObjectGuid, "follow target");
         CancelPlayerPullFollow();
 
         // Reset the combat start timestamp
@@ -1833,6 +1852,144 @@ void PlayerbotAI::OnCombatEnded()
         ChangeEngine(BotState::BOT_STATE_NON_COMBAT);
         ResetAIInternalUpdateDelay();
     }
+}
+
+void PlayerbotAI::ReleaseEndedCombatMovement()
+{
+    auto& motion = *bot->GetMotionMaster();
+    MovementGenerator const* current = motion.GetCurrent();
+    // A newer command/mechanic has replaced the old generator. Never stop it.
+    if (endedCombatMovement && endedCombatMovement != current)
+    {
+        endedCombatMovement = nullptr;
+        return;
+    }
+    auto const owners = { MovementOwner::Ordinary, MovementOwner::Follow, MovementOwner::Combat,
+        MovementOwner::Stay, MovementOwner::Opening, MovementOwner::Pullback, MovementOwner::ManualPullback,
+        MovementOwner::Arena, MovementOwner::Formation, MovementOwner::Seat, MovementOwner::Mechanic,
+        MovementOwner::Reaction, MovementOwner::TrackedCone, MovementOwner::CastAvoidance,
+        MovementOwner::AuraSeparation, MovementOwner::Escape, MovementOwner::MeleeEscape, MovementOwner::ManualPull };
+    if (endedCombatMovement && bot->movespline->GetId() != endedCombatSpline)
+        for (MovementOwner owner : owners)
+            if (motion.OwnsBotMovement(owner))
+            {
+                // Also distinguish a newly owned spline if its generator
+                // happens to reuse the same allocator address.
+                endedCombatMovement = nullptr;
+                return;
+            }
+    bool pending = false;
+    for (MovementOwner owner : owners)
+    {
+        motion.StopOwnedBotMovement(owner);
+        if (motion.OwnsBotMovement(owner)) pending = true;
+    }
+    if (pending)
+    {
+        // Root/stun/knockback may refuse the stop. Keep its identity and owner
+        // until a later safe update, rather than orphaning a live generator.
+        endedCombatMovement = current;
+        endedCombatSpline = bot->movespline->GetId();
+        return;
+    }
+    if (endedCombatMovement && motion.GetCurrent() == current)
+    {
+        // Core resumption can change a spline id and invalidate bot ownership.
+        // The generator is still the old one; physical controls remain binding.
+        if (!CanMove()) return;
+        StopMoving();
+        if (motion.GetCurrent() == current && motion.GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE) return;
+    }
+    endedCombatMovement = nullptr;
+    motion.ResetBotMovement();
+}
+
+void PlayerbotAI::UpdateCombatState()
+{
+    bool const fighting = dpsfsm::PartyInCombat(bot, false);
+    bool const personal = sServerFacade.IsInCombat(bot);
+    if (bot->IsAlive() && !IsRealPlayer())
+    {
+        if (endedCombatMovement)
+        {
+            PullStrategy* pull = PullStrategy::Get(this);
+            if (fighting || (pull && pull->IsPullPendingToStart())) endedCombatMovement = nullptr;
+            else ReleaseEndedCombatMovement();
+        }
+        if (fighting && (!partyInCombat || IsStateActive(BotState::BOT_STATE_NON_COMBAT)))
+        {
+            tankWaitForGroupStart = tankWaitForGroupResumeAt = 0;
+            reactionEngine->Reset();
+            isWaiting = false;
+            PullStrategy* pull = PullStrategy::Get(this);
+            bool const opening = pull && (pull->IsPullPendingToStart() || pull->HasPullStarted());
+            // Direct combat restores combat follow without discarding the
+            // noncombat stay command, manual target or a live pull opening.
+            if (!opening && bot->GetGroup() && !IsGroupLeader())
+            {
+                ChangeStrategy("+follow,-stay", BotState::BOT_STATE_COMBAT);
+                for (MovementOwner owner : { MovementOwner::Ordinary, MovementOwner::Follow,
+                    MovementOwner::Combat, MovementOwner::Opening, MovementOwner::Pullback, MovementOwner::Reaction })
+                    bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+            }
+            OnCombatStarted();
+            ResetAIInternalUpdateDelay();
+        }
+        else if (!fighting && partyInCombat)
+        {
+            PullStrategy* pull = PullStrategy::Get(this);
+            // Defer this edge until the newly accepted opening has released it.
+            if (pull && pull->IsPullPendingToStart()) return;
+            OnCombatEnded();
+        }
+    }
+    if (personal != inCombat) ResetAIInternalUpdateDelay();
+    inCombat = personal;
+    partyInCombat = fighting;
+}
+
+bool PlayerbotAI::UpdateCombatFollow()
+{
+    auto& motion = *bot->GetMotionMaster();
+    auto release = [&]()
+    {
+        if (combatFollowTarget && motion.OwnsBotMovement(MovementOwner::Follow))
+            motion.StopOwnedBotMovement(MovementOwner::Follow);
+        combatFollowTarget.Clear();
+        return false;
+    };
+    PullStrategy* pull = PullStrategy::Get(this);
+    if (!partyInCombat || !bot->IsAlive() || IsRealPlayer() || bot->HasCharmer()
+        || !HasStrategy("follow", BotState::BOT_STATE_COMBAT)
+        || HasStrategy("stay", BotState::BOT_STATE_COMBAT) || HasStrategy("guard", BotState::BOT_STATE_COMBAT)
+        || IsFollowingPlayerPull() || (pull && pull->HasTarget())
+        || partypos::MechanicOwnsPosition(bot) || partypos::TankWallAssigned(bot)
+        || partypos::TacticalSpreadAssigned(bot)
+        || (partypos::SeatActiveProvider() && partypos::SeatActiveProvider()(bot))) return release();
+    // An acquired live enemy is handled by the existing combat approach and
+    // rotation, including a tank collecting away from the group leader.
+    if (Unit* enemy = bot->GetVictim(); enemy && enemy->IsAlive() && enemy->IsInMap(bot)) return release();
+    Unit* target = GetFollowTarget();
+    if (!target || !target->IsPlayer() || target == bot || !target->IsAlive() || !target->IsInWorld()
+        || !target->IsInMap(bot) || !bot->GetGroup()
+        || static_cast<Player*>(target)->GetGroup() != bot->GetGroup()) return release();
+    // Reuse the pull catch-up distance. Ordinary combat positioning/rotation
+    // takes over within it; a distant bot must not wait for a pull command.
+    constexpr float distance = 25.0f;
+    if (bot->GetDistance(target) <= distance && bot->IsWithinLOSInMap(target, true)) return release();
+    if (!CanMove() || !CanMoveDuringFsmCast()) return false;
+    float x, y, z;
+    if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, distance, x, y, z)) return false;
+    std::vector<ai::pullback::Point> checked;
+    if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2) return false;
+    MotionMaster::MovementScope scope(motion, MovementOwner::Follow);
+    if (!motion.CanChangeMovement()) return false;
+    std::vector<G3D::Vector3> path;
+    for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+    motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+    if (!motion.OwnsBotMovement(MovementOwner::Follow) || bot->movespline->Finalized()) return false;
+    combatFollowTarget = target->GetObjectGuid();
+    return true;
 }
 
 void PlayerbotAI::OnDeath()
@@ -10790,8 +10947,11 @@ bool PlayerbotAI::ShouldTankWaitForGroup()
         return false;
     }
 
-    if (sServerFacade.IsInCombat(bot))
+    if (dpsfsm::PartyInCombat(bot, false))
+    {
+        tankWaitForGroupStart = tankWaitForGroupResumeAt = 0;
         return false;
+    }
 
     Group* group = bot->GetGroup();
     if (!group || group->GetMembersCount() < 2)

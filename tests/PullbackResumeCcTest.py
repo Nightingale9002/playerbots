@@ -9,6 +9,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--before-dir', type=Path)
 parser.add_argument('--output-dir', type=Path)
+parser.add_argument('--resume-only', action='store_true', help='Run recovery checks independently of crowd-control policy checks.')
 args = parser.parse_args()
 module = Path(__file__).resolve().parents[1]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='pullback-resume-cc-'))
@@ -46,7 +47,7 @@ common = r'''
 #include <string>
 #include <vector>
 using uint8=uint8_t; using uint32=uint32_t; using int32=int32_t;
-struct ObjectGuid { int id=0; ObjectGuid(int id=0):id(id){} bool IsEmpty()const{return !id;}
+struct ObjectGuid { int id=0; ObjectGuid(int id=0):id(id){} bool IsEmpty()const{return !id;} void Clear(){id=0;}
  bool operator==(ObjectGuid o)const{return id==o.id;} bool operator!=(ObjectGuid o)const{return id!=o.id;} };
 template<class T> struct Value { T value{}; T Get(){return value;} void Set(T v){value=v;} };
 struct AiObjectContext { std::map<std::string,std::any> values;
@@ -225,24 +226,37 @@ int main(){
 
 resume_stub = r'''
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
-enum class MovementOwner { Ordinary, Follow, Combat, Opening, Pullback, ManualPullback, ManualPull, MeleeEscape, Native };
+enum class MovementOwner { Ordinary, Follow, Combat, Stay, Opening, Pullback, ManualPullback, Arena,
+ Formation, Seat, Mechanic, Reaction, TrackedCone, CastAvoidance, AuraSeparation, Escape, ManualPull, MeleeEscape, Native };
+enum {IDLE_MOTION_TYPE=0,POINT_MOTION_TYPE=11};struct MovementGenerator {};
 struct MotionMaster { MovementOwner owner=MovementOwner::Ordinary; bool moving=false;
- void StopOwnedBotMovement(MovementOwner o){if(moving&&owner==o){moving=false;owner=MovementOwner::Ordinary;}} };
+ MovementGenerator generator{};MovementGenerator const* GetCurrent(){return &generator;}
+ int GetCurrentMovementGeneratorType(){return moving?POINT_MOTION_TYPE:IDLE_MOTION_TYPE;}
+ bool OwnsBotMovement(MovementOwner o){return moving&&owner==o;}
+ void StopOwnedBotMovement(MovementOwner o){if(moving&&owner==o){moving=false;owner=MovementOwner::Ordinary;}}
+ void ResetBotMovement(){owner=MovementOwner::Native;} };
 struct Unit { bool alive=true,world=true,sameMap=true; bool IsAlive(){return alive;} bool IsInWorld(){return world;}
  bool IsInMap(Unit*){return sameMap;} };
 struct Player : Unit { bool combat=true,tank=false,heal=false,casting=false; Unit* victim=nullptr; MotionMaster motion;
+ struct Spline {uint32 GetId(){return 1;}} spline;Spline* movespline=&spline;
  bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
  bool IsInCombat(){return combat;} Unit* GetVictim(){return victim;} MotionMaster* GetMotionMaster(){return &motion;} };
 struct PullStrategy;
+struct RecoveryReaction { void Reset(){} };
 struct PlayerbotAI {
  Player* bot; AiObjectContext store; AiObjectContext* aiObjectContext=&store; PullStrategy* pull=nullptr;
- bool noncombat=false,combatFollow=false,idleFollow=true,stay=false; int cancels=0,resets=0;
+ bool noncombat=false,combatFollow=false,idleFollow=true,stay=false,partyInCombat=false,isWaiting=false;
+ int cancels=0,resets=0,meleeEscapeMovement=0;ObjectGuid combatFollowTarget;
+ MovementGenerator const* endedCombatMovement=nullptr;uint32 endedCombatSpline=0;
+ RecoveryReaction reaction;RecoveryReaction* reactionEngine=&reaction;
  explicit PlayerbotAI(Player* p):bot(p){}
  bool IsStateActive(BotState){return noncombat;}
  bool HasStrategy(const char*,BotState s){return s==BotState::BOT_STATE_COMBAT?combatFollow:idleFollow;}
  void StopMoving(){bot->motion.moving=false;} void CancelPlayerPullFollow(){++cancels;}
  void ChangeEngine(BotState){noncombat=true;} void ResetAIInternalUpdateDelay(){++resets;}
- void OnCombatEnded(); static bool IsTank(Player* p){return p->tank;} static bool IsHeal(Player* p){return p->heal;}
+ void ResetTrackedMovement(){}
+ bool CanMove(){return true;}void ReleaseEndedCombatMovement();
+ bool CanEndCombat();void OnCombatEnded(); static bool IsTank(Player* p){return p->tank;} static bool IsHeal(Player* p){return p->heal;}
 };
 struct PullStrategy { bool started=true,pending=false,target=true,playerPullback=true; int ends=0;
  static PullStrategy* Get(PlayerbotAI* ai){return ai->pull;}
@@ -252,12 +266,18 @@ struct PullStrategy { bool started=true,pending=false,target=true,playerPullback
 struct Event { explicit Event(const char*){} };
 struct PullEndAction { PlayerbotAI* ai; explicit PullEndAction(PlayerbotAI* a):ai(a){}
  bool Execute(Event&){auto p=ai->pull;++p->ends;p->target=false;p->started=false;p->playerPullback=false;return true;} };
+namespace dpsfsm { bool PartyInCombat(Player* bot,bool){return bot->IsInCombat();} }
+// Detailed target/path reset semantics use typed values in CombatStateRecoveryTest.py.
+void AiResetValue(AiObjectContext*,std::string const&){}
+#define RESET_AI_VALUE(type,key) ::AiResetValue(context,key)
 enum class State { Idle, Combat }; enum class DecisionMode { Legacy, Fsm };
 struct BotMem { bool emergencyVanished=false,emergencyFeignSpell=false,openingHoldThisTick=false;
  ObjectGuid emergencyBlindTarget;State state=State::Combat; };
 void NoteBail(Player*,const char*){}
 '''
-resume_production = block(source('playerbot/PlayerbotAI.cpp'), 'void PlayerbotAI::OnCombatEnded()')
+resume_production = block(source('playerbot/PlayerbotAI.cpp'), 'bool PlayerbotAI::CanEndCombat()')
+resume_production += '\n' + block(source('playerbot/PlayerbotAI.cpp'), 'void PlayerbotAI::ReleaseEndedCombatMovement()')
+resume_production += '\n' + block(source('playerbot/PlayerbotAI.cpp'), 'void PlayerbotAI::OnCombatEnded()')
 owner_start = fsm.index('        if (mode == DecisionMode::Fsm)', fsm.index('        bool const scenario = SkipEngine(guid);'))
 owner_text = block(fsm[owner_start:], '        if (mode == DecisionMode::Fsm)')
 resume_production += '\nbool Owns(Player* bot,BotMem* m,bool handled=false,bool scenario=false){\n'
@@ -273,18 +293,19 @@ resume_production += '\nbool EndBeforePullbackHold(PullStrategy* strategy,Unit* 
 resume_driver = r'''
 int main(){
  for(MovementOwner owner:{MovementOwner::Combat,MovementOwner::Opening,MovementOwner::ManualPull,MovementOwner::Pullback,MovementOwner::ManualPullback}){
-  Player bot;bot.motion={owner,true};PlayerbotAI ai(&bot);PullStrategy pull;ai.pull=&pull;ai.OnCombatEnded();
+  Player bot;bot.combat=false;bot.motion={owner,true};PlayerbotAI ai(&bot);PullStrategy pull;ai.pull=&pull;ai.OnCombatEnded();
   check(!bot.motion.moving,"combat owner released before idle follow");
   check(!pull.target&&pull.ends==1,"completed pull target cleared through pull-end action");
   check(ai.noncombat&&ai.resets==1&&ai.cancels==1,"idle engine scheduled promptly without stale pull-follow");
  }
  for(MovementOwner owner:{MovementOwner::MeleeEscape,MovementOwner::Native}){
+  // Escape/native movement remains intact while real combat is still ongoing.
   Player bot;bot.motion={owner,true};PlayerbotAI ai(&bot);ai.OnCombatEnded();
   check(bot.motion.moving&&bot.motion.owner==owner,"unrelated/native movement preserved");
  }
- Player bot;PlayerbotAI ai(&bot);PullStrategy pending;pending.pending=true;ai.pull=&pending;ai.stay=true;ai.OnCombatEnded();
+ Player bot;bot.combat=false;PlayerbotAI ai(&bot);PullStrategy pending;pending.pending=true;ai.pull=&pending;ai.stay=true;ai.OnCombatEnded();
  check(pending.target&&pending.ends==0,"new pending pull not erased by old combat exit");check(ai.stay,"explicit stay preserved");
- BotMem m;Unit enemy;
+ bot.combat=true;BotMem m;Unit enemy;
  check(!CanRotate(&bot,&m),"no-victim combat declines rotation for normal target acquisition");
  check(!Owns(&bot,&m),"party combat without victim releases engine");
  bot.victim=&enemy;check(CanRotate(&bot,&m)&&Owns(&bot,&m),"victim acquired returns ownership to FSM");bot.victim=nullptr;
@@ -308,8 +329,10 @@ int main(){
 '''
 
 results = {}
-for name, fixture in [('cc', common + cc_stub + cc_production + cc_driver),
-                      ('resume', common + resume_stub + resume_production + resume_driver)]:
+fixtures = [('resume', common + resume_stub + resume_production + resume_driver)]
+if not args.resume_only:
+    fixtures.insert(0, ('cc', common + cc_stub + cc_production + cc_driver))
+for name, fixture in fixtures:
     cpp, exe = out / (name + '.cpp'), out / name
     cpp.write_text(fixture, encoding='utf-8')
     compile_result = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

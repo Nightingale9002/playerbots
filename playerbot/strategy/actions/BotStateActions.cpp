@@ -12,8 +12,18 @@ bool SetCombatStateAction::Execute(Event& event)
     return true;
 }
 
+bool SetNonCombatStateAction::isUseful()
+{
+    return ai->IsStateActive(BotState::BOT_STATE_DEAD)
+        ? bot->IsAlive()
+        : ai->IsStateActive(BotState::BOT_STATE_COMBAT) && ai->CanEndCombat();
+}
+
 bool SetNonCombatStateAction::Execute(Event& event)
 {
+    // Recheck queued events: a party may have re-entered combat since the
+    // trigger ran. A refused transition must not become a successful reaction.
+    if (!isUseful()) return false;
     SetDuration(sPlayerbotAIConfig.reactDelay);
     if (ai->IsStateActive(BotState::BOT_STATE_DEAD))
     {
@@ -24,7 +34,7 @@ bool SetNonCombatStateAction::Execute(Event& event)
         ai->OnCombatEnded();
     }
 
-    return true;
+    return ai->IsStateActive(BotState::BOT_STATE_NON_COMBAT);
 }
 
 bool SetDeadStateAction::Execute(Event& event)

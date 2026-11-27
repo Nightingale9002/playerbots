@@ -256,11 +256,11 @@ int main(){
     {Scene s;s.ai.movable=false;s.bot.casting=true;check("root retains spell decisions",!s.tick() && s.bot.casting);}
     {Scene s;s.bot.motion.physical=false;check("native movement lock remains authoritative",!s.tick() && !s.bot.interrupts);}
     for(auto owner : {MovementOwner::Ordinary,MovementOwner::Follow,MovementOwner::Combat,MovementOwner::Stay,
-        MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::ManualPullback,MovementOwner::Arena}) {
+        MovementOwner::Opening,MovementOwner::Pullback,MovementOwner::Arena}) {
       Scene s;s.bot.motion.movement.Commit(owner);check("preempts ordinary movement",s.tick());
       check("ordinary owner cannot reclaim escape movement",!s.bot.motion.movement.MaySubmit(owner));
     }
-    for(auto owner : {MovementOwner::Formation,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,
+    for(auto owner : {MovementOwner::ManualPullback,MovementOwner::ManualPull,MovementOwner::Formation,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,
         MovementOwner::TrackedCone,MovementOwner::CastAvoidance,MovementOwner::AuraSeparation,MovementOwner::Escape}) {
       {Scene s;s.bot.casting=true;s.bot.motion.movement.Commit(owner);
        check("encounter active movement cannot be preempted by melee escape",!s.tick() && !s.bot.interrupts && s.bot.motion.movement.Owns(owner));}
@@ -344,7 +344,8 @@ end = update.index('void PlayerbotAI::',begin+10)
 update = update[begin:end]
 call = '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))'
 assert update.count(call)==1
-for later in ['dpsfsm::CheckHealCast(this)', 'UpdatePlayerPullFollow();',
-              'dpsfsm::TickSurvival(this)', 'UpdateAIReaction(elapsed', 'CanUpdateAIInternal()']:
+for earlier in ['dpsfsm::TickSurvival(this)', 'if (!survivalChecked && dpsfsm::TickSurvival(this))']:
+    assert update.index(earlier)<update.index(call), 'Register and escape live hazards before ordinary melee clearance'
+for later in ['UpdateAIReaction(elapsed', 'CanUpdateAIInternal()']:
     assert update.index(call)<update.index(later), 'Escape must precede '+later
-print('UpdateAI ordering: five blocking gates follow melee escape')
+print('UpdateAI ordering: hazard survival precedes melee clearance; reaction and cast waits follow it')

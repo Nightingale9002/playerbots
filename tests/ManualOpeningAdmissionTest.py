@@ -70,6 +70,7 @@ def main():
 #include <list>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 /* NATIVE_ENUMS */
@@ -92,7 +93,9 @@ std::map<uint32,SpellEntry> spellBook;
 struct Map {std::map<int,Unit*> units;Unit* GetUnit(ObjectGuid guid){return units.count(guid.value)?units.at(guid.value):nullptr;}};
 Map world;
 struct Motion {bool locked=false;bool IsBotMovementLocked(){return locked;}};
+struct FixtureAura {int GetAuraDuration(){return 0;}};
 struct Unit {int id=2,type=TYPEID_UNIT,entry=1,map=585,instance=6,cls=0;uint32 creatureMask=1;
+ std::map<uint32,FixtureAura*> GetSpellAuraHolderMap(){return {};}
  float x=0,y=0,z=0;bool alive=true,worldState=true,attackable=true,engaged=true,cc=false,policy=true,threat=false,evade=false,friendUnit=false;
  bool spellImmune=false,schoolImmune=false,los=true,ready=true,gcd=false,interruptible=true,casting=false;
  Player* owner=nullptr;Unit* victim=nullptr;Motion motion;
@@ -121,10 +124,12 @@ struct Unit {int id=2,type=TYPEID_UNIT,entry=1,map=585,instance=6,cls=0;uint32 c
 struct Player:Unit {PlayerbotAI* ai=nullptr;bool tank=true;Player(){type=TYPEID_PLAYER;id=1;owner=this;cls=CLASS_PALADIN;}
  PlayerbotAI* GetPlayerbotAI(){return ai;}};
 struct Creature:Unit{};struct Item{void* GetProto(){return nullptr;}};
-struct WorldTimer {static uint32 getMSTime(){return 1;}};
+struct WorldTimer {static uint32 getMSTime(){return 1;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
+struct Config {bool simMode=false;}sPlayerbotAIConfig;
 template<class T>struct Value {T value{};T Get(){return value;}};
 struct Context {Value<uint32> spellId;template<class T>Value<T>* GetValue(std::string,std::string){return reinterpret_cast<Value<T>*>(&spellId);}};
 struct PlayerbotAI {Player* bot;Context context;PlayerbotAI(Player* b):bot(b){b->ai=this;}
+ static bool PullAdmissionTraceEnabled(){return false;}
  Context* GetAiObjectContext(){return &context;}Player* GetBot(){return bot;}static bool IsTank(Player* p){return p->tank;}
  bool IsInterruptableSpellCasting(Unit*,uint32,uint8){return false;}};
 struct PullStrategy {static PullStrategy* current;PlayerbotAI* ai=nullptr;Unit* target=nullptr;bool pendingToStart=true,started=false;
@@ -164,6 +169,7 @@ namespace vexallus {bool AllowsHealing(Player*,Unit*){return true;}bool AllowsTa
  bool EnergyThreatIrrelevant(Unit*){return false;}Creature* OverloadBoss(Player*){return nullptr;}}
 namespace akilzon {constexpr uint32 Eagle=24858,SeedExplosion=27285;bool OpeningHeld(Player*,Unit*){return false;}Player* MainTank(Player*){return nullptr;}}
 namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(Unit*){return false;}bool ActiveInstance(Player*){return false;}
+ bool DamageTargetCollected(Player*,Unit*){return true;}
  struct Tanks{Player* main=nullptr;};Tanks AssignTanks(Player*){return {};}}
 namespace kargath {bool AllowsTarget(Player*,Unit*){return true;}}
 namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){return true;}}

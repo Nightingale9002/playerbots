@@ -51,12 +51,17 @@ namespace ai::janalai
         return std::abs(z - floor) <= 3.0f;
     }
 
+    inline std::vector<Creature*> Hatchlings(Player* bot);
+
     inline bool PickupPoint(Player* bot, float& x, float& y, float& z)
     {
         auto* instance = ActiveInstance(bot);
         if (!instance || !Center(bot, x, y, z)) return false;
-        if (instance->GetJanalaiHatchedEggs(false) < 20) y -= 17.0f;
-        else if (instance->GetJanalaiHatchedEggs(true) < 20) y += 17.0f;
+        // The native second hatcher summon opens the northern receiving side.
+        // Hatched-egg totals and living adds cannot advance the summon wave.
+        if (instance->GetJanalaiHatcherWaves() < 2) y -= 17.0f;
+        else if (instance->GetJanalaiHatchedEggs(false) < 20 ||
+                 instance->GetJanalaiHatchedEggs(true) < 20 || !Hatchlings(bot).empty()) y += 17.0f;
         return true;
     }
 
@@ -126,6 +131,15 @@ namespace ai::janalai
     inline bool HeldBy(Player* tank, Creature* add)
     {
         return add->GetVictim() == tank && add->getThreatManager().getThreat(tank) > 0.0f;
+    }
+
+    inline bool DamageTargetCollected(Player* bot, Unit* target)
+    {
+        if (target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot) || PlayerbotAI::IsTank(bot))
+            return true;
+        auto const tanks = AssignTanks(bot);
+        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        return collector && HeldBy(collector, static_cast<Creature*>(target));
     }
 
     inline bool CastTaunt(PlayerbotAI* ai, Creature* enemy)

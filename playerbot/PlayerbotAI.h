@@ -20,6 +20,7 @@
 #include "RandomPlayerbotMgr.h"
 
 class Player;
+class MovementGenerator;
 class PlayerbotMgr;
 class ChatHandler;
 
@@ -776,6 +777,7 @@ public:
     time_t GetCombatStartTime() const;
 
     void OnCombatStarted();
+    bool CanEndCombat();
     void OnCombatEnded();
     void OnDeath();
     void OnResurrected();
@@ -845,6 +847,9 @@ private:
     // [进本跟随 2026-10-17 站长口径] bot 在副本门口(<=10码)时跟着真人 master 一起进本；状态驱动+限流。
     void CheckInstanceFollow();
     void UpdatePlayerPullFollow(bool cancel = false);
+    void UpdateCombatState();
+    bool UpdateCombatFollow();
+    void ReleaseEndedCombatMovement();
     // [tank-wait 2026-10-18 站长口径] "如果有人掉队 T 不应该继续往前走"：
     //   队伍里有人掉队时坦克停下原地等（判定/超时/提示见实现）。
     bool ShouldTankWaitForGroup();
@@ -880,6 +885,10 @@ protected:
     bool allowActive[MAX_ACTIVITY_TYPE];
     time_t allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
     bool inCombat = false;
+    bool partyInCombat = false;
+    ObjectGuid combatFollowTarget;
+    MovementGenerator const* endedCombatMovement = nullptr;
+    uint32 endedCombatSpline = 0;
     bool isMoving = false;
     bool isWaiting = false;
     // [2026-10-31 站长口径·假人测量台] 状态机独占施法：引擎跑 DoNextAction 的这一段里，

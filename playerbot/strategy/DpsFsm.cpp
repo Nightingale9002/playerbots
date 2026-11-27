@@ -3072,7 +3072,9 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
-                if (!damage || !checkPack) return true;
+                if (damage && !defensive && !janalai::DamageTargetCollected(bot, enemy)) return reject(6, enemy);
+                if (!damage) return true;
+                if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
                 if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
                 if (!scenario && !defensive && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return reject(3, enemy);
@@ -3081,6 +3083,7 @@ namespace
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
             }
+        if (!checkPack) return hits > 0;
         // Protection uses Consecration for single-target threat as well. Keep
         // the full footprint scan above: CC and threat guards still apply.
         bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
@@ -8863,6 +8866,8 @@ namespace ai
             float const dz = u->GetPositionZ() - primary->GetPositionZ();
             if (!ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius))
                 continue;
+            if (janalai::ActiveInstance(s.bot) && (!janalai::DamageTargetCollected(s.bot, u)
+                || AttackAction::WaitingForTankThreat(ai, s.bot, u))) return false;
             blast.push_back(u);
         }
         if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
@@ -13816,7 +13821,7 @@ namespace ai
 
     // 解析当前 opening：patient / enemy / phase（1=pending 2=started 3=engaged）。
     // 返回 true = 这一 tick 允许（或继续）预读。
-    static bool PartyInCombat(Player* bot, bool includeVictim);
+    bool PartyInCombat(Player* bot, bool includeVictim);
 
     static bool HealOpeningResolve(PlayerbotAI* ai, Player* bot, BotMem* m, uint32 now,
         Player*& patient, Unit*& enemy, uint8& phase)
@@ -19537,7 +19542,7 @@ namespace ai
         return route && route->loaded && route->verified && FsmAdmissionEligible(bot, m);
     }
 
-    static bool PartyInCombat(Player* bot, bool includeVictim = true)
+    bool PartyInCombat(Player* bot, bool includeVictim)
     {
         if (bot->IsInCombat()) return true;
         if (includeVictim && bot->GetVictim())
@@ -23042,10 +23047,10 @@ namespace ai
 
             // These encounter actions belong to the FSM. Its handled tick does
             // not reach the legacy DoNextAction path below the cast lock.
-            if (auto* instance = janalai::ActiveInstance(bot))
+            if (janalai::ActiveInstance(bot))
             {
                 auto const adds = janalai::Hatchlings(bot);
-                if (janalai::TryPickup(ai, instance, adds) || janalai::TryAreaSlow(ai, adds)) return true;
+                if (janalai::TryAreaSlow(ai, adds)) return true;
             }
 
             // Encounter positioning goes through the generic execute layer only. A

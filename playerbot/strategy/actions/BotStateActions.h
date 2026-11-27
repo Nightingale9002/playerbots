@@ -15,6 +15,7 @@ namespace ai
     {
     public:
         SetNonCombatStateAction(PlayerbotAI* ai, std::string name = "set non combat state") : Action(ai, name) {}
+        bool isUseful() override;
         bool Execute(Event& event) override;
     };
 
