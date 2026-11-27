@@ -149,6 +149,39 @@ namespace ai::janalai
         return collector && HeldBy(collector, static_cast<Creature*>(target));
     }
 
+    inline Player* BombProtectionTarget(Player* bot)
+    {
+        if (bot->getClass() != CLASS_PALADIN) return nullptr;
+        auto* instance = ActiveInstance(bot);
+        if (!instance) return nullptr;
+        Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+        if (!boss || !boss->IsAlive() || !boss->IsInCombat()) return nullptr;
+        bool bombs = boss->HasAura(42621);
+        if (!bombs)
+        {
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* bomb = it->second;
+                if (bomb && bomb->GetEntry() == 23920 && bomb->IsAlive() && bomb->HasAura(42629))
+                { bombs = true; break; }
+            }
+        }
+        if (!bombs) return nullptr;
+        Player* target = nullptr;
+        for (Creature* add : Hatchlings(bot))
+        {
+            Unit* victim = add->GetVictim();
+            if (!victim || !victim->IsPlayer()) continue;
+            Player* member = static_cast<Player*>(victim);
+            if (member->getClass() != CLASS_WARLOCK || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(bot) || member->GetGroup() != bot->GetGroup()
+                || member->HasAura(25771) || member->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) continue;
+            if (!target || member->GetObjectGuid() < target->GetObjectGuid()) target = member;
+        }
+        return target;
+    }
+
     inline bool CastTaunt(PlayerbotAI* ai, Creature* enemy)
     {
         Player* bot = ai->GetBot();

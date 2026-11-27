@@ -8,6 +8,9 @@
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "HazardsValue.h"
+#include "AI/BaseAI/CreatureAI.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 
 // [crash-fix 2026-10-19] 召唤物扫描用（AnyUnfriendlyUnitInObjectRangeCheck / UnitListSearcher）
 #include "Grids/GridNotifiers.h"
@@ -503,6 +506,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             Hazard hazard(trigger->GetObjectGuid(), 2, radius, 44191);
             hazard.SetKind(hazard::HazardKind::GroundAoe);
             hazard.SetSpell(damageId);
+            hazard.SetWarning({hazard::WarningClock::AuraExpiry, ObjectGuid(), 44191});
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
             ++registered;
         }
@@ -533,11 +537,38 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     Hazard value(bomb->GetObjectGuid(), 2, radius, 42629);
                     value.SetKind(hazard::HazardKind::GroundAoe);
                     value.SetSpell(42630);
+                    auto* instance = dynamic_cast<ScriptedInstance*>(summonBot->GetMap()->GetInstanceData());
+                    Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
+                    if (boss)
+                        value.SetWarning({hazard::WarningClock::ScriptForecast, boss->GetObjectGuid(), 42629});
                     ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
                     ++registered;
                 }
             }
         }
+
+    // Sources expose their initial harmless phase and native damage metadata.
+    // Active ground and later periodic gaps never opt in to this warning clock.
+    {
+        std::list<Unit*> warnings;
+        MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(warnings, check);
+        Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
+        for (Unit* source : warnings)
+        {
+            CreatureAI* script = source->IsCreature() ? dynamic_cast<CreatureAI*>(source->AI()) : nullptr;
+            uint32 spell = 0, remaining = 0;
+            float radius = 0.0f;
+            if (!script || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(summonBot)
+                || !script->GetGroundDamageWarning(spell, radius) || !spell || !std::isfinite(radius)
+                || radius <= 0.0f || !script->GetSpellCastForecast(spell, remaining) || !remaining) continue;
+            Hazard value(source->GetObjectGuid(), 2, radius);
+            value.SetSpell(spell);
+            value.SetWarning({hazard::WarningClock::ScriptForecast, ObjectGuid(), 0});
+            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+            ++registered;
+        }
+    }
 
     // Prince's stationary infernals arm a few seconds after landing. Register
     // each live summon, including those not yet channeling and not attackable.

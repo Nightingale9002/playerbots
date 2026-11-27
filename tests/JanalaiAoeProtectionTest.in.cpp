@@ -1,0 +1,416 @@
+// Explicit world/cast fixtures for verbatim production definitions inserted by
+// JanalaiAoeProtectionTest.py. This does not emulate the full FSM or the server.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include "playerbot/TargetRulePolicy.h"
+
+using uint32 = std::uint32_t;
+using ObjectGuid = std::uint64_t;
+enum { CLASS_PALADIN=2, CLASS_HUNTER=3, CLASS_MAGE=8, CLASS_WARLOCK=9,
+       NPC_JANALAI=23578, NPC_HATCHLING=23598, TYPE_JANALAI=2, IN_PROGRESS=1,
+       SPELL_SCHOOL_MASK_NORMAL=1, SPELL_AURA_MOD_DECREASE_SPEED=33,
+       DIST_CALC_NONE=0, EFFECT_INDEX_0=0, SPELLMOD_RADIUS=0 };
+struct Player;
+struct Creature;
+struct Group {};
+struct InstanceData { virtual ~InstanceData() = default; };
+struct Store
+{
+    std::map<ObjectGuid, Creature*> creatures;
+    template<class T> auto begin() { return creatures.begin(); }
+    template<class T> auto end() { return creatures.end(); }
+};
+struct Map
+{
+    uint32 id=568;
+    bool dungeon=true;
+    InstanceData* instance=nullptr;
+    Store store;
+    InstanceData* GetInstanceData() { return instance; }
+    Store& GetObjectsStore() { return store; }
+    bool IsDungeon() const { return dungeon; }
+};
+struct SpellEntry { uint32 Id=10; uint32 EffectRadiusIndex[1]={0}; };
+struct Unit
+{
+    virtual ~Unit() = default;
+    uint32 entry=0;
+    uint32 health=100, maxHealth=100;
+    ObjectGuid guid=0;
+    Map* map=nullptr;
+    bool alive=true, world=true, combat=true, hostile=true, physicalImmune=false;
+    unsigned ignoreStorage=0;
+    float x=0, y=0, z=0, distance=10;
+    int slow=0;
+    Unit* victim=nullptr;
+    std::set<uint32> auras;
+    uint32 GetEntry() const { return entry; }
+    uint32 GetHealth() const { return health; }
+    uint32 GetMaxHealth() const { return maxHealth; }
+    float GetHealthPercent() const { return 100.0f * health / maxHealth; }
+    virtual bool IsPlayer() const { return false; }
+    bool IsAlive() const { return alive; }
+    bool IsInWorld() const { return world; }
+    bool IsInCombat() const { return combat; }
+    bool IsInMap(Unit const* other) const { return map == other->map; }
+    Map* GetMap() const { return map; }
+    uint32 GetMapId() const { return map->id; }
+    Unit* GetVictim() const { return victim; }
+    ObjectGuid GetObjectGuid() const { return guid; }
+    uint32 GetGUIDLow() const { return uint32(guid); }
+    bool HasAura(uint32 id) const { return auras.count(id) != 0; }
+    bool IsImmuneToDamage(uint32) const { return physicalImmune; }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+    int GetMaxNegativeAuraModifier(uint32) const { return slow; }
+    float GetDistance(float px, float py, float pz, int) const
+    { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
+};
+struct ThreatManager
+{
+    float threat=1;
+    float getThreat(Player*) const { return threat; }
+};
+struct Creature : Unit
+{
+    ThreatManager threat;
+    ThreatManager& getThreatManager() { return threat; }
+};
+struct Player : Unit
+{
+    uint32 classId=CLASS_PALADIN;
+    Group* group=nullptr;
+    bool tank=false, ready=true, casting=false;
+    std::set<uint32> overrides;
+    bool IsPlayer() const override { return true; }
+    uint32 getClass() const { return classId; }
+    Group* GetGroup() const { return group; }
+    bool CanAttack(Unit* enemy) const { return enemy->hostile; }
+    float GetDistance(Unit* enemy) const { return enemy->distance; }
+    bool HasOverrideScript(uint32 id) const { return overrides.count(id) != 0; }
+    bool IsSpellReady(SpellEntry const&) const { return ready; }
+    bool IsNonMeleeSpellCasted(bool, bool, bool) const { return casting; }
+    void ApplySpellMod(uint32, uint32, float&, bool) {}
+    char const* GetName() const { return "fixture"; }
+};
+struct instance_zulaman : InstanceData
+{
+    uint32 state=IN_PROGRESS;
+    Creature* boss=nullptr;
+    uint32 GetData(uint32) const { return state; }
+    Creature* GetSingleCreatureFromStorage(uint32, bool) const { return boss; }
+};
+struct Context
+{
+    uint32 spell=10;
+    template<class T> Context* GetValue(char const*, char const*) { return this; }
+    uint32 Get() const { return spell; }
+};
+struct PlayerbotAI
+{
+    Player* bot;
+    Context context;
+    bool issued=false, canCast=true, castResult=true;
+    unsigned casts=0;
+    static unsigned records;
+    explicit PlayerbotAI(Player* player) : bot(player) {}
+    static bool IsTank(Player* player) { return player->tank; }
+    static void RecordSpellCast(ObjectGuid, uint32) { ++records; }
+    Player* GetBot() { return bot; }
+    Context* GetAiObjectContext() { return &context; }
+    bool SkillIssuedThisTick() const { return issued; }
+    bool CanCastSpell(uint32, float, float, float, uint32) const { return canCast; }
+    bool CastSpell(uint32, float, float, float) { ++casts; return castResult; }
+};
+unsigned PlayerbotAI::records=0;
+struct SpellStore
+{
+    SpellEntry spell;
+    bool present=true;
+    template<class T> SpellEntry const* LookupEntry(uint32) const
+    { return present ? &spell : nullptr; }
+} sSpellTemplate;
+struct RadiusStore
+{
+    float radius=8;
+    float const* LookupEntry(uint32) const { return &radius; }
+} sSpellRadiusStore;
+float GetSpellRadius(float const* radius) { return *radius; }
+struct SpellMgr
+{
+    uint32 GetFirstSpellInChain(uint32 id) const { return id == 865 || id == 122 ? 122 : id; }
+} sSpellMgr;
+struct Log { template<class... Args> void outDebug(char const*, Args...) {} } sLog;
+
+namespace ai::janalai
+{
+struct Tanks { Player* main=nullptr; Player* adds=nullptr; };
+Tanks fixtureTanks;
+Tanks AssignTanks(Player*) { return fixtureTanks; }
+// @TACTICS@
+}
+namespace ai::dpsfsm
+{
+namespace targetpolicy = ai::targetpolicy;
+namespace janalai = ai::janalai;
+struct PossibleAttackTargetsValue
+{
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target)
+    { return targetpolicy::FromStorage(target->ignoreStorage); }
+};
+bool areaAllowed=true;
+unsigned areaCalls=0;
+bool FsmAreaCanAffect(Player*, SpellEntry const*, float, float, float)
+{ ++areaCalls; return areaAllowed; }
+// @DAMAGE@
+}
+namespace ai::janalai
+{
+namespace dpsfsm = ai::dpsfsm;
+// Hunter trap placement is outside this mage regression fixture.
+inline bool TryFrostTrap(PlayerbotAI*, Player*, std::vector<Creature*> const&) { return false; }
+// @SLOWS@
+}
+
+struct Fixture
+{
+    Group group, otherGroup;
+    Map map, otherMap;
+    instance_zulaman instance;
+    Player caster, collector, mainTank, low, high;
+    Creature boss, add, add2, bomb;
+    PlayerbotAI ai{&caster};
+    Fixture()
+    {
+        map.instance=&instance;
+        otherMap.instance=&instance;
+        instance.boss=&boss;
+        for (Player* player : {&caster,&collector,&mainTank,&low,&high})
+        { player->map=&map; player->group=&group; }
+        caster.guid=100; collector.guid=200; mainTank.guid=300;
+        low.guid=400; high.guid=500;
+        low.classId=high.classId=CLASS_WARLOCK;
+        collector.tank=mainTank.tank=true;
+        for (Creature* creature : {&boss,&add,&add2,&bomb}) creature->map=&map;
+        boss.guid=1; boss.entry=NPC_JANALAI; boss.auras.insert(42621);
+        add.guid=2; add.entry=NPC_HATCHLING; add.victim=&low;
+        add2.guid=3; add2.entry=NPC_HATCHLING; add2.victim=&high;
+        bomb.guid=4; bomb.entry=23920; bomb.auras.insert(42629);
+        map.store.creatures={{boss.guid,&boss},{add.guid,&add}};
+        ai::janalai::fixtureTanks={&mainTank,&collector};
+        ai::dpsfsm::areaAllowed=true; ai::dpsfsm::areaCalls=0;
+        sSpellTemplate.present=true; sSpellTemplate.spell.Id=10;
+        sSpellRadiusStore.radius=8; PlayerbotAI::records=0;
+    }
+    void waitingBomb()
+    { boss.auras.clear(); map.store.creatures.emplace(bomb.guid,&bomb); }
+    void mage()
+    {
+        caster.classId=CLASS_MAGE; caster.overrides.insert(836);
+        map.store.creatures.emplace(add2.guid,&add2);
+        add2.x=3;
+    }
+};
+
+std::vector<std::string> passed, failed;
+void check(std::string const& name, bool value)
+{
+    (value ? passed : failed).push_back(name);
+    if (!value) std::cerr << "FAIL: " << name << '\n';
+}
+template<class Change>
+void reject(std::string const& name, Change change)
+{
+    Fixture f; change(f);
+    check(name, ai::janalai::BombProtectionTarget(&f.caster) == nullptr);
+}
+
+int main()
+{
+    using ai::dpsfsm::JanalaiDamageReady;
+    using ai::dpsfsm::JanalaiSeedPreferred;
+    using ai::janalai::BombProtectionTarget;
+    namespace policy=ai::targetpolicy;
+    for (unsigned storage=0; storage<=31; ++storage)
+    {
+        Fixture f;
+        f.add.ignoreStorage=storage;
+        check("ignore_storage_"+std::to_string(storage),
+            JanalaiDamageReady(&f.caster,&f.add) == ((storage&4u)!=0));
+        check("storage_roundtrip_"+std::to_string(storage),
+            policy::ToStorage(policy::FromStorage(storage)) == storage);
+    }
+    {
+        Fixture f;
+        f.add.victim=&f.collector;
+        check("unmarked_collector_positive_threat",JanalaiDamageReady(&f.caster,&f.add));
+        f.add.threat.threat=0;
+        check("unmarked_collector_zero_threat_rejected",!JanalaiDamageReady(&f.caster,&f.add));
+        f.add.threat.threat=1; f.add.victim=&f.mainTank;
+        check("unmarked_main_tank_not_collector",!JanalaiDamageReady(&f.caster,&f.add));
+        ai::janalai::fixtureTanks.adds=nullptr;
+        check("unmarked_fallback_main_collector",JanalaiDamageReady(&f.caster,&f.add));
+        ai::janalai::fixtureTanks={};
+        check("unmarked_missing_collector_rejected",!JanalaiDamageReady(&f.caster,&f.add));
+        f.add.ignoreStorage=4;
+        check("ignore_threat_does_not_need_collector",JanalaiDamageReady(&f.caster,&f.add));
+    }
+    {
+        Fixture f;
+        f.add.entry=999;
+        check("non_hatchling_original_admission",JanalaiDamageReady(&f.caster,&f.add));
+        f.add.entry=NPC_HATCHLING; f.caster.tank=true;
+        check("tank_original_admission",JanalaiDamageReady(&f.caster,&f.add));
+        f.caster.tank=false; f.instance.state=0;
+        check("inactive_encounter_original_admission",JanalaiDamageReady(&f.caster,&f.add));
+    }
+    {
+        Fixture f;
+        f.add.health=2500; f.add2.health=2000;
+        f.add.guid=900; f.add2.guid=1;
+        check("seed_first_candidate",JanalaiSeedPreferred(&f.add,2,nullptr,99));
+        check("seed_higher_health_beats_coverage_and_guid",JanalaiSeedPreferred(&f.add,2,&f.add2,9));
+        check("seed_lower_health_loses_despite_coverage_and_guid",!JanalaiSeedPreferred(&f.add2,9,&f.add,2));
+        f.add2.health=2500;
+        check("seed_equal_health_prefers_coverage",JanalaiSeedPreferred(&f.add,9,&f.add2,2));
+        check("seed_equal_health_less_coverage_loses",!JanalaiSeedPreferred(&f.add2,2,&f.add,9));
+        check("seed_equal_health_and_count_prefers_lower_guid",JanalaiSeedPreferred(&f.add2,2,&f.add,2));
+        check("seed_equal_health_and_count_higher_guid_loses",!JanalaiSeedPreferred(&f.add,2,&f.add2,2));
+        check("seed_same_candidate_no_replacement",!JanalaiSeedPreferred(&f.add,2,&f.add,2));
+        f.add.maxHealth=10000; f.add2.health=f.add2.maxHealth=2400;
+        check("seed_actual_health_beats_higher_percentage",JanalaiSeedPreferred(&f.add,2,&f.add2,9));
+        f.add.health=f.add.maxHealth=100; f.add2.health=200; f.add2.maxHealth=10000;
+        check("seed_higher_percentage_does_not_beat_actual_health",!JanalaiSeedPreferred(&f.add,9,&f.add2,2));
+    }
+    {
+        Fixture f;
+        check("channel_aura_protection",BombProtectionTarget(&f.caster)==&f.low);
+        f.waitingBomb();
+        check("post_channel_live_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+        f.bomb.combat=false;
+        check("post_throw_waiting_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+    }
+    reject("reject_non_paladin",[](Fixture& f){f.caster.classId=CLASS_MAGE;});
+    reject("reject_wrong_map",[](Fixture& f){f.map.id=1;});
+    reject("reject_ended_encounter",[](Fixture& f){f.instance.state=0;});
+    reject("reject_caster_out_of_world",[](Fixture& f){f.caster.world=false;});
+    reject("reject_caster_out_of_combat",[](Fixture& f){f.caster.combat=false;});
+    reject("reject_caster_ungrouped",[](Fixture& f){f.caster.group=nullptr;});
+    reject("reject_missing_instance",[](Fixture& f){f.map.instance=nullptr;});
+    reject("reject_wrong_instance_type",[](Fixture& f){static InstanceData other;f.map.instance=&other;});
+    reject("reject_missing_boss",[](Fixture& f){f.instance.boss=nullptr;});
+    reject("reject_dead_boss",[](Fixture& f){f.boss.alive=false;});
+    reject("reject_boss_out_of_combat",[](Fixture& f){f.boss.combat=false;});
+    reject("reject_no_bomb_phase",[](Fixture& f){f.boss.auras.clear();});
+    reject("reject_old_unlit_bomb",[](Fixture& f){f.waitingBomb();f.bomb.auras.clear();});
+    reject("reject_dead_bomb",[](Fixture& f){f.waitingBomb();f.bomb.alive=false;});
+    reject("reject_wrong_bomb_entry",[](Fixture& f){f.waitingBomb();f.bomb.entry=23921;});
+    reject("reject_no_adds",[](Fixture& f){f.map.store.creatures.erase(f.add.guid);});
+    reject("reject_null_store_entry",[](Fixture& f){f.map.store.creatures[f.add.guid]=nullptr;});
+    reject("reject_non_hatchling",[](Fixture& f){f.add.entry=999;});
+    reject("reject_dead_hatchling",[](Fixture& f){f.add.alive=false;});
+    reject("reject_idle_hatchling",[](Fixture& f){f.add.combat=false;});
+    reject("reject_friendly_hatchling",[](Fixture& f){f.add.hostile=false;});
+    reject("reject_hatchling_at_range_boundary",[](Fixture& f){f.add.distance=55;});
+    reject("reject_hatchling_beyond_range",[](Fixture& f){f.add.distance=60;});
+    reject("reject_no_actual_victim",[](Fixture& f){f.add.victim=nullptr;});
+    reject("reject_creature_victim",[](Fixture& f){f.add.victim=&f.boss;});
+    reject("reject_non_warlock_victim",[](Fixture& f){f.low.classId=CLASS_MAGE;});
+    reject("reject_dead_warlock",[](Fixture& f){f.low.alive=false;});
+    reject("reject_warlock_out_of_world",[](Fixture& f){f.low.world=false;});
+    reject("reject_warlock_other_map_instance",[](Fixture& f){f.low.map=&f.otherMap;});
+    reject("reject_warlock_other_group",[](Fixture& f){f.low.group=&f.otherGroup;});
+    reject("reject_warlock_ungrouped",[](Fixture& f){f.low.group=nullptr;});
+    reject("reject_forbearance",[](Fixture& f){f.low.auras.insert(25771);});
+    reject("reject_physical_immunity",[](Fixture& f){f.low.physicalImmune=true;});
+    {
+        Fixture f;
+        f.add.distance=54.99f;
+        check("inside_hatchling_range",BombProtectionTarget(&f.caster)==&f.low);
+        f.map.store.creatures.emplace(f.add2.guid,&f.add2);
+        check("two_warlocks_choose_lower_guid",BombProtectionTarget(&f.caster)==&f.low);
+        f.map.store.creatures[2]=&f.add2; f.map.store.creatures[3]=&f.add;
+        check("two_warlocks_independent_of_scan_order",BombProtectionTarget(&f.caster)==&f.low);
+        f.low.auras.insert(25771);
+        check("skip_ineligible_lower_guid",BombProtectionTarget(&f.caster)==&f.high);
+        f.low.auras.clear(); f.add.victim=&f.high;
+        check("uses_actual_victim_not_group_membership",BombProtectionTarget(&f.caster)==&f.high);
+    }
+    {
+        Fixture f; f.mage();
+        std::vector<Creature*> adds{&f.add,&f.add2};
+        check("mage_improved_blizzard_runs",ai::janalai::TryAreaSlow(&f.ai,adds));
+        check("mage_uses_damage_area_admission",ai::dpsfsm::areaCalls>0);
+        check("mage_records_successful_cast",f.ai.casts==1 && PlayerbotAI::records==1);
+    }
+    {
+        Fixture f; f.mage(); ai::dpsfsm::areaAllowed=false;
+        check("mage_area_admission_rejection",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        check("mage_rejection_prevents_cast",f.ai.casts==0 && ai::dpsfsm::areaCalls==2);
+    }
+    {
+        Fixture f; f.mage(); f.caster.overrides.clear();
+        check("mage_requires_slow_talent",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.caster.overrides.insert(988);
+        check("mage_second_talent_rank",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.caster.overrides={989};
+        check("mage_third_talent_rank",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+    }
+    {
+        Fixture f; f.mage(); f.add.slow=-50; f.add2.slow=-50;
+        check("mage_already_slowed_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.add.slow=0;
+        check("mage_only_one_unslowed_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.add2.slow=0; f.add2.x=20;
+        check("mage_split_pack_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+    }
+    {
+        Fixture f; f.mage(); f.ai.issued=true;
+        check("mage_respects_skill_budget",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.ai.issued=false; f.caster.casting=true;
+        check("mage_preserves_current_cast",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.caster.casting=false; f.caster.ready=false;
+        check("mage_respects_spell_ready",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.caster.ready=true; f.ai.canCast=false;
+        check("mage_respects_native_cast_admission",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        f.ai.canCast=true; f.ai.castResult=false;
+        check("mage_respects_cast_result",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+    }
+    {
+        Fixture f; f.mage();
+        sSpellTemplate.present=false;
+        check("mage_missing_spell_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        sSpellTemplate.present=true; sSpellRadiusStore.radius=0;
+        check("mage_zero_radius_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+    }
+    {
+        Fixture f; SpellEntry spell;
+        spell.Id=122;
+        check("dungeon_frost_nova_rank_one_rejected",!ai::dpsfsm::DungeonFrostNovaAllowed(&f.caster,&spell));
+        spell.Id=865;
+        check("dungeon_frost_nova_other_rank_rejected",!ai::dpsfsm::DungeonFrostNovaAllowed(&f.caster,&spell));
+        check("coordinate_area_keeps_nova_ban",!ai::dpsfsm::CanStartDamageArea(&f.caster,&spell,0,0,0));
+        check("nova_ban_precedes_area_stub",ai::dpsfsm::areaCalls==0);
+        f.map.dungeon=false;
+        check("outdoor_frost_nova_unchanged",ai::dpsfsm::DungeonFrostNovaAllowed(&f.caster,&spell));
+        f.map.dungeon=true; spell.Id=10;
+        check("non_nova_coordinate_area_admitted",ai::dpsfsm::CanStartDamageArea(&f.caster,&spell,0,0,0));
+        ai::dpsfsm::areaAllowed=false;
+        check("non_nova_coordinate_area_still_gated",!ai::dpsfsm::CanStartDamageArea(&f.caster,&spell,0,0,0));
+    }
+    std::cout << "{\"checks\":" << passed.size()+failed.size()
+              << ",\"passed\":" << passed.size() << ",\"failed\":" << failed.size()
+              << ",\"passed_names\":[";
+    for (std::size_t i=0;i<passed.size();++i) std::cout << (i ? "," : "") << '"' << passed[i] << '"';
+    std::cout << "],\"failed_names\":[";
+    for (std::size_t i=0;i<failed.size();++i) std::cout << (i ? "," : "") << '"' << failed[i] << '"';
+    std::cout << "]}\n";
+    return failed.empty() ? 0 : 1;
+}

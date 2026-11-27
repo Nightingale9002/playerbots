@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Run current Janalai admission/seed-priority/protection helpers with sanitizers.
+
+Run in local WSL Ubuntu-20.04. Production definitions are extracted verbatim;
+TargetRulePolicy.h is included directly. World APIs, tank assignment, the DB
+ignore-mode lookup and core spell execution are explicit fixtures. Four AOE
+call sites and the survival EmergencyCast branch are checked statically.
+This is neither a full FSM test nor a live encounter/spell-effect test.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from IllhoofAoeTest import extract
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path, help='Persist generated source, binary, logs and summary here')
+    args = parser.parse_args()
+    module = Path(__file__).resolve().parents[1]
+    dps_path = module / 'playerbot/strategy/DpsFsm.cpp'
+    tactics_path = module / 'playerbot/JanalaiTactics.h'
+    slows_path = module / 'playerbot/JanalaiSlows.h'
+    dps, tactics, slows = (path.read_text(encoding='utf-8') for path in (dps_path, tactics_path, slows_path))
+    definitions = {}
+
+    def definition(source, marker):
+        body = extract(source, marker)
+        definitions[marker.strip()] = {'sha256': sha256(body), 'bytes': len(body.encode())}
+        return body
+
+    tactic_code = '\n\n'.join(definition(tactics, marker) for marker in (
+        '    inline instance_zulaman* ActiveInstance(',
+        '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
+        '    inline bool HeldBy(',
+        '    inline bool DamageTargetCollected(',
+        '    inline Player* BombProtectionTarget(',
+    ))
+    damage_code = '\n\n'.join(definition(dps, marker) for marker in (
+        '    static bool JanalaiDamageReady(',
+        '    static bool JanalaiSeedPreferred(',
+        '    bool DungeonFrostNovaAllowed(',
+        '    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)',
+    ))
+    slow_code = re.search(r'    constexpr unsigned MinSlowTargets = \d+;', slows).group(0) + '\n\n'
+    slow_code += '\n\n'.join(definition(slows, marker) for marker in (
+        '    inline unsigned CountUnslowed(',
+        '    inline bool TryImprovedBlizzard(',
+        '    inline bool TryAreaSlow(',
+    ))
+    static_checks = []
+
+    def require(name, condition):
+        static_checks.append({'name': name, 'passed': bool(condition)})
+
+    sites = (
+        ('area_footprint', '    bool FsmAreaCanAffect('),
+        ('seed_blast_footprint', '    bool WarlockSeedThreatSafe('),
+        ('seed_center', '    static Creature* JanalaiSeedTarget('),
+        ('encounter_aoe_center', '    static bool TryEncounterAddAoe('),
+    )
+    for name, marker in sites:
+        body = definition(dps, marker)
+        require(name + '_uses_helper_once', body.count('JanalaiDamageReady(') == 1)
+        require(name + '_no_old_collection_bypass', 'janalai::DamageTargetCollected(' not in body)
+    area = extract(dps, '    bool FsmAreaCanAffect(')
+    require('damage_gate_keeps_control_and_defensive_exemptions',
+            re.search(r'if\s*\(damage\s*&&\s*!defensive\s*&&\s*!JanalaiDamageReady\(', area))
+    seed = extract(dps, '    static bool TryJanalaiSeed(')
+    require('seed_cast_uses_selected_center', 'JanalaiSeedTarget(ai, m)' in seed and
+            'TryCast(ai, m, s, "seed of corruption", center)' in seed)
+    selector = extract(dps, '    static Creature* JanalaiSeedTarget(')
+    require('seed_selector_uses_real_preference_once',
+            selector.count('JanalaiSeedPreferred(center, count, best, bestCount)') == 1)
+    require('seed_selector_keeps_two_target_minimum',
+            re.search(r'if\s*\(count < 2\s*\|\|\s*!JanalaiSeedPreferred\(', selector))
+    require('seed_selector_keeps_native_cast_admission', '!ai->CanCastSpell(seedId, center, 0)' in selector)
+    require('seed_selector_keeps_own_seed_exclusion',
+            'center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())' in selector)
+    require('seed_selector_keeps_target_eligibility',
+            '!PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)' in selector)
+    require('seed_selector_keeps_collection_and_threat_admission',
+            '!JanalaiDamageReady(bot, center)' in selector and
+            'AttackAction::WaitingForTankThreat(ai, bot, center)' in selector)
+    require('seed_selector_keeps_native_footprint_count',
+            'add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius' in selector and
+            'ai::spelladmission::CanAffect(bot, explosion, add)' in selector)
+    require('seed_selector_keeps_blast_safety_before_assignment',
+            selector.index('if (!WarlockSeedThreatSafe(ai, m, seed)) continue;') <
+            selector.index('best = center;'))
+    survival = definition(dps, '    static bool TickSurvivalInstants(')
+    require('protection_uses_survival_emergency_cast', re.search(
+        r'if\s*\(Player\* warlock = janalai::BombProtectionTarget\(bot\)\)\s*'
+        r'if\s*\(EmergencyCast\(ai, m, support, "blessing of protection", warlock, true\)\)', survival))
+    require('protection_has_survival_state_and_log', 'm->state = State::Survival;' in survival and
+            '[JANALAI-PROTECTION]' in survival)
+    require('survival_keeps_budget_guard', '!bot->IsInCombat() || ai->SkillIssuedThisTick()' in survival)
+    require('survival_keeps_fsm_budget_scope', 'm->insideFsm = true;' in survival and
+            '~Restore() { mem->insideFsm = previous; }' in survival)
+    unit_area = definition(dps, '    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)')
+    require('unit_area_nova_ban_before_manual_opening', unit_area.index('DungeonFrostNovaAllowed(') <
+            unit_area.index('targetadmission::IsManualOpening('))
+    require('slow_keeps_real_coordinate_area_admission',
+            'dpsfsm::CanStartDamageArea(bot, spell, x, y, z)' in slow_code)
+    require('slow_dispatch_remains_in_fsm', 'janalai::TryAreaSlow(ai, adds)' in dps)
+    require('test_fixture_uses_npc_ids_from_encounter_header', all(re.search(pattern,
+        (module.parents[1] / 'game/AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h')
+            .read_text(encoding='utf-8')) for pattern in (
+                r'NPC_JANALAI\s*=\s*23578', r'NPC_HATCHLING\s*=\s*23598')))
+
+    template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
+    generated = template.replace('// @TACTICS@', tactic_code).replace('// @DAMAGE@', damage_code).replace('// @SLOWS@', slow_code)
+    summary = {
+        'scope': 'verbatim admission/seed-priority/protection/slow helpers with explicit world and native-cast stubs',
+        'source_files': {str(path): sha256(path.read_text(encoding='utf-8'))
+                         for path in (dps_path, tactics_path, slows_path, module / 'playerbot/TargetRulePolicy.h')},
+        'extracted_definitions': definitions,
+        'static_checks': static_checks,
+        'limits': [
+            'Tank assignment and ignore-mode DB lookup are fixtures; real TargetRulePolicy is included.',
+            'Full FsmAreaCanAffect and four call sites are statically checked, not executed.',
+            'Core CheckCast, LOS/range, mana/CD/GCD, interruptibility and movement budgets are not simulated.',
+            'BoP availability/effect, real bomb timing, target selection scheduling and live survival remain game-test work.',
+            'Hunter frost trap is a stub in this mage-only slow regression fixture.',
+        ],
+    }
+    with tempfile.TemporaryDirectory(prefix='janalai-aoe-protection-') as temporary:
+        output = args.output_dir or Path(temporary)
+        output.mkdir(parents=True, exist_ok=True)
+        cpp, binary = output / 'JanalaiAoeProtectionTest.cpp', output / 'JanalaiAoeProtectionTest'
+        cpp.write_text(generated, encoding='utf-8')
+        command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+                   '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-I', str(module), str(cpp), '-o', str(binary)]
+        summary['compiler_command'] = command
+        built = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        (output / 'compile.log').write_text(built.stdout, encoding='utf-8')
+        summary['compile_returncode'] = built.returncode
+        if built.returncode:
+            print(built.stdout, end='')
+            summary['passed'] = False
+        else:
+            run = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=30)
+            (output / 'run.stdout.log').write_text(run.stdout, encoding='utf-8')
+            (output / 'run.stderr.log').write_text(run.stderr, encoding='utf-8')
+            summary['run_returncode'] = run.returncode
+            try:
+                summary['runtime'] = json.loads(run.stdout)
+            except json.JSONDecodeError:
+                summary['runtime'] = {'parse_error': True}
+            summary['passed'] = (run.returncode == 0 and not run.stderr and
+                                 summary['runtime'].get('failed') == 0 and
+                                 all(check['passed'] for check in static_checks))
+            print(json.dumps({'runtime': {key: summary['runtime'].get(key)
+                                          for key in ('checks', 'passed', 'failed')},
+                              'failed_names': summary['runtime'].get('failed_names', [])}))
+            if run.stderr:
+                print(run.stderr, end='')
+        (output / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+        print(json.dumps({'passed': summary['passed'],
+                          'static_checks': len(static_checks),
+                          'static_failed': [check['name'] for check in static_checks if not check['passed']],
+                          'artifacts': str(output) if args.output_dir else 'temporary (removed on exit)'}))
+        return 0 if summary['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

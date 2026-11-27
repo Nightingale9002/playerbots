@@ -66,13 +66,15 @@ namespace simmechanic
                 {
                     ++hatchlings;
                     Unit* const victim = actor->GetVictim();
-                    sLog.outError("[JANALAI-HATCHLING] tick=%u leader=%u inst=%u guid=%u hp=%u combat=%u x=%.3f y=%.3f z=%.3f victim=%u victimEntry=%u mainTank=%u mainThreat=%.3f paladin=%u paladinThreat=%.3f victimThreat=%.3f",
+                    sLog.outError("[JANALAI-HATCHLING] tick=%u leader=%u inst=%u guid=%u hp=%u combat=%u x=%.3f y=%.3f z=%.3f victim=%u victimEntry=%u mainTank=%u mainThreat=%.3f paladin=%u paladinThreat=%.3f victimThreat=%.3f slow=%d speed=%.3f victimPhysicalImmune=%u victimForbearance=%u",
                         tick, bot->GetGUIDLow(), bot->GetInstanceId(), actor->GetGUIDLow(), actor->GetHealth(), uint32(actor->IsInCombat()),
                         actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ(), victim ? victim->GetGUIDLow() : 0,
                         victim ? victim->GetEntry() : 0, tanks.main ? tanks.main->GetGUIDLow() : 0,
                         tanks.main ? actor->getThreatManager().getThreat(tanks.main) : 0.0f, paladin ? paladin->GetGUIDLow() : 0,
                         paladin ? actor->getThreatManager().getThreat(paladin) : 0.0f,
-                        victim ? actor->getThreatManager().getThreat(victim) : 0.0f);
+                        victim ? actor->getThreatManager().getThreat(victim) : 0.0f,
+                        actor->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED), actor->GetSpeed(MOVE_RUN),
+                        uint32(victim && victim->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)), uint32(victim && victim->HasAura(25771)));
                     break;
                 }
                 case ai::janalai::HatcherRight: ++right; break;

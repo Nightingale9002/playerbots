@@ -32,6 +32,8 @@ namespace ai
         ObjectGuid GetGuid() const { return guid; }
         void SetKind(hazard::HazardKind value) { kind = value; }
         void SetSpell(uint32 value) { spell = value; }
+        hazard::Warning const& GetWarning() const { return warning; }
+        void SetWarning(hazard::Warning const& value) { warning = value; }
 
     private:
         const WorldObject* GetObject(PlayerbotAI* ai) const;
@@ -46,6 +48,7 @@ namespace ai
         uint32 instanceId = 0;
         hazard::HazardKind kind = hazard::HazardKind::GroundAoe;
         uint32 spell = 0;
+        hazard::Warning warning;
 
         uint32 hazardNavmeshArea;
         uint32 previousNavmeshArea;

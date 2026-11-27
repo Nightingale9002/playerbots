@@ -48,6 +48,16 @@ namespace hazard
         DODGE_ALL    = 0x0F
     };
 
+    enum class WarningClock : uint8 { None, ScriptForecast, AuraExpiry };
+
+    // Explicit initial, harmless warning; never inferred from hazard kind or age.
+    struct Warning
+    {
+        WarningClock clock = WarningClock::None;
+        ObjectGuid source;       // Clock owner; empty means the hazard source.
+        uint32 aura = 0;          // Warning aura on the hazard source, if required.
+    };
+
     struct Hazard
     {
         HazardKind kind = HazardKind::GroundAoe;
@@ -57,6 +67,7 @@ namespace hazard
         float radius = 0.0f;      // 已含 bot 身位的有效中心半径（不含固定余量）
         uint32 expiresAt = 0;     // 绝对时间（秒）；0 = 不按时间失效
         uint8 dodgeRoles = 0;     // 0 = 全部角色；置位 = 只对这些角色生效
+        Warning warning;
     };
 
     // 余量参数唯一定义处（旧 partypos::HAZARD_MARGIN / IDLE_MOB_MARGIN 改为别名）
@@ -72,6 +83,7 @@ namespace hazard
     uint8 EffectiveDodgeRoles(Player* bot, Hazard const& hazard);  // 0 means no role needs to dodge
     bool  Dodges(Player* bot, Hazard const& hazard);               // 角色与范围判定
     float Reach(Hazard const& hazard);                             // 半径 + kind 对应余量
+    uint32 WarningRemaining(Player* bot, Hazard const& hazard);     // Live native initial-warning clock, milliseconds; 0 = active/unknown.
     bool  HazardBlocks(Player* bot, Hazard const& hazard, float x, float y, float z);
     bool  IsHazardSafe(Player* bot, float x, float y, float z);    // 聚合入口（全部来源）
 

@@ -4,6 +4,8 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
 #include "Entities/DynamicObject.h"
+#include "AI/BaseAI/CreatureAI.h"
+#include "Spells/SpellAuras.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/SharedDamagePolicy.h"
@@ -220,6 +222,7 @@ std::list<HazardPosition> HazardsValue::Calculate()
                 entry.info.kind = hazard.GetKind();
                 entry.info.source = hazard.GetGuid();
                 entry.info.spell = hazard.GetSpell();
+                entry.info.warning = hazard.GetWarning();
                 entry.info.x = hazardPosition.getX();
                 entry.info.y = hazardPosition.getY();
                 entry.info.z = hazardPosition.getZ();
@@ -371,6 +374,30 @@ namespace hazard
             default:
                 return value.radius + HAZARD_MARGIN;
         }
+    }
+
+    uint32 WarningRemaining(Player* bot, Hazard const& value)
+    {
+        if (!bot || !bot->IsInWorld() || value.kind != HazardKind::GroundAoe
+            || value.warning.clock == WarningClock::None) return 0;
+        Creature* source = bot->GetMap()->GetCreature(value.source);
+        if (!source || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(bot)) return 0;
+        SpellAuraHolder const* aura = value.warning.aura ? source->GetSpellAuraHolder(value.warning.aura) : nullptr;
+        if (value.warning.aura && !aura) return 0;
+        if (value.warning.clock == WarningClock::AuraExpiry)
+        {
+            if (!aura || aura->GetAuraDuration() <= 0) return 0;
+            uint32 const duration = uint32(aura->GetAuraDuration());
+            uint64 const pending = uint64(bot->GetMap()->GetCurrentUpdateDiff())
+                + WorldTimer::getMSTimeDiff(WorldTimer::tickTime(), WorldTimer::getMSTime());
+            return pending < duration ? duration - uint32(pending) : 0;
+        }
+        if (value.warning.clock != WarningClock::ScriptForecast) return 0;
+        Creature* clock = value.warning.source.IsEmpty() ? source : bot->GetMap()->GetCreature(value.warning.source);
+        if (!clock || !clock->IsAlive() || !clock->IsInWorld() || !clock->IsInMap(bot)) return 0;
+        CreatureAI* script = dynamic_cast<CreatureAI*>(clock->AI());
+        uint32 remaining = 0;
+        return script && script->GetSpellCastForecast(value.spell, remaining) ? remaining : 0;
     }
 
     bool HazardBlocks(Player* bot, Hazard const& value, float x, float y, float z)

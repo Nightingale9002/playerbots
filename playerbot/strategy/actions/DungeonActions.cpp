@@ -25,18 +25,8 @@ namespace
 {
     uint32 PendingExplosionRemaining(Player* bot, HazardPosition const& hazard)
     {
-        if (!bot || bot->GetMapId() != 568 || hazard.first.getMapId() != bot->GetMapId()
-            || hazard.info.kind != hazard::HazardKind::GroundAoe || hazard.info.spell != 42630
-            || hazard.info.source.GetEntry() != 23920)
-            return 0;
-        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
-        if (!instance || instance->GetData(TYPE_JANALAI) != IN_PROGRESS) return 0;
-        Creature* bomb = bot->GetMap()->GetCreature(hazard.info.source);
-        Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
-        CreatureAI* script = boss ? dynamic_cast<CreatureAI*>(boss->AI()) : nullptr;
-        uint32 remaining = 0;
-        return bomb && bomb->HasAura(42629) && script
-            && script->GetSpellCastForecast(hazard.info.spell, remaining) ? remaining : 0;
+        return bot && hazard.first.getMapId() == bot->GetMapId()
+            ? hazard::WarningRemaining(bot, hazard.info) : 0;
     }
 
     float EscapeTravelTime(Player* bot, float length)
@@ -62,9 +52,10 @@ namespace
             // [统一危险模型 2026-11-20] 角色豁免（含坦克 soak）先过闸；
             //   半径 = 模型 Reach（= 有效半径 + 2.0 余量，与旧 HazardAvoidanceRadius 同值）。
             if (!hazard::Dodges(bot, hazard.info)) continue;
-            // A warning circle is traversable before detonation. The actual
-            // navigation path and every safe endpoint are checked separately.
-            if (EscapeBeforeExplosion(bot, hazard, (to.getVector3() - from.getVector3()).length())) continue;
+            // Candidate enumeration has no navigation path yet. Defer this
+            // warning's crossing/deadline check to EscapePathSafe's actual path;
+            // every safe endpoint is still checked separately.
+            if (PendingExplosionRemaining(bot, hazard)) continue;
             float const radius = hazard::Reach(hazard.info);
             float previous = partypos::Dist2d(from.getX(), from.getY(), hazard.first.getX(), hazard.first.getY());
             bool outside = previous >= radius;

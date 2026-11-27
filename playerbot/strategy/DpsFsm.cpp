@@ -3027,6 +3027,14 @@ namespace
         return false;
     }
 
+    static bool JanalaiDamageReady(Player* bot, Unit* target)
+    {
+        // The shared ignore-threat flag also exempts the encounter's collection
+        // wait. It does not change target eligibility, CC or native spell rules.
+        return targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
+            || janalai::DamageTargetCollected(bot, target);
+    }
+
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
         bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false)
     {
@@ -3081,7 +3089,7 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
-                if (damage && !defensive && !janalai::DamageTargetCollected(bot, enemy)) return reject(6, enemy);
+                if (damage && !defensive && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
@@ -9004,7 +9012,7 @@ namespace ai
             float const dz = u->GetPositionZ() - primary->GetPositionZ();
             if (!ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius))
                 continue;
-            if (janalai::ActiveInstance(s.bot) && (!janalai::DamageTargetCollected(s.bot, u)
+            if (janalai::ActiveInstance(s.bot) && (!JanalaiDamageReady(s.bot, u)
                 || AttackAction::WaitingForTankThreat(ai, s.bot, u))) return false;
             blast.push_back(u);
         }
@@ -9081,6 +9089,14 @@ namespace ai
         return true;
     }
 
+    static bool JanalaiSeedPreferred(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
+    {
+        if (!best) return true;
+        if (candidate->GetHealth() != best->GetHealth()) return candidate->GetHealth() > best->GetHealth();
+        if (count != bestCount) return count > bestCount;
+        return candidate->GetObjectGuid() < best->GetObjectGuid();
+    }
+
     static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -9104,15 +9120,14 @@ namespace ai
         {
             if (center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
-                || !janalai::HeldBy(collector, center)
+                || !JanalaiDamageReady(bot, center)
                 || AttackAction::WaitingForTankThreat(ai, bot, center)) continue;
             unsigned count = 0;
             for (Creature* add : adds)
                 if (add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
                     && ai::spelladmission::CanAffect(bot, explosion, add))
                     ++count;
-            if (count < 2 || count < bestCount
-                || (best && count == bestCount && !(center->GetObjectGuid() < best->GetObjectGuid()))
+            if (count < 2 || !JanalaiSeedPreferred(center, count, best, bestCount)
                 || !ai->CanCastSpell(seedId, center, 0)) continue;
             Snapshot seed;
             seed.bot = bot;
@@ -21418,7 +21433,7 @@ namespace ai
                 || s.target->GetEntry() != NPC_HATCHLING || s.casting || s.gcd) return false;
             auto const tanks = janalai::AssignTanks(s.bot);
             Player* collector = tanks.adds ? tanks.adds : tanks.main;
-            if (!collector || !janalai::HeldBy(collector, static_cast<Creature*>(s.target))
+            if (!collector || !JanalaiDamageReady(s.bot, s.target)
                 || AttackAction::WaitingForTankThreat(ai, s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
@@ -21948,6 +21963,14 @@ namespace ai
             m->state = State::Survival;
             return true;
         }
+        if (Player* warlock = janalai::BombProtectionTarget(bot))
+            if (EmergencyCast(ai, m, support, "blessing of protection", warlock, true))
+            {
+                m->state = State::Survival;
+                sLog.outError("[JANALAI-PROTECTION] tick=%u inst=%u caster=%u warlock=%u spell=%u",
+                    now, bot->GetInstanceId(), bot->GetGUIDLow(), warlock->GetGUIDLow(), m->lastCastId);
+                return true;
+            }
         bool dying = support.selfHp <= TP(m, "tank_surv_emerg", 20.0);
         if (PlayerbotAI::IsTank(bot))
         {
