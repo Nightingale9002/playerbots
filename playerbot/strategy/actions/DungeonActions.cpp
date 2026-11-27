@@ -12,13 +12,47 @@
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/PullbackSafety.h"
+#include "AI/BaseAI/CreatureAI.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include <map>
 #include <mutex>
+#include <limits>
 
 using namespace ai;
 
 namespace
 {
+    uint32 PendingExplosionRemaining(Player* bot, HazardPosition const& hazard)
+    {
+        if (!bot || bot->GetMapId() != 568 || hazard.first.getMapId() != bot->GetMapId()
+            || hazard.info.kind != hazard::HazardKind::GroundAoe || hazard.info.spell != 42630
+            || hazard.info.source.GetEntry() != 23920)
+            return 0;
+        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
+        if (!instance || instance->GetData(TYPE_JANALAI) != IN_PROGRESS) return 0;
+        Creature* bomb = bot->GetMap()->GetCreature(hazard.info.source);
+        Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+        CreatureAI* script = boss ? dynamic_cast<CreatureAI*>(boss->AI()) : nullptr;
+        uint32 remaining = 0;
+        return bomb && bomb->HasAura(42629) && script
+            && script->GetSpellCastForecast(hazard.info.spell, remaining) ? remaining : 0;
+    }
+
+    float EscapeTravelTime(Player* bot, float length)
+    {
+        float const speed = bot->GetSpeed(MOVE_RUN);
+        if (!std::isfinite(length) || length < 0.0f || !std::isfinite(speed) || speed <= 0.0f)
+            return std::numeric_limits<float>::infinity();
+        return length * 1000.0f / speed + 500.0f;
+    }
+
+    bool EscapeBeforeExplosion(Player* bot, HazardPosition const& hazard, float length)
+    {
+        uint32 const remaining = PendingExplosionRemaining(bot, hazard);
+        return remaining && EscapeTravelTime(bot, length) <= float(remaining);
+    }
+
     bool EscapeRouteSafe(Player* bot, WorldPosition const& from, WorldPosition const& to,
         std::list<HazardPosition> const& hazards)
     {
@@ -28,6 +62,9 @@ namespace
             // [统一危险模型 2026-11-20] 角色豁免（含坦克 soak）先过闸；
             //   半径 = 模型 Reach（= 有效半径 + 2.0 余量，与旧 HazardAvoidanceRadius 同值）。
             if (!hazard::Dodges(bot, hazard.info)) continue;
+            // A warning circle is traversable before detonation. The actual
+            // navigation path and every safe endpoint are checked separately.
+            if (EscapeBeforeExplosion(bot, hazard, (to.getVector3() - from.getVector3()).length())) continue;
             float const radius = hazard::Reach(hazard.info);
             float previous = partypos::Dist2d(from.getX(), from.getY(), hazard.first.getX(), hazard.first.getY());
             bool outside = previous >= radius;
@@ -72,6 +109,7 @@ namespace
             {
                 if (hazard.first.getMapId() != bot->GetMapId()) continue;
                 if (!hazard::Dodges(bot, hazard.info)) continue;
+                if (EscapeBeforeExplosion(bot, hazard, length)) continue;
                 if (!pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
                         hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
                     return false;
@@ -228,11 +266,12 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     passed[CanMove], rejected[CanMove], passed[Transport], rejected[Transport], passed[MovePath], rejected[MovePath]);
                 uint32 index = 0;
                 for (HazardPosition const& value : hazards)
-                    sLog.outError("[ESCAPE-HAZARD] tick=%u guid=%u index=%u source=" UI64FMTD " sourceLow=%u spell=%u kind=%u map=%u center=%.3f,%.3f,%.3f radius=%.3f reach=%.3f blocks=%u",
+                    sLog.outError("[ESCAPE-HAZARD] tick=%u guid=%u index=%u source=" UI64FMTD " sourceLow=%u spell=%u kind=%u map=%u center=%.3f,%.3f,%.3f radius=%.3f reach=%.3f blocks=%u explosionRemaining=%u",
                         now, bot->GetGUIDLow(), index++, value.info.source.GetRawValue(), value.info.source.GetCounter(),
                         value.info.spell, uint32(value.info.kind), value.first.getMapId(),
                         value.first.getX(), value.first.getY(), value.first.getZ(), value.second, hazard::Reach(value.info),
-                        uint32(hazard::HazardBlocks(bot, value.info, origin.getX(), origin.getY(), origin.getZ())));
+                        uint32(hazard::HazardBlocks(bot, value.info, origin.getX(), origin.getY(), origin.getZ())),
+                        PendingExplosionRemaining(bot, value));
             };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
             if (!bot->GetTransport() && !bot->movespline->Finalized()
@@ -304,6 +343,13 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                         failureStage = "transport";
                                         return false;
                                     }
+                                    // Navigation and candidate search consume warning
+                                    // time. Revalidate against the live deadline.
+                                    if (!gate(PathHazard, EscapePathSafe(bot, path, hazards)))
+                                    {
+                                        angle += angleIncrement;
+                                        continue;
+                                    }
                                     if (traceEscape) splineBefore = bot->movespline->GetId();
                                     bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                                     if (traceEscape) splineAfter = bot->movespline->GetId();
@@ -313,6 +359,16 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                         return false;
                                     }
                                     lastMove.hazardEscapeSpline = bot->movespline->GetId();
+                                    if (traceEscape)
+                                    {
+                                        float length = 0.0f;
+                                        for (size_t segment = 1; segment < path.size(); ++segment)
+                                            length += (path[segment] - path[segment - 1]).length();
+                                        sLog.outError("[ESCAPE-START] tick=%u guid=%u source=" UI64FMTD " spline=%u length=%.3f speed=%.3f eta=%.1f explosionRemaining=%u end=%.3f,%.3f,%.3f",
+                                            WorldTimer::getMSTime(), bot->GetGUIDLow(), closestHazard->info.source.GetRawValue(),
+                                            lastMove.hazardEscapeSpline, length, bot->GetSpeed(MOVE_RUN), EscapeTravelTime(bot, length),
+                                            PendingExplosionRemaining(bot, *closestHazard), path.back().x, path.back().y, path.back().z);
+                                    }
                                     if (closestHazard->info.kind == hazard::HazardKind::SelfAuraAoe
                                         || closestHazard->info.kind == hazard::HazardKind::EnemyBuffGround)
                                     {
