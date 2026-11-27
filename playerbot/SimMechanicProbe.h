@@ -9,6 +9,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/AuraHazardRules.h"
 #include "playerbot/CastAvoidance.h"
+#include "playerbot/JanalaiTactics.h"
 #include <sstream>
 #include <limits>
 #include "Groups/Group.h"
@@ -41,6 +42,59 @@ namespace simmechanic
         return probes;
     }
 
+    inline void JanalaiSnapshot(Player* bot, Creature* boss, bool nativeSpawn)
+    {
+        if (bot->GetMapId() != 568 || !nativeSpawn || !boss || boss->GetEntry() != NPC_JANALAI
+            || !boss->IsInWorld() || !boss->IsInMap(bot) || !bot->GetGroup()
+            || bot->GetGroup()->GetLeaderGuid() != bot->GetObjectGuid()) return;
+        CreatureData const* data = sObjectMgr.GetCreatureData(boss->GetDbGuid());
+        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetInstanceData());
+        if (!data || data->id != NPC_JANALAI || data->mapid != 568 || !instance) return;
+
+        uint32 const tick = WorldTimer::getMSTime();
+        auto const tanks = ai::janalai::AssignTanks(bot);
+        Player* const paladin = tanks.adds && tanks.adds->getClass() == CLASS_PALADIN ? tanks.adds : nullptr;
+        uint32 hatchlings = 0, right = 0, left = 0, bombs = 0, marked = 0;
+        auto& objects = bot->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+        {
+            Creature* actor = it->second;
+            if (!actor || !actor->IsInWorld() || !actor->IsAlive() || !actor->IsInMap(bot)) continue;
+            switch (actor->GetEntry())
+            {
+                case NPC_HATCHLING:
+                {
+                    ++hatchlings;
+                    Unit* const victim = actor->GetVictim();
+                    sLog.outError("[JANALAI-HATCHLING] tick=%u leader=%u inst=%u guid=%u hp=%u combat=%u x=%.3f y=%.3f z=%.3f victim=%u victimEntry=%u mainTank=%u mainThreat=%.3f paladin=%u paladinThreat=%.3f victimThreat=%.3f",
+                        tick, bot->GetGUIDLow(), bot->GetInstanceId(), actor->GetGUIDLow(), actor->GetHealth(), uint32(actor->IsInCombat()),
+                        actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ(), victim ? victim->GetGUIDLow() : 0,
+                        victim ? victim->GetEntry() : 0, tanks.main ? tanks.main->GetGUIDLow() : 0,
+                        tanks.main ? actor->getThreatManager().getThreat(tanks.main) : 0.0f, paladin ? paladin->GetGUIDLow() : 0,
+                        paladin ? actor->getThreatManager().getThreat(paladin) : 0.0f,
+                        victim ? actor->getThreatManager().getThreat(victim) : 0.0f);
+                    break;
+                }
+                case ai::janalai::HatcherRight: ++right; break;
+                case ai::janalai::HatcherLeft: ++left; break;
+                case 23920:
+                    ++bombs;
+                    if (actor->HasAura(42629)) ++marked;
+                    break;
+            }
+        }
+        Spell* cast = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast) cast = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        sLog.outError("[JANALAI-SCENE] tick=%u leader=%u map=568 inst=%u encounter=%u boss=%u dbguid=%u alive=%u hp=%u maxhp=%u combat=%u x=%.3f y=%.3f z=%.3f bossCast=%u bombChannel=%u enraged=%u berserk=%u hatchedLeft=%u hatchedRight=%u keepHatcher=%u hatchlings=%u hatchersRight=%u hatchersLeft=%u bombs=%u markedBombs=%u mainTank=%u paladin=%u",
+            tick, bot->GetGUIDLow(), bot->GetInstanceId(), instance->GetData(TYPE_JANALAI), boss->GetGUIDLow(), boss->GetDbGuid(),
+            uint32(boss->IsAlive()), boss->GetHealth(), boss->GetMaxHealth(), uint32(boss->IsInCombat()),
+            boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), cast ? cast->m_spellInfo->Id : 0,
+            uint32(boss->HasAura(42621)), uint32(boss->HasAura(44779)), uint32(boss->HasAura(47008)),
+            uint32(instance->GetJanalaiHatchedEggs(true)), uint32(instance->GetJanalaiHatchedEggs(false)),
+            instance->GetJanalaiHatcherToKeep().GetCounter(), hatchlings, right, left, bombs, marked,
+            tanks.main ? tanks.main->GetGUIDLow() : 0, paladin ? paladin->GetGUIDLow() : 0);
+    }
+
     inline void Snapshot(Player* bot)
     {
         PlayerbotAI* ai = bot->GetPlayerbotAI();
@@ -49,6 +103,7 @@ namespace simmechanic
         if (it != Probes().end()) p = it->second;
         else { p.started = WorldTimer::getMSTime(); p.x = bot->GetPositionX(); p.y = bot->GetPositionY(); p.taken = bot->botDamageTaken; }
         Creature* boss = bot->GetMap()->GetCreature(p.boss);
+        JanalaiSnapshot(bot, boss, p.nativeSpawn);
         auto hazards = ai->GetAiObjectContext()->GetValue<std::list<ai::HazardPosition>>("hazards")->Get();
         bool unsafe = false;
         for (auto const& h : hazards)
@@ -303,12 +358,21 @@ namespace simmechanic
                 uint32(boss->IsWithinLOSInMap(bot)), bot->GetGroup() ? bot->GetGroup()->GetMembersCount() : 1,
                 enemyCast ? enemyCast->m_spellInfo->Id : 0);
         }
-        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u boss=%u bossCast=%u",
+        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f z=%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u boss=%u bossCast=%u",
             WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealthPercent(),
-            bot->GetPositionX(), bot->GetPositionY(), std::hypot(bot->GetPositionX() - p.x, bot->GetPositionY() - p.y),
+            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), std::hypot(bot->GetPositionX() - p.x, bot->GetPositionY() - p.y),
             static_cast<unsigned long long>(bot->botDamageTaken - p.taken), uint32(bot->IsInCombat()), cast ? cast->m_spellInfo->Id : 0,
             uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), uint32(hazards.size()), uint32(unsafe), boss ? boss->GetEntry() : 0,
             enemyCast ? enemyCast->m_spellInfo->Id : 0);
+        if (bot->GetMapId() == 568)
+        {
+            partypos::Slot slot;
+            char const* reason = nullptr;
+            if (partypos::SlotFor(bot, slot, &reason))
+                sLog.outError("[MECHCHECK-SLOT] ms=%u guid=%u reason=%s xyz=%.3f,%.3f,%.3f distance=%.3f",
+                    WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), reason ? reason : "unknown",
+                    slot.x, slot.y, slot.z, std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)));
+        }
         for (auto const& rule : aurahazard::Rules(bot->GetMapId()))
             if (SpellAuraHolder const* holder = bot->GetSpellAuraHolder(rule.aura))
             {

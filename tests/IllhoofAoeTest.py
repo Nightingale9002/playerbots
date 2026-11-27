@@ -175,6 +175,20 @@ bool TryCastSelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* spell)
 { return TryCast(ai, m, s, spell, s.bot); }
 bool CastSelfCentered(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* spell)
 { return TryCastSelf(ai, m, s, spell); }
+// This suite exercises Illhoof; Jan'alai's new shared-dispatch entry stays inactive.
+constexpr uint32 NPC_HATCHLING=23598;
+namespace janalai
+{
+    struct Tanks { Player* main=nullptr; Player* adds=nullptr; };
+    void* ActiveInstance(Player*) { return nullptr; }
+    Tanks AssignTanks(Player*) { return {}; }
+    bool HeldBy(Player*, Creature*) { return false; }
+}
+struct AttackAction
+{
+    static bool WaitingForTankThreat(PlayerbotAI*, Player*, Unit*) { return false; }
+};
+bool TryJanalaiSeed(PlayerbotAI*, BotMem*, Snapshot&) { return false; }
 namespace ai { namespace spread {
 struct Point { float x,y,z; };
 // INSERT_COMBAT_RULE

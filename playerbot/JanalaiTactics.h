@@ -1,8 +1,10 @@
 #pragma once
 
 #include "playerbot/playerbot.h"
+#include "playerbot/ServerFacade.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
+#include "Spells/SpellMgr.h"
 
 namespace ai::janalai
 {
@@ -20,6 +22,42 @@ namespace ai::janalai
             return nullptr;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         return instance && instance->GetData(TYPE_JANALAI) == IN_PROGRESS ? instance : nullptr;
+    }
+
+    inline bool Center(Player* bot, float& x, float& y, float& z)
+    {
+        SpellTargetPosition const* point = sSpellMgr.GetSpellTargetPosition(43098);
+        if (bot->GetMapId() != 568 || !point || point->target_mapId != 568) return false;
+        x = point->target_X;
+        y = point->target_Y;
+        z = point->target_Z;
+        return true;
+    }
+
+    inline bool OnPlatform(Player* bot)
+    {
+        float x, y, z;
+        // Stay inside the native encounter leash, on the center's floor.
+        return Center(bot, x, y, z) && bot->GetPositionX() >= -56.0f
+            && bot->GetPositionX() <= -9.0f && std::abs(bot->GetPositionZ() - z) <= 3.0f;
+    }
+
+    inline bool EntryPoint(Player* bot, float& x, float& y, float& z)
+    {
+        if (!Center(bot, x, y, z)) return false;
+        x -= 16.0f;
+        float const floor = z;
+        bot->UpdateGroundPositionZ(x, y, z);
+        return std::abs(z - floor) <= 3.0f;
+    }
+
+    inline bool PickupPoint(Player* bot, float& x, float& y, float& z)
+    {
+        auto* instance = ActiveInstance(bot);
+        if (!instance || !Center(bot, x, y, z)) return false;
+        if (instance->GetJanalaiHatchedEggs(false) < 20) y -= 17.0f;
+        else if (instance->GetJanalaiHatchedEggs(true) < 20) y += 17.0f;
+        return true;
     }
 
     struct Tanks
@@ -135,27 +173,30 @@ namespace ai::janalai
         }
         if (adds.empty() || bot != (tanks.adds ? tanks.adds : tanks.main)) return false;
 
-        Creature* nearest = nullptr;
-        float distance = 55.0f;
+        Creature* melee = nullptr;
+        Creature* pickup = nullptr;
         for (Creature* add : adds)
         {
             if (!bot->IsWithinLOSInMap(add)) continue;
             bool const held = HeldBy(bot, add);
-            if (nearest && (held != HeldBy(bot, nearest) ? held : bot->GetDistance(add) >= distance))
-                continue;
-            nearest = add;
-            distance = bot->GetDistance(add);
+            if (bot->CanReachWithMeleeAttack(add)
+                && (!melee || (held != HeldBy(bot, melee) ? !held
+                    : bot->GetDistance(add) < bot->GetDistance(melee))))
+                melee = add;
+            if (!held && (!pickup || bot->GetDistance(add) < bot->GetDistance(pickup)))
+                pickup = add;
         }
-        if (!nearest) return false;
 
-        KeepTankTarget(ai, nearest);
-        if (HeldBy(bot, nearest)) return false;
-        if (CastTaunt(ai, nearest)) return true;
+        // Keep the collector at its receiving position. Ranged pickups must not
+        // become a melee chase target while the hatchlings are still approaching.
+        if (melee) KeepTankTarget(ai, melee);
+        if (!pickup) return false;
+        if (CastTaunt(ai, pickup)) return true;
         if (bot->getClass() == CLASS_PALADIN)
             for (uint32 shield : {32700u, 32699u, 31935u})
                 if (bot->HasSpell(shield))
-                    return sServerFacade.IsSpellReady(bot, shield) && ai->CanCastSpell(shield, nearest, 0)
-                        && ai->CastSpell(shield, nearest);
+                    return sServerFacade.IsSpellReady(bot, shield) && ai->CanCastSpell(shield, pickup, 0)
+                        && ai->CastSpell(shield, pickup);
         return false;
     }
 }

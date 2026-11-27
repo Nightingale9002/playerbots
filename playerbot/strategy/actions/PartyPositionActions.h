@@ -21,8 +21,8 @@ namespace ai
         //   StopMoving() 把刚下发的座位样条清掉（少女实测 [BOT-REACTION-STOP] 2448 次/134s，
         //   一个 bot 45 次 launch、0 次 arrived）。座位/机制槽位只由本动作（+FSM 座位块）
         //   下发移动，反应层不需要也不应该打断它。
-        //   同理不为"去站位"掐读条：读条门在 ExecuteSeatMove()/机制分支里自己判
-        //   （inside_safe 微调不打断、音爆保命允许打断），与旧 Spread() 语义一致。
+        //   读条让位由 ExecuteSeatMove()/机制分支在路径成功后处理；
+        //   反应层不提前取消施法或另起一次移动。
         //   [2026-11-19] 同一问题的第一道闸在 GenericTriggers.cpp →
         //   PartyPositionTrigger::IsActive()：reason=seats/mechanic 时不再当反应触发
         //   （座位/机制由 FSM 独占）。这里的 override 仍保留作第二道防线。

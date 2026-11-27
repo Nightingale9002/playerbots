@@ -3047,6 +3047,23 @@ namespace
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
+        auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
+        {
+            if (bot->GetMapId() == 568 && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+            {
+                static thread_local std::map<std::tuple<uint32, uint32, uint32>, uint32> logged;
+                uint32 const now = WorldTimer::getMSTime();
+                uint32& previous = logged[std::make_tuple(bot->GetGUIDLow(), spell->Id, reason)];
+                if (!previous || WorldTimer::getMSTimeDiff(previous, now) >= 1000)
+                {
+                    previous = now ? now : 1;
+                    sLog.outError("[AOE-ADMISSION] ms=%u bot=%u spell=%u reason=%u enemy=%u entry=%u hits=%u center=%.2f,%.2f,%.2f radius=%.2f",
+                        now, bot->GetGUIDLow(), spell->Id, reason, enemy ? enemy->GetGUIDLow() : 0,
+                        enemy ? enemy->GetEntry() : 0, hits, x, y, z, radius);
+                }
+            }
+            return false;
+        };
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && !enemy->GetCombatManager().IsInEvadeMode()
@@ -3056,9 +3073,10 @@ namespace
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
                 if (!damage || !checkPack) return true;
-                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()) return false;
-                if (!scenario && !defensive && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
-                if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return false;
+                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
+                if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
+                if (!scenario && !defensive && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return reject(3, enemy);
+                if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
@@ -3072,7 +3090,7 @@ namespace
         // start a fight. The complete CC/target/threat scan above still applies.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        if (damage) return chainOpening || hits >= ((tankConsecration || defensive) ? 1u : 2u);
+        if (damage) return chainOpening || hits >= ((tankConsecration || defensive) ? 1u : 2u) || reject(5);
         return false;
     }
 
@@ -8917,6 +8935,58 @@ namespace ai
             }
         }
 
+        return true;
+    }
+
+    static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return nullptr;
+        auto const tanks = janalai::AssignTanks(bot);
+        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        if (!collector) return nullptr;
+        uint32 const seedId = SpellId(ai, bot, m, "seed of corruption", false);
+        SpellEntry const* explosion = sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell);
+        if (!seedId || !explosion) return nullptr;
+        uint32 const effects[3] = {explosion->Effect[0], explosion->Effect[1], explosion->Effect[2]};
+        int const effect = dpsfsm::policy::FindEffectIndex(effects, SPELL_EFFECT_SCHOOL_DAMAGE);
+        if (effect < 0) return nullptr;
+        float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]));
+        if (radius <= 0.0f) return nullptr;
+
+        auto const adds = janalai::Hatchlings(bot);
+        Creature* best = nullptr;
+        unsigned bestCount = 1;
+        for (Creature* center : adds)
+        {
+            if (center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
+                || !janalai::HeldBy(collector, center)
+                || AttackAction::WaitingForTankThreat(ai, bot, center)) continue;
+            unsigned count = 0;
+            for (Creature* add : adds)
+                if (add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
+                    && ai::spelladmission::CanAffect(bot, explosion, add))
+                    ++count;
+            if (count < 2 || count < bestCount
+                || (best && count == bestCount && !(center->GetObjectGuid() < best->GetObjectGuid()))
+                || !ai->CanCastSpell(seedId, center, 0)) continue;
+            Snapshot seed;
+            seed.bot = bot;
+            seed.target = center;
+            if (!WarlockSeedThreatSafe(ai, m, seed)) continue;
+            best = center;
+            bestCount = count;
+        }
+        return best;
+    }
+
+    static bool TryJanalaiSeed(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Creature* center = JanalaiSeedTarget(ai, m);
+        if (!center || !TryCast(ai, m, s, "seed of corruption", center)) return false;
+        sLog.outDebug("[ZA] Janalai seed instance=%u bot=%u center=%u",
+            s.bot->GetInstanceId(), s.bot->GetGUIDLow(), center->GetGUIDLow());
         return true;
     }
 
@@ -19958,7 +20028,7 @@ namespace ai
                 plannedReady=ai::spread::BeginPull(bot,target,uint32(pull->GetPullStartTime()));
             else plannedReady=true; // No configured spread: nothing to prepare.
         }
-        if (closeBoss && m->bossPullAdmitted == target->GetObjectGuid()
+        if (closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
             && m->bossPullAdmittedRequest == pull->GetPullStartTime())
             return TraceAdmissionDecision(ai, target, "execute-close-prepared", true, 1, 0, 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady;
@@ -20987,6 +21057,46 @@ namespace ai
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.target || !s.bot->IsInCombat()) return false;
+        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
+        auto const tryCleave = [&](Unit* center)
+        {
+            auto const ground = [&](char const* spell)
+            {
+                return !s.moving && TryCastAt(ai, m, s, spell,
+                    center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
+            };
+            switch (s.bot->getClass())
+            {
+                case CLASS_MAGE: return ground("blizzard");
+                case CLASS_HUNTER: return ground("volley");
+                case CLASS_WARLOCK:
+                    if (dragonhawks)
+                    {
+                        if (!s.moving && TryJanalaiSeed(ai, m, s)) return true;
+                    }
+                    else if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
+                    return ground("rain of fire");
+                case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
+                case CLASS_ROGUE: return s.bot->CanReachWithMeleeAttack(center) && TryCastSelf(ai, m, s, "blade flurry");
+                case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
+                case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
+                case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
+                case CLASS_DRUID: return ground("hurricane");
+                default: return false;
+            }
+        };
+        if (dragonhawks)
+        {
+            // Begin with each collected hatchling, rather than waiting for a
+            // whole hatch wave. Native footprint admission still checks every hit.
+            if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
+                || s.target->GetEntry() != NPC_HATCHLING || s.casting || s.gcd) return false;
+            auto const tanks = janalai::AssignTanks(s.bot);
+            Player* collector = tanks.adds ? tanks.adds : tanks.main;
+            if (!collector || !janalai::HeldBy(collector, static_cast<Creature*>(s.target))
+                || AttackAction::WaitingForTankThreat(ai, s.bot, s.target)) return false;
+            return tryCleave(s.target);
+        }
         size_t ruleCount = 0;
         auto const* rules = spread::CombatRules(ruleCount);
         for (size_t i = 0; i < ruleCount; ++i)
@@ -21035,32 +21145,7 @@ namespace ai
             // Native cast/GCD admission controls cadence; teammates share no spell cooldown.
             if (!state.active || s.target != boss || s.casting || s.gcd)
                 return false;
-            auto const ground = [&](char const* spell)
-            {
-                return !s.moving && TryCastAt(ai, m, s, spell,
-                    boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ());
-            };
-            auto const tryCleave = [&]()
-            {
-                switch (s.bot->getClass())
-                {
-                    case CLASS_MAGE: return ground("blizzard");
-                    case CLASS_HUNTER: return ground("volley");
-                    case CLASS_WARLOCK:
-                    {
-                        if (!s.moving && TryCast(ai, m, s, "seed of corruption", boss)) return true;
-                        return ground("rain of fire");
-                    }
-                    case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", boss);
-                    case CLASS_ROGUE: return s.bot->CanReachWithMeleeAttack(boss) && TryCastSelf(ai, m, s, "blade flurry");
-                    case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", boss);
-                    case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
-                    case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
-                    case CLASS_DRUID: return ground("hurricane");
-                    default: return false;
-                }
-            };
-            return tryCleave();
+            return tryCleave(boss);
         }
         return false;
     }
@@ -22823,7 +22908,8 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
+                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
+                    && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
                 else
                     m->priorityFocus.Clear();
@@ -22900,8 +22986,16 @@ namespace ai
                             Action* prerequisite=pre.empty()?nullptr:ai->GetAiObjectContext()->GetAction(pre);
                             bool const preUseful=prerequisite && prerequisite->isUseful();
                             std::string const action=preUseful?pre:"pull action";
-                            bool const acted=ai->DoSpecificAction(action,event,true);
                             uint32 const pumpNow=WorldTimer::getMSTime();
+                            if (sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
+                                && bot->GetMapId()==568 && target->GetEntry()==NPC_JANALAI && bot->GetGroup()
+                                && (!m->bossPullPumpLogAt || WorldTimer::getMSTimeDiff(m->bossPullPumpLogAt,pumpNow)>=1000))
+                                for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+                                    if (Player* member=ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
+                                        sLog.outError("[JANALAI-ENTRY] tick=%u driver=%u guid=%u xyz=%.3f,%.3f,%.3f platform=%u action=%s",
+                                            pumpNow,bot->GetGUIDLow(),member->GetGUIDLow(),member->GetPositionX(),
+                                            member->GetPositionY(),member->GetPositionZ(),uint32(ai::janalai::OnPlatform(member)),action.c_str());
+                            bool const acted=ai->DoSpecificAction(action,event,true);
                             if (!m->bossPullPumpLogAt || WorldTimer::getMSTimeDiff(m->bossPullPumpLogAt,pumpNow)>=1000)
                             {
                                 m->bossPullPumpLogAt=pumpNow?pumpNow:1;
@@ -22945,6 +23039,14 @@ namespace ai
 
             if (TickEmergencySkills(ai, m, bot))
                 return true;
+
+            // These encounter actions belong to the FSM. Its handled tick does
+            // not reach the legacy DoNextAction path below the cast lock.
+            if (auto* instance = janalai::ActiveInstance(bot))
+            {
+                auto const adds = janalai::Hatchlings(bot);
+                if (janalai::TryPickup(ai, instance, adds) || janalai::TryAreaSlow(ai, adds)) return true;
+            }
 
             // Encounter positioning goes through the generic execute layer only. A
             // temporary mechanic may own the member's position without spending the

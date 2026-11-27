@@ -37,15 +37,20 @@ bool MoveToPartySlotAction::isPossible()
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
     if (active && active(bot))
     {
-        // 机制槽位：inside_safe 的微调不打断读条；音爆窗口（保命移动）允许打断。
+        // Combat slots take precedence over ordinary casts; urgent mechanics
+        // retain their existing permission to preempt emergency support.
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
-        if (!(mayCast && mayCast(bot)) && bot->IsNonMeleeSpellCasted(false, false, true))
+        if (!(mayCast && mayCast(bot)) && !encounterposition::SlotMayInterruptCast(ai)
+            && bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
         ai::shareddamage::Choice shared;
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
         return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
     }
+    if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
+        && bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai))
+        return false;
     return ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
             ? std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.25f
             : bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f);
@@ -99,8 +104,9 @@ bool MoveToPartySlotAction::Execute(Event& event)
 
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
     bool const mechanic = storm || (active && active(bot));
-    if (!storm && (partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
+    if (!mechanic && (partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
     {
+        if (bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai)) return false;
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);
         if ((destination - G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())).squaredLength() <= 0.0625f)
@@ -122,6 +128,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
             }
         }
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (!bot->movespline->Finalized() && encounterposition::SlotMayInterruptCast(ai))
+            encounterposition::InterruptSlotCast(ai, bot);
         return !bot->movespline->Finalized();
     }
 
@@ -129,7 +137,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (mechanic)
     {
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
-        bool const interruptCast = storm || (mayCast && mayCast(bot));
+        bool const interruptCast = storm || (mayCast && mayCast(bot)) || encounterposition::SlotMayInterruptCast(ai);
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         ai::shareddamage::Choice shared;
         float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
@@ -162,16 +170,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
             storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
         if (!result || std::strcmp(result, "continuing") != 0)
             trace(result ? result : moved ? "launched" : "route");
-        if (moved && interruptCast)
-        {
-            for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-                if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())
-                {
-                    uint32 const spell = cast->m_spellInfo->Id;
-                    bot->InterruptSpell(type);
-                    ai->SpellInterrupted(spell);
-                }
-        }
+        if (moved && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
         return moved;
     }
     else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)

@@ -2,6 +2,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/JanalaiSlows.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
@@ -1170,7 +1171,7 @@ namespace ai
             inline ZulAmanFight FindZulAmanFight(Player* bot)
             {
                 if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
-                    || !bot->IsInCombat() || bot->GetMapId() != 568)
+                    || bot->GetMapId() != 568)
                     return {};
                 auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
                 if (!instance) return {};
@@ -1180,6 +1181,7 @@ namespace ai
                 };
                 for (auto const& [entry, type] : encounters)
                 {
+                    if (!bot->IsInCombat() && entry != NPC_JANALAI) continue;
                     if (instance->GetData(type) != IN_PROGRESS) continue;
                     Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
                     // Split Halazzi uses the same encounter with a different creature entry.
@@ -1216,7 +1218,8 @@ namespace ai
                     && WorldTimer::getMSTimeDiff(charge.started, WorldTimer::getMSTime()) <= charge.duration + 1000;
             }
 
-            inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out)
+            inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out,
+                bool requireLos = true)
             {
                 if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
                     || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f)
@@ -1225,7 +1228,7 @@ namespace ai
                     return false;
                 float const floor = z;
                 bot->UpdateGroundPositionZ(x, y, z);
-                if (std::abs(z - floor) > 3.0f || !bot->IsWithinLOS(x, y, z))
+                if (std::abs(z - floor) > 3.0f || (requireLos && !bot->IsWithinLOS(x, y, z)))
                     return false;
                 out.guid = bot->GetGUIDLow();
                 out.role = partypos::RoleOf(bot, boss);
@@ -1259,10 +1262,60 @@ namespace ai
 
             inline bool JanalaiRingActive(Player* bot, Creature* boss)
             {
-                if (PlayerbotAI::IsTank(bot)) return false;
+                if (!janalai::OnPlatform(bot)) return true;
+                if (PlayerbotAI::IsTank(bot)) return true;
                 Unit* target = bot->GetVictim();
                 return partypos::RoleOf(bot, boss) != partypos::ROLE_MELEE || !target
                     || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
+            }
+
+            inline bool JanalaiPursued(Player* bot, bool closeOnly = false)
+            {
+                for (Creature* add : janalai::Hatchlings(bot))
+                    if (add->GetVictim() == bot && (!closeOnly
+                        || bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) < 2.0f)) return true;
+                return false;
+            }
+
+            inline bool JanalaiPickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
+            {
+                float x, y, z;
+                if (!janalai::PickupPoint(bot, x, y, z)) return false;
+                auto const tanks = janalai::AssignTanks(bot);
+                Player* tank = tanks.adds ? tanks.adds : tanks.main;
+                if (tank && std::hypot(tank->GetPositionX() - x, tank->GetPositionY() - y) < 8.0f)
+                { x = tank->GetPositionX(); y = tank->GetPositionY(); z = tank->GetPositionZ(); }
+                auto const adds = janalai::Hatchlings(bot);
+                auto clear = [&](float px, float py)
+                {
+                    for (Creature* add : adds)
+                        if (add->GetVictim() == bot)
+                        {
+                            float const radius = add->GetCombinedCombatReach(bot, true) + 2.0f;
+                            float const dx = px - add->GetPositionX(), dy = py - add->GetPositionY();
+                            if (dx * dx + dy * dy < radius * radius) return false;
+                        }
+                    return partypos::SafeFromHazards(bot, px, py);
+                };
+                float const current = std::hypot(bot->GetPositionX() - x, bot->GetPositionY() - y);
+                if (current <= 12.0f && clear(bot->GetPositionX(), bot->GetPositionY()))
+                    return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
+                // Return to the pickup area, taking only a short local sidestep
+                // when a pursuer is already in melee. Never keep pushing outward.
+                bool found = false;
+                float best = std::numeric_limits<float>::max();
+                for (float radius : {0.0f, 4.0f, 8.0f, 12.0f})
+                    for (unsigned i = 0; i < (radius ? 24u : 1u); ++i)
+                    {
+                        float const angle = float(i) * float(M_PI) / 12.0f;
+                        float const px = x + radius * std::cos(angle), py = y + radius * std::sin(angle);
+                        float const travel = std::hypot(px - bot->GetPositionX(), py - bot->GetPositionY());
+                        float const score = travel + radius;
+                        partypos::Slot candidate;
+                        if (score >= best || !clear(px, py) || !ZulAmanGround(bot, boss, px, py, z, candidate)) continue;
+                        out = candidate; best = score; found = true;
+                    }
+                return found;
             }
 
             inline bool HalazziLashSlot(Player* bot, Creature* boss, partypos::Slot& out)
@@ -1355,10 +1408,35 @@ namespace ai
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
                 bool const dragonhawk = boss->GetEntry() == NPC_JANALAI;
+                if (dragonhawk && !janalai::OnPlatform(bot))
+                {
+                    float sx, sy, sz;
+                    return janalai::EntryPoint(bot, sx, sy, sz) && partypos::SafeFromHazards(bot, sx, sy)
+                        && ZulAmanGround(bot, boss, sx, sy, sz, out, false);
+                }
                 if (dragonhawk && !JanalaiRingActive(bot, boss)) return false;
                 bool const tank = PlayerbotAI::IsTank(bot);
                 bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
                 float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
+
+                if (dragonhawk)
+                {
+                    float sx, sy, sz;
+                    if (tank)
+                    {
+                        auto const tanks = janalai::AssignTanks(bot);
+                        if (bot == tanks.main)
+                        {
+                            if (!janalai::Center(bot, sx, sy, sz)) return false;
+                            sx -= bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                        }
+                        else if (!janalai::PickupPoint(bot, sx, sy, sz)) return false;
+                        return ZulAmanGround(bot, boss, sx, sy, sz, out);
+                    }
+                    if (janalai::NeedsFrostTrapPlacement(bot->GetPlayerbotAI()))
+                        return janalai::PickupPoint(bot, sx, sy, sz) && ZulAmanGround(bot, boss, sx, sy, sz, out);
+                    if (JanalaiPursued(bot)) return JanalaiPickupSlot(bot, boss, out);
+                }
 
                 if (eagle)
                 {
@@ -1427,7 +1505,9 @@ namespace ai
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
-                if (fight.boss->GetEntry() == NPC_JANALAI || fight.boss->GetEntry() == NPC_HALAZZI) return false;
+                if (fight.boss->GetEntry() == NPC_JANALAI)
+                    return !janalai::OnPlatform(bot) || (!PlayerbotAI::IsTank(bot) && JanalaiPursued(bot, true));
+                if (fight.boss->GetEntry() == NPC_HALAZZI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
                         && ActiveBearCharge(fight.instance->GetBearCharge());
@@ -1506,10 +1586,33 @@ namespace ai
         //   logAt     —— [SPREAD-MOVE] 审计日志节流（原 BotMem::spreadLogAt）。
         // 忏悔导致的"身体冻结"不走这里的硬编码光环：统一问圣女机制
         // （mechanics::MaidenBlocksBaseMovement）。
-        // 座位移动的唯一执行入口：原 Spread() 的移动语义整体搬入，逐条保留
-        // （到达容差 / 读条门 / PreparedRoute / 坦克步进 / Route+MoveAllowed / 日志）。
+        // 座位移动的唯一执行入口；复用到达容差、PreparedRoute、坦克步进和路径准入。
+        // 实战中普通读条在路径成功后让位，急救与坦克仇恨短步维持原流程。
         inline std::map<uint32, uint32>& SeatAdjustAt() { static std::map<uint32, uint32> m; return m; }
         inline std::map<uint32, uint32>& SeatLogAt() { static std::map<uint32, uint32> m; return m; }
+
+        inline bool SlotMayInterruptCast(PlayerbotAI* ai)
+        {
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            if (!bot || ai->IsResurrectingPartyMember() || ai::dpsfsm::HasPendingEmergencyHeal(ai)) return false;
+            if (bot->IsInCombat()) return true;
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInWorld()
+                        && member->IsInMap(bot) && member->IsInCombat()) return true;
+            return false;
+        }
+
+        inline void InterruptSlotCast(PlayerbotAI* ai, Player* bot)
+        {
+            for (auto const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(type); cast && cast->CanBeInterrupted())
+                {
+                    uint32 const spell = cast->m_spellInfo->Id;
+                    bot->InterruptSpell(type);
+                    ai->SpellInterrupted(spell);
+                }
+        }
 
         inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot)
         {
@@ -1575,7 +1678,8 @@ namespace ai
                 bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Seat);
                 return false;
             }
-            if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return false;}
+            bool const interruptCast = !tank && SlotMayInterruptCast(ai);
+            if (bot->IsNonMeleeSpellCasted(false,false,true) && !interruptCast) {trace("casting");return false;}
             if (tank && !bot->CanReachWithMeleeAttack(tankTarget)) return false;
             if(!tank && bot->IsMoving() && !bot->movespline->Finalized()
                 && (bot->movespline->FinalDestination()-G3D::Vector3(destination.x,destination.y,destination.z)).squaredLength()
@@ -1609,7 +1713,11 @@ namespace ai
                     dungeonroute::StateOf(bot).bossCarry, threatSequence))
                     return false;
             }
-            else bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
+            else
+            {
+                bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
+                if (interruptCast && !bot->movespline->Finalized()) InterruptSlotCast(ai, bot);
+            }
             return !tank;
         }
 

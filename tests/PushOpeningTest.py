@@ -63,9 +63,9 @@ struct Unit {
     float GetPositionX() const { return 10; } float GetPositionY() const { return 0; } float GetPositionZ() const { return 0; }
 };
 struct Player : Unit {
-    int cls=CLASS_PALADIN, form=FORM_NONE;
+    int cls=CLASS_PALADIN, form=FORM_NONE; bool grouped=false;
     Map* GetMap() const { return &worldMap; } int GetGUIDLow() const { return 1; }
-    bool IsInCombat() const { return true; } bool GetGroup() const { return false; }
+    bool IsInCombat() const { return true; } bool GetGroup() const { return grouped; }
     int getClass() const { return cls; } int GetShapeshiftForm() const { return form; }
 };
 struct PlayerbotAI;
@@ -87,8 +87,9 @@ struct PullStrategy {
     int GetPullStartTime() const { return 7; } void ReportStatus(char const*) {}
 };
 namespace spread {
-void ResetPlan(Player*) {} std::map<std::pair<int,int>,int> Profiles() { return {}; }
-bool BeginPull(Player*,Unit*,uint32) { return false; }
+bool configured=false, planReady=false; int planCalls=0;
+void ResetPlan(Player*) {} std::map<std::pair<int,int>,int> Profiles() { return configured ? std::map<std::pair<int,int>,int>{{{1,100},1}} : std::map<std::pair<int,int>,int>{}; }
+bool BeginPull(Player*,Unit*,uint32) { ++planCalls; return planReady; }
 }
 namespace pullback {
 struct Point { float x=0,y=0,z=0; Point()=default; Point(float a,float b,float c):x(a),y(b),z(c){} };
@@ -197,6 +198,23 @@ int main() {
     check("ranged start delay retains existing behavior",StartDelay(&pull,true)==3000);
     check("manual ranged pull retains fast request",RequestGate(&ai,&pull,&target));
     check("manual ranged pull retains fast execution",CanExecutePreparedPull(&ai,&target));
+    pull.openingMode=PullStrategy::OpeningMode::Automatic; pull.closeBoss=true;
+    bot.grouped=true; prepared=true; entryReady=false; prepareCalls=0;
+    check("close boss cannot admit a party still entering",!CanExecutePreparedPull(&ai,&target));
+    check("entry failure does not populate admission cache",memory.bossPullAdmitted==0);
+    entryReady=true;
+    check("ready close boss records the exact request",CanExecutePreparedPull(&ai,&target)
+        && memory.bossPullAdmitted==target.guid && memory.bossPullAdmittedRequest==pull.GetPullStartTime());
+    prepared=false; prepareCalls=0;
+    check("valid cached admission keeps existing fast path",CanExecutePreparedPull(&ai,&target) && prepareCalls==0);
+    entryReady=false;
+    check("cached admission cannot bypass a member falling behind",!CanExecutePreparedPull(&ai,&target));
+    check("entry is rechecked before the cached fast path",prepareCalls==1);
+    entryReady=true; ai::spread::configured=true; ai::spread::planReady=false;
+    check("cached admission cannot bypass an unready live route",!CanExecutePreparedPull(&ai,&target));
+    check("cached admission still resolves the configured route",ai::spread::planCalls==1);
+    ai::spread::planReady=true;
+    check("same request resumes after entry and route recover",CanExecutePreparedPull(&ai,&target));
     check("ordinary movement still rejects idle packs",!ai::pullback::MoveAllowed(&bot,10,0,0));
     ai::pullback::scans=0;
     check("combat push admits idle packs without obstacle scan",PushRoute(&bot,&target) && ai::pullback::scans==0);
@@ -210,7 +228,10 @@ int main() {
     ai::pullback::navType=0; ai::pullback::emptyPath=true;
     check("combat push rejects empty path",!PushRoute(&bot,&target)); ai::pullback::emptyPath=false;
     ai::pullback::targetPermitted=false;
-    check("combat push retains target protection gate",!PushRoute(&bot,&target)); ai::pullback::targetPermitted=true;
+    // TickCombatPush deliberately admits idle packs without a target exemption.
+    // The targeted-movement overload owns the independent target-permission gate.
+    check("targeted movement retains target protection gate",
+        !ai::pullback::MoveAllowed(&bot,10,0,0,nullptr,true,&target)); ai::pullback::targetPermitted=true;
     kargath::occupied=true; ai::pullback::arenaSafe=false;
     check("combat push respects arena boundary",!PushRoute(&bot,&target));
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; production admission/prerequisites/route binding, explicit world stubs\n";

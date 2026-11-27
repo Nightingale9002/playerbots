@@ -10,6 +10,7 @@
 #include "Spells/SpellMgr.h"
 #include "strategy/AiObjectContext.h"
 #include "strategy/DpsFsm.h"
+#include "playerbot/JanalaiTactics.h"
 
 #include <algorithm>
 #include <vector>
@@ -18,6 +19,18 @@ namespace ai::janalai
 {
     constexpr uint32 FrostTrapSpell = 13809;
     constexpr unsigned MinSlowTargets = 2;
+
+    inline bool NeedsFrostTrapPlacement(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto* instance = ActiveInstance(bot);
+        if (!instance || bot->getClass() != CLASS_HUNTER
+            || (instance->GetJanalaiHatchedEggs(false) == 20 && instance->GetJanalaiHatchedEggs(true) == 20))
+            return false;
+        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(FrostTrapSpell);
+        return spell && bot->HasSpell(FrostTrapSpell) && bot->IsSpellReady(*spell)
+            && !bot->GetGameObject(FrostTrapSpell) && Hatchlings(bot).empty();
+    }
 
     inline unsigned CountUnslowed(std::vector<Creature*> const& hatchlings,
         float x, float y, float z, float radius)
@@ -91,17 +104,26 @@ namespace ai::janalai
         if (triggerRadius <= 0.0f || slowRadius <= 0.0f)
             return false;
 
+        bool const preplace = hatchlings.empty() && NeedsFrostTrapPlacement(ai);
+        float pickupX, pickupY, pickupZ;
+        if (preplace)
+        {
+            if (!PickupPoint(bot, pickupX, pickupY, pickupZ)
+                || bot->GetDistance(pickupX, pickupY, pickupZ, DIST_CALC_NONE) > 1.5f * 1.5f)
+                return false;
+            bot->SetFacingTo(bot->GetAngle(pickupX, pickupY));
+        }
         float x, y, z;
         bot->GetClosePoint(x, y, z, DEFAULT_WORLD_OBJECT_SIZE);
         unsigned const count = CountUnslowed(hatchlings, x, y, z, slowRadius);
-        if (count < MinSlowTargets)
+        if (!preplace && count < MinSlowTargets)
             return false;
 
         bool const hatchlingInTriggerRange = std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* hatchling)
         {
             return hatchling->GetDistance(x, y, z, DIST_CALC_NONE) < triggerRadius * triggerRadius;
         });
-        if (!hatchlingInTriggerRange || !ai->CanCastSpell(FrostTrapSpell, bot, 0)
+        if ((!preplace && !hatchlingInTriggerRange) || !ai->CanCastSpell(FrostTrapSpell, bot, 0)
             || !ai->CastSpell(FrostTrapSpell, bot))
             return false;
 
@@ -113,14 +135,14 @@ namespace ai::janalai
     inline bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings)
     {
         Player* bot = ai->GetBot();
-        if (hatchlings.size() < MinSlowTargets || ai->SkillIssuedThisTick()
+        if (ai->SkillIssuedThisTick()
             || bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
 
         switch (bot->getClass())
         {
             case CLASS_MAGE:
-                return TryImprovedBlizzard(ai, bot, hatchlings);
+                return hatchlings.size() >= MinSlowTargets && TryImprovedBlizzard(ai, bot, hatchlings);
             case CLASS_HUNTER:
                 return TryFrostTrap(ai, bot, hatchlings);
             default:

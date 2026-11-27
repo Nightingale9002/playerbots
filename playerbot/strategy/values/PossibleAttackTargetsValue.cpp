@@ -1681,7 +1681,11 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     if (!AllowsDamageTarget(target, bot)) return -1;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
-        return 5;
+    {
+        if (janalai::IsHatcher(target)) return 5;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        return ai && ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT) ? 4 : 0;
+    }
     return PriorityTargetRank(target);
 }
 

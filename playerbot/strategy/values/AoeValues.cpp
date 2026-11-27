@@ -508,6 +508,37 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         }
     }
 
+    // Jan'alai's stationary bombs warn with 42629; 42631 only selects bombs
+    // for detonation. Keep each warning until its aura is removed by the blast.
+    if (summonBot->GetMapId() == 568)
+        if (SpellEntry const* explosion = sSpellTemplate.LookupEntry<SpellEntry>(42630))
+        {
+            float radius = 0.0f;
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+            {
+                if (explosion->Effect[effect] != SPELL_EFFECT_SCHOOL_DAMAGE) continue;
+                if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]))
+                    radius = std::max(radius, GetSpellRadius(entry));
+            }
+            if (radius > 0.0f)
+            {
+                std::list<Unit*> bombs;
+                MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
+                MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(bombs, check);
+                Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
+                for (Unit* bomb : bombs)
+                {
+                    if (bomb->GetEntry() != 23920 || !bomb->IsAlive() || !bomb->IsInWorld()
+                        || !bomb->HasAura(42629)) continue;
+                    Hazard value(bomb->GetObjectGuid(), 2, radius, 42629);
+                    value.SetKind(hazard::HazardKind::GroundAoe);
+                    value.SetSpell(42630);
+                    ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+                    ++registered;
+                }
+            }
+        }
+
     // Prince's stationary infernals arm a few seconds after landing. Register
     // each live summon, including those not yet channeling and not attackable.
     if (summonBot->GetMapId() == 532)

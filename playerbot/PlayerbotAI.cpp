@@ -1109,6 +1109,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
+    bool survivalChecked = false;
     if (bot->IsInWorld() && bot->IsAlive()
         && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568
             || ai::shareddamage::EnabledMap(bot->GetMapId())))
@@ -1119,6 +1120,17 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         ai::encounterposition::UpdateExplosionSlots(this);
         if (ai::encounterposition::TryEmergencyProtection(this)) return;
         auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
+        // Bomb warnings must be registered and escaped before a chased player
+        // renews the ordinary Janalai pickup/standing slot.
+        if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+        {
+            survivalChecked = true;
+            if (dpsfsm::TickSurvival(this))
+            {
+                ResetAIInternalUpdateDelay();
+                return;
+            }
+        }
         bool const storm = zulaman.boss && zulaman.boss->GetEntry() == NPC_AKILZON
             && (zulaman.instance->HasAkilzonRain()
                 || ai::encounterposition::mechanics::AkilzonStormTarget(zulaman.boss));
@@ -1134,7 +1146,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             }
         }
     }
-    if (dpsfsm::TickSurvival(this))
+    if (!survivalChecked && dpsfsm::TickSurvival(this))
     {
         ResetAIInternalUpdateDelay();
         return;
@@ -1149,16 +1161,20 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this))
         return;
 
-    if (bot->IsInWorld()
-        && ((bot->GetMapId() == 532 && ai::encounterposition::mechanics::PrincePositionActive(bot))
-            || (bot->GetMapId() == 568 && (partypos::MechanicOwnsPosition(bot)
-                || ai::akilzon::ActiveBoss(bot))))
-        && !bot->IsNonMeleeSpellCasted(false, false, true))
+    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMap()->IsDungeon()
+        && ai::encounterposition::SlotMayInterruptCast(this)
+        && (partypos::MechanicOwnsPosition(bot) || partypos::TankWallAssigned(bot)
+            || partypos::TacticalSpreadAssigned(bot)
+            || (partypos::SeatActiveProvider() && partypos::SeatActiveProvider()(bot))))
     {
         ai::MoveToPartySlotAction move(this);
         Event event;
-        if (move.isPossible())
-            (void)move.Execute(event);
+        if (move.isPossible() && move.Execute(event))
+        {
+            (void)dpsfsm::TickEmergencyInstants(this);
+            ResetAIInternalUpdateDelay();
+            return;
+        }
     }
 
     // Update facing
@@ -3929,13 +3945,6 @@ void PlayerbotAI::DoNextAction(bool min)
 
     if (!min && !minimal && TryAutoAttack())
         return;
-
-    if (auto* instance = ai::janalai::ActiveInstance(bot); instance
-        && (PlayerbotAI::IsTank(bot) || bot->getClass() == CLASS_MAGE || bot->getClass() == CLASS_HUNTER))
-    {
-        auto const adds = ai::janalai::Hatchlings(bot);
-        if (ai::janalai::TryPickup(this, instance, adds) || ai::janalai::TryAreaSlow(this, adds)) return;
-    }
 
     currentEngine->DoNextAction(NULL, 0, (minimal || min), bot->IsTaxiFlying());
 
