@@ -28,7 +28,7 @@ namespace ai { namespace targetadmission {
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
-            && delrissa::AllowsDamage(bot, target) && nalorakk::AllowsDamage(bot, target));
+            && delrissa::AllowsDamage(bot, target));
     }
     inline bool AllowsPetAutonomousAttack(Unit* caster, Unit* target)
     {
@@ -152,7 +152,19 @@ namespace ai { namespace targetadmission {
             && !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster)) return false;
         if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
         if (damage && !delrissa::AllowsDamage(bot, target)) return false;
-        if (damage && !nalorakk::AllowsDamage(bot, target)) return false;
+        if (!nalorakk::AllowsDamage(bot, target))
+        {
+            // Keep rage and mitigation upkeep during the handoff. Ordinary
+            // swings stay enabled; other threat skills wait for stable aggro.
+            uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+            bool upkeep = first == 6343 || first == 99 || first == 1160;
+            if (first == 7386)
+                for (auto const& aura : target->GetSpellAuraHolderMap())
+                    if (sSpellMgr.GetFirstSpellInChain(aura.first) == 7386
+                        && aura.second->GetAuraDuration() > 0 && aura.second->GetAuraDuration() <= 3000)
+                    { upkeep = true; break; }
+            if (!upkeep) return false;
+        }
         if (damage && (direct || !PlayerbotAI::IsTank(bot)) && !vexallus::AllowsTarget(target, bot)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
             && (akilzon::OpeningHeld(bot, target)

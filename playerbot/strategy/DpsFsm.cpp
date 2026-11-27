@@ -17562,8 +17562,8 @@ namespace ai
                     uint32(victim != nullptr), uint32(checkCastKnown), uint32(checkCast), uint32(skillIssued),
                     uint32(in.valid), uint32(in.shield), in.elapsedMs);
             }
-            char const* reason = m->palRecovery == Phase::HoldTaunt && in.taunt && in.tauntRemainingMs <= 500
-                ? "taunt-ending" : "abort";
+            char const* reason = m->palRecovery == Phase::HoldTaunt && in.taunt
+                ? "taunt-landed" : "abort";
             if (PalCancelRecoveryShield(bot, m, reason, in.tauntRemainingMs))
             {
                 if (in.valid && m->palRecoveryLanded && m->palRecovery != Phase::Observe)

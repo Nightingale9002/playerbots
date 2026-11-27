@@ -30,7 +30,8 @@ namespace ai::paladinrecovery
     };
 
     // Native taunt aura time is authoritative; a parent cast's accepted time is not.
-    // Reserve 500ms to cancel before forced taunt ends; server stalls can reduce it.
+    // Cancel immunity as soon as the taunt lands, leaving its full duration to
+    // restore normal threat priority through ordinary tank actions.
     inline Phase Observe(Phase phase, Input const& in)
     {
         if (phase == Phase::AwaitShield && in.shield) return Phase::AwaitTaunt;
@@ -53,12 +54,13 @@ namespace ai::paladinrecovery
             case Phase::AwaitTauntLanded:
                 if (!in.shield || in.phaseMs >= 700) return Step::Cancel;
                 if (!in.taunt) return Step::Wait;
-                return in.tauntRemainingMs <= 500 ? Step::Cancel : Step::Wait;
+                return Step::Cancel;
             case Phase::HoldTaunt:
-                return !in.shield || !in.taunt || in.tauntRemainingMs <= 500 ? Step::Cancel : Step::Wait;
+                return Step::Cancel;
             case Phase::Observe:
                 if (in.shield) return Step::Cancel;
                 if (in.recovered && !in.taunt) return Step::Recovered;
+                if (in.taunt) return Step::Wait;
                 return in.phaseMs >= 1000 ? Step::Failed : Step::Wait;
             default:
                 return Step::Failed;

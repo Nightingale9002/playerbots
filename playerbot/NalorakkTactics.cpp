@@ -23,13 +23,71 @@ namespace ai::nalorakk
         return bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR;
     }
 
+    static bool TankDamageReady(Player* bot, Creature* boss, Player* assigned)
+    {
+        struct Handoff
+        {
+            uint64 boss = 0, assigned = 0;
+            uint32 instance = 0, at = 0;
+            bool released = false;
+        };
+        static std::mutex mutex;
+        static std::map<uint32, Handoff> handoffs;
+        if (!bot) return false;
+        uint32 const guid = bot->GetGUIDLow();
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!boss || assigned == bot)
+        {
+            handoffs.erase(guid);
+            return boss && assigned == bot;
+        }
+
+        bool normal = false, taunted = false;
+        if (assigned)
+        {
+            for (HostileReference const* ref : boss->getThreatManager().getThreatList())
+                if (ref->getUnitGuid() == assigned->GetObjectGuid())
+                { normal = ref->isOnline() && ref->GetHostileState() == STATE_NORMAL; break; }
+            for (Aura const* aura : boss->GetAurasByType(SPELL_AURA_MOD_TAUNT))
+                if (aura->GetCasterGuid() == assigned->GetObjectGuid()) { taunted = true; break; }
+        }
+        float const ownThreat = boss->getThreatManager().getThreat(bot);
+        float const tankThreat = assigned ? boss->getThreatManager().getThreat(assigned) : 0.0f;
+        bool const stable = assigned && boss->GetVictim() == assigned && normal
+            && !boss->IsSuppressedTarget(assigned) && !taunted
+            && ownThreat * 1.1f + 1000.0f < tankThreat;
+        uint32 const now = WorldTimer::getMSTime();
+        Handoff& state = handoffs[guid];
+        uint64 const assignedGuid = assigned ? assigned->GetObjectGuid().GetRawValue() : 0;
+        bool const changed = state.boss != boss->GetObjectGuid().GetRawValue()
+            || state.instance != boss->GetInstanceId() || state.assigned != assignedGuid;
+        if (changed)
+            state = {boss->GetObjectGuid().GetRawValue(), assignedGuid, boss->GetInstanceId(), now, false};
+        // Wait at least three seconds after a handoff or observed instability.
+        // Recheck the real victim and native threat state before resuming.
+        if (!stable) state.at = now;
+        uint32 const heldMs = WorldTimer::getMSTimeDiff(state.at, now);
+        bool const released = stable && heldMs >= 3000;
+        if ((changed || released != state.released) && std::getenv("BOT_NALORAKK_TRACE"))
+            sLog.outError("[NALORAKK-TANK-HOLD] tick=%u inst=%u bot=%u assigned=%u stage=%s heldMs=%u victim=%u normal=%u taunted=%u ownThreat=%.1f tankThreat=%.1f",
+                now, boss->GetInstanceId(), guid, assigned ? assigned->GetGUIDLow() : 0,
+                released ? "resume" : "hold", heldMs,
+                boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0,
+                uint32(normal), uint32(taunted), ownThreat, tankThreat);
+        state.released = released;
+        return released;
+    }
+
     Creature* ActiveBoss(Player* bot)
     {
-        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return nullptr;
-        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
-        if (!instance || instance->GetData(TYPE_NALORAKK) != IN_PROGRESS) return nullptr;
-        Creature* boss = instance->GetSingleCreatureFromStorage(NPC_NALORAKK, true);
-        return boss && boss->IsAlive() && boss->IsInCombat() ? boss : nullptr;
+        Creature* boss = nullptr;
+        if (bot && bot->IsInWorld() && bot->GetMapId() == 568 && bot->GetGroup())
+            if (auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
+                instance && instance->GetData(TYPE_NALORAKK) == IN_PROGRESS)
+                boss = instance->GetSingleCreatureFromStorage(NPC_NALORAKK, true);
+        if (boss && boss->IsAlive() && boss->IsInCombat()) return boss;
+        TankDamageReady(bot, nullptr, nullptr);
+        return nullptr;
     }
 
     Player* AssignedTank(Player* bot, Creature* boss)
@@ -102,6 +160,7 @@ namespace ai::nalorakk
         if (boss != target) return false;
         bool const returning = SurgeReturning(boss);
         Player* assigned = AssignedTank(bot, boss);
+        if (PlayerbotAI::IsTank(bot)) TankDamageReady(bot, boss, assigned);
         if (std::getenv("BOT_NALORAKK_TRACE") && PlayerbotAI::IsTank(bot))
         {
             static std::mutex mutex;
@@ -133,13 +192,7 @@ namespace ai::nalorakk
             || !PlayerbotAI::IsTank(bot)) return true;
         Creature* boss = ActiveBoss(bot);
         if (boss != target) return true;
-        Player* assigned = AssignedTank(bot, boss);
-        if (assigned == bot) return true;
-        if (!assigned) return false;
-        // Taunt changes the victim, but does not remove the previous tank's
-        // threat. Keep the waiting tank below the assigned tank's threat.
-        return boss->getThreatManager().getThreat(bot) * 1.1f + 1000.0f
-            < boss->getThreatManager().getThreat(assigned);
+        return TankDamageReady(bot, boss, AssignedTank(bot, boss));
     }
 
     uint32 BearCycle(Creature* boss)

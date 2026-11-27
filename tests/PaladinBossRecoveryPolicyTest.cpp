@@ -39,12 +39,12 @@ int main()
     in.taunt = true;
     in.tauntRemainingMs = 3000;
     check(Observe(Phase::AwaitTauntLanded, in) == Phase::HoldTaunt);
-    check(Decide(Phase::AwaitTauntLanded, in) == Step::Wait);
-    check(Decide(Phase::HoldTaunt, in) == Step::Wait);
-    check(!ConsumesTick(Phase::HoldTaunt, Decide(Phase::HoldTaunt, in))); // normal tank threat skills continue
+    check(Decide(Phase::AwaitTauntLanded, in) == Step::Cancel);
+    check(Decide(Phase::HoldTaunt, in) == Step::Cancel);
+    check(ConsumesTick(Phase::HoldTaunt, Decide(Phase::HoldTaunt, in))); // cancel before the next threat action
     in.tauntRemainingMs = 501;
-    check(Decide(Phase::HoldTaunt, in) == Step::Wait);
-    check(!ConsumesTick(Phase::HoldTaunt, Decide(Phase::HoldTaunt, in)));
+    check(Decide(Phase::HoldTaunt, in) == Step::Cancel);
+    check(ConsumesTick(Phase::HoldTaunt, Decide(Phase::HoldTaunt, in)));
     in.tauntRemainingMs = 500;
     check(Decide(Phase::HoldTaunt, in) == Step::Cancel);
     check(ConsumesTick(Phase::HoldTaunt, Decide(Phase::HoldTaunt, in))); // cancellation still precedes rotation
@@ -78,6 +78,9 @@ int main()
     in.shield = false;
     check(Decide(Phase::Observe, in) == Step::Wait);
     check(!ConsumesTick(Phase::Observe, Decide(Phase::Observe, in))); // rebuild threat during observation too
+    in.phaseMs = 1500;
+    check(Decide(Phase::Observe, in) == Step::Wait); // keep monitoring through the full native taunt
+    check(!ConsumesTick(Phase::Observe, Decide(Phase::Observe, in)));
     in.recovered = true;
     check(Decide(Phase::Observe, in) == Step::Wait); // forced taunt still active is not lasting recovery
     in.taunt = false;
