@@ -49,38 +49,35 @@ namespace ai::janalai
         if (!bot->HasOverrideScript(836) && !bot->HasOverrideScript(988) && !bot->HasOverrideScript(989))
             return false;
 
-        uint32 const spellId = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "blizzard")->Get();
-        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
-        if (!spell || !bot->IsSpellReady(*spell))
-            return false;
+        float x, y, z;
+        if (!PickupPoint(bot, x, y, z)) return false;
+
+        uint32 spellId = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "blizzard")->Get();
+        SpellEntry const* spell = nullptr;
+        // Let native cast checks choose the highest learned rank we can use now.
+        for (; spellId; spellId = sSpellMgr.GetPrevSpellInChain(spellId))
+        {
+            spell = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
+            if (spell && bot->HasSpell(spellId) && bot->IsSpellReady(*spell)
+                && ai->CanCastSpell(spellId, x, y, z, 0))
+                break;
+        }
+        if (!spellId) return false;
 
         float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
         bot->ApplySpellMod(spellId, SPELLMOD_RADIUS, radius, false);
         if (radius <= 0.0f)
             return false;
 
-        Creature const* center = nullptr;
-        unsigned bestCount = MinSlowTargets - 1;
-        for (Creature* hatchling : hatchlings)
-        {
-            float const x = hatchling->GetPositionX();
-            float const y = hatchling->GetPositionY();
-            float const z = hatchling->GetPositionZ();
-            unsigned const count = CountUnslowed(hatchlings, x, y, z, radius);
-            if (count <= bestCount || !ai->CanCastSpell(spellId, x, y, z, 0)
-                || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z))
-                continue;
-
-            center = hatchling;
-            bestCount = count;
-        }
-
-        if (!center || !ai->CastSpell(spellId, center->GetPositionX(), center->GetPositionY(), center->GetPositionZ()))
+        unsigned const count = CountUnslowed(hatchlings, x, y, z, radius);
+        if (count < MinSlowTargets
+            || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)
+            || !ai->CastSpell(spellId, x, y, z))
             return false;
 
         PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), spellId);
-        sLog.outDebug("[ZA] Janalai hatchling slow bot=%s spell=%u anchor=%u targets=%u",
-            bot->GetName(), spellId, center->GetGUIDLow(), bestCount);
+        sLog.outDebug("[ZA] Janalai hatchling slow bot=%s spell=%u pickup=%.2f/%.2f/%.2f targets=%u",
+            bot->GetName(), spellId, x, y, z, count);
         return true;
     }
 

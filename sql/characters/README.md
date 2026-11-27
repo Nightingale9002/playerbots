@@ -24,7 +24,8 @@
 | [有符号prio与独立仇恨开关](<20261120_signed_target_rules.sql>) | 需已有 priority_target。为拆分 ignore 之前的迁移，仅旧库升级时使用。已添加 ignore_mode 的库须使用下方新补丁。priority改为有符号，缺列时添加no_threat_wait并迁移旧六项及馆长光芒的仇恨豁免。四种光芒设为-1，复跑保留已手调的光芒仇恨开关。旧6转5并保留豁免，埃兰开启开关并保留现有优先级，邪蹄的17267设为-1。独立临时库验证了首次执行、复跑和负值读写。 |
 | [独立的目标忽略档位](<20261120_target_ignore.sql>) | 先应用上方有符号补丁。新增 ignore_mode，旧负值转换为忽略档位和默认排序。四种光芒初始设 prio 5、ignore 1。复跑保留后续配置。 |
 | [旧未接战机制目标许可](<20261126_attack_unengaged_targets.sql>) | 旧版结构入口，先于下项迁移使用。首次加列为17954纳迦蒸馏器、17248恶魔之链、24675凤凰卵开启；2026-11-27起由ignore掩码8替代，迁移后不要重放本项恢复旧列。 |
-| [加亚莱幼龙忽略仇恨](<20261127_janalai_hatchling_threat.sql>) | 角色库，需已有 priority_target.ignore_mode；仅为幼龙23598按位增加threat=4，保留现有prio、其他ignore位及来源备注，复跑幂等。AOE与种子收怪判定共用该忽略位；仍保留目标、控场、原生施法及躲地板规则。 |
+| [加亚莱幼龙忽略仇恨旧实验](<20261127_janalai_hatchling_threat.sql>) | 2026-11-28 已被下一项替代，不再重放：旧实验为23598增加ignore4。 |
+| [取消加亚莱幼龙忽略仇恨](<20261128_janalai_hatchling_threat.sql>) | 角色库，需已有priority_target.ignore_mode；仅移除23598的threat=4位，保留其他ignore位、priority、source与reason，复跑幂等，缺行不新增。使用主目标正常仇恨判断及剩余血量伤害预算；普通AOE副目标不否决整片AOE，特殊坦克仇恨机制仍保留。 |
 | [未接战许可迁入ignore掩码](<20261127_ignore_combat_mask.sql>) | 角色库，需已有priority_target与ignore_mode。将所有旧attack_unengaged=1的许可按位合并到ignore_mode的8位，再删除旧列；没有旧列时跳过。魔导师平台魔能水晶24722新增8位，保留既有prio及其余位。`.bot ignore combat`等于8，`flee`等于16，数字0..31可组合，13=坦克跳过+忽略仇恨+未接战许可。combat仅bot已战斗时允许攻击未接战目标；flee使该类追兵不触发bot主动逃跑，其他未豁免追兵仍按正常规则处理。原生不可攻击、角色、控制和仇恨门继续生效；运行时只读ignore_mode，可复跑，无需reload。 |
 | [凯尔萨斯凤凰仇恨豁免](<20261126_kaelthas_phoenix_threat.sql>) | 角色库，需已有 priority_target 与 ignore_mode。按站长指定将24674凤凰设 ignore4（仅忽略仇恨），已有 prio 和其余列保持；转火由副本血量/清场策略决定。静态幂等写入，可复跑。 |
 | [邪蹄小鬼群伤仇恨豁免](<20261126_illhoof_imp_threat.sql>) | 角色库，需已有 priority_target 与 ignore_mode。将17267小鬼设 ignore5（坦克不主动攻击、DPS忽略仇恨），已有 prio 和其余列保持；缺行默认prio0。仅作用于小鬼，邪蹄本体仍检查仇恨；可复跑。 |

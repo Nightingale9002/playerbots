@@ -1269,53 +1269,25 @@ namespace ai
                     || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
             }
 
-            inline bool JanalaiPursued(Player* bot, bool closeOnly = false)
-            {
-                for (Creature* add : janalai::Hatchlings(bot))
-                    if (add->GetVictim() == bot && (!closeOnly
-                        || bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) < 2.0f)) return true;
-                return false;
-            }
-
             inline bool JanalaiPickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
                 float x, y, z;
                 if (!janalai::PickupPoint(bot, x, y, z)) return false;
-                auto const tanks = janalai::AssignTanks(bot);
-                Player* tank = tanks.adds ? tanks.adds : tanks.main;
-                if (tank && std::hypot(tank->GetPositionX() - x, tank->GetPositionY() - y) < 8.0f)
-                { x = tank->GetPositionX(); y = tank->GetPositionY(); z = tank->GetPositionZ(); }
-                auto const adds = janalai::Hatchlings(bot);
-                auto clear = [&](float px, float py)
+                auto members = ZulAmanMembers(bot);
+                members.erase(std::remove_if(members.begin(), members.end(), [](Player* member)
                 {
-                    for (Creature* add : adds)
-                        if (add->GetVictim() == bot)
-                        {
-                            float const radius = add->GetCombinedCombatReach(bot, true) + 2.0f;
-                            float const dx = px - add->GetPositionX(), dy = py - add->GetPositionY();
-                            if (dx * dx + dy * dy < radius * radius) return false;
-                        }
-                    return partypos::SafeFromHazards(bot, px, py);
-                };
-                float const current = std::hypot(bot->GetPositionX() - x, bot->GetPositionY() - y);
-                if (current <= 12.0f && clear(bot->GetPositionX(), bot->GetPositionY()))
-                    return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
-                // Return to the pickup area, taking only a short local sidestep
-                // when a pursuer is already in melee. Never keep pushing outward.
-                bool found = false;
-                float best = std::numeric_limits<float>::max();
-                for (float radius : {0.0f, 4.0f, 8.0f, 12.0f})
-                    for (unsigned i = 0; i < (radius ? 24u : 1u); ++i)
-                    {
-                        float const angle = float(i) * float(M_PI) / 12.0f;
-                        float const px = x + radius * std::cos(angle), py = y + radius * std::sin(angle);
-                        float const travel = std::hypot(px - bot->GetPositionX(), py - bot->GetPositionY());
-                        float const score = travel + radius;
-                        partypos::Slot candidate;
-                        if (score >= best || !clear(px, py) || !ZulAmanGround(bot, boss, px, py, z, candidate)) continue;
-                        out = candidate; best = score; found = true;
-                    }
-                return found;
+                    return !janalai::IsPackCaster(member);
+                }), members.end());
+                auto const seat = std::find(members.begin(), members.end(), bot);
+                if (seat == members.end()) return false;
+                float centerX, centerY, centerZ;
+                if (!janalai::Center(bot, centerX, centerY, centerZ)) return false;
+                // The casting band belongs to the fixed receiving point, never
+                // to a moving tank or a hatchling that has left the pack.
+                float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
+                x += (fraction - 0.5f) * 8.0f;
+                if (y != centerY) y += y < centerY ? 8.0f : -8.0f;
+                return partypos::SafeFromHazards(bot, x, y) && ZulAmanGround(bot, boss, x, y, z, out);
             }
 
             inline bool HalazziLashSlot(Player* bot, Creature* boss, partypos::Slot& out)
@@ -1435,7 +1407,11 @@ namespace ai
                     }
                     if (janalai::NeedsFrostTrapPlacement(bot->GetPlayerbotAI()))
                         return janalai::PickupPoint(bot, sx, sy, sz) && ZulAmanGround(bot, boss, sx, sy, sz, out);
-                    if (JanalaiPursued(bot)) return JanalaiPickupSlot(bot, boss, out);
+                    Unit* target = bot->GetVictim();
+                    if (janalai::IsPackCaster(bot) && (!target || !janalai::IsHatcher(target))
+                        && (fight.instance->GetJanalaiHatchedEggs(false) < 20
+                            || fight.instance->GetJanalaiHatchedEggs(true) < 20 || !janalai::Hatchlings(bot).empty()))
+                        return JanalaiPickupSlot(bot, boss, out);
                 }
 
                 if (eagle)
@@ -1506,7 +1482,7 @@ namespace ai
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
                 if (fight.boss->GetEntry() == NPC_JANALAI)
-                    return !janalai::OnPlatform(bot) || (!PlayerbotAI::IsTank(bot) && JanalaiPursued(bot, true));
+                    return !janalai::OnPlatform(bot);
                 if (fight.boss->GetEntry() == NPC_HALAZZI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE

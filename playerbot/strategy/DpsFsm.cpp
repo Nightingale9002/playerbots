@@ -3064,6 +3064,7 @@ namespace
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
+        Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();
         auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
         {
             if (bot->GetMapId() == 568 && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
@@ -3089,12 +3090,15 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
-                if (damage && !defensive && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
+                if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
                 if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
-                if (!scenario && !defensive && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return reject(3, enemy);
+                // Ordinary collateral threat may briefly change victims. Only
+                // the primary target and explicit tank ceilings can hold AOE.
+                if (!scenario && !defensive && (enemy == primary || AttackAction::UsesRankedTankCeiling(enemy, bot))
+                    && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return reject(3, enemy);
                 if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
@@ -3102,12 +3106,12 @@ namespace
             }
         if (!checkPack) return hits > 0;
         // Protection uses Consecration for single-target threat as well. Keep
-        // the full footprint scan above: CC and threat guards still apply.
+        // the full footprint scan above: CC and target guards still apply.
         bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
             && ai->IsTank(bot) && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573;
         // A reserved chain opener engages its first enemy. Requiring enemies
         // already engaged by the party would make Avenger's Shield unable to
-        // start a fight. The complete CC/target/threat scan above still applies.
+        // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
         if (damage) return chainOpening || hits >= ((tankConsecration || defensive) ? 1u : 2u) || reject(5);
@@ -3132,68 +3136,11 @@ namespace
         return result;
     }
 
-    bool MageAreaSafe(PlayerbotAI* ai, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
+    bool MageAreaSafe(PlayerbotAI* /*ai*/, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
     {
-        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        if (!FsmAreaCanAffect(bot, spell, x, y, z, reserveDamage)) return false;
-        if (bot->getClass() != CLASS_MAGE || !spell || IsPositiveSpell(id)
-            || !IsAreaOfEffectSpell(spell)) return true;
-        float radius = 0.0f;
-        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
-        bot->ApplySpellMod(id, SPELLMOD_RADIUS, radius);
-        if (radius <= 0.0f) return false;
-        std::list<Unit*> units;
-        float const scan = bot->GetDistance(x, y, z) + radius + 5.0f;
-        MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
-        Cell::VisitAllObjects(bot, searcher, scan);
-        for (Unit* enemy : units)
-        {
-            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot)
-                || enemy->GetCombatManager().IsInEvadeMode()
-                || !sServerFacade.IsHostileTo(bot, enemy)
-                || enemy->GetDistance(x, y, z) > radius) continue;
-            if (enemy->IsPolymorphed() || enemy->HasBreakableByDamageCrowdControlAura()) return false;
-            if (dpsfsm::SkipEngine(bot->GetGUIDLow())
-                || !AttackAction::ShouldControlThreat(ai, bot, enemy)) continue;
-            if (AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
-            if (!reserveDamage) continue;
-            float extraThreat = 0.0f;
-            auto addDamage = [&](SpellEntry const* damageSpell, SpellEffectIndex effect, int ticks, bool periodic)
-            {
-                int32 const base = damageSpell->CalculateSimpleValue(effect)
-                    + std::max(0, damageSpell->EffectDieSides[effect] - 1);
-                uint32 const hit = bot->SpellDamageBonusDone(enemy, GetSpellSchoolMask(damageSpell), damageSpell,
-                    effect, uint32(std::max(0, base)), periodic ? DOT : SPELL_DIRECT_DAMAGE);
-                extraThreat += float(hit) * float(ticks) * sSpellMgr.GetSpellThreatMultiplier(damageSpell)
-                    * bot->ApplyTotalThreatModifier(1.0f, GetSpellSchoolMask(damageSpell))
-                    * bot->GetCritMultiplier(GetSpellSchoolMask(damageSpell), 0, damageSpell, false);
-            };
-            for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-            {
-                SpellEffectIndex const effect = SpellEffectIndex(i);
-                int const ticks = spell->EffectAmplitude[i]
-                    ? std::max(1, GetSpellDuration(spell) / int32(spell->EffectAmplitude[i])) : 1;
-                bool const periodic = spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_DAMAGE;
-                if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE || periodic)
-                    addDamage(spell, effect, periodic ? ticks : 1, periodic);
-                // Blizzard's channel periodically triggers a separate damage spell.
-                // Its parent has no damage effect, so budgeting only the parent is zero.
-                if (spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
-                {
-                    SpellEntry const* child = sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[i]);
-                    if (!child) return false;
-                    for (int j = 0; j < MAX_EFFECT_INDEX; ++j)
-                        if (child->Effect[j] == SPELL_EFFECT_SCHOOL_DAMAGE)
-                            addDamage(child, SpellEffectIndex(j), ticks, false);
-                }
-            }
-            float const predicted = enemy->getThreatManager().getThreat(bot) + extraThreat;
-            float const tank = ThreatValue::GetTankThreat(ai, enemy, AttackAction::UsesRankedTankCeiling(enemy, bot) ? 1u : 0u);
-            if (tank > 0.0f && predicted >= tank * 0.8f) return false;
-        }
-        return true;
+        // One admission path owns target/CC checks and primary-target threat.
+        // Collateral threat must not reserve an entire maximum-damage channel.
+        return FsmAreaCanAffect(bot, sServerFacade.LookupSpellInfo(id), x, y, z, reserveDamage);
     }
 
     bool CuratorBurstHeld(BotMem*, Snapshot& s, char const* name)
@@ -6523,6 +6470,10 @@ namespace ai
             // 无需控制仇恨的目标可以直接输出。
             level = ThreatLevel::Open;
         }
+        else if (AttackAction::CanFinishWithinTankThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
+        {
+            level = ThreatLevel::Open;
+        }
         else if (s.tankThreat <= 0.0f)
         {
             level = ThreatLevel::Open;          // 坦克还没建立仇恨，无法判断 ⇒ 先放开
@@ -8836,87 +8787,24 @@ namespace ai
     //   `AuraStacks`（任意 rank 的 debuff 叠层）、`UseTrinket`/`UseManaPotion`。
     //   `FillCand`/`PickFill` 是**按 GCD 窗口排程**的填充筛选器（奥法 3+3 专用，窗口 = 叠层 debuff 剩余）；
     //   毁灭是按固定优先级出手，没有"窗口放得下什么"的问题 ⇒ 不复用，避免把两套语义缝在一起。
-    // ==========================================================================
-
-    // [2026-11-01 站长口径] 仇恨线：术士是"贴着上限跑"，不是"离坦克远一点"。
-    //   EvalThreat 的通用 Throttle 档（threat_throttle 默认 0.80）是法师的"高威胁牌"线，
-    //   对术士过保守（0.80 就收手 = 白让出 15% 的仇恨空间）⇒ 术士真正要收手的位置单独由
-    //   threat_target_ratio（默认 0.95）决定。
-    //   假人 / 单人 / 状态机独占（SkipEngine）⇒ 没有坦克就没有"上限"可贴，恒放开。
-    // [2026-11-08 修·中间那版"全场扫描"不可用]
-    //   病根：上一版把判据从"当前目标"扩成"30 码内**所有**敌对"，还一度写成
-    //     `CountEngagedHostilesNear(ai, bot, 30.0f, &engaged)` —— 那个函数只有 3 个参数
-    //     （没有 out 列表），返回值被丢掉、`engaged` 永远是空表 ⇒ 恒 true（仇恨上限整段失效）；
-    //     改成 `CountHostilesNear(..., &engaged)` 之后又变成"扫到没进战的怪也算"：
-    //     旁边站着没动的怪坦克当然没有仇恨 ⇒ 术士整场不敢爆发（比原来更糟）。
-    //   现在的口径（保留原语义，只加"我自己已经压了仇恨的怪"）：
-    //     · 当前目标：沿用原判据 `myThreat <= tankThreat * ratio`（坦克没仇恨 ⇒ 不设限）；
-    //     · 其它**已进战**的怪：只有当**我已经有仇恨**时才审（不是我的怪不归我管），
-    //       坦克在那只怪上没有仇恨、或我贴到 ratio 以上 ⇒ 收手。
+    // [2026-11-28] Ordinary AOE threat follows the current primary target.
+    // Secondary targets no longer stop all output; damage finisher admission is
+    // shared with the ordinary attack gate.
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
         if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
-        if (!ai)
-            return true;
-        float const ratio = float(TP(m, "threat_target_ratio", 0.95));
-
-        // ① 当前目标（原判据，一个字节不改）
-        if (AttackAction::ShouldControlThreat(ai, s.bot, s.target)
-            && (s.tankThreat <= 0.0f || s.myThreat > s.tankThreat * ratio)) return false;
-
-        // ② 其它已进战、且我已经压了仇恨的怪
-        std::vector<Unit*> engaged;
-        CountHostilesNear(ai, s.bot, 30.0f, &engaged, true);
-        for (Unit* u : engaged)
-        {
-            if (!u || !u->IsAlive() || u == s.target
-                || !AttackAction::ShouldControlThreat(ai, s.bot, u))
-                continue;
-            float const myThreat = u->getThreatManager().getThreat(s.bot);
-            if (myThreat <= 0.0f)
-                continue;                       // 这只不是我在压：不归我收手
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
-            if (rankedTankCeiling && AttackAction::WaitingForTankThreat(ai, s.bot, u)) return false;
-            float const tankThreat = ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u);
-            if (tankThreat <= 0.0f || myThreat > tankThreat * ratio)
-                return false;
-        }
-        return true;
+        if (!ai || !AttackAction::ShouldControlThreat(ai, s.bot, s.target)
+            || AttackAction::CanFinishWithinTankThreat(ai, s.bot, s.target)) return true;
+        return s.tankThreat > 0.0f
+            && s.myThreat <= s.tankThreat * float(TP(m, "threat_target_ratio", 0.95));
     }
 
-    // ==========================================================================
-    // [2026-11-08 站长口径] **腐蚀之种的爆炸仇恨预算**（不是 DoT 那份，也不是魔法倍数）。
-    // --------------------------------------------------------------------------
-    // 病根：上一版只扫"bot 周围 15 码"、拿既有仇恨乘 1.5 —— 两个都不是真实数据：
-    //   ① 爆炸中心是**种子目标**，不是 bot；② 半径/伤害/系数/威胁倍率都在 DB/DBC 里。
-    //
-    // 真实口径（全部从 spell_template / spellradius.dbc / 核心同一个函数取）：
-    //   · **学会的是 27243**（Seed of Corruption，挂 DoT/aura）；**爆炸是 27285**
-    //     （核心 `Warlock.cpp → SeedOfCorruption` 里固定 cast 的 `SPELL_SEED_DAMAGE`）。
-    //     27243 的 Effect0 是 APPLY_AURA，绝不能拿它去找 SCHOOL_DAMAGE。
-    //   · 27285 的伤害 effect 在 `spell_template` 里是 `Effect1=2`（DB 列 1 = C++
-    //     `Effect[0]`，SCHOOL_DAMAGE）；但**不要写死 0**：旧 bug 正是拿 27243 的
-    //     Effect0 去找 SCHOOL_DAMAGE（27243 的 Effect0 是 APPLY_AURA），永远 false。
-    //     这里扫描 0..2 找 SCHOOL_DAMAGE，基础伤害 `CalculateSimpleValue(effect)`，
-    //     半径 = `EffectRadiusIndex[effect]` → `spellradius.dbc` 的 Radius，
-    //     伤害加成走**核心同一个函数** `Unit::SpellDamageBonusDone()`（含法术强度系数
-    //     `effectBonusCoefficient`、易伤等，与真实落地同一条路径），
-    //     威胁倍率走 `SpellMgr::GetSpellThreatMultiplier()`（与 `Unit::HandleDamageDealt`
-    //     里 `AddThreat(damage * GetSpellThreatMultiplier(...))` 完全一致），
-    //     再乘 `Unit::ApplyTotalThreatModifier()`（救赎/狡诈等威胁光环）与
-    //     `Unit::GetCritMultiplier()`（法术暴击 1.5x，毁灭的 Ruin 会更高；预算取暴击上界）。
-    //   · 爆炸对半径内**每个**敌人各算一份（27285 不在核心"均摊伤害"的名单里，见
-    //     `Spell::EffectSchoolDMG`），所以每个被炸到的目标都会新增一份威胁。
-    //   · **链爆**：已经挂着种子的敌人也会炸，它的爆炸中心在它自己身上、半径相同 ⇒
-    //     某个敌人可能同时吃到"新种子 + 若干颗旧种子"的多份伤害。这里按几何关系
-    //     逐目标累加"可能命中它的爆炸次数"，不猜时间、不猜谁先炸（上界）。
-    //
-    // 判据（方向不能反）：`myThreat + Σ(爆炸伤害 × 倍率) <= tankThreat × ratio`。
-    //   ratio 是**坦克威胁的安全系数**（0.95 = 预算最多用到坦克的 95%），不是乘在
-    //   自己威胁上的放大系数。任何一个被炸到的精英目标坦克还没有仇恨 ⇒ 不放；
-    //   非精英跳过预算，但其种子链爆仍计入对精英的伤害。半径/法术读不到 ⇒ 不放并留诊断。
-    // ==========================================================================
+    // [2026-11-28] Supersedes the whole-footprint maximum-chain threat gate.
+    // Ordinary collateral threat can briefly change victims; the primary still
+    // waits for tank pickup. Known tank-ceiling mechanics remain checked.
+    // Seed geometry/damage comes from 27285 and the core. Cap possible chain
+    // damage at the living victim's current HP before converting it to threat.
     bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m || !s.bot || !s.target || !s.target->IsAlive())
@@ -8974,11 +8862,6 @@ namespace ai
             return false;
         }
 
-        float const threatMul = sSpellMgr.GetSpellThreatMultiplier(explosion);
-        // 核心 `Unit::HandleDamageDealt()` 的威胁 = damage × spellThreatMultiplier，再经
-        //   `ThreatCalcHelper::CalcThreat()` 应用 `ApplyTotalThreatModifier()`；预算用同一份口径。
-        float const threatModifier = s.bot->ApplyTotalThreatModifier(1.0f, GetSpellSchoolMask(explosion));
-        float const threatMod = threatModifier > 0.0f ? threatModifier : 1.0f;
         // 暴击上界：法术默认 1.5x，毁灭的 Ruin 等天赋会提高；预算按"每一发都暴击"取上界。
         float critMultiplier = s.bot->GetCritMultiplier(GetSpellSchoolMask(explosion), 0, explosion, false);
         if (!(critMultiplier >= 1.0f))
@@ -8992,6 +8875,8 @@ namespace ai
             return false;
 
         Unit* const primary = s.target;
+        if (!JanalaiDamageReady(s.bot, primary)
+            || AttackAction::WaitingForTankThreat(ai, s.bot, primary)) return false;
 
         // 候选：以 bot 为中心扫一次（半径 = 到种子的距离 + 爆炸半径），再按"到种子目标的距离"过滤。
         //   `CountHostilesNear` 与 pack/AoE 判据同一份过滤（敌对 + 存活 + 假人场景目标），
@@ -9012,8 +8897,6 @@ namespace ai
             float const dz = u->GetPositionZ() - primary->GetPositionZ();
             if (!ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius))
                 continue;
-            if (janalai::ActiveInstance(s.bot) && (!JanalaiDamageReady(s.bot, u)
-                || AttackAction::WaitingForTankThreat(ai, s.bot, u))) return false;
             blast.push_back(u);
         }
         if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
@@ -9037,50 +8920,38 @@ namespace ai
         for (Unit* victim : blast)
         {
             if (targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(victim))) return false;
-            if (!AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
-            // 这一发新种子对 victim 的真实伤害（核心同一个加成函数；virgin 目标也要算）
-            uint32 damage = uint32(baseDamage > 0 ? baseDamage : 0);
-            damage = s.bot->SpellDamageBonusDone(victim, GetSpellSchoolMask(explosion), explosion,
-                effect, damage, SPELL_DIRECT_DAMAGE);
-            if (!damage)
-                damage = uint32(baseDamage);
-
-            int explosions = 1;                 // 新种子自己这一发
-            for (Unit* src : seeded)
-            {
-                if (src == victim)
-                {
-                    // 自己身上那颗也会炸到自己（中心的敌人同样吃伤害）
-                    ++explosions;
-                    continue;
-                }
-                float const sx = src->GetPositionX() - victim->GetPositionX();
-                float const sy = src->GetPositionY() - victim->GetPositionY();
-                float const sz = src->GetPositionZ() - victim->GetPositionZ();
-                if (ai::dpsfsm::policy::WithinRadius(sx, sy, sz, blastRadius))
-                    ++explosions;
-            }
-
-            float const myThreat = victim->getThreatManager().getThreat(s.bot);
+            // A loose secondary mob cannot veto the whole pack. Explicit tank
+            // ceilings remain enforced when a mechanic target is in the blast.
             bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim, s.bot);
+            if ((victim != primary && !rankedTankCeiling)
+                || !AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
             if (AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
+            if (AttackAction::CanFinishWithinTankThreat(ai, s.bot, victim)) continue;
+            uint32 damage = s.bot->SpellDamageBonusDone(victim, GetSpellSchoolMask(explosion), explosion,
+                effect, uint32(baseDamage), SPELL_DIRECT_DAMAGE);
+            if (!damage) damage = uint32(baseDamage);
+            int explosions = 1;
+            for (Unit* src : seeded)
+                if (src == victim || ai::dpsfsm::policy::WithinRadius(
+                    src->GetPositionX() - victim->GetPositionX(), src->GetPositionY() - victim->GetPositionY(),
+                    src->GetPositionZ() - victim->GetPositionZ(), blastRadius)) ++explosions;
+            // Lethal damage kills before the core can create threat on a living
+            // target. Chain explosions cannot spend more damage than this HP.
+            float const damageBound = std::min(float(victim->GetHealth()),
+                float(damage) * critMultiplier * float(explosions));
+            float const extraThreat = AttackAction::DamageThreat(s.bot, victim, explosion, damageBound, true);
+            float const myThreat = victim->getThreatManager().getThreat(s.bot);
             float const tankThreat = ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u);
-            bool const safe = ai::dpsfsm::policy::SeedThreatBudgetOk(
-                myThreat, tankThreat, float(damage), threatMul, threatMod,
-                critMultiplier, explosions, ratio);
-            if (!safe)
+            float const predicted = myThreat + extraThreat;
+            if (!std::isfinite(extraThreat) || tankThreat <= 0.0f || predicted > tankThreat * ratio)
             {
                 uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
                 if (!m->wlSeedThreatLogAt || WorldTimer::getMSTimeDiff(m->wlSeedThreatLogAt, nowSafe) >= 30000)
                 {
                     m->wlSeedThreatLogAt = nowSafe;
-                    float const predicted = myThreat
-                        + float(damage) * threatMul * threatMod * critMultiplier * float(explosions);
-                    sLog.outError("[DPSFSM-WARLOCK] %s 种子爆炸仇恨不足：tgt=%s boom=%u eff=%d r=%.1f dmg=%u x%d "
-                                  "my=%.0f tank=%.0f need=%.0f budget=%.0f mul=%.2f mod=%.2f crit=%.2f",
-                        s.bot->GetName(), victim->GetName(), ai::dpsfsm::policy::kSeedExplosionSpell,
-                        effectIdx, blastRadius, damage, explosions, myThreat, tankThreat,
-                        predicted, tankThreat * ratio, threatMul, threatMod, critMultiplier);
+                    sLog.outError("[DPSFSM-WARLOCK] %s seed threat tgt=%s hp=%u damage=%.0f x%d my=%.0f tank=%.0f need=%.0f budget=%.0f",
+                        s.bot->GetName(), victim->GetName(), victim->GetHealth(), damageBound, explosions,
+                        myThreat, tankThreat, predicted, tankThreat * ratio);
                 }
                 return false;
             }
@@ -9119,6 +8990,7 @@ namespace ai
         for (Creature* center : adds)
         {
             if (center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())
+                || !janalai::AtPickupPoint(bot, center, 8.0f)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
                 || !JanalaiDamageReady(bot, center)
                 || AttackAction::WaitingForTankThreat(ai, bot, center)) continue;
@@ -21295,6 +21167,8 @@ namespace ai
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
+        bool const dragonhawks = janalai::ActiveInstance(bot) != nullptr;
+        bool const packCaster = dragonhawks && janalai::IsPackCaster(bot);
         bool const melee = IsMeleeSpec(m->spec);
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
@@ -21305,9 +21179,15 @@ namespace ai
                 priorityAdd=combat[i].priorityAdd;
                 inRangeOnly = combat[i].rangedAddsInRange && !melee;
             }
+        if (dragonhawks) { inRangeOnly = true; priorityAdd = 0; }
         float const attackRange = inRangeOnly ? partypos::RangedRotationRange(bot, 0.0f) : 0.0f;
         auto reachable = [&](Unit* add)
         {
+            if (dragonhawks && add->GetEntry() == NPC_HATCHLING)
+            {
+                if (packCaster && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
+                if (melee) return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
+            }
             if (aran && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
@@ -21329,13 +21209,16 @@ namespace ai
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(old, bot)
                 && (!priorityAdd || old->GetEntry() == priorityAdd))
                 pick = old;
+            if (dragonhawks && pick && !reachable(pick)) pick = nullptr;
             bool const oldReachable = pick && reachable(pick);
             // For Aran, rescore the current target alongside every valid elemental.
-            if (aran || !oldReachable)
+            if (aran || dragonhawks || !oldReachable)
             {
                 auto rank = [&](Unit* add, float distance)
                 {
-                    return std::make_tuple(!reachable(add), aran ? add->GetHealth() : 0u,
+                    unsigned const hatchPriority = !dragonhawks || janalai::IsHatcher(add) ? 0u
+                        : (!packCaster && janalai::UnslowedHatchling(add) ? 1u : 2u);
+                    return std::make_tuple(!reachable(add), hatchPriority, aran ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
                 auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
@@ -21348,6 +21231,7 @@ namespace ai
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
                         || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) continue;
+                    if (dragonhawks && !reachable(add)) continue;
                     auto const candidate = rank(add, range.distance);
                     if (!pick || candidate < best)
                     {
@@ -21402,6 +21286,12 @@ namespace ai
         {
             auto const ground = [&](char const* spell)
             {
+                if (dragonhawks && janalai::IsPackCaster(s.bot) && center->GetEntry() == NPC_HATCHLING)
+                {
+                    float x, y, z;
+                    return !s.moving && janalai::PickupPoint(s.bot, x, y, z)
+                        && TryCastAt(ai, m, s, spell, x, y, z);
+                }
                 return !s.moving && TryCastAt(ai, m, s, spell,
                     center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
             };
@@ -21428,7 +21318,7 @@ namespace ai
         if (dragonhawks)
         {
             // Begin with each collected hatchling, rather than waiting for a
-            // whole hatch wave. Native footprint admission still checks every hit.
+            // whole hatch wave. Native target/CC admission still checks every hit.
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
                 || s.target->GetEntry() != NPC_HATCHLING || s.casting || s.gcd) return false;
             auto const tanks = janalai::AssignTanks(s.bot);

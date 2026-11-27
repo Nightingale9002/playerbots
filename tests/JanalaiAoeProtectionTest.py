@@ -32,6 +32,10 @@ def main():
     dps_path = module / 'playerbot/strategy/DpsFsm.cpp'
     tactics_path = module / 'playerbot/JanalaiTactics.h'
     slows_path = module / 'playerbot/JanalaiSlows.h'
+    flee_path = module / 'playerbot/FleeTargetPolicy.h'
+    provenance_paths = (dps_path, tactics_path, slows_path, module / 'playerbot/TargetRulePolicy.h',
+                        module / 'playerbot/strategy/DpsFsmPolicy.h', flee_path)
+    source_sha256 = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in provenance_paths}
     dps, tactics, slows = (path.read_text(encoding='utf-8') for path in (dps_path, tactics_path, slows_path))
     definitions = {}
 
@@ -42,7 +46,10 @@ def main():
 
     tactic_code = '\n\n'.join(definition(tactics, marker) for marker in (
         '    inline instance_zulaman* ActiveInstance(',
+        '    inline bool Center(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
+        '    inline bool PickupPoint(',
+        '    inline bool UnslowedHatchling(',
         '    inline bool HeldBy(',
         '    inline bool DamageTargetCollected(',
         '    inline Player* BombProtectionTarget(',
@@ -76,7 +83,47 @@ def main():
         require(name + '_no_old_collection_bypass', 'janalai::DamageTargetCollected(' not in body)
     area = extract(dps, '    bool FsmAreaCanAffect(')
     require('damage_gate_keeps_control_and_defensive_exemptions',
-            re.search(r'if\s*\(damage\s*&&\s*!defensive\s*&&\s*!JanalaiDamageReady\(', area))
+            re.search(r'if\s*\(damage\s*&&\s*!defensive\s*&&\s*enemy == primary\s*&&\s*!JanalaiDamageReady\(', area))
+    require('ordinary_collateral_threat_cannot_veto_area',
+            re.search(r'\(enemy == primary \|\| AttackAction::UsesRankedTankCeiling\(enemy, bot\)\)\s*'
+                      r'&& AttackAction::WaitingForTankThreat\(ai, bot, enemy\)', area))
+    require('area_keeps_target_cc_and_native_footprint_guards', all(token in area for token in (
+        'PossibleAttackTargetsValue::AllowsTarget(enemy, bot)',
+        'enemy->HasBreakableByDamageCrowdControlAura()',
+        'ai::spelladmission::CanAffect(bot, spell, enemy)',
+        'enemy->IsWithinLOS(',
+    )))
+    mage_area = definition(dps, '    bool MageAreaSafe(')
+    require('mage_has_one_area_admission_path', mage_area.count('FsmAreaCanAffect(') == 1 and
+            'CountHostilesNear(' not in mage_area and 'GetTankThreat(' not in mage_area)
+    warlock_threat = definition(dps, '    bool WarlockThreatOk(')
+    require('warlock_single_target_gate_does_not_scan_collateral', 'CountHostilesNear(' not in warlock_threat)
+    require('warlock_uses_shared_finish_budget', 'AttackAction::CanFinishWithinTankThreat(' in warlock_threat)
+    require('area_primary_uses_jump_target_or_current_victim',
+            'Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();' in area)
+    seed_safety = extract(dps, '    bool WarlockSeedThreatSafe(')
+    require('seed_collection_and_wait_only_check_primary',
+            '!JanalaiDamageReady(s.bot, primary)' in seed_safety and
+            'AttackAction::WaitingForTankThreat(ai, s.bot, primary)' in seed_safety and
+            'JanalaiDamageReady(s.bot, u)' not in seed_safety)
+    require('seed_ordinary_collateral_skips_budget',
+            re.search(r'if\s*\(\(victim != primary && !rankedTankCeiling\)\s*'
+                      r'\|\| !AttackAction::ShouldControlThreat\(ai, s.bot, victim\)\) continue;', seed_safety))
+    require('seed_uses_shared_finish_budget',
+            'AttackAction::CanFinishWithinTankThreat(ai, s.bot, victim)' in seed_safety)
+    require('seed_chain_damage_capped_at_current_health',
+            re.search(r'float const damageBound = std::min\(float\(victim->GetHealth\(\)\),\s*'
+                      r'float\(damage\) \* critMultiplier \* float\(explosions\)\);', seed_safety))
+    require('seed_converts_capped_damage_through_shared_native_threat',
+            'AttackAction::DamageThreat(s.bot, victim, explosion, damageBound, true)' in seed_safety)
+    require('seed_preserves_ranked_tank_budget',
+            'AttackAction::UsesRankedTankCeiling(victim, s.bot)' in seed_safety and
+            'ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u)' in seed_safety)
+    require('seed_keeps_native_blast_geometry_and_eligibility', all(token in seed_safety for token in (
+        'ai::spelladmission::CanAffect(s.bot, explosion, u)',
+        'ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius)',
+        'targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(victim))',
+    )))
     seed = extract(dps, '    static bool TryJanalaiSeed(')
     require('seed_cast_uses_selected_center', 'JanalaiSeedTarget(ai, m)' in seed and
             'TryCast(ai, m, s, "seed of corruption", center)' in seed)
@@ -88,6 +135,7 @@ def main():
     require('seed_selector_keeps_native_cast_admission', '!ai->CanCastSpell(seedId, center, 0)' in selector)
     require('seed_selector_keeps_own_seed_exclusion',
             'center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())' in selector)
+    require('seed_selector_requires_fixed_eight_yard_pickup', '!janalai::AtPickupPoint(bot, center, 8.0f)' in selector)
     require('seed_selector_keeps_target_eligibility',
             '!PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)' in selector)
     require('seed_selector_keeps_collection_and_threat_admission',
@@ -113,7 +161,20 @@ def main():
             unit_area.index('targetadmission::IsManualOpening('))
     require('slow_keeps_real_coordinate_area_admission',
             'dpsfsm::CanStartDamageArea(bot, spell, x, y, z)' in slow_code)
+    require('slow_uses_fixed_pickup_point', 'if (!PickupPoint(bot, x, y, z)) return false;' in slow_code)
     require('slow_dispatch_remains_in_fsm', 'janalai::TryAreaSlow(ai, adds)' in dps)
+    focus = definition(dps, '    static bool TryEncounterAddFocus(')
+    require('janalai_focus_rescores_current_target', 'if (aran || dragonhawks || !oldReachable)' in focus)
+    require('janalai_focus_enforces_current_reachability',
+            'if (dragonhawks) { inRangeOnly = true; priorityAdd = 0; }' in focus and
+            'if (dragonhawks && !reachable(add)) continue;' in focus)
+    require('janalai_focus_keeps_hatcher_before_unslowed_non_caster',
+            re.search(r'unsigned const hatchPriority = !dragonhawks \|\| janalai::IsHatcher\(add\) \? 0u\s*'
+                      r': \(!packCaster && janalai::UnslowedHatchling\(add\) \? 1u : 2u\);', focus))
+    flee_danger = definition(flee_path.read_text(encoding='utf-8'), '    inline bool HasDanger(')
+    require('ordinary_flee_hold_precedes_pursuit_source',
+            flee_danger.index('if (janalai::HoldAgainstHatchlings(bot)) return false;') <
+            flee_danger.index('if (Source(bot, fallback)) return true;'))
     require('test_fixture_uses_npc_ids_from_encounter_header', all(re.search(pattern,
         (module.parents[1] / 'game/AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h')
             .read_text(encoding='utf-8')) for pattern in (
@@ -123,13 +184,15 @@ def main():
     generated = template.replace('// @TACTICS@', tactic_code).replace('// @DAMAGE@', damage_code).replace('// @SLOWS@', slow_code)
     summary = {
         'scope': 'verbatim admission/seed-priority/protection/slow helpers with explicit world and native-cast stubs',
-        'source_files': {str(path): sha256(path.read_text(encoding='utf-8'))
-                         for path in (dps_path, tactics_path, slows_path, module / 'playerbot/TargetRulePolicy.h')},
+        'source_sha256': source_sha256,
+        'test_sha256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in (Path(__file__), Path(__file__).with_suffix('.in.cpp'))},
         'extracted_definitions': definitions,
         'static_checks': static_checks,
         'limits': [
             'Tank assignment and ignore-mode DB lookup are fixtures; real TargetRulePolicy is included.',
-            'Full FsmAreaCanAffect and four call sites are statically checked, not executed.',
+            'Full area/seed threat, focus and ordinary flee branches are statically checked, not executed.',
+            'Shared CanFinishWithinTankThreat/DamageThreat implementations and database ignore rows are outside this fixture.',
             'Core CheckCast, LOS/range, mana/CD/GCD, interruptibility and movement budgets are not simulated.',
             'BoP availability/effect, real bomb timing, target selection scheduling and live survival remain game-test work.',
             'Hunter frost trap is a stub in this mage-only slow regression fixture.',
@@ -167,10 +230,15 @@ def main():
                               'failed_names': summary['runtime'].get('failed_names', [])}))
             if run.stderr:
                 print(run.stderr, end='')
+        summary['source_sha256_after'] = {
+            str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in provenance_paths}
+        summary['sources_unchanged_during_run'] = summary['source_sha256_after'] == source_sha256
+        summary['passed'] = summary['passed'] and summary['sources_unchanged_during_run']
         (output / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
         print(json.dumps({'passed': summary['passed'],
                           'static_checks': len(static_checks),
                           'static_failed': [check['name'] for check in static_checks if not check['passed']],
+                          'sources_unchanged_during_run': summary['sources_unchanged_during_run'],
                           'artifacts': str(output) if args.output_dir else 'temporary (removed on exit)'}))
         return 0 if summary['passed'] else 1
 

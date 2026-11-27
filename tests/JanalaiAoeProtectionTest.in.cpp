@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "playerbot/TargetRulePolicy.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 
 using uint32 = std::uint32_t;
 using ObjectGuid = std::uint64_t;
@@ -76,7 +77,8 @@ struct Unit
 struct ThreatManager
 {
     float threat=1;
-    float getThreat(Player*) const { return threat; }
+    Player* owner=nullptr;
+    float getThreat(Player* player) const { return player == owner ? threat : 0.0f; }
 };
 struct Creature : Unit
 {
@@ -88,13 +90,14 @@ struct Player : Unit
     uint32 classId=CLASS_PALADIN;
     Group* group=nullptr;
     bool tank=false, ready=true, casting=false;
-    std::set<uint32> overrides;
+    std::set<uint32> overrides, learned{10};
     bool IsPlayer() const override { return true; }
     uint32 getClass() const { return classId; }
     Group* GetGroup() const { return group; }
     bool CanAttack(Unit* enemy) const { return enemy->hostile; }
     float GetDistance(Unit* enemy) const { return enemy->distance; }
     bool HasOverrideScript(uint32 id) const { return overrides.count(id) != 0; }
+    bool HasSpell(uint32 id) const { return learned.count(id) != 0; }
     bool IsSpellReady(SpellEntry const&) const { return ready; }
     bool IsNonMeleeSpellCasted(bool, bool, bool) const { return casting; }
     void ApplySpellMod(uint32, uint32, float&, bool) {}
@@ -102,9 +105,11 @@ struct Player : Unit
 };
 struct instance_zulaman : InstanceData
 {
-    uint32 state=IN_PROGRESS;
+    uint32 state=IN_PROGRESS, waves=1, southEggs=0, northEggs=0;
     Creature* boss=nullptr;
     uint32 GetData(uint32) const { return state; }
+    uint32 GetJanalaiHatcherWaves() const { return waves; }
+    uint32 GetJanalaiHatchedEggs(bool north) const { return north ? northEggs : southEggs; }
     Creature* GetSingleCreatureFromStorage(uint32, bool) const { return boss; }
 };
 struct Context
@@ -118,6 +123,7 @@ struct PlayerbotAI
     Player* bot;
     Context context;
     bool issued=false, canCast=true, castResult=true;
+    float castX=0, castY=0, castZ=0;
     unsigned casts=0;
     static unsigned records;
     explicit PlayerbotAI(Player* player) : bot(player) {}
@@ -127,7 +133,8 @@ struct PlayerbotAI
     Context* GetAiObjectContext() { return &context; }
     bool SkillIssuedThisTick() const { return issued; }
     bool CanCastSpell(uint32, float, float, float, uint32) const { return canCast; }
-    bool CastSpell(uint32, float, float, float) { ++casts; return castResult; }
+    bool CastSpell(uint32, float x, float y, float z)
+    { ++casts; castX=x; castY=y; castZ=z; return castResult; }
 };
 unsigned PlayerbotAI::records=0;
 struct SpellStore
@@ -143,9 +150,19 @@ struct RadiusStore
     float const* LookupEntry(uint32) const { return &radius; }
 } sSpellRadiusStore;
 float GetSpellRadius(float const* radius) { return *radius; }
+struct SpellTargetPosition
+{
+    uint32 target_mapId=568;
+    // Synthetic coordinates for the core's target-position lookup fixture.
+    float target_X=-33, target_Y=100, target_Z=10;
+};
 struct SpellMgr
 {
+    SpellTargetPosition point;
+    bool present=true;
+    SpellTargetPosition const* GetSpellTargetPosition(uint32) const { return present ? &point : nullptr; }
     uint32 GetFirstSpellInChain(uint32 id) const { return id == 865 || id == 122 ? 122 : id; }
+    uint32 GetPrevSpellInChain(uint32) const { return 0; } // This fixture has one learned Blizzard rank.
 } sSpellMgr;
 struct Log { template<class... Args> void outDebug(char const*, Args...) {} } sLog;
 
@@ -201,6 +218,7 @@ struct Fixture
         for (Creature* creature : {&boss,&add,&add2,&bomb}) creature->map=&map;
         boss.guid=1; boss.entry=NPC_JANALAI; boss.auras.insert(42621);
         add.guid=2; add.entry=NPC_HATCHLING; add.victim=&low;
+        add.threat.owner=&collector;
         add2.guid=3; add2.entry=NPC_HATCHLING; add2.victim=&high;
         bomb.guid=4; bomb.entry=23920; bomb.auras.insert(42629);
         map.store.creatures={{boss.guid,&boss},{add.guid,&add}};
@@ -208,6 +226,7 @@ struct Fixture
         ai::dpsfsm::areaAllowed=true; ai::dpsfsm::areaCalls=0;
         sSpellTemplate.present=true; sSpellTemplate.spell.Id=10;
         sSpellRadiusStore.radius=8; PlayerbotAI::records=0;
+        sSpellMgr.present=true;
     }
     void waitingBomb()
     { boss.auras.clear(); map.store.creatures.emplace(bomb.guid,&bomb); }
@@ -215,7 +234,10 @@ struct Fixture
     {
         caster.classId=CLASS_MAGE; caster.overrides.insert(836);
         map.store.creatures.emplace(add2.guid,&add2);
-        add2.x=3;
+        float px=0, py=0, pz=0;
+        ai::janalai::PickupPoint(&caster,px,py,pz);
+        add.x=px; add.y=py; add.z=pz;
+        add2.x=px+3; add2.y=py; add2.z=pz;
     }
 };
 
@@ -241,6 +263,7 @@ int main()
     for (unsigned storage=0; storage<=31; ++storage)
     {
         Fixture f;
+        f.add.threat.threat=0;
         f.add.ignoreStorage=storage;
         check("ignore_storage_"+std::to_string(storage),
             JanalaiDamageReady(&f.caster,&f.add) == ((storage&4u)!=0));
@@ -253,9 +276,17 @@ int main()
         check("unmarked_collector_positive_threat",JanalaiDamageReady(&f.caster,&f.add));
         f.add.threat.threat=0;
         check("unmarked_collector_zero_threat_rejected",!JanalaiDamageReady(&f.caster,&f.add));
+        f.add.threat.threat=1; f.add.threat.owner=&f.low;
+        check("unmarked_warlock_threat_is_not_collector_pickup",!JanalaiDamageReady(&f.caster,&f.add));
+        f.add.threat.owner=&f.collector;
         f.add.threat.threat=1; f.add.victim=&f.mainTank;
-        check("unmarked_main_tank_not_collector",!JanalaiDamageReady(&f.caster,&f.add));
+        check("unmarked_collector_threat_survives_main_tank_victim",JanalaiDamageReady(&f.caster,&f.add));
+        f.add.victim=&f.low;
+        check("unmarked_collector_threat_survives_warlock_victim",JanalaiDamageReady(&f.caster,&f.add));
+        check("tank_heldby_still_needs_actual_victim",!ai::janalai::HeldBy(&f.collector,&f.add));
         ai::janalai::fixtureTanks.adds=nullptr;
+        check("unmarked_main_fallback_needs_main_threat",!JanalaiDamageReady(&f.caster,&f.add));
+        f.add.threat.owner=&f.mainTank;
         check("unmarked_fallback_main_collector",JanalaiDamageReady(&f.caster,&f.add));
         ai::janalai::fixtureTanks={};
         check("unmarked_missing_collector_rejected",!JanalaiDamageReady(&f.caster,&f.add));
@@ -266,7 +297,11 @@ int main()
         Fixture f;
         f.add.entry=999;
         check("non_hatchling_original_admission",JanalaiDamageReady(&f.caster,&f.add));
+        check("non_hatchling_not_unslowed_priority",!ai::janalai::UnslowedHatchling(&f.add));
         f.add.entry=NPC_HATCHLING; f.caster.tank=true;
+        check("unslowed_hatchling_priority",ai::janalai::UnslowedHatchling(&f.add));
+        f.add.slow=-50;
+        check("slowed_hatchling_not_unslowed_priority",!ai::janalai::UnslowedHatchling(&f.add));
         check("tank_original_admission",JanalaiDamageReady(&f.caster,&f.add));
         f.caster.tank=false; f.instance.state=0;
         check("inactive_encounter_original_admission",JanalaiDamageReady(&f.caster,&f.add));
@@ -349,11 +384,26 @@ int main()
         check("mage_improved_blizzard_runs",ai::janalai::TryAreaSlow(&f.ai,adds));
         check("mage_uses_damage_area_admission",ai::dpsfsm::areaCalls>0);
         check("mage_records_successful_cast",f.ai.casts==1 && PlayerbotAI::records==1);
+        float px=0, py=0, pz=0;
+        ai::janalai::PickupPoint(&f.caster,px,py,pz);
+        check("mage_cast_center_is_pickup",f.ai.castX==px && f.ai.castY==py && f.ai.castZ==pz);
     }
     {
         Fixture f; f.mage(); ai::dpsfsm::areaAllowed=false;
         check("mage_area_admission_rejection",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
-        check("mage_rejection_prevents_cast",f.ai.casts==0 && ai::dpsfsm::areaCalls==2);
+        check("mage_rejection_prevents_cast",f.ai.casts==0 && ai::dpsfsm::areaCalls==1);
+    }
+    {
+        Fixture f; f.mage();
+        f.add.x=50; f.add2.x=53;
+        check("mage_detached_dense_pack_cannot_relocate_blizzard",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+        check("mage_detached_pack_causes_no_cast",f.ai.casts==0);
+        f.instance.waves=2; f.mage();
+        check("mage_second_wave_uses_north_pickup",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}) && f.ai.castY==117);
+    }
+    {
+        Fixture f; f.mage(); sSpellMgr.present=false;
+        check("mage_missing_pickup_data_rejected",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
     }
     {
         Fixture f; f.mage(); f.caster.overrides.clear();

@@ -65,6 +65,24 @@ namespace ai::janalai
         return true;
     }
 
+    inline bool IsPackCaster(Player const* bot)
+    {
+        return bot->getClass() == CLASS_MAGE || bot->getClass() == CLASS_WARLOCK;
+    }
+
+    inline bool AtPickupPoint(Player* bot, Unit const* target, float radius)
+    {
+        float x, y, z;
+        return PickupPoint(bot, x, y, z)
+            && target->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius;
+    }
+
+    inline bool UnslowedHatchling(Unit const* target)
+    {
+        return target->GetEntry() == NPC_HATCHLING
+            && target->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0;
+    }
+
     struct Tanks
     {
         Player* main = nullptr;
@@ -140,13 +158,21 @@ namespace ai::janalai
         return bot == (tanks.adds ? tanks.adds : tanks.main) && !Hatchlings(bot).empty();
     }
 
+    inline bool HoldAgainstHatchlings(Player* bot)
+    {
+        // Only ordinary pursuit/flee decisions use this; hazard escape keeps its priority.
+        return ActiveInstance(bot) && !PlayerbotAI::IsTank(bot) && !Hatchlings(bot).empty();
+    }
+
     inline bool DamageTargetCollected(Player* bot, Unit* target)
     {
         if (target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot) || PlayerbotAI::IsTank(bot))
             return true;
         auto const tanks = AssignTanks(bot);
         Player* collector = tanks.adds ? tanks.adds : tanks.main;
-        return collector && HeldBy(collector, static_cast<Creature*>(target));
+        // A short aggro loss must not stop damage on an add the collector has
+        // already picked up. Uncollected primary targets still wait for pickup.
+        return collector && static_cast<Creature*>(target)->getThreatManager().getThreat(collector) > 0.0f;
     }
 
     inline Player* BombProtectionTarget(Player* bot)

@@ -31,6 +31,10 @@ namespace ai
         static bool RedirectingThreatToTank(Player* bot);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
         static bool UsesRankedTankCeiling(Unit* target, Player* bot);
+        // Damage-only tail window; explicit encounter threat ceilings are retained.
+        static bool CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
+        // Core damage threat without consuming finite spell modifiers; nullptr is white damage.
+        static float DamageThreat(Player* bot, Unit* target, SpellEntry const* spell, float damage, bool critical = false);
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "attack"; }

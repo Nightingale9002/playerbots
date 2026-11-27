@@ -3,6 +3,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
+#include "playerbot/JanalaiTactics.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
 #include <string>
@@ -42,6 +43,9 @@ namespace ai::fleerules
     inline bool HasDanger(Player* bot, Unit* fallback = nullptr)
     {
         if (!bot) return false;
+        // Janalai's fixed collection positions own ordinary pursuit decisions.
+        // Ground and bomb escapes use their own higher-priority movement path.
+        if (janalai::HoldAgainstHatchlings(bot)) return false;
         if (Source(bot, fallback)) return true;
         if (fallback) return false;
         for (Unit* enemy : bot->getAttackers())

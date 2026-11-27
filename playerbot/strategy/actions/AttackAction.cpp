@@ -16,6 +16,13 @@
 #include "playerbot/CuratorBurstPolicy.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "Combat/ThreatManager.h"
+#include "Spells/SpellMgr.h"
+#include "Spells/SpellAuras.h"
+#include <cmath>
+#include <limits>
+#include <set>
+#include <vector>
 
 using namespace ai;
 
@@ -424,6 +431,119 @@ bool AttackAction::RedirectingThreatToTank(Player* bot)
         && tank->IsInMap(bot) && PlayerbotAI::IsTank(tank);
 }
 
+float AttackAction::DamageThreat(Player* bot, Unit* target, SpellEntry const* spell, float damage, bool critical)
+{
+    float const invalid = std::numeric_limits<float>::quiet_NaN();
+    if (!bot || !target || !std::isfinite(damage) || damage < 0.0f) return invalid;
+    if (!damage || (spell && spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT))) return 0.0f;
+    float threat = damage * sSpellMgr.GetSpellThreatMultiplier(spell);
+    if (!std::isfinite(threat) || threat < 0.0f) return invalid;
+    if (!threat) return 0.0f;
+    SpellSchoolMask const school = spell ? GetSpellSchoolMask(spell) : SPELL_SCHOOL_MASK_NORMAL;
+    if (spell)
+    {
+        // CalcThreat's ordinary spell path uses finalUse=true and can consume a
+        // finite modifier. Apply that same modifier without consuming it first.
+        bot->ApplySpellMod(spell->Id, SPELLMOD_THREAT, threat, false);
+        if (critical)
+            threat *= bot->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRITICAL_THREAT, school);
+    }
+    if (!std::isfinite(threat)) return invalid;
+    return ThreatCalcHelper::CalcThreat(bot, target, threat, false, school, nullptr, false);
+}
+
+bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
+{
+    if (!ai || !bot || !target || !bot->IsInWorld() || !bot->IsAlive()
+        || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot)
+        || target->GetTypeId() != TYPEID_UNIT || !bot->CanAttack(target)
+        || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    // A ranked/mechanic ceiling must exist even when the target is almost dead.
+    if (creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()
+        || UsesRankedTankCeiling(target, bot)) return false;
+
+    float const tank = ThreatValue::GetTankThreat(ai, target, 1u);
+    float const mine = target->getThreatManager().getThreat(bot);
+    double const room = double(tank) - double(mine);
+    uint32 const health = target->GetHealth();
+    if (!health || !std::isfinite(tank) || !std::isfinite(mine)
+        || tank <= 0.0f || mine < 0.0f || !(room > 0.0)) return false;
+
+    // DealDamage only adds damage threat on non-lethal hits. All future damage
+    // dealt while this creature remains alive therefore fits inside its current
+    // HP. HP already includes critical damage; do not multiply it by crit damage.
+    float damageBound = float(health);
+    if (double(damageBound) < double(health))
+        damageBound = std::nextafter(damageBound, std::numeric_limits<float>::infinity());
+    float largest = DamageThreat(bot, target, nullptr, damageBound); // actual white-hit modifiers
+    auto const fits = [&](float threat)
+    {
+        return std::isfinite(threat) && threat >= 0.0f && double(threat) <= room;
+    };
+    if (!fits(largest)) return false; // cheap rejection before reading the spellbook
+
+    // A charge-limited reduction can disappear partway through the remaining
+    // damage. This whole-HP proof must not treat it as a permanent coefficient.
+    for (auto type : {SPELL_AURA_ADD_FLAT_MODIFIER, SPELL_AURA_ADD_PCT_MODIFIER})
+        for (Aura* aura : bot->GetAurasByType(type))
+        {
+            SpellModifier* mod = aura->GetSpellModifier();
+            if (mod && mod->op == SPELLMOD_THREAT && mod->isFinite) return false;
+        }
+
+    std::vector<uint32> pending;
+    for (auto const& learned : bot->GetSpellMap())
+        if (learned.second.state != PLAYERSPELL_REMOVED && !learned.second.disabled)
+            pending.push_back(learned.first);
+    std::set<uint32> visited;
+    for (size_t i = 0; i < pending.size(); ++i)
+    {
+        uint32 const id = pending[i];
+        if (!visited.insert(id).second) continue;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!spell) return false;
+        // Seed's explosion is selected by its core script, not EffectTriggerSpell.
+        if (id == dpsfsm::policy::kSeedLearnedSpell)
+            pending.push_back(dpsfsm::policy::kSeedExplosionSpell);
+        bool damage = false;
+        bool extraThreatEffect = false;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            if (spell->EffectTriggerSpell[e]) pending.push_back(spell->EffectTriggerSpell[e]);
+            extraThreatEffect |= spell->Effect[e] == SPELL_EFFECT_THREAT
+                || spell->Effect[e] == SPELL_EFFECT_THREAT_ALL;
+            damage |= spell->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE
+                || spell->Effect[e] == SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
+                || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+                || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE
+                || spell->Effect[e] == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
+                || spell->Effect[e] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
+                || spell->Effect[e] == SPELL_EFFECT_HEALTH_LEECH
+                || spell->Effect[e] == SPELL_EFFECT_POWER_BURN
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE_PERCENT
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_POWER_BURN_MANA
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PROC_TRIGGER_DAMAGE;
+        }
+        if (!damage) continue;
+        SpellThreatEntry const* extra = sSpellMgr.GetSpellThreatEntry(id);
+        if (extraThreatEffect || (extra && (extra->threat || extra->ap_bonus != 0.0f))) return false;
+        if (spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)) continue;
+
+        float offset = 0.0f;
+        // A positive flat component can repeat per hit and is not bounded by
+        // this damage-only model. A negative one is largest when applied once.
+        bot->ApplySpellMod(id, SPELLMOD_THREAT, offset, false);
+        if (!std::isfinite(offset) || offset > 0.0f) return false;
+        float const normalThreat = DamageThreat(bot, target, spell, damageBound, false);
+        float const criticalThreat = DamageThreat(bot, target, spell, damageBound, true);
+        if (!fits(normalThreat) || !fits(criticalThreat)) return false;
+        largest = std::max(largest, std::max(normalThreat, criticalThreat));
+    }
+    return fits(largest);
+}
+
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
     if (!target || !ShouldControlThreat(ai, bot, target))
@@ -496,8 +616,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
         // Ranged: self*1.2 < tank; melee: self < tank.
         // Both also require self+absLead < tank, with equality held.
-        bool const hold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
+        bool const ordinaryHold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
             || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, 100.0f);
+        bool const hold = ordinaryHold && !CanFinishWithinTankThreat(ai, bot, target);
         dungeonroute::BotState& state=dungeonroute::StateOf(bot);
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
