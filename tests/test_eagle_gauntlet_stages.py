@@ -54,6 +54,8 @@ def main():
         'inline GauntletProgress& GauntletMemory(', 'inline uint32 GauntletStage(',
         'inline int GauntletDamagePriority(', 'inline bool GauntletDamageHeld(',
         'inline bool GauntletTankAdvance(',
+        'inline bool InsideConsecration(Unit* unit, DynamicObject* ground)\n',
+        'inline bool GauntletFourthDelivered(',
         'inline Player* GauntletAssignedTank(', 'inline bool GauntletPermitsPull(',
         'inline bool GauntletAdvanceSlot(', 'inline bool GauntletCasterSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [

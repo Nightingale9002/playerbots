@@ -113,7 +113,7 @@ namespace ai::akilzon
 
     struct GauntletProgress
     {
-        bool captured = false, released = false;
+        bool captured = false, released = false, fourthDelivered = false;
         std::set<ObjectGuid> firstReinforcements;
     };
 
@@ -208,6 +208,29 @@ namespace ai::akilzon
             && !GauntletSpawnDead(bot, GauntletTempest);
     }
 
+    inline DynamicObject* GauntletConsecration(Player* bot, Player* tank);
+    inline bool InsideConsecration(Unit* unit, DynamicObject* ground);
+
+    inline bool GauntletFourthDelivered(Player* bot)
+    {
+        if (GauntletStage(bot) < 4) return false;
+        auto& progress = GauntletMemory(bot);
+        if (progress.fourthDelivered) return true;
+        Player* collector = GauntletTank(bot);
+        DynamicObject* ground = GauntletConsecration(bot, collector);
+        for (uint32 guid : {GauntletWalkers[3], GauntletProtectors[3]})
+        {
+            if (GauntletSpawnDead(bot, guid)) continue;
+            Creature* enemy = bot->GetMap()->GetCreature(guid);
+            if (!enemy || !InsideConsecration(enemy, ground) || enemy->GetVictim() != collector
+                || enemy->getThreatManager().getThreat(collector) <= 0.0f) return false;
+        }
+        // Keep the handoff once both living enemies reached the receiving tank;
+        // a later Consecration gap must not recall the dispatched puller.
+        progress.fourthDelivered = true;
+        return true;
+    }
+
     inline Player* GauntletAssignedTank(Player* bot, Unit* enemy)
     {
         if (!enemy || !GauntletStage(bot) || !enemy->IsCreature()) return nullptr;
@@ -215,7 +238,13 @@ namespace ai::akilzon
         if (guid == GauntletTempest) return GauntletPullTank(bot);
         for (size_t i = 0; i < GauntletWalkers.size(); ++i)
             if (guid == GauntletWalkers[i] || guid == GauntletProtectors[i])
-                return i == 0 || i == 3 ? GauntletTank(bot) : GauntletPullTank(bot);
+            {
+                if (i == 0) return GauntletTank(bot);
+                if (i == 3 && (GauntletFourthDelivered(bot)
+                    || InsideConsecration(enemy, GauntletConsecration(bot, GauntletTank(bot)))))
+                    return GauntletTank(bot);
+                return GauntletPullTank(bot);
+            }
         if (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
             return GauntletTank(bot);
         return nullptr;
@@ -226,7 +255,7 @@ namespace ai::akilzon
         if (!GauntletTankAdvance(bot) || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
         uint32 const stage = GauntletStage(bot);
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
-        if (guid == GauntletTempest) return stage >= 4;
+        if (guid == GauntletTempest) return stage >= 4 && GauntletFourthDelivered(bot);
         size_t const pairs = stage == 1 ? 2 : stage < 4 ? 3 : 4;
         for (size_t i = 0; i < pairs; ++i)
             if (guid == GauntletWalkers[i] || guid == GauntletProtectors[i]) return true;
@@ -248,15 +277,20 @@ namespace ai::akilzon
         }
         if (stage >= 4)
         {
-            if (!collector || GauntletPullTank(bot) == bot) guid = GauntletTempest;
-            else
+            if (!collector || GauntletPullTank(bot) == bot)
             {
-                Creature* fourth = bot->GetMap()->GetCreature(GauntletWalkers[3]);
-                Creature* protector = bot->GetMap()->GetCreature(GauntletProtectors[3]);
-                bool const pulled = (fourth && fourth->IsInCombat()) || (protector && protector->IsInCombat())
-                    || GauntletSpawnDead(bot, GauntletWalkers[3]);
-                // Tag the fourth linked pair, then bring it into the same pack.
-                guid = pulled ? GauntletWalkers[2] : GauntletWalkers[3];
+                if (GauntletFourthDelivered(bot)) guid = GauntletTempest;
+                else
+                {
+                    Creature* fourth = bot->GetMap()->GetCreature(GauntletWalkers[3]);
+                    Creature* protector = bot->GetMap()->GetCreature(GauntletProtectors[3]);
+                    bool const pulled = (fourth && fourth->IsAlive() && fourth->IsInCombat())
+                        || (protector && protector->IsAlive() && protector->IsInCombat());
+                    // The collector stays in place. The second tank brings the
+                    // fourth pair back and waits for the actual threat handoff.
+                    guid = pulled ? GauntletWalkers[2] : GauntletSpawnDead(bot, GauntletWalkers[3])
+                        ? GauntletProtectors[3] : GauntletWalkers[3];
+                }
             }
         }
         CreatureData const* spawn = sObjectMgr.GetCreatureData(guid);

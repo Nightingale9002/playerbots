@@ -138,6 +138,13 @@ struct Creature : Unit
     uint32 GetDbGuid() const { return guid; }
     bool IsElite() const { return elite; }
 };
+struct DynamicObject : Unit
+{
+    float radius = 8;
+    float GetRadius() const { return radius; }
+    float GetDistance(Unit const* other, bool, int) const
+    { return (x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z); }
+};
 struct GroupReference
 {
     Player* member = nullptr;
@@ -249,6 +256,8 @@ namespace partypos
 namespace akilzon
 {
     inline std::set<Unit*> GauntletEnemies(Player* bot);
+    DynamicObject* testGround = nullptr;
+    inline DynamicObject* GauntletConsecration(Player*, Player*) { return testGround; }
     bool sideRouteSafe = true;
     inline bool GauntletRouteAllowed(Player*, partypos::Slot const&) { return sideRouteSafe; }
     // INSERT_GAUNTLET
@@ -379,8 +388,10 @@ struct World
     Player collector, puller, healer, ranged, outsider;
     std::array<Creature, 4> walkers, protectors;
     Creature tempest;
+    DynamicObject ground;
     World()
     {
+        akilzon::testGround = nullptr;
         static uint32 serial = 0;
         group.id = ++serial;
         std::array<Player*, 4> members = {{&collector, &puller, &healer, &ranged}};
@@ -399,6 +410,7 @@ struct World
             Setup(walkers[i], akilzon::GauntletWalkers[i], NPC_WIND_WALKER);
             Setup(protectors[i], akilzon::GauntletProtectors[i], NPC_PROTECTOR);
             sObjectMgr.data[walkers[i].guid] = {568, float(10 * (i+1)), 0, 0};
+            sObjectMgr.data[protectors[i].guid] = {568, float(10 * (i+1)), 0, 0};
         }
         Setup(tempest, akilzon::GauntletTempest, NPC_TEMPEST);
         sObjectMgr.data[tempest.guid] = {568, 50, 0, 0};
@@ -410,6 +422,16 @@ struct World
     }
     void FirstTwoDead() { walkers[0].alive = walkers[1].alive = false; }
     void ThirdDead() { FirstTwoDead(); walkers[2].alive = protectors[2].alive = false; }
+    void DeliverFourth()
+    {
+        ground.map = &map; ground.x = collector.x;
+        akilzon::testGround = &ground;
+        for (Creature* enemy : {&walkers[3], &protectors[3]})
+        {
+            enemy->x = collector.x; enemy->combat = true; enemy->victim = &collector;
+            enemy->threat.threats[&collector] = 5000;
+        }
+    }
     bool Slot(Player* p, float x)
     {
         partypos::Slot slot;
@@ -432,9 +454,8 @@ static void OpeningAndAssignment()
     Expect(GauntletAssignedTank(&w.puller, &w.protectors[0]) == &w.collector, "first protector assigned collector");
     for (size_t i = 1; i < w.walkers.size(); ++i)
     {
-        Player* assigned = i == 3 ? &w.collector : &w.puller;
-        Expect(GauntletAssignedTank(&w.collector, &w.walkers[i]) == assigned, "fourth walker collector, middle walkers puller");
-        Expect(GauntletAssignedTank(&w.collector, &w.protectors[i]) == assigned, "fourth protector collector, middle protectors puller");
+        Expect(GauntletAssignedTank(&w.collector, &w.walkers[i]) == &w.puller, "later walker initially assigned puller");
+        Expect(GauntletAssignedTank(&w.collector, &w.protectors[i]) == &w.puller, "later protector initially assigned puller");
     }
     w.protectors[0].combat = true;
     Expect(w.Slot(&w.collector, 20), "first protector combat joins collector at pair two");
@@ -494,11 +515,34 @@ static void ThirdPairAndRelease()
     later.elite = false; later.victim = &w.healer;
     w.ranged.x = 35;
     Expect(GauntletStage(&w.collector) == 4, "first backlog dead releases despite later ordinary reinforcements on DPS");
-    Expect(w.Slot(&w.collector, 40), "collector opens fourth pair");
-    Expect(w.Slot(&w.puller, 50), "puller simultaneously advances to tempest");
+    Expect(w.Slot(&w.collector, 30), "collector stays at third point while fourth is opened");
+    Expect(w.Slot(&w.puller, 40), "second tank first opens fourth pair");
+    Expect(!GauntletPermitsPull(&w.puller, &w.tempest), "fourth handoff required before tempest pull");
     w.walkers[3].combat = true;
     Expect(w.Slot(&w.collector, 30), "collector retains third pair collection point");
-    Expect(w.Slot(&w.puller, 50), "released puller advances to tempest");
+    Expect(w.Slot(&w.puller, 30), "puller returns engaged fourth pair to collection point");
+    Expect(!GauntletFourthDelivered(&w.puller), "combat alone is not a completed handoff");
+    w.DeliverFourth();
+    w.protectors[3].x = w.ground.x + w.ground.radius + 0.1f;
+    Expect(!GauntletFourthDelivered(&w.puller), "both living fourth actors must reach consecration");
+    Expect(GauntletAssignedTank(&w.puller, &w.walkers[3]) == &w.collector,
+        "collector can take an actor once it enters consecration");
+    Expect(GauntletAssignedTank(&w.collector, &w.protectors[3]) == &w.puller,
+        "puller retains the actor still outside consecration");
+    w.protectors[3].x = w.ground.x;
+    w.protectors[3].victim = &w.puller;
+    Expect(!GauntletFourthDelivered(&w.puller), "inside ground but hitting puller is not handed over");
+    w.protectors[3].victim = &w.collector;
+    w.protectors[3].threat.threats[&w.collector] = 0;
+    Expect(!GauntletFourthDelivered(&w.puller), "handoff requires actual collector threat");
+    w.protectors[3].threat.threats[&w.collector] = 5000;
+    Expect(GauntletFourthDelivered(&w.puller), "both fourth actors secured by collector complete handoff");
+    Expect(w.Slot(&w.puller, 50) && GauntletPermitsPull(&w.puller, &w.tempest),
+        "only completed handoff dispatches puller to tempest");
+    testGround = nullptr;
+    Expect(w.Slot(&w.puller, 50), "consecration refresh gap never recalls dispatched puller");
+    Expect(GauntletAssignedTank(&w.puller, &w.protectors[3]) == &w.collector,
+        "completed handoff retains collector assignment outside temporary ground");
     later.victim = &w.healer; w.ranged.x = 100;
     Expect(GauntletStage(&w.collector) == 4 && w.Slot(&w.puller, 50), "new reinforcement never recalls dispatched puller");
     Expect(GauntletDamageHeld(&w.ranged, &w.tempest), "DPS delays tempest while trash remains");
@@ -524,7 +568,17 @@ static void ThirdPairAndRelease()
     World protector; protector.FirstTwoDead(); protector.walkers[2].alive = false;
     Expect(GauntletStage(&protector.collector) == 4, "third protector death is not a progression prerequisite");
     World single; single.ThirdDead(); single.puller.tank = false;
-    Expect(single.Slot(&single.collector, 50), "single tank takes tempest after final release");
+    Expect(single.Slot(&single.collector, 40), "single tank still opens fourth pair first");
+    single.DeliverFourth();
+    Expect(single.Slot(&single.collector, 50), "single tank takes tempest after collecting fourth pair");
+    World deadWalker; deadWalker.ThirdDead(); deadWalker.walkers[3].alive = false;
+    Expect(deadWalker.Slot(&deadWalker.puller, 40), "dead fourth walker sends puller to surviving protector");
+    Expect(!GauntletFourthDelivered(&deadWalker.puller), "one dead actor cannot bypass surviving actor handoff");
+    deadWalker.protectors[3].alive = false;
+    Expect(GauntletFourthDelivered(&deadWalker.puller), "both dead fourth actors need no threat handoff");
+    World unknown; unknown.ThirdDead(); unknown.map.loaded.erase(unknown.protectors[3].guid);
+    unknown.DeliverFourth();
+    Expect(!GauntletFourthDelivered(&unknown.puller), "unknown fourth actor never counts as delivered");
 }
 
 static void NativeDeathState()
@@ -590,8 +644,11 @@ static void ScheduledIdleObstacles()
     Expect(HasObstacle(obstacles, w.tempest.guid), "stage two keeps tempest blocked");
     w.ThirdDead(); obstacles = pullback::LiveObstacles(&w.puller);
     Expect(!HasObstacle(obstacles, w.walkers[3].guid) && !HasObstacle(obstacles, w.protectors[3].guid), "released final stage permits fourth pair");
-    Expect(!HasObstacle(obstacles, w.tempest.guid), "released final stage permits native tempest");
+    Expect(HasObstacle(obstacles, w.tempest.guid), "released stage still blocks tempest before fourth handoff");
+    w.DeliverFourth();
+    Expect(!HasObstacle(pullback::LiveObstacles(&w.puller), w.tempest.guid), "fourth handoff opens native tempest path");
     Expect(HasObstacle(obstacles, lowPatrol.guid) && HasObstacle(obstacles, malacrassTempest.guid), "final stage still blocks unrelated same-template enemies");
+    w.walkers[3].combat = w.protectors[3].combat = false;
     w.collector.ai.route = false; w.puller.combat = true;
     obstacles = pullback::LiveObstacles(&w.puller);
     Expect(HasObstacle(obstacles, w.walkers[3].guid) && HasObstacle(obstacles, w.tempest.guid), "route off retains ordinary idle-obstacle safety");
