@@ -1567,12 +1567,12 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     std::string const label = "ignore: " + std::string(creature->GetName()) + " (entry "
         + std::to_string(creature->GetEntry()) + ") ";
     if (param.empty())
-        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0–31|t|dps|all|threat|combat|flee>   0=默认 1/t=坦克跳过 2/dps=DPS跳过 3/all=全体跳过 4/threat=DPS不等仇恨 8/combat=战斗中可主动攻击未接战目标 16/flee=被此类怪追时不逃跑；数字可叠加，例如13=坦克跳过+DPS不等仇恨+未接战许可"};
+        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0–127|t|dps|all|threat|combat|flee|interrupt|decur>   0=默认 1/t=坦克跳过 2/dps=DPS跳过 3/all=全体跳过 4/threat=DPS不等仇恨 8/combat=战斗中可主动攻击未接战目标 16/flee=被此类怪追时不逃跑 32/interrupt=不打断 64/decur=不对该怪进攻驱散（含法术偷取）；数字可叠加，例如96=不打断+不进攻驱散"};
     std::string arg = param;
     std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     int const mode = ai::targetpolicy::ParseIgnore(arg);
     if (mode < 0)
-        return {"ignore: 参数必须是 0–31、t、dps、all、threat、combat 或 flee"};
+        return {"ignore: 参数必须是 0–127、t、dps、all、threat、combat、flee、interrupt 或 decur"};
 
     if (!PossibleAttackTargetsValue::SetIgnoreMode(creature->GetEntry(), ai::targetpolicy::IgnoreMode(mode)))
         return {"ignore: 设置失败，请检查角色库目标规则迁移"};
@@ -3145,7 +3145,7 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"help", "Show help for commands.\nUsage: .(rnd)bot help <command>"},
         {"reload", "Reload the playerbot config (GM only).\nUsage: .(rnd)bot reload"},
         {"tweak", "Adjust the tweak value for testing (GM only).\nUsage: .(rnd)bot tweak"},
-        {"ignore", "Set target ignore mask for all bots, effective immediately (logged).\nUsage: .bot ignore <0–31|t|dps|all|threat|combat|flee> (0=clear, 1/t=no tank, 2/dps=no DPS, 3/all=skip, 4/threat=no threat wait, 8/combat=attack idle targets while already in combat, 16/flee=no retreat from this creature). Combine bits with a numeric mask.\nWithout argument = show the selected target's ignore mask"},
+        {"ignore", "Set target ignore mask for all bots, effective immediately (logged).\nUsage: .bot ignore <0–127|t|dps|all|threat|combat|flee|interrupt|decur> (0=clear, 1/t=no tank, 2/dps=no DPS, 3/all=skip, 4/threat=no threat wait, 8/combat=attack idle targets while already in combat, 16/flee=no retreat, 32/interrupt=no interrupt, 64/decur=no offensive dispel or spell steal). Combine bits with a numeric mask, e.g. 96 disables interrupts and offensive dispels.\nWithout argument = show the selected target's ignore mask"},
         {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear; higher numbers are killed first)\nWithout argument = show the selected target's current rank"},
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},

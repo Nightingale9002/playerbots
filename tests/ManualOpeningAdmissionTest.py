@@ -56,6 +56,7 @@ def main():
         (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects'),
         (core + 'Spells/SpellAuraDefines.h', 'enum AuraType'),
         (core + 'Spells/SpellTargetDefines.h', 'enum SpellTarget\n'),
+        (core + 'Spells/SpellTargetDefines.h', 'enum SpellCastTargetFlags'),
         (core + 'Spells/SpellDefines.h', 'enum SpellAttributes\n'),
         (core + 'Spells/SpellDefines.h', 'enum SpellCastResult : uint32')])
 
@@ -71,7 +72,9 @@ def main():
 #include <map>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
+#include "playerbot/TargetRulePolicy.h"
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 /* NATIVE_ENUMS */
 constexpr int MAX_EFFECT_INDEX=3,EFFECT_MASK_ALL=7,TYPEID_UNIT=3,TYPEID_PLAYER=4;
@@ -85,7 +88,7 @@ using WorldObject=Unit;
 struct ObjectGuid {int value=0;bool operator==(ObjectGuid rhs)const{return value==rhs.value;}bool IsEmpty()const{return !value;}};
 time_t clockNow=100;time_t ManualTime(time_t*){return clockNow;}
 #define time ManualTime
-struct SpellEntry {uint32 Id=31935,Category=0,StartRecoveryCategory=133,StartRecoveryTime=1500,TargetCreatureType=0;
+struct SpellEntry {uint32 Id=31935,Category=0,StartRecoveryCategory=133,StartRecoveryTime=1500,TargetCreatureType=0,Targets=0;
  uint32 Effect[3]{},EffectApplyAuraName[3]{},EffectChainTarget[3]{},EffectImplicitTargetA[3]{},EffectRadiusIndex[3]{};
  bool positive=false,area=false,offensive=false;float speed=0;
  bool HasAttribute(uint32)const{return false;}};
@@ -97,7 +100,7 @@ struct FixtureAura {int GetAuraDuration(){return 0;}};
 struct Unit {int id=2,type=TYPEID_UNIT,entry=1,map=585,instance=6,cls=0;uint32 creatureMask=1;
  std::map<uint32,FixtureAura*> GetSpellAuraHolderMap(){return {};}
  float x=0,y=0,z=0;bool alive=true,worldState=true,attackable=true,engaged=true,cc=false,policy=true,threat=false,evade=false,friendUnit=false;
- bool spellImmune=false,schoolImmune=false,los=true,ready=true,gcd=false,interruptible=true,casting=false;
+  bool spellImmune=false,schoolImmune=false,los=true,ready=true,gcd=false,interruptible=true,casting=false,elite=true;
  Player* owner=nullptr;Unit* victim=nullptr;Motion motion;
  virtual ~Unit()=default;Player const* GetControllingPlayer(){return owner;}Player* GetSpellModOwner(){return owner;}
  int GetTypeId(){return type;}uint32 GetGUIDLow(){return id;}ObjectGuid GetObjectGuid(){return {id};}
@@ -126,8 +129,11 @@ struct Player:Unit {PlayerbotAI* ai=nullptr;bool tank=true;Player(){type=TYPEID_
 struct Creature:Unit{};struct Item{void* GetProto(){return nullptr;}};
 struct WorldTimer {static uint32 getMSTime(){return 1;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
 struct Config {bool simMode=false;}sPlayerbotAIConfig;
+struct WorldLocation {float coord_x=0,coord_y=0,coord_z=0;};
 template<class T>struct Value {T value{};T Get(){return value;}};
-struct Context {Value<uint32> spellId;template<class T>Value<T>* GetValue(std::string,std::string){return reinterpret_cast<Value<T>*>(&spellId);}};
+struct Context {Value<uint32> spellId;Value<WorldLocation> aoe;
+ template<class T>Value<T>* GetValue(std::string,std::string=""){
+  if constexpr(std::is_same_v<T,uint32>)return &spellId;else return &aoe;}};
 struct PlayerbotAI {Player* bot;Context context;PlayerbotAI(Player* b):bot(b){b->ai=this;}
  static bool PullAdmissionTraceEnabled(){return false;}
  Context* GetAiObjectContext(){return &context;}Player* GetBot(){return bot;}static bool IsTank(Player* p){return p->tank;}
@@ -150,14 +156,19 @@ float GetSpellRadius(int){return 10;}
 struct RadiusStore {int LookupEntry(uint32){return 0;}}sSpellRadiusStore;
 struct SpellTargetMgr {static float GetJumpRadius(uint32){return 10;}};
 struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
-struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){return u->threat;}};
+// These threat-veto cases use elite targets, whose current threat is a hard gate.
+struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u,SpellEntry const* =nullptr){return u->threat;}
+ static bool IsDamageArea(SpellEntry const* s){return s->area||s->EffectChainTarget[0]>1;}
+ static bool IsEliteThreatTarget(Unit* u){return u->elite;}static bool UsesRankedTankCeiling(Unit*,Player*){return false;}};
+struct WaitForAttackStrategy {static bool ShouldWait(PlayerbotAI*,SpellEntry const*,Unit*,bool){return false;}};
+bool JanalaiDamageReady(Player*,Unit*){return true;}
 struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit* u,Player*){return u->policy&&!u->cc;}
  static bool ProtectBreakableCC(Unit* u,Player*){return u->cc;}static bool ProtectStar(Unit*,Player*){return false;}
- static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}static int IgnoreModeOf(Unit*){return 0;}};
+ static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}
+ static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return ai::targetpolicy::IgnoreMode::None;}};
 namespace ai {
 namespace dpsfsm {bool prepared=true;int preparedCalls=0;bool CanExecutePreparedPull(PlayerbotAI*,Unit*){++preparedCalls;return prepared;}
  bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}bool SkipEngine(uint32){return false;}}
-namespace targetpolicy {bool IgnoresThreat(int){return false;}bool IgnoresAll(int){return false;}bool Allows(int,bool){return true;}}
 namespace partycontrol {bool Pending(Player*,Unit*,Unit*,int){return false;}int Effects(SpellEntry const*,uint8){return 0;}bool IsLongControl(SpellEntry const*){return false;}}
 namespace interrupts {bool IsInterruptSpell(Player*,uint32){return false;}bool IsPlanningProbe(Unit*,SpellEntry const*,Unit*){return false;}}
 namespace encountertactics {bool InterruptWindowOpen(Unit*){return true;}bool InterruptAllowed(Unit*){return true;}}
@@ -167,7 +178,10 @@ namespace delrissa {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){
 namespace nalorakk {bool DeferPickup(Player*,Unit*){return false;}Creature* ActiveBoss(Player*){return nullptr;}bool AllowsDamage(Player*,Unit*){return true;}}
 namespace vexallus {bool AllowsHealing(Player*,Unit*){return true;}bool AllowsTarget(Unit*,Player*){return true;}
  bool EnergyThreatIrrelevant(Unit*){return false;}Creature* OverloadBoss(Player*){return nullptr;}}
-namespace akilzon {constexpr uint32 Eagle=24858,SeedExplosion=27285;bool OpeningHeld(Player*,Unit*){return false;}Player* MainTank(Player*){return nullptr;}}
+namespace akilzon {constexpr uint32 Eagle=24858,SeedExplosion=27285;bool OpeningHeld(Player*,Unit*){return false;}Player* MainTank(Player*){return nullptr;}
+ bool GauntletDamageHeld(Player*,Unit*){return false;}bool ProtectedGauntletAoe(Player*,Unit*){return false;}
+ bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
+namespace creaturecombat {struct Rule {bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
 namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(Unit*){return false;}bool ActiveInstance(Player*){return false;}
  bool DamageTargetCollected(Player*,Unit*){return true;}
  struct Tanks{Player* main=nullptr;};Tanks AssignTanks(Player*){return {};}}
@@ -222,7 +236,8 @@ int checks=0,failures=0;void check(bool okay,char const* name){++checks;if(!okay
     parts += ['namespace ai::spelladmission {', take('playerbot/SpellTargetAdmission.h', '    inline bool CanAffect('), '}']
     parts += ['namespace ai::targetadmission {']
     for marker in ['    inline Player* Controller(', '    inline bool IsReservedOpening(',
-                   '    inline bool IsManualOpening(', '    inline bool AllowsVexallusSpell(', '    inline bool Allows(']:
+                   '    inline bool IsManualOpening(', '    inline bool AllowsVexallusSpell(',
+                   '    inline bool AllowsUtility(', '    inline bool Allows(']:
         parts += [take(admission_path, marker)]
     parts += ['}', 'namespace ai::bossburst {', take('playerbot/BossBurstControl.h', '    inline bool AllowCast('), '}']
     parts += [take(fsm_path, '    bool FsmAreaCanAffect('), 'namespace ai::dpsfsm {',
@@ -328,7 +343,7 @@ int main(){
     (out / 'source_manifest.json').write_text(json.dumps(manifest, indent=2))
     binary = out / 'manual_opening_admission_fixture'
     build = subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
-                            str(source), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+                            '-I' + str(root), str(source), '-o', str(binary)], capture_output=True, text=True, timeout=60)
     (out / 'compile.log').write_text(build.stdout + build.stderr)
     if build.returncode:
         print(build.stderr)

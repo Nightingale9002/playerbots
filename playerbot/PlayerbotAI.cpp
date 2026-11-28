@@ -8006,6 +8006,8 @@ static bool BotDispelBacklashRisk(Player* caster, Unit* target, SpellEntry const
 bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
 {
     bool isFriend = sServerFacade.IsFriendlyTo(bot, target);
+    if (!isFriend && targetpolicy::IgnoresDecur(PossibleAttackTargetsValue::IgnoreModeOf(target)))
+        return false;
     if (isFriend && (BotDispelBacklashMask(target) & GetDispellMask(DispelType(dispelType))))
         return false;
 	for (uint32 type = SPELL_AURA_NONE; type < TOTAL_AURAS; ++type)

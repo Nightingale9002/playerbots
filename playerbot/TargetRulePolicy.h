@@ -2,10 +2,10 @@
 #include <string_view>
 
 namespace ai { namespace targetpolicy {
-    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Combat = 8, Flee = 16 };
+    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Combat = 8, Flee = 16, Interrupt = 32, Decur = 64 };
 
     inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
-    constexpr bool ValidIgnore(unsigned value) { return value <= 31; }
+    constexpr bool ValidIgnore(unsigned value) { return value <= 127; }
 
     // The low two bits use the historical database encoding. Higher bits are shared.
     constexpr IgnoreMode FromStorage(unsigned value)
@@ -20,10 +20,15 @@ namespace ai { namespace targetpolicy {
 
     constexpr int ParseIgnore(std::string_view arg)
     {
-        if (arg.size() == 1 && arg[0] >= '0' && arg[0] <= '9') return arg[0] - '0';
-        if (arg.size() == 2 && arg[0] >= '1' && arg[0] <= '3' && arg[1] >= '0' && arg[1] <= '9')
+        if (!arg.empty() && arg.size() <= 3 && arg[0] >= '0' && arg[0] <= '9'
+            && (arg.size() == 1 || arg[0] != '0'))
         {
-            int const value = (arg[0] - '0') * 10 + arg[1] - '0';
+            unsigned value = 0;
+            for (char digit : arg)
+            {
+                if (digit < '0' || digit > '9') return -1;
+                value = value * 10 + unsigned(digit - '0');
+            }
             if (ValidIgnore(unsigned(value))) return value;
         }
         if (arg == "t") return int(IgnoreMode::Tank);
@@ -32,6 +37,8 @@ namespace ai { namespace targetpolicy {
         if (arg == "threat") return int(IgnoreMode::Threat);
         if (arg == "combat") return int(IgnoreMode::Combat);
         if (arg == "flee") return int(IgnoreMode::Flee);
+        if (arg == "interrupt") return int(IgnoreMode::Interrupt);
+        if (arg == "decur") return int(IgnoreMode::Decur);
         return -1;
     }
 
@@ -53,6 +60,16 @@ namespace ai { namespace targetpolicy {
     constexpr bool IgnoresFlee(IgnoreMode mode)
     {
         return (unsigned(mode) & unsigned(IgnoreMode::Flee)) != 0;
+    }
+
+    constexpr bool IgnoresInterrupt(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::Interrupt)) != 0;
+    }
+
+    constexpr bool IgnoresDecur(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::Decur)) != 0;
     }
 
     constexpr bool Allows(IgnoreMode ignore, bool tank)

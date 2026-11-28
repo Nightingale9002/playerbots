@@ -72,6 +72,8 @@ namespace encountertactics
     inline bool InterruptAllowed(Unit* target)
     {
         if (!target) return true;
+        if (target->IsNonMeleeSpellCasted(false, false, true)
+            && ai::targetpolicy::IgnoresInterrupt(ai::PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
         size_t count = 0;
         auto const* rules = ai::spread::InterruptTimingRules(count);
         for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})

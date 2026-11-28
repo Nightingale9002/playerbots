@@ -39,7 +39,9 @@ checks = r'''
 int main(){
  using namespace targetpolicy;
  assert(ParseIgnore("combat")==8 && ParseIgnore("flee")==16);
- for(unsigned mask=0;mask<32;++mask){
+ assert(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
+ assert(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
+ for(unsigned mask=0;mask<128;++mask){
    auto mode=IgnoreMode(mask);
    assert(ValidIgnore(mask)); assert(ParseIgnore(std::to_string(mask))==int(mask));
    assert(unsigned(FromStorage(ToStorage(mode)))==mask);
@@ -47,11 +49,13 @@ int main(){
    assert(Allows(mode,false)==((mask&2)==0));
    assert(IgnoresThreat(mode)==bool(mask&4));
    assert(IgnoresFlee(mode)==bool(mask&16));
+   assert(IgnoresInterrupt(mode)==bool(mask&32));
+   assert(IgnoresDecur(mode)==bool(mask&64));
    Unit target; Player bot; bot.combat=true; target.ignore=mode;
    assert(PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot)==bool(mask&8));
  }
- for(auto arg:{"32","39","80","-1","1x","","008","combatx","fleex"}) assert(ParseIgnore(arg)==-1);
- assert(!ValidIgnore(32));
+ for(auto arg:{"128","999","-1","1x","","008","combatx","fleex","interruptx","decurx"}) assert(ParseIgnore(arg)==-1);
+ assert(!ValidIgnore(128));
  Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Combat;
  auto allow=[&](){return PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot);};
  assert(allow()); bot.combat=false; assert(!allow()); bot.combat=true;
@@ -66,7 +70,7 @@ int main(){
  bot.world=false; assert(!allow()); bot.world=true;
  assert(!PossibleAttackTargetsValue::AllowsIdleTarget(nullptr,&bot));
  assert(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,nullptr));
- std::cout<<"PASS: ignore 0..31 parsing/storage/role/threat/flee independence and idle admission guards\n";
+ std::cout<<"PASS: ignore 0..127 parsing/storage/role/threat/flee/interrupt/decur independence and idle admission guards\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='ignore_combat_') as directory:

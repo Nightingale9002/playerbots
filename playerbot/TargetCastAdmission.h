@@ -81,10 +81,39 @@ namespace ai { namespace targetadmission {
                 && IsSpellEffectDamage(*spell, SpellEffectIndex(i))) return true;
         return false;
     }
+    inline bool AllowsUtility(Player* bot, SpellEntry const* spell, Unit* target, uint8 mask)
+    {
+        if (bot->IsFriend(target)) return true;
+        auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (mask & (1 << i))
+            {
+                if (targetpolicy::IgnoresDecur(ignore)
+                    && (spell->Effect[i] == SPELL_EFFECT_DISPEL
+                        || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) return false;
+                if (!targetpolicy::IgnoresInterrupt(ignore)) continue;
+                if (spell->Effect[i] == SPELL_EFFECT_INTERRUPT_CAST) return false;
+                if (spell->Effect[i] != SPELL_EFFECT_APPLY_AURA) continue;
+                switch (spell->EffectApplyAuraName[i])
+                {
+                    case SPELL_AURA_MOD_SILENCE:
+                    case SPELL_AURA_MOD_PACIFY_SILENCE: return false;
+                    case SPELL_AURA_MOD_STUN:
+                    case SPELL_AURA_MOD_FEAR:
+                    case SPELL_AURA_MOD_CONFUSE:
+                        if (target->IsNonMeleeSpellCasted(false, false, true)) return false;
+                        break;
+                    default: break;
+                }
+            }
+        return true;
+    }
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct, Unit* primary = nullptr)
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        // Also covers native secondary targets, pet casts and planning probes.
+        if (!AllowsUtility(bot, spell, target, mask)) return false;
         // A manual command authorizes its original opener and native chain
         // targets. Keep automatic rotations behind their ordinary safety gates.
         bool chain = false;

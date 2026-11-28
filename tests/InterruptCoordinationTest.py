@@ -38,6 +38,7 @@ stub = r'''
 #include <sstream>
 #include <string>
 #include <vector>
+#include "playerbot/TargetRulePolicy.h"
 using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;
 /* native spell enums */
 constexpr uint32 SPELL_EFFECT_DAMAGE=SPELL_EFFECT_SCHOOL_DAMAGE;
@@ -53,7 +54,7 @@ struct Spell {SpellEntry const* m_spellInfo=nullptr;uint32 remaining=1000;int st
  struct Targets{ObjectGuid guid;ObjectGuid getUnitTargetGuid(){return guid;}}m_targets;
  Spell(SpellEntry const* info,uint32 ms):m_spellInfo(info),remaining(ms){}
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}};
-struct Unit {int guid=1,map=1,instance=1,entry=1,rank=3;float distance=10;bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,legacyControl=true;
+struct Unit {int guid=1,map=1,instance=1,entry=1,rank=3;unsigned ignore=0;float distance=10;bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,legacyControl=true;
  Spell* casts[2]={};std::map<int,SpellAuraHolder*> auras;virtual ~Unit()=default;
  auto const& GetSpellAuraHolderMap()const{return auras;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map&&instance==u->instance;}
@@ -81,7 +82,8 @@ struct PlayerbotAI {Player* bot;Context context;Player*GetBot(){return bot;}Cont
  bool IsInterruptableSpellCasting(Unit* u,std::string){return u->legacyControl;}};
 struct Facade {bool IsHostileTo(Unit* u,Unit*){return u->hostile;}float GetDistance2d(Unit*,Unit* u){return u->distance;}}sServerFacade;
 struct Config {float sightDistance=60;}sPlayerbotAIConfig;
-struct PossibleAttackTargetsValue {static int PriorityRankOf(Unit* u){return u?u->rank:0;}static void ObservePriorityCast(Unit*,uint32){}};
+struct PossibleAttackTargetsValue {static int PriorityRankOf(Unit* u){return u?u->rank:0;}static void ObservePriorityCast(Unit*,uint32){}
+ static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}};
 namespace ai {using ::PossibleAttackTargetsValue;}
 struct Qualified {static bool isValidNumberString(std::string s){return !s.empty()&&s.find_first_not_of("0123456789.")==std::string::npos;}
  static std::vector<std::string>getMultiQualifiers(std::string s,std::string delimiter){std::vector<std::string>result;
@@ -251,7 +253,7 @@ cpp, exe = out / 'fixture.cpp', out / 'fixture'
 cpp.write_text(stub + production + driver, encoding='utf-8')
 build = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
     '-Wno-misleading-indentation', '-Wno-unused-parameter', '-Wno-ignored-qualifiers', '-fsanitize=address,undefined',
-    '-fno-pie', '-no-pie', str(cpp), '-o', str(exe)], capture_output=True, text=True)
+    '-fno-pie', '-no-pie', '-I' + str(root), str(cpp), '-o', str(exe)], capture_output=True, text=True)
 (out / 'compile.log').write_text(build.stdout + build.stderr)
 if build.returncode:
     print(build.stderr)

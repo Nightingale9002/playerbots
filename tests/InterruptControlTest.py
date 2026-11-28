@@ -41,6 +41,7 @@ stub = r'''
 #include <string>
 #include <vector>
 #include "playerbot/InterruptAllocation.h"
+#include "playerbot/TargetRulePolicy.h"
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,MECHANIC_BANISH=1,
  MECHANIC_POLYMORPH=2,MECHANIC_SAPPED=3,MECHANIC_SLEEP=4,MECHANIC_FREEZE=5,MECHANIC_SHACKLE=6,
@@ -164,14 +165,13 @@ SpellCastResult Spell::CheckCast(bool){
  return SPELL_CAST_OK;
 }
 struct PossibleAttackTargetsValue {static int PriorityRankOf(Unit* u){return u?u->rank:0;}
- static int IgnoreModeOf(Unit* u){return u->ignore;}
+ static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
  static bool IsHealerCaster(Unit* u){return u&&u->healing&&u->IsNonMeleeSpellCasted(true);}};
 namespace ai {using ::PossibleAttackTargetsValue;namespace spread {
  struct TimingRule {uint32 mapId,entry,spell,remainingMs;};std::vector<TimingRule> rules;
  TimingRule const* InterruptTimingRules(size_t& count){count=rules.size();return rules.data();}
 }namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}
  bool MechanicOwnsPosition(Player* p){return p&&p->mechanic;}}
- namespace targetpolicy {bool IgnoresAll(int mode){return mode!=0;}}
  namespace targetadmission {bool Allows(Unit*,SpellEntry const*,Unit*,uint8,bool);}
 }
 uint32 GetAllSpellMechanicMask(SpellEntry const* s){return s->Mechanic|s->EffectMechanic[0]|s->EffectMechanic[1]|s->EffectMechanic[2];}

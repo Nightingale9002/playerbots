@@ -1527,7 +1527,7 @@ namespace
     }
 
     int CountHostilesNear(PlayerbotAI* ai, Player* bot, float range, std::vector<Unit*>* out = nullptr,
-                          bool engagedOnly = false)
+                          bool engagedOnly = false, bool includeOrderedFocus = false)
     {
         // [2026-10-29 崩溃修] 不在世界里的 bot 调 GetMap() 会触发核心断言 m_currMap 直接关服
         if (!bot || !bot->IsInWorld())
@@ -1566,7 +1566,8 @@ namespace
                 continue;
             if (bot->GetDistance(u) > range)
                 continue;
-            if (!sServerFacade.IsHostileTo(bot, u))
+            if (!sServerFacade.IsHostileTo(bot, u)
+                && !(includeOrderedFocus && PossibleAttackTargetsValue::IsOrderedFocus(u, bot)))
                 continue;
             // [2026-11-02 修] engagedOnly = 只数"已经进战"的怪。假人场景
             //   （scenario 非空 = 本轮声明的目标）照旧全算 —— 假人不还手，
@@ -21545,7 +21546,9 @@ namespace ai
             victim = nullptr;
 
         std::vector<Unit*> cands;
-        CountHostilesNear(ai, bot, kScanRange, &cands);
+        // Neutral encounter objects are attackable after activation. Admit only
+        // legal ordered focus here; ordinary pack/AOE counts stay hostile-only.
+        CountHostilesNear(ai, bot, kScanRange, &cands, false, true);
 
         Unit* pick = nullptr;
         int pickTier = 0;
@@ -21556,7 +21559,7 @@ namespace ai
         {
             if (!u || u == victim || !u->IsInWorld() || !u->IsAlive())
                 continue;
-            if (!sServerFacade.IsHostileTo(bot, u))
+            if (!sServerFacade.IsHostileTo(bot, u) && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot))
                 continue;
             if (!PossibleAttackTargetsValue::IsFocusEligible(u, bot))
                 continue;
