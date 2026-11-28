@@ -20,6 +20,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--compiler', default='g++')
+    parser.add_argument('--assignment-negative-control', action='store_true',
+                        help='Treat duplicate production assignments as fresh, to verify route restart detection.')
     parser.add_argument('--baseline', help='Read production functions from this Git revision (negative control).')
     args = parser.parse_args()
     root = args.source_root.resolve()
@@ -39,6 +42,7 @@ def main():
     blocks = {
         '// INSERT_TANKSPLIT_CONSTANT': re.search(r'constexpr float kMinimumThreatLead = [^;]+;', split).group(0),
         '// INSERT_TANKSPLIT': '\n'.join(extract(split, 'inline ' + name) for name in ['float ThreatLead(', 'bool HasSecuredMob(']),
+        '// INSERT_PULL_OWNER': '\n'.join(extract(split, 'inline ' + name) for name in ['Player* PullOwner(', 'bool AllowsPullAttack(']),
         '// INSERT_PATH_ALLOWED': extract(safety, 'bool PlayerPullbackPathAllowed('),
         '// INSERT_MOVE_FACING': extract(safety, 'bool MoveFacingEnemy('),
         '// INSERT_COMMAND': extract(position, '    if (param == "pullback" ||'),
@@ -57,7 +61,23 @@ def main():
             assert gate < update.index(marker), marker
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
-    command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]
+    # Keep assignment and Event production headers intact; only their world/AI
+    # dependencies are supplied by the fixture definitions above each include.
+    stubs = output / 'stubs'
+    for name in ['playerbot/DungeonRoute.h', 'playerbot/strategy/generic/PullStrategy.h',
+                 'Globals/ObjectAccessor.h', 'Groups/Group.h', 'Entities/ObjectGuid.h',
+                 'Server/WorldPacket.h']:
+        path = stubs / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#pragma once\n', encoding='utf-8')
+    if args.assignment_negative_control:
+        header = (root / 'playerbot/TankPullOrders.h').read_text(encoding='utf-8-sig')
+        old = 'return {ObjectAccessor::FindPlayer(order.owner), false,'
+        assert header.count(old) == 1
+        (stubs / 'playerbot/TankPullOrders.h').write_text(
+            header.replace(old, 'return {ObjectAccessor::FindPlayer(order.owner), true,'), encoding='utf-8')
+    command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0',
+               '-I', str(stubs), '-I', str(root)]
     command += [str(cpp), '-o', str(output / 'test')]
     build = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / 'compile.log').write_text(build.stdout, encoding='utf-8')

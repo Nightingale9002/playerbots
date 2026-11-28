@@ -17075,76 +17075,6 @@ namespace ai
         else motion.ReserveBotMovement(owner);
     }
 
-    static void MaintainCoordinatedPull(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        auto plan = tanksplit::GetPullPlan(bot, true);
-        if (!plan.target || (bot->GetObjectGuid() != plan.puller && bot->GetObjectGuid() != plan.holder)) return;
-        Player* puller = bot->GetMap()->GetPlayer(plan.puller);
-        Player* holder = bot->GetMap()->GetPlayer(plan.holder);
-        Player* requester = bot->GetMap()->GetPlayer(plan.requester);
-        Unit* target = ai->GetUnit(plan.target);
-        auto validTank = [&](Player* tank)
-        {
-            PlayerbotAI* tankAI = tank ? tank->GetPlayerbotAI() : nullptr;
-            PullStrategy* pull = tankAI ? PullStrategy::Get(tankAI) : nullptr;
-            return tank && tankAI && tanksplit::UsableTank(tank) && !tank->IsBeingTeleported()
-                && tank->IsInMap(bot) && tank->GetGroup() == bot->GetGroup()
-                && requester && requester->GetGroup() == tank->GetGroup()
-                && (requester == tankAI->GetMaster() || tank->GetGroup()->GetLeaderGuid() == requester->GetObjectGuid())
-                && !tankAI->HasStrategy("stay", tankAI->GetState())
-                && !dungeonroute::StateOf(tank).manualPullbackUntil && !(pull && pull->IsPlayerPullback());
-        };
-        bool const expired = WorldTimer::getMSTimeDiff(plan.at, WorldTimer::getMSTime()) >= 45000;
-        if (expired || !validTank(puller) || !validTank(holder) || !target || !target->IsAlive() || !target->IsInMap(bot))
-        {
-            tanksplit::SetPullPlan(bot, {});
-            for (Player* tank : {puller, holder})
-                if (tank && tank->IsInMap(bot) && tank->GetPlayerbotAI())
-                {
-                    PlayerbotAI* tankAI = tank->GetPlayerbotAI();
-                    if (dungeonroute::StateOf(tank).combatPushTarget == plan.target) CancelCombatPush(tankAI);
-                    PullStrategy* opening = PullStrategy::Get(tankAI);
-                    if (tank->GetObjectGuid() == plan.puller && opening && opening->GetTarget()
-                        && opening->GetTarget()->GetObjectGuid() == plan.target && !opening->IsPlayerPullback())
-                    {
-                        PullEndAction end(tankAI);
-                        Event event;
-                        end.Execute(event);
-                    }
-                }
-            sLog.outError("[TANK-PULL] bot=%u phase=cancelled reason=participant-or-target", bot->GetGUIDLow());
-            if (requester)
-                ai->TellPlayerNoFacing(requester, expired ? "这次拉怪用时太久，已取消。"
-                    : "坦克或目标状态变了，已取消这次拉怪。",
-                    PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-            return;
-        }
-        if (!plan.handoff) return;
-        // Handoff is observed in parallel with fetching and carrying. Never
-        // hold the outgoing tank, or replace its ranged opener with a push.
-        PullStrategy* opening = PullStrategy::Get(puller->GetPlayerbotAI());
-        if (opening && opening->HasPendingPlayerOpening())
-            for (Unit* enemy : puller->getAttackers())
-                if (enemy && enemy != target && enemy->IsAlive() && enemy->IsInWorld()
-                    && enemy->IsInMap(bot) && enemy->GetVictim() == puller
-                    && std::find(plan.oldPack.begin(), plan.oldPack.end(), enemy->GetObjectGuid()) == plan.oldPack.end())
-                    plan.oldPack.push_back(enemy->GetObjectGuid());
-        bool const secured = std::all_of(plan.oldPack.begin(), plan.oldPack.end(), [&](ObjectGuid guid)
-        {
-            Unit* enemy = ai->GetUnit(guid);
-            return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
-                || enemy->GetVictim() == holder;
-        });
-        if (secured)
-        {
-            plan.handoff = false;
-            sLog.outError("[TANK-PULL] puller=%u holder=%u phase=released reason=current-victim",
-                puller->GetGUIDLow(), holder->GetGUIDLow());
-        }
-        tanksplit::SetPullPlan(bot, plan);
-    }
-
     static bool TankFocusTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* tgt)
     {
         Player* bot = s.bot;
@@ -17356,6 +17286,7 @@ namespace ai
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
+        if (!tanksplit::AllowsPullAttack(bot, target)) return false;
         if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss && boss == target && ai::nalorakk::SurgeReturning(boss))
             return false;
         // The carry intent also owns rescue movement: ordinary MovePoint
@@ -17981,10 +17912,10 @@ namespace ai
         if (kind == TankKind::None)
             return TickResult::Decline;
         auto const pullPlan = tanksplit::GetPullPlan(bot);
-        if (pullPlan.target && s.target && tanksplit::PullOwner(bot, s.target)
-            && !tanksplit::Decide(bot, s.target).take)
+        if (s.target && !tanksplit::AllowsPullAttack(bot, s.target))
         {
             bot->AttackStop();
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", ObjectGuid());
             s.target = nullptr;
             for (Unit* enemy : bot->getAttackers())
@@ -23373,7 +23304,7 @@ namespace ai
 
             Player* bot = ai->GetBot();
             BotMem* recovery = Mem(bot->GetGUIDLow());
-            MaintainCoordinatedPull(ai);
+            SyncAssignedPullback(ai);
             bool const threatWaitAtStart = threatwait::Active(ai);
             if (threatWaitAtStart)
             {

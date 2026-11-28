@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include "MovementActions.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpread.h"
@@ -2980,6 +2981,13 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
+    if (obj && obj->IsUnit() && !bot->IsFriend(static_cast<Unit*>(obj))
+        && !tanksplit::AllowsPullAttack(bot, static_cast<Unit*>(obj)))
+    {
+        if (bot->GetVictim() == obj) bot->AttackStop();
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+        return false;
+    }
     if (obj && obj->IsUnit() && PlayerbotAI::IsTank(bot))
         if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss == obj && ai::nalorakk::SurgeReturning(boss))
             return false;

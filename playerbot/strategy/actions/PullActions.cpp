@@ -230,117 +230,32 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
 
 namespace
 {
-    bool CanCoordinatePull(Player* tank, Player* requester)
-    {
-        PlayerbotAI* tankAI = tank ? tank->GetPlayerbotAI() : nullptr;
-        return tanksplit::UsableTank(tank) && tankAI && !tank->isRealPlayer()
-            && !tank->IsBeingTeleported() && tank->IsInMap(requester)
-            && tank->GetGroup() == requester->GetGroup()
-            && (tankAI->GetMaster() == requester || tank->GetGroup()->GetLeaderGuid() == requester->GetObjectGuid())
-            && !tankAI->HasStrategy("stay", tankAI->GetState())
-            && !dungeonroute::StateOf(tank).manualPullbackUntil;
-    }
-
-    unsigned PullHeldCount(Player* tank)
-    {
-        unsigned count = 0;
-        for (Unit* enemy : tank->getAttackers())
-            if (enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
-                && enemy->IsInWorld() && enemy->IsInMap(tank) && enemy->GetVictim() == tank) ++count;
-        return count;
-    }
-
-    bool StartCoordinatedPull(PlayerbotAI* ai, Unit* target, Player* requester, std::string& feedback)
+    void SetPullEscort(PlayerbotAI* ai, Unit* target, Player* requester)
     {
         Player* bot = ai->GetBot();
-        if (!requester || !bot->GetGroup() || !CanCoordinatePull(bot, requester)) return false;
-        auto active = tanksplit::GetPullPlan(bot);
-        if (active.target == target->GetObjectGuid() && active.requester == requester->GetObjectGuid())
-        {
-            feedback = "两名坦克已经在行动，不用重复下令。";
-            return true;
-        }
-        std::vector<tankpull::Candidate> candidates;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* tank = ref->getSource();
-            if (!tank || !CanCoordinatePull(tank, requester) || !tank->IsInMap(bot)
-                || bot->GetDistance(tank) > tanksplit::kPeerRange) continue;
-            candidates.push_back({tank->GetGUIDLow(), PullHeldCount(tank),
-                tank->getClass() == CLASS_PALADIN, tank->GetDistance(target)});
-        }
-        auto const roles = tankpull::Choose(candidates);
-        if (!roles.puller || !roles.holder) return false;
-        Player* puller = nullptr;
+        if (!requester || !bot->GetGroup()) return;
         Player* holder = nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* tank = ref->getSource();
-            if (!tank) continue;
-            if (tank->GetGUIDLow() == roles.puller) puller = tank;
-            if (tank->GetGUIDLow() == roles.holder) holder = tank;
+            if (tank != bot && tanksplit::UsableTank(tank) && tank->IsInMap(bot)
+                && bot->GetDistance(tank) <= tanksplit::kPeerRange)
+            { holder = tank; break; }
         }
-        if (!puller || !holder) return false;
-        PullStrategy* opening = PullStrategy::Get(puller->GetPlayerbotAI());
-        if (!opening) return false;
         tanksplit::PullPlan plan;
-        plan.puller = puller->GetObjectGuid();
-        plan.holder = holder->GetObjectGuid();
+        plan.puller = bot->GetObjectGuid();
+        if (holder) plan.holder = holder->GetObjectGuid();
         plan.target = target->GetObjectGuid();
         plan.requester = requester->GetObjectGuid();
         plan.map = bot->GetMapId();
         plan.instance = bot->GetInstanceId();
         plan.at = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        plan.handoff = roles.handoff;
-        auto const escort = tankpullhealer::Select(puller, holder);
+        plan.started = true;
+        auto const escort = tankpullhealer::Select(bot, holder);
         if (escort.healer) plan.healer = escort.healer->GetObjectGuid();
         plan.sharedHealer = escort.sharedHealer;
-        for (Player* tank : {puller, holder})
-            for (Unit* enemy : tank->getAttackers())
-                if (enemy && enemy != target && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
-                    && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->GetVictim() == tank)
-                    plan.oldPack.push_back(enemy->GetObjectGuid());
-        // A party command is delivered to every bot. The shared assignment makes
-        // later deliveries acknowledge the existing plan rather than start again.
-        for (Player* tank : {puller, holder})
-        {
-            dpsfsm::CancelCombatPush(tank->GetPlayerbotAI());
-            PullEndAction end(tank->GetPlayerbotAI());
-            Event endEvent;
-            end.Execute(endEvent);
-        }
+        // This plan only schedules healing. Each tank needs its own movement order.
         tanksplit::SetPullPlan(bot, plan);
-        // Start both jobs on the command, without waiting for old victims to
-        // transfer. Fetching stays a ranged opening, never a combat push.
-        PlayerbotAI* pullerAI = puller->GetPlayerbotAI();
-        pullerAI->Unmount();
-        opening->AllowManualPull(target, requester, PullStrategy::OpeningMode::Ranged);
-        float range = 0.0f;
-        if (!pullerAI->GetSpellRange(opening->GetSpellName(), &range, nullptr, target) || range <= 0.0f
-            || !dpsfsm::StartCombatPush(holder->GetPlayerbotAI(), target, requester))
-        {
-            opening->ClearManualPull();
-            tanksplit::SetPullPlan(bot, {});
-            feedback = "没有可用的远程开怪技能，或带怪坦克现在无法行动。";
-            return false;
-        }
-        opening->RequestPull(target);
-        // Do not keep auto-attacking the old pack while its new tank taunts it.
-        // This does not wait for the transfer or cancel the ranged opening.
-        puller->AttackStop();
-        ai::StopFoodDrink(puller);
-        puller->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
-        pullerAI->OnCombatStarted();
-        plan.started = true;
-        tanksplit::SetPullPlan(bot, plan);
-        feedback = std::string(puller->GetName()) + "去远程开" + target->GetName()
-            + "，" + holder->GetName() + "同时把旧怪带过去。";
-        if (escort.healer)
-            feedback += std::string(escort.healer->GetName()) + (plan.sharedHealer
-                ? "照顾两边坦克。" : "跟着开怪坦克加血。");
-        sLog.outError("[TANK-PULL] puller=%u holder=%u target=%u phase=%s old=%u",
-            roles.puller, roles.holder, target->GetGUIDLow(), plan.handoff ? "handoff" : "fetch", uint32(plan.oldPack.size()));
-        return true;
     }
 }
 
@@ -354,6 +269,22 @@ bool PullRequestAction::Execute(Event& event)
     bool const manual = event.getOwner() && event.getOwner()->isRealPlayer()
         && (ranged || push || source == "do");
     bool const manualTank = manual && ai->IsTank(bot);
+    Unit* target = GetTarget(event);
+    if (manualTank && target && !event.getPullAssignee())
+    {
+        auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull");
+        if (!assignment.tank)
+        {
+            ai->TellPlayerNoFacing(requester, "坦克正在执行拉怪，请等接住怪后再下令。");
+            return false;
+        }
+        if (!assignment.fresh) return true; // Other deliveries of this same party order.
+        event.SetPullAssignment(assignment.tank->GetObjectGuid(), target->GetObjectGuid());
+        if (assignment.tank != bot)
+            return assignment.tank->GetPlayerbotAI()->DoSpecificAction(
+                source == "pull rti" || source == "push rti" ? "pull rti target" : "pull my target", event, true);
+    }
+    if (manualTank && event.getPullAssignee() && event.getPullAssignee() != bot->GetObjectGuid()) return false;
     MotionMaster::MovementScope commandOwner(*bot->GetMotionMaster(), manualTank
         ? MovementOwner::ManualPull : MovementOwner::Combat);
     if (manual && (push || ranged) && !manualTank && !PullFallsBackToAttack(ai))
@@ -363,6 +294,7 @@ bool PullRequestAction::Execute(Event& event)
         PlayerbotAI* ai;
         Player* requester;
         bool push;
+        ObjectGuid target;
         PullStrategy* strategy = nullptr;
         bool keepManualTarget = false;
         std::string text;
@@ -371,6 +303,7 @@ bool PullRequestAction::Execute(Event& event)
             if (!requester) return;
             std::string const reason = strategy ? strategy->TakeFeedback() : "";
             if (strategy && !keepManualTarget) strategy->ClearManualPull();
+            if (!keepManualTarget && ai) tankorders::Release(ai->GetBot(), target);
             if (!reason.empty())
                 text += (text.empty() ? "" : " ") + reason;
             if (text.empty()) text = "本次拉怪未执行，请检查自身和目标状态。";
@@ -381,13 +314,12 @@ bool PullRequestAction::Execute(Event& event)
             ai->TellPlayerNoFacing(requester, text,
                 PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
         }
-    } response{ai, manualTank ? requester : nullptr, push};
+    } response{ai, manualTank ? requester : nullptr, push, target ? target->GetObjectGuid() : ObjectGuid()};
     auto reply = [&](std::string const& text)
     {
         response.text = text;
     };
 
-    Unit* target = GetTarget(event);
     if (!target)
     {
         if (manual) reply("未执行：没有可用目标，请先选中敌人或设置团队标记。");
@@ -450,31 +382,15 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    // A coordinated pull starts a ranged opener and a simultaneous carry.
-    // A lone tank also keeps ranged pull semantics while the party is fighting.
-    if (combatCarry)
+    if (combatCarry && push)
     {
-        std::string coordinatedReply;
-        if (StartCoordinatedPull(ai, target, requester, coordinatedReply))
-        {
-            reply(coordinatedReply);
-            response.keepManualTarget = true;
-            return true;
-        }
-        if (!coordinatedReply.empty())
-        {
-            reply(coordinatedReply);
-            return false;
-        }
-        if (push)
-        {
-            PullEndAction end(ai);
-            end.Execute(event);
-            bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
-            reply(accepted ? "我把旧怪带到" + std::string(target->GetName()) + "那里。"
-                : "现在无法带怪过去，请检查坦克和目标是否还在队伍附近。");
-            return accepted;
-        }
+        PullEndAction end(ai);
+        end.Execute(event);
+        bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
+        response.keepManualTarget = accepted;
+        reply(accepted ? "我把手里的怪带过去。"
+            : "现在无法带怪过去，请检查坦克和目标是否还在队伍附近。");
+        return accepted;
     }
 
     if (manualTank)
@@ -510,6 +426,7 @@ bool PullRequestAction::Execute(Event& event)
 
     if (manualTank)
     {
+        SetPullEscort(ai, target, requester);
         strategy->BeginFeedback(requester, target);
         response.strategy = strategy;
     }
@@ -618,6 +535,7 @@ bool PullRequestAction::Execute(Event& event)
 
 Unit* PullMyTargetAction::GetTarget(Event& event)
 {
+    if (event.hasPullTarget()) return ai->GetUnit(event.getPullTarget());
     Unit* target = nullptr;
 
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
@@ -636,7 +554,7 @@ Unit* PullMyTargetAction::GetTarget(Event& event)
 
 Unit* PullRTITargetAction::GetTarget(Event& event)
 {
-    return ai->GetUnit(AI_VALUE(ObjectGuid, "rti target"));
+    return ai->GetUnit(event.getPullAssignee() ? event.getPullTarget() : AI_VALUE(ObjectGuid, "rti target"));
 }
 
 bool PullStartAction::Execute(Event& event)

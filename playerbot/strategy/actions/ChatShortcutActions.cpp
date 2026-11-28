@@ -6,6 +6,7 @@
 #include "playerbot/strategy/values/Formations.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "PullActions.h"
+#include "playerbot/TankPullOrders.h"
 
 using namespace ai;
 
@@ -50,6 +51,7 @@ bool FollowChatShortcutAction::Execute(Event& event)
             PullEndAction end(ai);
             end.Execute(event);
             pull->ClearManualPull();
+            tankorders::Cancel(bot);
         }
         ai->CancelPlayerPullFollow();
     }

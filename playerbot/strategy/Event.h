@@ -16,6 +16,9 @@ namespace ai
             param = other.param;
             packet = other.packet;
             owner = other.owner;
+            pullAssignee = other.pullAssignee;
+            pullTarget = other.pullTarget;
+            pullTargetSet = other.pullTargetSet;
         }
         Event() {}
         Event(std::string source) : source(source) {}
@@ -30,6 +33,11 @@ namespace ai
         WorldPacket& getPacket() { return packet; }
         ObjectGuid getObject();
         Player* getOwner() { return owner; }
+        ObjectGuid getPullAssignee() const { return pullAssignee; }
+        ObjectGuid getPullTarget() const { return pullTarget; }
+        bool hasPullTarget() const { return pullTargetSet; }
+        void SetPullTarget(ObjectGuid target) { pullTarget = target; pullTargetSet = true; }
+        void SetPullAssignment(ObjectGuid tank, ObjectGuid target) { pullAssignee = tank; SetPullTarget(target); }
         bool operator! () const { return source.empty(); }
 
     protected:
@@ -37,5 +45,7 @@ namespace ai
         std::string param;
         WorldPacket packet;
         Player* owner = nullptr;
+        ObjectGuid pullAssignee, pullTarget;
+        bool pullTargetSet = false;
 	};
 }

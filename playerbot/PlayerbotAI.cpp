@@ -2149,10 +2149,12 @@ void PlayerbotAI::HandleCommands()
             Event event("summon", "", owner);
             summon.Execute(event);
         }
-        else if (command == "pullback")
+        else if (command == "pullback" || command == "position pullback"
+            || command.compare(0, 18, "position pullback ") == 0)
         {
             ai::PositionAction action(this);
-            Event event("position", "pullback", owner);
+            Event event("position", command == "pullback" ? "pullback" : command.substr(9), owner);
+            event.SetPullTarget(holder.GetPullTarget());
             action.Execute(event);
         }
         else if (command.compare(0, 12, "party table ") == 0)
@@ -2204,6 +2206,7 @@ void PlayerbotAI::HandleCommands()
             std::string const source = rti ? marked : verb;
             std::string const param = command.size() > source.size() ? command.substr(source.size() + 1) : "";
             Event event(source, param, owner);
+            if (!rti) event.SetPullTarget(holder.GetPullTarget());
             DoSpecificAction(rti ? "pull rti target" : "pull my target", event, true);
         }
         else if (!helper.ParseChatCommand(command, owner) && holder.GetType() == CHAT_MSG_WHISPER)

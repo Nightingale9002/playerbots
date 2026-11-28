@@ -55,6 +55,25 @@ bool PositionAction::Execute(Event& event)
         std::string command, action, radiusText, extra;
         input >> command >> action;
         bool const immediate = action.empty();
+        ObjectGuid const commandTarget = event.hasPullTarget() ? event.getPullTarget() : requester->GetSelectionGuid();
+        if ((immediate || action == "go") && !event.getPullAssignee())
+        {
+            auto const assignment = tankorders::Assign(bot, requester, commandTarget,
+                immediate ? "pullback" : "pullback go", true);
+            if (!assignment.tank)
+            {
+                ai->TellPlayer(requester, "坦克正在执行其他拉怪，接住怪后才能接下一条命令。");
+                return false;
+            }
+            if (!assignment.fresh) return true;
+            event.SetPullAssignment(assignment.tank->GetObjectGuid(), commandTarget);
+            if (assignment.tank != bot)
+            {
+                PositionAction assigned(assignment.tank->GetPlayerbotAI());
+                return assigned.Execute(event);
+            }
+        }
+        if (event.getPullAssignee() && event.getPullAssignee() != bot->GetObjectGuid()) return false;
         if (action == "cancel" || action == "reset" || action == "set")
         {
             if (PullStrategy* pull = PullStrategy::Get(ai))
@@ -66,6 +85,7 @@ bool PositionAction::Execute(Event& event)
         }
         if (action == "cancel" || action == "reset")
         {
+            tankorders::Cancel(bot);
             st.manualPullbackUntil = 0;
             st.manualPullbackSet = false;
             st.manualPullbackHeld.clear();
@@ -102,28 +122,67 @@ bool PositionAction::Execute(Event& event)
             st.manualPullbackY = requester->GetPositionY();
             st.manualPullbackZ = requester->GetPositionZ();
             st.manualPullbackRadius = radius;
+            if (!immediate) tankorders::SetRally(bot, requester, radius);
+            auto const rally = tankorders::GetRally(bot);
+            if (rally.set)
+            {
+                st.manualPullbackX = rally.x;
+                st.manualPullbackY = rally.y;
+                st.manualPullbackZ = rally.z;
+                st.manualPullbackRadius = rally.radius;
+            }
             if (!immediate)
             {
                 ai->TellPlayer(requester, "已将你当前位置保存为拉回区域；进入战斗后使用 position pullback go。");
                 return true;
             }
-            if (!bot->IsInCombat())
+            Unit* selected = ai->GetUnit(event.getPullTarget());
+            bool const newTarget = selected && selected->IsAlive() && selected->IsInMap(bot)
+                && bot->CanAttack(selected) && selected->GetVictim() != bot;
+            if (!bot->IsInCombat() || newTarget)
             {
                 Event pullEvent("pull", "", requester);
+                pullEvent.SetPullAssignment(bot->GetObjectGuid(), event.getPullTarget());
                 bool const accepted = ai->DoSpecificAction("pull my target", pullEvent, true);
                 PullStrategy* pull = PullStrategy::Get(ai);
                 if (!accepted || !pull || !pull->HasPendingManualPull()
                     || pull->GetOpeningMode() != PullStrategy::OpeningMode::Ranged)
+                {
+                    tankorders::Release(bot, event.getPullTarget());
                     return false;
+                }
                 pull->RequestPlayerPullback();
-                ai->TellPlayer(requester, "[pullback] 已安排拉怪，起手后回到你当前位置，等怪进入近战范围接怪。");
+                tankorders::MarkReturning(bot);
+                ai->TellPlayer(requester, "我来远程开怪，随后把怪带回共同接怪点。");
                 return true;
+            }
+        }
+        if (action == "go")
+        {
+            auto const rally = tankorders::GetRally(bot);
+            if (rally.set)
+            {
+                st.manualPullbackSet = true;
+                st.manualPullbackMap = bot->GetMapId();
+                st.manualPullbackInstance = bot->GetInstanceId();
+                st.manualPullbackX = rally.x;
+                st.manualPullbackY = rally.y;
+                st.manualPullbackZ = rally.z;
+                st.manualPullbackRadius = rally.radius;
             }
         }
         if ((immediate || action == "go") && !(input >> extra) && st.manualPullbackSet
             && st.manualPullbackMap == bot->GetMapId() && st.manualPullbackInstance == bot->GetInstanceId()
             && bot->IsInCombat() && bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ) <= 60.0f)
         {
+            auto const rally = tankorders::GetRally(bot);
+            if (rally.set)
+            {
+                st.manualPullbackX = rally.x;
+                st.manualPullbackY = rally.y;
+                st.manualPullbackZ = rally.z;
+                st.manualPullbackRadius = rally.radius;
+            }
             PullEndAction end(ai);
             end.Execute(event);
             st.manualPullbackHeld.clear();
@@ -131,6 +190,7 @@ bool PositionAction::Execute(Event& event)
             st.manualPullbackOwner = requester->GetObjectGuid();
             st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
             st.manualPullbackMoveAt = 0;
+            tankorders::MarkReturning(bot);
             for (Unit* enemy : bot->getAttackers())
                 if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
                     && enemy->GetVictim() == bot)
@@ -141,6 +201,8 @@ bool PositionAction::Execute(Event& event)
                 st.manualPullbackY, st.manualPullbackZ, st.manualPullbackRadius);
             return true;
         }
+        if ((immediate || action == "go") && event.getPullAssignee() == bot->GetObjectGuid())
+            tankorders::Release(bot, commandTarget);
         ai->TellPlayer(requester, "用法：position pullback set [半径] 设置位置，战斗中用 position pullback go 拉回，或 cancel 取消。");
         return false;
     }
@@ -204,6 +266,45 @@ bool PositionAction::Execute(Event& event)
 	}
 
     return false;
+}
+
+void ai::SyncAssignedPullback(PlayerbotAI* ai)
+{
+    Player* bot = ai->GetBot();
+    if (!tankorders::ShouldReturn(bot)) return;
+    PullStrategy* pull = PullStrategy::Get(ai);
+    if (pull && pull->IsPlayerPullback()) { tankorders::MarkReturning(bot); return; }
+    bool const opening = pull && pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged && pull->GetTarget();
+    // A tank that already finished opening still brings its existing pack to
+    // the shared point when the other tank receives a separate pull order.
+    if (!opening && (!bot->IsInCombat() || bot->getAttackers().empty())) return;
+    auto const rally = tankorders::GetRally(bot);
+    Player* requester = tankorders::Requester(bot);
+    if (!rally.set || !requester) return;
+    auto& st = dungeonroute::StateOf(bot);
+    st.manualPullbackSet = true;
+    st.manualPullbackMap = bot->GetMapId();
+    st.manualPullbackInstance = bot->GetInstanceId();
+    st.manualPullbackOwner = requester->GetObjectGuid();
+    st.manualPullbackX = rally.x;
+    st.manualPullbackY = rally.y;
+    st.manualPullbackZ = rally.z;
+    st.manualPullbackRadius = rally.radius;
+    tankorders::MarkReturning(bot);
+    if (opening)
+    {
+        pull->RequestPlayerPullback();
+        if (pull->HasPullStarted() && !pull->IsPullPendingToStart()) pull->OnPullStarted();
+    }
+    else
+    {
+        st.manualPullbackHeld.clear();
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot)
+                st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
+        st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
+        st.manualPullbackMoveAt = 0;
+    }
 }
 
 bool ai::TickCombatPlayerPullback(PlayerbotAI* ai)
@@ -297,7 +398,9 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
             if (!mate || !mate->IsAlive() || !mate->IsInMap(bot)) continue;
             for (Unit* enemy : mate->getAttackers())
                 if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                    && enemy == pull->GetTarget()
                     && enemy->GetVictim() == mate && bot->CanReachWithMeleeAttack(enemy)
+                    && tanksplit::AllowsPullAttack(bot, enemy)
                     && bot->IsWithinLOSInMap(enemy, true))
                 {
                     finish("arrived", "已到达拉回区域，开始接怪。");
@@ -307,7 +410,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         }
         for (Unit* enemy : bot->getAttackers())
         {
-            if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot
+            if (enemy && enemy == pull->GetTarget() && enemy->IsAlive() && enemy->GetVictim() == bot
                 && bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true))
             {
                 finish("arrived", "已到达拉回区域并接住目标。");
@@ -331,7 +434,10 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (afterPull)
     {
         std::vector<ai::pullback::Point> route;
-        if (pull->GetPlayerPullbackReturnPath(route))
+        if (pull->GetPlayerPullbackReturnPath(route) && !route.empty()
+            && (G3D::Vector3(route.back().x, route.back().y, route.back().z)
+                - G3D::Vector3(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ)).squaredLength()
+                <= st.manualPullbackRadius * st.manualPullbackRadius)
         {
             bot->InterruptNonMeleeSpells(false);
             return ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget());

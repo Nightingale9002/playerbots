@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/AkilzonTactics.h"
+#include "playerbot/TankPullOrders.h"
 
 // ============================================================================
 // [2026-11-20 站长口径·双坦分流] 双坦队伍里"一只目标归一名坦克"的**唯一判据**。
@@ -79,16 +80,7 @@ namespace tanksplit
     inline Player* PullOwner(Player* bot, Unit* mob)
     {
         if (!bot || !mob) return nullptr;
-        PullPlan const plan = GetPullPlan(bot);
-        if (!plan.target) return nullptr;
-        ObjectGuid owner;
-        if (mob->GetObjectGuid() == plan.target) owner = plan.puller;
-        else if (std::find(plan.oldPack.begin(), plan.oldPack.end(), mob->GetObjectGuid()) != plan.oldPack.end()
-            || (mob->GetVictim() && mob->GetVictim()->GetObjectGuid() == plan.holder)) owner = plan.holder;
-        if (!owner) return nullptr;
-        Player* tank = bot->GetMap()->GetPlayer(owner);
-        return tank && tank->IsAlive() && tank->IsInMap(bot) && tank->GetGroup() == bot->GetGroup()
-            && PlayerbotAI::IsTank(tank) ? tank : nullptr;
+        return ai::tankorders::Owner(bot, mob);
     }
 
     inline float ThreatLead(Unit const& mob, Unit const& tank)

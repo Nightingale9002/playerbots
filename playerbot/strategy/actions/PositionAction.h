@@ -5,6 +5,7 @@
 namespace ai
 {
     bool TickPlayerPullback(PlayerbotAI* ai);
+    void SyncAssignedPullback(PlayerbotAI* ai);
     bool TickCombatPlayerPullback(PlayerbotAI* ai);
     class PositionAction : public ChatCommandAction
     {
