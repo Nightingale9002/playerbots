@@ -29,7 +29,7 @@ void ai::threatwait::Hold(PlayerbotAI* ai)
     if (!bot || !bot->IsInWorld() || !bot->IsAlive())
         return;
 
-    dpsfsm::SuspendOffense(bot);
+    dpsfsm::SuspendOffense(bot, true);
     // Threat gates attacks and damage casts. Range recovery, encounter seats
     // and survival retain their own movement ownership and safety checks.
 }

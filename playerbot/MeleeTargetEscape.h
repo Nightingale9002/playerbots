@@ -5,6 +5,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/FleeTargetPolicy.h"
+#include "playerbot/FleeManager.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
@@ -144,6 +145,22 @@ namespace ai::meleeescape
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion, MovementOwner::MeleeEscape);
         if (!motion.CanChangeMovement()) return false;
+        // Actual pursuit must bring the mob back to a receiving tank rather
+        // than repeatedly moving the melee-clearance circle farther outward.
+        if (Unit* pursuer = fleerules::Source(bot, nullptr))
+        {
+            std::vector<G3D::Vector3> path;
+            if (!FleeManager::CalculatePursuitPath(ai, pursuer, path))
+            { Release(bot, state); return false; }
+            uint32 const previousSpline = bot->movespline->GetId();
+            bot->InterruptNonMeleeSpells(false);
+            motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+            if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+            state.map=bot->GetMapId(); state.instance=bot->GetInstanceId();
+            state.spline=bot->movespline->GetId(); state.path=std::move(path);
+            fleerules::Track(ai, pursuer, previousSpline);
+            return true;
+        }
         // Revalidate from the current position, not a cached target position.
         if (state.spline && state.spline == bot->movespline->GetId()
             && motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !bot->movespline->Finalized())

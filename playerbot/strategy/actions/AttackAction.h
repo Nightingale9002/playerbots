@@ -30,9 +30,18 @@ namespace ai
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr);
         static bool RedirectingThreatToTank(Player* bot);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
+        static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell);
+        // Damage-bearing area/chain effects, including triggered damage branches.
+        static bool IsDamageArea(SpellEntry const* spell);
+        // Static full damage / max(cast occupancy, GCD); unknown damage returns zero.
+        static float AreaDamageWeight(SpellEntry const* spell);
+        // Expected remaining-HP fraction for this candidate, by skill group and head count.
+        static float AreaDamageShare(Player* bot, Unit* target, SpellEntry const* candidate);
+        static bool AreaCastCanHit(Player* caster, Unit* target, Spell* cast);
         static bool UsesRankedTankCeiling(Unit* target, Player* bot);
         // Damage-only tail window; explicit encounter threat ceilings are retained.
-        static bool CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
+        // A supplied spell bounds only that cast and its triggered damage, never white hits.
+        static bool CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell = nullptr);
         // Core damage threat without consuming finite spell modifiers; nullptr is white damage.
         static float DamageThreat(Player* bot, Unit* target, SpellEntry const* spell, float damage, bool critical = false);
 

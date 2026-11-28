@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/CreatureThreatRules.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -217,6 +218,11 @@ namespace ai { namespace targetadmission {
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
         if (star || delrissaControl || (interrupt
             && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
-        return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
+        // The cast entry admitted the full footprint using its 50% budget.
+        // Ordinary collateral may OT; per-hit checks must not silently remove
+        // those hits. Target/CC/mechanic restrictions above still apply.
+        if (AttackAction::IsDamageArea(spell) && !AttackAction::UsesRankedTankCeiling(target, bot)
+            && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return true;
+        return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell);
     }
 } }

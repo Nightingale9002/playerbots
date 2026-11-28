@@ -6,6 +6,9 @@
 #include "playerbot/JanalaiTactics.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
+#include "Entities/DynamicObject.h"
+#include "Groups/Group.h"
+#include <cmath>
 #include <string>
 
 namespace ai::fleerules
@@ -61,6 +64,62 @@ namespace ai::fleerules
             || source == "has aggro" || source == "has nearest adds";
     }
 
+    inline Player* ReceivingTank(Player* bot, Unit* enemy)
+    {
+        Player* best = nullptr;
+        bool receiving = false;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* tank = ref->getSource();
+                if (!tank || tank == bot || !tank->IsAlive() || !tank->IsInWorld()
+                    || !tank->IsInMap(bot) || tank->IsBeingTeleported() || tank->HasCharmer()
+                    || tank->IsCrowdControlled() || !PlayerbotAI::IsTank(tank)) continue;
+                bool const handles = enemy && (tank->GetVictim() == enemy
+                    || enemy->getThreatManager().getThreat(tank) > 0.0f);
+                if (!best || (handles != receiving ? handles : bot->GetDistance(tank) < bot->GetDistance(best)))
+                { best = tank; receiving = handles; }
+            }
+        return best;
+    }
+
+    struct PursuitBounds
+    {
+        float x, y, z, radius;
+        Player* tank;
+        float Distance(float px, float py, float pz) const
+        { return std::sqrt((px-x)*(px-x)+(py-y)*(py-y)+(pz-z)*(pz-z)); }
+    };
+
+    inline PursuitBounds Bounds(PlayerbotAI* ai, Unit* enemy)
+    {
+        Player* bot = ai->GetBot();
+        Player* tank = ReceivingTank(bot, enemy);
+        if (tank)
+        {
+            PursuitBounds bounds{tank->GetPositionX(), tank->GetPositionY(), tank->GetPositionZ(), 5.0f, tank};
+            // An actual, unexpired field owned by the receiving tank is useful
+            // only while that tank remains inside it. Never invent a cast/slot.
+            for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los")->Get())
+            {
+                DynamicObject* ground = bot->GetMap()->GetDynamicObject(guid);
+                if (!ground || !ground->IsInWorld() || !ground->IsInMap(bot) || !ground->GetDuration()
+                    || ground->GetCasterGuid() != tank->GetObjectGuid() || !(ground->GetRadius() > 0.0f)
+                    || sSpellMgr.GetFirstSpellInChain(ground->GetSpellId()) != 26573) continue;
+                float const dx = ground->GetPositionX()-tank->GetPositionX(), dy = ground->GetPositionY()-tank->GetPositionY();
+                float const dz = ground->GetPositionZ()-tank->GetPositionZ(), radius = ground->GetRadius();
+                if (dx*dx+dy*dy+dz*dz > radius*radius) continue;
+                bounds = {ground->GetPositionX(), ground->GetPositionY(), ground->GetPositionZ(), radius, tank};
+                break;
+            }
+            return bounds;
+        }
+        auto& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        if (!last.aiFleeOriginSet || last.aiFleeOrigin.getMapId() != bot->GetMapId() || last.aiFleeInstance != bot->GetInstanceId())
+        { last.aiFleeOrigin = WorldPosition(bot); last.aiFleeInstance = bot->GetInstanceId(); last.aiFleeOriginSet = true; }
+        return {last.aiFleeOrigin.getX(), last.aiFleeOrigin.getY(), last.aiFleeOrigin.getZ(), 8.0f, nullptr};
+    }
+
     inline void Track(PlayerbotAI* ai, Unit* source, uint32 previousSpline)
     {
         Player* bot = ai->GetBot();
@@ -83,6 +142,8 @@ namespace ai::fleerules
     {
         Player* bot = ai->GetBot();
         auto& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        if (!bot->IsInCombat())
+        { last.aiFleeOrigin = WorldPosition(); last.aiFleeInstance = 0; last.aiFleeOriginSet = false; }
         if (!last.aiFleeSpline) return;
         if (last.aiFleeSpline != bot->movespline->GetId() || bot->movespline->Finalized())
         { last.aiFleeSpline = 0; last.aiFleeTarget.Clear(); return; }

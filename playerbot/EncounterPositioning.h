@@ -3,6 +3,7 @@
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/JanalaiSlows.h"
+#include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
@@ -1494,6 +1495,8 @@ namespace ai
 
             inline bool EncounterMayMoveWhileCasting(Player* bot)
             {
+                partypos::Slot gauntlet;
+                if (!PlayerbotAI::IsTank(bot) && akilzon::GauntletSlot(bot, gauntlet)) return true;
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) return shared.phase != ai::shareddamage::Phase::Preparing;
                 auto const fight = FindZulAmanFight(bot);
@@ -1502,6 +1505,7 @@ namespace ai
 
             inline bool MechanicActive(Player* bot)
             {
+                if (akilzon::GauntletPositionActive(bot)) return true;
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) return true;
                 auto const zulaman = FindZulAmanFight(bot);
@@ -1527,6 +1531,7 @@ namespace ai
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
+                if (akilzon::GauntletSlot(bot, out)) return true;
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) { out = shared.slot; return true; }
                 auto const zulaman = FindZulAmanFight(bot);

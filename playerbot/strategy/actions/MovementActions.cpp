@@ -3316,6 +3316,33 @@ bool MovementAction::Flee(Unit *target, bool respectFleeRules)
         return false;
     }
 
+    // Automatic pursuit recovery is a short return to the receiving tank/field,
+    // or a fixed local combat area when no tank can receive. Explicit commands,
+    // encounter movement and native fear keep their existing movement path.
+    if (respectFleeRules && !PlayerbotAI::IsTank(bot) && fleerules::Pursuing(bot, target))
+    {
+        auto const seat = partypos::SeatActiveProvider();
+        if (partypos::MechanicOwnsPosition(bot) || (seat && seat(bot))) return false;
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::MeleeEscape);
+        if (!motion.CanChangeMovement()) return false;
+        std::vector<G3D::Vector3> path;
+        if (!FleeManager::CalculatePursuitPath(ai, target, path))
+        {
+            auto& last = AI_VALUE(LastMovement&, "last movement");
+            if (last.aiFleeSpline == bot->movespline->GetId())
+                motion.StopOwnedBotMovement(MovementOwner::MeleeEscape);
+            fleerules::Forget(ai);
+            return false;
+        }
+        bot->InterruptNonMeleeSpells(false);
+        motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+        fleerules::Track(ai, target, previousSpline);
+        AI_VALUE(LastMovement&, "last movement").lastFlee = time(0);
+        return true;
+    }
+
     HostileReference* ref = sServerFacade.GetThreatManager(target).getCurrentVictim();
     const bool isTarget = ref && ref->getTarget() == bot;
 

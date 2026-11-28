@@ -340,7 +340,7 @@ namespace ai
         //   AttackStop(targetSwitch, true) 是**无差别**打断读条 —— 治疗/增益也会被砍。
         //   保留victim停挥砍；宠物按身份暂停并恢复自动动作限制。
         //   同时处理自动射击和敌对地面AoE；友方治疗/增益保持。返回 true = 停掉了什么。
-        bool SuspendOffense(Player* bot);
+        bool SuspendOffense(Player* bot, bool threatOnly = false);
         // Recover owned pet action restrictions, including when the FSM is disabled.
         void RefreshOffenseSuspension(Player* bot);
 

@@ -53,13 +53,21 @@ stub = r'''
 #include <string>
 #include <map>
 #include <ctime>
+#include <type_traits>
 using uint32=uint32_t;
-struct ObjectGuid { uint32 id=0; void Clear(){id=0;} };
-struct LastMovement { uint32 aiFleeSpline=0; ObjectGuid aiFleeTarget; time_t lastFlee=0; };
+struct ObjectGuid { uint32 id=0; void Clear(){id=0;}
+ bool operator==(ObjectGuid other) const{return id==other.id;} bool operator!=(ObjectGuid other) const{return id!=other.id;} };
+struct Unit;
+struct WorldPosition {uint32 map=0;float x=0,y=0,z=0;WorldPosition()=default;explicit WorldPosition(Unit*);
+ uint32 getMapId() const{return map;}float getX() const{return x;}float getY() const{return y;}float getZ() const{return z;} };
+struct LastMovement { uint32 aiFleeSpline=0; ObjectGuid aiFleeTarget; time_t lastFlee=0;
+ WorldPosition aiFleeOrigin;uint32 aiFleeInstance=0;bool aiFleeOriginSet=false; };
 struct Context {
     LastMovement movement;
-    template<class T> struct Value {LastMovement* data; T Get(){return *data;}};
-    template<class T> Value<T>* GetValue(char const*){static Value<T> value;value.data=&movement;return &value;}
+    std::list<ObjectGuid> dynamicObjects;
+    template<class T> struct Value {std::remove_reference_t<T>* data; T Get(){return *data;}};
+    template<class T> Value<T>* GetValue(char const*){static Value<T> value;
+      if constexpr(std::is_same_v<T,LastMovement&>)value.data=&movement;else value.data=&dynamicObjects;return &value;}
 };
 namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default;
 Vector3(float a,float b,float c):x(a),y(b),z(c) {} }; }
@@ -69,11 +77,14 @@ stub += '#include "' + (module/'playerbot/TargetRulePolicy.h').as_posix() + '"\n
 stub += state
 stub += r'''
 constexpr int FORCED_MOVEMENT_RUN=1;
-struct Map {};
+struct DynamicObject;
+struct Map {std::map<uint32,DynamicObject*> grounds;DynamicObject* GetDynamicObject(ObjectGuid guid){return grounds.count(guid.id)?grounds[guid.id]:nullptr;}};
 struct Unit {
     float x=0,y=0,z=0,radius=0.5f; uint32 guid=1,map=1,instance=1;
     bool alive=true,world=true,hostile=true,melee=true,casting=false,ignored=false;
     Unit* victim=nullptr;
+    struct Threat {std::map<Unit*,float> values;float getThreat(Unit* member){return values[member];}} threat;
+    Threat& getThreatManager(){return threat;}
     virtual ~Unit()=default;
     bool IsAlive() const { return alive; } bool IsInWorld() const { return world; }
     bool IsInMap(Unit* other) const { return map==other->map && instance==other->instance; }
@@ -82,7 +93,12 @@ struct Unit {
     float GetPositionX() const { return x; } float GetPositionY() const { return y; } float GetPositionZ() const { return z; }
     float GetObjectBoundingRadius() const { return radius; } uint32 GetGUIDLow() const { return guid; }
     float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
+    float GetDistance(float px,float py,float pz) const{return std::max(0.0f,std::sqrt((x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz))-radius);}
 };
+WorldPosition::WorldPosition(Unit* u):map(u->map),x(u->x),y(u->y),z(u->z){}
+struct DynamicObject:Unit {uint32 spell=26573,duration=1000;ObjectGuid caster;
+ uint32 GetSpellId(){return spell;}uint32 GetDuration(){return duration;}ObjectGuid GetCasterGuid(){return caster;}float GetRadius(){return radius;}};
+struct SpellMgr {uint32 GetFirstSpellInChain(uint32 spell){return spell==27173?26573:spell;}} sSpellMgr;
 struct Spline { uint32 id=1; bool finalized=true; uint32 GetId() const { return id; } bool Finalized() const { return finalized; } };
 struct Player;
 struct GroupReference { Player* member=nullptr; GroupReference* following=nullptr;
@@ -104,7 +120,7 @@ public:
     void MovePath(std::vector<G3D::Vector3>& points,int,bool flying=false,bool cyclic=true);
 };
 struct Player : Unit {
-    bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false,crowd=false;
+    bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false,crowd=false,combat=true;
     int interrupts=0; Map worldMap; Spline spline; Spline* movespline=&spline;
     Group* group=nullptr; Group* GetGroup(){return group;}
     std::set<Unit*> attackers; MotionMaster motion{this};
@@ -115,7 +131,7 @@ struct Player : Unit {
     std::set<Unit*> const& getAttackers() const { return attackers; } MotionMaster* GetMotionMaster() { return &motion; }
     void InterruptNonMeleeSpells(bool) { ++interrupts; casting=false; }
     bool HasAura(int){return false;} bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
-    bool IsInCombat(){return true;} bool IsMoving(){return !spline.finalized;}
+    bool IsInCombat(){return combat;} bool IsMoving(){return !spline.finalized;}
     bool IsWithinLOSInMap(Unit*,bool){return true;}
 };
 void MotionMaster::StopOwnedBotMovement(MovementOwner owner) {
@@ -136,6 +152,7 @@ struct PlayerbotAI {
 };
 struct Facade { bool IsHostileTo(Player*,Unit* enemy) { return enemy->hostile; } } sServerFacade;
 namespace ai {
+namespace janalai {bool HoldAgainstHatchlings(Player*){return false;}}
 struct PossibleAttackTargetsValue { static bool IsMeleeAttacker(Unit* unit,bool ignore) {
     return unit->melee && (ignore || !unit->casting); }
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit* unit){return static_cast<targetpolicy::IgnoreMode>(unit->ignored?16:0);}
@@ -177,6 +194,8 @@ namespace WorldTimer { uint32 getMSTime(){return 1000;} uint32 getMSTimeDiff(uin
 struct Log { template<class... T> void outError(T...) {} } sLog;
 '''
 stub += '\n'+flee_policy+'\n'
+planner = extract((module/'playerbot/FleeManager.cpp').read_text(), 'bool FleeManager::CalculatePursuitPath(')
+stub += '\nusing namespace ai;\nstruct FleeManager {static bool CalculatePursuitPath(PlayerbotAI*,Unit*,std::vector<G3D::Vector3>&);};\n'+planner+'\n'
 
 # Execute the actual UpdateAI escape branch and actual emergency admission.
 # The existing EmergencyExecutionTest.py tests the native instant executor;
@@ -225,10 +244,12 @@ movement_source = (module/'playerbot/strategy/actions/MovementActions.cpp').read
 flee_body = extract(movement_source, 'bool MovementAction::Flee(')
 flee_entry = flee_body[flee_body.index('{')+1:flee_body.index('    if (!sPlayerbotAIConfig.fleeingEnabled)')]
 flee_track_gate = next(line for line in flee_body.splitlines() if 'if (succeeded && respectFleeRules)' in line)
+bounded_entry = extract(flee_body, '    if (respectFleeRules && !PlayerbotAI::IsTank(bot) && fleerules::Pursuing(bot, target))')
 integration += r'''
 namespace encounteradds {bool PolicyBoss(Player*){return false;}}
 namespace fleerules=ai::fleerules;
 struct Event {std::string source;std::string getSource(){return source;}};
+#define AI_VALUE(T,name) ai->GetAiObjectContext()->GetValue<T>(name)->Get()
 class MovementAction {
 public:
  PlayerbotAI* ai;Player* bot;ObjectGuid currentGuid,masterGuid;
@@ -236,7 +257,10 @@ public:
  Player* GetMaster(){return nullptr;}
  bool Flee(Unit* target,bool respectFleeRules=true) {
 '''+flee_entry+r'''
-  return true; // The fixture isolates actual source selection before navigation.
+  if(!ai->CanMove())return false;
+  uint32 const previousSpline=bot->movespline->GetId();
+'''+bounded_entry+r'''
+  return true; // Legacy/manual navigation is outside this bounded-path fixture.
  }
  bool FinishFlee(Unit* target,bool succeeded,bool respectFleeRules,uint32 previousSpline) {
 '''+flee_track_gate+r'''
@@ -245,6 +269,7 @@ public:
 };
 class FleeAction:public MovementAction {public:using MovementAction::MovementAction;bool Execute(Event&);};
 class RunAwayAction:public MovementAction {public:using MovementAction::MovementAction;bool Execute(Event&);};
+#undef AI_VALUE
 #define AI_VALUE(T,name) (std::string(name)=="current target"?currentGuid:masterGuid)
 '''+extract(movement_source,'bool FleeAction::Execute(')+'\n'+extract(movement_source,'bool RunAwayAction::Execute(')+r'''
 #undef AI_VALUE
@@ -252,6 +277,13 @@ class RunAwayAction:public MovementAction {public:using MovementAction::Movement
 test = r'''
 int checks=0,failures=0;
 void check(char const* label,bool ok){++checks;if(!ok){++failures;std::cout<<"FAIL "<<label<<std::endl;}}
+bool noDeeper(Player* bot,std::vector<Unit*> threats,std::vector<G3D::Vector3> const& path){
+ for(Unit* enemy:threats){float const start=std::hypot(bot->x-enemy->x,bot->y-enemy->y);
+  for(size_t i=1;i<path.size();++i)for(int sample=0;sample<=100;++sample){float t=float(sample)/100;
+   if(std::hypot(path[i-1].x+(path[i].x-path[i-1].x)*t-enemy->x,
+     path[i-1].y+(path[i].y-path[i-1].y)*t-enemy->y)+0.002f<start)return false;}}
+ return true;
+}
 struct Scene {
     Player bot; Unit enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
     Scene(){enemy.x=-5;enemy.guid=2;enemy.victim=&bot;other.x=20;other.guid=3;other.victim=&bot;bot.attackers={&enemy};
@@ -302,9 +334,9 @@ int main(){
     }
     {Scene s;Player tank;tank.tank=true;tank.x=-25;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       check("healer escape retains tank healing range",s.tick() && HealingPositionUsable(&s.bot,&tank,s.bot.motion.path.back()));}
-    {Scene s;Player tank;tank.tank=true;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+    {Scene s;Player tank;tank.tank=true;tank.x=-20;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       ai::partypos::los=false;check("healer does not escape into lost tank LOS",!s.tick() && !s.bot.interrupts);}
-    {Scene s;Player tank;tank.tank=true;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
+    {Scene s;Player tank;tank.tank=true;tank.x=-20;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       check("healer begins usable escape",s.tick());ai::partypos::los=false;
       check("healer revalidates tank LOS on existing escape",!s.tick() && s.bot.motion.stops==1);}
     {Scene s;s.bot.tank=true;s.bot.heal=true;check("tank excluded",!s.tick());}
@@ -343,9 +375,11 @@ int main(){
       s.enemy.victim=&s.other;check("stale escape does not stop another owner",!s.tick() && s.bot.motion.stops==0); }
     { Scene s;s.tick();s.state.map=9;check("map change discards old route bookkeeping",s.tick() && s.state.map==s.bot.map); }
     {Scene s;s.other.x=5;s.bot.attackers.insert(&s.other);check("opposed pursuers find side escape",s.tick());
-      check("multi-threat endpoint clears all pursuers",!s.bot.motion.path.empty() && ClearAt(&s.bot,{&s.enemy,&s.other},s.bot.motion.path.back()));}
+      check("multi-threat short step stays inside local bound without approaching either pursuer",
+        !s.bot.motion.path.empty() && std::hypot(s.bot.motion.path.back().x,s.bot.motion.path.back().y)<=8
+          && noDeeper(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
     {Scene s;s.other.x=12;s.bot.attackers.insert(&s.other);check("escape never moves toward another pursuer",s.tick());
-      check("whole path has no deeper melee intrusion",RouteClear(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
+      check("whole bounded short path has no deeper melee intrusion",noDeeper(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
     {Scene s;ai::pullback::detour=true;check("detour that first approaches attacker is rejected",!s.tick() && !s.bot.interrupts);}
     {Scene s;ai::pullback::empty=true;check("empty checked path rejected",!s.tick());}
     {Scene s;ai::partypos::terrain=false;check("invalid terrain rejected",!s.tick());}
@@ -423,6 +457,60 @@ int main(){
       s.bot.attackers.insert(&s.other);check("production legacy Flee preflight retains mixed pursuit",flee.Execute(normal));
       RunAwayAction kite(&s.ai);kite.masterGuid={s.enemy.guid};Event aggro{"has aggro"};
       check("legacy kite uses all pursuers when master/current source ignored",kite.Execute(aggro));}
+    {Scene s;Player nearTank,receivingTank;nearTank.tank=receivingTank.tank=true;nearTank.guid=10;receivingTank.guid=11;
+      nearTank.x=10;receivingTank.x=-20;Group group;GroupReference second{&receivingTank,nullptr};
+      group.first={&nearTank,&second};s.bot.group=&group;s.enemy.threat.values[&receivingTank]=1;
+      check("tank with actual pursuer threat outranks a nearer idle tank",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&receivingTank);
+      std::vector<G3D::Vector3> path;check("OT returns toward receiving tank even across the pursuing mob",
+        FleeManager::CalculatePursuitPath(&s.ai,&s.enemy,path) && path.back().x<0);
+      receivingTank.alive=false;check("dead receiving tank is excluded",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&nearTank);
+      receivingTank.alive=true;++receivingTank.instance;
+      check("same map different instance tank is excluded",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&nearTank);
+      receivingTank.instance=s.bot.instance;++receivingTank.map;
+      check("different map tank is excluded",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&nearTank);
+      receivingTank.map=s.bot.map;receivingTank.crowd=true;
+      check("controlled tank cannot be receiving anchor",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&nearTank);
+      receivingTank.crowd=false;s.enemy.threat.values.clear();receivingTank.victim=&s.enemy;
+      check("tank actively attacking pursuer also counts as receiving",ai::fleerules::ReceivingTank(&s.bot,&s.enemy)==&receivingTank);}
+    {Scene s;Player tank;tank.tank=true;tank.guid=10;tank.x=-20;Group group;group.first.member=&tank;s.bot.group=&group;
+      DynamicObject ground;ground.guid=30;ground.x=-16;ground.radius=8;ground.spell=27173;ground.caster=tank.GetObjectGuid();
+      s.ai.context.dynamicObjects={{30}};s.bot.worldMap.grounds[30]=&ground;s.bot.x=-10;s.enemy.x=-11;
+      check("real receiving tank Consecration uses native center and radius",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-16
+        && ai::fleerules::Bounds(&s.ai,&s.enemy).radius==8);
+      std::vector<G3D::Vector3> path;
+      check("already inside real Consecration holds instead of dragging farther",!FleeManager::CalculatePursuitPath(&s.ai,&s.enemy,path));
+      ground.duration=0;check("expired Consecration falls back to receiving tank",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-20);
+      ground.duration=1000;ground.caster={999};check("foreign friendly ground is not receiving tank Consecration",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-20);
+      ground.caster=tank.GetObjectGuid();ground.spell=999;check("unrelated ground spell is excluded",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-20);
+      ground.spell=27173;ground.instance=2;check("ground in another instance is excluded",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-20);
+      ground.instance=1;ground.x=10;check("old Consecration abandoned by tank is excluded",ai::fleerules::Bounds(&s.ai,&s.enemy).x==-20);}
+    {Scene s;bool bounded=true;std::vector<G3D::Vector3> path;
+      for(int tick=0;tick<250;++tick){s.enemy.x=s.bot.x-2;s.enemy.y=s.bot.y;
+        if(FleeManager::CalculatePursuitPath(&s.ai,&s.enemy,path)){
+          for(auto const& point:path)bounded=bounded && std::hypot(point.x,point.y)<=8.001f;
+          s.bot.x=path.back().x;s.bot.y=path.back().y;}
+        bounded=bounded && s.ai.context.movement.aiFleeOrigin.getX()==0 && s.ai.context.movement.aiFleeOrigin.getY()==0;}
+      check("250 chasing updates retain fixed eight-yard tankless origin including world zero",bounded);
+      ++s.bot.instance;s.bot.x=50;auto bounds=ai::fleerules::Bounds(&s.ai,&s.enemy);
+      check("new instance establishes its own local origin",bounds.x==50 && s.ai.context.movement.aiFleeInstance==s.bot.instance);
+      s.bot.combat=false;ai::fleerules::StopObsolete(&s.ai);
+      check("combat end clears local boundary even with no active flee spline",!s.ai.context.movement.aiFleeOriginSet);}
+    {Scene s;Player tank;tank.tank=true;tank.x=20;Group group;group.first.member=&tank;s.bot.group=&group;
+      std::vector<G3D::Vector3> path;bool approaches=true;float previous=20;
+      for(int tick=0;tick<30;++tick){s.enemy.x=s.bot.x-2;
+        if(FleeManager::CalculatePursuitPath(&s.ai,&s.enemy,path)){s.bot.x=path.back().x;s.bot.y=path.back().y;}
+        float now=std::hypot(s.bot.x-tank.x,s.bot.y-tank.y);approaches=approaches && now<=previous;previous=now;}
+      check("continuous OT reaches tank vicinity and does not drift away",approaches && previous<=5 && s.bot.x<=tank.x);}
+    {Scene s;FleeAction flee(&s.ai);flee.currentGuid={s.enemy.guid};Event panic{"panic"};
+      check("real automatic Flee entry calls bounded planner",flee.Execute(panic) && s.ai.context.movement.aiFleeOriginSet
+        && s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape));
+      s.bot.motion.movement.Commit(MovementOwner::Escape);++s.bot.spline.id;int const interruptions=s.bot.interrupts;
+      check("ground Escape owns existing automatic Flee without being stopped or interrupted",!flee.Execute(panic)
+        && s.bot.motion.OwnsBotMovement(MovementOwner::Escape) && s.bot.interrupts==interruptions && !s.bot.motion.stops);}
+    {Scene s;FleeAction flee(&s.ai);flee.currentGuid={s.enemy.guid};Event manual{"chat command"};Event mechanic{"val::boss mechanic"};
+      check("manual flee bypasses bounded pursuit branch",flee.Execute(manual) && !s.ai.context.movement.aiFleeOriginSet && !s.bot.motion.submissions);
+      check("script flee bypasses bounded pursuit branch",flee.Execute(mechanic) && !s.ai.context.movement.aiFleeOriginSet && !s.bot.motion.submissions);
+      s.ai.movable=false;Event panic{"panic"};check("native control prevents automatic bounded movement",!flee.Execute(panic) && !s.bot.motion.submissions);}
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; production controller and movement ownership, explicit world/navigation stubs\n";
     return failures?1:0;
 }
@@ -435,7 +523,9 @@ subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-g','-O0',
 result = subprocess.run([str(binary)],text=True,capture_output=True,timeout=30)
 (out/'result.log').write_text(result.stdout+result.stderr)
 (out/'manifest.json').write_text(json.dumps({'header_sha256':hashlib.sha256(header.read_bytes()).hexdigest(),
-    'limits':'World, role, movement/physics and navigation stubs; no live game, actual pathfinding or damage.'},indent=2))
+    'planner_sha256':hashlib.sha256((module/'playerbot/FleeManager.cpp').read_bytes()).hexdigest(),
+    'policy_sha256':hashlib.sha256((module/'playerbot/FleeTargetPolicy.h').read_bytes()).hexdigest(),
+    'limits':'Actual controller, bounded planner, target policy, automatic Flee branch and movement ownership; explicit world, role, physics, spell-chain and navigation stubs. No live game, actual pathfinding, DynamicObject lifecycle or damage.'},indent=2))
 print(result.stdout,end='')
 result.check_returncode()
 

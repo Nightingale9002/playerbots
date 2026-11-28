@@ -19,9 +19,17 @@
 #include "Combat/ThreatManager.h"
 #include "Spells/SpellMgr.h"
 #include "Spells/SpellAuras.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellTargets.h"
+#include "Server/DBCStores.h"
+#include "Globals/ObjectAccessor.h"
+#include "playerbot/SpellTargetAdmission.h"
+#include <map>
 #include <cmath>
 #include <limits>
 #include <set>
+#include <utility>
+#include <tuple>
 #include <vector>
 
 using namespace ai;
@@ -452,7 +460,272 @@ float AttackAction::DamageThreat(Player* bot, Unit* target, SpellEntry const* sp
     return ThreatCalcHelper::CalcThreat(bot, target, threat, false, school, nullptr, false);
 }
 
-bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
+namespace
+{
+    bool IsThreatDamageEffect(SpellEntry const* spell, uint32 e)
+    {
+        return spell->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE
+            || spell->Effect[e] == SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
+            || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+            || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE
+            || spell->Effect[e] == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
+            || spell->Effect[e] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
+            || spell->Effect[e] == SPELL_EFFECT_HEALTH_LEECH
+            || spell->Effect[e] == SPELL_EFFECT_POWER_BURN
+            || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
+            || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE_PERCENT
+            || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH
+            || spell->EffectApplyAuraName[e] == SPELL_AURA_POWER_BURN_MANA
+            || spell->EffectApplyAuraName[e] == SPELL_AURA_PROC_TRIGGER_DAMAGE;
+    }
+}
+
+bool AttackAction::IsDamageArea(SpellEntry const* spell)
+{
+    if (!spell) return false;
+    // The same spell can be reached once as a single target trigger and again
+    // through an area effect. Keep both states so traversal order cannot hide it.
+    std::vector<std::pair<SpellEntry const*, bool>> pending{{spell, false}};
+    std::set<std::pair<uint32, bool>> visited;
+    for (size_t i = 0; i < pending.size(); ++i)
+    {
+        SpellEntry const* current = pending[i].first;
+        bool const inheritedArea = pending[i].second;
+        if (!current || !visited.insert({current->Id, inheritedArea}).second) continue;
+        if (current->Id == dpsfsm::policy::kSeedLearnedSpell)
+            pending.push_back({sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell), false});
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            bool const area = inheritedArea || current->Effect[e] == SPELL_EFFECT_PERSISTENT_AREA_AURA
+                || IsAreaEffectTarget(SpellTarget(current->EffectImplicitTargetA[e]))
+                || IsAreaEffectTarget(SpellTarget(current->EffectImplicitTargetB[e]))
+                || current->EffectChainTarget[e] > 1;
+            if (area && IsThreatDamageEffect(current, e)) return true;
+            if (current->EffectTriggerSpell[e])
+                pending.push_back({sServerFacade.LookupSpellInfo(current->EffectTriggerSpell[e]), area});
+        }
+    }
+    return false;
+}
+
+namespace
+{
+    bool IsUtilityBlizzard(SpellEntry const* spell)
+    {
+        return spell && (spell->Id == 10 || spell->Id == 42208);
+    }
+
+    // Static rank data, not live DPS: average each dice range, finish every tick
+    // and follow deterministic triggers. Unknown damage cannot earn a HP share.
+    double CompleteAreaDamage(SpellEntry const* spell, std::set<uint32>& path)
+    {
+        double const invalid = std::numeric_limits<double>::quiet_NaN();
+        if (!spell || !path.insert(spell->Id).second) return invalid;
+        double damage = 0.0;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            bool const periodic = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH;
+            bool const periodicTrigger = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_TRIGGER_SPELL;
+            double repeats = 1.0;
+            if (periodic || periodicTrigger)
+            {
+                int32 const duration = GetSpellDuration(spell);
+                if (duration <= 0 || !spell->EffectAmplitude[e]) return invalid;
+                repeats = duration / spell->EffectAmplitude[e];
+                if (repeats < 1.0) return invalid;
+            }
+            if (IsThreatDamageEffect(spell, e))
+            {
+                // Weapon, percentage, mana-burn and proc damage need state not
+                // present in SpellEntry; leave those casts at the full HP budget.
+                if (!periodic && spell->Effect[e] != SPELL_EFFECT_SCHOOL_DAMAGE
+                    && spell->Effect[e] != SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
+                    && spell->Effect[e] != SPELL_EFFECT_HEALTH_LEECH) return invalid;
+                if (spell->EffectPointsPerComboPoint[e] != 0.0f) return invalid;
+                double const dice = spell->EffectDieSides[e] == 0 || spell->EffectDieSides[e] == 1
+                    ? double(spell->EffectBaseDice[e])
+                    : (double(spell->EffectBaseDice[e]) + spell->EffectDieSides[e]) / 2.0;
+                double const average = double(spell->EffectBasePoints[e]) + dice;
+                if (!std::isfinite(average) || average <= 0.0) return invalid;
+                damage += average * repeats;
+            }
+            if (spell->EffectTriggerSpell[e])
+            {
+                if (!periodicTrigger && spell->Effect[e] != SPELL_EFFECT_TRIGGER_SPELL) return invalid;
+                damage += CompleteAreaDamage(sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]), path) * repeats;
+            }
+        }
+        // The core Seed script selects this explosion; it is absent from the
+        // DBC trigger fields. Count one explosion, never a recursive seed chain.
+        if (sSpellMgr.GetFirstSpellInChain(spell->Id) == dpsfsm::policy::kSeedLearnedSpell)
+            damage += CompleteAreaDamage(sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell), path);
+        path.erase(spell->Id);
+        return damage;
+    }
+
+    bool AreaSpellContains(SpellEntry const* root, uint32 id)
+    {
+        std::vector<SpellEntry const*> pending{root};
+        std::set<uint32> visited;
+        for (size_t i = 0; i < pending.size(); ++i)
+        {
+            SpellEntry const* spell = pending[i];
+            if (!spell || !visited.insert(spell->Id).second) continue;
+            if (spell->Id == id) return true;
+            if (sSpellMgr.GetFirstSpellInChain(spell->Id) == dpsfsm::policy::kSeedLearnedSpell)
+                pending.push_back(sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell));
+            for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+                if (spell->EffectTriggerSpell[e])
+                    pending.push_back(sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]));
+        }
+        return false;
+    }
+}
+
+float AttackAction::AreaDamageWeight(SpellEntry const* spell)
+{
+    if (!spell || IsUtilityBlizzard(spell) || !IsDamageArea(spell)) return 0.0f;
+    std::set<uint32> path;
+    double const damage = CompleteAreaDamage(spell, path);
+    int32 const duration = GetSpellDuration(spell);
+    if (IsChanneledSpell(spell) && duration <= 0) return 0.0f;
+    uint32 const occupied = IsChanneledSpell(spell) ? uint32(duration) : GetSpellCastTime(spell, nullptr);
+    uint32 const time = std::max(occupied, spell->StartRecoveryTime);
+    if (!time || !std::isfinite(damage) || damage <= 0.0) return 0.0f;
+    double const weight = damage * IN_MILLISECONDS / time;
+    return weight <= std::numeric_limits<float>::max() ? float(weight) : 0.0f;
+}
+
+bool AttackAction::AreaCastCanHit(Player* caster, Unit* target, Spell* cast)
+{
+    if (!caster || !target || !cast || !cast->m_spellInfo || !caster->IsInWorld() || !caster->IsAlive()
+        || caster->IsBeingTeleported()
+        || (cast->getState() != SPELL_STATE_CASTING && cast->getState() != SPELL_STATE_CHANNELING)
+        || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(caster)
+        || !caster->CanAttack(target) || target->GetCombatManager().IsInEvadeMode()) return false;
+    SpellEntry const* root = cast->m_spellInfo;
+    if (IsUtilityBlizzard(root) || !IsDamageArea(root)) return false;
+    Unit* const primary = ObjectAccessor::GetUnit(*caster, cast->m_targets.getUnitTargetGuid());
+    bool const seed = sSpellMgr.GetFirstSpellInChain(root->Id) == dpsfsm::policy::kSeedLearnedSpell;
+    SpellEntry const* footprint = seed ? sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell) : root;
+    if (!footprint) return false;
+    float radius = 0.0f;
+    bool chain = false, source = false, destination = false;
+    std::vector<SpellEntry const*> pending{footprint};
+    std::set<uint32> visited;
+    bool affects = false;
+    for (size_t i = 0; i < pending.size(); ++i)
+    {
+        SpellEntry const* spell = pending[i];
+        if (!spell || !visited.insert(spell->Id).second) continue;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[e])));
+            chain |= spell->EffectChainTarget[e] > 1;
+            for (uint32 implicit : {spell->EffectImplicitTargetA[e], spell->EffectImplicitTargetB[e]})
+            {
+                source |= implicit == TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
+                destination |= implicit == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC
+                    || implicit == TARGET_ENUM_UNITS_ENEMY_AOE_AT_DYNOBJ_LOC
+                    || implicit == TARGET_LOCATION_CHANNEL_TARGET_DEST;
+            }
+            if (IsThreatDamageEffect(spell, e) && spelladmission::CanAffect(caster, spell, target)
+                && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(e), false)) affects = true;
+            if (spell->EffectTriggerSpell[e]) pending.push_back(sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]));
+        }
+    }
+    if (!affects) return false;
+    float x = caster->GetPositionX(), y = caster->GetPositionY(), z = caster->GetPositionZ();
+    if (seed || chain)
+    {
+        if (!primary || !primary->IsInMap(caster)) return false;
+        float range = GetSpellMaxRange(sSpellRangeStore.LookupEntry(root->rangeIndex));
+        caster->ApplySpellMod(root->Id, SPELLMOD_RANGE, range, false);
+        if (range <= 0.0f || !caster->IsWithinDistInMap(primary, range)
+            || !caster->IsWithinLOSInMap(primary, true)) return false;
+        x = primary->GetPositionX(); y = primary->GetPositionY(); z = primary->GetPositionZ();
+        if (chain) radius = SpellTargetMgr::GetJumpRadius(root->Id);
+    }
+    else if (destination && (cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION))
+        cast->m_targets.getDestination(x, y, z);
+    else if (destination || !source) return false; // Unknown anchor cannot reduce another bot's budget.
+    caster->ApplySpellMod(root->Id, SPELLMOD_RADIUS, radius, false);
+    return radius > 0.0f && std::isfinite(radius)
+        && std::sqrt(target->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + target->GetCombatReach()
+        && (chain ? primary->IsWithinLOSInMap(target, true)
+            : target->IsWithinLOS(x, y, z + caster->GetCollisionHeight(), true));
+}
+
+float AttackAction::AreaDamageShare(Player* bot, Unit* target, SpellEntry const* candidate)
+{
+    if (IsUtilityBlizzard(candidate)) return 0.0f;
+    if (!bot || !target || !candidate) return 1.0f;
+    // A triggered hit belongs to its own current root cast, rather than becoming
+    // another skill group beside the channel that generated it.
+    for (auto slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        if (Spell* cast = bot->GetCurrentSpell(slot))
+            if (cast->m_spellInfo && AreaSpellContains(cast->m_spellInfo, candidate->Id))
+            { candidate = cast->m_spellInfo; break; }
+    if (IsUtilityBlizzard(candidate)) return 0.0f;
+    float const ownWeight = AreaDamageWeight(candidate);
+    if (!(ownWeight > 0.0f)) return 1.0f;
+    struct SkillGroup { double weights = 0.0; unsigned count = 0; };
+    std::map<uint32, SkillGroup> groups;
+    uint32 const ownRoot = sSpellMgr.GetFirstSpellInChain(candidate->Id);
+    auto const add = [&](SpellEntry const* spell, float weight)
+    {
+        SkillGroup& group = groups[sSpellMgr.GetFirstSpellInChain(spell->Id)];
+        group.weights += weight; ++group.count;
+    };
+    add(candidate, ownWeight); // The proposal counts exactly once, including before casting starts.
+    SpellEntry const* const seedExplosion = sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell);
+    auto const seedCanHit = [&](Player* member)
+    {
+        if (!seedExplosion || !spelladmission::CanAffect(member, seedExplosion, target)) return false;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+            if (IsThreatDamageEffect(seedExplosion, e)
+                && !target->IsImmuneToSpellEffect(seedExplosion, SpellEffectIndex(e), false)) return true;
+        return false;
+    };
+    if (Group* party = bot->GetGroup())
+        for (GroupReference* ref = party->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsInWorld() || !member->IsAlive()
+                || member->IsBeingTeleported() || !member->IsInMap(target)
+                || PlayerbotAI::IsTank(member) || PlayerbotAI::IsHeal(member)) continue;
+            PlayerbotAI* ai = member->GetPlayerbotAI();
+            if (!ai || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) continue;
+            SpellEntry const* active = nullptr;
+            float weight = 0.0f;
+            for (auto slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = member->GetCurrentSpell(slot))
+                    if (AreaCastCanHit(member, target, cast) && (weight = AreaDamageWeight(cast->m_spellInfo)) > 0.0f)
+                    { active = cast->m_spellInfo; break; }
+            // A completed Seed cast remains a real contributor while its aura
+            // lives on this monster, without introducing reservations or intent.
+            if (!active)
+                for (auto const& item : target->GetSpellAuraHolderMap())
+                {
+                    SpellAuraHolder* aura = item.second;
+                    SpellEntry const* spell = aura->GetSpellProto();
+                    if (aura->GetCasterGuid() == member->GetObjectGuid()
+                        && sSpellMgr.GetFirstSpellInChain(spell->Id) == dpsfsm::policy::kSeedLearnedSpell
+                        && member->CanAttack(target) && spelladmission::CanAffect(member, spell, target) && seedCanHit(member)
+                        && (weight = AreaDamageWeight(spell)) > 0.0f)
+                    { active = spell; break; }
+                }
+            if (active) add(active, weight);
+        }
+    double total = 0.0;
+    for (auto const& item : groups) total += item.second.weights / item.second.count;
+    SkillGroup const& own = groups.at(ownRoot);
+    double const share = (own.weights / own.count) / total / own.count;
+    return float(share);
+}
+
+bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)
 {
     if (!ai || !bot || !target || !bot->IsInWorld() || !bot->IsAlive()
         || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot)
@@ -469,13 +742,15 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
     if (!health || !std::isfinite(tank) || !std::isfinite(mine)
         || tank <= 0.0f || mine < 0.0f || !(room > 0.0)) return false;
 
-    // DealDamage only adds damage threat on non-lethal hits. All future damage
-    // dealt while this creature remains alive therefore fits inside its current
-    // HP. HP already includes critical damage; do not multiply it by crit damage.
-    float damageBound = float(health);
-    if (double(damageBound) < double(health))
+    // AOE uses an expected share of remaining HP; ordinary damage retains the
+    // full HP bound. HP already includes critical damage, so do not multiply it
+    // by critical damage again. This allocation is not a strict no-OT proof.
+    double const assigned = double(health) * (damageSpell && IsDamageArea(damageSpell)
+        ? AreaDamageShare(bot, target, damageSpell) : 1.0f);
+    float damageBound = float(assigned);
+    if (double(damageBound) < assigned)
         damageBound = std::nextafter(damageBound, std::numeric_limits<float>::infinity());
-    float largest = DamageThreat(bot, target, nullptr, damageBound); // actual white-hit modifiers
+    float largest = damageSpell ? 0.0f : DamageThreat(bot, target, nullptr, damageBound);
     auto const fits = [&](float threat)
     {
         return std::isfinite(threat) && threat >= 0.0f && double(threat) <= room;
@@ -492,15 +767,19 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
         }
 
     std::vector<uint32> pending;
-    for (auto const& learned : bot->GetSpellMap())
-        if (learned.second.state != PLAYERSPELL_REMOVED && !learned.second.disabled)
-            pending.push_back(learned.first);
+    if (damageSpell)
+        pending.push_back(damageSpell->Id);
+    else
+        for (auto const& learned : bot->GetSpellMap())
+            if (learned.second.state != PLAYERSPELL_REMOVED && !learned.second.disabled)
+                pending.push_back(learned.first);
     std::set<uint32> visited;
     for (size_t i = 0; i < pending.size(); ++i)
     {
         uint32 const id = pending[i];
         if (!visited.insert(id).second) continue;
-        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        SpellEntry const* spell = damageSpell && id == damageSpell->Id
+            ? damageSpell : sServerFacade.LookupSpellInfo(id);
         if (!spell) return false;
         // Seed's explosion is selected by its core script, not EffectTriggerSpell.
         if (id == dpsfsm::policy::kSeedLearnedSpell)
@@ -512,23 +791,13 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
             if (spell->EffectTriggerSpell[e]) pending.push_back(spell->EffectTriggerSpell[e]);
             extraThreatEffect |= spell->Effect[e] == SPELL_EFFECT_THREAT
                 || spell->Effect[e] == SPELL_EFFECT_THREAT_ALL;
-            damage |= spell->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE
-                || spell->Effect[e] == SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
-                || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
-                || spell->Effect[e] == SPELL_EFFECT_WEAPON_DAMAGE
-                || spell->Effect[e] == SPELL_EFFECT_NORMALIZED_WEAPON_DMG
-                || spell->Effect[e] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE
-                || spell->Effect[e] == SPELL_EFFECT_HEALTH_LEECH
-                || spell->Effect[e] == SPELL_EFFECT_POWER_BURN
-                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
-                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE_PERCENT
-                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH
-                || spell->EffectApplyAuraName[e] == SPELL_AURA_POWER_BURN_MANA
-                || spell->EffectApplyAuraName[e] == SPELL_AURA_PROC_TRIGGER_DAMAGE;
+            damage |= IsThreatDamageEffect(spell, e);
         }
-        if (!damage) continue;
+        // A trigger-only parent can still add fixed threat before its child hits.
         SpellThreatEntry const* extra = sSpellMgr.GetSpellThreatEntry(id);
-        if (extraThreatEffect || (extra && (extra->threat || extra->ap_bonus != 0.0f))) return false;
+        if ((damage || damageSpell)
+            && (extraThreatEffect || (extra && (extra->threat || extra->ap_bonus != 0.0f)))) return false;
+        if (!damage) continue;
         if (spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)) continue;
 
         float offset = 0.0f;
@@ -546,6 +815,13 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
+    return WaitingForTankThreat(ai, bot, target, nullptr);
+}
+
+bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)
+{
+    // Rank one Blizzard and its damage trigger are the explicit utility casts.
+    if (damageSpell && (damageSpell->Id == 10 || damageSpell->Id == 42208)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target))
         return false;
 
@@ -618,10 +894,24 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         // Both also require self+absLead < tank, with equality held.
         bool const ordinaryHold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
             || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, 100.0f);
-        bool const hold = ordinaryHold && !CanFinishWithinTankThreat(ai, bot, target);
+        bool const finishAllowed = ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
+            IsDamageArea(damageSpell) ? damageSpell : nullptr);
+        bool const hold = ordinaryHold && !finishAllowed;
         dungeonroute::BotState& state=dungeonroute::StateOf(bot);
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
+        if (finishAllowed && IsDamageArea(damageSpell) && PlayerbotAI::PullAdmissionTraceEnabled())
+        {
+            static thread_local std::map<std::tuple<uint32, uint32, uint32>, uint32> logged;
+            uint32& previous = logged[std::make_tuple(bot->GetGUIDLow(), damageSpell->Id, target->GetGUIDLow())];
+            if (!previous || WorldTimer::getMSTimeDiff(previous, now ? now : 1) >= 1000)
+            {
+                previous = now ? now : 1;
+                sLog.outError("[AOE-HP-ALLOW] bot=%u spell=%u target=%u entry=%u hp=%u share=%.6f tank=%.3f self=%.3f room=%.3f",
+                    bot->GetGUIDLow(), damageSpell->Id, target->GetGUIDLow(), target->GetEntry(), target->GetHealth(),
+                    AreaDamageShare(bot, target, damageSpell), tankThreat, selfThreat, double(tankThreat) - selfThreat);
+            }
+        }
         bool const audit=std::getenv("BOT_KARA_AUDIT")!=nullptr;
         if((hold || audit) && (!state.threatLogAt
             || WorldTimer::getMSTimeDiff(state.threatLogAt,now?now:1)>=(audit?1000u:30000u)))

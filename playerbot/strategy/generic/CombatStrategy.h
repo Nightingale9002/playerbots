@@ -1,6 +1,9 @@
 #pragma once
 #include "playerbot/strategy/Strategy.h"
 
+struct SpellEntry;
+class Unit;
+
 namespace ai
 {
     // TO DO: Remove this class when no more dependencies
@@ -217,6 +220,7 @@ namespace ai
         std::string getName() override { return "wait for attack"; }
 
         static bool ShouldWait(PlayerbotAI* ai);
+        static bool ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSpell, Unit* areaTarget, bool checkThreat = true);
         static uint8 GetWaitTime(PlayerbotAI* ai);
         // [threat 2026-10-16 站长口径] 等坦克时"保持的安全距离"改为独立配置（默认 15 码），
         // 不再借用 fleeDistance（那是逃跑距离，改动会连带影响逃跑行为）。

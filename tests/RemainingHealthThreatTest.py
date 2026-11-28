@@ -4,6 +4,9 @@
 The fixture supplies explicit world/spell data. It is not a game encounter test.
 """
 import argparse
+import csv
+import re
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,6 +23,75 @@ def extract(source, signature):
     return source[begin:end]
 
 
+def area_data(core):
+    """Use repository spell_template rows and local DBC stores, never invented weights."""
+    source = (core / 'sql/base/dbc/original_data/Spell.sql').read_text(encoding='utf-8')
+    columns = re.findall(r'^  `([^`]+)`', source, re.M)
+    wanted = {10, 6141, 27085, 5740, 27022, 16914, 27012, 27243, 27285}
+    all_rows = {}
+    for match in re.finditer(r'\((\d+),', source):
+        spell_id = int(match[1])
+        begin, cursor, quoted, escaped = match.start() + 1, match.end(), False, False
+        while cursor < len(source):
+            char = source[cursor]
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == "'":
+                quoted = not quoted
+            elif char == ')' and not quoted:
+                break
+            cursor += 1
+        row = next(csv.reader([source[begin:cursor]], delimiter=',', quotechar="'", escapechar='\\'))
+        if len(row) == len(columns):
+            all_rows[spell_id] = dict(zip(columns, row))
+    pending = list(wanted)
+    for spell_id in pending:
+        row = all_rows[spell_id]
+        for effect in range(1, 4):
+            child = int(row[f'EffectTriggerSpell{effect}'])
+            if child and child not in wanted:
+                wanted.add(child)
+                pending.append(child)
+    code = ['void LoadAreaData() {']
+    arrays = ['Effect', 'EffectApplyAuraName', 'EffectTriggerSpell', 'EffectImplicitTargetA',
+              'EffectImplicitTargetB', 'EffectChainTarget', 'EffectBasePoints', 'EffectBaseDice',
+              'EffectDieSides', 'EffectAmplitude', 'EffectRadiusIndex', 'EffectPointsPerComboPoint']
+    for spell_id in sorted(wanted):
+        row = all_rows[spell_id]
+        code += [f'{{ SpellEntry s; s.Id={spell_id};']
+        for name in ['DurationIndex', 'CastingTimeIndex', 'StartRecoveryTime', 'rangeIndex', 'AttributesEx']:
+            # SQL uses RangeIndex; the core member is rangeIndex.
+            key = 'RangeIndex' if name == 'rangeIndex' else name
+            code.append(f's.{name}={row[key]};')
+        for name in arrays:
+            for index in range(3):
+                code.append(f's.{name}[{index}]={row[f"{name}{index+1}"]};')
+        code.append(f'spells[{spell_id}]=s; }}')
+    dbc = core.parent / 'x64_Debug/dbc'
+    for name, target, field, floating in [('SpellDuration', 'durations', 1, False),
+                                        ('SpellCastTimes', 'castTimes', 1, False),
+                                        ('SpellRadius', 'sSpellRadiusStore.data', 1, True),
+                                        ('SpellRange', 'sSpellRangeStore.data', 2, True)]:
+        data = (dbc / f'{name}.dbc').read_bytes()
+        assert data[:4] == b'WDBC'
+        count, fields, size, _ = struct.unpack_from('<4I', data, 4)
+        assert fields * 4 == size
+        for index in range(count):
+            offset = 20 + index * size
+            identity = struct.unpack_from('<I', data, offset)[0]
+            value = struct.unpack_from('<f' if floating else '<i', data, offset + 4 * field)[0]
+            literal = repr(value) + 'f' if floating else str(value)
+            code.append(f'{target}[{identity}]={{{literal}}};' if floating else f'{target}[{identity}]={literal};')
+    chain = (core / 'sql/base/mangos.sql').read_text(encoding='utf-8')
+    section = chain.split('INSERT INTO `spell_chain` VALUES', 1)[1].split(';', 1)[0]
+    for match in re.finditer(r'\((\d+),(\d+),(\d+),', section):
+        if int(match[1]) in wanted:
+            code.append(f'sSpellMgr.roots[{match[1]}]={match[3]};')
+    code.append('}')
+    return '\n'.join(code)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
@@ -30,12 +102,28 @@ def main():
     manager = (core / 'src/game/Combat/ThreatManager.cpp').read_text(encoding='utf-8-sig')
     unit = (core / 'src/game/Entities/Unit.cpp').read_text(encoding='utf-8-sig')
     player = (core / 'src/game/Entities/Player.h').read_text(encoding='utf-8-sig')
+    spell_manager = (core / 'src/game/Spells/SpellMgr.h').read_text(encoding='utf-8-sig')
+    targets = (core / 'src/game/Spells/SpellTargetDefines.h').read_text(encoding='utf-8-sig')
+    policy = (module / 'playerbot/strategy/DpsFsmPolicy.h').read_text(encoding='utf-8-sig')
     fixture = (module / 'tests/RemainingHealthThreatTest.in.cpp').read_text(encoding='utf-8')
-    generated = fixture.replace('// ACTUAL_SPELL_MOD', extract(player, 'template <class T> void Player::ApplySpellMod('))
+    generated = fixture.replace('// ACTUAL_AREA_DATA', area_data(core))
+    spell_header = (core / 'src/game/Spells/Spell.h').read_text(encoding='utf-8-sig')
+    generated = generated.replace('// ACTUAL_SPELL_STATE', extract(spell_header, 'enum SpellState\n') + ';')
+    generated = generated.replace('// ACTUAL_SPELL_MOD', extract(player, 'template <class T> void Player::ApplySpellMod('))
     generated = generated.replace('// ACTUAL_TOTAL_MODIFIER', extract(unit, 'float Unit::ApplyTotalThreatModifier('))
     generated = generated.replace('// ACTUAL_THREAT_CALC', extract(manager, 'float ThreatCalcHelper::CalcThreat('))
     generated = generated.replace('// ACTUAL_DAMAGE_THREAT', extract(attack, 'float AttackAction::DamageThreat('))
+    generated = generated.replace('// ACTUAL_SPELL_TARGETS', extract(targets, 'enum SpellTarget\n') + ';')
+    generated = generated.replace('// ACTUAL_AREA_TARGET', extract(spell_manager, 'inline bool IsAreaEffectTarget('))
+    generated = generated.replace('// ACTUAL_THREAT_POLICY', extract(policy, 'inline bool TankThreatHolds('))
+    generated = generated.replace('// ACTUAL_DAMAGE_EFFECT', extract(attack, 'bool IsThreatDamageEffect('))
+    generated = generated.replace('// ACTUAL_DAMAGE_AREA', extract(attack, 'bool AttackAction::IsDamageArea('))
+    share_source = attack[attack.index('namespace\n{\n    bool IsUtilityBlizzard('):attack.index('bool AttackAction::CanFinishWithinTankThreat(')]
+    generated = generated.replace('// ACTUAL_AREA_SHARE', share_source)
     generated = generated.replace('// ACTUAL_TAIL_WINDOW', extract(attack, 'bool AttackAction::CanFinishWithinTankThreat('))
+    generated = generated.replace('// ACTUAL_CONTROL_THREAT', extract(attack, 'bool AttackAction::ShouldControlThreat('))
+    generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
+    generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)'))
     with tempfile.TemporaryDirectory(prefix='remaining-health-threat-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)

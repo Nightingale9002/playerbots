@@ -25,6 +25,9 @@ namespace ai
             nextTeleport = other.nextTeleport;
             aiFleeSpline = other.aiFleeSpline;
             aiFleeTarget = other.aiFleeTarget;
+            aiFleeOrigin = other.aiFleeOrigin;
+            aiFleeInstance = other.aiFleeInstance;
+            aiFleeOriginSet = other.aiFleeOriginSet;
             hazardEscapeSpline = other.hazardEscapeSpline;
             hazardEscapeAuraSource = other.hazardEscapeAuraSource;
             hazardEscapeAuraSpell = other.hazardEscapeAuraSpell;
@@ -41,6 +44,9 @@ namespace ai
             lastFlee = 0;
             aiFleeSpline = 0;
             aiFleeTarget.Clear();
+            aiFleeOrigin = WorldPosition();
+            aiFleeInstance = 0;
+            aiFleeOriginSet = false;
             lastMoveShort = WorldPosition();
             nextTeleport = 0;
             hazardEscapeSpline = 0;
@@ -66,6 +72,11 @@ namespace ai
         time_t lastFlee;
         uint32 aiFleeSpline;
         ObjectGuid aiFleeTarget;
+        // A tankless automatic escape keeps its first combat origin. Recentring
+        // on each new destination or pursuing enemy would recreate endless kiting.
+        WorldPosition aiFleeOrigin;
+        uint32 aiFleeInstance;
+        bool aiFleeOriginSet;
         TravelPath lastPath;
         WorldPosition lastMoveShort;
         time_t nextTeleport;

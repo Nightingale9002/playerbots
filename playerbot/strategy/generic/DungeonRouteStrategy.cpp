@@ -4,6 +4,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "DungeonRouteStrategy.h"
+#include "playerbot/strategy/TankSplit.h"
 
 using namespace ai;
 
@@ -70,8 +71,7 @@ using namespace dungeonroute;
 
 bool dungeonroute::ZulAmanGauntletActive(Player* bot)
 {
-    auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
-    return instance && instance->IsAkilzonGauntletSpawning();
+    return akilzon::GauntletActive(bot);
 }
 
 namespace
@@ -248,7 +248,9 @@ bool DungeonRouteStrategy::TickGauntletMovement(PlayerbotAI* ai)
         Unit* victim = enemy->GetVictim();
         auto* owner = dynamic_cast<Player*>(victim);
         if (owner && std::find(members.begin(), members.end(), owner) != members.end()
-            && PlayerbotAI::IsTank(owner) && enemy->getThreatManager().getThreat(owner) > 0.0f)
+            && PlayerbotAI::IsTank(owner)
+            && (zulAman ? tanksplit::HasSecuredMob(*enemy, *owner, tanksplit::ThreatLead(*enemy, *owner))
+                : enemy->getThreatManager().getThreat(owner) > 0.0f))
             continue;
         pickup = true;
         if (!zulAman || !tank) continue;
@@ -264,7 +266,9 @@ bool DungeonRouteStrategy::TickGauntletMovement(PlayerbotAI* ai)
         }
     }
 
-    if (recovery && PickUpGauntletEnemy(ai, recovery))
+    // ZA pickups belong to the tank FSM; movement must not repeatedly spend
+    // its ticks on taunts instead of the actual threat rotation.
+    if (!zulAman && recovery && PickUpGauntletEnemy(ai, recovery))
     {
         release();
         return true;

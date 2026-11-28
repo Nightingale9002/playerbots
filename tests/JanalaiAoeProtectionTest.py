@@ -84,9 +84,10 @@ def main():
     area = extract(dps, '    bool FsmAreaCanAffect(')
     require('damage_gate_keeps_control_and_defensive_exemptions',
             re.search(r'if\s*\(damage\s*&&\s*!defensive\s*&&\s*enemy == primary\s*&&\s*!JanalaiDamageReady\(', area))
-    require('ordinary_collateral_threat_cannot_veto_area',
-            re.search(r'\(enemy == primary \|\| AttackAction::UsesRankedTankCeiling\(enemy, bot\)\)\s*'
-                      r'&& AttackAction::WaitingForTankThreat\(ai, bot, enemy\)', area))
+    require('ordinary_collateral_uses_half_footprint_budget',
+            'if (threatTargets && threatPassed * 2 < threatTargets)' in area and
+            'if (held && (AttackAction::UsesRankedTankCeiling(enemy, bot)' in area and
+            'creaturecombat::GetThreatRule(enemy->GetMapId(), enemy->GetEntry()).Enabled()' in area)
     require('area_keeps_target_cc_and_native_footprint_guards', all(token in area for token in (
         'PossibleAttackTargetsValue::AllowsTarget(enemy, bot)',
         'enemy->HasBreakableByDamageCrowdControlAura()',
@@ -102,27 +103,20 @@ def main():
     require('area_primary_uses_jump_target_or_current_victim',
             'Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();' in area)
     seed_safety = extract(dps, '    bool WarlockSeedThreatSafe(')
-    require('seed_collection_and_wait_only_check_primary',
+    require('seed_collection_checks_primary_without_ordinary_primary_veto',
             '!JanalaiDamageReady(s.bot, primary)' in seed_safety and
-            'AttackAction::WaitingForTankThreat(ai, s.bot, primary)' in seed_safety and
+            'AttackAction::WaitingForTankThreat(ai, s.bot, primary)' not in seed_safety and
             'JanalaiDamageReady(s.bot, u)' not in seed_safety)
-    require('seed_ordinary_collateral_skips_budget',
-            re.search(r'if\s*\(\(victim != primary && !rankedTankCeiling\)\s*'
-                      r'\|\| !AttackAction::ShouldControlThreat\(ai, s.bot, victim\)\) continue;', seed_safety))
-    require('seed_uses_shared_finish_budget',
-            'AttackAction::CanFinishWithinTankThreat(ai, s.bot, victim)' in seed_safety)
-    require('seed_chain_damage_capped_at_current_health',
-            re.search(r'float const damageBound = std::min\(float\(victim->GetHealth\(\)\),\s*'
-                      r'float\(damage\) \* critMultiplier \* float\(explosions\)\);', seed_safety))
-    require('seed_converts_capped_damage_through_shared_native_threat',
-            'AttackAction::DamageThreat(s.bot, victim, explosion, damageBound, true)' in seed_safety)
+    require('seed_uses_half_actual_blast_budget',
+            'passed * 2 >= blast.size()' in seed_safety and
+            'AttackAction::WaitingForTankThreat(ai, s.bot, victim, seedSpell)' in seed_safety)
     require('seed_preserves_ranked_tank_budget',
-            'AttackAction::UsesRankedTankCeiling(victim, s.bot)' in seed_safety and
-            'ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u)' in seed_safety)
+            'if (held && (AttackAction::UsesRankedTankCeiling(victim, s.bot)' in seed_safety and
+            'creaturecombat::GetThreatRule(victim->GetMapId(), victim->GetEntry()).Enabled()' in seed_safety)
     require('seed_keeps_native_blast_geometry_and_eligibility', all(token in seed_safety for token in (
         'ai::spelladmission::CanAffect(s.bot, explosion, u)',
         'ai::dpsfsm::policy::WithinRadius(dx, dy, dz, blastRadius)',
-        'targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(victim))',
+        'PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)',
     )))
     seed = extract(dps, '    static bool TryJanalaiSeed(')
     require('seed_cast_uses_selected_center', 'JanalaiSeedTarget(ai, m)' in seed and
@@ -138,9 +132,10 @@ def main():
     require('seed_selector_requires_fixed_eight_yard_pickup', '!janalai::AtPickupPoint(bot, center, 8.0f)' in selector)
     require('seed_selector_keeps_target_eligibility',
             '!PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)' in selector)
-    require('seed_selector_keeps_collection_and_threat_admission',
+    require('seed_selector_keeps_collection_and_uses_full_blast_admission',
             '!JanalaiDamageReady(bot, center)' in selector and
-            'AttackAction::WaitingForTankThreat(ai, bot, center)' in selector)
+            'AttackAction::WaitingForTankThreat(ai, bot, center)' not in selector and
+            'WarlockSeedThreatSafe(ai, m, seed)' in selector)
     require('seed_selector_keeps_native_footprint_count',
             'add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius' in selector and
             'ai::spelladmission::CanAffect(bot, explosion, add)' in selector)

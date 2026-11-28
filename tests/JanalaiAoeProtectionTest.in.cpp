@@ -18,6 +18,7 @@ enum { CLASS_PALADIN=2, CLASS_HUNTER=3, CLASS_MAGE=8, CLASS_WARLOCK=9,
        SPELL_SCHOOL_MASK_NORMAL=1, SPELL_AURA_MOD_DECREASE_SPEED=33,
        DIST_CALC_NONE=0, EFFECT_INDEX_0=0, SPELLMOD_RADIUS=0 };
 struct Player;
+struct PlayerbotAI;
 struct Creature;
 struct Group {};
 struct InstanceData { virtual ~InstanceData() = default; };
@@ -89,6 +90,7 @@ struct Player : Unit
 {
     uint32 classId=CLASS_PALADIN;
     Group* group=nullptr;
+    PlayerbotAI* ai=nullptr;PlayerbotAI* GetPlayerbotAI(){return ai;}
     bool tank=false, ready=true, casting=false;
     std::set<uint32> overrides, learned{10};
     bool IsPlayer() const override { return true; }
@@ -126,7 +128,7 @@ struct PlayerbotAI
     float castX=0, castY=0, castZ=0;
     unsigned casts=0;
     static unsigned records;
-    explicit PlayerbotAI(Player* player) : bot(player) {}
+    explicit PlayerbotAI(Player* player) : bot(player) {player->ai=this;}
     static bool IsTank(Player* player) { return player->tank; }
     static void RecordSpellCast(ObjectGuid, uint32) { ++records; }
     Player* GetBot() { return bot; }
@@ -172,6 +174,10 @@ struct Tanks { Player* main=nullptr; Player* adds=nullptr; };
 Tanks fixtureTanks;
 Tanks AssignTanks(Player*) { return fixtureTanks; }
 // @TACTICS@
+}
+namespace ai {
+struct AttackAction {static bool IsDamageArea(SpellEntry const*){return true;}};
+struct WaitForAttackStrategy {static bool ShouldWait(PlayerbotAI*,SpellEntry const*,Unit*,bool){return false;}};
 }
 namespace ai::dpsfsm
 {

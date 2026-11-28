@@ -1,6 +1,8 @@
 #pragma once
 
 #include "WorldPosition.h"
+#include "G3D/Vector3.h"
+#include <vector>
 
 class Player;
 
@@ -43,6 +45,8 @@ namespace ai
 		}
 
 	public:
+            // Existing automatic-flee callers execute this exact checked path.
+            static bool CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vector<G3D::Vector3>& path);
 		bool CalculateDestination(float* rx, float* ry, float* rz);
         bool isUseful();
 

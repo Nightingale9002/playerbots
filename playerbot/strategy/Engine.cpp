@@ -1406,10 +1406,12 @@ bool Engine::TryBossMechanicAction(bool minimal)
             {
                 CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
                 SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
+                Unit* const threatTarget = actionTarget && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
+                    ? actionTarget : ai->GetBot()->GetVictim();
                 if ((!spell || !IsPositiveSpell(spell))
-                    && AttackAction::WaitingForTankThreat(ai, ai->GetBot(),
-                        actionTarget && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
-                            ? actionTarget : ai->GetBot()->GetVictim()))
+                    && (AttackAction::IsDamageArea(spell)
+                        ? !dpsfsm::CanStartDamageArea(ai->GetBot(), spell, threatTarget)
+                        : AttackAction::WaitingForTankThreat(ai, ai->GetBot(), threatTarget, spell)))
                     return false;
             }
             action->setRelevance(candidate.relevance);

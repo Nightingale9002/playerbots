@@ -20,6 +20,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/strategy/generic/CombatStrategy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -443,6 +444,7 @@ namespace
         // [2026-11-08] 种子爆炸仇恨预算的诊断节流（30 秒 / 60 秒各一条，不按 tick 刷）。
         uint32 wlSeedThreatLogAt = 0;
         uint32 wlSeedRadiusLogAt = 0;
+        ObjectGuid wlSeedTarget;
         // [2026-11-01 实测修正] 诅咒位的重放保护：放出去但读不到目标 debuff 时累计次数，
         //   连续 2 次仍读不到就退避 30 秒（实测一轮 18 次诅咒空转、dps 205、dots 恒 0）。
         int wlCurseTries = 0;
@@ -1647,7 +1649,19 @@ namespace
         return control;
     }
 
-    static bool SuspendUnitOffense(Unit* u)
+    static bool AdmittedAreaCast(Player* bot, Spell* cast, Unit* target)
+    {
+        if (!cast || !AttackAction::IsDamageArea(cast->m_spellInfo)) return false;
+        if (cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
+        {
+            float x, y, z;
+            cast->m_targets.getDestination(x, y, z);
+            return ai::dpsfsm::CanStartDamageArea(bot, cast->m_spellInfo, x, y, z);
+        }
+        return ai::dpsfsm::CanStartDamageArea(bot, cast->m_spellInfo, target);
+    }
+
+    static bool SuspendUnitOffense(Unit* u, bool threatOnly = false)
     {
         if (!u || !u->IsAlive())
             return false;
@@ -1683,6 +1697,10 @@ namespace
                 continue;                       // Preserve friendly heals, buffs and channels.
             if (IsNonDamagingControl(cur->m_spellInfo))
                 continue;                       // Let admitted CC finish across threat-hold ticks.
+            // Only a threat hold may preserve an admitted area cast. Mechanic,
+            // rescue and target-loss suspension must still interrupt it.
+            if (threatOnly && u->GetTypeId() == TYPEID_PLAYER
+                && AdmittedAreaCast(static_cast<Player*>(u), cur, castTarget)) continue;
             u->InterruptNonMeleeSpells(false, cur->m_spellInfo->Id);
             did = true;
         }
@@ -3061,6 +3079,7 @@ namespace
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
         Cell::VisitAllObjects(bot, searcher, scan);
         unsigned hits = 0;
+        unsigned threatTargets = 0, threatPassed = 0;
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
@@ -3095,16 +3114,25 @@ namespace
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
                 if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
-                // Ordinary collateral threat may briefly change victims. Only
-                // the primary target and explicit tank ceilings can hold AOE.
-                if (!scenario && !defensive && (enemy == primary || AttackAction::UsesRankedTankCeiling(enemy, bot))
-                    && AttackAction::WaitingForTankThreat(ai, bot, enemy)) return reject(3, enemy);
+                if (!scenario && !defensive)
+                {
+                    bool const held = !ai::akilzon::ProtectedGauntletAoe(bot, enemy)
+                        && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
+                    // Explicit mechanic ceilings retain their own hard limit.
+                    if (held && (AttackAction::UsesRankedTankCeiling(enemy, bot)
+                        || creaturecombat::GetThreatRule(enemy->GetMapId(), enemy->GetEntry()).Enabled())) return reject(3, enemy);
+                    ++threatTargets;
+                    if (!held) ++threatPassed;
+                }
                 if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                     ++hits;
             }
         if (!checkPack) return hits > 0;
+        // At least half the actual valid footprint must fit the shared budget.
+        // The remaining ordinary targets may briefly change victims.
+        if (threatTargets && threatPassed * 2 < threatTargets) return reject(3);
         // Protection uses Consecration for single-target threat as well. Keep
         // the full footprint scan above: CC and target guards still apply.
         bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
@@ -6280,7 +6308,7 @@ namespace ai
 
     // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + 输出读条，保留目标与纯控制。
     //   实现在本文件前半段（匿名 namespace）的 `SuspendUnitOffense()`；这里只负责"本体 + 宠物"。
-    bool SuspendOffense(Player* bot)
+    bool SuspendOffense(Player* bot, bool threatOnly)
     {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             return false;
@@ -6308,7 +6336,7 @@ namespace ai
             }
         }
 
-        bool did = SuspendUnitOffense(bot);
+        bool did = SuspendUnitOffense(bot, threatOnly);
         if (pet)
             did = SuspendUnitOffense(pet) || did;
         return did;
@@ -6640,11 +6668,9 @@ namespace ai
                 // [2026-10-31 站长口径] 群伤也不能让宠物闲着：掉队/换目标就重新下令（每 tick 检查，
                 //   10 秒一条 [DPSFSM-PET] 状态日志）
                 CommandPetAttack(s);
-                // 动作表：**魔爆术（近身、仇恨安全）→ 冰锥（近身且仇恨 Open）→ 暴风雪（可选）→ 冰枪/寒冰箭**。
+                // 动作表：魔爆术 → 冰锥 → 暴风雪 → 冰枪/寒冰箭；AOE逐个走共享仇恨准入。
                 //   暴风雪用于远程群伤或减速；伤害用最高已学等级，低等级仅用于实际减速职责。
                 //   不把全程低级引导当作伤害循环。
-                // [2026-10-31 站长口径] 冰锥=高威胁牌，**只在 Open 档用**；Throttle/Wait 时改用
-                //   魔爆术/暴风雪这类低威胁群伤 —— 仇恨没拉开时把冰锥砸下去，等于替坦克把怪拉过来。
                 bool const threatOpen = (threat == ThreatLevel::Open);
                 bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
                 bool const wantBlizzard = AoeWantBlizzard(ai, m, s);
@@ -6663,8 +6689,8 @@ namespace ai
                 // 主力：魔爆术（近身群伤，仇恨安全）
                 if (inMelee && TryCast(ai, m, s, "arcane explosion", nullptr))
                     return ai::dpsfsm::TickResult::Acted;
-                // 冰锥：只在近身**且仇恨 Open**时用（Throttle/Wait 时容易抢坦的仇恨）
-                if (inMelee && threatOpen && CastFirst(ai, m, s, { "cone of cold" }))
+                // Each AOE candidate uses its own shared threat/remaining-HP admission.
+                if (inMelee && CastFirst(ai, m, s, { "cone of cold" }))
                     return ai::dpsfsm::TickResult::Acted;
                 // Damage uses the highest learned Blizzard; rank 1 is reserved for actual slowing duty.
                 if (wantBlizzard && blizzardId
@@ -8803,8 +8829,8 @@ namespace ai
     // [2026-11-28] Supersedes the whole-footprint maximum-chain threat gate.
     // Ordinary collateral threat can briefly change victims; the primary still
     // waits for tank pickup. Known tank-ceiling mechanics remain checked.
-    // Seed geometry/damage comes from 27285 and the core. Cap possible chain
-    // damage at the living victim's current HP before converting it to threat.
+    // Seed geometry comes from 27285; its shared remaining-HP budget uses the
+    // same spell-aware threat admission as other damage AOE.
     bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m || !s.bot || !s.target || !s.target->IsAlive())
@@ -8813,8 +8839,9 @@ namespace ai
         uint32 const learnedSeedId = SpellId(ai, s.bot, m, "seed of corruption", false);
         if (!learnedSeedId || s.target->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid()))
             return false;
+        SpellEntry const* seedSpell = sServerFacade.LookupSpellInfo(learnedSeedId);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
-        if (!explosion)
+        if (!seedSpell || !explosion)
         {
             uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             if (!m->wlSeedRadiusLogAt || WorldTimer::getMSTimeDiff(m->wlSeedRadiusLogAt, nowSafe) >= 60000)
@@ -8862,21 +8889,8 @@ namespace ai
             return false;
         }
 
-        // 暴击上界：法术默认 1.5x，毁灭的 Ruin 等天赋会提高；预算按"每一发都暴击"取上界。
-        float critMultiplier = s.bot->GetCritMultiplier(GetSpellSchoolMask(explosion), 0, explosion, false);
-        if (!(critMultiplier >= 1.0f))
-            critMultiplier = 1.0f;
-        float const ratio = float(TP(m, "threat_target_ratio", 0.95));
-        // 伤害取**最大掷骰**（保守上界）：核心落地值是 `简单值 + urand(0, EffectDieSides-1)`。
-        int32 baseDamage = explosion->CalculateSimpleValue(effect);
-        if (explosion->EffectDieSides[effect] > 0)
-            baseDamage += explosion->EffectDieSides[effect] - 1;
-        if (baseDamage <= 0)
-            return false;
-
         Unit* const primary = s.target;
-        if (!JanalaiDamageReady(s.bot, primary)
-            || AttackAction::WaitingForTankThreat(ai, s.bot, primary)) return false;
+        if (!JanalaiDamageReady(s.bot, primary)) return false;
 
         // 候选：以 bot 为中心扫一次（半径 = 到种子的距离 + 爆炸半径），再按"到种子目标的距离"过滤。
         //   `CountHostilesNear` 与 pack/AoE 判据同一份过滤（敌对 + 存活 + 假人场景目标），
@@ -8902,62 +8916,31 @@ namespace ai
         if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
             { return unit != primary && (partypos::EngagedByParty(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }))
             return false;
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow())
-            || !AttackAction::ShouldControlThreat(ai, s.bot))
-            return true;
-
-        // ② 已经挂着种子、可能链爆的敌人（它的爆炸中心在它自己身上）
-        std::vector<Unit*> seeded;
-        for (Unit* u : nearby)
-        {
-            if (!u || !u->IsAlive() || u == primary)
-                continue;
-            if (!u->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid()))
-                continue;
-            seeded.push_back(u);
-        }
-
+        unsigned passed = 0;
         for (Unit* victim : blast)
         {
-            if (targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(victim))) return false;
-            // A loose secondary mob cannot veto the whole pack. Explicit tank
-            // ceilings remain enforced when a mechanic target is in the blast.
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(victim, s.bot);
-            if ((victim != primary && !rankedTankCeiling)
-                || !AttackAction::ShouldControlThreat(ai, s.bot, victim)) continue;
-            if (AttackAction::WaitingForTankThreat(ai, s.bot, victim)) return false;
-            if (AttackAction::CanFinishWithinTankThreat(ai, s.bot, victim)) continue;
-            uint32 damage = s.bot->SpellDamageBonusDone(victim, GetSpellSchoolMask(explosion), explosion,
-                effect, uint32(baseDamage), SPELL_DIRECT_DAMAGE);
-            if (!damage) damage = uint32(baseDamage);
-            int explosions = 1;
-            for (Unit* src : seeded)
-                if (src == victim || ai::dpsfsm::policy::WithinRadius(
-                    src->GetPositionX() - victim->GetPositionX(), src->GetPositionY() - victim->GetPositionY(),
-                    src->GetPositionZ() - victim->GetPositionZ(), blastRadius)) ++explosions;
-            // Lethal damage kills before the core can create threat on a living
-            // target. Chain explosions cannot spend more damage than this HP.
-            float const damageBound = std::min(float(victim->GetHealth()),
-                float(damage) * critMultiplier * float(explosions));
-            float const extraThreat = AttackAction::DamageThreat(s.bot, victim, explosion, damageBound, true);
-            float const myThreat = victim->getThreatManager().getThreat(s.bot);
-            float const tankThreat = ThreatValue::GetTankThreat(ai, victim, rankedTankCeiling ? 1u : 0u);
-            float const predicted = myThreat + extraThreat;
-            if (!std::isfinite(extraThreat) || tankThreat <= 0.0f || predicted > tankThreat * ratio)
-            {
-                uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-                if (!m->wlSeedThreatLogAt || WorldTimer::getMSTimeDiff(m->wlSeedThreatLogAt, nowSafe) >= 30000)
-                {
-                    m->wlSeedThreatLogAt = nowSafe;
-                    sLog.outError("[DPSFSM-WARLOCK] %s seed threat tgt=%s hp=%u damage=%.0f x%d my=%.0f tank=%.0f need=%.0f budget=%.0f",
-                        s.bot->GetName(), victim->GetName(), victim->GetHealth(), damageBound, explosions,
-                        myThreat, tankThreat, predicted, tankThreat * ratio);
-                }
-                return false;
-            }
+            if (!PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
+                || victim->HasBreakableByDamageCrowdControlAura()) return false;
+            if (akilzon::GauntletActive(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
+            bool const held = !dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+                && !akilzon::ProtectedGauntletAoe(s.bot, victim)
+                && AttackAction::WaitingForTankThreat(ai, s.bot, victim, seedSpell);
+            if (held && (AttackAction::UsesRankedTankCeiling(victim, s.bot)
+                || creaturecombat::GetThreatRule(victim->GetMapId(), victim->GetEntry()).Enabled())) return false;
+            if (!held) ++passed;
         }
-
-        return true;
+        // The same 50% footprint budget as other damage AOE. Do not demand
+        // that every possible chain-explosion victim have a full threat lead.
+        bool const allowed = !blast.empty() && passed * 2 >= blast.size();
+        uint32 const now = WorldTimer::getMSTime();
+        if (PlayerbotAI::PullAdmissionTraceEnabled()
+            && (!m->wlSeedThreatLogAt || WorldTimer::getMSTimeDiff(m->wlSeedThreatLogAt, now) >= 1000))
+        {
+            m->wlSeedThreatLogAt = now ? now : 1;
+            sLog.outError("[AOE-BUDGET] ms=%u bot=%u spell=%u targets=%zu passed=%u allowed=%u",
+                now, s.bot->GetGUIDLow(), learnedSeedId, blast.size(), passed, uint32(allowed));
+        }
+        return allowed;
     }
 
     static bool JanalaiSeedPreferred(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
@@ -8992,8 +8975,7 @@ namespace ai
             if (center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())
                 || !janalai::AtPickupPoint(bot, center, 8.0f)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
-                || !JanalaiDamageReady(bot, center)
-                || AttackAction::WaitingForTankThreat(ai, bot, center)) continue;
+                || !JanalaiDamageReady(bot, center)) continue;
             unsigned count = 0;
             for (Creature* add : adds)
                 if (add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
@@ -9032,6 +9014,8 @@ namespace ai
     {
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
+        if (AttackAction::IsDamageArea(spell)
+            && WaitForAttackStrategy::ShouldWait(bot->GetPlayerbotAI(), spell, target, false)) return false;
         if (bot->getClass() == CLASS_MAGE && bot->GetPlayerbotAI()
             && spell->Id == SpellId(bot->GetPlayerbotAI(), bot, Mem(bot->GetGUIDLow()), "frost nova", false)
             && EmergencyNovaPressure(bot, spell))
@@ -9042,6 +9026,15 @@ namespace ai
             seed.bot = bot;
             seed.target = target;
             return WarlockSeedThreatSafe(bot->GetPlayerbotAI(), Mem(bot->GetGUIDLow()), seed);
+        }
+        if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
+        {
+            // Match PlayerbotAI's native unit-target destination selection.
+            WorldLocation const aoe = bot->GetPlayerbotAI()->GetAiObjectContext()->GetValue<WorldLocation>("aoe position")->Get();
+            if (aoe.coord_x != 0.0f)
+                return FsmAreaCanAffect(bot, spell, aoe.coord_x, aoe.coord_y, aoe.coord_z);
+            if (target && target != bot)
+                return FsmAreaCanAffect(bot, spell, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
         }
         if (target && target != bot && !IsPositiveSpell(spell, bot, target))
             for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
@@ -9054,7 +9047,10 @@ namespace ai
 
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)
     {
-        return DungeonFrostNovaAllowed(bot, spell) && FsmAreaCanAffect(bot, spell, x, y, z);
+        return DungeonFrostNovaAllowed(bot, spell)
+            && (!AttackAction::IsDamageArea(spell)
+                || !WaitForAttackStrategy::ShouldWait(bot->GetPlayerbotAI(), spell, bot->GetVictim(), false))
+            && FsmAreaCanAffect(bot, spell, x, y, z);
     }
 
     // [2026-11-01 站长口径] "目标预期存活"的简化估计（DoT 判据的输入）：
@@ -9128,8 +9124,9 @@ namespace ai
         if (s.power < float(TP(m, "recover_power", 12.0)))
             return State::Recover;
 
-        // ② 群架
-        if (AoeCount30(s, m) >= AoEPack(m))
+        // Count the engaged pack even when Thunderclap keeps us beyond 30 yards.
+        if (AoeCount30(s, m) >= AoEPack(m)
+            || (akilzon::GauntletActive(s.bot) && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m))))
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
@@ -9297,8 +9294,9 @@ namespace ai
         if (s.power < float(TP(m, "recover_power", 12.0)))
             return State::Recover;
 
-        // ② 群架（只有恶魔单开这一档，理由见函数头）
-        if (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m))
+        // The eagle gauntlet uses spreading Seed for every warlock spec.
+        if ((akilzon::GauntletActive(s.bot) && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m)))
+            || (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m)))
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
@@ -9609,6 +9607,31 @@ namespace ai
         return CastFirst(ai, m, s, { "shadow bolt" });
     }
 
+    bool CastWarlockPackSeed(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!akilzon::GauntletActive(s.bot)) return TryCast(ai, m, s, "seed of corruption", nullptr);
+        uint32 const id = SpellId(ai, s.bot, m, "seed of corruption", false);
+        if (!id) return false;
+        auto const engaged = akilzon::GauntletEnemies(s.bot);
+        std::vector<Unit*> targets(engaged.begin(), engaged.end());
+        std::sort(targets.begin(), targets.end(), [](Unit* a, Unit* b)
+            { return a->GetObjectGuid() < b->GetObjectGuid(); });
+        auto next = std::find_if(targets.begin(), targets.end(), [&](Unit* enemy)
+            { return m->wlSeedTarget < enemy->GetObjectGuid(); });
+        std::rotate(targets.begin(), next, targets.end());
+        for (Unit* enemy : targets)
+        {
+            if (enemy->GetSpellAuraHolder(id, s.bot->GetObjectGuid())
+                || !ai->CanCastSpell(id, enemy, 0)) continue;
+            if (!CastChecked(ai, m, s, "seed of corruption", enemy, nullptr, true)) continue;
+            m->wlSeedTarget = enemy->GetObjectGuid();
+            sLog.outError("[GAUNTLET-SEED] bot=%u target=%u entry=%u engaged=%zu",
+                s.bot->GetGUIDLow(), enemy->GetGUIDLow(), enemy->GetEntry(), targets.size());
+            return true;
+        }
+        return false;
+    }
+
     // 单体输出表（全部施法前都过 Ready()/射程，由 CastChecked 统一判）。
     ai::dpsfsm::TickResult TickWarlockMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -9780,7 +9803,7 @@ namespace ai
                 CommandPetAttack(s);
                 // [2026-11-01 站长口径] 痛苦进不了这一档（EvalWarlockDots 不给它 Aoe），这里只是防御：
                 //   真的走到就把"前 multidot_max 个铺腐蚀"当群架，铺完用吸取生命填充。
-                if (dotSpec && m->spec == Spec::Affliction)
+                if (dotSpec && m->spec == Spec::Affliction && !akilzon::GauntletActive(s.bot))
                 {
                     int multi = 1;
                     bool const spread = WarlockMultiCorruption(ai, m, s, multi);
@@ -9791,7 +9814,7 @@ namespace ai
                         result = FsmResult(CastFirst(ai, m, s, { "drain life", "shadow bolt" }));
                     break;
                 }
-                if (TryCast(ai, m, s, "seed of corruption", nullptr))
+                if (CastWarlockPackSeed(ai, m, s))
                     result = TickResult::Acted;
                 else
                     result = dotSpec ? FsmResult(CastFirst(ai, m, s, { "shadow bolt" }))
@@ -10215,8 +10238,8 @@ namespace ai
     }
 
     // 状态转移只看 Snapshot + TP + 本 tick 已经点好的爆发窗口（不读世界、不打日志）：
-    //   Idle → Recover(蓝见底) → Approach(够不着) → Aoe(群架且仇恨 Open) → Burst → Burn
-    State EvalFire(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
+    //   Idle → Recover(蓝见底) → Approach(够不着) → Aoe(群架) → Burst → Burn
+    State EvalFire(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel /*threat*/)
     {
         if (!s.target)
             return State::Idle;
@@ -10230,9 +10253,8 @@ namespace ai
         if (RangedDistance(s) > MageCastRange(ai, m))
             return State::Approach;
 
-        // ③ 群架：火法**没有减仇恨手段** ⇒ 只有 `EvalThreat == Open` 才许开 AoE。
-        //    Throttle/Wait 时继续单点：替坦克把怪拉过来，比多打几发烈焰风暴亏得多。
-        if (AoeCount30(s, m) >= AoEPack(m) && threat == ThreatLevel::Open)
+        // Candidate spells share the same damage-area admission as other specs.
+        if (AoeCount30(s, m) >= AoEPack(m))
             return State::Aoe;
 
         // ④ 爆发窗口（`TickFireFsm` 在调用本函数之前已经点好火）
@@ -10242,13 +10264,12 @@ namespace ai
         return State::Burn;
     }
 
-    // 群伤动作表：**仇恨不是 Open 一律不开**（上面已经挡过一次，这里再挡一次：
-    //   进段之后仇恨可能变差 —— 火法没有奥法魔爆那种减免）。
+    // Threat is evaluated for the actual AOE spell at its cast entry.
     ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         using ai::dpsfsm::TickResult;
 
-        if (threat != ThreatLevel::Open || !s.target)
+        if (!s.target)
             return TickResult::Decline;
 
         bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
@@ -16772,13 +16793,14 @@ namespace ai
             if (!victim || victim == bot) continue;
             if (tanksplit::HeldByPeer(bot, enemy))
             {
-                if (!tanksplit::Decide(bot, enemy).take) return false;
+                if (!akilzon::GauntletActive(bot) && !tanksplit::Decide(bot, enemy).take) return false;
                 continue;
             }
             if (victim->IsAlive() && ((victim->IsPlayer() && bot->IsInGroup(victim)) || ai::IsPartyEscort(bot, victim)))
                 ++rescues;
         }
-        if (rescues < 4 || !CastSelfCentered(ai, m, s, name)) return false;
+        if (rescues < (akilzon::GauntletActive(bot) ? 2u : 4u)
+            || !CastSelfCentered(ai, m, s, name)) return false;
         ++m->tankTaunts;
         ++m->tankPickups;
         sLog.outError("[TANK-RESCUE-AOE] %s spell=%s targets=%u radius=%.1f", bot->GetName(), name, rescues, radius);
@@ -20477,6 +20499,52 @@ namespace ai
     static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot, bool instantOnly = false)
     {
         using namespace ai::dpsfsm::policy;
+        if (bot->getClass() == CLASS_PALADIN && bot->IsInCombat() && !ai->SkillIssuedThisTick()
+            && akilzon::GauntletActive(bot))
+        {
+            DynamicObject* ground = akilzon::GauntletConsecration(bot);
+            auto const enemies = akilzon::GauntletEnemies(bot);
+            unsigned gathered = 0;
+            for (Unit* enemy : enemies)
+                if (akilzon::InsideConsecration(enemy, ground)) ++gathered;
+            if (ground)
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* warlock = ref->getSource();
+                    if (!warlock || !warlock->IsAlive() || !warlock->IsInWorld() || !warlock->IsInMap(bot)
+                        || warlock->getClass() != CLASS_WARLOCK || !warlock->IsInCombat()
+                        || !warlock->GetVictim()
+                        || warlock->HasAura(1022) || warlock->HasAura(5599) || warlock->HasAura(10278)
+                        || warlock->HasAura(25771)) continue;
+                    bool const pursued = std::any_of(enemies.begin(), enemies.end(), [&](Unit* enemy)
+                        { return enemy->GetVictim() == warlock; });
+                    if (!pursued && gathered < akilzon::SeedPackSize) continue;
+                    // Prefer an available healer's protection; keep the main
+                    // tank's next GCD available for Consecration and pickups.
+                    Player* protector = nullptr;
+                    for (GroupReference* pr = bot->GetGroup()->GetFirstMember(); pr; pr = pr->next())
+                    {
+                        Player* paladin = pr->getSource();
+                        if (!paladin || !paladin->IsAlive() || !paladin->IsInWorld() || !paladin->IsInMap(bot)
+                            || paladin->getClass() != CLASS_PALADIN || !paladin->GetPlayerbotAI()
+                            || paladin->IsNonMeleeSpellCasted(false, false, true)) continue;
+                        PlayerbotAI* pa = paladin->GetPlayerbotAI();
+                        uint32 const id = pa->GetAiObjectContext()->GetValue<uint32>("spell id", "blessing of protection")->Get();
+                        if (!id || !sServerFacade.IsSpellReady(paladin, id) || !pa->CanCastSpell(id, warlock, 0)) continue;
+                        if (!protector || (PlayerbotAI::IsHeal(paladin) && !PlayerbotAI::IsHeal(protector))
+                            || (PlayerbotAI::IsHeal(paladin) == PlayerbotAI::IsHeal(protector)
+                                && paladin->GetGUIDLow() < protector->GetGUIDLow())) protector = paladin;
+                    }
+                    Snapshot support;
+                    support.bot = bot; support.target = warlock; support.selfHp = bot->GetHealthPercent();
+                    if (protector == bot && EmergencyCast(ai, m, support, "blessing of protection", warlock, instantOnly))
+                    {
+                        sLog.outError("[GAUNTLET-PROTECTION] paladin=%u warlock=%u gathered=%u ground=%u",
+                            bot->GetGUIDLow(), warlock->GetGUIDLow(), gathered, ground->GetGUIDLow());
+                        return true;
+                    }
+                }
+        }
         EmergencyInput in;
         switch (bot->getClass())
         {
@@ -21278,43 +21346,60 @@ namespace ai
         return true;
     }
 
+    static bool TryAreaRotation(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
+    {
+        if (!center || s.casting || s.gcd) return false;
+        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
+        auto const ground = [&](char const* spell)
+        {
+            float x = center->GetPositionX(), y = center->GetPositionY(), z = center->GetPositionZ();
+            if (dragonhawks && janalai::IsPackCaster(s.bot) && center->GetEntry() == NPC_HATCHLING)
+            {
+                if (!janalai::PickupPoint(s.bot, x, y, z)) return false;
+            }
+            if (s.moving) return false;
+            if (TryCastAt(ai, m, s, spell, x, y, z)) return true;
+            if (s.bot->getClass() == CLASS_MAGE && std::string(spell) == "blizzard")
+            {
+                uint32 const low = SpellIdAtRank(ai, m, "blizzard", 1);
+                return low && CastIdAt(ai, m, s, low, x, y, z);
+            }
+            return false;
+        };
+        switch (s.bot->getClass())
+        {
+            case CLASS_MAGE: return ground("blizzard");
+            case CLASS_HUNTER: return ground("volley");
+            case CLASS_WARLOCK:
+                if (akilzon::GauntletActive(s.bot)) return CastWarlockPackSeed(ai, m, s);
+                if (dragonhawks)
+                {
+                    if (!s.moving && TryJanalaiSeed(ai, m, s)) return true;
+                }
+                else if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
+                return ground("rain of fire");
+            case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
+            case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
+            case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
+            case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
+            case CLASS_DRUID: return ground("hurricane");
+            default: return false;
+        }
+    }
+
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.target || !s.bot->IsInCombat()) return false;
-        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         auto const tryCleave = [&](Unit* center)
         {
-            auto const ground = [&](char const* spell)
-            {
-                if (dragonhawks && janalai::IsPackCaster(s.bot) && center->GetEntry() == NPC_HATCHLING)
-                {
-                    float x, y, z;
-                    return !s.moving && janalai::PickupPoint(s.bot, x, y, z)
-                        && TryCastAt(ai, m, s, spell, x, y, z);
-                }
-                return !s.moving && TryCastAt(ai, m, s, spell,
-                    center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
-            };
-            switch (s.bot->getClass())
-            {
-                case CLASS_MAGE: return ground("blizzard");
-                case CLASS_HUNTER: return ground("volley");
-                case CLASS_WARLOCK:
-                    if (dragonhawks)
-                    {
-                        if (!s.moving && TryJanalaiSeed(ai, m, s)) return true;
-                    }
-                    else if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
-                    return ground("rain of fire");
-                case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
-                case CLASS_ROGUE: return s.bot->CanReachWithMeleeAttack(center) && TryCastSelf(ai, m, s, "blade flurry");
-                case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
-                case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
-                case CLASS_PRIEST: return CastSelfCentered(ai, m, s, "holy nova");
-                case CLASS_DRUID: return ground("hurricane");
-                default: return false;
-            }
+            // Blade Flurry is a positive buff, not a damage-area cast. It keeps
+            // its original threat gate instead of borrowing the AOE exemption.
+            if (s.bot->getClass() == CLASS_ROGUE)
+                return !AttackAction::WaitingForTankThreat(ai, s.bot, center)
+                    && s.bot->CanReachWithMeleeAttack(center) && TryCastSelf(ai, m, s, "blade flurry");
+            return TryAreaRotation(ai, m, s, center);
         };
+        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         if (dragonhawks)
         {
             // Begin with each collected hatchling, rather than waiting for a
@@ -21323,8 +21408,7 @@ namespace ai
                 || s.target->GetEntry() != NPC_HATCHLING || s.casting || s.gcd) return false;
             auto const tanks = janalai::AssignTanks(s.bot);
             Player* collector = tanks.adds ? tanks.adds : tanks.main;
-            if (!collector || !JanalaiDamageReady(s.bot, s.target)
-                || AttackAction::WaitingForTankThreat(ai, s.bot, s.target)) return false;
+            if (!collector || !JanalaiDamageReady(s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
         size_t ruleCount = 0;
@@ -21378,6 +21462,22 @@ namespace ai
             return tryCleave(boss);
         }
         return false;
+    }
+
+    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        if (!s.target || s.casting || s.gcd) return false;
+        if (TryEncounterAddAoe(ai, m, s)) return true;
+        // Jan'alai's hatchling collection/focus rules retain their earlier gate.
+        if (janalai::ActiveInstance(bot)) return false;
+        if (AoeCount30(s, m) < AoEPack(m)
+            && !(akilzon::GauntletActive(bot) && akilzon::GauntletEnemies(bot).size() >= size_t(AoEPack(m)))) return false;
+        return TryAreaRotation(ai, m, s, s.target);
     }
 
 
@@ -22928,7 +23028,9 @@ namespace ai
         else if (PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsHealSpell(ch->m_spellInfo)
             && HasPendingEmergencyHeal(ai))
             why = "emergency-heal";
-        else if (tgt && tgt != bot && bot->CanAttack(tgt) && AttackAction::WaitingForTankThreat(ai, bot, tgt))
+        else if (AttackAction::IsDamageArea(ch->m_spellInfo) ? !AdmittedAreaCast(bot, ch, tgt)
+            : (tgt && tgt != bot && bot->CanAttack(tgt)
+                && AttackAction::WaitingForTankThreat(ai, bot, tgt, ch->m_spellInfo)))
             why = "threat-gate";
         if (!why)
             return false;
@@ -23158,7 +23260,7 @@ namespace ai
             // candidates against the same production threat admission.
             if (!healSpec && bot->GetVictim()
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
-                dpsfsm::SuspendOffense(bot);
+                dpsfsm::SuspendOffense(bot, true);
 
             if (bot->getClass() == CLASS_MAGE)
             {
@@ -23473,6 +23575,7 @@ namespace ai
             // puller waits for that receipt before it can generate any threat.
             if (waitingForThreat && (bot->IsInCombat() || PartyInCombat(bot, false)))
             {
+                if (TryThreatAllowedAoe(ai, m)) return true;
                 NoteBail(bot, "threat-hold-early");
                 return true;
             }
@@ -23697,6 +23800,7 @@ namespace ai
 
             if (waitingForThreat)
             {
+                if (TryThreatAllowedAoe(ai, m)) return true;
                 NoteBail(bot, "threat-hold-after-preparation");
                 return true;
             }
@@ -23810,6 +23914,7 @@ namespace ai
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
             {
                 threatwait::Hold(ai);
+                if (TryThreatAllowedAoe(ai, m)) return true;
                 m->holdThisTick = true;
                 return true;
             }

@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/AkilzonTactics.h"
 
 // ============================================================================
 // [2026-11-20 站长口径·双坦分流] 双坦队伍里"一只目标归一名坦克"的**唯一判据**。
@@ -263,6 +264,15 @@ namespace tanksplit
         if (Player* holder = HeldByPeer(bot, mob))
         {
             v.owner = holder;
+            // The gauntlet gathers in one Consecration. Do not split an
+            // already held pack merely to balance the number of enemies.
+            if (ai::akilzon::GauntletActive(bot))
+            {
+                v.take = false;
+                v.why = "gauntlet-held";
+                LogSplit(bot, mob, v.why, v.owner);
+                return v;
+            }
             int const holderLoad = HeldCount(bot, holder);
             int const myLoad = HeldCount(bot, bot);
             // 队友坦超载（同时拉着 >=2 只）**且分完一只后我仍不比他多** ⇒ 分一只过来。
@@ -281,6 +291,20 @@ namespace tanksplit
         }
         if (!HasPeerTankNear(bot))
             v.why = "single-tank";
+        else if (ai::akilzon::GauntletActive(bot))
+        {
+            Player* assigned = ai::akilzon::GauntletTank(bot);
+            if (!ai::akilzon::InsideConsecration(mob, ai::akilzon::GauntletConsecration(bot)))
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* tank = ref->getSource();
+                    if (UsableTank(tank) && tank->IsInMap(bot)
+                        && (!assigned || tank->GetDistance(mob) < assigned->GetDistance(mob))) assigned = tank;
+                }
+            v.take = assigned == bot;
+            v.owner = assigned;
+            v.why = "gauntlet-pickup";
+        }
         LogSplit(bot, mob, v.why, v.owner);
         return v;
     }
@@ -301,6 +325,7 @@ namespace tanksplit
     {
         if (!bot || !mob)
             return false;
+        if (ai::akilzon::GauntletActive(bot)) return false;
         static thread_local std::map<uint32, uint32> sinceAt;   // bot guid → 第一次让位的时刻
         uint32& since = sinceAt[bot->GetGUIDLow()];
         Player* idle = nullptr;

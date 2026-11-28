@@ -4,6 +4,8 @@
 #include "PullStrategy.h"
 #include "CombatStrategy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/actions/GenericSpellActions.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -145,7 +147,7 @@ WaitForAttackStrategy* WaitForAttackStrategy::Get(PlayerbotAI* ai)
     return ai ? ai->GetStrategy<WaitForAttackStrategy>("wait for attack", BotState::BOT_STATE_COMBAT) : nullptr;
 }
 
-bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
+bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSpell, Unit* areaTarget, bool checkThreat)
 {
     // Only check if the bot has the strategy enabled
     if (ai->HasStrategy("wait for attack", BotState::BOT_STATE_COMBAT))
@@ -154,9 +156,11 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
         AiObjectContext* context = ai->GetAiObjectContext();
         Unit* threatTarget = ai->GetUnit(context->GetValue<ObjectGuid>("current target")->Get());
         if (!threatTarget) threatTarget = bot->GetVictim();
+        bool const damageArea = AttackAction::IsDamageArea(areaSpell);
+        Unit* const damageTarget = damageArea && areaTarget ? areaTarget : threatTarget;
         if (!AttackAction::ShouldControlThreat(ai, bot, threatTarget)) return false;
-        if (AttackAction::UsesRankedTankCeiling(threatTarget, bot)
-            && AttackAction::WaitingForTankThreat(ai, bot, threatTarget)) return true;
+        if (checkThreat && AttackAction::UsesRankedTankCeiling(threatTarget, bot)
+            && AttackAction::WaitingForTankThreat(ai, bot, damageTarget, damageArea ? areaSpell : nullptr)) return true;
 
         // [threat 2026-10-16 站长口径] 坦克不压（要立刻开怪/接怪）
         if (ai->IsTank(bot))
@@ -186,8 +190,9 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
         // [threat 2026-10-16 站长口径] 看自己的仇恨：自己的仇恨 ≥ 坦克仇恨的 X% 时压着不出手
         //   （AiPlayerbot.WaitForAttackThreatPercent，0 = 关；"threat" 值 = 自己仇恨 ×100 / 坦克仇恨，
         //    坦克还没上仇恨而怪已进战斗时它会给 100 ⇒ 也顺带盖住"坦克还没拉住"的情况）
-        if (sPlayerbotAIConfig.waitForAttackThreatPercent > 0 &&
-            AI_VALUE2(uint8, "threat", "current target") >= sPlayerbotAIConfig.waitForAttackThreatPercent)
+        if (checkThreat && (damageArea ? AttackAction::WaitingForTankThreat(ai, bot, damageTarget, areaSpell)
+            : (sPlayerbotAIConfig.waitForAttackThreatPercent > 0 &&
+                AI_VALUE2(uint8, "threat", "current target") >= sPlayerbotAIConfig.waitForAttackThreatPercent)))
         {
             return true;
         }
@@ -268,11 +273,16 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
             // 还没拉回来 ⇒ 等，但最多等 WaitForAttackTime 秒
             const time_t combatStartTime = AI_VALUE(time_t, "combat start time");
             if (combatStartTime > 0)
-                return (time(0) - combatStartTime) < GetWaitTime(ai);
+                return (time(0) - combatStartTime) < WaitForAttackStrategy::GetWaitTime(ai);
         }
     }
 
     return false;
+}
+
+bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai)
+{
+    return ShouldWait(ai, nullptr, nullptr);
 }
 
 uint8 WaitForAttackStrategy::GetWaitTime(PlayerbotAI* ai)
@@ -295,6 +305,16 @@ float WaitForAttackMultiplier::GetValue(Action* action)
         (actionName != "pull end") &&
         (action->getThreatType() != ActionThreatType::ACTION_THREAT_NONE))
     {
+        if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
+            if (SpellEntry const* spell = sServerFacade.LookupSpellInfo(cast->GetSpellID()))
+                if (AttackAction::IsDamageArea(spell))
+                {
+                    Unit* target = action->GetTarget();
+                    if (!target || !sServerFacade.IsHostileTo(bot, target)) target = bot->GetVictim();
+                    // Only replace the threat decision; tank pullback, pickup
+                    // and the opening wait below keep their existing rules.
+                    return dpsfsm::CanStartDamageArea(bot, spell, target) ? 1.0f : 0.0f;
+                }
         return WaitForAttackStrategy::ShouldWait(ai) ? 0.0f : 1.0f;
     }
 

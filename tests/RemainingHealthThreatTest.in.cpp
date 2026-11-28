@@ -1,12 +1,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
+#include <tuple>
 using uint32 = std::uint32_t;
 using int32 = std::int32_t;
 constexpr uint32 TYPEID_UNIT=1, TYPEID_PLAYER=2, MAX_EFFECT_INDEX=3;
@@ -16,7 +19,7 @@ using SpellSchools=unsigned;
 SpellSchools GetFirstSchoolInMask(SpellSchoolMask mask) {
     unsigned school=0;while (!(unsigned(mask)&(1u<<school)))++school;return school;
 }
-enum SpellModOp { SPELLMOD_THREAT, SPELLMOD_CASTING_TIME, SPELLMOD_COST };
+enum SpellModOp { SPELLMOD_THREAT, SPELLMOD_CASTING_TIME, SPELLMOD_COST, SPELLMOD_RANGE, SPELLMOD_RADIUS };
 enum SpellModType { SPELLMOD_FLAT, SPELLMOD_PCT };
 constexpr int IN_MILLISECONDS=1000;
 constexpr uint32 SPELL_ATTR_EX_NO_THREAT=1, SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS=2;
@@ -24,21 +27,45 @@ constexpr uint32 SPELL_AURA_MOD_THREAT=10, SPELL_AURA_MOD_CRITICAL_THREAT=11;
 constexpr uint32 SPELL_AURA_ADD_FLAT_MODIFIER=107,SPELL_AURA_ADD_PCT_MODIFIER=108;
 constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2, SPELL_EFFECT_ENVIRONMENTAL_DAMAGE=7,
     SPELL_EFFECT_HEALTH_LEECH=9, SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL=17,
+    SPELL_EFFECT_PERSISTENT_AREA_AURA=27,
     SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=31, SPELL_EFFECT_WEAPON_DAMAGE=58,
     SPELL_EFFECT_POWER_BURN=62, SPELL_EFFECT_THREAT=63, SPELL_EFFECT_THREAT_ALL=91,
-    SPELL_EFFECT_NORMALIZED_WEAPON_DMG=121;
+    SPELL_EFFECT_NORMALIZED_WEAPON_DMG=121, SPELL_EFFECT_TRIGGER_SPELL=64;
 constexpr uint32 SPELL_AURA_PERIODIC_DAMAGE=3, SPELL_AURA_PROC_TRIGGER_DAMAGE=43,
     SPELL_AURA_PERIODIC_LEECH=53, SPELL_AURA_PERIODIC_DAMAGE_PERCENT=89,
-    SPELL_AURA_POWER_BURN_MANA=162;
+    SPELL_AURA_POWER_BURN_MANA=162, SPELL_AURA_PERIODIC_TRIGGER_SPELL=23;
+constexpr uint32 DIST_CALC_NONE=0,TARGET_FLAG_DEST_LOCATION=64;
+enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
+// ACTUAL_SPELL_STATE
+enum SpellEffectIndex {EFFECT_INDEX_0,EFFECT_INDEX_1,EFFECT_INDEX_2};
+namespace BotState {constexpr uint32 BOT_STATE_COMBAT=0;}
 constexpr unsigned PLAYERSPELL_REMOVED=3;
+// ACTUAL_SPELL_TARGETS
+// ACTUAL_AREA_TARGET
 struct SpellEntry {
     uint32 Id=0, SpellFamilyName=1, attrs=0;
     uint32 Effect[3]={}, EffectApplyAuraName[3]={}, EffectTriggerSpell[3]={};
+    uint32 EffectImplicitTargetA[3]={}, EffectImplicitTargetB[3]={}, EffectChainTarget[3]={};
+    uint32 EffectBaseDice[3]={},EffectAmplitude[3]={},EffectRadiusIndex[3]={};
+    int32 EffectBasePoints[3]={},EffectDieSides[3]={};
+    float EffectPointsPerComboPoint[3]={};
+    uint32 DurationIndex=0,CastingTimeIndex=0,StartRecoveryTime=0,rangeIndex=0,AttributesEx=0;
     SpellSchoolMask school=SPELL_SCHOOL_MASK_FIRE;
     bool HasAttribute(uint32 attr)const{return (attrs&attr)!=0;}
 };
 SpellSchoolMask GetSpellSchoolMask(SpellEntry const* spell){return spell->school;}
 std::map<uint32,SpellEntry> spells;
+std::map<uint32,int32> durations,castTimes;
+struct RadiusEntry {float radius=0;};struct RangeEntry {float range=0;};
+struct RadiusStore {std::map<uint32,RadiusEntry> data;RadiusEntry const* LookupEntry(uint32 id)const{auto p=data.find(id);return p==data.end()?nullptr:&p->second;}}sSpellRadiusStore;
+struct RangeStore {std::map<uint32,RangeEntry> data;RangeEntry const* LookupEntry(uint32 id)const{auto p=data.find(id);return p==data.end()?nullptr:&p->second;}}sSpellRangeStore;
+float GetSpellRadius(RadiusEntry const* entry){return entry?entry->radius:0;}
+float GetSpellMaxRange(RangeEntry const* entry){return entry?entry->range:0;}
+int32 GetSpellDuration(SpellEntry const* spell){return durations[spell->DurationIndex];}
+uint32 GetSpellCastTime(SpellEntry const* spell,void*){return uint32(std::max(0,castTimes[spell->CastingTimeIndex]));}
+bool IsChanneledSpell(SpellEntry const* spell){return (spell->AttributesEx&0x44)!=0;}
+struct SpellTargetMgr {static float GetJumpRadius(uint32){return 10.0f;}};
+
 struct SpellTemplate {
     template<class T> T const* LookupEntry(uint32 id)const {
         auto found=spells.find(id);return found==spells.end()?nullptr:&found->second;
@@ -46,10 +73,13 @@ struct SpellTemplate {
 }sSpellTemplate;
 struct ServerFacade {
     SpellEntry const* LookupSpellInfo(uint32 id)const{return sSpellTemplate.LookupEntry<SpellEntry>(id);}
+    bool IsAlive(struct Player*)const;
 }sServerFacade;
 struct SpellThreatEntry{unsigned threat=0;float multiplier=1,ap_bonus=0;};
 struct SpellMgr {
     std::map<uint32,SpellThreatEntry> entries;
+    std::map<uint32,uint32> roots;
+    uint32 GetFirstSpellInChain(uint32 id)const{auto p=roots.find(id);return p==roots.end()?id:p->second;}
     SpellThreatEntry const* GetSpellThreatEntry(uint32 id)const {
         auto found=entries.find(id);return found==entries.end()?nullptr:&found->second;
     }
@@ -60,11 +90,39 @@ struct SpellMgr {
 }sSpellMgr;
 struct Player;
 struct Aura;
-struct ThreatManager{float mine=0;float getThreat(Player*)const{return mine;}};
+struct Group;
+struct PlayerbotAI;
+struct Spell;
+struct SpellAuraHolder;
+struct Map {
+    bool dungeon=true,continent=false;
+    bool IsDungeon()const{return dungeon;}bool IsContinent()const{return continent;}
+};
+Map worldMap;
+struct ThreatManager{
+    float mine=0;Player* victim=nullptr;
+    float getThreat(Player*)const{return mine;}
+    Player* getCurrentVictim()const{return victim;}
+};
 struct Unit {
-    uint32 type=TYPEID_UNIT,health=100,map=1,entry=1;
+    uint32 type=TYPEID_UNIT,health=100,map=1,entry=1,guid=1,level=70;
     bool world=true,alive=true,inMap=true,attackable=true,ranked=false,rule=false;
+    bool inCombat=true,ordered=false,teleporting=false,ignoresMisdirection=false;
+    bool ignoresThreat=false,noThreatWait=false;
     bool noThreat=false,supportOnly=false,hasThreatAura=false;
+    float x=0,y=0,z=0,reach=0;bool los=true,immuneSchool=false,immuneEffect=false,evade=false;
+    std::multimap<uint32,SpellAuraHolder*> holders;
+    struct CombatManager{bool evade=false;bool IsInEvadeMode()const{return evade;}} combat;
+    CombatManager& GetCombatManager(){combat.evade=evade;return combat;}
+    bool IsImmuneToSpellEffect(SpellEntry const*,SpellEffectIndex,bool){return immuneEffect;}
+    std::multimap<uint32,SpellAuraHolder*> const& GetSpellAuraHolderMap()const{return holders;}
+    uint32 GetObjectGuid()const{return guid;}
+    float GetPositionX()const{return x;}float GetPositionY()const{return y;}float GetPositionZ()const{return z;}
+    float GetDistance(float a,float b,float c,uint32)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}
+    float GetCombatReach()const{return reach;}float GetCollisionHeight()const{return 1;}
+    bool IsWithinLOS(float,float,float,bool)const{return los;}
+    bool IsWithinLOSInMap(Unit* target,bool)const{return los&&target->los;}
+    bool IsWithinDistInMap(Unit* target,float radius)const{return GetDistance(target->x,target->y,target->z,0)<=radius*radius;}
     float tank=0,criticalThreat=1,m_threatModifier[7]={1,1,1,1,1,1,1};
     ThreatManager manager;
     std::vector<Aura*> flatAuras,pctAuras;
@@ -72,13 +130,21 @@ struct Unit {
         return type==SPELL_AURA_ADD_FLAT_MODIFIER?flatAuras:pctAuras;
     }
     bool IsInWorld()const{return world;}bool IsAlive()const{return alive;}
-    bool IsInMap(Player*)const{return inMap;}uint32 GetTypeId()const{return type;}
+    bool IsInMap(Unit* target)const{return inMap&&target->inMap;}uint32 GetTypeId()const{return type;}
     uint32 GetMapId()const{return map;}uint32 GetEntry()const{return entry;}
+    uint32 GetGUIDLow()const{return guid;}uint32 GetLevel()const{return level;}
+    uint32 GetLevelForTarget(Player*)const{return level;}Map const* GetMap()const{return &worldMap;}
+    bool IsInCombat()const{return inCombat;}bool IsBeingTeleported()const{return teleporting;}
+    bool IsIgnoringMisdirection()const{return ignoresMisdirection;}
     uint32 GetHealth()const{return health;}ThreatManager& getThreatManager(){return manager;}
     bool GetNoThreatState()const{return noThreat;}bool IsSupportThreatOnly()const{return supportOnly;}
     bool HasAuraType(uint32)const{return hasThreatAura;}
     float GetTotalAuraMultiplierByMiscMask(uint32,SpellSchoolMask)const{return criticalThreat;}
     Player* GetSpellModOwner();float ApplyTotalThreatModifier(float,SpellSchoolMask);
+};
+struct Creature:Unit {
+    bool elite=false,routeBoss=false,immune=false;
+    bool IsElite()const{return elite;}
 };
 struct PlayerSpell{unsigned state=0;bool disabled=false;};
 using PlayerSpellMap=std::unordered_map<uint32,PlayerSpell>;
@@ -89,10 +155,14 @@ struct SpellModifier {
 };
 struct Aura{SpellModifier* mod=nullptr;SpellModifier* GetSpellModifier(){return mod;}};
 struct Player:Unit {
-    bool tankRole=false,healRole=false;PlayerSpellMap learned;
-    std::vector<SpellModifier*> m_spellMods[3];
+    bool tankRole=false,healRole=false,melee=false;PlayerSpellMap learned;Group* group=nullptr;
+    PlayerbotAI* ai=nullptr;Spell* casts[2]={};
+    Spell* GetCurrentSpell(CurrentSpellTypes slot)const{return casts[slot];}
+    PlayerbotAI* GetPlayerbotAI()const{return ai;}
+    std::vector<SpellModifier*> m_spellMods[5];
     std::set<SpellModifierPair>* m_consumedMods=nullptr;int removedCharges=0;
     Player(){type=TYPEID_PLAYER;}
+    Group* GetGroup()const{return group;}
     bool CanAttack(Unit* target)const{return target->attackable;}
     PlayerSpellMap const& GetSpellMap()const{return learned;}
     unsigned GetSpellClass()const{return 1;}
@@ -102,37 +172,115 @@ struct Player:Unit {
     void RemoveAuraCharge(uint32){++removedCharges;}
     template<class T>void ApplySpellMod(uint32,SpellModOp,T&,bool finalUse=true);
 };
+bool ServerFacade::IsAlive(Player* player)const{return player->IsAlive();}
+struct SpellAuraHolder {
+    SpellEntry const* spell=nullptr;uint32 caster=0;
+    SpellEntry const* GetSpellProto()const{return spell;}uint32 GetCasterGuid()const{return caster;}
+};
+struct Spell {
+    SpellEntry const* m_spellInfo=nullptr;SpellState state=SPELL_STATE_CASTING;
+    struct Targets {
+        Unit* unit=nullptr;uint32 m_targetMask=TARGET_FLAG_DEST_LOCATION;float x=0,y=0,z=0;
+        Unit* getUnitTarget()const{return unit;}
+        uint32 getUnitTargetGuid()const{return unit?unit->GetObjectGuid():0;}
+        void getDestination(float& a,float& b,float& c)const{a=x;b=y;c=z;}
+    }m_targets;
+    SpellState getState()const{return state;}
+};
+
+struct ObjectAccessor {
+    inline static std::map<uint32,Unit*> units;
+    static Unit* GetUnit(Player&,uint32 guid){auto p=units.find(guid);return p==units.end()?nullptr:p->second;}
+};
+struct GroupReference {
+    Player* player=nullptr;GroupReference* following=nullptr;
+    Player* getSource(){return player;}GroupReference* next(){return following;}
+};
+struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
 Player* Unit::GetSpellModOwner(){return type==TYPEID_PLAYER?static_cast<Player*>(this):nullptr;}
 struct PlayerbotAI {
+    static bool trace;static bool PullAdmissionTraceEnabled(){return trace;}
+    bool aoe=true;bool HasStrategy(char const*,uint32)const{return aoe;}
     static bool IsTank(Player* bot){return bot->tankRole;}
     static bool IsHeal(Player* bot){return bot->healRole;}
 };
+bool PlayerbotAI::trace=false;
 namespace creaturecombat {
-struct ThreatRule{bool enabled=false;bool Enabled()const{return enabled;}};
+struct ThreatRule{bool enabled=false;float dpsPct=120;bool Enabled()const{return enabled;}};
 bool ruleEnabled=false;
 ThreatRule GetThreatRule(uint32,uint32){return {ruleEnabled};}
 }
 namespace ai {
-namespace dpsfsm::policy {constexpr uint32 kSeedLearnedSpell=27243,kSeedExplosionSpell=27285;}
-struct ThreatValue {static float GetTankThreat(PlayerbotAI*,Unit* target,uint32){return target->tank;}};
+namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit* target){return !target->immuneSchool;}}
+namespace dpsfsm::policy {
+constexpr uint32 kSeedLearnedSpell=27243,kSeedExplosionSpell=27285;
+// ACTUAL_THREAT_POLICY
+}
+namespace encountertactics {bool IgnoresThreat(Unit* target){return target&&target->ignoresThreat;}}
+namespace curatorburst {bool IsCuratorBoss(uint32 entry){return entry==15691;}}
+namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return false;}}
+namespace targetpolicy {bool IgnoresThreat(bool value){return value;}}
+struct PossibleAttackTargetsValue {
+    static bool IgnoreModeOf(Unit* target){return target&&target->ignoresThreat;}
+    static bool NoThreatWait(Unit* target){return target&&target->noThreatWait;}
+    static bool IsOrderedFocus(Unit* target,Player*){return target->ordered;}
+};
+namespace partypos {constexpr unsigned ROLE_MELEE=1;
+unsigned RoleOf(Player* bot,Unit*){return bot->melee?ROLE_MELEE:0;}}
+namespace dungeonroute {
+struct BotState{uint32 threatHolds=0,threatLogAt=0;};BotState state;
+BotState& StateOf(Player*){return state;}
+bool routeBoss=false;
+bool IsRouteBoss(uint32,uint32){return routeBoss;}
+bool IsImmuneToTaunt(Creature* creature){return creature->immune;}
+}
+struct ThreatValue {static float GetTankThreat(PlayerbotAI*,Unit* target,uint32=0){return target->tank;}};
 struct AttackAction {
     static bool UsesRankedTankCeiling(Unit* target,Player*){return target->ranked;}
-    static bool CanFinishWithinTankThreat(PlayerbotAI*,Player*,Unit*);
+    static bool RedirectingThreatToTank(Player*){return false;}
+    static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*);
+    static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*);
+    static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const*);
+    static bool IsDamageArea(SpellEntry const*);
+    static float AreaDamageWeight(SpellEntry const*);
+    static float AreaDamageShare(Player*,Unit*,SpellEntry const*);
+    static bool AreaCastCanHit(Player*,Unit*,Spell*);
+    static bool CanFinishWithinTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const* = nullptr);
     static float DamageThreat(Player*,Unit*,SpellEntry const*,float,bool critical=false);
 };
 }
+namespace MaNGOS::XP {
+bool IsTrivialLevelDifference(uint32 own,uint32 target){return own>target+10;}
+}
+struct PlayerbotAIConfig {
+    uint32 waitForAttackThreatMeleePercent=100,waitForAttackThreatPercent=120;
+    uint32 waitForAttackThreatLead=1500,waitForAttackThreatLeadBoss=1500,waitForAttackThreatLeadImmune=3000;
+}sPlayerbotAIConfig;
+struct WorldTimer {
+    static uint32 getMSTime(){return 1;}
+    static uint32 getMSTimeDiff(uint32 before,uint32 after){return after-before;}
+};
+struct Log {unsigned hpAllows=0;template<class...Args>void outError(char const* format,Args...){if(std::string(format).find("[AOE-HP-ALLOW]")==0)++hpAllows;}}sLog;
 struct ThreatCalcHelper {static float CalcThreat(Unit*,Unit*,float,bool,SpellSchoolMask,SpellEntry const*,bool);};
 // ACTUAL_SPELL_MOD
 // ACTUAL_TOTAL_MODIFIER
 // ACTUAL_THREAT_CALC
 using namespace ai;
 // ACTUAL_DAMAGE_THREAT
+// ACTUAL_DAMAGE_EFFECT
+// ACTUAL_DAMAGE_AREA
+// ACTUAL_AREA_SHARE
 // ACTUAL_TAIL_WINDOW
+// ACTUAL_CONTROL_THREAT
+// ACTUAL_WAIT_THREAT
+// ACTUAL_WAIT_SPELL_THREAT
+
+// ACTUAL_AREA_DATA
 
 int main(){
     int checks=0,failed=0;
     auto check=[&](bool result,char const* name){++checks;if(!result){++failed;std::cout<<"FAIL "<<name<<"\n";}};
-    Player bot;Unit target;PlayerbotAI ai;
+    Player bot;Creature target;PlayerbotAI ai;
     target.tank=1100;target.manager.mine=1000;
     auto allowed=[&]{return AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target);};
     auto learn=[&](uint32 id,uint32 effect=SPELL_EFFECT_SCHOOL_DAMAGE){
@@ -200,5 +348,218 @@ int main(){
     bot.learned.clear();bot.learned[999]={};target.tank=1001;
     check(!allowed(),"cheap white-hit rejection precedes unknown spellbook");
     target.tank=2000;check(!allowed(),"missing spell data cannot prove bound");
+
+    bot=Player();target=Creature();spells.clear();sSpellMgr.entries.clear();
+    Player tank;tank.tankRole=true;GroupReference tankRef{&tank,nullptr};Group group{&tankRef};
+    bot.group=&group;worldMap=Map();
+    target.tank=1050;target.manager.mine=1000;
+    learn(400);spells[400].EffectImplicitTargetA[0]=TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
+    sSpellMgr.entries[400].multiplier=0.5f;
+    learn(401);sSpellMgr.entries[401].threat=1;
+    auto spellAllowed=[&](uint32 id){return AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells.at(id));};
+    auto wait=[&](uint32 id){return AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells.at(id));};
+    check(AttackAction::IsDamageArea(&spells[400]),"direct area damage recognized");
+    check(!allowed(),"legacy proof still includes white hits and unrelated spellbook");
+    check(spellAllowed(400),"spell proof ignores white hits and unrelated extra threat spell");
+    check(AttackAction::WaitingForTankThreat(&ai,&bot,&target),"ordinary lead gate holds the legacy action");
+    uint32 holds=dungeonroute::state.threatHolds;
+    check(!wait(400),"area cast releases with exact real multiplier budget");
+    check(dungeonroute::state.threatHolds==holds,"released area cast does not count a threat hold");
+    target.tank=1049;check(wait(400),"area cast below real threat budget holds");target.tank=1050;
+    learn(402);sSpellMgr.entries[402].multiplier=0.1f;
+    check(spellAllowed(402),"isolated single target damage fits arithmetic bound");
+    check(!AttackAction::IsDamageArea(&spells[402])&&wait(402),"single target cast cannot use area release");
+    check(AttackAction::WaitingForTankThreat(&ai,&bot,&target,nullptr),"null spell preserves original gate");
+    sSpellMgr.entries[400].threat=1;check(wait(400),"area fixed extra threat retains hold");
+    sSpellMgr.entries[400].threat=0;sSpellMgr.entries[400].ap_bonus=0.1f;
+    check(wait(400),"area AP bonus threat retains hold");sSpellMgr.entries[400].ap_bonus=0;
+    spells[400].Effect[1]=SPELL_EFFECT_THREAT_ALL;
+    check(wait(400),"area additional threat effect retains hold");spells[400].Effect[1]=0;
+    creaturecombat::ruleEnabled=true;check(wait(400),"area release preserves encounter ceiling");
+    creaturecombat::ruleEnabled=false;target.ranked=true;
+    check(wait(400),"area release preserves ranked tank ceiling");target.ranked=false;
+    target.health=100000;target.tank=4000;
+    check(!spellAllowed(400)&&!wait(400),"ordinary gate passing never requires new HP proof");
+    target.tank=0;target.manager.mine=0;
+    worldMap.dungeon=false;worldMap.continent=true;
+    check(!AttackAction::ShouldControlThreat(&ai,&bot,&target)&&!wait(400),"ordinary outdoor mob keeps exemption");
+    target.elite=true;check(wait(400),"outdoor elite retains ordinary threat control");
+    worldMap.continent=false;check(!wait(400),"unsupported non dungeon map keeps exemption");
+    worldMap=Map();target.elite=false;target.health=100;
+    check(wait(400),"dungeon mob still needs positive tank threat");
+    learn(10,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[10].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
+    learn(42208);spells[42208].EffectImplicitTargetB[0]=TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
+    learn(42198);spells[42198].EffectImplicitTargetB[0]=TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC;
+    learn(6141,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[6141].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
+    check(!wait(10),"rank one Blizzard explicitly skips threat");
+    check(!wait(42208),"rank one Blizzard damage trigger explicitly skips threat");
+    check(wait(42198),"higher Blizzard damage trigger keeps threat gate");
+    check(wait(6141),"higher Blizzard rank keeps threat gate");
+    target.tank=1050;target.manager.mine=1000;
+    check(AttackAction::IsDamageArea(&spells[10])&&AttackAction::IsDamageArea(&spells[6141]),"ground persistent area damage recognized");
+    learn(410,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[410].EffectTriggerSpell[0]=411;
+    learn(411);bot.learned.erase(411);sSpellMgr.entries[411].multiplier=0.5f;
+    check(AttackAction::IsDamageArea(&spells[410]),"ground area root inherits scope into damage child");
+    check(!wait(410),"trigger root proof includes child coefficient");
+    sSpellMgr.entries[411].multiplier=0.51f;check(wait(410),"trigger damage cannot exceed remaining HP threat room");
+    sSpellMgr.entries[411].multiplier=0.5f;sSpellMgr.entries[410].threat=1;
+    check(wait(410),"trigger only root fixed threat cannot be hidden by damage child");
+    sSpellMgr.entries[410].threat=0;spells[411].EffectTriggerSpell[0]=410;
+    check(!wait(410),"area trigger cycle terminates with valid proof");spells[411].EffectTriggerSpell[0]=0;
+    learn(412,0);spells[412].EffectTriggerSpell[0]=400;
+    check(AttackAction::IsDamageArea(&spells[412])&&!wait(412),"single target root can trigger area damage");
+    learn(420);spells[420].Effect[1]=SPELL_EFFECT_PERSISTENT_AREA_AURA;
+    check(!AttackAction::IsDamageArea(&spells[420])&&wait(420),"unrelated area nondamage effect does not broaden single target damage");
+    learn(421,0);spells[421].EffectChainTarget[0]=3;
+    check(!AttackAction::IsDamageArea(&spells[421]),"nondamage chain does not become damage area");
+    learn(430);spells[430].EffectChainTarget[0]=3;sSpellMgr.entries[430].multiplier=0.5f;
+    check(AttackAction::IsDamageArea(&spells[430])&&!wait(430),"chain damage shares specific spell HP release");
+    spells[430].EffectChainTarget[0]=1;
+    check(!AttackAction::IsDamageArea(&spells[430])&&wait(430),"one target chain field retains single target gate");
+    learn(450,0);spells[450].EffectTriggerSpell[0]=451;spells[450].EffectTriggerSpell[1]=452;
+    learn(451,0);spells[451].EffectTriggerSpell[0]=453;
+    learn(452,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[452].EffectTriggerSpell[0]=453;
+    learn(453);sSpellMgr.entries[453].multiplier=0.5f;
+    check(AttackAction::IsDamageArea(&spells[450])&&!wait(450),"shared child visited through single target and area paths");
+    learn(27243,0);spells[27243].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
+    learn(27285);bot.learned.erase(27285);
+    spells[27285].EffectImplicitTargetA[0]=TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC;
+    sSpellMgr.entries[27243].multiplier=0.1f;sSpellMgr.entries[27285].multiplier=0.5f;
+    check(AttackAction::IsDamageArea(&spells[27243])&&!wait(27243),"scripted Seed explosion makes learned DoT an area cast");
+    sSpellMgr.entries[27285].multiplier=0.51f;
+    check(wait(27243),"Seed explosion coefficient still enforces HP threat room");
+    spells.erase(27285);check(wait(27243),"missing Seed explosion cannot establish area release");
+    modifier=SpellModifier();modifier.value=-50;modifier.appliesTo=400;
+    bot.m_spellMods[SPELLMOD_THREAT].push_back(&modifier);finiteAura.mod=&modifier;bot.pctAuras.push_back(&finiteAura);
+    check(wait(400),"finite threat reduction cannot prove area HP bound");
+    check(modifier.charges==2&&bot.removedCharges==0,"area proof never consumes finite charges");
+    bot.pctAuras.clear();modifier.isFinite=false;modifier.type=SPELLMOD_FLAT;modifier.value=1;
+    check(wait(400),"positive flat threat mod retains area hold");
+    bot.m_spellMods[SPELLMOD_THREAT].clear();
+    bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;
+    target.tank=1035;check(!wait(400),"area proof uses core Salvation school modifier");
+    target.tank=1034;check(wait(400),"area Salvation proof boundary enforced");
+    bot.criticalThreat=2;target.tank=1070;
+    check(!wait(400),"area proof includes core critical threat multiplier");
+    target.tank=1069;check(wait(400),"area critical threat boundary enforced");
+    check(!AttackAction::IsDamageArea(nullptr),"missing spell cannot be an area cast");
+    // Static weights come from actual repository spell_template rows; timing
+    // and geometry stores come from x64_Debug DBC. No encounter simulation.
+    bot=Player();target=Creature();spells.clear();sSpellMgr.entries.clear();sSpellMgr.roots.clear();
+    LoadAreaData();ObjectAccessor::units[target.guid]=&target;
+    auto near=[](float value,double expected){return std::fabs(double(value)-expected)<0.00001;};
+    auto weight=[&](uint32 id){return AttackAction::AreaDamageWeight(&spells.at(id));};
+    check(near(weight(27085),184.0),"actual rank seven Blizzard periodic-trigger weight");
+    check(near(weight(6141),44.0),"actual rank two Blizzard periodic-trigger weight");
+    check(near(weight(5740),21.0),"actual Rain of Fire four ticks over eight seconds");
+    check(near(weight(27022),105.0),"actual Volley six ticks over six seconds");
+    check(near(weight(27012),206.0),"actual Hurricane ten ticks over ten seconds");
+    check(near(weight(27243),1122.0),"actual Seed full DoT plus one average explosion over cast time");
+    check(weight(10)==0&&weight(42208)==0,"rank one Blizzard root and damage excluded from weights");
+    check(weight(42198)==0,"durationless channel trigger requires its actual casting root");
+    check(weight(27285)==0,"instant explosion without cast occupancy needs its actual root");
+    check(near(AttackAction::AreaDamageShare(&bot,&target,&spells[27085]),1.0),"no other contributors keeps all HP");
+    Player peer,third;peer.guid=2;third.guid=3;peer.ai=&ai;third.ai=&ai;
+    GroupReference selfRef{&bot,nullptr},peerRef{&peer,&selfRef},thirdRef{&third,&peerRef};
+    Group shareGroup{&peerRef};bot.group=&shareGroup;peer.group=&shareGroup;third.group=&shareGroup;
+    Spell peerCast,thirdCast;peerCast.m_spellInfo=&spells[27085];peer.casts[CURRENT_CHANNELED_SPELL]=&peerCast;
+    auto share=[&](uint32 id){return AttackAction::AreaDamageShare(&bot,&target,&spells.at(id));};
+    check(AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"ground channel actual destination can hit monster");
+    check(near(share(27085),0.5),"same skill two players split one skill-group share");
+    peer.casts[CURRENT_GENERIC_SPELL]=&peerCast;
+    check(near(share(27085),0.5),"one player in two spell slots counted once");peer.casts[CURRENT_GENERIC_SPELL]=nullptr;
+    check(near(share(27243),1122.0/(1122.0+184.0)),"different skill groups normalize real static damage weights");
+    thirdCast.m_spellInfo=&spells[27243];thirdCast.m_targets.unit=&target;
+    third.casts[CURRENT_GENERIC_SPELL]=&thirdCast;shareGroup.first=&thirdRef;
+    check(near(share(6141),114.0/(114.0+1122.0)/2),"ranks share one root group with average weight then split its people");
+    check(near(share(27085),184.0/(184.0+1122.0)/2),"another same-rank member does not multiply skill-group weight");
+    shareGroup.first=&peerRef;
+    peerCast.m_targets.m_targetMask=0;check(share(27243)==1.0f,"ground cast without its destination excluded");peerCast.m_targets.m_targetMask=TARGET_FLAG_DEST_LOCATION;
+    peerCast.m_targets.x=100;
+    check(share(27243)==1.0f,"cast whose footprint misses monster excluded");peerCast.m_targets.x=0;
+    target.x=9;target.reach=1;check(AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"ground radius includes monster combat reach");target.x=9.01f;check(!AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"ground radius beyond combat reach excludes monster");target.x=0;target.reach=0;
+    target.los=false;check(share(27243)==1.0f,"blocked line of sight excluded");target.los=true;
+    target.immuneSchool=true;check(share(27243)==1.0f,"school immune monster excludes cast");target.immuneSchool=false;
+    target.immuneEffect=true;check(share(27243)==1.0f,"damage effect immunity excludes cast");target.immuneEffect=false;
+    target.evade=true;check(share(27243)==1.0f,"evading monster excludes cast");target.evade=false;
+    peer.inMap=false;check(share(27243)==1.0f,"other map player excluded");peer.inMap=true;
+    peer.alive=false;check(share(27243)==1.0f,"dead player excluded");peer.alive=true;
+    peer.world=false;check(share(27243)==1.0f,"out of world player excluded");peer.world=true;
+    peer.teleporting=true;check(share(27243)==1.0f,"teleporting player excluded");peer.teleporting=false;
+    peer.tankRole=true;check(share(27243)==1.0f,"tank excluded from allocation");peer.tankRole=false;
+    peer.healRole=true;check(share(27243)==1.0f,"healer excluded from allocation");peer.healRole=false;
+    ai.aoe=false;check(share(27243)==1.0f,"player without aoe strategy excluded");ai.aoe=true;
+    peer.ai=nullptr;check(share(27243)==1.0f,"human without bot AI excluded");peer.ai=&ai;
+    peerCast.state=SPELL_STATE_CHANNELING;check(near(share(27243),1122.0/(1122.0+184.0)),"real channeling state contributes to damage share");
+    peerCast.state=SPELL_STATE_FINISHED;check(share(27243)==1.0f,"finished cast excluded");peerCast.state=SPELL_STATE_CASTING;
+    peerCast.m_spellInfo=&spells[10];check(share(27243)==1.0f,"rank one Blizzard contributor excluded");
+    check(share(10)==0&&share(42208)==0,"rank one utility budget is zero");
+    peerCast.m_spellInfo=&spells[27085];bot.casts[CURRENT_CHANNELED_SPELL]=&peerCast;
+    check(near(share(42198),0.5),"trigger damage normalizes to own current root channel");bot.casts[CURRENT_CHANNELED_SPELL]=nullptr;
+    SpellEntry chainSpell;chainSpell.Id=90003;chainSpell.Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;
+    chainSpell.EffectBasePoints[0]=99;chainSpell.EffectBaseDice[0]=1;chainSpell.StartRecoveryTime=1500;
+    chainSpell.EffectChainTarget[0]=3;chainSpell.EffectImplicitTargetA[0]=TARGET_UNIT_ENEMY;chainSpell.rangeIndex=4;
+    Spell chainCast;chainCast.m_spellInfo=&chainSpell;Creature opener;opener.guid=4;ObjectAccessor::units[opener.guid]=&opener;opener.x=5;chainCast.m_targets.unit=&opener;
+    target.x=14;
+    check(AttackAction::AreaCastCanHit(&peer,&target,&chainCast),"chain uses actual first jump anchor and radius");
+    target.x=16;
+    check(!AttackAction::AreaCastCanHit(&peer,&target,&chainCast),"unproven later chain jump excluded");target.x=0;
+    peerCast.m_spellInfo=&spells[27243];peerCast.m_targets.unit=&target;
+    check(AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"Seed cast uses actual target explosion center");
+
+    peerCast.m_targets.unit=&opener;
+    check(AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"Seed resolves live primary anchor by GUID");
+    ObjectAccessor::units.erase(opener.guid);
+    check(!AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"despawned primary GUID excludes Seed despite cached unit pointer");
+    ObjectAccessor::units[opener.guid]=&opener;peerCast.m_targets.unit=&target;
+    target.x=50;peerCast.m_targets.x=50;
+    check(!AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"out of range Seed center excludes cast");target.x=0;
+    peerCast.m_targets.unit=nullptr;
+    check(!AttackAction::AreaCastCanHit(&peer,&target,&peerCast),"Seed without unit anchor excluded");peerCast.m_targets.unit=&target;
+    SpellAuraHolder seedAura{&spells[27243],peer.guid};target.holders.emplace(27243,&seedAura);
+    peer.casts[CURRENT_CHANNELED_SPELL]=nullptr;
+    check(near(share(27243),0.5),"completed Seed aura remains a contributor on this monster");
+    target.immuneEffect=true;check(share(27243)==1.0f,"Seed aura with ineffective explosion excluded");target.immuneEffect=false;
+    peer.casts[CURRENT_GENERIC_SPELL]=&peerCast;
+    check(near(share(27243),0.5),"Seed cast plus own aura counts that player once");peer.casts[CURRENT_GENERIC_SPELL]=nullptr;
+    seedAura.caster=99;check(share(27243)==1.0f,"Seed aura from different player does not count peer");seedAura.caster=peer.guid;
+    target.holders.clear();check(share(27243)==1.0f,"no Seed aura and no current cast cannot contribute");
+    SpellEntry unknown=spells[27285];unknown.Id=90001;unknown.Effect[0]=SPELL_EFFECT_WEAPON_DAMAGE;spells[90001]=unknown;
+    check(weight(90001)==0&&share(90001)==1.0f,"unknown static damage keeps own complete HP budget");
+    peerCast.m_spellInfo=&spells[90001];peer.casts[CURRENT_GENERIC_SPELL]=&peerCast;
+    check(share(27243)==1.0f,"unknown other-player damage excluded without invented weight");
+    peer.casts[CURRENT_GENERIC_SPELL]=nullptr;
+    uint32 saved=spells[27085].EffectTriggerSpell[1];spells[27085].EffectTriggerSpell[1]=90002;
+    check(weight(27085)==0,"missing damage trigger cannot earn a share");spells[27085].EffectTriggerSpell[1]=saved;
+    spells[27285].EffectTriggerSpell[1]=27243;spells[27285].Effect[1]=SPELL_EFFECT_TRIGGER_SPELL;
+    check(weight(27243)==0,"cyclic Seed trigger data terminates without infinite explosions");
+    spells[27285].EffectTriggerSpell[1]=0;spells[27285].Effect[1]=0;
+    // GCD remains the minimum occupancy for a nonchanneled DoT, while a channel
+    // occupies its full duration even if its initial cast is instant.
+    spells[27243].CastingTimeIndex=1;
+    check(near(weight(27243),2244.0/1.5),"instant DoT divides complete damage by real GCD");
+    spells[27243].CastingTimeIndex=5;
+    peerCast.m_spellInfo=&spells[27085];peer.casts[CURRENT_CHANNELED_SPELL]=&peerCast;
+    peerCast.m_targets.x=0;peerCast.m_targets.unit=nullptr;
+    target.health=100;target.manager.mine=1000;target.tank=1050;
+    check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"AOE tail gate applies allocated half-HP damage budget");
+    target.tank=1049;
+    check(!AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated threat budget boundary retained");
+    target.tank=1050;bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;
+    target.tank=1035;
+    check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated HP still uses shared core Salvation coefficient");
+    bot.criticalThreat=2;target.tank=1070;
+    check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated HP includes critical-threat multiplier without multiplying critical damage");
+    selfRef.following=&tankRef;PlayerbotAI::trace=true;
+    check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells[27085])&&sLog.hpAllows==1,
+        "trace records actual HP-budget area release once");
+    check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells[27085])&&sLog.hpAllows==1,
+        "HP allowance trace is rate limited by bot spell target");
+    target.guid=99;
+    check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells[27085])&&sLog.hpAllows==2,
+        "different target receives independent HP allowance trace");
+    PlayerbotAI::trace=false;
+    std::cout<<"weights Blizzard="<<weight(27085)<<" Rain="<<weight(5740)<<" Volley="<<weight(27022)
+        <<" Hurricane="<<weight(27012)<<" Seed="<<weight(27243)<<"\n";
     std::cout<<"checks="<<checks<<" failures="<<failed<<"\n";return failed?1:0;
 }
