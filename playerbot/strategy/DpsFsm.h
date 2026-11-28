@@ -105,6 +105,8 @@ namespace ai
         {
             Player* bot = nullptr;
             Unit* target = nullptr;
+            bool aoeLayer = false;
+            bool singleTargetOnly = false;
             float selfHp = 100.0f;
             float power = 100.0f;
             int32 rage = 0;

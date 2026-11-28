@@ -65,6 +65,7 @@
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/RtiTargetValue.h"
 #include "playerbot/strategy/values/CcTargetValue.h"
+#include "playerbot/strategy/values/LeastHpTargetValue.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/TargetCastAdmission.h"
@@ -1029,12 +1030,12 @@ namespace
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
-        if (KargathSingleTarget(s.bot)) return 0;
+        if (s.singleTargetOnly || KargathSingleTarget(s.bot)) return 0;
         return s.aoe10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
-        if (KargathSingleTarget(s.bot)) return 0;
+        if (s.singleTargetOnly || KargathSingleTarget(s.bot)) return 0;
         return s.aoe30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
@@ -2362,11 +2363,12 @@ namespace
         return sp && (sp->Targets & TARGET_FLAG_DEST_LOCATION);
     }
 
-    void BuildSnapshot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    void BuildSnapshot(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* selectedTarget = nullptr)
     {
         Player* bot = ai->GetBot();
         s.bot = bot;
-        s.target = (bot->GetVictim() && bot->GetVictim()->IsAlive()) ? bot->GetVictim() : nullptr;
+        s.target = selectedTarget ? selectedTarget
+            : (bot->GetVictim() && bot->GetVictim()->IsAlive()) ? bot->GetVictim() : nullptr;
         s.selfHp = bot->GetHealthPercent();
 
         // 主资源：法力职业看蓝 %；怒战看怒气、盗�?猫德看能量（都换算成占满值的 %，同时保留原始值）
@@ -3186,6 +3188,8 @@ namespace
         Unit* selfTarget = nullptr, bool retryNextDecision = false)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        // A rejection belongs to this center, not every target of this spell.
+        retryNextDecision = retryNextDecision || s.aoeLayer;
         if (CuratorBurstHeld(m, s, name))
         {
             uint32 const now = WorldTimer::getMSTime();
@@ -4024,7 +4028,7 @@ namespace
 
         time_t const now = time(nullptr);
         auto it = m->failUntil.find(id);
-        if (it != m->failUntil.end() && now < it->second)
+        if (!s.aoeLayer && it != m->failUntil.end() && now < it->second)
             return false;
 
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
@@ -4033,7 +4037,7 @@ namespace
             bool const waitingResource = (res == SPELL_FAILED_NO_POWER
                 || res == SPELL_FAILED_OUT_OF_RANGE || res == SPELL_FAILED_LINE_OF_SIGHT
                 || res == SPELL_FAILED_NOT_READY);
-            m->failUntil[id] = now + (waitingResource ? 1 : 2);
+            if (!s.aoeLayer) m->failUntil[id] = now + (waitingResource ? 1 : 2);
             return false;
         }
         if (!ai->CastSpell(id, x, y, z))
@@ -4060,7 +4064,7 @@ namespace
 
         time_t const now = time(nullptr);
         auto it = m->failUntil.find(spellId);
-        if (it != m->failUntil.end() && now < it->second)
+        if (!s.aoeLayer && it != m->failUntil.end() && now < it->second)
             return false;
 
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
@@ -4069,7 +4073,7 @@ namespace
             bool const waitingResource = (res == SPELL_FAILED_NO_POWER
                 || res == SPELL_FAILED_OUT_OF_RANGE || res == SPELL_FAILED_LINE_OF_SIGHT
                 || res == SPELL_FAILED_NOT_READY);
-            m->failUntil[spellId] = now + (waitingResource ? 1 : 2);
+            if (!s.aoeLayer) m->failUntil[spellId] = now + (waitingResource ? 1 : 2);
             return false;
         }
         if (!ai->CastSpell(spellId, x, y, z))
@@ -9151,7 +9155,8 @@ namespace ai
 
         // Count the engaged pack even when Thunderclap keeps us beyond 30 yards.
         if (AoeCount30(s, m) >= AoEPack(m)
-            || (akilzon::GauntletActive(s.bot) && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m))))
+            || (!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
+                && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m))))
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
@@ -9228,6 +9233,7 @@ namespace ai
     bool WarlockMultiCorruption(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
     {
         outCount = 1;
+        if (s.singleTargetOnly) return false;
         int const cap = int(TP(m, "multidot_max", 5.0));
         int const minTargets = int(TP(m, "multidot_min_targets", 2.0));
         if (cap <= 1 || minTargets <= 1 || s.pack30 < minTargets || KargathSingleTarget(s.bot))
@@ -9320,7 +9326,8 @@ namespace ai
             return State::Recover;
 
         // The eagle gauntlet uses spreading Seed for every warlock spec.
-        if ((akilzon::GauntletActive(s.bot) && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m)))
+        if ((!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
+                && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m)))
             || (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m)))
             return State::Aoe;
 
@@ -10291,7 +10298,8 @@ namespace ai
     }
 
     // Threat is evaluated for the actual AOE spell at its cast entry.
-    ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
+    ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat,
+        bool allowSingleTarget = true)
     {
         using ai::dpsfsm::TickResult;
 
@@ -10341,7 +10349,7 @@ namespace ai
         }
 
         // 兜底：单体火球（群伤放不出时也别空着一个 GCD）
-        return FsmResult(CastFirst(ai, m, s, { "fireball" }));
+        return FsmResult(allowSingleTarget && CastFirst(ai, m, s, { "fireball" }));
     }
 
     // 平稳期动作表：**灼烧是轴，火球是体**（顺序 = 口径 ①②③④⑤⑥）。
@@ -12241,6 +12249,7 @@ namespace ai
     //      conf 里可调（`shadow:multidot_fill_ticks=N`），不是从真实伤害模型推出来的。
     bool ShadowMultiDot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        if (s.singleTargetOnly) return false;
         int const cap = int(TP(m, "multidot_max", 5.0));
         float const fillTicks = float(TP(m, "multidot_fill_ticks", 4.0));
         if (cap <= 1 || !s.target || KargathSingleTarget(s.bot))
@@ -21494,22 +21503,174 @@ namespace ai
         return false;
     }
 
+    // Area candidates only. The next layer owns all single-target fallbacks.
+    static bool TryRotationAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        bool const melee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
+        auto const ground = [&](char const* name)
+        {
+            return TryCastAt(ai, m, s, name, s.target->GetPositionX(),
+                s.target->GetPositionY(), s.target->GetPositionZ());
+        };
+        switch (s.bot->getClass())
+        {
+            case CLASS_MAGE:
+            {
+                if (m->spec == Spec::Fire)
+                    return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
+                if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
+                if (m->spec != Spec::Frost) return ground("blizzard");
+                if (melee && TryCast(ai, m, s, "cone of cold", nullptr)) return true;
+                if (!AoeWantBlizzard(ai, m, s)) return false;
+                bool const slowing = FrostNeedsAoeSlow(m, s);
+                uint32 const rank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
+                uint32 const id = slowing ? SpellIdAtRank(ai, m, "blizzard", rank ? rank : 1)
+                    : SpellId(ai, s.bot, m, "blizzard", false);
+                if (id && CastIdAt(ai, m, s, id, s.target->GetPositionX(),
+                    s.target->GetPositionY(), s.target->GetPositionZ())) return true;
+                if (!slowing && ScanSpellbookByName(s.bot, "Improved Blizzard"))
+                {
+                    uint32 const low = SpellIdAtRank(ai, m, "blizzard", rank ? rank : 1);
+                    return low && low != id && CastIdAt(ai, m, s, low, s.target->GetPositionX(),
+                        s.target->GetPositionY(), s.target->GetPositionZ());
+                }
+                return false;
+            }
+            case CLASS_HUNTER:
+                return (!s.moving && ground("volley"))
+                    || (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target));
+            case CLASS_WARLOCK:
+                if (m->spec == Spec::Affliction && !akilzon::GauntletActive(s.bot))
+                {
+                    int multi = 1;
+                    bool const cast = WarlockMultiCorruption(ai, m, s, multi);
+                    m->wlMulti = multi;
+                    return cast;
+                }
+                return CastWarlockPackSeed(ai, m, s);
+            case CLASS_WARRIOR:
+                if (AttackAction::WaitingForTankThreat(ai, s.bot, s.target)) return false;
+                return CastFirst(ai, m, s, { "sweeping strikes", "whirlwind" })
+                    || (RageReal(s) >= int(TP(m, "cleave_rage", 60.0)) && TrySwing(ai, m, s, "cleave"));
+            case CLASS_ROGUE:
+                if (AttackAction::WaitingForTankThreat(ai, s.bot, s.target)
+                    || !s.bot->CanReachWithMeleeAttack(s.target)) return false;
+                return CastFirst(ai, m, s, { "blade flurry", "adrenaline rush" });
+            case CLASS_PALADIN:
+                if (s.power < float(TP(m, "consecration_mana", 25.0))) return false;
+                return CastSelfCentered(ai, m, s, "consecration")
+                    || (RetIsUndeadOrDemon(s.target) && CastSelfCentered(ai, m, s, "holy wrath"));
+            case CLASS_SHAMAN:
+                return !s.moving && TryCast(ai, m, s, "chain lightning", s.target);
+            case CLASS_PRIEST:
+                return m->spec == Spec::Shadow && ShadowMultiDot(ai, m, s);
+            case CLASS_DRUID:
+                if (m->spec == Spec::Feral)
+                    return s.bot->GetShapeshiftForm() == FORM_CAT && TryCast(ai, m, s, "swipe (cat)", s.target);
+                return m->spec == Spec::Balance && ground("hurricane");
+            default: return false;
+        }
+    }
+
     static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
         if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
-        Snapshot s;
-        BuildSnapshot(ai, m, s);
-        if (!s.target || s.casting || s.gcd) return false;
-        if (TryEncounterAddAoe(ai, m, s)) return true;
-        // Jan'alai's hatchling collection/focus rules retain their earlier gate.
-        if (janalai::ActiveInstance(bot)) return false;
-        if (AoeCount30(s, m) < AoEPack(m)
-            && !(akilzon::GauntletActive(bot) && akilzon::GauntletEnemies(bot).size() >= size_t(AoEPack(m)))) return false;
-        return TryAreaRotation(ai, m, s, s.target);
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick() || KargathSingleTarget(bot)) return false;
+        std::vector<Unit*> candidates;
+        CountHostilesNear(ai, bot, 60.0f, &candidates, true);
+        // Probe each center without changing victim/current target. A refused
+        // center must not become the next layer's single-target selection.
+        std::vector<Snapshot> areas;
+        for (Unit* target : candidates)
+        {
+            if (!PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)) continue;
+            Snapshot s;
+            BuildSnapshot(ai, m, s, target);
+            s.aoeLayer = true;
+            areas.push_back(std::move(s));
+        }
+        std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
+        {
+            if (a.aoe30 != b.aoe30) return a.aoe30 > b.aoe30;
+            return a.target->GetObjectGuid() < b.target->GetObjectGuid();
+        });
+        for (Snapshot& s : areas)
+        {
+            if (TryEncounterAddAoe(ai, m, s)) return true;
+            if (janalai::ActiveInstance(bot)) continue;
+            Unit* focus = bot->GetVictim();
+            if (bossburst::CuratorBurnPhase(bot, CuratorFocusTarget(bot))
+                || (focus && focus->GetMapId() == 532
+                    && (focus->GetEntry() == 15688 || focus->GetEntry() == 17248))) continue;
+            bool const multiDot = (m->spec == Spec::Affliction || m->spec == Spec::Shadow)
+                && s.pack30 >= (m->spec == Spec::Affliction
+                    ? int(TP(m, "multidot_min_targets", 2.0)) : 2);
+            if (!multiDot && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)
+                && !(akilzon::GauntletActive(bot)
+                    && akilzon::GauntletEnemies(bot).size() >= size_t(AoEPack(m)))) continue;
+            if (TryRotationAoe(ai, m, s)) return true;
+        }
+        return false;
     }
 
+
+    static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    {
+        Player* bot = ai->GetBot();
+        auto const admitted = [&](Unit* target)
+        {
+            return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+                && bot->CanAttack(target) && PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
+                && !AttackAction::WaitingForTankThreat(ai, bot, target);
+        };
+        if (encounterFocus || SkipEngine(bot->GetGUIDLow()))
+            return admitted(bot->GetVictim()) ? bot->GetVictim() : nullptr;
+        std::vector<Unit*> candidates;
+        CountHostilesNear(ai, bot, 60.0f, &candidates, false, true);
+        FindDpsThreatTargetStrategy strategy(ai);
+        for (Unit* target : candidates)
+        {
+            if (!admitted(target)) continue;
+            if (!partypos::EngagedByParty(bot, target)
+                && !PossibleAttackTargetsValue::AllowsIdleTarget(target, bot)
+                && !PossibleAttackTargetsValue::IsOrderedFocus(target, bot)) continue;
+            strategy.CheckAttacker(target, &target->getThreatManager());
+        }
+        return strategy.GetResult();
+    }
+
+    static bool SelectSingleDamageLayer(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus);
+        if (!target) return false;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            if (!bot->Attack(target, IsMeleeSpec(m->spec)))
+            {
+                bot->AttackStop();
+                if (!bot->Attack(target, IsMeleeSpec(m->spec))) return false;
+            }
+            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target",
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+            m->scanCacheValid = false;
+        }
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "attack target", target->GetObjectGuid());
+        auto* context = ai->GetAiObjectContext();
+        context->GetValue<float>("my threat", "current target")->Reset();
+        context->GetValue<float>("tank threat", "current target")->Reset();
+        context->GetValue<float>("predicted threat", "current target")->Reset();
+        context->GetValue<uint8>("threat", "current target")->Reset();
+        context->GetValue<bool>("will overaggro", "current target")->Reset();
+        return true;
+    }
 
     static bool TryPriorityPreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
@@ -23140,6 +23301,39 @@ namespace ai
         return true;
     }
 
+    enum class DamageLayerResult { Deferred, Acted, Single, NoTarget };
+
+    static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
+        m->scanCacheValid = false;
+        if (encounterFocus)
+        {
+            // The boss planner has already chosen its target and control duties.
+            // Only its explicit add-cleave policy may replace that single cast.
+            Snapshot s;
+            BuildSnapshot(ai, m, s);
+            s.aoeLayer = true;
+            if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
+            return SelectSingleDamageLayer(ai, m, true)
+                ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+        }
+        // This is a new cast opportunity, not a persistent mode. Always begin
+        // again at control, and let every refused layer fall through.
+        if (PossibleAttackTargetsValue::MaintainStar(ai, false))
+        {
+            m->castThisTick = true;
+            return DamageLayerResult::Acted;
+        }
+        if (TickCrowdControl(ai, m))
+            return DamageLayerResult::Acted;
+        if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
+        return SelectSingleDamageLayer(ai, m, encounterFocus)
+            ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -23287,14 +23481,6 @@ namespace ai
             if (TickInterrupt(ai, m))
                 return true;
             bool const interruptHold = interrupts::ShouldHoldForInterrupt(ai);
-            if (!interruptHold && PossibleAttackTargetsValue::MaintainStar(ai))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
-            if (!interruptHold && TickCrowdControl(ai, m))
-                return true;
-
             bool const curatorFight = TryCuratorFocus(ai, m);
             Unit* curatorTarget = CuratorFocusTarget(bot);
             bool const curatorBurnPhase = ai::bossburst::CuratorBurnPhase(bot, curatorTarget);
@@ -23511,6 +23697,30 @@ namespace ai
                 (void)DispatchHealFsm(ai,m,bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             }
+            bool damageTargetReady = true;
+            bool const forcedFocus = curatorFight || ozFire || loversFight || delrissaFight
+                || vexallusFight || bool(m->encounterFocus)
+                || (bot->GetVictim() && bot->GetMapId() == 568 && bot->GetVictim()->GetEntry() == 24858);
+            // Boss decisions above own their controls and focus. Every ordinary
+            // offensive cast goes through control -> AOE -> single below.
+            // This precedes ordinary range/threat holds, which must inspect the
+            // newly selected single target rather than the previous layer's target.
+            if (!healSpec && !PlayerbotAI::IsTank(bot) && !interruptHold
+                && (bot->IsInCombat() || bot->GetVictim() || PartyInCombat(bot, false)))
+            {
+                DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);
+                if (layer == DamageLayerResult::Acted)
+                {
+                    ManaLogTick(m, bot);
+                    return true;
+                }
+                if (layer == DamageLayerResult::NoTarget)
+                {
+                    dpsfsm::SuspendOffense(bot);
+                    damageTargetReady = false;
+                }
+            }
+
             // Survival/mechanism movement and emergency healing retain priority.
             // A threat wait must stop old chase/follow before ordinary positioning,
             // and consume this tick so the engine cannot restart that movement.
@@ -23651,11 +23861,18 @@ namespace ai
             if (!healSpec && ShTickCombatTotems(ai, m, bot))
                 return true;
 
+            // Failed offense does not suppress totems, preparation or healing.
+            // Reposition for control only after the cast layers have declined.
+            if (!damageTargetReady && !forcedFocus && PossibleAttackTargetsValue::MaintainStar(ai))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+
             // An unengaged party must still acknowledge its preparation. The
             // puller waits for that receipt before it can generate any threat.
             if (waitingForThreat && (bot->IsInCombat() || PartyInCombat(bot, false)))
             {
-                if (TryThreatAllowedAoe(ai, m)) return true;
                 NoteBail(bot, "threat-hold-early");
                 return true;
             }
@@ -23880,7 +24097,6 @@ namespace ai
 
             if (waitingForThreat)
             {
-                if (TryThreatAllowedAoe(ai, m)) return true;
                 NoteBail(bot, "threat-hold-after-preparation");
                 return true;
             }
@@ -23994,10 +24210,11 @@ namespace ai
                 && AttackAction::WaitingForTankThreat(ai, bot, bot->GetVictim()))
             {
                 threatwait::Hold(ai);
-                if (TryThreatAllowedAoe(ai, m)) return true;
                 m->holdThisTick = true;
                 return true;
             }
+
+            if (!damageTargetReady) return false;
 
             // [2026-11-19] Curator no-flare burst sits after the role/threat gates
             // and before the rotation: healers/tanks have already left, the tank
@@ -24121,11 +24338,7 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
-                if (TryEncounterAddAoe(ai, m, s))
-                {
-                    ManaLogTick(m, bot);
-                    return true;
-                }
+                s.singleTargetOnly = true;
                 if (curatorBurnPhase || (s.target && s.target->GetMapId() == 532
                     && (s.target->GetEntry() == 15688 || s.target->GetEntry() == 17248)))
                     s.pack10 = s.pack30 = s.engaged10 = s.engaged30 = 1;

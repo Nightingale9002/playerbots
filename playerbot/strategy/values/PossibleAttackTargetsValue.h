@@ -54,7 +54,7 @@ namespace ai
         // Sustained control excludes priority 5 and native unattackable targets.
         static bool IsControlEligible(Unit* target, Player* bot);
         static bool ProtectStar(Unit* target, Player* bot);
-        static bool MaintainStar(PlayerbotAI* ai);
+        static bool MaintainStar(PlayerbotAI* ai, bool allowMovement = true);
         // [aggro 2026-10-17 站长口径] **威胁分级**（数字越大越优先），DPS 与坦克共用同一套：
         //     5 = 骷髅标记（人工指定优先于一切自动判断）
         //     4 = 有高威胁技能（HasHighThreatAbility：治疗/击晕/召唤/高额伤害 —— **怪的属性**）

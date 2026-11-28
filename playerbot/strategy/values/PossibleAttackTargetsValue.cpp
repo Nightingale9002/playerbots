@@ -1569,7 +1569,7 @@ bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
     return false;
 }
 
-bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
+bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovement)
 {
     Player* bot = ai->GetBot();
     Group* group = bot->GetGroup();
@@ -1643,7 +1643,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai)
 
     // Reuse normal safe-position movement. Mark protection still applies to
     // attacks and casts while the controller repositions.
-    if (needsPosition && ai->CanMove() && !ai->HasStrategy("stay", ai->GetState()) &&
+    if (allowMovement && needsPosition && ai->CanMove() && !ai->HasStrategy("stay", ai->GetState()) &&
         !ai::spread::OwnsPosition(bot) && !partypos::TankWallAssigned(bot) &&
         bot->IsWithinDistInMap(target, sPlayerbotAIConfig.sightDistance) && CanReachTarget(target, bot, false))
     {

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Run complete production decision layers against explicit engine facts in WSL.
+
+World scans, snapshot measurements, CC selection and native cast answers are
+fixtures. Dispatch, AOE iteration, single-target ranking, casting/cache helpers
+and single-target multidot guards are production C++, not a Python model.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def block(source, marker):
+    start = source.index(marker)
+    pos = source.index('{', start) + 1
+    depth, mode = 1, ''
+    while depth:
+        if pos >= len(source):
+            raise ValueError('Unclosed production block: ' + marker)
+        char, pair = source[pos], source[pos:pos + 2]
+        if mode == '//':
+            if char == '\n':
+                mode = ''
+        elif mode == '/*':
+            if pair == '*/':
+                mode = ''
+                pos += 1
+        elif mode in ('"', "'"):
+            if char == '\\':
+                pos += 1
+            elif char == mode:
+                mode = ''
+        elif pair in ('//', '/*'):
+            mode = pair
+            pos += 1
+        elif char in ('"', "'"):
+            mode = char
+        elif char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+        pos += 1
+    return source[start:pos]
+
+
+FIXTURE = r'''
+#include <algorithm>
+#include <any>
+#include <cmath>
+#include <cstdint>
+#include <ctime>
+#include <initializer_list>
+#include <iostream>
+#include <list>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include "playerbot/TargetRulePolicy.h"
+using uint8=uint8_t;using uint32=uint32_t;using ObjectGuid=unsigned;
+enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
+ CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,FORM_CAT=1,
+ CURRENT_AUTOREPEAT_SPELL=2,TRIGGERED_NONE=0,UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,
+ UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0};
+enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET_FRIENDLY,
+ SPELL_FAILED_TARGET_ENEMY,SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,
+ SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS};
+enum class Spec {Other,Fire,Frost,Affliction,Shadow,Feral,Balance};
+enum class TickResult {Decline,Acted};
+namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
+struct Unit;struct Player;struct PlayerbotAI;struct BotMem;struct Snapshot;
+struct Event {std::string kind;ObjectGuid target;uint32 spell;};
+std::vector<Event> events;
+void event(std::string kind,Unit* target=nullptr,uint32 spell=0);
+struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;};
+std::map<uint32,SpellEntry> spellBook;
+std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
+ {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302}};
+struct ThreatManager {float threat=1;float getThreat(Player*){return threat;}};
+struct Motion {void Clear(bool){}};
+struct Unit {
+ ObjectGuid guid=0;uint32 map=1,entry=1;unsigned ignore=0;
+ bool alive=true,world=true,attackable=true,engaged=true,idleAllowed=false,orderedFocus=false,damageAllowed=true,
+  protectedControl=false,threatHold=false,cc=false,breakable=false,star=false,skull=false,melee=false;
+ int rank=0,areaCount=3;float health=100,distance=20,x=0;ThreatManager threat;
+ SpellCastResult nativeResult=SPELL_CAST_OK,emissionResult=SPELL_CAST_OK;
+ std::map<uint32,SpellCastResult> nativeBySpell;
+ virtual ~Unit()=default;ObjectGuid GetObjectGuid(){return guid;}uint32 GetGUIDLow(){return guid;}
+ bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map;}
+ bool IsPlayer(){return false;}uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
+ float GetHealth(){return health;}float GetDistance(Unit*,bool=true,int=0){return distance;}
+ float GetPositionX(){return x;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}
+ bool IsCrowdControlled(){return cc;}bool HasBreakableByDamageCrowdControlAura(){return breakable;}
+ ThreatManager& getThreatManager(){return threat;}char const* GetName(){return "fixture";}
+};
+void event(std::string kind,Unit* target,uint32 spell){events.push_back({kind,target?target->guid:0,spell});}
+struct Map {std::map<ObjectGuid,Unit*> units;Unit* GetUnit(ObjectGuid id){return units.count(id)?units.at(id):nullptr;}}worldMap;
+struct Player:Unit {
+ Unit* victim=nullptr;ObjectGuid selected=0;bool combat=true,busy=false,gcd=false,tank=false,heal=false;
+ int cls=CLASS_SHAMAN;bool attackOkay=true;Motion motion;
+ Unit* GetVictim(){return victim;}bool IsInCombat(){return combat;}
+ bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return busy;}bool HasGCD(void*){return gcd;}
+ bool CanAttack(Unit* u){return u->attackable;}int getClass(){return cls;}int GetShapeshiftForm(){return FORM_CAT;}
+ bool CanReachWithMeleeAttack(Unit*){return true;}bool IsWithinLOSInMap(Unit*,bool){return true;}
+ void InterruptSpell(int){event("interrupt-repeat");}bool Attack(Unit* u,bool){event("attack",u);if(attackOkay)victim=u;return attackOkay;}
+ void AttackStop(){victim=nullptr;event("attack-stop");}void SetSelectionGuid(ObjectGuid g){selected=g;event("selection");}
+ Map* GetMap(){return &worldMap;}bool HasSpell(uint32 id){return spellBook.count(id);}
+ Motion* GetMotionMaster(){return &motion;}void clearUnitState(uint32){}
+ bool IsStandState(){return true;}void SetStandState(int){}bool IsFalling(){return false;}
+};
+template<class T>struct Value {T value{};T Get(){return value;}void Reset(){event("reset-threat");}};
+struct Context {std::map<std::string,std::any> values;
+ template<class T>Value<T>*GetValue(std::string key,std::string qualifier=""){
+  key+=':'+qualifier;if(!values.count(key))values[key]=Value<T>{};return &std::any_cast<Value<T>&>(values.at(key));}};
+template<class T>void AiSetValue(Context* context,char const* key,T value){context->GetValue<T>(key)->value=value;}
+std::vector<Unit*> world;
+Unit* groundTarget(float x){for(auto u:world)if(u->x==x)return u;return nullptr;}
+struct PlayerbotAI {
+ Player* bot;Context context;bool issued=false,aoe=true;PlayerbotAI(Player* b):bot(b){}
+ Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &context;}
+ bool SkillIssuedThisTick(){return issued;}bool HasStrategy(char const*,int){return aoe;}
+ static bool IsTank(Player* p){return p->tank;}static bool IsHeal(Player* p){return p->heal;}
+ Unit* GetUnit(ObjectGuid id){return worldMap.GetUnit(id);}void StopMoving(){}bool IsJumping(){return false;}
+ static void RecordSpellCast(ObjectGuid,uint32){}
+ bool CanCastSpell(uint32 id,Unit* target,int,bool,void*,bool,bool,bool,SpellCastResult* result){
+  event("native",target,id);*result=target->nativeBySpell.count(id)?target->nativeBySpell.at(id):target->nativeResult;return *result==SPELL_CAST_OK;}
+ bool CanCastSpell(uint32 id,float x,float,float,int,bool,void*,bool,bool,bool,SpellCastResult* result){
+  return CanCastSpell(id,groundTarget(x),0,false,nullptr,false,false,false,result);}
+ bool CastSpell(uint32 id,Unit* target){event("emit",target,id);return target->emissionResult==SPELL_CAST_OK;}
+ bool CastSpell(uint32 id,float x,float,float){return CastSpell(id,groundTarget(x));}
+};
+struct Snapshot {
+ Player* bot=nullptr;Unit* target=nullptr;bool aoeLayer=false,singleTargetOnly=false,moving=false,multiReady=false;
+ float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0;
+ struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
+};
+struct BotMem {Spec spec=Spec::Other;bool castThisTick=false,scanCacheValid=true;uint32 ccCastAt=0,curatorBurstLogAt=0;
+ int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
+uint32 nowMs=1000;
+struct WorldTimer {static uint32 getMSTime(){return nowMs;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
+struct Log {template<class...T>void outError(char const*,T...){}}sLog;
+struct Facade {SpellEntry const* LookupSpellInfo(uint32 id){return spellBook.count(id)?&spellBook.at(id):nullptr;}}sServerFacade;
+struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
+struct Config {float contactDistance=5;}sPlayerbotAIConfig;
+double TP(BotMem*,char const*,double fallback){return fallback;}int AoEPack(BotMem*){return 3;}
+bool singleMechanic=false,scenario=false,encounterAoe=false,burnPhase=false;
+bool KargathSingleTarget(Player*){return singleMechanic;}bool SkipEngine(uint32){return scenario;}
+bool IsMeleeSpec(Spec){return false;}bool CuratorBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){return spellIds.count(name)?spellIds.at(name):0;}
+std::set<uint32> cooldowns;
+bool Ready(Player*,uint32 id){return id&&spellBook.count(id)&&!cooldowns.count(id);}bool NoGcd(char const*){return false;}
+bool nativeAreaSafe=true;
+bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return nativeAreaSafe;}
+bool IsPositiveSpell(uint32){return false;}bool IsChanneledSpell(SpellEntry const* s){return s->channel;}
+bool IsNextMeleeSwingSpell(SpellEntry const*){return false;}int GetSpellCastTime(SpellEntry const* s,Player*){return s->castTime;}
+SpellCastResult FsmCast(Player*,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);return target->emissionResult;}
+namespace ai {
+namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player*,Unit*){}}
+namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
+namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}
+}
+namespace dpsfsm=ai::dpsfsm;
+namespace kaelthas {bool MovingForCast(Player*){return false;}}
+namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;}}
+namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}
+Unit* CuratorFocusTarget(Player* bot){return bot->victim;}
+namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletActive(Player*){return active;}
+ std::vector<Unit*> GauntletEnemies(Player*){return enemies;}bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
+namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
+struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){event("threat",u);return u->threatHold;}};
+bool starSuccess=false;
+struct PossibleAttackTargetsValue {
+ static bool MaintainStar(PlayerbotAI*,bool movement=true){event(movement?"star-move":"star-check");return starSuccess;}
+ static bool AllowsDamageTarget(Unit* u,Player*){return u->damageAllowed&&!u->protectedControl&&u->ignore!=3;}
+ static bool AllowsIdleTarget(Unit* u,Player*){return u->idleAllowed;}
+ static bool IsOrderedFocus(Unit* u,Player*){return u->orderedFocus;}
+ static int ThreatTier(Unit* u,Player*){return u->rank;}static bool IsMeleeAttacker(Unit* u){return u->melee;}
+ static bool IsSkullMarked(Unit* u,Player*){return u->skull;}
+ static bool CanStartCrowdControl(Unit* u,Player*){return u->star||u->rank==3||u->rank==4;}
+};
+struct CcTargetValue {static Unit* target;static Unit* SelectTarget(PlayerbotAI*,std::vector<uint32>const&,void*,std::vector<Unit*>*){
+ event("cc-select",target);return target;}};
+Unit* CcTargetValue::target=nullptr;
+std::vector<char const*> HardCcSpellNames(Player*){return {"control"};}
+// World perception is a fact boundary; production layer filtering/ranking is below.
+int CountHostilesNear(PlayerbotAI*,Player*,float,std::vector<Unit*>* out,bool engaged=false,bool ordered=false){
+ event(engaged?"aoe-scan":"single-scan");*out=world;(void)ordered;return int(world.size());}
+// Measured snapshot values are facts. The selected-target wiring is checked in Python.
+void BuildSnapshot(PlayerbotAI*,BotMem*,Snapshot& s,Unit* selectedTarget=nullptr);
+struct FindNonCcTargetStrategy {
+ PlayerbotAI* ai;Unit* result=nullptr;FindNonCcTargetStrategy(PlayerbotAI* a):ai(a){}
+ virtual void CheckAttacker(Unit*,ThreatManager*)=0;bool IsCcTarget(Unit* u){return u->protectedControl;}
+ Unit* GetResult(){return result;}
+};
+// ACTUAL_RANKING
+void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s,Unit* selectedTarget){
+ s.bot=ai->bot;s.target=selectedTarget?selectedTarget:ai->bot->victim;
+ s.dist=s.target?s.target->distance:0;s.aoe10=s.aoe30=s.pack30=s.target?s.target->areaCount:0;
+ for(Unit* u:world)s.nearby.push_back({u->guid,true,false});event("snapshot",s.target);}
+bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}
+int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
+int ShadowDotTicksLeft(PlayerbotAI*,BotMem*,Snapshot&,char const*,Unit*){return 10;}
+// ACTUAL_CASTS_AND_GUARDS
+TickResult TickFireAoe(PlayerbotAI*,BotMem*,Snapshot&,int,bool){return TickResult::Decline;}int EvalThreat(BotMem*,Snapshot&){return 0;}
+bool AoeWantBlizzard(PlayerbotAI*,BotMem*,Snapshot&){return true;}bool FrostNeedsAoeSlow(BotMem*,Snapshot&){return false;}
+uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,uint32){return 0;}uint32 ScanSpellbookByName(Player*,char const*){return 0;}
+bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}bool CastFirst(PlayerbotAI*,BotMem*,Snapshot&,std::initializer_list<char const*>){return false;}
+int RageReal(Snapshot&){return 0;}bool TrySwing(PlayerbotAI*,BotMem*,Snapshot&,char const*){return false;}
+bool CastSelfCentered(PlayerbotAI*,BotMem*,Snapshot&,char const*){return false;}bool RetIsUndeadOrDemon(Unit*){return false;}
+// ACTUAL_LAYERS
+int checks=0,failures=0;
+void check(bool value,char const* label){++checks;if(!value){++failures;std::cerr<<"FAIL "<<label<<'\n';}}
+int count(std::string kind,uint32 spell=0){return std::count_if(events.begin(),events.end(),[&](Event const&e){return e.kind==kind&&(!spell||e.spell==spell);});}
+int at(std::string kind){for(size_t i=0;i<events.size();++i)if(events[i].kind==kind)return int(i);return -1;}
+std::vector<ObjectGuid> nativeTargets(uint32 spell){std::vector<ObjectGuid> ids;for(auto const&e:events)if(e.kind=="native"&&e.spell==spell)ids.push_back(e.target);return ids;}
+void trace(char const* label){std::cout<<"TRACE "<<label;for(auto const&e:events)std::cout<<' '<<e.kind<<':'<<e.target<<':'<<e.spell;std::cout<<'\n';}
+struct Fixture {
+ Player bot;PlayerbotAI ai{&bot};BotMem mem;Unit c,a,b,s;
+ Fixture(){bot.guid=1;c.guid=10;a.guid=20;b.guid=21;s.guid=30;
+  c.rank=4;a.rank=1;b.rank=2;s.rank=5;c.x=10;a.x=20;b.x=21;s.x=30;
+  world={&a,&b,&s};worldMap.units={{10,&c},{20,&a},{21,&b},{30,&s}};bot.victim=&s;
+  c.areaCount=0;s.areaCount=0;bot.selected=s.guid;
+  AiSetValue<ObjectGuid>(&ai.context,"current target",s.guid);AiSetValue<ObjectGuid>(&ai.context,"attack target",s.guid);
+  ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid};
+  CcTargetValue::target=nullptr;starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
+  janalai::active=akilzon::active=false;akilzon::enemies.clear();nativeAreaSafe=true;cooldowns.clear();events.clear();nowMs+=2000;}
+ DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
+ void next(){events.clear();ai.issued=false;mem.castThisTick=false;nowMs+=2000;}
+};
+int main(){
+ for(auto const& e:spellIds)spellBook[e.second]={e.second};
+ {Fixture f;starSuccess=true;check(f.run()==DamageLayerResult::Acted,"star success wins first layer");
+  check(f.mem.castThisTick&&!f.mem.scanCacheValid&&count("star-check")==1,"star cast is accounted and free opportunity invalidates scan cache");
+  check(!count("cc-select")&&!count("aoe-scan")&&!count("single-scan")&&!count("star-move"),"successful star stops lower layers without movement");}
+ {Fixture f;CcTargetValue::target=&f.c;check(f.run()==DamageLayerResult::Acted,"generic control wins before AOE");
+  check(nativeTargets(100)==std::vector<ObjectGuid>{10}&&!count("aoe-scan")&&!count("single-scan"),"control casts its own candidate then stops");trace("control-first");}
+ {Fixture f;check(f.run()==DamageLayerResult::Acted,"no control candidate falls through to AOE");
+  check(at("star-check")<at("cc-select")&&at("cc-select")<at("aoe-scan"),"real dispatch probes control before AOE");
+  check(nativeTargets(200)==std::vector<ObjectGuid>{20}&&!count("single-scan"),"AOE owns its center and ends after success");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.nativeResult=SPELL_FAILED_IMMUNE;
+  check(f.run()==DamageLayerResult::Acted,"native control refusal falls through to AOE");
+  check(nativeTargets(100)==std::vector<ObjectGuid>{10}&&nativeTargets(200)==std::vector<ObjectGuid>{20},"CC failure cannot pin AOE to CC target");
+  check(f.bot.victim==&f.s&&f.ai.context.GetValue<ObjectGuid>("current target")->Get()==30,"AOE probes preserve victim and current context");trace("control-refused");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.rank=5;
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100)&&count("native",200)==1,"ordinary prio-five CC refusal does not suppress independent AOE");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.rank=5;f.c.star=true;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(100)==std::vector<ObjectGuid>{10}&&!count("aoe-scan"),"star-authorized prio-five off-target reaches actual control casting path");}
+ {Fixture f;f.a.nativeResult=f.b.nativeResult=SPELL_FAILED_IMMUNE;
+  check(f.run()==DamageLayerResult::Single,"all AOE centers refused fall through to single");
+  check(nativeTargets(200)==std::vector<ObjectGuid>({20,21}),"AOE retries same spell at every eligible center");
+  check(f.bot.victim==&f.s&&f.bot.selected==30&&at("aoe-scan")<at("single-scan"),"single layer independently ranks target after AOE failure");
+  check(count("reset-threat")==5&&!f.mem.castThisTick,"single target synchronizes five threat caches without claiming a cast");trace("aoe-refused");}
+ {Fixture f;f.a.nativeResult=SPELL_FAILED_BAD_TARGETS;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>({20,21}),"first native center refusal cannot poison second via shared spell cache");
+  check(!f.mem.failUntil.count(200),"AOE native refusal leaves no future global failUntil");}
+ {Fixture f;f.a.emissionResult=SPELL_FAILED_BAD_TARGETS;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>({20,21})&&count("emit",200)==2,"failed native emission at first center preserves second-center retry");}
+ {Fixture f;f.a.areaCount=3;f.b.areaCount=5;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>{21},"AOE footprint size outranks GUID");}
+ {Fixture f;std::reverse(world.begin(),world.end());check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>{20},"equal AOE footprints sort by GUID independent of scan order");}
+ {Fixture f;f.ai.aoe=false;f.s.threatHold=true;
+  check(f.run()==DamageLayerResult::Single&&f.bot.victim==&f.b,"single skips refused priority-five target and chooses lower-priority safe target");
+  check(f.ai.context.GetValue<ObjectGuid>("current target")->Get()==21&&f.ai.context.GetValue<ObjectGuid>("attack target")->Get()==21,"single commits independently chosen target to both contexts");
+  check(f.ai.context.GetValue<ObjectGuid>("old target")->Get()==30&&!f.mem.scanCacheValid,"single records prior victim and invalidates cache");}
+ {Fixture f;f.ai.aoe=false;f.a.rank=f.b.rank=4;f.s.threatHold=true;f.a.skull=true;
+  check(f.run()==DamageLayerResult::Single&&f.bot.victim==&f.a,"real original single ranking retains equal-tier skull precedence");}
+ {Fixture f;f.a.areaCount=f.b.areaCount=1;f.s.damageAllowed=false;f.a.threatHold=f.b.threatHold=true;
+  check(f.run()==DamageLayerResult::NoTarget&&!count("emit"),"all three layers may decline without fake spell emission");}
+ {Fixture f;f.a.areaCount=f.b.areaCount=1;
+  check(f.run()==DamageLayerResult::Single,"first opportunity reaches single when pack is too small");
+  f.next();CcTargetValue::target=&f.c;check(f.run()==DamageLayerResult::Acted&&count("native",100)==1&&!count("aoe-scan"),"same BotMem retries top control layer on next opportunity");
+  f.next();CcTargetValue::target=nullptr;f.a.areaCount=f.b.areaCount=4;
+  check(f.run()==DamageLayerResult::Acted&&count("native",200)==1,"third opportunity independently returns to AOE");trace("third-opportunity");}
+ {Fixture f;check(f.run()==DamageLayerResult::Acted,"first AOE opportunity acts");f.next();CcTargetValue::target=&f.c;
+  check(f.run()==DamageLayerResult::Acted&&count("native",100)==1,"AOE success does not persist a lower decision layer");}
+ for(int busy=0;busy<3;++busy){Fixture f;f.bot.busy=busy==0;f.bot.gcd=busy==1;f.ai.issued=busy==2;
+  check(f.run()==DamageLayerResult::Deferred&&events.empty()&&f.mem.scanCacheValid,"cast GCD or issued budget defers without scanning cancelling or changing victim");}
+ for(int reject=0;reject<5;++reject){Fixture f;f.ai.aoe=false;world={&f.s};
+  if(reject==0)f.s.alive=false;else if(reject==1)f.s.world=false;else if(reject==2)f.s.map=2;else if(reject==3)f.s.attackable=false;else f.s.damageAllowed=false;
+  check(f.run()==DamageLayerResult::NoTarget,"single native world life map attack or damage-admission facts remain authoritative");}
+ {Fixture f;f.ai.aoe=false;world={&f.a};f.a.engaged=false;
+  check(f.run()==DamageLayerResult::NoTarget,"single does not pull unengaged candidate without explicit idle authorization");f.next();f.a.idleAllowed=true;
+  check(f.run()==DamageLayerResult::Single&&f.bot.victim==&f.a,"explicit idle authorization remains effective after independent selection");}
+ {Fixture f;f.ai.aoe=false;world={&f.a};f.a.engaged=false;f.a.orderedFocus=true;
+  check(f.run()==DamageLayerResult::Single&&f.bot.victim==&f.a,"legally ordered idle focus remains selectable without prior engagement");
+  f.next();f.a.threatHold=true;
+  check(f.run()==DamageLayerResult::NoTarget&&count("threat")==1&&!count("attack"),"ordered idle focus cannot bypass per-target native threat refusal");}
+ {Fixture f;f.ai.aoe=false;f.bot.attackOkay=false;f.s.threatHold=true;
+  check(f.run()==DamageLayerResult::NoTarget&&count("attack")==2,"single attack retry preserves native attack refusal");}
+ {Fixture f;f.s.threatHold=true;check(SelectSingleDamageTarget(&f.ai,&f.mem,true)==nullptr,"forced encounter focus retains its own admission veto");}
+ {Fixture f;starSuccess=true;CcTargetValue::target=&f.c;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single&&f.bot.victim==&f.s,"Boss focus retains designated single target over generic layers");
+  check(!count("star-check")&&!count("cc-select")&&!count("aoe-scan")&&!count("single-scan")&&!count("native",200),"Boss focus bypasses generic star CC and independent AOE or single scanning");}
+ {Fixture f;encounterAoe=true;starSuccess=true;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Acted,"Boss-specific area mechanic remains eligible at assigned focus");
+  check(count("encounter-aoe")==1&&events.at(at("encounter-aoe")).target==30&&!count("aoe-scan")&&!count("star-check"),"Boss area helper sees only its assigned focus snapshot");}
+ {Fixture f;f.s.threatHold=true;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::NoTarget&&f.bot.victim==&f.s&&!count("single-scan"),"native-refused Boss focus cannot silently retarget to generic safe enemy");}
+ for(auto result:{SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE}){
+  Fixture f;f.a.nativeResult=f.b.nativeResult=result;
+  check(f.run()==DamageLayerResult::Single&&count("emit")==0,"native resource range LOS cooldown and immunity failures reach independent single layer");}
+ {Fixture f;cooldowns.insert(200);check(f.run()==DamageLayerResult::Single&&!count("native",200),"unready AOE never bypasses Ready");}
+ // Execute all three real fail-cache helpers at two centers with the same spell.
+ for(int helper=0;helper<3;++helper){Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.a;snap.aoeLayer=true;
+  uint32 const id=helper?201:200;f.a.nativeResult=SPELL_FAILED_BAD_TARGETS;f.mem.failUntil[id]=time(nullptr)+30;
+  auto invoke=[&](){return helper==0?CastChecked(&f.ai,&f.mem,snap,"chain lightning",snap.target)
+   :helper==1?TryCastAt(&f.ai,&f.mem,snap,"ground",snap.target->x,0,0):CastIdAt(&f.ai,&f.mem,snap,201,snap.target->x,0,0);};
+  check(!invoke()&&count("native",id)==1,"AOE helper rechecks native despite previous spell-wide failure");snap.target=&f.b;
+  check(invoke()&&nativeTargets(id)==std::vector<ObjectGuid>({20,21}),"AOE helper can issue same spell at second native-admitted center");}
+ for(int helper=0;helper<3;++helper){Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.a;
+  uint32 const id=helper?201:200;f.mem.failUntil[id]=time(nullptr)+30;
+  bool const cast=helper==0?CastChecked(&f.ai,&f.mem,snap,"chain lightning",snap.target)
+   :helper==1?TryCastAt(&f.ai,&f.mem,snap,"ground",20,0,0):CastIdAt(&f.ai,&f.mem,snap,201,20,0,0);
+  check(!cast&&!count("native"),"non-AOE helper preserves existing spell-wide cache");}
+ {Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.singleTargetOnly=true;
+  snap.nearby={{20,true,false},{21,true,false}};int out=0;
+  check(AoeCount10(snap,&f.mem)==0&&AoeCount30(snap,&f.mem)==0,"single snapshot exposes no AOE budget");
+  check(!ShadowMultiDot(&f.ai,&f.mem,snap)&&!WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&out==1&&!count("native"),"complete real multi-dot functions decline before probing in single layer");
+  snap.singleTargetOnly=false;check(AoeCount10(snap,&f.mem)==8&&AoeCount30(snap,&f.mem)==8,"AOE snapshot retains measured budgets");
+  check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"same real warlock multidot body remains usable in AOE layer");}
+ {Fixture f;f.mem.spec=Spec::Shadow;f.bot.cls=CLASS_PRIEST;f.a.areaCount=f.b.areaCount=2;
+  check(f.run()==DamageLayerResult::Acted&&count("native",301)==1,"Shadow two-target AOE layer retains original multidot threshold");}
+ {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;f.a.areaCount=f.b.areaCount=2;
+  check(f.run()==DamageLayerResult::Acted&&count("native",300)==1,"Affliction two-target AOE layer retains original multidot threshold");}
+ {Fixture f;burnPhase=true;check(f.run()==DamageLayerResult::Single&&!count("native",200),"Curator burn phase retains single-target restriction");}
+ for(uint32 entry:{15688U,17248U}){Fixture f;f.s.map=532;f.s.entry=entry;
+  check(f.run()!=DamageLayerResult::Acted&&!count("native",200),"Illhoof or chains focus retains single-target restriction");}
+ std::cout<<checks<<" combat-layer production checks, "<<failures<<" failures; controlled engine facts, not live combat\n";
+ return failures?1:0;
+}
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    module = Path(__file__).resolve().parents[1]
+    output = args.output_dir or Path(tempfile.mkdtemp(prefix='combat-decision-layers-'))
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = []
+    fsm_path = 'playerbot/strategy/DpsFsm.cpp'
+
+    def read(path):
+        return (module / path).read_text(encoding='utf-8-sig')
+
+    def take(path, marker):
+        source = block(read(path), marker)
+        manifest.append({'file': path, 'symbol': marker, 'sha256': hashlib.sha256(source.encode()).hexdigest()})
+        return source
+
+    fsm = read(fsm_path)
+    casts = '\n'.join(take(fsm_path, marker) for marker in [
+        '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
+        '    int AoeCount10(', '    int AoeCount30(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+    layers = '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
+        '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
+        '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
+        '    static bool TickCrowdControl(', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
+    ranking = take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
+    # BuildSnapshot measurements are fixture data. Only this production wiring is source-checked.
+    snapshot = take(fsm_path, '    void BuildSnapshot(')
+    assert 's.target = selectedTarget ? selectedTarget' in snapshot
+    assert 'm->scanCacheTarget == snapTargetGuid' in snapshot
+    tick = take(fsm_path, '    static bool TickInner(')
+    assert 'DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);' in tick
+    assert 's.singleTargetOnly = true;' in tick
+    assert tick.index('DamageLayerResult const layer = TryDamageLayers(') < tick.rindex('s.singleTargetOnly = true;')
+    no_target = block(tick, '                if (layer == DamageLayerResult::NoTarget)')
+    assert 'damageTargetReady = false;' in no_target and 'return' not in no_target
+    assert tick.index('ShTickCombatTotems(ai, m, bot)') < tick.index('if (!damageTargetReady) return false;')
+    assert tick.index('if (!damageTargetReady) return false;') < tick.rindex('s.singleTargetOnly = true;')
+    boss_control = take(fsm_path, '    static bool TryDelrissaControls(')
+    assert boss_control[:boss_control.index('{')].strip() == 'static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)'
+    reach_control = block(boss_control, '            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))')
+    assert 'm->holdThisTick = true;' in reach_control and 'return true;' in reach_control
+    boss_decision = take(fsm_path, '    static bool TryBossMechanicDecision(')
+    assert 'TryDelrissaControls(ai, m)' in boss_decision and tick.index('TryBossMechanicDecision(ai, m)') < tick.index('DamageLayerResult const layer = TryDamageLayers(')
+    assert 'if (!damageTargetReady && !forcedFocus && PossibleAttackTargetsValue::MaintainStar(ai))' in tick and 'TryDelrissaControls(' not in tick
+    generated = FIXTURE.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
+    source, binary = output / 'combat_decision_layers_fixture.cpp', output / 'combat_decision_layers_fixture'
+    source.write_text(generated, encoding='utf-8')
+    (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+    build = subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-fno-pie', '-no-pie', '-fsanitize=address,undefined',
+                            '-I' + str(module), str(source), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+    (output / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+    if build.returncode:
+        print(build.stdout + build.stderr, end='')
+        raise SystemExit(build.returncode)
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+    (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+    print(result.stdout + result.stderr, end='')
+    result.check_returncode()
+    print('PASS 12 source-wiring checks: snapshot/dispatch/NoTarget boundaries, original Boss control movement, Boss priority, forced-focus fallback exclusion')
+
+
+if __name__ == '__main__':
+    main()

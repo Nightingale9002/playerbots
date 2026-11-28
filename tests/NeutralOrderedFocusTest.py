@@ -241,8 +241,9 @@ def generate(module):
     if not re.search(r'bool includeOrderedFocus\s*=\s*false', signature):
         raise ValueError('Ordinary discovery must default includeOrderedFocus=false')
     opt_ins = re.findall(r'CountHostilesNear\([^\n;]*,\s*false,\s*true\s*\);', fsm)
-    if len(opt_ins) != 1 or opt_ins[0] not in preempt:
-        raise ValueError('Only TryPriorityPreempt may opt in to ordered neutral discovery')
+    single = block(fsm, '    static Unit* SelectSingleDamageTarget(')
+    if len(opt_ins) != 2 or not all(call in preempt or call in single for call in opt_ins):
+        raise ValueError('Only priority preemption and the single-target layer may discover ordered neutrals')
     tail = count[count.index('        int n = 0;'):count.rfind('}')]
     recheck = '!sServerFacade.IsHostileTo(bot, u) && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot)'
     discovery = ('!sServerFacade.IsHostileTo(bot, u)\n'
