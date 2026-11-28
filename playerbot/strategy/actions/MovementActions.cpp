@@ -2669,15 +2669,20 @@ bool MovementAction::Follow(Unit* target, float distance)
 
 void MovementAction::UpdateMovementState()
 {
-    if (bot->IsInWater() || sServerFacade.IsUnderwater(bot))
+    if (!bot->isRealPlayer())
     {
-		bot->m_movementInfo.AddMovementFlag(MOVEFLAG_SWIMMING);
-        bot->UpdateSpeed(MOVE_SWIM, true);
-    }
-    else
-    {
-		bot->m_movementInfo.RemoveMovementFlag(MOVEFLAG_SWIMMING);
-        bot->UpdateSpeed(MOVE_SWIM, true);
+        // Actions can run between the core's periodic spline relocations.
+        // Use the current position and the same water policy as native movement.
+        if (!bot->movespline->Finalized())
+            bot->UpdateSplinePosition();
+
+        bool const swimming = bot->HasMovementFlag(MOVEFLAG_SWIMMING);
+        bool const wantSwim = bot->ShouldSwimAtCurrentPosition();
+        if (swimming != wantSwim)
+        {
+            bot->SetSwim(wantSwim);
+            bot->UpdateSpeed(MOVE_SWIM, true);
+        }
     }
 
 #ifndef MANGOSBOT_ZERO
