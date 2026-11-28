@@ -3,6 +3,8 @@
 
 #include "ReactionEngine.h"
 #include "Spells/Spell.h"
+#include "playerbot/TargetCastAdmission.h"
+#include "playerbot/strategy/actions/DungeonActions.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
@@ -118,6 +120,12 @@ bool ReactionEngine::FindReaction(bool isStunned)
                                 }
                             }
 
+                            if (!CanPreemptMaintainedControl(reaction, reactionRelevance))
+                            {
+                                delete reactionNode;
+                                continue;
+                            }
+
                             // Process prerequisites
                             if (!skipReactionPrerequisites)
                             {
@@ -164,13 +172,27 @@ bool ReactionEngine::FindReaction(bool isStunned)
     return false;
 }
 
+bool ReactionEngine::CanPreemptMaintainedControl(Action* action, float relevance)
+{
+    if (!action || !ai::targetadmission::MaintainingControlCast(ai->GetBot())) return true;
+    if (!action->ShouldReactionInterruptCast() && !action->ShouldReactionInterruptMovement()
+        && !IsMechanicCastAction(action)) return true;
+    // Keep the existing emergency band and native hazard escape above upkeep.
+    // Ordinary high-ranked positioning is not itself an emergency cast permit.
+    return (relevance >= ACTION_EMERGENCY && relevance < ACTION_PASSTROUGH)
+        || dynamic_cast<MoveAwayFromHazard*>(action)
+        || (relevance >= ACTION_CRITICAL_HEAL && IsRestrictedSupportAction(action, relevance));
+}
+
 bool ReactionEngine::StartReaction()
 {
     bool reactionExecuted = false;
     if (incomingReaction.IsValid())
     {
         // Execute the incoming reaction
-        reactionExecuted = ListenAndExecute(incomingReaction.GetAction(), incomingReaction.GetEvent());
+        Action* action = incomingReaction.GetAction();
+        if (CanPreemptMaintainedControl(action, action->getRelevance()))
+            reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
         if (reactionExecuted)
         {
             // Move the incoming reaction to the ongoing reaction

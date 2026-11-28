@@ -5,6 +5,8 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "Spells/SpellMgr.h"
+#include "playerbot/EscapePathSafety.h"
+#include <limits>
 
 namespace ai::janalai
 {
@@ -18,7 +20,7 @@ namespace ai::janalai
 
     inline instance_zulaman* ActiveInstance(Player* bot)
     {
-        if (!bot->IsInWorld() || bot->GetMapId() != 568 || !bot->IsInCombat() || !bot->GetGroup())
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->IsInCombat() || !bot->GetGroup())
             return nullptr;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         return instance && instance->GetData(TYPE_JANALAI) == IN_PROGRESS ? instance : nullptr;
@@ -45,7 +47,7 @@ namespace ai::janalai
     inline bool EntryPoint(Player* bot, float& x, float& y, float& z)
     {
         if (!Center(bot, x, y, z)) return false;
-        x -= 16.0f;
+        x -= 10.0f;
         float const floor = z;
         bot->UpdateGroundPositionZ(x, y, z);
         return std::abs(z - floor) <= 3.0f;
@@ -53,15 +55,127 @@ namespace ai::janalai
 
     inline std::vector<Creature*> Hatchlings(Player* bot);
 
+    inline bool SecondFormation(Player* bot)
+    {
+        auto* instance = ActiveInstance(bot);
+        return instance && (instance->GetJanalaiHatcherWaves() >= 2
+            || ((instance->GetJanalaiHatchedEggs(false) >= 20
+                || instance->GetJanalaiHatchedEggs(true) >= 20) && Hatchlings(bot).empty()));
+    }
+
     inline bool PickupPoint(Player* bot, float& x, float& y, float& z)
     {
         auto* instance = ActiveInstance(bot);
         if (!instance || !Center(bot, x, y, z)) return false;
         // The native second hatcher summon opens the northern receiving side.
         // Hatched-egg totals and living adds cannot advance the summon wave.
-        if (instance->GetJanalaiHatcherWaves() < 2) y -= 17.0f;
-        else if (instance->GetJanalaiHatchedEggs(false) < 20 ||
-                 instance->GetJanalaiHatchedEggs(true) < 20 || !Hatchlings(bot).empty()) y += 17.0f;
+        // Separate the collector and hunter by 36 degrees as seen from the
+        // intended boss centre, while keeping both beside the receiving pack.
+        x -= 2.781153f;
+        y += instance->GetJanalaiHatcherWaves() < 2 ? -8.559509f : 8.559509f;
+        return true;
+    }
+
+    inline bool HunterPoint(Player* bot, float& x, float& y, float& z)
+    {
+        if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return false;
+        x += 2.781153f;
+        y += SecondFormation(bot) ? 8.559509f : -8.559509f;
+        return true;
+    }
+
+    struct ArenaBounds
+    {
+        float left = -56.0f, right = -9.0f;
+        float bottom = -std::numeric_limits<float>::infinity();
+        float top = std::numeric_limits<float>::infinity();
+    };
+
+    inline std::vector<Creature*> Firewalls(Player* bot)
+    {
+        std::vector<Creature*> walls;
+        float x, y, z;
+        if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return walls;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* wall = it->second;
+            // These are the same sources used by DoCreateFireWall(), including
+            // before their first pulse and without requiring a covered player.
+            if (wall && wall->GetEntry() == 21252 && wall->IsInWorld() && wall->IsAlive()
+                && wall->GetDistance(x, y, z, DIST_CALC_NONE) <= 60.0f * 60.0f)
+                walls.push_back(wall);
+        }
+        return walls;
+    }
+
+    inline float FirewallRadius(Player* bot)
+    {
+        SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(43114);
+        float radius = 0.0f;
+        if (damage)
+            for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+                if (damage->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE
+                    || (damage->Effect[e] == SPELL_EFFECT_APPLY_AURA
+                        && damage->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE))
+                    if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[e]))
+                        radius = std::max(radius, GetSpellRadius(entry));
+        return radius > 0.0f ? radius + bot->GetCombatReach() + 2.0f : 0.0f;
+    }
+
+    inline ArenaBounds FirewallBounds(Player* bot, std::vector<Creature*> const& walls, float margin)
+    {
+        ArenaBounds bounds;
+        float x, y, z;
+        if (!Center(bot, x, y, z)) return bounds;
+        for (Creature* wall : walls)
+        {
+            float const dx = wall->GetPositionX() - x, dy = wall->GetPositionY() - y;
+            // Staying on the inner side of each source is a positioning rule;
+            // the actual circular damage footprint is also checked on routes.
+            if (std::abs(dx) > std::abs(dy))
+            {
+                if (dx < 0.0f) bounds.left = std::max(bounds.left, wall->GetPositionX() + margin);
+                else bounds.right = std::min(bounds.right, wall->GetPositionX() - margin);
+            }
+            else if (dy < 0.0f) bounds.bottom = std::max(bounds.bottom, wall->GetPositionY() + margin);
+            else bounds.top = std::min(bounds.top, wall->GetPositionY() - margin);
+        }
+        return bounds;
+    }
+
+    inline bool Inside(ArenaBounds const& bounds, float x, float y)
+    {
+        return x >= bounds.left && x <= bounds.right && y >= bounds.bottom && y <= bounds.top;
+    }
+
+    inline bool FirewallPointSafe(Player* bot, float x, float y)
+    {
+        if (!ActiveInstance(bot)) return true;
+        return Inside(FirewallBounds(bot, Firewalls(bot), FirewallRadius(bot)), x, y);
+    }
+
+    template<class Points> inline bool FirewallPathSafe(Player* bot, Points const& points)
+    {
+        if (!ActiveInstance(bot)) return true;
+        if (points.empty()) return false;
+        auto const walls = Firewalls(bot);
+        float const radius = FirewallRadius(bot);
+        auto const bounds = FirewallBounds(bot, walls, radius);
+        if (!Inside(bounds, points.back().x, points.back().y)) return false;
+        float ax = bot->GetPositionX(), ay = bot->GetPositionY();
+        for (size_t i = 1; i < points.size(); ++i)
+        {
+            float const bx = points[i].x, by = points[i].y;
+            // Late arrivals may enter the inner rectangle; a member already
+            // inside cannot leave it. Never make an outside start move farther out.
+            if (bx < std::min(ax, bounds.left) || bx > std::max(ax, bounds.right)
+                || by < std::min(ay, bounds.bottom) || by > std::max(ay, bounds.top)) return false;
+            for (Creature* wall : walls)
+                if (!pathsafety::NonIntrudingSegment2D(ax, ay, bx, by,
+                        wall->GetPositionX(), wall->GetPositionY(), radius)) return false;
+            ax = bx; ay = by;
+        }
         return true;
     }
 
@@ -104,6 +218,12 @@ namespace ai::janalai
             if (group->IsLeader(member->GetObjectGuid())) tanks.main = member;
         }
 
+        // [2026-11-29 站长口径] **防骑只拉小怪，Boss 由另一个坦克拉**。
+        // 队长身份不能再把防骑顶成 main：一旦是 main，`TryPickup()` 走的是
+        // KeepTankTarget(boss) 分支，整波幼龙他一下都不会碰。
+        if (tanks.main && tanks.main->getClass() == CLASS_PALADIN)
+            for (Player* member : available)
+                if (member->getClass() != CLASS_PALADIN) { tanks.main = member; break; }
         if (!tanks.main)
             for (Player* member : available)
                 if (!tanks.main || (tanks.main->getClass() == CLASS_PALADIN && member->getClass() != CLASS_PALADIN))
@@ -113,6 +233,25 @@ namespace ai::janalai
             if (member != tanks.main && (!tanks.adds || member->getClass() == CLASS_PALADIN))
                 tanks.adds = member;
         return tanks;
+    }
+
+    inline bool LooseHatchling(Player* bot, Unit* target)
+    {
+        if (!target || target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot)) return false;
+        auto const tanks = AssignTanks(bot);
+        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        return collector && target->GetVictim() && target->GetVictim() != collector;
+    }
+
+    inline bool CollectorRecovering(Player* bot)
+    {
+        if (bot->getClass() != CLASS_PALADIN || !ActiveInstance(bot)
+            || AssignTanks(bot).adds != bot || !Hatchlings(bot).empty()) return false;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            if (Creature* hatcher = it->second; hatcher && IsHatcher(hatcher)
+                && hatcher->IsInWorld() && hatcher->IsAlive()) return false;
+        return true;
     }
 
     inline bool AllowsTarget(Player* bot, Unit* target)
@@ -135,12 +274,14 @@ namespace ai::janalai
     inline std::vector<Creature*> Hatchlings(Player* bot)
     {
         std::vector<Creature*> adds;
+        float x, y, z;
+        if (!Center(bot, x, y, z)) return adds;
         auto& store = bot->GetMap()->GetObjectsStore();
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
         {
             Creature* add = it->second;
             if (add && add->GetEntry() == NPC_HATCHLING && add->IsAlive() && add->IsInCombat()
-                && bot->CanAttack(add) && bot->GetDistance(add) < 55.0f)
+                && bot->CanAttack(add) && add->GetDistance(x, y, z, DIST_CALC_NONE) < 60.0f * 60.0f)
                 adds.push_back(add);
         }
         return adds;

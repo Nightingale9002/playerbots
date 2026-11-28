@@ -24,6 +24,7 @@
 #include "Server/DBCStores.h"
 #include "Globals/ObjectAccessor.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/JanalaiTactics.h"
 #include <map>
 #include <cmath>
 #include <limits>
@@ -918,6 +919,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)
 {
+    // Kill a hatchling that escaped its collector immediately. Seed and every
+    // other damage area retain their normal footprint/threat admission.
+    if (!IsDamageArea(damageSpell) && janalai::LooseHatchling(bot, target)) return false;
     bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
     // Rank one Blizzard remains a utility exception only against ordinary mobs.
     if (!eliteArea && IsUtilityBlizzard(damageSpell)) return false;

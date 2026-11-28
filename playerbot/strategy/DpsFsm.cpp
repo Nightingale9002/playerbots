@@ -37,6 +37,7 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
+#include "playerbot/MalacrassTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
@@ -729,6 +730,10 @@ namespace
         // [2026-11-01 站长口径] 坦克常驻 HoT/护盾（大地之盾）上一次**真的挂上去**的时刻：
         //   只用来做"最多每 tank_hot_recast_ms 挂一次"的节流，防止读取口径出岔子时把 GCD 全烧在重挂上。
         uint32 healTankHotAt = 0;
+        // The exact form intentionally left for Spirit Bolts Barkskin. Restore
+        // it after that cast's native GCD, including an early end of the channel.
+        uint32 malacrassBearReturn = 0;
+        bool malacrassBarkPending = false;
         // [2026-11-08] **开场预读（opening）**：坦克 pull pending/started 或实际接战
         //   时，在坦克还满血的时候先起一发直疗。判据只读 pull 信号/接战信号，
         //   不等 HP 缺口、也不等 3 秒受伤速率窗口。
@@ -2442,8 +2447,9 @@ namespace
             // [2026-11-23 站长口径] AOE 计数改成"这一发 AOE 能打到几只"：
             //   一次 60 码扫描算出全部六个数（旧的 pack/engaged 保留给诊断与别的判据，
             //   aoe10/aoe30 才是 AoeCount10/30 的输入）。比以前 4 次独立扫描更省。
-            std::vector<Unit*> near;
-            CountHostilesNear(ai, bot, 60.0f, &near, false);
+            // `near` 是 MSVC 保留字（16 位内存模型遗留），不能当变量名。
+            std::vector<Unit*> nearUnits;
+            CountHostilesNear(ai, bot, 60.0f, &nearUnits, false);
             bool const engagedOnly = (TP(m, "aoe_require_engaged", 1.0) >= 1.0);
             Unit* const center10 = bot;
             Unit* const center30 = (s.target && s.target->IsAlive() && AoeUsesGroundTarget(ai, bot, m, true))
@@ -2451,7 +2457,7 @@ namespace
             float const radius10 = AoeRadiusForSpec(bot, m, false, 10.0f);
             float const radius30 = AoeRadiusForSpec(bot, m, true, 30.0f);
             int pack10 = 0, pack30 = 0, eng10 = 0, eng30 = 0, aoe10 = 0, aoe30 = 0;
-            for (Unit* u : near)
+            for (Unit* u : nearUnits)
             {
                 if (!u) continue;
                 bool const engaged = IsEngagedHostile(u);
@@ -3167,22 +3173,33 @@ namespace
 
     SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
     {
+        auto traceResult = [&](SpellCastResult value, char const* stage)
+        {
+            if (PlayerbotAI::PullAdmissionTraceEnabled() && janalai::ActiveInstance(bot)
+                && bot->getClass() == CLASS_WARLOCK
+                && (sSpellMgr.GetFirstSpellInChain(id) == dpsfsm::policy::kSeedLearnedSpell
+                    || sSpellMgr.GetFirstSpellInChain(id) == 6789))
+                sLog.outError("[JANALAI-CAST] ms=%u bot=%u spell=%u target=%u stage=%s result=%u",
+                    WorldTimer::getMSTime(), bot->GetGUIDLow(), id,
+                    target ? target->GetGUIDLow() : 0, stage, uint32(value));
+            return value;
+        };
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
         if (!ai::targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(id), target)
-            && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return SPELL_FAILED_NOT_READY;
+            && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return traceResult(SPELL_FAILED_NOT_READY, "interrupt-reservation");
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        if (!TankMovingSpellAllowed(bot, spell)) return SPELL_FAILED_MOVING;
+        if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
-            return SPELL_FAILED_IMMUNE;
+            return traceResult(SPELL_FAILED_IMMUNE, "effect-or-area-admission");
         SpellCastResult const result = bottrace::Cast(bot, reason, target, id, flags);
         if (result == SPELL_CAST_OK && spell && PlayerbotAI::IsTank(bot)
             && !IsPositiveSpell(id)
             && (Mem(bot->GetGUIDLow())->tankMovingInstants || GetSpellCastTime(spell, bot) == 0)
             && !IsChanneledSpell(spell) && !IsNextMeleeSwingSpell(spell))
             ++Mem(bot->GetGUIDLow())->tankThreatSequence;
-        return result;
+        return traceResult(result, "native-start");
     }
 
     bool MageAreaSafe(PlayerbotAI* /*ai*/, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
@@ -3199,7 +3216,7 @@ namespace
     }
 
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target,
-        Unit* selfTarget = nullptr, bool retryNextDecision = false)
+        Unit* selfTarget = nullptr, bool retryNextDecision = false, uint32 knownSpell = 0)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         // A rejection belongs to this center, not every target of this spell.
@@ -3214,7 +3231,8 @@ namespace
             }
             return false;
         }
-        uint32 id = SpellId(ai, s.bot, m, name);
+        uint32 const id = knownSpell ? knownSpell : SpellId(ai, s.bot, m, name);
+        if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         if (NoGcd(name))
         {
@@ -6513,6 +6531,12 @@ namespace ai
         return "?";
     }
 
+    static bool JanalaiLooseSingleTarget(Snapshot const& s)
+    {
+        return s.singleTargetOnly && !s.aoeLayer
+            && janalai::LooseHatchling(s.bot, s.target);
+    }
+
     ThreatLevel EvalThreat(BotMem* m, Snapshot& s)
     {
         ThreatLevel level;
@@ -6524,7 +6548,7 @@ namespace ai
         bool const inDungeon = s.bot->GetMap()
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
-        if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+        if (JanalaiLooseSingleTarget(s) || !s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
             || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
             // 无需控制仇恨的目标可以直接输出。
@@ -8850,7 +8874,7 @@ namespace ai
     // shared with the ordinary attack gate.
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
+        if (JanalaiLooseSingleTarget(s) || dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
         if (!ai || !AttackAction::ShouldControlThreat(ai, s.bot, s.target)
             || AttackAction::CanFinishWithinTankThreat(ai, s.bot, s.target)) return true;
@@ -9044,7 +9068,14 @@ namespace ai
     static bool TryJanalaiSeed(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Creature* center = JanalaiSeedTarget(ai, m);
-        if (!center || !TryCast(ai, m, s, "seed of corruption", center)) return false;
+        if (!center) return false;
+        bool const acted = TryCast(ai, m, s, "seed of corruption", center);
+        if (PlayerbotAI::PullAdmissionTraceEnabled())
+            sLog.outError("[JANALAI-SEED] ms=%u bot=%u center=%u acted=%u casting=%u gcd=%u mana=%u",
+                WorldTimer::getMSTime(), s.bot->GetGUIDLow(), center->GetGUIDLow(), uint32(acted),
+                uint32(s.bot->IsNonMeleeSpellCasted(false, false, true)), uint32(s.gcd),
+                s.bot->GetPower(POWER_MANA));
+        if (!acted) return false;
         sLog.outDebug("[ZA] Janalai seed instance=%u bot=%u center=%u",
             s.bot->GetInstanceId(), s.bot->GetGUIDLow(), center->GetGUIDLow());
         return true;
@@ -16916,9 +16947,6 @@ namespace ai
 
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool damagePickup)
     {
-        // [2026-11-17 站长口径] 防骑也按职责给队友补祝福（缺才补，一次一个 GCD）。
-        if (PalAssignBlessing(ai, m, s))
-            return true;
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
@@ -16984,6 +17012,10 @@ namespace ai
             acted = true;
         if (!acted && !lowMana && RetIsUndeadOrDemon(s.target)
             && AffordSpell(ai, m, s, "exorcism") && CastFirst(ai, m, s, { "exorcism" }))
+            acted = true;
+        // [2026-11-29 站长口径] **补祝福排到最后**：防骑也按职责给队友补祝福，
+        // 但接怪/仇恨窗口里不能抢 GCD。只有这一 tick 别无他事时才补（缺才补，一次一个）。
+        if (!acted && PalAssignBlessing(ai, m, s))
             acted = true;
         return acted;
     }
@@ -17140,6 +17172,29 @@ namespace ai
         }
         tgt->_removeAttacker(bot);
         return bot->Attack(tgt, true);
+    }
+
+    // Only the assigned Jan'alai collector owns this quiet window. Keep its
+    // mana for the next wave; native item/spell admission and cooldowns remain.
+    static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!janalai::CollectorRecovering(bot)) return false;
+        m->holdThisTick = true;
+        m->holdIntent = "janalai-collector-recovery";
+        m->state = State::Recover;
+        auto* instance = janalai::ActiveInstance(bot);
+        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
+        if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInMap(bot) || !bot->CanAttack(boss))
+            return true;
+
+        Snapshot s;
+        BuildSnapshot(ai, m, s, boss);
+        if (!TankFocusTarget(ai, m, s, boss) || s.casting || ai->SkillIssuedThisTick()) return true;
+        if (UseManaPotion(m, s)) return true;
+        if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
+        if (!PalProtJudgementUp(boss, true) && PalBuffUp(ai, bot, m, "seal of wisdom"))
+            (void)TryCast(ai, m, s, "judgement", boss);
+        return true; // Wisdom seal/judgement and white swings only, including the final gap.
     }
 
 #ifdef MANGOSBOT_TWO
@@ -20067,6 +20122,12 @@ namespace ai
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (ref->getSource() != driver)
                     request(ref->getSource());
+        // Keep refreshing every member's normal preparation above. Missing raid
+        // buffs, control owners and their live range/LOS never use the soft ack
+        // timeout, and must not freeze the members' own preparation work.
+        if (target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss
+            && !malacrass::PreparationReady(driver))
+            waitFor(driver, "malacrass-preparation");
         auto resourceGate = [&](Player* member)
         {
             if (!member || !member->IsInWorld() || !member->IsInMap(driver) || !member->GetPlayerbotAI())
@@ -20228,10 +20289,12 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
+        bool const malacrassTarget = target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss;
+        bool const malacrassReady = !malacrassTarget || malacrass::PreparationReady(bot);
         ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
-        if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
+        if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
             return TraceAdmissionDecision(ai, target, "execute-player-ranged-pull", true, 1);
-        if (pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
+        if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
             return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1);
         // Victim selection and engine state are not evidence of an existing fight.
         if (PartyInCombat(bot, false))
@@ -20276,10 +20339,17 @@ namespace ai
                 plannedReady=ai::spread::BeginPull(bot,target,uint32(pull->GetPullStartTime()));
             else plannedReady=true; // No configured spread: nothing to prepare.
         }
-        if (closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
+        if (!malacrassReady)
+        {
+            // A previous admission cannot survive a missing buff, changed CC
+            // owner or lost control range/LOS while the pull is still pending.
+            m->bossPullAdmitted.Clear();
+            m->bossPullAdmittedRequest = 0;
+        }
+        if (malacrassReady && closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
             && m->bossPullAdmittedRequest == pull->GetPullStartTime())
             return TraceAdmissionDecision(ai, target, "execute-close-prepared", true, 1, 0, 1);
-        bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady;
+        bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady && malacrassReady;
         if (!ready && !entryReady)
             pull->ReportStatus("暂未起手：正在等待队伍完成 Boss 区域进场。");
         else if (!ready && !plannedReady)
@@ -20834,6 +20904,30 @@ namespace ai
         return true;
     }
 
+    static bool MalacrassFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = malacrass::Current(bot);
+        if (!plan.active) return false;
+        if (!bot->IsInCombat() && !PartyInCombat(bot, false)) return true;
+        // The plan selects a native venomous snake before returning to the boss.
+        Unit* target = bot->GetMap()->GetUnit(plan.focus);
+        if (!target || PlayerbotAI::IsHeal(bot)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+
     static bool VexallusFocus(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -20960,14 +21054,72 @@ namespace ai
 
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
 
+    static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
+        std::vector<delrissa::Task> const& tasks, bool malacrassTasks = false)
+    {
+        Player* bot = ai->GetBot();
+        Snapshot s;
+        s.bot = bot;
+        s.target = bot->GetVictim();
+        // A warlock can own Fear and Banish at once. Finish an assigned control
+        // before considering its other task, otherwise each task cancels the other.
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            for (auto const& task : tasks)
+                if (task.owner == bot->GetObjectGuid() && cast->m_spellInfo
+                    && sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) == sSpellMgr.GetFirstSpellInChain(task.spell)
+                    && cast->m_targets.getUnitTarget()
+                    && cast->m_targets.getUnitTarget()->GetObjectGuid() == task.target)
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+        bool pending = false;
+        for (auto const& task : tasks)
+        {
+            if (task.owner != bot->GetObjectGuid()) continue;
+            Unit* target = bot->GetMap()->GetUnit(task.target);
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(task.spell);
+            if (!target || !target->IsAlive() || !spell) continue;
+            int const remaining = TargetAuraRemain(ai, bot, m, task.name, target);
+            // Precast assigned Banish to land after its real aura expires; native hit immunity stays in force.
+            uint32 const castMs = GetSpellCastTime(spell, bot);
+            int const renew = std::string(task.name) == "banish" ? int(castMs)
+                : malacrassTasks ? int(malacrass::RenewBefore(bot, task, castMs)) : int(castMs + 500);
+            if (remaining > renew) continue;
+            pending = true;
+            Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
+                && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
+            if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            if (CastChecked(ai, m, s, task.name, target, nullptr, true, task.spell))
+            {
+                if (malacrassTasks || std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[%s-CAST] tick=%u inst=%u owner=%u target=%u spell=%u accepted=1",
+                        malacrassTasks ? "MALACRASS" : "DELRISSA", WorldTimer::getMSTime(),
+                        bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), task.spell);
+                return true;
+            }
+            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))
+            {
+                m->holdThisTick = true;
+                return true;
+            }
+        }
+        if (pending && malacrassTasks)
+        {
+            // A due encounter assignment owns the next legal cast opportunity.
+            // Ordinary damage must not spend its mana/GCD while CC is blocked.
+            m->holdThisTick = true;
+            return true;
+        }
+        return false;
+    }
+
     static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
         auto const plan = delrissa::Current(bot);
         if (!plan.active) return false;
-        Snapshot s;
-        s.bot = bot;
-        s.target = bot->GetVictim();
         // Share one ready interrupter for a visible heal; never spend a reserved CC.
         for (auto const& guid : plan.actors)
         {
@@ -20977,45 +21129,7 @@ namespace ai
             interrupts::Decision const decision = interrupts::Select(ai);
             if (decision.target == target && TickInterrupt(ai, m)) return true;
         }
-        // A warlock can own Fear and Banish at once. Finish an assigned control
-        // before considering its other task, otherwise each task cancels the other.
-        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
-            for (auto const& task : plan.controls)
-                if (task.owner == bot->GetObjectGuid() && cast->m_spellInfo
-                    && cast->m_spellInfo->Id == task.spell && cast->m_targets.getUnitTarget()
-                    && cast->m_targets.getUnitTarget()->GetObjectGuid() == task.target)
-                {
-                    m->holdThisTick = true;
-                    return true;
-                }
-        for (auto const& task : plan.controls)
-        {
-            if (task.owner != bot->GetObjectGuid()) continue;
-            Unit* target = bot->GetMap()->GetUnit(task.target);
-            SpellEntry const* spell = sServerFacade.LookupSpellInfo(task.spell);
-            if (!target || !target->IsAlive() || !spell) continue;
-            int const remaining = TargetAuraRemain(ai, bot, m, task.name, target);
-            // Refresh Banish only after expiry: it cannot land through its own immunity.
-            int const renew = std::string(task.name) == "banish" ? 0 : GetSpellCastTime(spell, bot) + 500;
-            if (remaining > renew) continue;
-            Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
-                && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
-            if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-            if (TryCast(ai, m, s, task.name, target))
-            {
-                if (std::getenv("BOT_KARA_AUDIT"))
-                    sLog.outError("[DELRISSA-CAST] tick=%u inst=%u owner=%u target=%u spell=%u accepted=1",
-                        WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), task.spell);
-                return true;
-            }
-            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
-        }
-        return false;
+        return TryAssignedControls(ai, m, plan.controls);
     }
 
     static bool VexallusWand(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -21155,6 +21269,190 @@ namespace ai
         return hurt >= 2 && castSupport("tranquility", tranq);
     }
 
+    static bool TryMalacrassPreparation(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = malacrass::Current(bot);
+        if (!plan.active || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        Snapshot support;
+        support.bot = bot;
+        support.target = bot->GetVictim();
+        if (bot->getClass() == CLASS_MAGE)
+        {
+            uint32 const id = SpellId(ai, bot, m, "dampen magic", false);
+            if (Ready(bot, id))
+                if (Group* group = bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* member = ref->getSource();
+                        if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                            || TargetAuraRemain(ai, bot, m, "dampen magic", member) > 0) continue;
+                        if (CastChecked(ai, m, support, "dampen magic", member, nullptr, true, id)) return true;
+                        if (!bot->IsInCombat() && !PartyInCombat(bot, false)
+                            && ReachWizardOfOzSpell(ai, member, "dampen magic"))
+                        {
+                            m->holdThisTick = true;
+                            return true;
+                        }
+                    }
+        }
+        if (bot->getClass() == CLASS_SHAMAN)
+        {
+            // Preserve the existing healer-to-tank assignment. Earth Shield is
+            // unique per shaman; rotating it around the raid removes the old one.
+            Player* tank = HealOpeningTank(ai, bot);
+            uint32 const id = SpellId(ai, bot, m, "earth shield", false);
+            if (tank && HealEarthShieldLeft(tank) <= 0
+                && CastChecked(ai, m, support, "earth shield", tank, nullptr, true, id))
+            {
+                m->healTankHotAt = WorldTimer::getMSTime();
+                return true;
+            }
+        }
+        if (bot->getClass() == CLASS_WARLOCK && TargetAuraRemain(ai, bot, m, "shadow ward", bot) <= 0)
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            uint32 const id = SpellId(ai, bot, m, "shadow ward", false);
+            SpellEntry const* ward = sServerFacade.LookupSpellInfo(id);
+            // Apply it early enough for the native GCD, while preserving its
+            // full duration through the ten-second bolts channel.
+            int32 const until = int32(plan.nextBolts - now);
+            bool const preparing = !bot->IsInCombat() && !PartyInCombat(bot, false);
+            if (ward && (preparing || plan.bolts || (plan.nextBolts && until >= 0
+                    && until <= std::max(0, GetSpellDuration(ward) - 10000)))
+                && CastChecked(ai, m, support, "shadow ward", nullptr, bot, true, id)) return true;
+        }
+        return false;
+    }
+
+    static bool MalacrassAddAttacking(Player* bot, Unit* boss)
+    {
+        auto active = [&](Player* member)
+        {
+            for (Unit* enemy : member->getAttackers())
+                if (enemy && enemy != boss && enemy->IsAlive() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() && !enemy->IsCrowdControlled()
+                    && !enemy->hasUnitState(UNIT_STAT_ISOLATED)
+                    && !enemy->HasBreakableByDamageCrowdControlAura()) return true;
+            return false;
+        };
+        if (active(bot)) return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member != bot && member->IsAlive() && member->IsInWorld()
+                        && member->IsInMap(bot) && active(member)) return true;
+        return false;
+    }
+
+    static bool TryMalacrassDefense(PlayerbotAI* ai, BotMem* m, bool continuationOnly = false)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = malacrass::Current(bot);
+        Snapshot support;
+        support.bot = bot;
+        support.target = bot->GetVictim();
+        uint32 const bark = bot->getClass() == CLASS_DRUID ? SpellId(ai, bot, m, "barkskin", false) : 0;
+        if (m->malacrassBearReturn)
+        {
+            if (TankIsBearForm(bot))
+            {
+                m->malacrassBearReturn = 0;
+                m->malacrassBarkPending = false;
+            }
+            else
+            {
+                // A new add or an interrupted/finished boss channel immediately
+                // cancels the optional Barkskin step. Returning to bear stays due.
+                if (!plan.bolts || MalacrassAddAttacking(bot, malacrass::ActiveBoss(bot)))
+                    m->malacrassBarkPending = false;
+                if (m->malacrassBarkPending)
+                {
+                    if (GcdActive(bot, bark)) { m->holdThisTick = true; return true; }
+                    m->malacrassBarkPending = false;
+                    if (CastChecked(ai, m, support, "barkskin", nullptr, bot, true, bark)) return true;
+                }
+                char const* form = m->malacrassBearReturn == 9634 ? "dire bear form" : "bear form";
+                (void)CastChecked(ai, m, support, form, nullptr, bot, true, m->malacrassBearReturn);
+                m->holdThisTick = true;
+                return true;
+            }
+        }
+        if (!plan.active) return false;
+        uint32 const tranq = bot->getClass() == CLASS_DRUID ? SpellId(ai, bot, m, "tranquility", false) : 0;
+        if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            if (tranq && channel->m_spellInfo && channel->m_spellInfo->Id == tranq)
+            {
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                m->holdThisTick = true;
+                return true;
+            }
+        if (continuationOnly || !plan.bolts) return false;
+        float const emergency = float(TP(m, "emergency_hp", 35.0));
+        bool const critical = bot->GetHealthPercent() < emergency;
+        char const* instant = nullptr;
+        uint32 instantId = 0;
+        if (critical && bot->getClass() == CLASS_PALADIN && !PlayerbotAI::IsTank(bot)) instant = "divine shield";
+        if (critical && bot->getClass() == CLASS_MAGE) instant = "ice block";
+        if (bark && TargetAuraRemain(ai, bot, m, "barkskin", bot) <= 0) { instant = "barkskin"; instantId = bark; }
+        if (instant)
+        {
+            if (!instantId) instantId = SpellId(ai, bot, m, instant, false);
+            SpellEntry const* entry = sServerFacade.LookupSpellInfo(instantId);
+            if (entry && Ready(bot, instantId) && !GcdActive(bot, instantId)
+                && TargetAuraRemain(ai, bot, m, instant, bot) <= 0)
+            {
+                if (bark && TankIsBearForm(bot))
+                {
+                    uint32 const form = bot->GetShapeshiftForm() == FORM_DIREBEAR ? 9634u : 5487u;
+                    SpellEntry const* formEntry = sServerFacade.LookupSpellInfo(form);
+                    if (formEntry && Ready(bot, form) && !bot->IsNonMeleeSpellCasted(false, false, true)
+                        && !MalacrassAddAttacking(bot, malacrass::ActiveBoss(bot))
+                        && int32(plan.boltsEnd - WorldTimer::getMSTime()) > int32(entry->StartRecoveryTime)
+                        && bot->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(entry, bot)
+                            + Spell::CalculatePowerCost(formEntry, bot))
+                    {
+                        m->malacrassBearReturn = form;
+                        m->malacrassBarkPending = true;
+                        bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                        return TryMalacrassDefense(ai, m, true);
+                    }
+                }
+                else
+                {
+                    if (bark && bot->GetShapeshiftForm() != FORM_NONE
+                        && GetErrorAtShapeshiftedCast(entry, bot->GetShapeshiftForm()) != SPELL_CAST_OK
+                        && !bot->IsNonMeleeSpellCasted(false, false, true))
+                        bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                    if (bot->IsNonMeleeSpellCasted(false, false, true)
+                        && EmergencySpellReady(ai, bot, instantId, bot, true))
+                    {
+                        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        if (cast && cast->CanBeInterrupted() && (critical || !PlayerbotAI::IsHealSpell(cast->m_spellInfo)))
+                            bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+                    }
+                    if (CastChecked(ai, m, support, instant, nullptr, bot, true, instantId)) return true;
+                }
+            }
+        }
+        // Tranquility heals only this five-player subgroup within 30 yards.
+        // A tank never leaves bear to channel it, even during Spirit Bolts.
+        if (tranq && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot)
+            && !bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            unsigned hurt = 0;
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource())
+                        if (member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
+                            && group->SameSubGroup(bot, member) && bot->CanAssistSpell(member, nullptr)
+                            && bot->IsWithinDistInMap(member, 30.0f) && member->GetHealthPercent() < emergency) ++hurt;
+            if (hurt >= 2 && CastChecked(ai, m, support, "tranquility", nullptr, bot, true, tranq)) return true;
+        }
+        return false;
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -21168,6 +21466,17 @@ namespace ai
         // Out-of-combat resurrection remains in the non-combat engine.
         if (!bot->IsInCombat())
             return false;
+
+        auto const malacrassPlan = malacrass::Current(bot);
+        if (malacrassPlan.active)
+        {
+            if (TryMalacrassDefense(ai, m)) return true;
+            // A reachable rescue can preempt assigned CC. Ordinary damage and
+            // maintenance buffs cannot consume a due control's cast opportunity.
+            if (HasPendingEmergencyHeal(ai)) return false;
+            if (TryAssignedControls(ai, m, malacrassPlan.controls, true)
+                || TryMalacrassPreparation(ai, m)) return true;
+        }
 
         if (TryVexallusEnergy(ai, m)
             || TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
@@ -21218,9 +21527,23 @@ namespace ai
     //     这一 tick 的技能仍由后面的专精派发按原语义放（单 tick 一发不变）。
     //   · 抢占成功 ⇒ 按新目标重建快照（`BuildSnapshot`），后面的派发直接对新目标出手。
     // ==========================================================================
+    static bool KeepJanalaiSeedCast(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return false;
+        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || cast->getState() != SPELL_STATE_CASTING || !cast->m_spellInfo
+            || sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) != policy::kSeedLearnedSpell) return false;
+        Unit* target = bot->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && bot->CanAttack(target) && AdmittedAreaCast(bot, cast, target);
+    }
+
     static bool TryEncounterAddFocus(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot=ai->GetBot();
+        // The selected seed host already passed the full blast budget. A newly
+        // preferred focus must not discard that legal cast before it lands.
+        if (KeepJanalaiSeedCast(bot)) return true;
         m->encounterFocus.Clear();
         if (!bot->IsInCombat() || !bot->GetGroup() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
             return false;
@@ -21264,7 +21587,8 @@ namespace ai
         {
             if (dragonhawks && add->GetEntry() == NPC_HATCHLING)
             {
-                if (packCaster && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
+                if (packCaster && !janalai::LooseHatchling(bot, add)
+                    && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
                 if (melee) return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
             }
             if (aran && melee)
@@ -21296,7 +21620,8 @@ namespace ai
                 auto rank = [&](Unit* add, float distance)
                 {
                     unsigned const hatchPriority = !dragonhawks || janalai::IsHatcher(add) ? 0u
-                        : (!packCaster && janalai::UnslowedHatchling(add) ? 1u : 2u);
+                        : (janalai::LooseHatchling(bot, add) ? 1u
+                            : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
                     return std::make_tuple(!reachable(add), hatchPriority, aran ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
@@ -21385,11 +21710,7 @@ namespace ai
             case CLASS_HUNTER: return ground("volley");
             case CLASS_WARLOCK:
                 if (akilzon::GauntletActive(s.bot)) return CastWarlockPackSeed(ai, m, s);
-                if (dragonhawks)
-                {
-                    if (!s.moving && TryJanalaiSeed(ai, m, s)) return true;
-                }
-                else if (!s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
+                if (!dragonhawks && !s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
                 return ground("rain of fire");
             case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
             case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
@@ -21402,7 +21723,7 @@ namespace ai
 
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (!s.target || !s.bot->IsInCombat()) return false;
+        if (!s.bot->IsInCombat()) return false;
         auto const tryCleave = [&](Unit* center)
         {
             // Blade Flurry is a positive buff, not a damage-area cast. It keeps
@@ -21415,10 +21736,13 @@ namespace ai
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         if (dragonhawks)
         {
-            // Begin with each collected hatchling, rather than waiting for a
-            // whole hatch wave. Native target/CC admission still checks every hit.
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
-                || s.target->GetEntry() != NPC_HATCHLING || s.casting || s.gcd) return false;
+                || s.casting || s.gcd) return false;
+            if (s.target && janalai::IsHatcher(s.target)) return false;
+            // A seed host is selected independently of the current single
+            // focus, with its own target, native cast and full blast checks.
+            if (s.bot->getClass() == CLASS_WARLOCK && !s.moving && TryJanalaiSeed(ai, m, s)) return true;
+            if (!s.target || s.target->GetEntry() != NPC_HATCHLING) return false;
             auto const tanks = janalai::AssignTanks(s.bot);
             Player* collector = tanks.adds ? tanks.adds : tanks.main;
             if (!collector || !JanalaiDamageReady(s.bot, s.target)) return false;
@@ -22916,7 +23240,20 @@ namespace ai
 
         // Real hazards retain priority. The final damage race's support and
         // current Tranquility channel precede ordinary formation and tank moves.
-        if (TryVexallusOverloadSupport(ai, m)) return true;
+        if (TryMalacrassDefense(ai, m, true) || TryVexallusOverloadSupport(ai, m)) return true;
+
+        if (!bot->IsInCombat() && !PartyInCombat(bot, false) && malacrass::Current(bot).active)
+        {
+            // The tank and raid use the same existing seat executor during
+            // preparation; native instant buffs may accompany that movement.
+            bool const moving = ai::encounterposition::ExecuteSeatMove(ai, bot);
+            bool const preparing = TryMalacrassPreparation(ai, m);
+            if (moving || preparing)
+            {
+                m->holdThisTick = m->openingHoldThisTick = true;
+                return true;
+            }
+        }
 
         partypos::ComputeIfLeader(bot);
         bool const tacticalSpread = partypos::TacticalSpreadAssigned(bot);
@@ -23380,6 +23717,8 @@ namespace ai
             if (!bot->IsInWorld() || !bot->IsAlive())
             {
                 ClearCombatPrep(Mem(bot->GetGUIDLow()));
+                recovery->malacrassBearReturn = 0;
+                recovery->malacrassBarkPending = false;
                 NoteBail(bot, !bot->IsInWorld() ? "not-in-world" : "dead");
                 return false;
             }
@@ -23516,6 +23855,7 @@ namespace ai
             bool const ozFire = WizardOfOzFireFocus(ai);
             bool const loversFight = RomuloJulianneFocus(ai);
             bool const delrissaFight = DelrissaFocus(ai);
+            bool const malacrassFight = MalacrassFocus(ai);
             bool const vexallusFight = VexallusFocus(ai, m);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
@@ -23523,7 +23863,7 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
+                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight
                     && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
                 else
@@ -23640,7 +23980,7 @@ namespace ai
             if (TickSurvival(ai)) return true;
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight && !healSpec && !PlayerbotAI::IsTank(bot))
+            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
@@ -23703,7 +24043,8 @@ namespace ai
             // [2026-11-19] 座位槽位（Maiden/Curator 等）**不在这段执行**：它统一走
             //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
             //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
-            if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport) && TryBossMechanicDecision(ai, m))
+            if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
+                && !janalai::CollectorRecovering(bot) && TryBossMechanicDecision(ai, m))
                 return true;
 
             if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
@@ -23723,7 +24064,7 @@ namespace ai
             }
             bool damageTargetReady = true;
             bool const forcedFocus = curatorFight || ozFire || loversFight || delrissaFight
-                || vexallusFight || bool(m->encounterFocus)
+                || malacrassFight || vexallusFight || bool(m->encounterFocus)
                 || (bot->GetVictim() && bot->GetMapId() == 568 && bot->GetVictim()->GetEntry() == 24858);
             // Boss decisions above own their controls and focus. Every ordinary
             // offensive cast goes through control -> AOE -> single below.
@@ -23797,6 +24138,11 @@ namespace ai
                     m->openingHoldThisTick = pull->IsPlayerPullback();
                 return true;
             }
+
+            // Survival and encounter positioning above retain priority. This
+            // owns the quiet collector tick before upkeep or the tank rotation.
+            if ((!mechanic.ownsPosition || mechanic.allowsSupport)
+                && TickJanalaiCollectorRecovery(ai, m, bot)) return true;
 
             // Hold fire independently of range recovery, including a party
             // fight that has not yet put this distant DPS in combat.

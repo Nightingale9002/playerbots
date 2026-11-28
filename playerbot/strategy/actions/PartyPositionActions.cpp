@@ -44,6 +44,10 @@ bool MoveToPartySlotAction::isPossible()
             && bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
         ai::shareddamage::Choice shared;
+        encounterposition::FixedBossPoint fixed;
+        if (encounterposition::MechanicFixedBossPoint(bot, slot, fixed))
+            return encounterposition::FixedBossPointPending(fixed)
+                || bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 0.25f * 0.25f;
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
         return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
@@ -136,6 +140,15 @@ bool MoveToPartySlotAction::Execute(Event& event)
     // 已到安全点（对机制槽位用 3D 中心距；其它保持原 bounding-radius 口径）。
     if (mechanic)
     {
+        encounterposition::FixedBossPoint fixed;
+        if (!storm && encounterposition::MechanicFixedBossPoint(bot, slot, fixed))
+        {
+            // The shared driver preserves the autoattack/threat tick.
+            static std::map<uint32, uint32> moveAt, logAt;
+            encounterposition::DriveBossToPoint(ai, bot, fixed, owner,
+                moveAt[bot->GetGUIDLow()], logAt[bot->GetGUIDLow()]);
+            return false;
+        }
         // Collection must keep its threat rotation while the movement lease
         // prevents ordinary chase from replacing the planned gauntlet route.
         partypos::Slot advance;

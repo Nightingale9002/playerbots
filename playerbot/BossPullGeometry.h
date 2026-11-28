@@ -44,6 +44,17 @@ namespace ai { namespace spread {
             float const dx = center.x - boss.x, dy = center.y - boss.y;
             float const length = std::hypot(dx, dy);
             if (length < 0.01f || bossCasting) return result;
+            // Inside a wide chase hysteresis, an inward restart catches the
+            // retreating tank before it reaches the stopping-distance goal.
+            // Open space first; moving chase still uses the native stop offset.
+            if (length + bossTolerance < chaseDistance - stopDistance)
+            {
+                result.point = boss;
+                result.point.x -= dx / length * (chaseDistance + arrivalTolerance);
+                result.point.y -= dy / length * (chaseDistance + arrivalTolerance);
+                result.phase = BossPullPhase::Guide;
+                return result;
+            }
             // Stand beyond center. If the stopped boss is still inside its
             // chase hysteresis, first step far enough to trigger a new chase.
             float const offset = std::max(stopDistance, chaseDistance + arrivalTolerance - length);

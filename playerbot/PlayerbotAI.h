@@ -754,6 +754,7 @@ public:
     bool AllowActivity(ActivityType activityType = ALL_ACTIVITY, bool checkNow = false);
 
     void SetScenarioPreparationHold(bool hold);
+    bool IsScenarioPreparationHeld() const { return scenarioPreparationUntil > time(nullptr); }
 
     bool HasCheat(BotCheatMask mask) const;
     BotCheatMask GetCheat() { return cheatMask; }

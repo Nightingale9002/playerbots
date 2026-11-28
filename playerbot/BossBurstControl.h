@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
 #include "playerbot/KaelthasTactics.h"
+#include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -151,6 +152,7 @@ namespace ai { namespace bossburst {
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
         if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return false;
+        if (!dispelpolicy::AllowsCast(bot, spell, target)) return false;
         // Native cooldown, power, range, LOS and target validity still run after
         // this gate. Explicit pull commands do not inherit rotation restrictions.
         if (!item && targetadmission::IsManualOpening(bot, caster, spell, target)) return true;
@@ -160,8 +162,9 @@ namespace ai { namespace bossburst {
             uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
         if (target && !IsPositiveSpell(spell, bot, target)
             && !PossibleAttackTargetsValue::AllowsTarget(target, bot)
-            && !delrissa::AssignedControl(bot, caster, spell, target)) return false;
-        if (!spelladmission::CanAffect(bot, spell, target)) return false;
+            && !targetadmission::AssignedControl(bot, caster, spell, target)) return false;
+        if (!spelladmission::CanAffect(bot, spell, target)
+            && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
         if (!OffensiveSpell(spell, item != nullptr)) return true;
         return Allows(ForEncounter(bot), true);
     }

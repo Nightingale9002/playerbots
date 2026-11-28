@@ -109,9 +109,10 @@ def main():
             'JanalaiDamageReady(s.bot, u)' not in seed_safety)
     require('seed_uses_half_actual_blast_budget',
             'passed * 2 >= blast.size()' in seed_safety and
-            'AttackAction::WaitingForTankThreat(ai, s.bot, victim, seedSpell)' in seed_safety)
+            'AttackAction::WaitingForTankThreat(ai, s.bot, victim,' in seed_safety and
+            'elite && victim != primary ? explosion : seedSpell, explosions)' in seed_safety)
     require('seed_preserves_ranked_tank_budget',
-            'if (held && (AttackAction::UsesRankedTankCeiling(victim, s.bot)' in seed_safety and
+            'if (held && (elite || AttackAction::UsesRankedTankCeiling(victim, s.bot)' in seed_safety and
             'creaturecombat::GetThreatRule(victim->GetMapId(), victim->GetEntry()).Enabled()' in seed_safety)
     require('seed_keeps_native_blast_geometry_and_eligibility', all(token in seed_safety for token in (
         'ai::spelladmission::CanAffect(s.bot, explosion, u)',
@@ -163,9 +164,10 @@ def main():
     require('janalai_focus_enforces_current_reachability',
             'if (dragonhawks) { inRangeOnly = true; priorityAdd = 0; }' in focus and
             'if (dragonhawks && !reachable(add)) continue;' in focus)
-    require('janalai_focus_keeps_hatcher_before_unslowed_non_caster',
+    require('janalai_focus_keeps_hatcher_before_loose_then_unslowed',
             re.search(r'unsigned const hatchPriority = !dragonhawks \|\| janalai::IsHatcher\(add\) \? 0u\s*'
-                      r': \(!packCaster && janalai::UnslowedHatchling\(add\) \? 1u : 2u\);', focus))
+                      r': \(janalai::LooseHatchling\(bot, add\) \? 1u\s*'
+                      r': \(!packCaster && janalai::UnslowedHatchling\(add\) \? 2u : 3u\)\);', focus))
     flee_danger = definition(flee_path.read_text(encoding='utf-8'), '    inline bool HasDanger(')
     require('ordinary_flee_hold_precedes_pursuit_source',
             flee_danger.index('if (janalai::HoldAgainstHatchlings(bot)) return false;') <

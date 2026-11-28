@@ -135,7 +135,12 @@ def main():
     generated = generated.replace('// ACTUAL_TAIL_WINDOW', extract(attack, 'bool AttackAction::CanFinishWithinTankThreat('))
     generated = generated.replace('// ACTUAL_AREA_THREAT', '')  # included in the contiguous area helpers above
     generated = generated.replace('// ACTUAL_ELITE_TARGET', extract(attack, 'bool AttackAction::IsEliteThreatTarget('))
-    generated = generated.replace('// ACTUAL_CONTROL_THREAT', extract(attack, 'bool AttackAction::ShouldControlThreat('))
+    # Encounter classifiers are explicit false fixtures in this generic budget
+    # suite; JanalaiLooseRecoveryTest executes the real loose-add classifier.
+    generated = generated.replace('// ACTUAL_CONTROL_THREAT',
+        'namespace akilzon { bool GauntletBurstTarget(Player*, Unit*) { return false; } }\n'
+        'namespace janalai { bool LooseHatchling(Player*, Unit*) { return false; } }\n'
+        + extract(attack, 'bool AttackAction::ShouldControlThreat('))
     generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
     generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell,'))
     with tempfile.TemporaryDirectory(prefix='remaining-health-threat-') as temporary:

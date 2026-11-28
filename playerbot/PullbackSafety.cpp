@@ -491,6 +491,7 @@ namespace ai { namespace pullback
             { failure->reason = reason; failure->probe = {x, y, z}; }
             return false;
         };
+        if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y))
             return fail("arena-endpoint");
@@ -517,11 +518,13 @@ namespace ai { namespace pullback
         Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
         bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
         bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
+        bool const janalaiActive = janalai::ActiveInstance(bot) != nullptr;
+        if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         Player* owner = Owner(bot);
         // A requested route must contain checked points even before this bot enters combat.
-        if (!checkedPath && !gauntletAdvance && !gauntletRanged && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
+        if (!checkedPath && !janalaiActive && !gauntletAdvance && !gauntletRanged && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
@@ -530,6 +533,7 @@ namespace ai { namespace pullback
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
+        if (!janalai::FirewallPathSafe(bot, path)) return fail("janalai-firewall-route");
         if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
             return fail("arena-route");
         if (ignoreIdleAdds)
@@ -565,6 +569,7 @@ namespace ai { namespace pullback
     bool PathAllowed(Player* bot, std::vector<Point> const& points)
     {
         if (!bot || points.size() < 2) return false;
+        if (!janalai::FirewallPathSafe(bot, points)) return false;
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
             return false;
@@ -584,6 +589,7 @@ namespace ai { namespace pullback
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& points)
     {
         if (!bot || points.size() < 2) return false;
+        if (!janalai::FirewallPathSafe(bot, points)) return false;
         // An explicit player return admits idle packs, like combat pull/push.
         // Its caller supplies the complete native navmesh route.
         auto const bounds = kargath::OccupiedBounds(bot);

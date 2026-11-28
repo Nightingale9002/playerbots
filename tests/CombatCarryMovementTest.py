@@ -37,7 +37,7 @@ def main():
     pull = read('playerbot/strategy/generic/PullStrategy.cpp')
     actions = read('playerbot/strategy/actions/PullActions.cpp')
     functions = '\n\n'.join(extract(dps, name) for name in [
-        'SpellCastResult FsmCast(', 'uint32 TankThreatSequence(', 'void CancelCombatPush(',
+        'static bool TankMovingSpellAllowed(', 'SpellCastResult FsmCast(', 'uint32 TankThreatSequence(', 'void CancelCombatPush(',
         'bool StartCombatPush(', 'static Unit* CombatPushTarget(', 'bool TankChargeOpener(', 'static bool TickCombatPush('])
     moves = '\n\n'.join(extract(movement, 'inline ' + name) for name in [
         'bool Available(', 'Unit* ThreatEnemy(', 'std::vector<ThreatSample> CollectThreat(',

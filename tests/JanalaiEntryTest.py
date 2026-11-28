@@ -60,8 +60,9 @@ fixture = r'''
 #include <utility>
 #include <vector>
 using uint32=uint32_t;
+enum { DIST_CALC_NONE=0 };
 enum { NPC_AKILZON=1, NPC_NALORAKK=2, NPC_JANALAI=23578, NPC_HALAZZI=4,
-       NPC_HATCHLING=23598, NPC_HATCHER=23818,
+       NPC_HATCHLING=23598, NPC_HATCHER=23818, NPC_MALACRASS=24239,
        TYPE_AKILZON=11, TYPE_NALORAKK=12, TYPE_JANALAI=13, TYPE_HALAZZI=14, IN_PROGRESS=1 };
 struct Player; struct PlayerbotAI; struct Creature;
 namespace ai { struct PullStrategy; }
@@ -92,6 +93,7 @@ struct Unit {
     float GetPositionX() const { return x; } float GetPositionY() const { return y; }
     float GetPositionZ() const { return z; }
     float GetDistance(Unit* u) const { return std::hypot(std::hypot(x-u->x,y-u->y),z-u->z); }
+    float GetDistance(float a,float b,float c,int) const { return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c); }
 };
 struct Creature : Unit {};
 struct GroupReference {
@@ -167,8 +169,11 @@ struct instance_zulaman : InstanceData {
     BearCharge GetBearCharge() const { return {}; }
 } instance;
 constexpr float M_PI_F=3.14159265358979323846f;
+namespace ai::malacrass { Creature* ActiveBoss(Player*) { return nullptr; } }
 namespace ai::janalai {
 bool IsHatcher(Unit* u) { return u&&u->entry==NPC_HATCHER; }
+bool FirewallPointSafe(Player*,float,float) { return true; } // Real wall policy is exercised by FormationTest.
+template<class Points> bool FirewallPathSafe(Player*,Points const&) { return true; }
 }
 namespace Movement { using PointsArray=std::vector<G3D::Vector3>; }
 enum { PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2 };
@@ -206,8 +211,6 @@ bool MoveToPoint(Player* bot,G3D::Vector3 const& p,Unit*) {
 Player* GetChaseTarget(Player* bot) { return bot->motion.chase; }
 }
 namespace ai::encounterposition::mechanics {
-bool pursued=false;
-bool JanalaiPursued(Player*,bool) { return pursued; }
 bool ActiveBearCharge(instance_zulaman::BearCharge const&) { return false; }
 Player* AkilzonStormTarget(Creature*) { return nullptr; }
 }
@@ -217,13 +220,15 @@ fixture += '\nnamespace ai::janalai {\n' + '\n'.join(extract(tactics, signature)
     '    inline bool Center(', '    inline bool OnPlatform(', '    inline bool EntryPoint(')) + '\n}\n'
 fixture += '\nnamespace ai::encounterposition::mechanics {\n'
 fixture += extract(position, '            struct ZulAmanFight') + ';\n'
+fixture += 'bool ZulAmanSlot(Player*,ZulAmanFight const&,partypos::Slot&);\n'
 fixture += 'bool AkilzonStormSeat(Player*,ZulAmanFight const&,partypos::Slot&) { return false; }\n'
 fixture += '\n'.join(extract(position, signature) for signature in (
     '            inline ZulAmanFight FindZulAmanFight(', '            inline bool ZulAmanGround(',
     '            inline bool JanalaiRingActive(', '            inline bool ZulAmanMayInterrupt('))
 fixture += '\nbool EntrySlot(Player* bot,ZulAmanFight const& fight,partypos::Slot& out) {\n'
 fixture += 'Creature* boss=fight.boss; bool const dragonhawk=boss->GetEntry()==NPC_JANALAI;\n'
-fixture += entry_slot + '\nreturn false;\n}\n}\n'
+fixture += entry_slot + '\nreturn false;\n}\n'
+fixture += 'bool ZulAmanSlot(Player* bot,ZulAmanFight const& fight,partypos::Slot& out) { return EntrySlot(bot,fight,out); }\n}\n'
 fixture += '\n'.join(line for line in opening.splitlines() if not line.startswith('#'))
 fixture += r'''
 int checks=0,failures=0;
@@ -240,7 +245,7 @@ int main() {
     instance.state[TYPE_JANALAI]=IN_PROGRESS;instance.bosses[NPC_JANALAI]=&boss;
     float x=0,y=0,z=0;
     check("entry uses the existing spell center",ai::janalai::EntryPoint(&tank,x,y,z)
-        &&near(x,center.target_X-16)&&near(y,center.target_Y)&&near(z,center.target_Z));
+        &&near(x,center.target_X-10)&&near(y,center.target_Y)&&near(z,center.target_Z));
     check("platform includes west boundary",(tank.x=-56,ai::janalai::OnPlatform(&tank)));
     check("platform includes east boundary",(tank.x=-9,ai::janalai::OnPlatform(&tank)));
     check("west approach remains outside",(tank.x=-60,!ai::janalai::OnPlatform(&tank)));
@@ -274,7 +279,7 @@ int main() {
     check("late entry may interrupt ordinary casts",ZulAmanMayInterrupt(&member,fight));
     partypos::Slot seat;
     check("combat entry accepts an occluded but safe platform endpoint",EntrySlot(&member,fight,seat)
-        &&near(seat.x,center.target_X-16)&&near(seat.z,center.target_Z));
+        &&near(seat.x,center.target_X-10)&&near(seat.z,center.target_Z));
     check("ordinary floor slot still rejects current LOS failure",!ZulAmanGround(&member,&boss,seat.x,seat.y,seat.z,seat));
     // Feed the selected combat endpoint to the real exact Route function via
     // the explicit MoveToPoint double; this is not prepull admission/movement.

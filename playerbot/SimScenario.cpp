@@ -6354,6 +6354,8 @@ uint32 stuckFightCleared = 0;
             if (master || !actor || !actor->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(actor)
                 || actor->GetPlayerbotAI()->HasRealPlayerMaster() || actor->IsBeingTeleported())
                 messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
+            else if (args.size() == 3 && (args[2] == "malacrasssetup" || args[2] == "malacrasspeek"))
+                messages.push_back(simmechanic::MalacrassScene(actor, args[2] == "malacrasssetup"));
             else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstage" || args[2] == "raidstageclean")
             {
                 bool const karazhan = args[2] == "raidstageclean";

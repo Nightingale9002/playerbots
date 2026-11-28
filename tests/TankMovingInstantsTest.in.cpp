@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 using uint8=uint8_t; using uint32=uint32_t;
-enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_MAGE=8,CLASS_DRUID=11,POWER_MANA=0,
+enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,POWER_MANA=0,
       MAX_EFFECT_INDEX=3,CURRENT_MELEE_SPELL=0,TRIGGERED_NONE=0,
       UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,
       UNIT_STAND_STATE_STAND=0};
@@ -75,6 +75,7 @@ struct PlayerbotAI {
     Player* GetBot()const{return bot;}bool SkillIssuedThisTick()const{return issued;}
     bool CanMove()const{return env::movable;}
     static bool IsTank(Player* p){return p&&p->tank;}
+    static bool PullAdmissionTraceEnabled(){return false;}
     static void RecordSpellCast(uint32,uint32){++env::records;}
     bool CanCastSpell(uint32 id,Unit* target,int,bool,void*,bool,bool,bool,SpellCastResult* r){
         ++env::canCast;
@@ -102,7 +103,11 @@ bool IsChanneledSpell(SpellEntry const* e){return e->channel;}
 bool IsPositiveSpell(uint32 id){return spells.at(id).positive;}
 bool IsNextMeleeSwingSpell(SpellEntry const* e){return e->nextSwing;}
 struct Logger {template<class... T>void outError(T...){}}sLog;
+struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 namespace WorldTimer {uint32 getMSTime(){return 10000;}uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}}
+// Unrelated Jan'alai tracing stays inactive in this generic tank fixture.
+namespace ai::janalai {bool ActiveInstance(Player*){return false;}}
+namespace ai::dpsfsm::policy {constexpr uint32 kSeedLearnedSpell=27243;}
 namespace ai::targetadmission {bool IsManualOpening(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace ai::interrupts {bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return env::admission;}}
 namespace ai::nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}

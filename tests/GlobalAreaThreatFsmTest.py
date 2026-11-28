@@ -41,7 +41,7 @@ def main():
     begin = admission.index('        if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)')
     end = admission.index('\n    }', begin)
     tail = admission[begin:end]
-    shortcut = tail.index('        if (star || delrissaControl')
+    shortcut = tail.index('        if (star || ')
     budget = tail.index('        // The cast entry admitted', shortcut)
     tail = tail[:shortcut] + tail[budget:]
     fixture = fixture.replace('// ACTUAL_PER_HIT_TAIL', tail)

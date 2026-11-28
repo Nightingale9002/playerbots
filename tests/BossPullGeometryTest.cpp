@@ -31,11 +31,20 @@ int main()
     boss={0,0,4};require(goal(true,false,false).phase==BossPullPhase::Wait);
     boss={std::numeric_limits<float>::quiet_NaN(),0,0};require(goal(true,false,false).phase==BossPullPhase::Wait);
     require(BossPullDestination(c,tank,c,seat,2,.5f,0,0,true,false,false).phase==BossPullPhase::Wait);
+    // Regression: restarting inward inside a wide native chase dead zone
+    // stopped on alternating sides of center (+0.975/-1.675) at 0.5 tolerance.
+    boss={-1.675f,0,0};tank={.75f,0,0};
+    g=BossPullDestination(boss,tank,c,seat,.5f,.25f,3.8f,7.6f,true,false,false);
+    require(g.phase==BossPullPhase::Guide && g.point.x<boss.x);
+    require(Distance(g.point,boss)>7.6f);
+    require(BossPullDestination(boss,tank,c,seat,.5f,.25f,3.8f,7.6f,true,false,true).phase==BossPullPhase::Wait);
+    require(BossPullDestination(boss,tank,c,seat,.5f,.25f,3.8f,7.6f,false,false,false).phase==BossPullPhase::Wait);
     // Close-loop chase model: actual tank run-back movement and boss chase
     // hysteresis, with boss stopped during casts. This tests ordering and
     // convergence, not navmesh/gameplay correctness.
     int scenarios=0;
-    for(float chase: {5.7f,7.6f}) for(float tolerance: (std::getenv("BOSS_PULL_TIGHT") ? std::vector<float>{.5f} : std::vector<float>{2.0f}))for(int angle=0;angle<360;angle+=30)for(float initial: {3.0f,10.0f,30.0f})
+    for(float chase: {5.7f,7.6f}) for(float tolerance: {2.0f,.5f})for(float arrival: {.5f,.25f})
+    for(int angle=0;angle<360;angle+=30)for(float initial: {.6f,2.338f,3.0f,6.851f,10.0f,30.0f})
     {
         c={0,0,0};seat={6.98f,0,0};tank=seat;
         boss={initial*std::cos(angle*Pi/180),initial*std::sin(angle*Pi/180),0};
@@ -45,12 +54,12 @@ int main()
         for(int tick=0;tick<6000;++tick)
         {
             bool casting=tick>=30 && tick<70;
-            g=BossPullDestination(boss,tank,c,seat,tolerance,.5f,3.8f,chase,true,moving,casting);
+            g=BossPullDestination(boss,tank,c,seat,tolerance,arrival,3.8f,chase,true,moving,casting);
             if(g.phase==BossPullPhase::Seat)require(Distance(boss,c)<=tolerance+.001f && !moving);
-            if(g.phase==BossPullPhase::Wait || Distance(tank,g.point)<=.5f)target=tank;
+            if(g.phase==BossPullPhase::Wait || Distance(tank,g.point)<=arrival)target=tank;
             else if(Distance(tank,target)<.001f || tick-lastMove>=20)
             {
-                if(Distance(target,g.point)>.5f || Distance(tank,target)<.001f)
+                if(Distance(target,g.point)>arrival || Distance(tank,target)<.001f)
                 { target=g.point;lastMove=tick; }
             }
             tank=toward(tank,target,.175f);
@@ -65,7 +74,7 @@ int main()
                     if(Distance(boss,tank)<=3.8001f)moving=false;
                 }
             }
-            if(g.phase==BossPullPhase::Seat && Distance(tank,g.point)<=.5f && Distance(boss,c)<=tolerance && !moving)++stable;
+            if(g.phase==BossPullPhase::Seat && Distance(tank,g.point)<=arrival && Distance(boss,c)<=tolerance && !moving)++stable;
             else stable=0;
             if(stable>=400){completed=true;break;}
         }

@@ -38,6 +38,7 @@ def main():
         '    inline bool Center(',
         '    inline bool OnPlatform(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
+        '    inline bool SecondFormation(',
         '    inline bool PickupPoint(',
         '    inline bool IsPackCaster(',
         '    inline bool AtPickupPoint(',
@@ -45,6 +46,7 @@ def main():
         '    inline bool HeldBy(',
         '    inline bool HoldAgainstHatchlings(',
         '    inline bool DamageTargetCollected(',
+        '    inline bool CollectorRecovering(',
     ))
     positioning = '\n\n'.join(get('EncounterPositioning', marker) for marker in (
         '            inline std::vector<Player*> ZulAmanMembers(',
@@ -59,18 +61,13 @@ def main():
     dispatch = get('EncounterPositioning', '            inline bool ZulAmanSlot(')
     interrupt = get('EncounterPositioning', '            inline bool ZulAmanMayInterrupt(')
     static_checks = {
-        'caster_dispatch_excludes_hatcher_target': bool(re.search(
-            r'if \(janalai::IsPackCaster\(bot\) && \(!target \|\| !janalai::IsHatcher\(target\)\)', dispatch)),
-        'finished_hatchling_phase_uses_normal_boss_seats': bool(re.search(
-            r'&& \(fight.instance->GetJanalaiHatchedEggs\(false\) < 20\s*'
-            r'\|\| fight.instance->GetJanalaiHatchedEggs\(true\) < 20 \|\| !janalai::Hatchlings\(bot\).empty\(\)\)\)\s*'
-            r'return JanalaiPickupSlot\(bot, boss, out\);', dispatch)),
+        'remaining_members_use_shared_fixed_rays': 'return JanalaiPickupSlot(bot, boss, out);' in dispatch,
+        'hunter_has_persistent_side_seat': 'janalai::HunterPoint(bot, sx, sy, sz)' in dispatch,
         'tank_dispatch_uses_fixed_pickup_point': 'else if (!janalai::PickupPoint(bot, sx, sy, sz)) return false;' in dispatch,
         'main_tank_dispatch_keeps_center': 'if (bot == tanks.main)' in dispatch and
             'if (!janalai::Center(bot, sx, sy, sz)) return false;' in dispatch,
         'pursuit_no_longer_drives_positions_or_interrupts': 'JanalaiPursued(' not in sources['EncounterPositioning'],
-        'janalai_interrupt_only_off_platform': bool(re.search(
-            r'if \(fight.boss->GetEntry\(\) == NPC_JANALAI\)\s*return !janalai::OnPlatform\(bot\);', interrupt)),
+        'janalai_interrupt_checks_unarrived_non_tank': '!PlayerbotAI::IsTank(bot) && ZulAmanSlot(bot, fight, slot)' in interrupt,
     }
     template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     generated = template.replace('// @TACTICS@', tactics).replace('// @POSITIONING@', positioning).replace('// @SLOWS@', slows)

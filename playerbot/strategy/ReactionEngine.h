@@ -43,6 +43,7 @@ namespace ai
 
     private:
         bool FindReaction(bool isStunned);
+        bool CanPreemptMaintainedControl(Action* action, float relevance);
         bool StartReaction();
         void StopReaction();
 

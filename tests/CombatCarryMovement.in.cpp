@@ -39,7 +39,7 @@ struct MotionMaster
 struct Group { uint32 id=1;ObjectGuid leader{2};uint32 GetId()const{return id;}ObjectGuid GetLeaderGuid()const{return leader;} };
 struct Map { uint32 id=1,instance=1; std::map<ObjectGuid,Player*> players; std::map<ObjectGuid,Unit*> units; Player* GetPlayer(ObjectGuid guid); Unit* GetUnit(ObjectGuid guid); };
 enum class TankKind { WarriorProt,Bear,Paladin };
-enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11 };
+enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_WARLOCK=9,CLASS_DRUID=11 };
 enum ShapeshiftForm { FORM_BATTLESTANCE,FORM_BERSERKERSTANCE,FORM_BEAR };
 struct ThreatManager
 {
@@ -87,6 +87,7 @@ public:
     Player*bot=nullptr;Player*master=nullptr;bool movable=true,stay=false;std::map<ObjectGuid,Unit*>units;
     Player*GetBot()const{return bot;}Player*GetMaster()const{return master;}bool CanMove()const{return movable;}
     static bool IsTank(Player* p){return p&&p->tank;}
+    static bool PullAdmissionTraceEnabled(){return false;}
     bool HasStrategy(char const*,int)const{return stay;}int GetState()const{return 0;}
     Unit*GetUnit(ObjectGuid guid){auto i=units.find(guid);return i==units.end()?nullptr:i->second;}
 };
@@ -143,21 +144,26 @@ static bool combatPickup=true,chargeRange=false,chargeReady=true,castSucceeds=tr
 static int casts=0,stances=0,focuses=0;static std::string lastSpell;
 bool IsTankCombatPickup(PlayerbotAI*){return combatPickup;}
 enum SpellCastResult { SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE,
-    SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS };
+    SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS,SPELL_FAILED_MOVING };
 struct SpellEntry{};
+struct Spell {Spell(Player*,SpellEntry const*,bool){}};
+struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 static SpellEntry spell;
 static bool spellAffects=true,spellAreaAllowed=true,spellPositive=false,spellChanneled=false,spellNextMelee=false;
 static int spellCastTime=0;static SpellCastResult castResult=SPELL_CAST_OK;
 struct Facade{SpellEntry const*LookupSpellInfo(uint32){return &spell;}}sServerFacade;
-bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEntry const*,Player*){return spellCastTime;}
+bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEntry const*,Player*,Spell* =nullptr){return spellCastTime;}
 bool IsChanneledSpell(SpellEntry const*){return spellChanneled;}bool IsNextMeleeSwingSpell(SpellEntry const*){return spellNextMelee;}
 namespace ai::spelladmission{bool CanAffect(Player*,SpellEntry const*,Unit*){return spellAffects;}}
 namespace ai::bottrace{SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){return castResult;}}
 namespace ai::targetadmission{bool IsManualOpening(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace ai::interrupts{bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return true;}}
 namespace ai::nalorakk{bool AllowsPainSuppression(Player*,Unit*){return true;}}
+// These tests exercise ordinary carry movement, outside the Jan'alai encounter.
+namespace ai::janalai{bool ActiveInstance(Player*){return false;}}
+namespace ai::dpsfsm::policy{constexpr uint32 kSeedLearnedSpell=27243;}
 namespace ai::dpsfsm {
-struct BotMem{uint32 tankThreatSequence=0;bool castThisTick=false;};static BotMem memory;
+struct BotMem{uint32 tankThreatSequence=0;bool castThisTick=false,tankMovingInstants=false;};static BotMem memory;
 BotMem*Mem(uint32){return &memory;}
 bool IsForbiddenRankOneHeal(uint32){return false;}
 struct Snapshot{Player*bot=nullptr;float rage=100;};

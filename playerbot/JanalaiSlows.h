@@ -105,9 +105,12 @@ namespace ai::janalai
         float pickupX, pickupY, pickupZ;
         if (preplace)
         {
-            if (!PickupPoint(bot, pickupX, pickupY, pickupZ)
+            if (!HunterPoint(bot, pickupX, pickupY, pickupZ)
                 || bot->GetDistance(pickupX, pickupY, pickupZ, DIST_CALC_NONE) > 1.5f * 1.5f)
                 return false;
+            // Face the planned receiving side even while the native hatcher
+            // counter still belongs to the cleared first wave.
+            pickupX -= 5.562306f;
             bot->SetFacingTo(bot->GetAngle(pickupX, pickupY));
         }
         float x, y, z;

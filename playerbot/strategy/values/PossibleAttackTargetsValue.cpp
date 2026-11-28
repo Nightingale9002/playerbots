@@ -1,5 +1,6 @@
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/MalacrassTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
@@ -1106,7 +1107,7 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
     if (!kaelthas::AllowsTarget(bot, target)) return false;
     if (target->GetCombatManager().IsInEvadeMode()) return false;
-    if (!delrissa::AllowsDamage(bot, target)) return false;
+    if (!delrissa::AllowsDamage(bot, target) || !malacrass::AllowsDamage(bot, target)) return false;
     if (!janalai::AllowsTarget(bot, target) || !vexallus::AllowsTarget(target, bot)) return false;
     if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
         && akilzon::OpeningHeld(bot, target)) return false;
@@ -1398,7 +1399,7 @@ namespace
     {
         // These encounter planners inspect star protection while holding their
         // plan mutex. Do not enter those planners again from the ordinary queue.
-        return target && (delrissa::Leader(target)
+        return target && (delrissa::Leader(target) || malacrass::IsActor(target)
             || (target->GetMapId() == vexallus::MapId && target->GetEntry() == vexallus::PureEnergy));
     }
 

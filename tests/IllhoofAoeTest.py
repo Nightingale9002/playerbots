@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from CombatDecisionLayersTest import block as extract
 
 CASES = r'''
 void pack(Fixture& f,unsigned n){
@@ -122,6 +123,7 @@ def generate(module, source, policy):
     change('namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;}}',
            'constexpr uint32 NPC_HATCHLING=23598;\nnamespace janalai {bool active=false;'
            'void* ActiveInstance(Player*){return active?reinterpret_cast<void*>(1):nullptr;}'
+           'bool IsHatcher(Unit*){return false;}'
            'struct Tanks{Player* main;Player* adds;};Tanks AssignTanks(Player* bot){return {bot,nullptr};}}'
            '\nbool JanalaiDamageReady(Player*,Unit*){return true;}')
     change('bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}',
@@ -129,6 +131,7 @@ def generate(module, source, policy):
     change('bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}',
            take(source, fsm, '    bool CastWarlockPackSeed(')
            + '\nbool TryCastSelf(PlayerbotAI* ai,BotMem* m,Snapshot& s,char const* spell){return TryCast(ai,m,s,spell,s.bot);}'
+           '\nstatic bool TryJanalaiSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}'
            '\nstatic bool TryAreaRotation(PlayerbotAI*,BotMem*,Snapshot&,Unit* target){event("special-area",target);return encounterAoe;}')
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',

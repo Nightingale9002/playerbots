@@ -405,7 +405,10 @@ int main()
         check("mage_detached_dense_pack_cannot_relocate_blizzard",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
         check("mage_detached_pack_causes_no_cast",f.ai.casts==0);
         f.instance.waves=2; f.mage();
-        check("mage_second_wave_uses_north_pickup",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}) && f.ai.castY==117);
+        float px,py,pz;
+        ai::janalai::PickupPoint(&f.caster,px,py,pz);
+        check("mage_second_wave_uses_north_pickup",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2})
+            && std::abs(f.ai.castX-px)<0.001f && std::abs(f.ai.castY-py)<0.001f && py>sSpellMgr.point.target_Y);
     }
     {
         Fixture f; f.mage(); sSpellMgr.present=false;

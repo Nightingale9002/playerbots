@@ -61,6 +61,7 @@ struct Unit
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
     float GetDistance(Unit const* other) const
     { return std::sqrt(GetDistance(other->x, other->y, other->z, DIST_CALC_NONE)); }
+    float GetCombinedCombatReach(Unit const*, bool) const { return 4.5f; }
 };
 struct ThreatManager
 {
@@ -189,15 +190,17 @@ constexpr uint32 HatcherRight=23818, HatcherLeft=24504;
 struct Tanks { Player* main=nullptr; Player* adds=nullptr; };
 Tanks fixtureTanks;
 Tanks AssignTanks(Player*) { return fixtureTanks; }
+bool FirewallPointSafe(Player*,float,float) { return true; } // Real firewall geometry: JanalaiFormationTest.
 // @TACTICS@
 // @SLOWS@
 }
 namespace partypos
 {
+enum { ROLE_MELEE=2, ROLE_RANGED=3 };
 struct Slot { uint32 guid=0; int role=0; float x=0, y=0, z=0; };
 bool hazardSafe=true;
 bool SafeFromHazards(Player*, float, float) { return hazardSafe; }
-int RoleOf(Player* player, Creature*) { return player->tank ? 1 : 2; }
+int RoleOf(Player* player, Creature*) { return player->tank ? 1 : ROLE_RANGED; }
 }
 namespace ai::encounter::detail
 {
@@ -208,26 +211,28 @@ struct Fixture
     Group group;
     Map map;
     instance_zulaman instance;
-    Player caster, warlock, collector, mainTank;
+    Player caster, warlock, collector, mainTank, hunter;
     Creature boss, add, add2, stray, stray2;
-    GroupReference casterRef{&caster,nullptr}, warlockRef{&warlock,nullptr};
+    GroupReference casterRef{&caster,nullptr}, warlockRef{&warlock,nullptr}, hunterRef{&hunter,nullptr},
+        collectorRef{&collector,nullptr}, mainRef{&mainTank,nullptr};
     PlayerbotAI ai{&caster};
     Fixture()
     {
         map.instance=&instance;
-        group.first=&casterRef; casterRef.following=&warlockRef;
-        caster.guid=10; warlock.guid=20; collector.guid=30; mainTank.guid=40;
+        group.first=&casterRef; casterRef.following=&warlockRef; warlockRef.following=&hunterRef;
+        hunterRef.following=&collectorRef;collectorRef.following=&mainRef;
+        caster.guid=10; warlock.guid=20; collector.guid=30; mainTank.guid=40; hunter.guid=50; hunter.classId=CLASS_HUNTER;
         warlock.classId=CLASS_WARLOCK;
         collector.classId=CLASS_PALADIN;
         collector.tank=mainTank.tank=true;
-        for (Player* player : {&caster,&warlock,&collector,&mainTank})
+        for (Player* player : {&caster,&warlock,&collector,&mainTank,&hunter})
         { player->map=&map; player->group=&group; }
         boss.entry=NPC_JANALAI; boss.y=100;
         add.guid=1; add2.guid=2; stray.guid=3; stray2.guid=4;
         for (Creature* creature : {&boss,&add,&add2,&stray,&stray2}) creature->map=&map;
         for (Creature* creature : {&add,&add2,&stray,&stray2})
         { creature->entry=NPC_HATCHLING; creature->threat.values[&collector]=1; }
-        add.x=-36; add2.x=-30; stray.y=stray2.y=50;
+        add.x=-38.781153f; add2.x=-32.781153f; add.y=add2.y=91.440491f; stray.y=stray2.y=50;
         map.store.creatures={{add.guid,&add},{add2.guid,&add2},{stray.guid,&stray},{stray2.guid,&stray2}};
         ai::janalai::fixtureTanks={&mainTank,&collector};
         ai::dpsfsm::areaAllowed=true; ai::dpsfsm::areaCalls=0;
@@ -250,6 +255,12 @@ std::vector<std::string> failures;
 void check(std::string const& name, bool value)
 { ++checks; if (!value) { failures.push_back(name); std::cerr << "FAIL: " << name << '\n'; } }
 bool near(float lhs, float rhs) { return std::abs(lhs-rhs)<0.001f; }
+constexpr float pickupX=-35.781153f,pickupSouthY=91.440491f,pickupNorthY=108.559509f;
+bool onRay(partypos::Slot const& slot,float degrees)
+{
+    float const angle=std::atan2(slot.y-100.0f,slot.x+33.0f)*180.0f/float(M_PI);
+    return std::abs(std::remainder(angle-degrees,360.0f))<0.01f;
+}
 
 int main()
 {
@@ -257,15 +268,19 @@ int main()
     namespace p=ai::encounter::detail;
     {
         Fixture f; float x,y,z;
-        check("first_summon_south",j::PickupPoint(&f.caster,x,y,z) && near(y,83));
+        check("first_summon_south",j::PickupPoint(&f.caster,x,y,z) && near(x,pickupX) && near(y,pickupSouthY));
         f.instance.southEggs=f.instance.northEggs=20;
-        check("egg_count_cannot_advance_wave",j::PickupPoint(&f.caster,x,y,z) && near(y,83));
-        f.instance.waves=2; f.instance.northEggs=19;
-        check("second_summon_north",j::PickupPoint(&f.caster,x,y,z) && near(y,117));
-        f.instance.northEggs=20;
-        check("living_adds_keep_north",j::PickupPoint(&f.caster,x,y,z) && near(y,117));
+        check("egg_count_cannot_advance_native_pickup",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupSouthY) && f.instance.waves==1);
+        check("living_first_wave_keeps_first_formation",!j::SecondFormation(&f.caster));
         f.map.store.creatures.clear();
-        check("finished_waves_return_center",j::PickupPoint(&f.caster,x,y,z) && near(y,100));
+        check("first_clear_advances_formation_only",j::SecondFormation(&f.caster) && f.instance.waves==1 &&
+            j::PickupPoint(&f.caster,x,y,z) && near(y,pickupSouthY));
+        f.instance.waves=2; f.instance.northEggs=19;
+        check("second_summon_north",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupNorthY));
+        f.instance.northEggs=20;
+        check("native_second_wave_keeps_north",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupNorthY));
+        f.map.store.creatures.clear();
+        check("finished_waves_preserve_north_pickup",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupNorthY));
         f.instance.state=0;
         check("inactive_pickup_rejected",!j::PickupPoint(&f.caster,x,y,z));
     }
@@ -274,11 +289,11 @@ int main()
         check("mage_pack_caster",j::IsPackCaster(&f.caster));
         check("warlock_pack_caster",j::IsPackCaster(&f.warlock));
         check("paladin_not_pack_caster",!j::IsPackCaster(&f.collector));
-        f.add.x=-25;
+        f.add.x=pickupX; f.add.y=pickupSouthY+8;
         check("pickup_radius_boundary",j::AtPickupPoint(&f.caster,&f.add,8));
-        f.add.x=-24.9f;
+        f.add.y=pickupSouthY+8.1f;
         check("pickup_radius_outside",!j::AtPickupPoint(&f.caster,&f.add,8));
-        f.add.x=-25; f.add.z+=1;
+        f.add.y=pickupSouthY+8; f.add.z+=1;
         check("pickup_radius_uses_height",!j::AtPickupPoint(&f.caster,&f.add,8));
         check("unslowed_hatchling",j::UnslowedHatchling(&f.add));
         f.add.slow=-10;
@@ -324,16 +339,16 @@ int main()
     {
         Fixture f;
         check("blizzard_cast_at_fixed_pickup",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
-            near(f.ai.castX,-33) && near(f.ai.castY,83) && near(f.ai.castZ,10));
+            near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY) && near(f.ai.castZ,10));
         check("blizzard_native_damage_gate_used",ai::dpsfsm::areaCalls==1);
         check("blizzard_success_recorded",PlayerbotAI::records==1);
         f.collector.x=-25; f.collector.y=80;
         check("moving_collector_does_not_move_blizzard",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
-            near(f.ai.castX,-33) && near(f.ai.castY,83));
+            near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY));
         f.add.y=f.add2.y=50;
         unsigned before=f.ai.casts;
         check("dense_detached_pack_not_followed",!j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) && f.ai.casts==before);
-        f.add.y=f.add2.y=83; f.ai.canCast=false;
+        f.add.y=f.add2.y=pickupSouthY; f.ai.canCast=false;
         check("native_range_failure_no_cast",!j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) && f.ai.casts==before);
         f.ai.canCast=true; ai::dpsfsm::areaAllowed=false;
         check("damage_area_gate_failure_no_cast",!j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) && f.ai.casts==before);
@@ -355,7 +370,7 @@ int main()
         Fixture f; f.blizzardRanks(); f.ai.nativeRejected={27085};
         check("native_rejected_high_rank_uses_next_learned_rank",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
             f.ai.castSpell==10187 && f.ai.checkedRanks==std::vector<uint32>({27085,10187}));
-        check("downrank_keeps_fixed_center_and_area_gate",near(f.ai.castX,-33) && near(f.ai.castY,83) &&
+        check("downrank_keeps_fixed_center_and_area_gate",near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY) &&
             near(f.ai.castZ,10) && ai::dpsfsm::areaCalls==1 && PlayerbotAI::records==1);
     }
     {
@@ -391,13 +406,13 @@ int main()
     }
     {
         Fixture f; partypos::Slot mage,warlock,moved;
-        check("mage_fixed_casting_seat",p::JanalaiPickupSlot(&f.caster,&f.boss,mage) && near(mage.x,-35) && near(mage.y,91));
-        check("warlock_fixed_casting_seat",p::JanalaiPickupSlot(&f.warlock,&f.boss,warlock) && near(warlock.x,-31) && near(warlock.y,91));
+        check("mage_fixed_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,mage) && onRay(mage,216));
+        check("warlock_fixed_casting_ray",p::JanalaiPickupSlot(&f.warlock,&f.boss,warlock) && onRay(warlock,324));
         f.collector.x=-25; f.collector.y=80; f.add.victim=&f.caster; f.add.x=mage.x; f.add.y=mage.y;
         check("tank_and_pursuer_cannot_move_casting_seat",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) &&
             near(moved.x,mage.x) && near(moved.y,mage.y));
         f.instance.waves=2;
-        check("second_wave_northern_casting_seat",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) && near(moved.y,109));
+        check("second_wave_northern_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) && onRay(moved,36));
         partypos::hazardSafe=false;
         check("hazard_blocks_fixed_seat",!p::JanalaiPickupSlot(&f.caster,&f.boss,moved));
         partypos::hazardSafe=true; f.caster.los=false;
@@ -405,7 +420,7 @@ int main()
         f.caster.los=true; f.caster.groundOffset=4;
         check("bad_ground_blocks_fixed_seat",!p::JanalaiPickupSlot(&f.caster,&f.boss,moved));
         f.caster.groundOffset=0;
-        check("ordinary_class_does_not_receive_caster_seat",!p::JanalaiPickupSlot(&f.collector,&f.boss,moved));
+        check("reserved_collector_not_reassigned_generic_ray",!p::JanalaiPickupSlot(&f.collector,&f.boss,moved));
     }
     std::cout << "{\"checks\":" << checks << ",\"passed\":" << checks-failures.size()
         << ",\"failed\":" << failures.size() << ",\"failed_names\":[";

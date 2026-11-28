@@ -5,6 +5,7 @@
 #include "playerbot/JanalaiSlows.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
+#include "playerbot/MalacrassTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
@@ -161,7 +162,13 @@ namespace ai
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                 bot->GetMotionMaster()->HoldBotPosition(owner);
             };
-            if (!Route(bot, destination, path, cost, profile.geometry.arrivalTolerance, &failure))
+            // 带位只用 Advance 语义：寻路只回答"能不能朝这个点走出有效的一步"，
+            // **不回答"能不能精确到达"**。精确终点/地面高度差属于"到没到位"，
+            // 由上面的 `Distance(At(bot), destination) <= arrivalTolerance` 每个 tick 判定。
+            // 旧写法用 RouteEnd::Exact：PATHFIND_INCOMPLETE 或终点三维误差 >0.25（含 Z）
+            // 就 return false，调用方随即 hold 站着不动 —— 等于让寻路否决了带位策略。
+            if (!Route(bot, destination, path, cost, profile.geometry.arrivalTolerance, &failure,
+                    ai::spread::RouteEnd::Advance))
             { trace(failure); hold(); return false; }
             if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
             { trace("pullback-denied"); hold(); return false; }
@@ -174,6 +181,32 @@ namespace ai
             if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence))
                 moveAt = now ? now : 1;
             return false;
+        }
+
+        // Mechanic slots reuse the native chase and short threat-step driver.
+        struct FixedBossPoint
+        {
+            Unit* boss = nullptr;
+            ai::spread::Point center, seat;
+            float tolerance = 0.5f;
+        };
+
+        inline bool FixedBossPointPending(FixedBossPoint const& point)
+        {
+            return point.boss && (ai::spread::Distance(ai::spread::At(point.boss), point.center) > point.tolerance
+                || (point.boss->IsMoving() && !point.boss->movespline->Finalized()));
+        }
+
+        inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, FixedBossPoint const& point,
+            MovementOwner owner, uint32& moveAt, uint32& logAt)
+        {
+            if (!ai || !bot || ai->GetBot() != bot) return false;
+            ai::spread::Profile profile;
+            profile.center = point.center;
+            profile.centerSet = true;
+            profile.bossTolerance = point.tolerance;
+            profile.geometry.arrivalTolerance = 0.25f;
+            return DriveBossToPoint(ai, bot, point.boss, point.seat, profile, owner, moveAt, logAt);
         }
 
         // ===================================================================
@@ -310,6 +343,7 @@ namespace ai
                 }
                 else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end)) return false;
                 if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
+                if (!janalai::FirewallPathSafe(bot, path)) return reject("janalai-firewall-route");
                 G3D::Vector3 const destination = end == ai::spread::RouteEnd::Advance
                     ? path.back() : G3D::Vector3(goal.x, goal.y, goal.z);
                 if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
@@ -1176,6 +1210,7 @@ namespace ai
                     return {};
                 auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
                 if (!instance) return {};
+                if (Creature* boss = malacrass::ActiveBoss(bot)) return {instance, boss};
                 constexpr std::pair<uint32, uint32> encounters[] = {
                     { NPC_AKILZON, TYPE_AKILZON }, { NPC_NALORAKK, TYPE_NALORAKK },
                     { NPC_JANALAI, TYPE_JANALAI }, { NPC_HALAZZI, TYPE_HALAZZI },
@@ -1224,7 +1259,7 @@ namespace ai
             {
                 if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
                     || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f)
-                    || (boss->GetEntry() == NPC_JANALAI && (x < -56.0f || x > -9.0f))
+                    || (boss->GetEntry() == NPC_JANALAI && !janalai::FirewallPointSafe(bot, x, y))
                     || (boss->GetEntry() == NPC_HALAZZI && (x < 307.0f || y < 1055.0f)))
                     return false;
                 float const floor = z;
@@ -1273,22 +1308,52 @@ namespace ai
             inline bool JanalaiPickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
                 float x, y, z;
-                if (!janalai::PickupPoint(bot, x, y, z)) return false;
+                if (!janalai::Center(bot, x, y, z)) return false;
                 auto members = ZulAmanMembers(bot);
-                members.erase(std::remove_if(members.begin(), members.end(), [](Player* member)
+                auto const tanks = janalai::AssignTanks(bot);
+                bool const north = janalai::SecondFormation(bot);
+                Player* hunter = nullptr;
+                for (Player* member : members)
+                    if (member->getClass() == CLASS_HUNTER && member != tanks.main && member != tanks.adds)
+                    { hunter = member; break; }
+                // Ten independent rays, 36 degrees apart, around the intended
+                // boss landing. The native breath is a 30-degree cone.
+                bool used[10] = {};
+                if (tanks.main) used[5] = true;
+                if (tanks.adds)
                 {
-                    return !janalai::IsPackCaster(member);
-                }), members.end());
-                auto const seat = std::find(members.begin(), members.end(), bot);
-                if (seat == members.end()) return false;
-                float centerX, centerY, centerZ;
-                if (!janalai::Center(bot, centerX, centerY, centerZ)) return false;
-                // The casting band belongs to the fixed receiving point, never
-                // to a moving tank or a hatchling that has left the pack.
-                float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
-                x += (fraction - 0.5f) * 8.0f;
-                if (y != centerY) y += y < centerY ? 8.0f : -8.0f;
-                return partypos::SafeFromHazards(bot, x, y) && ZulAmanGround(bot, boss, x, y, z, out);
+                    auto* instance = janalai::ActiveInstance(bot);
+                    bool const collectorNorth = janalai::CollectorRecovering(tanks.adds) ? north
+                        : instance && instance->GetJanalaiHatcherWaves() >= 2;
+                    used[collectorNorth ? 3 : 7] = true;
+                }
+                if (hunter) used[north ? 2 : 8] = true;
+                members.erase(std::remove_if(members.begin(), members.end(), [&](Player* member)
+                { return member == tanks.main || member == tanks.adds || member == hunter; }), members.end());
+                std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+                { return janalai::IsPackCaster(a) && !janalai::IsPackCaster(b); });
+                for (Player* member : members)
+                {
+                    bool const caster = janalai::IsPackCaster(member);
+                    bool const melee = partypos::RoleOf(member, boss) == partypos::ROLE_MELEE;
+                    float const desired = caster ? (north ? 2.5f : 7.5f) : 0.0f;
+                    int best = -1;
+                    float score = 11.0f;
+                    for (int i = 0; i < 10; ++i)
+                    {
+                        float const gap = std::abs(float(i) - desired);
+                        float const candidate = std::min(gap, 10.0f - gap);
+                        if (!used[i] && candidate < score) { best = i; score = candidate; }
+                    }
+                    if (best < 0) return false;
+                    used[best] = true;
+                    if (member != bot) continue;
+                    float const angle = float(best) * 2.0f * float(M_PI) / 10.0f;
+                    float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f : 15.0f;
+                    x += radius * std::cos(angle); y += radius * std::sin(angle);
+                    return partypos::SafeFromHazards(bot, x, y) && ZulAmanGround(bot, boss, x, y, z, out);
+                }
+                return false;
             }
 
             inline bool HalazziLashSlot(Player* bot, Creature* boss, partypos::Slot& out)
@@ -1377,6 +1442,11 @@ namespace ai
                 char const** failure = nullptr)
             {
                 Creature* boss = fight.boss;
+                if (boss->GetEntry() == NPC_MALACRASS)
+                {
+                    float x, y, z;
+                    return malacrass::Position(bot, x, y, z) && ZulAmanGround(bot, boss, x, y, z, out);
+                }
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
@@ -1403,16 +1473,24 @@ namespace ai
                             if (!janalai::Center(bot, sx, sy, sz)) return false;
                             sx -= bot->GetCombinedCombatReach(boss, true) * 0.70f;
                         }
+                        else if (janalai::CollectorRecovering(bot))
+                        {
+                            if (!janalai::Center(bot, sx, sy, sz)) return false;
+                            float const angle = (janalai::SecondFormation(bot) ? 108.0f : 252.0f) * float(M_PI) / 180.0f;
+                            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
+                        }
                         else if (!janalai::PickupPoint(bot, sx, sy, sz)) return false;
                         return ZulAmanGround(bot, boss, sx, sy, sz, out);
                     }
-                    if (janalai::NeedsFrostTrapPlacement(bot->GetPlayerbotAI()))
-                        return janalai::PickupPoint(bot, sx, sy, sz) && ZulAmanGround(bot, boss, sx, sy, sz, out);
-                    Unit* target = bot->GetVictim();
-                    if (janalai::IsPackCaster(bot) && (!target || !janalai::IsHatcher(target))
-                        && (fight.instance->GetJanalaiHatchedEggs(false) < 20
-                            || fight.instance->GetJanalaiHatchedEggs(true) < 20 || !janalai::Hatchlings(bot).empty()))
-                        return JanalaiPickupSlot(bot, boss, out);
+                    if (bot->getClass() == CLASS_HUNTER)
+                    {
+                        auto const hunter = std::find_if(members.begin(), members.end(), [](Player* member)
+                        { return member->getClass() == CLASS_HUNTER; });
+                        if (hunter != members.end() && *hunter == bot)
+                            return janalai::HunterPoint(bot, sx, sy, sz) && ZulAmanGround(bot, boss, sx, sy, sz, out);
+                    }
+                    return JanalaiPickupSlot(bot, boss, out);
                 }
 
                 if (eagle)
@@ -1482,8 +1560,13 @@ namespace ai
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
+                if (fight.boss->GetEntry() == NPC_MALACRASS) return false;
                 if (fight.boss->GetEntry() == NPC_JANALAI)
-                    return !janalai::OnPlatform(bot);
+                {
+                    partypos::Slot slot;
+                    return !PlayerbotAI::IsTank(bot) && ZulAmanSlot(bot, fight, slot)
+                        && bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 1.5f * 1.5f;
+                }
                 if (fight.boss->GetEntry() == NPC_HALAZZI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)
                     return partypos::RoleOf(bot, fight.boss) == partypos::ROLE_MELEE
@@ -1523,7 +1606,7 @@ namespace ai
                     return AkilzonStormSeat(bot, zulaman, slot);
                 }
                 if (zulaman.boss)
-                    return zulaman.boss->GetEntry() == NPC_NALORAKK;
+                    return zulaman.boss->GetEntry() == NPC_NALORAKK || zulaman.boss->GetEntry() == NPC_MALACRASS;
                 partypos::Slot slot;
                 return DoorBacklineSlot(bot, slot, true) || MeleeGroundSlot(bot, slot)
                     || MurmurActive(bot) || DoorBacklineSlot(bot, slot);
@@ -1558,6 +1641,32 @@ namespace ai
                 partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &EncounterMayMoveWhileCasting,
                     &MurmurMayShareAuraHazard);
             }
+        }
+
+        // Escape owners and immediate hazards retain priority over boss carry.
+        inline bool MechanicFixedBossPoint(Player* bot, partypos::Slot const& seat, FixedBossPoint& out)
+        {
+            auto const fight = mechanics::FindZulAmanFight(bot);
+            if (!fight.boss || fight.boss->GetEntry() != NPC_JANALAI
+                || janalai::AssignTanks(bot).main != bot || !janalai::OnPlatform(bot)
+                || fight.boss->HasAura(42621)
+                || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
+            partypos::Slot normal;
+            if (!mechanics::ZulAmanSlot(bot, fight, normal)
+                || std::abs(seat.x - normal.x) > 0.01f || std::abs(seat.y - normal.y) > 0.01f
+                || std::abs(seat.z - normal.z) > 0.01f) return false;
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                if (Creature* bomb = it->second; bomb && bomb->GetEntry() == 23920
+                    && bomb->IsAlive() && bomb->IsInWorld() && bomb->HasAura(42629)) return false;
+            float x, y, z;
+            if (!janalai::Center(bot, x, y, z)) return false;
+            fight.boss->UpdateGroundPositionZ(x, y, z);
+            out.boss = fight.boss;
+            out.center = {x, y, z};
+            out.seat = {seat.x, seat.y, seat.z};
+            out.tolerance = 0.5f;
+            return true;
         }
 
         // 通用分散执行：原 DpsFsm.cpp → ApplyEncounterSpread()，行为逐字保留。

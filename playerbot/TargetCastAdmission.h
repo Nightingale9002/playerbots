@@ -15,8 +15,49 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
+#include "playerbot/MalacrassTactics.h"
 
 namespace ai { namespace targetadmission {
+    inline bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return delrissa::AssignedControl(bot, caster, spell, target)
+            || malacrass::AssignedControl(bot, caster, spell, target);
+    }
+    inline bool MaintainingControlCast(Player* bot)
+    {
+        Spell* cast = partycontrol::ActiveCast(bot);
+        Unit* target = cast ? cast->m_targets.getUnitTarget() : nullptr;
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && !target->GetCombatManager().IsInEvadeMode()
+            && partycontrol::IsLongControl(cast->m_spellInfo)
+            && AssignedControl(bot, bot, cast->m_spellInfo, target);
+    }
+    inline bool RefreshesAssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        if (!partycontrol::IsLongControl(spell) || !AssignedControl(bot, caster, spell, target)) return false;
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+        for (auto const& application : target->GetSpellAuraHolderMap())
+            if (SpellAuraHolder const* holder = application.second)
+                if (!holder->IsDeleted() && holder->GetAuraDuration() != 0
+                    && (holder->GetId() == spell->Id || (first
+                        && sSpellMgr.GetFirstSpellInChain(holder->GetId()) == first))) return true;
+        return false;
+    }
+    inline bool CanPrecastBanish(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        if (!bot || caster != bot || !spell || !target || !target->IsAlive()
+            || !target->IsInWorld() || !target->IsInMap(bot)
+            || target->GetCombatManager().IsInEvadeMode()
+            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 710
+            || !AssignedControl(bot, caster, spell, target)) return false;
+        uint32 const castMs = GetSpellCastTime(spell, bot);
+        for (auto const& application : target->GetSpellAuraHolderMap())
+            if (SpellAuraHolder const* holder = application.second)
+                if (!holder->IsDeleted() && holder->GetAuraDuration() > 0
+                    && uint32(holder->GetAuraDuration()) <= castMs
+                    && sSpellMgr.GetFirstSpellInChain(holder->GetId()) == 710) return true;
+        return false;
+    }
     inline Player* Controller(Unit* caster)
     {
         Player const* owner = caster ? caster->GetControllingPlayer() : nullptr;
@@ -29,7 +70,7 @@ namespace ai { namespace targetadmission {
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
-            && delrissa::AllowsDamage(bot, target));
+            && delrissa::AllowsDamage(bot, target) && malacrass::AllowsDamage(bot, target));
     }
     inline bool AllowsPetAutonomousAttack(Unit* caster, Unit* target)
     {
@@ -164,7 +205,15 @@ namespace ai { namespace targetadmission {
         if (disruption && target->IsNonMeleeSpellCasted(false, false, true)
             && interrupts::IsInterruptSpell(bot, spell->Id)
             && !encountertactics::InterruptWindowOpen(target)) return false;
-        if (direct && partycontrol::Pending(bot, caster, target, partycontrol::Effects(spell, mask))) return false;
+        if (direct)
+        {
+            // A real aura may be renewed by its assigned controller. Another
+            // member already casting control still owns the next application.
+            bool const pending = RefreshesAssignedControl(bot, caster, spell, target)
+                ? partycontrol::PendingLongControl(bot, caster, target)
+                : partycontrol::Pending(bot, caster, target, partycontrol::Effects(spell, mask));
+            if (pending) return false;
+        }
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.
         if (damage && !kaelthas::AllowsTarget(bot, target)) return false;
@@ -185,12 +234,12 @@ namespace ai { namespace targetadmission {
         // of the FSM's primary target. Do not pull another pack with collateral.
         if (damage && !direct && bot->getClass() == CLASS_HUNTER
             && !partypos::EngagedByParty(bot, target)) return false;
-        bool const delrissaControl = delrissa::AssignedControl(bot, caster, spell, target);
-        if (partycontrol::IsLongControl(spell) && !delrissaControl
+        bool const assignedControl = AssignedControl(bot, caster, spell, target);
+        if (partycontrol::IsLongControl(spell) && !assignedControl
             && !wizardofoz::AssignedFear(bot, caster, spell, target)
             && !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster)) return false;
-        if (delrissa::Reserved(bot, target) && !delrissaControl) return false;
-        if (damage && !delrissa::AllowsDamage(bot, target)) return false;
+        if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
+        if (damage && (!delrissa::AllowsDamage(bot, target) || !malacrass::AllowsDamage(bot, target))) return false;
         if (!nalorakk::AllowsDamage(bot, target))
         {
             // Keep rage and mitigation upkeep during the handoff. Ordinary
@@ -260,7 +309,7 @@ namespace ai { namespace targetadmission {
         // before the interrupt/control shortcuts and ordinary AOE allowance.
         if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)
             && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
-        if (star || delrissaControl || (interrupt
+        if (star || assignedControl || (interrupt
             && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
         // The cast entry admitted the full footprint using its 50% budget.
         // Ordinary collateral may OT; elites passed the strict gate above.

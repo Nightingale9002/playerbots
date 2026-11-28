@@ -108,8 +108,8 @@ def main():
         mutations = [
             ('castchecked_guard_removed', 'if (!info || !TankMovingSpellAllowed(s.bot, info)',
              'if (!info || false', 'cast time and channel reject before facing clear stop and native cast'),
-            ('native_gate_removed', 'if (!TankMovingSpellAllowed(bot, spell)) return SPELL_FAILED_MOVING;',
-             'if (false) return SPELL_FAILED_MOVING;', 'direct native bypass also rejects cast time and channel'),
+            ('native_gate_removed', 'if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");',
+             'if (false) return traceResult(SPELL_FAILED_MOVING, "moving");', 'direct native bypass also rejects cast time and channel'),
             ('maintenance_skipped', 'bool const acted = TankMaintain(ai, m, s, kind, adds, nullptr, false);',
              'bool const acted = false && TankMaintain(ai, m, s, kind, adds, nullptr, false);',
              'moving warrior bear and paladin execute native instant rotation'),

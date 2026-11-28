@@ -169,12 +169,21 @@ struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit* u,Player*){ret
 namespace ai {
 namespace dpsfsm {bool prepared=true;int preparedCalls=0;bool CanExecutePreparedPull(PlayerbotAI*,Unit*){++preparedCalls;return prepared;}
  bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}bool SkipEngine(uint32){return false;}}
-namespace partycontrol {bool Pending(Player*,Unit*,Unit*,int){return false;}int Effects(SpellEntry const*,uint8){return 0;}bool IsLongControl(SpellEntry const*){return false;}}
+namespace partycontrol {bool Pending(Player*,Unit*,Unit*,int){return false;}
+ bool PendingLongControl(Player*,Unit*,Unit*){return false;}
+ int Effects(SpellEntry const*,uint8){return 0;}bool IsLongControl(SpellEntry const*){return false;}}
 namespace interrupts {bool IsInterruptSpell(Player*,uint32){return false;}bool IsPlanningProbe(Unit*,SpellEntry const*,Unit*){return false;}}
 namespace encountertactics {bool InterruptWindowOpen(Unit*){return true;}bool InterruptAllowed(Unit*){return true;}}
 namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
 namespace kaelthas {bool AllowsTarget(Player*,Unit*){return true;}bool MayFocusPhoenix(Player*,Unit*){return true;}}
 namespace delrissa {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool Reserved(Player*,Unit*){return false;}bool AllowsDamage(Player*,Unit*){return true;}}
+namespace malacrass {bool Reserved(Player*,Unit*){return false;}bool AllowsDamage(Player*,Unit*){return true;}}
+// Manual opener cases have no assigned encounter control or Banish precast.
+namespace targetadmission {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+ bool RefreshesAssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+ bool CanPrecastBanish(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+ // No ignore-AOE primary flag is configured by this manual-command fixture.
+ bool AllowsAoePrimary(Player*,SpellEntry const*,Unit*){return true;}}
 namespace nalorakk {bool DeferPickup(Player*,Unit*){return false;}Creature* ActiveBoss(Player*){return nullptr;}bool AllowsDamage(Player*,Unit*){return true;}}
 namespace vexallus {bool AllowsHealing(Player*,Unit*){return true;}bool AllowsTarget(Unit*,Player*){return true;}
  bool EnergyThreatIrrelevant(Unit*){return false;}Creature* OverloadBoss(Player*){return nullptr;}}
@@ -183,6 +192,7 @@ namespace akilzon {constexpr uint32 Eagle=24858,SeedExplosion=27285;bool Opening
  bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
 namespace creaturecombat {struct Rule {bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
 namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(Unit*){return false;}bool ActiveInstance(Player*){return false;}
+ bool AllowsFriendlyDispel(Player*,SpellEntry const*,Unit*){return true;}
  bool DamageTargetCollected(Player*,Unit*){return true;}
  struct Tanks{Player* main=nullptr;};Tanks AssignTanks(Player*){return {};}}
 namespace dpsfsm {bool DungeonFrostNovaAllowed(Player*,SpellEntry const*){return true;}}

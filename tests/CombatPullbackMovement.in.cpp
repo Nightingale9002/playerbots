@@ -110,6 +110,9 @@ class PathFinder { Player*bot; Movement::PointsArray path; public: explicit Path
     uint32 getPathType()const{return navFlags;} Movement::PointsArray const&getPath()const{return path;} };
 namespace ai {
 struct PossibleAttackTargetsValue {static bool IsMeleeAttacker(Unit*u){return u->melee;}};
+// This suite supplies encounter geometry; JanalaiFormationTest exercises the
+// real firewall geometry and route classifier.
+namespace janalai { static bool firewallSafe=true; template<class Points>bool FirewallPathSafe(Player*,Points const&){return firewallSafe;} }
 namespace kargath { struct Bounds {float x=0;};static bool bounded=false; std::optional<Bounds>OccupiedBounds(Player*){return bounded?std::optional<Bounds>(Bounds{}):std::nullopt;} }
 namespace bossarena { static bool allowed=true;bool Inside(kargath::Bounds const&,float,float){return allowed;} }
 namespace pullback {

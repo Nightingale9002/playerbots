@@ -21,6 +21,7 @@
 #include "Server/Opcodes.h"
 #include "Movement/MoveSpline.h"
 #include "AI/BaseAI/CreatureAI.h"
+#include "Chat/Chat.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -684,6 +685,74 @@ namespace simmechanic
             members.push_back(member);
         }
         return members;
+    }
+
+    // Local single-boss setup uses the original instance command. The native
+    // spawn group and boss AI retain ownership of the boss and its four adds.
+    inline std::string MalacrassScene(Player* bot, bool setup)
+    {
+        if (!sPlayerbotAIConfig.simMode || bot->GetMapId() != 568
+            || bot->GetMap()->GetDifficulty() != DUNGEON_DIFFICULTY_NORMAL
+            || !bot->GetGroup() || bot->GetGroup()->GetLeaderGuid() != bot->GetObjectGuid())
+            return "malacrass scene requires a local normal map568 raid leader";
+        auto members = NativeRoster(bot);
+        if (members.size() != 10) return "malacrass scene requires ten living public bots in this instance";
+        for (Player* member : members)
+            if (member->IsInCombat() || !member->GetPlayerbotAI()->IsScenarioPreparationHeld()
+                || Probes().count(member->GetGUIDLow()))
+                return "malacrass scene requires an idle preparation-held roster without active probes";
+        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetInstanceData());
+        if (!instance) return "malacrass scene requires the original Zul'Aman instance script";
+        uint32 const encounterTypes[] = {TYPE_AKILZON, TYPE_NALORAKK, TYPE_JANALAI, TYPE_HALAZZI, TYPE_MALACRASS};
+        uint32 before[5];
+        for (uint32 i = 0; i < 5; ++i) before[i] = instance->GetData(encounterTypes[i]);
+        if (before[4] == IN_PROGRESS || before[4] == DONE)
+            return "malacrass scene refuses an active or completed boss";
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            if (Creature* creature = it->second)
+                if ((creature->GetEntry() == NPC_MALACRASS || (creature->GetEntry() >= 24240 && creature->GetEntry() <= 24247))
+                    && creature->IsInWorld() && creature->IsAlive() && creature->IsInCombat())
+                    return "malacrass scene refuses a boss or helper already in combat";
+        if (setup)
+        {
+            static std::set<uint32> requested;
+            if (!requested.insert(bot->GetInstanceId()).second)
+                return "malacrass setup was already requested for this instance; use malacrasspeek";
+            ChatHandler handler(bot->GetSession());
+            char command[] = "spawnmalacrass";
+            instance->ExecuteChatCommand(&handler, command);
+        }
+        for (uint32 i = 0; i < 5; ++i)
+            if (before[i] != instance->GetData(encounterTypes[i]))
+                return "malacrass scene refused unexpected encounter state change";
+
+        std::vector<Creature*> bosses, helpers;
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        {
+            Creature* creature = it->second;
+            if (!creature || !creature->IsInWorld() || !creature->IsInMap(bot) || !creature->IsAlive()) continue;
+            if (creature->GetEntry() == NPC_MALACRASS) bosses.push_back(creature);
+            else if (creature->GetEntry() >= 24240 && creature->GetEntry() <= 24247) helpers.push_back(creature);
+        }
+        Creature* boss = bosses.size() == 1 ? bosses.front() : nullptr;
+        auto logCreature = [&](Creature* creature, char const* kind)
+        {
+            CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
+            bool const nativeDb = data && data->id == NPC_MALACRASS && data->mapid == 568;
+            bool const nativeHelper = boss && creature->GetSpawnerGuid() == boss->GetObjectGuid()
+                && std::find(instance->GetMalacrassAddsEntryList().begin(), instance->GetMalacrassAddsEntryList().end(), creature->GetEntry())
+                    != instance->GetMalacrassAddsEntryList().end();
+            sLog.outError("[MALACRASS-CENSUS] kind=%s inst=%u guid=%u entry=%u dbguid=%u hp=%u maxhp=%u combat=%u nativeDb=%u summonByBoss=%u",
+                kind, bot->GetInstanceId(), creature->GetGUIDLow(), creature->GetEntry(), creature->GetDbGuid(),
+                creature->GetHealth(), creature->GetMaxHealth(), uint32(creature->IsInCombat()), uint32(nativeDb), uint32(nativeHelper));
+        };
+        for (Creature* creature : bosses) logCreature(creature, "boss");
+        for (Creature* creature : helpers) logCreature(creature, "helper");
+        sLog.outError("[MALACRASS-SCENE] mode=%s leader=%u map=568 inst=%u members=%u bosses=%u helpers=%u nativeScript=1 setupRequested=%u encounterStatesUnchanged=1 preparationHeld=1 probeCreated=0",
+            setup ? "setup" : "peek", bot->GetGUIDLow(), bot->GetInstanceId(), uint32(members.size()),
+            uint32(bosses.size()), uint32(helpers.size()), uint32(setup));
+        return setup ? "malacrass native instance setup requested; await original boss and four helpers" : "malacrass native instance census complete";
     }
 
     inline bool NativeEngage(Player* leader, Creature* target, std::vector<Player*> const& members)

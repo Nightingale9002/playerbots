@@ -1,5 +1,6 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/BossBurstControl.h"
+#include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/BigBadWolfKite.h"
@@ -6431,6 +6432,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
             }
         }
 
+        bool const precastBanish = ai::targetadmission::CanPrecastBanish(bot, bot, spellInfo, target);
         bool immune = target->IsImmuneToSpell(spellInfo, false, effectMask, bot);
         if (!damage)
         {
@@ -6440,7 +6442,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
                     immune = target->IsImmuneToSpellEffect(spellInfo, SpellEffectIndex(i), false);
             }
 
-            if (immune)
+            if (immune && !precastBanish)
             {
                 if (checkResult)
                 {
@@ -8008,6 +8010,8 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
     if (!isFriend && targetpolicy::IgnoresDecur(PossibleAttackTargetsValue::IgnoreModeOf(target)))
         return false;
     if (isFriend && (BotDispelBacklashMask(target) & GetDispellMask(DispelType(dispelType))))
+        return false;
+    if (!dispelpolicy::AllowsMask(bot, target, GetDispellMask(DispelType(dispelType))))
         return false;
 	for (uint32 type = SPELL_AURA_NONE; type < TOTAL_AURAS; ++type)
 	{
