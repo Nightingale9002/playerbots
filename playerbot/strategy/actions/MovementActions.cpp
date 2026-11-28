@@ -3815,32 +3815,16 @@ bool MoveToLootAction::Execute(Event& event)
         {
             AI_VALUE(LootObjectStack*, "available loot")->Defer(loot.guid);
             context->GetValue<LootObject>("loot target")->Set(LootObject());
-            corpseTarget.Clear();
         }
         return false;
     }
 
-    WorldObject *wo = loot.GetWorldObject(bot);
+    // This action is also reachable directly from chat commands. Corpses never
+    // issue movement here, including those already within interaction range.
     if (loot.guid.IsCreature())
-    {
-        time_t const now = time(nullptr);
-        float const distance = bot->GetDistance(wo);
-        if (corpseTarget != loot.guid || distance <= corpseDistance - 0.75f)
-        {
-            corpseTarget = loot.guid;
-            corpseProgressAt = now;
-            corpseDistance = distance;
-        }
-        else if (now - corpseProgressAt >= 5)
-        {
-            AI_VALUE(LootObjectStack*, "available loot")->Defer(loot.guid);
-            context->GetValue<LootObject>("loot target")->Set(LootObject());
-            corpseTarget.Clear();
-            if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Ordinary))
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Ordinary);
-            return false;
-        }
-    }
+        return false;
+
+    WorldObject *wo = loot.GetWorldObject(bot);
 
     if (ai->HasStrategy("debug move", BotState::BOT_STATE_NON_COMBAT) || ai->HasStrategy("debug loot", BotState::BOT_STATE_NON_COMBAT))
     {

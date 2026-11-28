@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -26,15 +27,26 @@ def extract(text, marker):
 
 position = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
 actions = (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_text(encoding='utf-8-sig')
+action_header = (root / 'playerbot/strategy/actions/PartyPositionActions.h').read_text(encoding='utf-8-sig')
 outer = (root / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
-window = extract(outer, '    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMap()->IsDungeon()')
+dps = (root / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+update = extract(outer, 'void ai::dpsfsm::Update(')
+window = extract(update, '        if (TickUrgentPosition(ai))')
 # A source binding checks real ordering, rather than inventing an UpdateAI model.
-window_start = outer.index(window)
-assert outer.index('if (!survivalChecked && dpsfsm::TickSurvival(this))') < window_start
-assert outer.index('if (dpsfsm::TickInterrupt(this))') < window_start
-assert outer.index('if (storm || (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot)))') < window_start
-assert window_start < outer.index('SetAIInternalUpdateDelay(currentSpell->GetCastedTime()')
+window_start = update.index(window)
+assert update.index('if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)') < window_start
+assert update.index('if (dpsfsm::TickSurvival(ai))') < window_start
+assert window_start < update.index('if (!survivalChecked && dpsfsm::TickSurvival(ai))')
+assert window_start < update.index('if (dpsfsm::TickInterrupt(ai))')
+assert window_start < update.index('SetAIInternalUpdateDelay(currentSpell->GetCastedTime()')
+native_update = extract(outer, 'void PlayerbotAI::UpdateAI(')
+assert native_update.count('dpsfsm::Update(this, elapsed, minimal)') == 1
+assert 'TickSurvival(' not in native_update
+assert 'MoveToPartySlotAction' not in update
 assert 'IsNonMeleeSpellCasted' not in window
+survival = extract(dps, '    bool TickSurvival(PlayerbotAI* ai)')
+assert 'MoveToPartySlotAction' not in survival
+assert 'ExecuteSeatMove(' not in survival
 
 fixture = r'''
 #include <algorithm>
@@ -75,9 +87,10 @@ struct Spline {
 };
 namespace env {bool launch=true,path=true,hazard=true,idle=true,permit=true,reserve=true;int pathType=0;}
 struct MotionMaster {
-    Spline* spline=nullptr;unsigned launches=0,holds=0,stops=0;
+    Spline* spline=nullptr;unsigned launches=0,holds=0,stops=0,reservations=0;
     struct MovementScope{MovementScope(MotionMaster&,MovementOwner){}};
-    bool CanChangeMovement()const{return env::reserve;}bool ReserveBotMovement(MovementOwner){return env::reserve;}
+    bool CanChangeMovement()const{return env::reserve;}bool ReserveBotMovement(MovementOwner){++reservations;return env::reserve;}
+    bool OwnsBotMovement(MovementOwner)const{return !spline->finalized;}
     void MovePath(Movement::PointsArray const& path,int,bool,bool){
         ++launches;events.push_back("launch");
         if(env::launch){spline->destination=path.back();spline->finalized=false;}
@@ -123,6 +136,12 @@ struct PlayerbotAI {
     static bool IsTank(Player* bot){return bot->tank;}
     void EntryWindow();
 };
+struct BotMem {
+    bool positionSlotAttempted=false,positionSlotOwned=false,positionSlotConsumed=false;
+    bool castThisTick=false,holdThisTick=false,openingHoldThisTick=false,decisionThisTick=false;
+    char const* holdIntent=nullptr;uint32 spreadAdjustAt=0,spreadLogAt=0;
+} memory;
+BotMem* Mem(uint32){return &memory;}
 namespace ai::dpsfsm {
 bool emergency=false;unsigned instantCalls=0;
 bool HasPendingEmergencyHeal(PlayerbotAI*){return emergency;}
@@ -164,8 +183,16 @@ bool Route(Player* p,Point const& target,Movement::PointsArray& path,float&,floa
 bool PreparedRoute(Player* p,Point const& target,Movement::PointsArray& path,float& cost,char const** why){return Route(p,target,path,cost,.5f,why);}
 }
 namespace ai::pullback {
-bool MoveAllowed(Player*,float,float,float){return env::permit&&env::hazard;}
+using Point=G3D::Vector3;
+bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* out=nullptr){
+    if(!env::permit||!env::hazard)return false;
+    if(out)*out={{bot->x,bot->y,bot->z},{x,y,z}};
+    return true;
+}
 bool PathAllowed(Player*,Movement::PointsArray const&){return env::permit&&env::hazard;}
+bool MoveFacingEnemy(Player* bot,Movement::PointsArray const& path,Unit*,bool){
+    bot->motion.MovePath(path,FORCED_MOVEMENT_RUN,false,false);return env::launch;
+}
 }
 namespace dungeonroute {
 struct State{unsigned bossCarry=0;bool bossCarryWasMoving=false;};State state;
@@ -177,6 +204,14 @@ unsigned polls=0,launches=0,stops=0;Movement::PointsArray lastStep;
 void Stop(Player*,unsigned&,MovementOwner){++stops;}
 Progress Poll(Player*,unsigned&,MovementOwner,uint32 sequence){++polls;return sequence==3?progress:Progress::Wait;}
 bool Launch(Player*,Movement::PointsArray const& path,Unit*,MovementOwner,unsigned&,uint32 sequence){++launches;lastStep=path;return sequence==3;}
+Movement::PointsArray ShortPrefix(Movement::PointsArray const& path){return path;}
+}
+namespace ai::akilzon {
+bool advance=false;
+bool GauntletAdvanceSlot(Player*,partypos::Slot& out){out=partypos::goal;return advance;}
+bool GauntletRangedPosition(Player*){return false;}
+std::vector<Unit*> GauntletEnemies(Player*){return {};}
+bool GauntletRouteAllowed(Player*,partypos::Slot const&,std::vector<pullback::Point>*){return false;}
 }
 struct PathFinder {
     Player* bot;G3D::Vector3 target;explicit PathFinder(Player* p):bot(p){}
@@ -190,11 +225,12 @@ bool GetChoice(Player*,Choice&){return shared;}float ArrivalTolerance(Player*){r
 bool RouteSafe(Player*,std::list<Unit*> const&){return env::hazard;}
 }
 namespace ai::encounterposition::mechanics {
-struct Instance{bool HasAkilzonRain()const{return false;}}instance;
+bool raining=false;Creature* activeBoss=nullptr;
+struct Instance{bool HasAkilzonRain()const{return raining;}}instance;
 struct Fight{Creature* boss=nullptr;Instance* instance=nullptr;};
-Fight FindZulAmanFight(Player*){return {};}
+Fight FindZulAmanFight(Player*){return {activeBoss,&instance};}
 Player* AkilzonStormTarget(Creature*){return nullptr;}
-bool ZulAmanSlot(Player*,Fight const&,partypos::Slot&,char const**){return false;}
+bool ZulAmanSlot(Player*,Fight const&,partypos::Slot& slot,char const**){slot=partypos::goal;return raining;}
 bool MurmurActive(Player*){return false;}
 constexpr float AkilzonStormArrival=1.0f;
 Unit* PrinceTankWallTarget(Player*){return nullptr;}
@@ -206,27 +242,48 @@ bool MoveToPoint(Player* bot,ai::spread::Point const& goal,Unit*,float,bool,char
 }
 }
 namespace ai::encounterposition {
+struct Result{bool ownsPosition=false,consumesTick=false,allowsSupport=false;};
+unsigned mechanicTicks=0,baseTicks=0;bool mechanicOwns=false,mechanicSupport=false,baseOwns=false;
+Result TickMechanic(PlayerbotAI*){++mechanicTicks;return {mechanicOwns,false,mechanicSupport};}
+Result TickBase(PlayerbotAI*,uint32&,uint32&){++baseTicks;return {baseOwns,false,false};}
 unsigned drives=0;
-void DriveBossToPoint(PlayerbotAI*,Player*,Unit*,ai::spread::Point const&,ai::spread::Profile const&,MovementOwner,uint32&,uint32&){++drives;}
+bool fixed=false,fixedPending=true;
+struct FixedBossPoint{};
+bool MechanicFixedBossPoint(Player*,partypos::Slot const&,FixedBossPoint&){return fixed;}
+bool FixedBossPointPending(FixedBossPoint const&){return fixedPending;}
+void DriveBossToPoint(PlayerbotAI*,Player* bot,Unit*,ai::spread::Point const&,ai::spread::Profile const&,MovementOwner owner,uint32&,uint32&,bool* reserved=nullptr){
+    ++drives;if(reserved)*reserved=bot->GetMotionMaster()->ReserveBotMovement(owner);
+}
+void DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const&,MovementOwner,uint32&,uint32&){++drives;}
 Movement::PointsArray BossCarryStep(Movement::PointsArray const& path){return path;}
 }
 namespace ai {
+// RECEIPT_ENUM
 void TraceMurmurMove(Player*,char const*){}
 struct MoveToPartySlotAction {
     PlayerbotAI* ai;Player* bot;explicit MoveToPartySlotAction(PlayerbotAI* p):ai(p),bot(p->GetBot()){}
-    bool isPossible();bool Execute(Event&);
+    bool positionReserved=false;
+    bool isPossible();bool Execute(Event&);PartySlotMoveResult ExecuteForFsm(Event&,bool urgent=false);
+    void SetReaction(bool){}
     bool MoveTo(int,float,float,float,bool,bool){return false;}bool IsReaction()const{return false;}
 };
 }
 '''
+fixture = fixture.replace('// RECEIPT_ENUM', extract(action_header, '    enum class PartySlotMoveResult') + ';')
 fixture += '\nnamespace ai::encounterposition {\n' + '\n'.join(extract(position, marker) for marker in (
     '        inline std::map<uint32, uint32>& SeatAdjustAt(',
     '        inline std::map<uint32, uint32>& SeatLogAt(',
     '        inline bool SlotMayInterruptCast(', '        inline void InterruptSlotCast(',
     '        inline bool ExecuteSeatMove(')) + '\n}\n'
 fixture += '\nnamespace ai {\n' + extract(actions, 'bool MoveToPartySlotAction::isPossible(')
-fixture += '\n' + extract(actions, 'bool MoveToPartySlotAction::Execute(') + '\n}\n'
-fixture += '\nvoid PlayerbotAI::EntryWindow(){Player* bot=GetBot();\n' + window + '\n}\n'
+fixture += '\n' + extract(actions, 'bool MoveToPartySlotAction::Execute(')
+fixture += '\n' + extract(actions, 'PartySlotMoveResult MoveToPartySlotAction::ExecuteForFsm(') + '\n}\n'
+position_declaration = re.search(r'    static ai::encounterposition::Result TickPosition\(PlayerbotAI\*, BotMem\*, PositionPhase,\s*bool playerPull = false, bool skipSpread = false\);', dps).group(0)
+fixture += '\nnamespace ai::dpsfsm {\n' + extract(dps, '    enum class PositionPhase') + ';\n' + position_declaration
+fixture += '\n' + extract(dps, '    static ai::encounterposition::Result TickPosition(PlayerbotAI* ai, BotMem* m,')
+fixture += '\n' + extract(dps, '    bool TickUrgentPosition(')
+fixture += '\n' + extract(dps, '    void BeginFrame(') + '\n}\n'
+fixture += '\nvoid PlayerbotAI::EntryWindow(){using namespace ai::dpsfsm;PlayerbotAI* ai=this;\n' + window + '\n}\n'
 fixture += r'''
 int checks=0,failures=0;
 void check(char const* label,bool good){++checks;if(!good){++failures;std::cout<<"FAIL "<<label<<'\n';}}
@@ -242,16 +299,42 @@ struct Scene {
         ai::spread::profile={};ai::spread::boss=&boss;ai::spread::routeCalls=0;
         ai::tankcarry::progress=ai::tankcarry::Progress::Ready;
         ai::tankcarry::polls=ai::tankcarry::launches=ai::tankcarry::stops=0;ai::encounterposition::drives=0;
+        ai::encounterposition::fixed=false;ai::encounterposition::fixedPending=true;ai::akilzon::advance=false;
+        memory={};ai::encounterposition::mechanicTicks=ai::encounterposition::baseTicks=0;
+        ai::encounterposition::mechanicOwns=ai::encounterposition::mechanicSupport=ai::encounterposition::baseOwns=false;
+        ai::encounterposition::mechanics::raining=false;ai::encounterposition::mechanics::activeBoss=nullptr;
         ai::encounterposition::SeatAdjustAt().clear();ai::encounterposition::SeatLogAt().clear();
         boss.victim=&bot;bot.victim=&boss;
     }
     bool move(){ai::MoveToPartySlotAction action(&ai);Event event;return action.isPossible()&&action.Execute(event);}
     bool execute(){ai::MoveToPartySlotAction action(&ai);Event event;return action.Execute(event);}
+    ai::PartySlotMoveResult fsm(){ai::MoveToPartySlotAction action(&ai);Event event;return action.ExecuteForFsm(event);}
     void seats(){partypos::mechanic=false;partypos::seated=true;partypos::reason="seats";}
+    void storm(){boss.entry=NPC_AKILZON;ai::encounterposition::mechanics::activeBoss=&boss;ai::encounterposition::mechanics::raining=true;}
     bool ordered()const{return events.size()==3&&events[0]=="launch"&&events[1]=="interrupt"&&events[2]=="receipt";}
 };
 int main(){
     using namespace ai::encounterposition;
+    using Result=ai::PartySlotMoveResult;
+    {Scene s;partypos::assigned=false;check("FSM missing slot does not claim movement",s.fsm()==Result::NotOwned);}
+    {Scene s;env::reserve=false;check("FSM rejected reservation does not claim movement",s.fsm()==Result::NotOwned&&s.bot.motion.launches==0);}
+    {Scene s;check("FSM routed mechanic holds rotation after launch",s.fsm()==Result::HoldRotation&&s.ai.interrupts==1&&s.ordered());}
+    {Scene s;env::path=false;check("FSM reserved failed route keeps position and permits rotation",s.fsm()==Result::ContinueRotation&&s.bot.casts[0]&&s.bot.motion.launches==0);}
+    {Scene s;s.bot.x=10;check("FSM already reached mechanic leaves provider ownership separate",s.fsm()==Result::NotOwned&&partypos::MechanicOwnsPosition(&s.bot)&&events.empty());}
+    {Scene s;ai::dpsfsm::emergency=true;check("FSM keeps readiness gate for emergency cast",s.fsm()==Result::NotOwned&&s.bot.casts[0]&&s.bot.motion.launches==0);}
+    {Scene s;s.seats();s.bot.x=10;check("FSM arrived seat claims position without consuming rotation",s.fsm()==Result::ContinueRotation&&s.bot.casts[0]&&s.bot.motion.launches==0);}
+    {Scene s;s.seats();s.bot.maiden=true;check("FSM seat does not replace Maiden movement",s.fsm()==Result::ContinueRotation&&s.bot.motion.launches==0&&s.bot.casts[0]);}
+    {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;
+        check("FSM tank seat short step continues threat rotation",s.fsm()==Result::ContinueRotation&&ai::tankcarry::launches==1);}
+    {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;ai::tankcarry::progress=ai::tankcarry::Progress::Wait;
+        check("FSM tank threat wait retains position without holding rotation",s.fsm()==Result::ContinueRotation&&ai::tankcarry::polls==1&&ai::tankcarry::launches==0);}
+    {Scene s;s.bot.tank=true;s.bot.casts[0]=nullptr;fixed=true;
+        check("FSM Janalai fixed driver retains its normal threat tick",s.fsm()==Result::ContinueRotation&&drives==1);}
+    {Scene s;s.bot.tank=true;s.bot.casts[0]=nullptr;ai::akilzon::advance=true;
+        check("FSM gauntlet carry movement retains normal threat tick",s.fsm()==Result::ContinueRotation&&s.bot.motion.launches==1);}
+    {Scene s;ai::MoveToPartySlotAction action(&s.ai);Event event;
+        bool const first=action.ExecuteForFsm(event)==Result::HoldRotation;env::reserve=false;
+        check("FSM action reuse cannot retain the previous successful reservation",first&&action.ExecuteForFsm(event)==Result::NotOwned);}
     {Scene s;check("ordinary mechanic cast yields to a routed slot",s.move()&&s.bot.motion.launches==1&&s.ai.interrupts==1&&s.ordered());}
     {Scene s;s.bot.x=10;check("arrived mechanic preserves cast",!s.move()&&s.bot.casts[0]&&events.empty());}
     for(int gate=0;gate<4;++gate){Scene s;
@@ -306,11 +389,63 @@ int main(){
         check("direct tactical executor also preserves emergency cast",!s.execute()&&s.bot.casts[0]&&s.bot.motion.launches==0);}
     {Scene s;partypos::mechanic=false;partypos::wall=true;partypos::reason="formation";s.ai.resurrect=true;
         check("direct wall executor preserves resurrection",!s.execute()&&s.bot.casts[0]&&s.bot.motion.launches==0);}
-    {Scene s;s.ai.EntryWindow();check("outer window reaches executor during an active cast",s.ai.resets==1&&s.ai.interrupts==1&&ai::dpsfsm::instantCalls==1);}
-    {Scene s;s.seats();s.ai.EntryWindow();check("outer window includes seats outside the ZA special case",s.ai.resets==1&&s.ai.interrupts==1);}
-    {Scene s;ai::dpsfsm::emergency=true;s.ai.EntryWindow();check("outer window protects emergency healing",s.ai.resets==0&&s.bot.motion.launches==0&&s.bot.casts[0]);}
-    {Scene s;s.bot.combat=false;s.peer.combat=false;s.ai.EntryWindow();check("outer window excludes OOC formations",s.ai.resets==0&&s.bot.motion.launches==0);}
-    std::cout<<"checks="<<checks<<" failures="<<failures<<"; production slot executors and actual outer window, explicit world/path/motion doubles\n";
+    {Scene s;s.storm();s.ai.EntryWindow();check("urgent window reaches shared executor during active cast",s.ai.interrupts==1&&ai::dpsfsm::instantCalls==1);}
+    {Scene s;s.seats();s.ai.EntryWindow();check("urgent window leaves ordinary seats to formation phase",s.ai.resets==0&&s.bot.motion.launches==0&&s.bot.casts[0]);}
+    {Scene s;s.storm();ai::dpsfsm::emergency=true;s.ai.EntryWindow();check("native storm retains urgent emergency-cast preemption",s.ai.interrupts==1&&ai::dpsfsm::instantCalls==1);}
+    {Scene s;partypos::mechanic=false;partypos::tactical=true;s.ai.EntryWindow();check("urgent window leaves tactical formation to its later phase",s.bot.motion.launches==0&&!memory.positionSlotAttempted);}
+    {Scene s;s.storm();using namespace ai::dpsfsm;
+        auto first=TickPosition(&s.ai,&memory,PositionPhase::Urgent);
+        auto second=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        auto third=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("all position phases execute one slot per frame",first.consumesTick&&second.consumesTick&&third.consumesTick&&s.bot.motion.launches==1);}
+    {Scene s;s.bot.tank=true;s.bot.casts[0]=nullptr;fixed=true;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("shared fixed tank position permits rotation and support",position.ownsPosition&&position.allowsSupport&&!position.consumesTick&&drives==1);}
+    {Scene s;s.bot.x=10;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("shared arrived mechanic retains provider ownership",position.ownsPosition&&!position.consumesTick&&s.bot.motion.launches==0);}
+    for(bool tactical:{false,true}){Scene s;partypos::mechanic=false;partypos::wall=!tactical;partypos::tactical=tactical;partypos::reason="formation";
+        using namespace ai::dpsfsm;auto position=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("wall or tactical formation reaches shared position executor",position.consumesTick&&s.bot.motion.launches==1&&s.ai.interrupts==1);}
+    {Scene s;partypos::mechanic=false;partypos::wall=true;partypos::reason="formation";env::path=false;
+        using namespace ai::dpsfsm;auto position=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("reserved formation ownership survives a base result without assignment",position.ownsPosition&&position.allowsSupport&&!position.consumesTick&&baseTicks==1);}
+    {Scene s;env::path=false;using namespace ai::dpsfsm;
+        auto first=TickPosition(&s.ai,&memory,PositionPhase::Slot);auto reservations=s.bot.motion.reservations;
+        env::path=true;auto second=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("survival slot attempt cannot be repeated by formation in the same frame",first.ownsPosition&&second.ownsPosition&&!second.consumesTick&&s.bot.motion.reservations==reservations&&s.bot.motion.launches==0);}
+    {Scene s;s.seats();using namespace ai::dpsfsm;
+        auto first=TickPosition(&s.ai,&memory,PositionPhase::Seat);auto reservations=s.bot.motion.reservations;
+        auto second=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("preparation seat and formation share the same execution receipt",first.ownsPosition&&second.ownsPosition&&second.consumesTick&&s.bot.motion.launches==1&&s.bot.motion.reservations==reservations);}
+    {Scene s;s.seats();s.bot.x=10;using namespace ai::dpsfsm;
+        auto first=TickPosition(&s.ai,&memory,PositionPhase::Seat);auto reservations=s.bot.motion.reservations;
+        auto second=TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("stationary seat reservation retains ownership and supports rotation",first.ownsPosition&&first.allowsSupport&&!first.consumesTick
+            &&second.ownsPosition&&!second.consumesTick&&memory.positionSlotOwned&&s.bot.motion.launches==0&&s.bot.motion.reservations==reservations);}
+    {Scene s;s.seats();env::reserve=false;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Seat);
+        check("denied seat reservation does not invent ownership",!position.ownsPosition&&!position.consumesTick&&!memory.positionSlotOwned&&s.bot.motion.launches==0);}
+    {Scene s;s.seats();s.bot.maiden=true;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Seat);
+        check("Maiden seat rejection does not invent reservation",!position.ownsPosition&&!memory.positionSlotOwned&&s.bot.motion.reservations==0);}
+    {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;ai::tankcarry::progress=ai::tankcarry::Progress::Wait;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Seat);
+        check("tank threat wait returns seat ownership without consuming rotation",position.ownsPosition&&position.allowsSupport&&!position.consumesTick
+            &&ai::tankcarry::polls==1&&ai::tankcarry::launches==0&&memory.positionSlotOwned);}
+    {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;ai::spread::profile.layout.slotFirst=true;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Seat);
+        check("boss driver seat receipt passes through without holding rotation",position.ownsPosition&&position.allowsSupport&&!position.consumesTick&&drives==1&&memory.positionSlotOwned);}
+    {Scene s;mechanicOwns=true;mechanicSupport=false;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("mechanic lifecycle owns its position without enabling unrelated support",position.ownsPosition&&!position.allowsSupport&&!memory.positionSlotAttempted&&mechanicTicks==1);}
+    {Scene s;using namespace ai::dpsfsm;auto position=TickPosition(&s.ai,&memory,PositionPhase::Slot,true);
+        check("explicit player pull bypasses autonomous slot execution",!position.ownsPosition&&!position.consumesTick&&!memory.positionSlotAttempted&&s.bot.motion.launches==0);}
+    {Scene s;s.storm();using namespace ai::dpsfsm;(void)TickUrgentPosition(&s.ai);
+        BeginFrame(&s.ai);check("new frame clears all position receipts",!memory.positionSlotAttempted&&!memory.positionSlotOwned&&!memory.positionSlotConsumed);
+        (void)TickUrgentPosition(&s.ai);
+        check("next frame renews slot execution without stale consumption",memory.positionSlotAttempted&&memory.positionSlotOwned&&memory.positionSlotConsumed);}
+    std::cout<<"checks="<<checks<<" failures="<<failures<<"; production slot executors and shared FSM position phases, explicit world/path/motion doubles\n";
     return failures?1:0;
 }
 '''
@@ -328,10 +463,10 @@ result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=3
 (out / 'result.log').write_text(result.stdout + result.stderr)
 (out / 'scope.json').write_text(json.dumps({
     'production': ['SlotMayInterruptCast', 'InterruptSlotCast', 'ExecuteSeatMove',
-                   'MoveToPartySlotAction::isPossible/Execute', 'UpdateAI actual early slot window'],
-    'source_bindings': ['Survival and interrupts before ordinary slot window',
-                        'Dangerous-mechanic window before ordinary slot window',
-                        'Ordinary slot window before cast-delay return'],
+                   'MoveToPartySlotAction::isPossible/Execute/ExecuteForFsm', 'TickPosition/TickUrgentPosition/BeginFrame',
+                   'dpsfsm::Update actual urgent position call'],
+    'source_bindings': ['Janalai survival before urgent position', 'Urgent position before generic survival/interrupts/cast-delay return',
+                        'UpdateAI calls dpsfsm::Update once', 'Update and survival delegate slots to the shared position helper'],
     'limitations': 'Explicit world/spell/motion/path outcomes. Boss driving and tankcarry are call-recording stubs; '
                    'existing BossTankAssignment and CombatCarryMovement fixtures cover their real decisions. '
                    'No real navmesh, server, movement cancellation, or complete UpdateAI simulation.'

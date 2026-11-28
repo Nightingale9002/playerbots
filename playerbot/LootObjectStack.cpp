@@ -228,9 +228,12 @@ bool LootObject::IsLootPossible(Player* bot)
     PlayerbotAI* ai = bot->GetPlayerbotAI();
     AiObjectContext* context = ai->GetAiObjectContext();
 
-    // Loot may make a short detour around the follow center, not just the
-    // default 1.5-yard formation radius. Recheck active targets as the leader
-    // moves, so an abandoned corpse cannot pull us back after following.
+    // Corpses can only be reserved while already in loot interaction range.
+    // Selection, existing targets and follow yield all use this same contract.
+    if (guid.IsCreature() && sServerFacade.GetDistance2d(bot, object) > INTERACTION_DISTANCE)
+        return false;
+
+    // Gathering may still make a short detour around the follow center.
     float range = AI_VALUE(float, "free move range");
     if (range && ai->HasStrategy("follow", ai->GetState()))
         range = std::max(range, sPlayerbotAIConfig.lootDistance);

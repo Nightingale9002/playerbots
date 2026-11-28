@@ -24,7 +24,7 @@ def main():
     generic = root / 'playerbot/strategy/generic'
     combat = (generic / 'CombatStrategy.cpp').read_text(encoding='utf-8-sig')
     threat = (generic / 'ThreatStrategy.cpp').read_text(encoding='utf-8-sig')
-    engine = (root / 'playerbot/strategy/Engine.cpp').read_text(encoding='utf-8-sig')
+    engine = (root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
     fixture = (root / 'tests/AreaThreatActionGateTest.in.cpp').read_text(encoding='utf-8')
     sections = {
         '// ACTUAL_WAIT_HELPER': extract(combat, 'bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const*'),
@@ -33,9 +33,10 @@ def main():
         '// ACTUAL_WAIT_MULTIPLIER': extract(combat, 'float WaitForAttackMultiplier::GetValue('),
         '// ACTUAL_THREAT_MULTIPLIER': extract(threat, 'float ThreatMultiplier::GetValue('),
     }
-    start = engine.index('                if ((!spell || !IsPositiveSpell(spell))')
-    end = engine.index('                    return false;', start) + len('                    return false;')
-    sections['// ACTUAL_ENGINE_GUARD'] = engine[start:end]
+    shared = extract(engine, 'bool ai::dpsfsm::detail::TickRegisteredActions(')
+    start = shared.index('if ((!spell || !IsPositiveSpell(spell))')
+    end = shared.index('return false;', start) + len('return false;')
+    sections['// ACTUAL_ENGINE_GUARD'] = shared[start:end]
     for marker, body in sections.items():
         fixture = fixture.replace(marker, body)
     with tempfile.TemporaryDirectory(prefix='area-action-gates-') as temporary:

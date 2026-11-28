@@ -20,6 +20,24 @@ using namespace ai;
 
 namespace
 {
+    // The FSM advances pull phases explicitly. Executing a known leaf must not
+    // enqueue an ActionNode continuer in an ordinary engine.
+    bool ExecutePullLeaf(PlayerbotAI* ai, std::string const& name, Event& event)
+    {
+        Action* action = ai->GetAiObjectContext()->GetAction(name);
+        if (!action)
+            return false;
+        action->SetReaction(false);
+        if (!action->isUseful() || !action->isPossible())
+            return false;
+        action->MakeVerbose(event.getOwner() != nullptr);
+        ai->SetLastEvent(event);
+        if (!action->Execute(event))
+            return false;
+        ai->SetActionDuration(action);
+        return true;
+    }
+
     // [2026-11-23 站长口径] **开怪距离整体压低 2 码**。
     //   熊的 `faerie fire (feral)` 上限贴着"安全拉怪距离"，站在上限上时一旦附近找不到
     //   合法落点就会原地重试（"寻路过去然后停下"）。与其在边界上碰运气，不如统一提前
@@ -585,11 +603,12 @@ bool PullStartAction::Execute(Event& event)
         // the selected ranged spell; an already-bear pull has no form pre-action.
         if (target)
         {
-            if (strategy->GetPreActionName().empty())
+            if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
+                || strategy->GetPreActionName().empty())
                 result = true;
             else
             {
-                result = ai->DoSpecificAction(strategy->GetPreActionName(), event, true);
+                result = ExecutePullLeaf(ai, strategy->GetPreActionName(), event);
                 if (result && strategy->GetOpeningMode() == PullStrategy::OpeningMode::Automatic)
                     SetDuration(3000);
             }
@@ -700,10 +719,10 @@ bool PullAction::Execute(Event& event)
                     nullptr, false, false, false, &result);
                 bool const area = ai::dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(id), target);
                 strategy->ReportManualPullSpellFailure(spell, target, result, area);
-                sLog.outError("[PULLWHY] %s opener=%s id=%u target=%u entry=%u dist=%.2f canCast=%u res=%d area=%u castlock=%u issued=%u moving=%u casting=%u los=%u mana=%d/%u",
+                sLog.outError("[PULLWHY] %s opener=%s id=%u target=%u entry=%u dist=%.2f canCast=%u res=%d area=%u issued=%u moving=%u casting=%u los=%u mana=%d/%u",
                     bot->GetName(), spell.c_str(), id, target->GetGUIDLow(), target->GetEntry(),
                     bot->GetDistance(target), uint32(canCast), int(result), uint32(area),
-                    uint32(ai->IsEngineCastLocked()), uint32(ai->SkillIssuedThisTick()),
+                    uint32(ai->SkillIssuedThisTick()),
                     uint32(sServerFacade.isMoving(bot)), uint32(bot->IsNonMeleeSpellCasted(true, false, true)),
                     uint32(bot->IsWithinLOSInMap(target, true)), bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
             }
@@ -739,7 +758,7 @@ bool PullAction::Execute(Event& event)
         {
             // Charge is instant and may start while approaching; cast-time skills stop near the boss.
             if (action != "charge") ai->StopMoving();
-            pulled = ai->DoSpecificAction(action, event, true);
+            pulled = ExecutePullLeaf(ai, action, event);
         }
         if (!pulled && bot->CanReachWithMeleeAttack(target))
         {
@@ -763,7 +782,7 @@ bool PullAction::Execute(Event& event)
             return true;
         }
         // A currently unusable ranged skill must not strand the tank at its minimum range.
-        return ai->DoSpecificAction("reach melee", event, true);
+        return ExecutePullLeaf(ai, "reach melee", event);
     }
     if (strategy)
     {
@@ -835,7 +854,7 @@ bool PullAction::Execute(Event& event)
                 }
                 SET_AI_VALUE(ObjectGuid, "current target", GetTarget()->GetObjectGuid());
                 uint64 const primaryCall = ai->TracePullAdmission("native-primary-call", target);
-                bool pulled = ai->DoSpecificAction(actionName, event, true);
+                bool pulled = ExecutePullLeaf(ai, actionName, event);
                 ai->TracePullAdmission("native-primary-result", target, int(pulled), primaryCall);
                 strategy->TracePull(PullStrategy::TRACE_ACTION, target, pulled);
                 // [2026-11-23] 起手失败必须留回执：以前这条路径 `return false` 是静默的，
@@ -858,11 +877,11 @@ bool PullAction::Execute(Event& event)
                         bool const canCast = spellId && ai->CanCastSpell(spellId, target, 0, false,
                             nullptr, false, false, false, &res);
                         sLog.outError("[PULLWHY] %s opener=%s id=%u 失败 target=%s entry=%u dist=%.1f "
-                            "hasAura=%u canCast=%u res=%d castlock=%u moving=%u form=%u mana=%d/%u",
+                            "hasAura=%u canCast=%u res=%d moving=%u form=%u mana=%d/%u",
                             bot->GetName(), actionName.c_str(), spellId, target->GetName(), target->GetEntry(),
                             bot->GetDistance(target), uint32(ai->HasAura(actionName, target)),
                             uint32(canCast), int(res),
-                            uint32(ai->IsEngineCastLocked()), uint32(sServerFacade.isMoving(bot)),
+                            uint32(sServerFacade.isMoving(bot)),
                             uint32(bot->GetShapeshiftForm()), bot->GetPower(POWER_MANA),
                             bot->GetMaxPower(POWER_MANA));
                     }
@@ -876,7 +895,7 @@ bool PullAction::Execute(Event& event)
                 if (!ai::dpsfsm::CanExecutePreparedPull(ai, target))
                     return false;
                 uint64 const shootCall = ai->TracePullAdmission("native-shoot-call", target);
-                pulled = ai->DoSpecificAction("shoot", event, true);
+                pulled = ExecutePullLeaf(ai, "shoot", event);
                 ai->TracePullAdmission("native-shoot-result", target, int(pulled), shootCall);
                 strategy->TracePull(PullStrategy::TRACE_FALLBACK, target, pulled);
             }

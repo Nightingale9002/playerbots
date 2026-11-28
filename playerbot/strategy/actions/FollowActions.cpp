@@ -107,9 +107,9 @@ bool FollowAction::isUseful()
         return true;
     }
 
-    // Finish an admitted nearby corpse before restoring formation. Emergency
-    // catch-up above still wins, and IsLootPossible releases this reservation
-    // when the corpse becomes invalid or leaves the leader's loot leash.
+    // Finish loot before restoring formation. IsLootPossible only admits a
+    // corpse already in interaction range; gathering keeps its existing leash.
+    // Emergency catch-up above still wins.
     if (!bot->IsInCombat() && bot->IsAlive())
     {
         LootObject loot = AI_VALUE(LootObject, "loot target");

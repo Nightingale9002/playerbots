@@ -329,6 +329,9 @@ namespace ai
         // Ownership, not an action result: native maintenance must stand down
         // even while the FSM is waiting on recovery, GCD or movement.
         // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
+        void Update(PlayerbotAI* ai, uint32 elapsed, bool minimal);
+        void BeginFrame(PlayerbotAI* ai);
+        bool TickUrgentPosition(PlayerbotAI* ai);
         bool TickSurvival(PlayerbotAI* ai);
         // Ordinary tank instants while a manual movement command owns the update.
         bool TickTankMovingInstants(PlayerbotAI* ai);

@@ -57,6 +57,10 @@ bool FarFromCurrentLootTrigger::IsActive()
     if (!loot.IsLootPossible(bot))
         return false;
 
+    // Only gathering targets request movement; corpses are looted in place.
+    if (loot.guid.IsCreature())
+        return false;
+
     return AI_VALUE2(float, "distance", "loot target") > INTERACTION_DISTANCE;
 }
 

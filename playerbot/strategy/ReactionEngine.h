@@ -31,6 +31,8 @@ namespace ai
 
     class ReactionEngine : public Engine
     {
+        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions);
+
     public:
         ReactionEngine(PlayerbotAI* ai, AiObjectContext* factory, BotState engineState);
 
@@ -40,9 +42,13 @@ namespace ai
         bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
         void SetReactionDuration(const Action* action);
         const Reaction* GetReaction() const;
+        static bool IsEventTrigger(const Trigger* trigger);
 
     private:
         bool FindReaction(bool isStunned);
+        void ProcessEventTriggers();
+        bool PrepareAutonomous();
+        bool ExecuteAutonomous(Action* action, Event& event, bool* realExecuted);
         bool CanPreemptMaintainedControl(Action* action, float relevance);
         bool StartReaction();
         void StopReaction();
@@ -51,6 +57,7 @@ namespace ai
 
         Action* InitializeAction(ActionNode* actionNode) override;
         bool ListenAndExecute(Action* action, Event& event) override;
+        bool ListenAndExecute(Action* action, Event& event, bool* realExecuted);
 
     protected:
         Reaction incomingReaction;

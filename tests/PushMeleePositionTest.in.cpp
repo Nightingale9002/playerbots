@@ -77,7 +77,7 @@ struct PlayerbotAI {
     bool movingAtCast=false;
     bool CastSpell(std::string const& name,Unit* target){++casts;castName=name;castTarget=target;movingAtCast=bot->IsMoving();if(castSuccess&&instantProc&&procCharges>0)--procCharges;if(castSuccess&&chargeMoves&&bot->cls!=CLASS_PALADIN){++bot->spline.id;bot->spline.finalized=false;}return castSuccess;}
     void StopMoving(){++stops;if(stopWorks){bot->moving=false;bot->spline.finalized=true;}}
-    bool IsEngineCastLocked()const{return false;}bool SkillIssuedThisTick()const{return false;}
+    bool SkillIssuedThisTick()const{return false;}
 };
 struct PullStrategy {
     enum class OpeningMode {Automatic,Ranged,Push};OpeningMode openingMode=OpeningMode::Push;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise real Janalai collection helper and Engine dispel deferral.
+"""Exercise real Janalai collection helper and FSM dispel deferral.
 
 World, assigned tanks, live adds and control auras are explicit fixtures. This
 does not reproduce GCD scheduling or a live encounter.
@@ -98,7 +98,10 @@ def main():
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     tactics = (module / 'playerbot/JanalaiTactics.h').read_text(encoding='utf-8-sig')
-    engine = (module / 'playerbot/strategy/Engine.cpp').read_text(encoding='utf-8-sig')
+    engine = (module / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
+    shared = extract(engine, 'bool ai::dpsfsm::detail::TickRegisteredActions(')
+    if 'TankCollectionDispelDeferred(ai->GetBot(), actionTarget)' not in shared:
+        raise AssertionError('The production shared FSM executor no longer uses this deferral helper')
     helpers = '\n'.join(extract(tactics, '    inline bool ' + name + '(')
                         for name in ('CollectingHatchlings',))
     generated = FIXTURE.replace('// HELPERS', helpers).replace(

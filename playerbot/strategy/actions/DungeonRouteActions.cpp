@@ -420,8 +420,6 @@ static ApproachStopResult ApproachDangerStop(Player* bot, ai::PullStrategy* ps, 
 
 bool DungeonRouteMoveAction::Execute(Event& event)
 {
-    if (bot->IsInCombat() && dungeonroute::GauntletActive(bot))
-        return DungeonRouteStrategy::TickGauntletMovement(ai);
     // [ROUTEMOVE 2026-11-02] 走位可观测性：每个早退/走位失败都留一条带原因的日志（10 秒/bot 节流），
     //   moving-ok 每 5 秒打印一次"离目标 X 码 → Y 码"。**只加日志，不改任何判断**。
     if (!dungeonroute::ShouldDrive(ai))

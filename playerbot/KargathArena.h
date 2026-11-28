@@ -71,7 +71,7 @@ namespace ai::kargath
     {
         Player* bot = ai->GetBot();
         if (ai->IsRealPlayer() || !bot->IsAlive() || bot->getClass() != CLASS_PALADIN || !bot->GetGroup()
-            || ai->SkillIssuedThisTick() || ai->IsEngineCastLocked() || !BladeDance(ActiveBoss(bot))) return false;
+            || ai->SkillIssuedThisTick() || !BladeDance(ActiveBoss(bot))) return false;
 
         auto protect = [&](Player* healer, char const* name)
         {

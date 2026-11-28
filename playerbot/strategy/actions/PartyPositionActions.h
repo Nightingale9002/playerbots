@@ -7,6 +7,15 @@
 //   - 优先级由挂它的触发器/策略给（低于紧急躲圈、高于默认追击）。
 namespace ai
 {
+    // This action's receipt, not a query of every active position provider.
+    // A stationary mechanic may already own position without executing this action.
+    enum class PartySlotMoveResult
+    {
+        NotOwned,
+        ContinueRotation,
+        HoldRotation
+    };
+
     class MoveToPartySlotAction : public MovementAction
     {
     public:
@@ -14,6 +23,10 @@ namespace ai
 
         bool Execute(Event& event) override;
         bool isPossible() override;
+
+        // Keeps the existing cast/readiness gate. A successful reservation does
+        // not imply that the tank must stop its threat rotation for this update.
+        PartySlotMoveResult ExecuteForFsm(Event& event, bool urgent = false);
 
         // [2026-11-19] 反应层不得砍断本动作的样条。
         //   副本策略把 "party position active" -> "move to party slot" 注册成反应动作，
@@ -38,5 +51,8 @@ namespace ai
         virtual std::vector<std::string> GetUsedActions() { return {}; }
         virtual std::vector<std::string> GetUsedValues() { return {}; }
 #endif
+
+    private:
+        bool positionReserved = false;
     };
 }

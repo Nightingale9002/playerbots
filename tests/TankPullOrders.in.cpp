@@ -276,6 +276,8 @@ using dpsfsm::TankFocusTarget;
 // INSERT_POSITION
 // INSERT_SYNC_RETURN
 // INSERT_REACH_USEFUL
+bool ExecutePullLeaf(PlayerbotAI* ai, std::string const& name, Event& event)
+{ return ai->DoSpecificAction(name, event, true); }
 // INSERT_START
 // INSERT_PRODUCTIONAPPROACHGUARD
 // INSERT_PRODUCTIONCHASEGUARD

@@ -32,7 +32,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     paths = {'actions': module / 'playerbot/strategy/actions/PullActions.cpp',
              'strategy': module / 'playerbot/strategy/generic/PullStrategy.cpp',
-             'dps': module / 'playerbot/strategy/DpsFsm.cpp'}
+             'dps': module / 'playerbot/strategy/DpsFsm.cpp',
+             'pump': module / 'playerbot/strategy/FsmPullActions.cpp'}
     source_bytes = {name: path.read_bytes() for name, path in paths.items()}
     sources = {name: data.decode('utf-8-sig').replace('\r\n', '\n') for name, data in source_bytes.items()}
     actions, strategy, dps = (sources[name] for name in ('actions', 'strategy', 'dps'))
@@ -51,8 +52,10 @@ def main():
     generated = generated.replace('// INSERT_EXPLICIT_EXECUTE', execute)
     generated = generated.replace('// INSERT_REFRESH', extract(strategy, 'bool PullStrategy::RefreshManualPullOpener()'))
     generated = generated.replace('// INSERT_WAITING', extract(dps, '    bool WaitingForPreparation('))
-    pump_start = dps.index('std::string const pre=opening->GetOpeningMode()')
-    pump = dps[pump_start:dps.index('uint32 const pumpNow=', pump_start)]
+    pump_source = sources['pump']
+    pump_start = pump_source.index('std::string const pre=opening->GetOpeningMode()')
+    pump = pump_source[pump_start:pump_source.index('    PullStartAction start(ai);', pump_start)]
+    pump += '    std::string const action=preUseful?pre:"pull action";\n'
     generated = generated.replace('// INSERT_PUMP', pump)
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:

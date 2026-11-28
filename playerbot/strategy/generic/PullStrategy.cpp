@@ -384,6 +384,9 @@ void PullStrategy::ClearManualPull()
     openingSpellTarget.Clear();
     dpsfsm::CancelCombatPush(ai);
     Player* bot = ai->GetBot();
+    // A cleared manual pull must also release the movement lease it took. Leaving
+    // ManualPull active blocks the next manual order (both intents use 110).
+    bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
     auto& st = dungeonroute::StateOf(bot);
     if (playerPullback || st.manualPullbackUntil)
     {
@@ -617,6 +620,10 @@ void PullStrategy::OnPullStarted()
         RecordPlayerPullbackPath();
         Player* bot = ai->GetBot();
         playerPullbackTrail.Finish({bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
+        // The outbound and return owners have equal priority. Release only this
+        // completed outbound phase before reserving the requested return.
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
+        bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
         playerPullbackReturning = true;
         auto& st = dungeonroute::StateOf(ai->GetBot());
         st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
@@ -714,14 +721,14 @@ void PullStrategy::TracePull(PullTracePhase phase, Unit* target, int result, int
         static_cast<Creature*>(target)->GetDbGuid() : 0;
     sLog.outError("[PULLCHAIN] %s bot=%llu map=%u inst=%u ms=%u phase=%s target=%llu entry=%u dbguid=%u "
         "action=%s spell=%s pre=%s result=%d detail=%d reset=%d pending=%u->%u start=%lld->%lld "
-        "moving=%u dist=%.2f range=%.2f mana=%u/%u engine=%u castlock=%u",
+        "moving=%u dist=%.2f range=%.2f mana=%u/%u engine=%u",
         bot->GetName(), (unsigned long long)bot->GetObjectGuid().GetRawValue(), bot->GetMapId(),
         bot->GetInstanceId(), now, names[phase], (unsigned long long)guid, target ? target->GetEntry() : 0,
         dbguid, GetPullActionName().c_str(), GetSpellName().c_str(), GetPreActionName().c_str(),
         result, detail, resetTime, uint32(pendingBefore), uint32(pendingToStart),
         (long long)startBefore, (long long)pullStartTime, uint32(sServerFacade.isMoving(bot)),
         target ? bot->GetDistance(target) : -1.0f, -1.0f, bot->GetPower(POWER_MANA),
-        bot->GetMaxPower(POWER_MANA), uint32(ai->GetState()), uint32(ai->IsEngineCastLocked()));
+        bot->GetMaxPower(POWER_MANA), uint32(ai->GetState()));
 }
 
 float PullMultiplier::GetValue(Action* action)

@@ -4995,20 +4995,6 @@ uint32 stuckFightCleared = 0;
             }
         }
 
-        // ==========================================================================
-        // [2026-11-01 站长口径] **治疗实测通道**（`heal_test=1`）
-        //
-        //   要解决的是"治疗无从触发"：DPS 那套木桩没有伤害来源，治疗者会站着空转。
-        //   这里造一个**只对指定主坦**生效的周期伤害源（选项 b）：
-        //     · 不碰任何战斗逻辑（不改假人 AI、不让假人反击）⇒ 不会影响同时在跑的 DPS 测试；
-        //     · 直接按 `heal_dps` 点/秒扣主坦的血，掉落速率完全可控、可复现；
-        //     · 到 `heal_floor`（默认 25%）就停止扣血 ⇒ 主坦不会被打死，整轮可跑满。
-        //   治疗者这一侧：把主坦登记成**场景病人 + 主坦**（dpsfsm::SetScenarioHealTargets），
-        //   并每秒把治疗者标成"在战斗" —— 引擎的施法闸（PlayerbotAI::DoNextAction 里
-        //   `m_fsmCastLock = fsmOwnsBot && (IsInCombat() || GetVictim())`）才会合上，
-        //   否则引擎自己也在放治疗，HPS 就分不清是谁放的了。
-        // ==========================================================================
-        //   返回 true = 这一轮已结束（已经 ReportDummy，调用方负责从 s_dummies 里摘掉）。
         bool TickHealTest(DummyRun& d, Player* bot, uint32 now)
         {
             // [2026-11-01 站长口径·实测修] **传送飞行途中什么都不做**。
@@ -5202,15 +5188,6 @@ uint32 stuckFightCleared = 0;
                 return false;
             }
 
-            // 治疗者保持在战斗中（引擎施法闸的输入）；已在本轮里就只补标志
-            // [2026-11-01 站长口径·实测修] **只调 SetInCombatState 不够**：
-            //   它的战斗计时器只对 "PvP 或 非玩家单位" 刷新（`Unit::SetInCombatState` 里
-            //   `if (PvP || creatureNotInCombat) TriggerCombatTimer()`），治疗者是玩家、又没有敌人
-            //   ⇒ `m_combatTimer` 一直是 0，下一个 `CombatManager::Update` 就判 `HandleExitCombat`
-            //   把战斗清掉。实测（神圣骑 heal_test）`[DPSFSM-HEALDBG] incombat=0` 恒成立 ⇒
-            //   引擎的施法闸 `m_fsmCastLock = fsmOwnsBot && (IsInCombat() || GetVictim())` 永远不合 ⇒
-            //   状态机 Decline 的那些 tick 里引擎自己给主坦放闪现（45 秒 11 次、10022 点治疗量），
-            //   HPS 分不清是谁放的。这里把计时器一并刷新，让"在战斗中"真正常驻。
             if (!bot->IsInCombat())
                 bot->SetInCombatState(false, nullptr);
             bot->GetCombatManager().TriggerCombatTimer(false);
@@ -6450,9 +6427,9 @@ uint32 stuckFightCleared = 0;
             Action* action = context->GetAction(spell);
             SpellCastResult check = SPELL_CAST_OK;
             caster->GetPlayerbotAI()->CanCastSpell(spell, patient, 0, nullptr, false, false, false, &check);
-            sLog.outError("[RESCHECK-CAST] mounted=%u shadowform=%u lock=%u result=%u",
+            sLog.outError("[RESCHECK-CAST] mounted=%u shadowform=%u result=%u",
                 uint32(caster->IsMounted()), uint32(caster->HasAura(15473)),
-                uint32(caster->GetPlayerbotAI()->IsEngineCastLocked()), uint32(check));
+                uint32(check));
             sLog.outError("[RESCHECK] caster=%u patient=%u state=%u ghost=%u request=%u distance=%.1f sameMap=%u selected=%u spell=%s id=%u useful=%u possible=%u casterCombat=%u patientCombat=%u casting=%u",
                 caster->GetGUIDLow(), patient->GetGUIDLow(), uint32(patient->GetDeathState()),
                 uint32(patient->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST)), uint32(patient->isRessurectRequested()),

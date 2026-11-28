@@ -62,6 +62,7 @@ bool MoveToPartySlotAction::isPossible()
 
 bool MoveToPartySlotAction::Execute(Event& event)
 {
+    positionReserved = false;
     if (bot->HasAura(29768)) return false;
     using namespace encounterposition::mechanics;
     auto const fight = FindZulAmanFight(bot);
@@ -100,6 +101,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         trace("reserve");
         return false;
     }
+    positionReserved = true;
 
     // 座位：单一执行入口，语义与旧 EncounterPositioning::Spread() 逐条一致
     // （到达容差/读条门/PreparedRoute/坦克步进/Route/MoveAllowed/[SPREAD-MOVE]）。
@@ -143,8 +145,11 @@ bool MoveToPartySlotAction::Execute(Event& event)
         encounterposition::FixedBossPoint fixed;
         if (!storm && encounterposition::MechanicFixedBossPoint(bot, slot, fixed))
         {
-            // The shared driver preserves the autoattack/threat tick.
-            static std::map<uint32, uint32> moveAt, logAt;
+            // The movement reservation protects this slot while the tank keeps
+            // its threat rotation, including the next carry step's admission.
+            // Per-thread throttles: map updates run on several threads, so a
+            // shared map keyed by guid would be a data race.
+            static thread_local std::map<uint32, uint32> moveAt, logAt;
             encounterposition::DriveBossToPoint(ai, bot, fixed, owner,
                 moveAt[bot->GetGUIDLow()], logAt[bot->GetGUIDLow()]);
             return false;
@@ -267,4 +272,19 @@ bool MoveToPartySlotAction::Execute(Event& event)
 
 
     return MoveTo(bot->GetMapId(), slot.x, slot.y, slot.z, false, IsReaction());
+}
+
+PartySlotMoveResult MoveToPartySlotAction::ExecuteForFsm(Event& event, bool urgent)
+{
+    // isPossible() may decline because an assigned slot is already reached or
+    // because a useful cast must finish. Its provider's stationary ownership is
+    // separate from the receipt of this attempted action.
+    positionReserved = false;
+    if (!urgent && !isPossible())
+        return PartySlotMoveResult::NotOwned;
+    bool const holdRotation = Execute(event);
+    if (!positionReserved)
+        return PartySlotMoveResult::NotOwned;
+    return holdRotation ? PartySlotMoveResult::HoldRotation
+        : PartySlotMoveResult::ContinueRotation;
 }

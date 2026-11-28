@@ -57,7 +57,7 @@ namespace ai
 			return false;
 		}
 
-        // [2026-11-07 站长口径] needCheck() 会**消费**一个节流窗口。Engine::TryBossMechanicAction()
+        // [2026-11-07 站长口径] needCheck() 会**消费**一个节流窗口。dpsfsm::TickStrategyActions()
         //   在"评估了但一个动作都没放出来"时必须把这个窗口还回去：同一个 Trigger 对象被
         //   boss 规则节点和普通策略节点共享（AiObjectContext 按名字缓存），不还就等于让普通轮转
         //   白等一个 checkInterval。归还只动 lastCheckTime，不动 triggered/事件状态。

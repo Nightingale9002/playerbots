@@ -3,11 +3,17 @@
 
 #include "ReactionEngine.h"
 #include "Spells/Spell.h"
+#include "MotionGenerators/MotionMaster.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/actions/DungeonActions.h"
+#include "playerbot/strategy/triggers/BotStateTriggers.h"
+#include "playerbot/strategy/triggers/ChatCommandTrigger.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
+#include <map>
+#include <set>
+#include <vector>
 
 using namespace ai;
 
@@ -73,7 +79,7 @@ bool ReactionEngine::FindReaction(bool isStunned)
         ai->HandleCommands();
 
         // This will populate the queue to be processed with the reactions that can be triggered
-        ProcessTriggers(false);
+        ProcessEventTriggers();
 
         ActionBasket* reactionItem = NULL;
 
@@ -88,7 +94,8 @@ bool ReactionEngine::FindReaction(bool isStunned)
             {
                 const bool skipReactionPrerequisites = reactionItem->isSkipPrerequisites();
                 float reactionRelevance = reactionItem->getRelevance();
-                const Event& reactionEvent = reactionItem->getEvent();
+                // Keep an event value across queue mutation.
+                const Event reactionEvent = reactionItem->getEvent();
 
                 // Extract the reaction from the queue (removed)
                 ActionNode* reactionNode = queue.Pop(reactionItem);
@@ -99,6 +106,11 @@ bool ReactionEngine::FindReaction(bool isStunned)
                 ReleaseExternalEvent(reactionEvent.getSource());
                 if (reactionNode)
                 {
+                    if (!IsEventTrigger(aiObjectContext->GetTrigger(reactionEvent.getSource())))
+                    {
+                        delete reactionNode;
+                        continue;
+                    }
                     Action* reaction = InitializeAction(reactionNode);
                     if (reaction)
                     {
@@ -172,6 +184,99 @@ bool ReactionEngine::FindReaction(bool isStunned)
     return false;
 }
 
+bool ReactionEngine::IsEventTrigger(const Trigger* trigger)
+{
+    // Chat commands predate IsExternalEvent(), which describes packet retention.
+    // Named events and non-null owners alone do not identify an external request.
+    return trigger && (trigger->IsExternalEvent()
+        || dynamic_cast<const ChatCommandTrigger*>(trigger)
+        || dynamic_cast<const CombatStartTrigger*>(trigger)
+        || dynamic_cast<const CombatEndTrigger*>(trigger)
+        || dynamic_cast<const DeathTrigger*>(trigger)
+        || dynamic_cast<const ResurrectTrigger*>(trigger));
+}
+
+void ReactionEngine::ProcessEventTriggers()
+{
+    std::vector<Engine*> sources{this};
+    // Combat no longer runs its ordinary queue. Its registered packet handlers
+    // (the default strategy, for example) still owe their external replies.
+    if (ai->currentState == BotState::BOT_STATE_COMBAT)
+        if (Engine* combat = ai->engines[(uint8)BotState::BOT_STATE_COMBAT])
+            sources.push_back(combat);
+
+    std::map<Trigger*, Event> checked;
+    std::set<Trigger*> observed;
+    for (Engine* source : sources)
+    {
+        std::lock_guard<std::recursive_mutex> strategiesLock(source->strategiesMutex);
+        for (TriggerNode* node : source->triggers)
+        {
+            if (!node) continue;
+            Trigger* trigger = node->getTrigger();
+            if (!trigger)
+            {
+                trigger = source->aiObjectContext->GetTrigger(node->getName());
+                node->setTrigger(trigger);
+            }
+            if (!IsEventTrigger(trigger)) continue;
+            observed.insert(trigger);
+            auto found = checked.find(trigger);
+            if (found == checked.end())
+            {
+                if (!(testMode || trigger->IsAlreadyTriggered() || trigger->needCheck()))
+                    continue;
+                found = checked.emplace(trigger, trigger->Check()).first;
+#ifdef PLAYERBOT_ELUNA
+                if (Eluna* e = ai->GetBot()->GetEluna())
+                    e->OnTriggerCheck(ai, trigger->getName(), !!found->second);
+#endif
+            }
+            if (!!found->second && MultiplyAndPush(node->getHandlers(), 0.0f, false, found->second, "trigger")
+                && trigger->IsExternalEvent())
+                unhandledExternalEvents[trigger->getName()] = trigger;
+        }
+    }
+    for (Trigger* trigger : observed)
+        if (unhandledExternalEvents.find(trigger->getName()) == unhandledExternalEvents.end())
+            trigger->Reset();
+}
+
+bool ReactionEngine::PrepareAutonomous()
+{
+    if (!CanUpdateAIReaction() || IsReacting() || HasIncomingReaction())
+        return false;
+    aiObjectContext->Update();
+    ai->HandleCommands();
+    ProcessEventTriggers();
+    return true;
+}
+
+bool ReactionEngine::ExecuteAutonomous(Action* action, Event& event, bool* realExecuted)
+{
+    if (realExecuted) *realExecuted = false;
+    if (!CanPreemptMaintainedControl(action, action->getRelevance()))
+        return false;
+    // The FSM selects and executes once; the reaction facility only retains its
+    // existing listener/duration protocol. Execute may reset every engine.
+    Event executionEvent(event);
+    incomingReaction.SetAction(action);
+    incomingReaction.SetEvent(executionEvent);
+    TraceReaction(ai, action, executionEvent, "selected-fsm", -1);
+    MotionMaster::MovementScope movementOwner(*ai->GetBot()->GetMotionMaster(), MovementOwner::Reaction);
+    if (action->ShouldReactionInterruptCast())
+        ai->InterruptSpell(true, /*keepUsefulHeals=*/true);
+    if (action->ShouldReactionInterruptMovement())
+        ai->StopMoving();
+    bool executed = false;
+    ListenAndExecute(action, executionEvent, &executed);
+    if (executed)
+        ongoingReaction = incomingReaction;
+    incomingReaction.Reset();
+    if (realExecuted) *realExecuted = executed;
+    return executed;
+}
+
 bool ReactionEngine::CanPreemptMaintainedControl(Action* action, float relevance)
 {
     if (!action || !ai::targetadmission::MaintainingControlCast(ai->GetBot())) return true;
@@ -191,7 +296,8 @@ bool ReactionEngine::StartReaction()
     {
         // Execute the incoming reaction
         Action* action = incomingReaction.GetAction();
-        if (CanPreemptMaintainedControl(action, action->getRelevance()))
+        if (IsEventTrigger(aiObjectContext->GetTrigger(incomingReaction.GetEvent().getSource()))
+            && CanPreemptMaintainedControl(action, action->getRelevance()))
             reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
         if (reactionExecuted)
         {
@@ -267,10 +373,18 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool isStunned, bool& 
 
 bool ReactionEngine::ListenAndExecute(Action* action, Event& event)
 {
+    return ListenAndExecute(action, event, nullptr);
+}
+
+bool ReactionEngine::ListenAndExecute(Action* action, Event& event, bool* realExecuted)
+{
     bool actionExecuted = false;
+    bool executed = false;
     if (actionExecutionListeners.Before(action, event))
     {
-        actionExecuted = actionExecutionListeners.AllowExecution(action, event) ? action->Execute(event) : true;
+        bool const allowed = actionExecutionListeners.AllowExecution(action, event);
+        executed = allowed ? action->Execute(event) : false;
+        actionExecuted = allowed ? executed : true;
         if (actionExecuted)
         {
             if (!incomingReaction.GetAction()) //Prevent reset during action.
@@ -278,6 +392,8 @@ bool ReactionEngine::ListenAndExecute(Action* action, Event& event)
             ai->SetActionDuration(action);
         }
     }
+
+    if (realExecuted) *realExecuted = executed;
 
     if (ai->HasStrategy("debug", BotState::BOT_STATE_NON_COMBAT))
     {

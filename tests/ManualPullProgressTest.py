@@ -43,7 +43,8 @@ def main():
     assert 'FindNearbyCastPosition' in reach and '&& !bot->movespline->Finalized()' in reach
     if args.check_fsm:
         fsm = (root / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
-        assert 'opening->RefreshManualPullOpener()' in fsm
+        pump = (root / 'playerbot/strategy/FsmPullActions.cpp').read_text(encoding='utf-8-sig')
+        assert 'TickPull(ai)' in fsm and 'opening->RefreshManualPullOpener()' in pump
 
     fixture = r'''
 #include <algorithm>

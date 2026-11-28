@@ -10,6 +10,7 @@
 #include "Multiplier.h"
 #include "AiObjectContext.h"
 #include "Strategy.h"
+#include "FsmStrategyActions.h"
 #include "playerbot/BotState.h"
 
 namespace ai
@@ -65,6 +66,9 @@ namespace ai
 
     class Engine : public PlayerbotAIAware
     {
+        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions);
+        friend class ReactionEngine;
+
     public:
         Engine(PlayerbotAI* ai, AiObjectContext *factory, BotState state);
 
@@ -88,18 +92,6 @@ namespace ai
 	    virtual bool DoNextAction(Unit*, int depth, bool minimal, bool isStunned);
 	    ActionResult ExecuteAction(const std::string& name, Event& event);
         bool CanExecuteAction(const std::string& name, bool isUseful = true, bool isPossible = true);
-
-        // Restricted mechanism/support executor; call BEFORE the FSM on every eligible tick.
-        // Mounted custom::boss_* explicit roots admit cast AND non-cast actions. Other roots
-        // admit effect-classified interrupts/dispels/resurrection and critical friendly rescue,
-        // never ordinary damage or the healer's normal healing rotation. No global GCD veto.
-        // Prerequisites/alternatives are bounded and re-filtered; reach prerequisites must match
-        // the approved parent's target. One real Execute success (INCLUDING reach) returns true:
-        // caller must yield the entire tick, even if a listener overrides the result to false.
-        // Failed/skipped candidates do not block later roots; unused trigger windows are returned.
-        // Does NOT enqueue defaults, continuers, or retries. Continuers are intentionally unsupported
-        // here: a later tick must acquire fresh trigger provenance instead of resuming a damage chain.
-        bool TryBossMechanicAction(bool minimal = false);
 
     public:
         void AddActionExecutionListener(ActionExecutionListener* listener)
@@ -146,8 +138,6 @@ namespace ai
         // [2026-11-07 站长口径] 把 InitTriggers() 新追加的那一段 TriggerNode 标上实际来源策略名。
         //   不改变选择顺序 / relevance / 注册顺序；只写 TriggerNode::setStrategySource()。
         void TagStrategyTriggerSource(Strategy* strategy, std::size_t triggerFromIndex);
-        // 来源判定：只认 `custom::boss_` 前缀（= CustomStrategy::getName() 的返回值形态）。
-        static bool IsBossRuleSource(const std::string& strategySource);
         // Cast classification is only a self-interruption guard, not the admission whitelist.
         static bool IsMechanicCastAction(Action* action);
         bool IsRestrictedSupportAction(Action* action, float relevance);

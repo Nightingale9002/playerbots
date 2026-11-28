@@ -1,4 +1,5 @@
 #include "playerbot/BossOpening.h"
+#include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
 #include "playerbot/EncounterTactics.h"
@@ -555,12 +556,14 @@ namespace
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
-        uint32 bossPullPumpLogAt = 0;
         bool openingHoldThisTick = false;
         bool tankMovingInstants = false;
         ObjectGuid bossPullAdmitted;
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
+        bool positionSlotAttempted = false;
+        bool positionSlotOwned = false;
+        bool positionSlotConsumed = false;
         uint32 spreadAdjustAt = 0;      // 上一次"就近分散"挪位（节流 1.5 秒）
         // Throttle for [DPSFSM-HEAL-EXCLUDE]: patients silently dropped by range/LOS.
         // 被距离/视野丢弃的病人此前完全无记录，导致"没奶"查不到原因。
@@ -590,12 +593,6 @@ namespace
         bool   shClOk = false;         // 这一手是否走"闪电链优先"（蓝 ≥ cl_mana_min）
         int    shLightningShield = 0;  // 闪电盾层数（AuraStacks/charge 取大，见 ShLightningShieldStacks）
         uint32 lsCastAt = 0;           // 上一次补闪电盾的时刻（防"引擎水盾 ↔ 我方闪电盾"互顶时紧着补）
-        // [2026-11-01 实测] **护盾归状态机**（`sh_ls_own`，方案 A）的两个验收计数：
-        //   shLsCasts —— 本场真补上去的闪电盾次数（成功施法，含 Prep 里的第一次）；
-        //   shLsGated —— 本场**占住施法闸门**的 tick 数（返回 Acted 但没施法 ⇒ 引擎的
-        //                `m_fsmCastLock` 合上）：既含"盾没了、GCD 正锁着"的 tick，
-        //                也含 ③-1 那条通用的"交回引擎前先占住闸门"。
-        //   正式计数见 `[DPSFSM-SH-LS]`，不参与决策。
         uint32 shLsCasts = 0;
         uint32 shLsGated = 0;
         uint32 shEarthShocks = 0;      // 本场大地震击打断次数
@@ -4501,10 +4498,12 @@ namespace
         bool const skillRequiresBack = s.target->GetVictim() != s.bot
             && ((s.bot->getClass() == CLASS_ROGUE && m->spec == Spec::Assassination)
                 || (s.bot->getClass() == CLASS_DRUID && s.bot->GetShapeshiftForm() == FORM_CAT));
+        bool const preferBehind = skillRequiresBack
+            || (s.target->GetVictim() != s.bot && ai::dpsfsm::NeedsBehind(s.bot));
         std::list<Unit*> const hostiles = partypos::ScanHostiles(s.bot, 15.0f);
         auto safeFacing = [&](float x, float y) -> bool
         {
-            if ((skillRequiresBack && !partypos::IsBehindTarget(s.target, x, y))
+            if ((preferBehind && !partypos::IsBehindTarget(s.target, x, y))
                 || partypos::MeleeFrontUnsafe(s.bot, s.target, x, y)) return false;
             for (Unit* enemy : hostiles)
                 if (enemy != s.target && partypos::MeleeFrontUnsafe(s.bot, enemy, x, y)) return false;
@@ -4528,7 +4527,7 @@ namespace
         }
         float x, y, z;
         if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
-            x, y, z, skillRequiresBack)) return false;
+            x, y, z, preferBehind)) return false;
         if (s.bot->GetDistance(x, y, z) <= 0.5f) return false;
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
         s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
@@ -8531,17 +8530,6 @@ namespace ai
 
         MeleeLogTick(m, s, st);
 
-        // [2026-11-01 站长口径·B] **假人场景里战士不给引擎留缝**（Decline → HoldWait）。
-        //   病根：引擎在状态机 Decline 的 tick 里照常跑（`m_fsmCastLock` 只在 fsmHandled 时合上），
-        //   而它的战士策略里挂着 "battle stance" 的 buff 动作（缺就补）。狂暴战要求 berserker stance
-        //   ⇒ 引擎一切回战斗姿态，状态机下一拍再切回狂暴；核心的姿态切换把怒气压到
-        //   "姿态/战术掌握"保留值（`SpellAuras.cpp` 的 FORM_*STANCE 分支；无天赋 = 0）
-        //   ⇒ **每次切换怒气清零**。
-        //   实测 fury mode=5 120 秒：`top=2458:51,2457:50,30335:4,1719:1`
-        //   （berserker 51 + battle 50 = 101 个 GCD 全花在姿态上，嗜血只有 4 次）、dps=335.8；
-        //   同轮 melee=98 ⇒ 白字没被饿着，是**怒气被切没了**，不是技能优先级问题。
-        //   处置：场景内（`SkipEngine`）且已贴到近战位时，本 tick 一律登记"有意等"，
-        //   引擎整 tick 不跑 ⇒ 姿态不再被它改。副本/线上没有场景登记 ⇒ 这段一个字节不生效。
         if (result == TickResult::Decline && s.target
             && s.dist <= float(TP(m, "range_melee", 6.5))
             && dpsfsm::SkipEngine(s.bot->GetGUIDLow()))
@@ -11900,30 +11888,6 @@ namespace ai
 
         LogTransition(ai, m, s, st);
 
-        // ------------------------------------------------------------------
-        // ③ 各状态动作（一 tick 一个 GCD，放成就返回 Acted）
-        // ------------------------------------------------------------------
-        // ------------------------------------------------------------------
-        // ③-0 [2026-11-01 实测] **护盾归状态机**（方案 A，`sh_ls_own=1` 默认）
-        //
-        //   病根（上一轮实测暴露）：状态机返 `Decline` 的那一 tick，引擎照跑它自己的萨满
-        //   buff —— 实测插 `water shield`(33736)，把我们的 `lightning shield`(25472) 顶掉；
-        //   下一 tick 状态机又补闪电盾 ⇒ **两个盾互顶**，元素萨长时间卡在 Prep、
-        //   假人 150 秒 dps 区间垮到 270~1006（同一份二进制、同一份装备）。
-        //   `ls_recast_ms`(5s) 只能把互顶的**代价**封顶，堵不住引擎那一手。
-        //
-        //   为什么改"占住闸门"而不是"给闪电盾加更长的退避"：
-        //   引擎那条路只在**状态机没出手**（`Decline` ⇒ `fsmHandled=false`）时才开，
-        //   而"没出手"的 tick 恰恰是 GCD 正锁着、谁都放不出的那一拍。所以这里
-        //   **放不出也返回 Acted**：`fsmHandled=true` 让引擎这一 tick 的施法闸合上
-        //   （`PlayerbotAI::UpdateAIInternal` 的 `m_fsmCastLock = fsmOwnsBot && (inCombat||victim)`），
-        //   而 `castThisTick=false` ⇒ `DidCastThisTick` 仍是 false ⇒ **走位/追击照旧归引擎**，
-        //   不会被"Hold"那种整 tick 停摆拖住。与治疗派发那次"Decline 也报接管"是同一个思路，
-        //   区别是这里还要求"护盾真的没了"，不是把整张专精图都钉死。
-        //
-        //   只在 `st != Recover` 时接管：低蓝时正在喝水/等蓝，抢这一手会打断回蓝，
-        //   而这两个盾都费蓝，互顶本身也不是这一拍的主要矛盾。
-        // ------------------------------------------------------------------
         if (lsOwn && m->shLightningShield <= 0 && st != State::Recover)
         {
             if (TryCastSelf(ai, m, s, "lightning shield"))
@@ -12021,27 +11985,6 @@ namespace ai
             }
         }
 
-        // ------------------------------------------------------------------
-        // ③-1 [2026-11-01 实测·第一轮 A/B 的反证] **元素萨"交回引擎"的 tick 也要占住闸门**
-        //
-        //   第一版只堵"盾没了"的那几拍的闸门（见 ③-0），实测 150 秒里
-        //   `25472`(闪电盾) 16 次 / `33736`(水盾) **仍然是 16 次** —— 互顶一次没少。
-        //   根因不是"补盾的时机"，而是**引擎那条补水盾的路开在别的 tick 上**：
-        //   引擎的判据是"我身上没有 water shield"（跟我们有没有闪电盾无关），而它只在
-        //   `Decline` 的 tick 里有施法权。元素萨在战斗里 Declined 的 tick 很多（GCD 刚转、
-        //   读条中、震击 CD、走位），于是它每 ~9 秒就把水盾顶上来一次，我们下一 tick 再补闪电盾。
-        //   ⇒ 只在"盾没了"才占闸门等于没堵：那时水盾**已经**顶完了。
-        //
-        //   所以这里把口径补全：**元素萨在"已经开打"时不再 Decline**，一律返回
-        //   `Acted` 但**不施法**（`castThisTick=false`）⇒ `fsmHandled=true` ⇒ 引擎这一拍
-        //   的施法闸合上（`m_fsmCastLock`），而 `DidCastThisTick=false` 让 `DoNextAction`
-        //   照常跑 —— **走位/追击/平砍一个字节不变**（这是它与 `Hold` 的关键区别：
-        //   Hold 会把 `holdThisTick` 打开、整 tick 挡死引擎）。
-        //   生产环境无感：`m_fsmCastLock` 还要求 `SkipEngine()`（假人/治疗场景登记），
-        //   副本里恒假 ⇒ 闸门永远不合，行为与改造前一致。
-        //
-        //   `sh_ls_own=0` 的对照臂整段跳过，行为**逐字**回到改前。
-        // ------------------------------------------------------------------
         if (result == TickResult::Decline && lsOwn && (bot->IsInCombat() || bot->GetVictim()))
         {
             ++m->shLsGated;
@@ -18784,23 +18727,6 @@ namespace ai
         return acted ? TickResult::Acted : TickResult::Decline;
     }
 
-    // ==========================================================================
-    // [2026-11-01 站长口径] **状态机独占施法权（mode=5 的战斗里）**
-    //   口径：`mode=5` 且**处于战斗**（IsInCombat 或 有 victim）⇒ 引擎不得施法，
-    //         无论状态机这一 tick 出手与否；脱战仍放行（补 buff / 喝水 / 上马 / 治疗 / 复活 / 拾取）。
-    //   为什么落在 Tick() 的**返回值**上：PlayerbotAI::UpdateAIInternal 里
-    //       `fsmHandled = dpsfsm::Tick(this)`  →  `fsmOwnsBot = fsmHandled`
-    //       `m_fsmCastLock = fsmOwnsBot && (bot->IsInCombat() || bot->GetVictim())`
-    //   返回 true 只合上**施法**闸门（动作层 EngineCastGuardListener + 出口层 CastSpell），
-    //   引擎这一 tick 照跑 DoNextAction ⇒ 走位/追击/平砍/上马/拾取/交易全不受影响（不用 Hold）。
-    //   FSM is the single combat decision path; in combat it owns spell decisions while the engine retains movement and utility actions.
-    //   No tune-file or per-bot ownership override exists.
-    //   统计：`[FSM-CAST] bot=.. fsm=.. engine=.. blocked=.. inCombat=..`（每 bot 30 秒一条）
-    //     fsm     = 状态机本段成功施法次数（BotMem::castCount 差值）
-    //     engine  = 本段总成功施法（Player::botSpellCounts 求和差值）− fsm（引擎侧实放，近似）
-    //     blocked = 闸门合上且状态机本 tick 没出手的 tick 数（= 引擎被拒掉施法机会的次数；
-    //               真实的"被拒尝试次数"记在 PlayerbotAI.cpp 的静态计数里，本文件读不到）
-    // ==========================================================================
     namespace
     {
         struct OwnCastStat
@@ -21052,6 +20978,10 @@ namespace ai
         return false;
     }
 
+    enum class PositionPhase { Urgent, Mechanic, Formation, Slot, Seat };
+    static ai::encounterposition::Result TickPosition(PlayerbotAI*, BotMem*, PositionPhase,
+        bool playerPull = false, bool skipSpread = false);
+
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
 
     static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
@@ -21491,7 +21421,7 @@ namespace ai
         //   本函数只负责"开窗"，放不放得出由引擎侧 isUseful/isPossible/Execute 决定。
 
         // The constrained engine executor owns candidate and ActionNode-chain validation.
-        if (!ai->RunBossMechanicDecision())
+        if (!TickStrategyActions(ai))
             return false;
 
         // The bridge can execute movement/retargeting prerequisites as well as spells.
@@ -23246,7 +23176,7 @@ namespace ai
         {
             // The tank and raid use the same existing seat executor during
             // preparation; native instant buffs may accompany that movement.
-            bool const moving = ai::encounterposition::ExecuteSeatMove(ai, bot);
+            bool const moving = TickPosition(ai, m, PositionPhase::Seat).consumesTick;
             bool const preparing = TryMalacrassPreparation(ai, m);
             if (moving || preparing)
             {
@@ -23275,10 +23205,7 @@ namespace ai
             partypos::Slot wall;
             if (partypos::SlotFor(bot, wall))
             {
-                MoveToPartySlotAction position(ai);
-                position.SetReaction(true);
-                Event positionEvent;
-                if (position.isPossible() && position.Execute(positionEvent))
+                if (TickPosition(ai, m, PositionPhase::Slot).consumesTick)
                 {
                     if (partypos::TacticalSpreadAssigned(bot))
                     {
@@ -23337,10 +23264,7 @@ namespace ai
                 if (partypos::EpochBreathUnsafe(breathBoss, bot->GetPositionX(), bot->GetPositionY())
                     && partypos::Compute(bot))
                 {
-                    MoveToPartySlotAction evade(ai);
-                    evade.SetReaction(true);
-                    Event evadeEvent;
-                    if (evade.isPossible() && evade.Execute(evadeEvent))
+                    if (TickPosition(ai, m, PositionPhase::Slot).consumesTick)
                     {
                         bot->InterruptNonMeleeSpells(false);
                         TickSurvivalInstants(ai, m, bot);
@@ -23402,20 +23326,6 @@ namespace ai
         return true;
     }
 
-    // ==========================================================================
-    // [2026-11-23 站长口径] **打断 / 控制 / 引导重判三切片进 FSM**
-    // --------------------------------------------------------------------------
-    // 病根：mode=5 下 `PlayerbotAI::UpdateAIInternal()` 在引擎跑的那一 tick 合上
-    //   `m_fsmCastLock`，引擎层 `CastCounterspellAction`/`CcCastAction`/`WindShear…`
-    //   这些施法动作全部发不出去，而 FSM 里没有对等实现 ⇒ 法师/萨满整场不打断、
-    //   控制只剩"星星"一条（`MaintainStar`）、引导读满都不重判。
-    //   三个切片都排在 `MaintainStar()` 之后、专精派发之前：谁先抢到算这一手。
-    //   名字按法术书解析（`SpellId()`），没学会/等级不到⇒解析成 0 自动跳过。
-    //   TBC 口径：萨满的打断是**大地震击**（wind shear 是 WotLK），
-    //   通用打断表与团队分配统一维护在 interrupts::SpellNames()/Select()。
-    // ==========================================================================
-    // 硬控（不靠伤害打破的）：变羊/闷棍/冰冻陷阱/束缚亡灵/放逐/休眠。
-    //   恐惧/魅惑不进表：会把怪拉出阵型、还会被平砍打破（那是 `MaintainStar` 的活）。
     std::vector<char const*> HardCcSpellNames(Player* bot)
     {
         switch (bot->getClass())
@@ -23771,18 +23681,16 @@ namespace ai
                     }
             // The FSM is the single production decision path; no per-bot test bypass.
             BotMem* m = Mem(bot->GetGUIDLow());
-            m->castThisTick = false;
             // [2026-11-25] 进战斗或准备开怪时立即站起，由核心取消食物、饮水光环。
             if ((bot->IsInCombat() || PartyInCombat(bot, false) || PullBlocksRecovery(bot))
                 && !bot->IsStandState())
                 ai::StopFoodDrink(bot);
             // [2026-10-31 站长口径] Hold 只活一个 tick：本 tick 重新决定。
             //   上一 tick 的标记要一直留到引擎读（引擎的让位判断发生在 Tick 返回之后），所以在这里清、不在返回前清。
-            m->holdThisTick = threatWaitAtStart;
-            m->openingHoldThisTick = threatWaitAtStart;
+            m->holdThisTick = m->holdThisTick || threatWaitAtStart;
+            m->openingHoldThisTick = m->openingHoldThisTick || threatWaitAtStart;
             // [2026-11-01 站长口径] "有意空着"的登记也每 tick 重来：`HoldWait()` 只对本 tick 有效，
             //   Tick() 的兜底读它（见派发处"Hold 的通用兜底"）。
-            m->holdIntent = nullptr;
             m->decisionThisTick = false;    // [2026-11-02 PERF] 度量：本 tick 是否真的做出了决策
 
             if (TickBearRootBreak(ai, m, bot)) return true;
@@ -23828,8 +23736,6 @@ namespace ai
             //   顺序：先按"这一发还有没有意义"掐引导，再抢打断（读条窗口短），最后补控制。
             if (TickChannelReeval(ai, m))
                 return true;
-            if (TickInterrupt(ai, m))
-                return true;
             bool const interruptHold = interrupts::ShouldHoldForInterrupt(ai);
             bool const curatorFight = TryCuratorFocus(ai, m);
             Unit* curatorTarget = CuratorFocusTarget(bot);
@@ -23870,6 +23776,18 @@ namespace ai
                     m->priorityFocus.Clear();
             }
 
+            if (!healSpec && !PlayerbotAI::IsTank(bot) && !bot->GetVictim()
+                && (bot->IsInCombat() || PartyInCombat(bot, false))
+                && !emergencyRecovering && !playerPullMovement && !threatwait::Active(ai))
+            {
+                PullStrategy* pull = PullStrategy::Get(ai);
+                bool const pendingPull = pull && pull->IsPullPendingToStart();
+                bool const encounterFocus = curatorFight || ozFire || loversFight || delrissaFight
+                    || malacrassFight || vexallusFight || bool(m->encounterFocus);
+                if (!pendingPull && !encounterFocus)
+                    (void)SelectSingleDamageLayer(ai, m, false);
+            }
+
             // Stop offensive casts/pets before arbitration, but do not suppress a rescue
             // or defensive mechanic together with offense. The executor rechecks harmful
             // candidates against the same production threat admission.
@@ -23897,75 +23815,16 @@ namespace ai
             }
             if (bossopening::MoveEntry(ai))
             { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
-            if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
+            if (TickPull(ai))
             {
-                Unit* target=opening->GetTarget();
-                if (!opening->RefreshManualPullOpener() || opening->GetManualPullFailure())
-                {
-                    Event event("manual pull expired");
-                    ai->DoSpecificAction("pull end", event, true);
-                }
-                else if (opening->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
-                    && !opening->IsPlayerPullback()
-                    && opening->HasPullStarted() && !opening->IsPullPendingToStart())
-                {
-                    PullEndTrigger end(ai);
-                    if (end.IsActive())
-                    {
-                        Event event("ranged opening complete");
-                        ai->DoSpecificAction("pull end", event, true);
-                    }
-                    else
-                    {
-                        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
-                        m->holdThisTick = true;
-                        m->openingHoldThisTick = true;
-                        return true;
-                    }
-                }
-                else if (opening->IsPullPendingToStart() && target
-                    && (opening->IsBossOpening(target) || opening->HasPendingManualPull()))
-                {
-                    if (ai::IsTankCombatPickup(ai) && !opening->HasPendingPlayerOpening())
-                        (void)ai::ExecuteTankCombatPickup(ai,target);
-                    else
-                    {
-                        // Preparation and wall entry may exceed the old ranged-pull
-                        // timeout. No combat has started; keep this exact reservation live.
-                        if (m->bossPullAdmitted!=target->GetObjectGuid()
-                            && time(nullptr)-opening->GetPullStartTime()>1)
-                            opening->RequestPull(target,true);
-                        m->holdThisTick=true;
-                        m->openingHoldThisTick=true;
-                        if (CanExecutePreparedPull(ai,target))
-                        {
-                            std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Push
-                                ? "" : opening->GetPreActionName();
-                            Event event("boss opening");
-                            Action* prerequisite=pre.empty()?nullptr:ai->GetAiObjectContext()->GetAction(pre);
-                            bool const preUseful=prerequisite && prerequisite->isUseful();
-                            std::string const action=preUseful?pre:"pull action";
-                            uint32 const pumpNow=WorldTimer::getMSTime();
-                            if (sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
-                                && bot->GetMapId()==568 && target->GetEntry()==NPC_JANALAI && bot->GetGroup()
-                                && (!m->bossPullPumpLogAt || WorldTimer::getMSTimeDiff(m->bossPullPumpLogAt,pumpNow)>=1000))
-                                for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
-                                    if (Player* member=ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
-                                        sLog.outError("[JANALAI-ENTRY] tick=%u driver=%u guid=%u xyz=%.3f,%.3f,%.3f platform=%u action=%s",
-                                            pumpNow,bot->GetGUIDLow(),member->GetGUIDLow(),member->GetPositionX(),
-                                            member->GetPositionY(),member->GetPositionZ(),uint32(ai::janalai::OnPlatform(member)),action.c_str());
-                            bool const acted=ai->DoSpecificAction(action,event,true);
-                            if (!m->bossPullPumpLogAt || WorldTimer::getMSTimeDiff(m->bossPullPumpLogAt,pumpNow)>=1000)
-                            {
-                                m->bossPullPumpLogAt=pumpNow?pumpNow:1;
-                                sLog.outError("[BOSS-OPEN-PUMP] bot=%u inst=%u pre=%s preUseful=%u aura=%u action=%s result=%u distance=%.2f moving=%u",bot->GetGUIDLow(),bot->GetInstanceId(),pre.c_str(),uint32(preUseful),uint32(!pre.empty()&&ai->HasAura(pre,bot)),action.c_str(),uint32(acted),bot->GetDistance(target),uint32(bot->IsMoving()));
-                            }
-                            (void)TickTankMovingInstants(ai, m, bot);
-                            return true;
-                        }
-                    }
-                }
-                else {m->bossPullAdmitted.Clear();m->bossPullAdmittedRequest=0;}
+                m->holdThisTick = m->openingHoldThisTick = true;
+                (void)TickTankMovingInstants(ai, m, bot);
+                return true;
+            }
+            if (PullStrategy* pull = PullStrategy::Get(ai); !pull || !pull->IsPullPendingToStart())
+            {
+                m->bossPullAdmitted.Clear();
+                m->bossPullAdmittedRequest = 0;
             }
             // Combat pullback keeps moving while its executor returns false.
             // Reserve the tick for instants instead of re-entering charge/pickup.
@@ -23977,7 +23836,7 @@ namespace ai
             }
             ai::encounterposition::EnsureMechanicProviders();
             ObserveEncounterOpening(m,bot);
-            if (TickSurvival(ai)) return true;
+            // Update runs survival before reaction and cast-time sleeps.
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
             if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight && !healSpec && !PlayerbotAI::IsTank(bot))
@@ -24008,41 +23867,19 @@ namespace ai
             if (TickEmergencySkills(ai, m, bot))
                 return true;
 
-            // These encounter actions belong to the FSM. Its handled tick does
-            // not reach the legacy DoNextAction path below the cast lock.
+            // Encounter actions share this FSM decision and skill budget.
             if (janalai::ActiveInstance(bot))
             {
                 auto const adds = janalai::Hatchlings(bot);
                 if (janalai::TryAreaSlow(ai, adds)) return true;
             }
 
-            // Encounter positioning goes through the generic execute layer only. A
-            // temporary mechanic may own the member's position without spending the
-            // tick, or report that it consumed this tick's movement/rotation; either
-            // way the FSM must not run a second positioning decision. The current
-            // Maiden wake mechanic owns the slot but never consumes the tick.
-            ai::encounterposition::Result const mechanic = playerPullMovement
-                ? ai::encounterposition::Result{} : ai::encounterposition::TickMechanic(ai);
+            auto const mechanic = TickPosition(ai, m, PositionPhase::Mechanic, playerPullMovement);
             if (mechanic.consumesTick)
             {
                 m->holdThisTick = true;
                 return true;
             }
-            // 机制槽位统一走 MoveToPartySlotAction（单一执行器）；Maiden 带路仍由机制自己移动。
-            if ((!mechanic.ownsPosition || mechanic.allowsSupport) && partypos::MechanicActiveProvider()
-                && partypos::MechanicActiveProvider()(bot))
-            {
-                MoveToPartySlotAction mechanicPosition(ai);
-                Event mechanicPositionEvent;
-                if (mechanicPosition.isPossible() && mechanicPosition.Execute(mechanicPositionEvent))
-                {
-                    m->holdThisTick = true;
-                    return true;
-                }
-            }
-            // [2026-11-19] 座位槽位（Maiden/Curator 等）**不在这段执行**：它统一走
-            //   MoveToPartySlotAction，但执行位置回到老版 ApplyEncounterSpread() 的位置
-            //   —— 本段（机制决策）与紧急治疗抢占之后、基础分散之前，见下方座位块。
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !janalai::CollectorRecovering(bot) && TryBossMechanicDecision(ai, m))
                 return true;
@@ -24096,35 +23933,15 @@ namespace ai
                 m->holdThisTick = true;
                 m->openingHoldThisTick = true;
             }
-            // ==============================================================
-            // [2026-11-19] **座位执行块回到老版位置**：
-            //   老版座位移动在 ApplyEncounterSpread()，位于 TryBossMechanicDecision()
-            //   与紧急治疗抢占**之后**、TickBase() 的基础分散之前。上一版把它放在两者
-            //   之前，于是治疗的每个 tick 都先去站位并 holdThisTick ⇒ 不给救人
-            //   （少女 kara01 333 s → 134 s 的主要怀疑项）。
-            //   计算/容差/读条门都不在这里，仍由 encounterposition::ExecuteSeatMove()
-            //   判定（与老 Spread() 逐条等价）；holdThisTick 语义不变。
-            // ==============================================================
-            if (!playerPullMovement && !mechanic.ownsPosition && partypos::SeatActiveProvider()
-                && partypos::SeatActiveProvider()(bot))
+            bool spreadAssigned = mechanic.ownsPosition;
+            if (!mechanic.ownsPosition)
             {
-                MoveToPartySlotAction seatPosition(ai);
-                Event seatPositionEvent;
-                if (seatPosition.isPossible() && seatPosition.Execute(seatPositionEvent))
+                auto const position = TickPosition(ai, m, PositionPhase::Formation,
+                    playerPullMovement, curatorBurnPhase);
+                spreadAssigned = position.ownsPosition;
+                if (position.consumesTick)
                 {
                     TickSurvivalInstants(ai, m, bot);
-                    m->holdThisTick = true;
-                    return true;
-                }
-            }
-            bool spreadAssigned = mechanic.ownsPosition;
-            if (!playerPullMovement && !mechanic.ownsPosition && !curatorBurnPhase)
-            {
-                ai::encounterposition::Result const base =
-                    ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
-                spreadAssigned = base.ownsPosition;
-                if (base.consumesTick)
-                {
                     m->holdThisTick = true;
                     return true;
                 }
@@ -24785,6 +24602,97 @@ namespace ai
         return WorldTimer::getMSTimeDiff(last, now) < 2000;
     }
 
+    // All party slot movement is issued here, at most once in an update. The
+    // phase preserves urgent escape before sleeps and rescue before formation.
+    static ai::encounterposition::Result TickPosition(PlayerbotAI* ai, BotMem* m,
+        PositionPhase phase, bool playerPull, bool skipSpread)
+    {
+        ai::encounterposition::Result result;
+        Player* bot = ai->GetBot();
+        if (!bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() || playerPull)
+            return result;
+        bool executeSlot = false;
+        bool urgent = false;
+        if (phase == PositionPhase::Urgent)
+        {
+            auto const fight = ai::encounterposition::mechanics::FindZulAmanFight(bot);
+            bool const storm = fight.boss && fight.boss->GetEntry() == NPC_AKILZON
+                && (fight.instance->HasAkilzonRain()
+                    || ai::encounterposition::mechanics::AkilzonStormTarget(fight.boss));
+            auto const interrupt = partypos::MechanicInterruptProvider();
+            executeSlot = storm || (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot));
+            urgent = executeSlot && bot->GetMapId() == 568;
+        }
+        else if (phase == PositionPhase::Mechanic)
+        {
+            result = ai::encounterposition::TickMechanic(ai);
+            auto const active = partypos::MechanicActiveProvider();
+            executeSlot = (!result.ownsPosition || result.allowsSupport) && active && active(bot);
+            if (!result.ownsPosition && partypos::MechanicOwnsPosition(bot))
+            {
+                result.ownsPosition = true;
+                result.allowsSupport = true;
+            }
+        }
+        else if (phase == PositionPhase::Seat)
+        {
+            if (!m->positionSlotAttempted)
+            {
+                m->positionSlotAttempted = true;
+                m->positionSlotConsumed = ai::encounterposition::ExecuteSeatMove(ai, bot, &m->positionSlotOwned);
+            }
+        }
+        else if (phase == PositionPhase::Slot)
+            executeSlot = true;
+        else
+        {
+            auto const seat = partypos::SeatActiveProvider();
+            executeSlot = (seat && seat(bot)) || partypos::TankWallAssigned(bot)
+                || partypos::TacticalSpreadAssigned(bot);
+        }
+        if (executeSlot && !m->positionSlotAttempted)
+        {
+            m->positionSlotAttempted = true;
+            MoveToPartySlotAction move(ai);
+            if (phase == PositionPhase::Slot) move.SetReaction(true);
+            Event event;
+            auto const receipt = move.ExecuteForFsm(event, urgent);
+            m->positionSlotOwned = receipt != PartySlotMoveResult::NotOwned;
+            m->positionSlotConsumed = receipt == PartySlotMoveResult::HoldRotation;
+        }
+        if (m->positionSlotOwned)
+        {
+            if (!result.ownsPosition) result.allowsSupport = true;
+            result.ownsPosition = true;
+        }
+        result.consumesTick = result.consumesTick || m->positionSlotConsumed;
+        if (phase == PositionPhase::Formation && !result.consumesTick && !skipSpread)
+        {
+            auto const base = ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
+            result.ownsPosition = result.ownsPosition || base.ownsPosition;
+            result.consumesTick = base.consumesTick;
+        }
+        return result;
+    }
+
+    bool TickUrgentPosition(PlayerbotAI* ai)
+    {
+        return TickPosition(ai, Mem(ai->GetBot()->GetGUIDLow()), PositionPhase::Urgent).consumesTick;
+    }
+
+    void BeginFrame(PlayerbotAI* ai)
+    {
+        BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        m->positionSlotAttempted = false;
+        m->positionSlotOwned = false;
+        m->positionSlotConsumed = false;
+        m->castThisTick = false;
+        m->holdThisTick = false;
+        m->openingHoldThisTick = false;
+        m->holdIntent = nullptr;
+        m->decisionThisTick = false;
+    }
+
     bool Tick(PlayerbotAI* ai)
     {
         // [2026-11-02 PERF] **调度间隔**：先记"上一次被调用到现在过了多久"，
@@ -24873,26 +24781,11 @@ namespace ai
         bool const fsmCast = DidCastThisTick(guid);
         bool const scenario = SkipEngine(guid);
 
-        bool owns = false;
-        if (mode == DecisionMode::Fsm)
-        {
-            // 死/不在世界/被关掉的 bot：状态机自己都不跑，闸门必须放开（否则引擎也动不了）
-            bool const eligible = bot->IsInWorld() && bot->IsAlive();
-            // With no victim, the ordinary selector/attack action must get a
-            // turn to acquire the engaged tank's target after a pullback.
-            if (eligible && ((inCombat && (bot->GetVictim() || PlayerbotAI::IsTank(bot)
-                || PlayerbotAI::IsHeal(bot) || handled || bot->IsNonMeleeSpellCasted(false, false, true)))
-                || m->emergencyVanished || m->emergencyFeignSpell
-                || !m->emergencyBlindTarget.IsEmpty()))
-                owns = true;
-            else
-                owns = (handled && scenario) || (eligible && m->openingHoldThisTick);
-        }
-        else
-        {
-            // mode=0~4：与 dd09509d 之前完全一致（副本里 SkipEngine 恒假 ⇒ 引擎全权）
-            owns = handled && scenario;
-        }
+        bool const eligible = bot->IsInWorld() && bot->IsAlive();
+        bool const owns = eligible && (inCombat || ai->GetState() == BotState::BOT_STATE_COMBAT
+            || PartyInCombat(bot, false) || handled || m->openingHoldThisTick
+            || m->emergencyVanished || m->emergencyFeignSpell
+            || !m->emergencyBlindTarget.IsEmpty());
 
         // [2026-11-03] 诊断 mode=5 在副本战斗中是否无条件压过通用策略引擎。
         if (mode == DecisionMode::Fsm && inCombat)
@@ -24908,11 +24801,12 @@ namespace ai
             }
         }
 
-        // [FSM-CAST] 只给 mode=5 出账：mode=0~4 与 legacy 连日志都不许多一条
+        // Combat decision and cast accounting.
         if (mode == DecisionMode::Fsm)
             NoteOwnCastTick(ai, m, owns, fsmCast, inCombat);
         return owns;
     }
+
     }
 }
 

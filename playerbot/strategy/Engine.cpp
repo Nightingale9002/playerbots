@@ -4,23 +4,14 @@
 #include <iomanip>
 #include <map>
 
-#include "playerbot/EncounterSpreadRules.h"
-#include "playerbot/EncounterAddRange.h"
-#include "playerbot/JanalaiTactics.h"
-#include "playerbot/strategy/DpsFsm.h"
-#include "playerbot/BehaviorAudit.h"
 #include "Engine.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PerformanceMonitor.h"
-// The restricted pre-FSM executor uses real action types/effects, not action-name heuristics.
+// Shared cast/support classification is also used by the reaction engine.
 #include "playerbot/strategy/actions/GenericSpellActions.h"
 #include "playerbot/strategy/actions/CastCustomSpellAction.h"
-#include "playerbot/strategy/actions/ReachTargetActions.h"
-#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/ServerFacade.h"
 #include "Spells/SpellMgr.h"
-#include <functional>
-#include <memory>
 
 #include <set>
 #include <cstdlib>
@@ -232,11 +223,13 @@ void Engine::Init()
         TagStrategyTriggerSource(strategy, triggerFromIndex);
         ValidateStrategyTriggers(strategy, triggerFromIndex);
 
-        // 默认动作列表只取一次，校验用的就是即将交给 MultiplyAndPush() 的同一份指针。
-        NextAction** defaultActions = strategy->getDefaultActions(state);
-        ValidateNextActionNames(strategy, defaultActions, "default");
-
-        MultiplyAndPush(defaultActions, 0.0f, false, Event(), "default");
+        // Combat strategies supply rules to the FSM; they have no ordinary queue.
+        if (state != BotState::BOT_STATE_COMBAT)
+        {
+            NextAction** defaultActions = strategy->getDefaultActions(state);
+            ValidateNextActionNames(strategy, defaultActions, "default");
+            MultiplyAndPush(defaultActions, 0.0f, false, Event(), "default");
+        }
     }
 
     ReportRegistryGapSummary();
@@ -726,7 +719,8 @@ ActionResult Engine::ExecuteAction(const std::string& name, Event& event)
                     bool executionResult = ListenAndExecute(action, event);
                     pmo4.reset();
 
-                    MultiplyAndPush(action->getContinuers(), 0.0f, false, event, "default");
+                    if (state != BotState::BOT_STATE_COMBAT)
+                        MultiplyAndPush(action->getContinuers(), 0.0f, false, event, "default");
                     actionResult = executionResult ? ACTION_RESULT_OK : ACTION_RESULT_FAILED;
                 }
                 else
@@ -1119,30 +1113,10 @@ bool Engine::ListenAndExecute(Action* action, Event& event, bool* outRealExecute
     return actionExecuted;
 }
 
-// Restricted pre-FSM executor. No default actions or ordinary queue entries are admitted.
-bool Engine::IsBossRuleSource(const std::string& strategySource)
-{
-    static const std::string prefix = "custom::boss_";
-    return strategySource.size() > prefix.size() && strategySource.compare(0, prefix.size(), prefix) == 0;
-}
-
 bool Engine::IsMechanicCastAction(Action* action)
 {
     return dynamic_cast<CastSpellAction*>(action) != nullptr
         || dynamic_cast<CastCustomSpellAction*>(action) != nullptr;
-}
-
-// Structural discovery only; execution still requires IsRestrictedSupportAction.
-static bool IsStunAction(Action* action)
-{
-    CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
-    SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
-    if (spell)
-        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
-            if (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
-                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN)
-                return true;
-    return false;
 }
 
 bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
@@ -1221,273 +1195,6 @@ bool Engine::IsRestrictedSupportAction(Action* action, float relevance)
         return false;
     return target->GetHealth() < target->GetMaxHealth()
         && (!(protection || emergencyFullHeal) || float(target->GetHealth()) * 100.0f / target->GetMaxHealth() <= sPlayerbotAIConfig.lowHealth);
-}
-
-static bool TankCollectionDispelDeferred(Player* bot, Unit* target)
-{
-    if (!target || !janalai::CollectingHatchlings(bot) || !sServerFacade.IsFriendlyTo(bot, target))
-        return false;
-    // The collector's GCDs establish the pack. Critical saves and removal of
-    // control retain support priority; ordinary upkeep waits for collection.
-    return target->GetHealthPercent() > sPlayerbotAIConfig.criticalHealth
-        && !target->HasAuraType(SPELL_AURA_MOD_ROOT)
-        && !target->HasAuraType(SPELL_AURA_MOD_STUN)
-        && !target->HasAuraType(SPELL_AURA_MOD_FEAR)
-        && !target->HasAuraType(SPELL_AURA_MOD_CONFUSE)
-        && !target->HasAuraType(SPELL_AURA_MOD_SILENCE);
-}
-
-bool Engine::TryBossMechanicAction(bool minimal)
-{
-    struct MechanicCandidate
-    {
-        std::string ruleName, ruleSource, actionName;
-        Trigger* trigger;
-        Event event;
-        float relevance;
-        bool bossRule;
-    };
-    std::vector<MechanicCandidate> candidates;
-    std::list<std::pair<Trigger*, time_t> > consumedCheckWindows;
-    std::map<Trigger*, Event> checkedTriggers;
-
-    // Copy provenance, never keep TriggerNode/Strategy pointers across Execute callbacks.
-    // Action/Trigger objects are owned by AiObjectContext, not by Engine::Reset().
-    {
-        std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
-        for (TriggerNode* node : triggers)
-        {
-            if (!node)
-                continue;
-            NextAction** handlers = node->peekHandlers();
-            if (!handlers || !handlers[0])
-                continue;
-            const bool bossRule = IsBossRuleSource(node->getStrategySource());
-            std::vector<NextAction*> admitted;
-            for (int j = 0; handlers[j]; ++j)
-            {
-                // This executor admits only explicit encounter mechanics and
-                // restricted support. Inactivity must not suppress interrupts.
-                Action* action = aiObjectContext->GetAction(handlers[j]->getName());
-                // A stun trigger may discover a caster while current target is idle/friendly.
-                // This grants trigger evaluation only; recheck support admission below.
-                if (action && (bossRule || IsStunAction(action)
-                    || IsRestrictedSupportAction(action, handlers[j]->getRelevance())))
-                    admitted.push_back(handlers[j]);
-            }
-            if (admitted.empty())
-                continue;
-            Trigger* trigger = node->getTrigger();
-            if (!trigger)
-            {
-                trigger = aiObjectContext->GetTrigger(node->getName());
-                node->setTrigger(trigger);
-            }
-            if (!trigger || trigger->IsExternalEvent())
-                continue; // Packet obligations retain the existing ordinary-engine protocol.
-
-            auto checked = checkedTriggers.find(trigger);
-            if (checked == checkedTriggers.end())
-            {
-                const time_t before = trigger->getLastCheckTime();
-                if (!(testMode || trigger->IsAlreadyTriggered() || trigger->needCheck()))
-                    continue;
-                if (trigger->getLastCheckTime() != before)
-                    consumedCheckWindows.push_back(std::make_pair(trigger, before));
-                checked = checkedTriggers.emplace(trigger, trigger->Check()).first;
-            }
-            if (!checked->second)
-                continue;
-            for (NextAction* handler : admitted)
-            {
-                Action* action = aiObjectContext->GetAction(handler->getName());
-                if (action && (bossRule || IsRestrictedSupportAction(action, handler->getRelevance())))
-                    candidates.push_back({node->getName(), node->getStrategySource(), handler->getName(),
-                        trigger, checked->second, handler->getRelevance(), bossRule});
-            }
-        }
-    }
-    std::stable_sort(candidates.begin(), candidates.end(),
-        [](const MechanicCandidate& a, const MechanicCandidate& b) { return a.relevance > b.relevance; });
-
-    for (MechanicCandidate& candidate : candidates)
-    {
-        // A fresh budget per root ensures a broken/cyclic chain cannot starve later roots.
-        unsigned remaining = 32;
-        std::set<std::string> path;
-        Action* executedAction = nullptr;
-        float executedRelevance = 0;
-        std::function<bool(const std::string&, unsigned, bool, Action*)> attempt;
-        attempt = [&](const std::string& name, unsigned depth, bool root, Action* parent) -> bool
-        {
-            if (depth > 8 || !remaining || !path.insert(name).second)
-                return false;
-            --remaining;
-            // All exit paths below remove the active-path entry; unique ownership frees nodes
-            // and cloned NextAction arrays even when a prerequisite succeeds early.
-            struct PathGuard
-            {
-                std::set<std::string>& path;
-                const std::string& name;
-                ~PathGuard() { path.erase(name); }
-            } pathGuard{path, name};
-            std::unique_ptr<ActionNode> node(CreateActionNode(name));
-            Action* action = InitializeAction(node.get());
-            if (!action)
-                return false;
-            if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::dpsfsm::CuratorFocusTarget(ai->GetBot()))
-                && !IsRestrictedSupportAction(action,candidate.relevance))
-                return false;
-
-            // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify
-            // semantically, or be a reach prerequisite for this exact approved parent target.
-            // In particular an interrupt -> damage alternative cannot inherit Boss permission.
-            if (name == "move to party slot" && ai->IsTank(ai->GetBot()))
-            {
-                Unit* target=ai->GetBot()->GetVictim();
-                if (target)
-                {
-                    auto profiles=ai::spread::Profiles();
-                    if (profiles.find({target->GetMapId(),target->GetEntry()})!=profiles.end())
-                        return false; // ApplyEncounterSpread owns tank steps without consuming rotation.
-                }
-            }
-            const bool reach = parent && dynamic_cast<ReachTargetAction*>(action)
-                && parent->GetTarget() && action->GetTarget() == parent->GetTarget();
-            if (!(root && candidate.bossRule) && !reach
-                && !IsRestrictedSupportAction(action, candidate.relevance))
-                return false;
-
-            Unit* const actionTarget = action->GetTarget();
-            if (ai::dpsfsm::HasPendingEmergencyHeal(ai)
-                || TankCollectionDispelDeferred(ai->GetBot(), actionTarget))
-                if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
-                    if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
-                        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                            if (spell->Effect[effect] == SPELL_EFFECT_DISPEL
-                                || spell->Effect[effect] == SPELL_EFFECT_DISPEL_MECHANIC
-                                || spell->Effect[effect] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)
-                                return false;
-            bool interruptAction = false;
-            if (CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action))
-                if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()))
-                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                        interruptAction = interruptAction || spell->Effect[effect] == SPELL_EFFECT_INTERRUPT_CAST;
-            interruptAction = (interruptAction || IsStunAction(action)) && actionTarget
-                && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
-                && ai->IsInterruptableSpellCasting(actionTarget, action->getName());
-            bool const castingSelf = ai->GetBot()->IsNonMeleeSpellCasted(false, false, true);
-            if ((IsMechanicCastAction(action) || reach) && castingSelf && !interruptAction)
-                return false;
-            if (interruptAction && castingSelf)
-            {
-                CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
-                uint32 const spell = cast->GetSpellID();
-                SpellCastResult check = SPELL_CAST_OK;
-                if (!actionTarget || !ai->IsInterruptableSpellCasting(actionTarget, action->getName())
-                    || !ai->GetBot()->IsSpellReady(spell)
-                    || !ai->GetBot()->IsWithinLOSInMap(actionTarget, true))
-                    return false;
-                bool const canCast = ai->CanCastSpell(spell, actionTarget, 0, true, nullptr, false, false, false, &check);
-                if (!canCast && check != SPELL_FAILED_SPELL_IN_PROGRESS)
-                    return false;
-            }
-            if (dynamic_cast<AttackAction*>(action))
-            {
-                // Reasserting the same victim is not a mechanic. Unit::Attack reports
-                // success for it; consuming that success here would starve the FSM.
-                if (!actionTarget || actionTarget == ai->GetBot()->GetVictim())
-                    return false;
-                if (AttackAction::WaitingForTankThreat(ai, ai->GetBot(), actionTarget))
-                    return false;
-            }
-            if (IsMechanicCastAction(action)
-                && !IsRestrictedSupportAction(action, candidate.relevance))
-            {
-                CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
-                SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
-                Unit* const threatTarget = actionTarget && sServerFacade.IsHostileTo(ai->GetBot(), actionTarget)
-                    ? actionTarget : ai->GetBot()->GetVictim();
-                if ((!spell || !IsPositiveSpell(spell))
-                    && (AttackAction::IsDamageArea(spell)
-                        ? !dpsfsm::CanStartDamageArea(ai->GetBot(), spell, threatTarget)
-                        : AttackAction::WaitingForTankThreat(ai, ai->GetBot(), threatTarget, spell)))
-                    return false;
-            }
-            action->setRelevance(candidate.relevance);
-            if (!action->isUseful())
-                return false;
-            float relevance = candidate.relevance;
-            {
-                // Reset() deletes multipliers, so their traversal must not race it. Do NOT
-                // hold this lock through action Execute (which can rebuild strategies).
-                std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
-                for (Multiplier* multiplier : multipliers)
-                {
-                    relevance *= multiplier->GetValue(action);
-                    action->setRelevance(relevance);
-                    if (!(relevance > 0.0f))
-                        break;
-                }
-            }
-            if (!(relevance > 0.0f))
-                return false;
-
-            auto tryLinks = [&](NextAction** links, bool prerequisite) -> bool
-            {
-                bool handled = false;
-                if (links)
-                {
-                    for (int j = 0; links[j] && !handled && remaining; ++j)
-                        handled = attempt(links[j]->getName(), depth + 1, false, prerequisite ? action : nullptr);
-                    NextAction::destroy(links);
-                }
-                return handled;
-            };
-            if (interruptAction && castingSelf)
-                ai->GetBot()->InterruptNonMeleeSpells(false);
-            if (tryLinks(node->getPrerequisites(), true))
-                return true; // A successful reach is handled too: never cast again this tick.
-            if (action->isPossible())
-            {
-                bool realExecuted = false;
-                // [BEHAVIOR-AUDIT 阶段1] DB 机制规则也是"写目标"的 owner 之一，只记录不改变行为。
-                behavoraudit::Note(ai->GetBot(), behavoraudit::Kind::Target, "boss-rule", candidate.ruleName.c_str(), "");
-                ListenAndExecute(action, candidate.event, &realExecuted);
-                if (realExecuted)
-                {
-                    executedAction = action;
-                    executedRelevance = relevance;
-                    // Continuers deliberately NOT enqueued/persisted: they are not rooted in
-                    // a fresh trigger on later ticks and may resume an old damage rotation.
-                    return true;
-                }
-            }
-            return tryLinks(node->getAlternatives(), false);
-        };
-
-        if (!attempt(candidate.actionName, 0, true, nullptr))
-            continue;
-        lastRelevance = executedRelevance;
-        Player* receiptBot = ai->GetBot();
-        if (receiptBot)
-        {
-            Group* group = receiptBot->GetGroup();
-            sLog.outError("[BOSS-MECHANIC] bot=%s guid=%u map=%u inst=%u grp=%u src=%s rule=%s action=%s",
-                receiptBot->GetName(), receiptBot->GetGUIDLow(), receiptBot->GetMapId(),
-                receiptBot->GetMap() ? receiptBot->GetMap()->GetInstanceId() : 0,
-                group ? group->GetId() : 0, candidate.ruleSource.c_str(), candidate.ruleName.c_str(),
-                executedAction->getName().c_str());
-        }
-        candidate.trigger->Reset();
-        for (auto& window : consumedCheckWindows)
-            if (window.first != candidate.trigger)
-                window.first->restoreLastCheckTime(window.second);
-        return true; // Real Execute success, regardless of OverrideResult. At most ONE.
-    }
-    for (auto& window : consumedCheckWindows)
-        window.first->restoreLastCheckTime(window.second);
-    return false;
 }
 
 void Engine::LogAction(const char* format, ...)

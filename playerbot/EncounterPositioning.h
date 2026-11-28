@@ -84,8 +84,9 @@ namespace ai
         // admission. Never infer boss arrival from the tank reaching its seat.
         inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, Unit* boss,
             ai::spread::Point const& seat, ai::spread::Profile const& profile,
-            MovementOwner owner, uint32& moveAt, uint32& logAt)
+            MovementOwner owner, uint32& moveAt, uint32& logAt, bool* reserved = nullptr)
         {
+            if (reserved) *reserved = false;
             using namespace ai::spread;
             if (!ai || !bot || !boss) return false;
             bool const aggro = boss->GetVictim() == bot;
@@ -112,6 +113,7 @@ namespace ai
                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), goal.point.x, goal.point.y, goal.point.z);
             };
             if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+            if (reserved) *reserved = true;
             auto& routeState = dungeonroute::StateOf(bot);
             auto& carry = routeState.bossCarry;
             if (goal.phase == BossPullPhase::Wait)
@@ -1678,8 +1680,10 @@ namespace ai
         // （mechanics::MaidenBlocksBaseMovement）。
         // 座位移动的唯一执行入口；复用到达容差、PreparedRoute、坦克步进和路径准入。
         // 实战中普通读条在路径成功后让位，急救与坦克仇恨短步维持原流程。
-        inline std::map<uint32, uint32>& SeatAdjustAt() { static std::map<uint32, uint32> m; return m; }
-        inline std::map<uint32, uint32>& SeatLogAt() { static std::map<uint32, uint32> m; return m; }
+        // Per-thread tables: map updates run on several threads and these are
+        // plain throttles keyed by bot guid. A shared map is a data race.
+        inline std::map<uint32, uint32>& SeatAdjustAt() { static thread_local std::map<uint32, uint32> m; return m; }
+        inline std::map<uint32, uint32>& SeatLogAt() { static thread_local std::map<uint32, uint32> m; return m; }
 
         inline bool SlotMayInterruptCast(PlayerbotAI* ai)
         {
@@ -1707,8 +1711,9 @@ namespace ai
                 }
         }
 
-        inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot)
+        inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot, bool* reserved = nullptr)
         {
+            if (reserved) *reserved = false;
             if (!bot || !ai || !ai->CanMove() || mechanics::MaidenBlocksBaseMovement(bot)) return false;
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Seat);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
@@ -1731,10 +1736,11 @@ namespace ai
             if (!assigned) return false;
             if (drivesBoss && profile.layout.slotFirst)
             {
-                DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt);
+                DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt, reserved);
                 return false;
             }
             if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Seat)) return false;
+            if (reserved) *reserved = true;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
             bool const tank = drivesBoss && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
             Unit* tankTarget = profile.layout.liveMelee ? boss : bot->GetVictim();
@@ -2137,7 +2143,7 @@ namespace ai
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
                 || bot->GetMapId() != 555 || bot->getClass() != CLASS_MAGE
-                || ai->SkillIssuedThisTick() || ai->IsEngineCastLocked()
+                || ai->SkillIssuedThisTick()
                 || bot->HasAura(45438) || bot->HasAura(30843)) return false;
 
             Creature* boss = nullptr;

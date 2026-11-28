@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/SkillTickBudget.h"
+#include "strategy/FsmStrategyActions.h"
 #include "playerbot/BotMovementState.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotAIBase.h"
@@ -43,6 +44,7 @@ struct ActionHistoryEntry
 };
 
 class PlayerbotAI;
+namespace ai { namespace dpsfsm { void Update(PlayerbotAI*, uint32, bool); } }
 
 // Records every action the engines actually attempt into the owning bot's history.
 // Attached to the normal engines and to the reaction engine (two instances, so entries
@@ -63,15 +65,12 @@ private:
     uint32 startMs = 0;
 };
 
-// [2026-10-31 站长口径·假人测量台] **状态机独占施法（动作层闸门）**：
-//   引擎在 DoNextAction 里选中的"施法类动作"（CastSpellAction / CastCustomSpellAction 的派生类 ——
-//   所有职业的法术动作都派生自这两个基类）在**执行入口**被拒。必须有这一层：引擎的法术动作有的走
-//   `ai->CastSpell`，有的直接走核心 `bot->CastSpell`（例：CastShadowstepAction），后一种出口闸门拦不到。
-//   走位/追击/平砍/自动射击不是施法动作，不受影响；状态机自己的施法/DoSpecificAction 在闸门合上之前执行。
-class EngineCastGuardListener : public ActionExecutionListener
+// Preparation windows admit their pending setup actions before ordinary upkeep.
+// The FSM owns combat decisions; this listener preserves that preparation protocol.
+class PreparationActionListener : public ActionExecutionListener
 {
 public:
-    explicit EngineCastGuardListener(PlayerbotAI* ai) : ai(ai) {}
+    explicit PreparationActionListener(PlayerbotAI* ai) : ai(ai) {}
 
     virtual bool Before(Action* action, const Event& event) override;
     virtual bool AllowExecution(Action* action, const Event& event) override { return true; }
@@ -464,7 +463,11 @@ private:
     uint64 m_simExecutingTraceId = 0; // map thread only
     std::atomic<uint64> m_admissionEventSeq{0};
 
-    void UpdateAIInternal(uint32 elapsed, bool minimal = false) override;
+    friend void ai::dpsfsm::Update(PlayerbotAI*, uint32, bool);
+    friend bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI*, bool);
+    friend class ai::ReactionEngine;
+    bool PrepareDecision(uint32 elapsed, bool minimal);
+    void FinishDecision(bool fsmOwned);
 public:    
     static std::string BotStateToString(BotState state);
 
@@ -832,17 +835,6 @@ public:
     void SetLastEvent(Event& event) { lastEvent = event; }
     Event& GetLastEvent() { return lastEvent; }
 
-    // [2026-10-31 站长口径·假人测量台] 状态机独占施法：为 true 时引擎这一 tick 的施法
-    //   （施法类动作 + PlayerbotAI::CastSpell 出口）都会被拒；走位/追击/平砍不受影响。
-    bool IsEngineCastLocked() const { return m_fsmCastLock; }
-
-    // [2026-11-07 站长口径] Boss 规则机制法术的**最小可靠执行窗口**（只给 dpsfsm::TickInner 调用）：
-    //   ① 让 custom::boss_* 在最需要它的那一 tick 已经挂好（bossstrategy::Update 自带 5 秒限流）；
-    //   ② 把决策交给 **COMBAT** 引擎的 Engine::TryBossMechanicAction()。
-    //   返回 true = 本 tick 已经由 `custom::boss_*` 规则成功放出一发**施法动作**，
-    //   调用方必须置 castThisTick 让引擎整段让位（否则同一 tick 会双施法）。
-    //   不碰 m_fsmCastLock：本函数在 UpdateAIInternal 合闸之前执行，走引擎自己的执行接口。
-    bool RunBossMechanicDecision();
     // Ordinary movement yields to an in-progress FSM cast. Reaction movement
     // may still preempt it to escape danger.
     bool CanMoveDuringFsmCast();
@@ -905,10 +897,7 @@ protected:
     uint32 endedCombatSpline = 0;
     bool isMoving = false;
     bool isWaiting = false;
-    // [2026-10-31 站长口径·假人测量台] 状态机独占施法：引擎跑 DoNextAction 的这一段里，
-    //   它发起的任何施法都被 PlayerbotAI::CastSpell 闸掉（走位/追击/平砍不受影响）。
-    //   只在"状态机已接管这只 bot（dpsfsm::SkipEngine）+ 已经开打"时置位，副本里恒为 false。
-    bool m_fsmCastLock = false;
+    // Shared per-tick skill budget records native casts from the single decision path.
     ai::SkillTickBudget m_skillTick;
     // A short-lived player request, never an automatic combat cooldown.
     time_t m_manualPartyHasteUntil = 0;

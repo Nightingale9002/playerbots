@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Execute the production FSM strategy branch with explicit action/world interfaces."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def extract(source, signature):
+    begin = source.index(signature)
+    brace = source.index('{', begin)
+    depth, end = 1, brace + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[begin:end]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    source = (root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
+    fixture = (root / 'tests/FsmStrategyActionsTest.in.cpp').read_text(encoding='utf-8')
+    for signature in ('static bool IsBossRuleSource(', 'static bool IsStunAction(',
+                      'static bool TankCollectionDispelDeferred(',
+                      'static bool IsCombatMaintenanceRoot(',
+                      'bool ai::dpsfsm::TickStrategyActions(',
+                      'bool ai::dpsfsm::TickAutonomousReactions(',
+                      'bool ai::dpsfsm::detail::TickRegisteredActions('):
+        fixture = fixture.replace('// PRODUCTION_FUNCTIONS', extract(source, signature)
+                                  + '\n\n// PRODUCTION_FUNCTIONS', 1)
+    reactions = (root / 'playerbot/strategy/ReactionEngine.cpp').read_text(encoding='utf-8-sig')
+    for signature in ('void Reaction::SetAction(', 'bool Reaction::Update(',
+                      'bool ReactionEngine::IsEventTrigger(', 'void ReactionEngine::ProcessEventTriggers(',
+                      'bool ReactionEngine::PrepareAutonomous(', 'bool ReactionEngine::ExecuteAutonomous(',
+                      'bool ReactionEngine::FindReaction(', 'bool ReactionEngine::CanPreemptMaintainedControl(',
+                      'bool ReactionEngine::StartReaction(', 'void ReactionEngine::StopReaction(',
+                      'bool ReactionEngine::Update(',
+                      'bool ReactionEngine::ListenAndExecute(Action* action, Event& event)',
+                      'bool ReactionEngine::ListenAndExecute(Action* action, Event& event, bool* realExecuted)',
+                      'ai::Action* ReactionEngine::InitializeAction(',
+                      'void ReactionEngine::SetReactionDuration(', 'void ReactionEngine::Reset(',
+                      'bool ReactionEngine::CanUpdateAIReaction(', 'const Reaction* ReactionEngine::GetReaction('):
+        body = extract(reactions, signature).replace('ai::Action* ReactionEngine::InitializeAction(',
+                                                   'Action* ReactionEngine::InitializeAction(')
+        fixture = fixture.replace('// PRODUCTION_REACTIONS', body + '\n\n// PRODUCTION_REACTIONS', 1)
+    with tempfile.TemporaryDirectory(prefix='fsm-strategy-actions-') as temporary:
+        output = args.output_dir or Path(temporary)
+        output.mkdir(parents=True, exist_ok=True)
+        cpp, binary = output / 'actual.cpp', output / 'FsmStrategyActionsTest'
+        cpp.write_text(fixture, encoding='utf-8')
+        built = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-g1',
+                                '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp),
+                                '-o', str(binary)], text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=180)
+        (output / 'compile.log').write_text(built.stdout, encoding='utf-8')
+        if built.returncode:
+            print(built.stdout, end='')
+            return built.returncode
+        result = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=20)
+        (output / 'results.txt').write_text(result.stdout, encoding='utf-8')
+        print(result.stdout, end='')
+        return result.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

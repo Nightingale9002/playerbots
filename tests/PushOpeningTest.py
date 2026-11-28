@@ -114,8 +114,10 @@ struct PlayerbotAI {
     }
 };
 PullStrategy* PullStrategy::Get(PlayerbotAI* ai) { return ai->pull; }
+struct GuidCache {int value=0;operator int()const{return value;}void Clear(){value=0;}
+    GuidCache& operator=(int v){value=v;return *this;}};
 struct BotMem { int prepDriver=1, prepTarget=2; uint16 prepStage=0;
-    uint32 prepRearmAt=0, prepRearmCount=0; int bossPullAdmitted=0, bossPullAdmittedRequest=0; } memory;
+    uint32 prepRearmAt=0, prepRearmCount=0; GuidCache bossPullAdmitted; int bossPullAdmittedRequest=0; } memory;
 BotMem* Mem(int) { return &memory; }
 bool prepActive=true, prepared=false, partyCombat=false, entryReady=false;
 int prepareCalls=0;
@@ -127,6 +129,10 @@ template<class... T> bool TraceAdmissionDecision(PlayerbotAI*,Unit*,char const*,
 namespace WorldTimer { uint32 getMSTime() { return 1000; } uint32 getMSTimeDiff(uint32 a,uint32 b) { return b-a; } }
 constexpr uint32 PrepRearmMs=1000;
 namespace bossopening { bool EntryReady(PlayerbotAI*,Unit*) { return entryReady; } }
+namespace malacrass {constexpr uint32 MapId=568,Boss=24239;bool PreparationReady(Player*){return true;}}
+namespace janalai {void* ActiveInstance(Player*){return nullptr;}
+bool FirewallPointSafe(Player*,float,float){return true;}
+template<class T>bool FirewallPathSafe(Player*,T const&){return true;}}
 struct Log { template<class... T> void outError(T...) {} } sLog;
 struct Config { bool combatMoveSafetyEnabled=true; } sPlayerbotAIConfig;
 namespace G3D { using Vector3=ai::pullback::Point; }

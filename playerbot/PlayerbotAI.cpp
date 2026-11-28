@@ -44,7 +44,6 @@
 #include "strategy/actions/SayAction.h"
 #include "strategy/actions/EmoteAction.h"
 #include "strategy/actions/UseMeetingStoneAction.h"
-// [2026-10-31 假人测量台] 动作层闸门要按**动作类型**判断"这是不是施法动作"（见 IsSpellCastingAction）
 #include "strategy/actions/GenericSpellActions.h"
 #include "strategy/actions/CastCustomSpellAction.h"
 #include "strategy/values/LastSpellCastValue.h"
@@ -102,9 +101,6 @@
 using namespace ai;
 
 static bool EnterKargathArena(PlayerbotAI* ai);
-
-// [2026-10-31 假人测量台] 前向声明：UpdateAIInternal 在文件前部就要用，定义在 CastSpell 附近。
-static void NoteEngineCastGateArmed(Player* bot);
 
 std::vector<std::string>& split(const std::string &s, char delim, std::vector<std::string> &elems);
 std::vector<std::string> split(const std::string &s, char delim);
@@ -248,11 +244,9 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     engines[(uint8)BotState::BOT_STATE_NON_COMBAT]->AddActionExecutionListener(new ActionHistoryListener(this, false));
     engines[(uint8)BotState::BOT_STATE_DEAD]->AddActionExecutionListener(new ActionHistoryListener(this, false));
     engines[(uint8)BotState::BOT_STATE_REACTION]->AddActionExecutionListener(new ActionHistoryListener(this, true));
-    // [2026-10-31 站长口径] 假人场景里状态机独占施法：动作层闸门（见 EngineCastGuardListener）。
-    //   只挂战斗/非战斗引擎 —— 死亡/反应引擎不挂（反应是保命；而且闸门只在 DoNextAction 期间合上，
-    //   反应引擎本来就在那之前跑）。
-    engines[(uint8)BotState::BOT_STATE_COMBAT]->AddActionExecutionListener(new EngineCastGuardListener(this));
-    engines[(uint8)BotState::BOT_STATE_NON_COMBAT]->AddActionExecutionListener(new EngineCastGuardListener(this));
+    // Noncombat forms and short buffs follow the FSM preparation window.
+    engines[(uint8)BotState::BOT_STATE_COMBAT]->AddActionExecutionListener(new PreparationActionListener(this));
+    engines[(uint8)BotState::BOT_STATE_NON_COMBAT]->AddActionExecutionListener(new PreparationActionListener(this));
 
     currentEngine = engines[(uint8)BotState::BOT_STATE_NON_COMBAT];
     currentState = BotState::BOT_STATE_NON_COMBAT;
@@ -427,47 +421,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // a reaction or a cast-time wait can keep from running.
     if (!bot->IsBeingTeleported() && !bot->HasCharmer()) UpdateCombatState();
 
-    // A direct combat return owns this update before reactions, survival and
-    // cast-time sleeps; the executor interrupts casting and starts the full route.
-    if (ai::TickCombatPlayerPullback(this))
-    {
-        (void)dpsfsm::TickTankMovingInstants(this);
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-
-    // Stay is renewed each update, so removing the strategy releases the hold.
-    // Survival and encounter movement can still preempt this ordinary command.
-    if (HasStrategy("stay", GetState()))
-        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Stay);
-
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
-
-    // The fixate must start/renew before reaction and cast sleeps, and stop
-    // on aura removal even when its strategy trigger is inactive.
-    if (ai::bigbadwolfkite::Tick(this))
-    {
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-
-    // Observe active heals before reactions, survival and cast-time AI sleeps.
-    // A successful cancellation owns this tick; reconsider healing on the next one.
-    if (!bot->IsBeingTeleported() && dpsfsm::CheckHealCast(this))
-    {
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-
-    if (IsFollowingPlayerPull() && !dpsfsm::NeedsNonCombatRecovery(this))
-        UpdatePlayerPullFollow();
-
-    // Re-evaluate already-started casts when a reflection aura appears.
-    for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
-        if (Spell* cast = bot->GetCurrentSpell(slot))
-            if (BotSpellReflectionRisk(bot, GetUnit(cast->m_targets.getUnitTargetGuid()), cast->m_spellInfo))
-                bot->InterruptSpell(slot, false);
 
     // Personal bot lockouts must not prevent a later run with another party.
     // Unbind only this character, never reset/delete the shared dungeon state.
@@ -1079,144 +1034,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         bot->StopMoving();
     }
 
-    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMapId() == 540)
-    {
-        ai::kargath::ReleaseBladeDanceChase(this);
-        if (ai::kargath::TryBladeDanceProtection(this)) return;
-    }
-
-    // Survival preempts ordinary facing/reactions/cast waits, NOT core
-    // control rules or knockback/jump landing bookkeeping. Never freeze the
-    // mandatory movement protocol while retaining a defensive spline.
-    bool survivalChecked = false;
-    if (bot->IsInWorld() && bot->IsAlive()
-        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568
-            || ai::shareddamage::EnabledMap(bot->GetMapId())))
-    {
-        ai::encounterposition::mechanics::EnsureProviders();
-        ai::shareddamage::Choice shared;
-        (void)ai::shareddamage::Maintain(bot, shared);
-        ai::encounterposition::UpdateExplosionSlots(this);
-        if (ai::encounterposition::TryEmergencyProtection(this)) return;
-        auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
-        // Bomb warnings must be registered and escaped before a chased player
-        // renews the ordinary Janalai pickup/standing slot.
-        if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
-        {
-            survivalChecked = true;
-            if (dpsfsm::TickSurvival(this))
-            {
-                ResetAIInternalUpdateDelay();
-                return;
-            }
-        }
-        bool const storm = zulaman.boss && zulaman.boss->GetEntry() == NPC_AKILZON
-            && (zulaman.instance->HasAkilzonRain()
-                || ai::encounterposition::mechanics::AkilzonStormTarget(zulaman.boss));
-        auto const interrupt = partypos::MechanicInterruptProvider();
-        if (storm || (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot)))
-        {
-            ai::MoveToPartySlotAction move(this);
-            Event event;
-            if ((bot->GetMapId() == 568 || move.isPossible()) && move.Execute(event))
-            {
-                if (dpsfsm::TickEmergencyInstants(this)) ResetAIInternalUpdateDelay();
-                return;
-            }
-        }
-    }
-    if (!survivalChecked && dpsfsm::TickSurvival(this))
-    {
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-    // Survival registers this frame's warnings before an ordinary escape path
-    // is considered. Its full route still goes through the shared hazard gate.
-    if (ai::meleeescape::Tick(this, meleeEscapeMovement))
-    {
-        dpsfsm::TickEmergencyInstants(this);
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-    // Final-500ms cast windows cannot wait for an ordinary rotation's sleep.
-    // Survival/movement still run first; native readiness decides who can act.
-    if (dpsfsm::TickInterrupt(this))
-    {
-        ResetAIInternalUpdateDelay();
-        return;
-    }
-    if (!dpsfsm::OwnsMaintenance(this) && ai::pullback::Tick(this))
-        return;
-
-    // Add collection must not wait behind a permanent pickup/standing slot.
-    // A real taunt or shield cast owns this turn; bomb escape already ran above.
-    if (instance_zulaman* instance = ai::janalai::ActiveInstance(bot))
-        if (ai::janalai::TryPickup(this, instance, ai::janalai::Hatchlings(bot)))
-        {
-            ResetAIInternalUpdateDelay();
-            return;
-        }
-
-    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMap()->IsDungeon()
-        && ai::encounterposition::SlotMayInterruptCast(this)
-        && (partypos::MechanicOwnsPosition(bot) || partypos::TankWallAssigned(bot)
-            || partypos::TacticalSpreadAssigned(bot)
-            || (partypos::SeatActiveProvider() && partypos::SeatActiveProvider()(bot))))
-    {
-        ai::MoveToPartySlotAction move(this);
-        Event event;
-        if (move.isPossible() && move.Execute(event))
-        {
-            (void)dpsfsm::TickEmergencyInstants(this);
-            ResetAIInternalUpdateDelay();
-            return;
-        }
-    }
-
-    // One-time combat arrival owns movement only. Healing, target discovery and FSM
-    // preparation must continue; their combat casts may stop this lower intent.
-    if (UpdateCombatFollow()) ResetAIInternalUpdateDelay();
-
-    // Update facing
-    UpdateFaceTarget(elapsed, minimal);
-
-    bool doMinimalReaction = minimal || !AllowActivity(REACT_ACTIVITY);
-
-#ifdef PLAYERBOT_ELUNA
-    // used by eluna
-    if (Eluna* e = bot->GetEluna())
-        e->OnUpdateAI(this, bot->GetName());
-#endif
-
-    // Only update the internal ai when no reaction is running and the internal ai can be updated
-    if (!UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying())
-        && !EnterKargathArena(this) && CanUpdateAIInternal())
-    {
-        // Update the delay with the spell cast time
-        Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (currentSpell && (currentSpell->getState() == SPELL_STATE_CASTING) && (currentSpell->GetCastedTime() > 0U))
-        {
-            SetAIInternalUpdateDelay(currentSpell->GetCastedTime() + sPlayerbotAIConfig.reactDelay + sWorld.GetAverageDiff());
-
-            // Cancel the update if the new delay increased
-            if (!CanUpdateAIInternal())
-            {
-                return;
-            }
-        }
-
-        UpdateAIInternal(elapsed, minimal);
-
-        bool min = minimal;
-        // test fix lags because of BG
-        if (!inCombat)
-            min = true;
-
-        if (bot && HasRealPlayerMaster())
-            min = false;
-
-        YieldAIInternalThread(min);
-    }
+    dpsfsm::Update(this, elapsed, minimal);
 }
 
 bool PlayerbotAI::CanMoveDuringFsmCast()
@@ -2472,24 +2290,6 @@ void PlayerbotAI::CheckInstanceFollow()
     }
 }
 
-// FSM's constrained strategy window: mount Boss rules before arbitration, then
-// execute at most one real mechanic/support action through the combat engine.
-// This runs before the legacy spell lock; ordinary class rotations remain locked.
-// The caller consumes successful movement as well as successful spells.
-bool PlayerbotAI::RunBossMechanicDecision()
-{
-    if (!bot || !bot->IsInWorld() || !bot->IsAlive())
-        return false;
-
-    bossstrategy::Update(this);
-
-    Engine* const combatEngine = engines[(uint8)BotState::BOT_STATE_COMBAT];
-    if (!combatEngine)
-        return false;
-
-    return combatEngine->TryBossMechanicAction(!AllowActivity());
-}
-
 static bool ManualInnervateTankUnderAttack(PlayerbotAI* ai, Player* bot)
 {
     if (!ai->IsTank(bot))
@@ -2560,17 +2360,17 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
     motion.MoveFollow(tank, followDistance, M_PI_F, true, sPlayerbotAIConfig.boostFollow);
 }
 
-void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
+bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
-        return;
+        return false;
 
     // AttackAction also uses the common threat hold in legacy mode.
     dpsfsm::RefreshOffenseSuspension(bot);
     aiTick++;
 
     std::string mapString = WorldPosition(bot).isInstance() ? "I" : std::to_string(bot->GetMapId());
-    auto pmo = sPerformanceMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal " + mapString, nullptr, bot->GetMapId(), bot->GetInstanceId());
+    auto pmo = sPerformanceMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::PrepareDecision " + mapString, nullptr, bot->GetMapId(), bot->GetInstanceId());
 
     ExternalEventHelper helper(aiObjectContext);
 
@@ -2627,11 +2427,11 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
             {
                 sRandomPlayerbotMgr.LogoutPlayerBot(bot->GetObjectGuid().GetRawValue());
             }
-            return;
+            return false;
         }
 
         SetAIInternalUpdateDelay(sPlayerbotAIConfig.reactDelay);
-        return;
+        return false;
     }
 
     botOutgoingPacketHandlers.Handle(helper);
@@ -2641,13 +2441,13 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
     if (partysupply::TickRitual(this))
     {
         SetAIInternalUpdateDelay(200);
-        return;
+        return false;
     }
     if (dpsfsm::TickNonCombatRecovery(this))
     {
         // Recovery must recheck resources/combat instead of sleeping for a full meal/path.
         SetAIInternalUpdateDelay(500);
-        return;
+        return false;
     }
     if (!IsFollowingPlayerPull())
         UpdatePlayerPullFollow();
@@ -2696,7 +2496,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
                     m_manualInnervateUntil = 0;
                     sLog.outString("[BOT-MANUAL-INNERVATE] %s requester=%s",
                         bot->GetName(), requester->GetName());
-                    return;
+                    return false;
                 }
             }
         }
@@ -2729,7 +2529,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
                 m_manualPowerInfusionUntil = 0;
                 sLog.outString("[BOT-MANUAL-POWER-INFUSION] %s requester=%s",
                     bot->GetName(), requester->GetName());
-                return;
+                return false;
             }
         }
     }
@@ -2756,7 +2556,7 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
                     m_manualPartyHasteUntil = 0;
                     sLog.outString("[BOT-MANUAL-HASTE] %s spell=%u requester=%s",
                         bot->GetName(), spellId, m_manualPartyHasteOwner.GetString().c_str());
-                    return;
+                    return false;
                 }
             }
         }
@@ -2764,151 +2564,194 @@ void PlayerbotAI::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     // Let the active resurrection finish before resuming ordinary buffs and travel.
     if (IsResurrectingPartyMember())
-        return;
+        return false;
 
-    // [2026-10-29 站长口径] DPS 技能释放状态机：开启时先由状态机决策本 GCD 的施法，
-    //   再走原引擎（其他动作/走位/打断保持不动）。默认关。
-    // [2026-10-29] 假人场景里状态机全权负责技能：引擎这一步不再插施法（它原来会抢 GCD：
-    //   补 buff / 魔杖平射 / 重复挂圣印，实测把 DPS 压掉一大半）。副本里仍照旧走引擎。
-    // [2026-10-30 站长口径] **站位是移动层的职责**：物理近战输出由引擎摆到目标背后，
-    //   技能层只声明"这一手需要背后"，不自己 MovePoint。
-    //   两个容差很关键，否则会陷入"一直微调位置"（走动打断挥击，实测平砍 78→54、dps 824→518）：
-    //     ① 角度容差：已经在目标后半球（dot < -0.3）就算站好了，不再调整；
-    //     ② 距离容差：离"理想落脚点" 2 码以内就不动。
-    if (bot->IsInCombat() && bot->GetVictim() && dpsfsm::NeedsBehind(bot)
-        && !partypos::MechanicOwnsPosition(bot) && !partypos::TrackedConeEnemy(bot)
-        && !ai::spread::OwnsPosition(bot))
-    {
-        Unit* v = bot->GetVictim();
-        float const dx = bot->GetPositionX() - v->GetPositionX();
-        float const dy = bot->GetPositionY() - v->GetPositionY();
-        float const len = sqrt(dx * dx + dy * dy);
-        float const fx = cos(v->GetOrientation());
-        float const fy = sin(v->GetOrientation());
-        float const behindDot = (len > 0.01f) ? (-(dx / len) * fx - (dy / len) * fy) : -1.0f;   // 1 = 正后方
-
-        // 理想落脚点（目标正后方，0.8 倍近战触及）
-        float const reach = bot->GetCombinedCombatReach(v, true) * 0.8f;
-        float const tx = v->GetPositionX() - fx * reach;
-        float const ty = v->GetPositionY() - fy * reach;
-        float const tz = v->GetPositionZ();
-
-        float const ddx = bot->GetPositionX() - tx;
-        float const ddy = bot->GetPositionY() - ty;
-        float const spotDist = sqrt(ddx * ddx + ddy * ddy);
-
-        bool const alreadyBehind = (behindDot > 0.3f);          // 后半球
-        bool const closeEnough = (spotDist < 2.0f);
-        bool const needMove = !alreadyBehind && !closeEnough
-            && bot->GetDistance(v) <= 15.0f
-            && !bot->IsMoving()
-            && !bot->hasUnitState(UNIT_STAT_ROOT | UNIT_STAT_STUNNED | UNIT_STAT_CONFUSED | UNIT_STAT_FLEEING);
-
-        if (needMove)
-        {
-            static std::mutex s_posMutex;
-            static std::unordered_map<uint32, uint32> s_posLastTry;
-            uint32 const nowMs = WorldTimer::getMSTime();
-            bool allow = false;
-            {
-                std::lock_guard<std::mutex> lock(s_posMutex);
-                uint32& last = s_posLastTry[bot->GetGUIDLow()];
-                if (!last || WorldTimer::getMSTimeDiff(last, nowMs) >= 1500)
-                {
-                    last = nowMs ? nowMs : 1;
-                    allow = true;
-                }
-            }
-            if (allow)
-            {
-                float z = tz;
-                bot->UpdateGroundPositionZ(tx, ty, z);
-                std::vector<ai::pullback::Point> checkedPath;
-                if (ai::pullback::MoveAllowed(bot, tx, ty, z, &checkedPath))
-                {
-                    if (!checkedPath.empty())
-                    {
-                        std::vector<G3D::Vector3> points;
-                        for (auto const& point : checkedPath)
-                            points.emplace_back(point.x, point.y, point.z);
-#ifndef MANGOSBOT_TWO
-                        bot->GetMotionMaster()->MovePath(points, FORCED_MOVEMENT_RUN, false, false);
-#else
-                        bot->GetMotionMaster()->MovePath(points, FORCED_MOVEMENT_RUN, false);
-#endif
-                    }
-                    else
-                        bot->GetMotionMaster()->MovePoint(0, tx, ty, z, FORCED_MOVEMENT_RUN);
-                }
-            }
-        }
-    }
-
-    ai::DungeonRouteStrategy::TickGauntletMovement(this);
-    UpdateKargathTankPosition(this);
-    if (Creature* akilzon = ai::akilzon::ActiveBoss(bot); akilzon && ai::akilzon::RecoverBoss(this, akilzon))
-        return;
-    bool const fsmHandled = dpsfsm::Tick(this);
-    // [2026-10-29 实测] 只有"状态机这一 tick 真的放出了技能"才让引擎让位。
-    //   否则连走位/追击一起关掉 ⇒ 近战打不到人（fury 40 秒只有 11 次普攻、arms 2 次）。
-    // [2026-10-29 站长口径] 假人场景里由状态机**独占移动权**。
-    //   之前只在"这一 tick 真放出技能"时才让引擎让位，没放技能的 tick 引擎照样跑；
-    //   它的接近逻辑按**近战**算距离，于是把猎人一路拽到 2.3 码（实测 dist=2.3、autorepeat slot=0）。
-    //   现在只要状态机接管就不再让引擎动位置（站位由 SimScenario / GetBehind / 猎人后撤负责）。
-    // [2026-10-29 站长口径] **移动是引擎的职责，状态机只管技能**：
-    //   状态机只在"这一 tick 真放出了技能"时让引擎让位（避免抢 GCD），
-    //   其余 tick 引擎照常跑（追击/站位都归它）。远程职业被拉进近战的问题，
-    //   在**引擎侧**修（见 PlayerbotAI::GetRange("attack")）。
-    uint32 const guid = bot->GetGUIDLow();
-    // [2026-11-08] FSM is the single production combat path; role/state admission remains inside Tick().
-    //   Tick returns ownership, not the inner rotation's Acted/Decline result. Combat ownership
-    //   stays with FSM; required strategy behavior executes in its constrained pre-rotation window.
-    //   Ordinary engine spell actions remain locked even when the rotation declines.
-    bool const fsmOwnsBot = fsmHandled;
-    bool const skipEngine = fsmOwnsBot && dpsfsm::DidCastThisTick(guid);
-    if (!skipEngine)
-    {
-        dpsfsm::NoteEngineRun(guid);
-        // [2026-10-31 站长口径] 假人场景里**状态机独占施法，引擎只保留走位/追击/平砍**：
-        //   引擎这一 tick 照跑（逼近、站位、开自动攻击都还归它 —— 把这些一起关掉近战就站着不动，
-        //   实测 fury 40 秒只有 11 次普攻、arms 2 次），但它在 DoNextAction 期间发起的**任何施法**
-        //   都被拒掉：动作层见 EngineCastGuardListener，出口层见 PlayerbotAI::CastSpell。
-        //   为什么不靠"在 SimScenario 里少加策略"：引擎的轮转不是那一个 `+专精策略` 给的 ——
-        //   专精策略只是类型标记，真正的法术是 "update pve strats" 触发器按天赋树挂上的
-        //   "xxx pve"（curse / aoe / pet / buff / boost / cc 都各有自己的 pve 变种）再加上
-        //   通用策略里的咒术/宠物流。要删它们就得逐个名字删，还删不掉（触发器会重新挂），
-        //   而且里面掺着走位/角色判定用的标记策略（删了会翻成近战/远程错判）。
-        //   闸门按"动作是不是施法动作"判，与专精无关，新增技能自动覆盖。
-        //   ⚠️ 闸门只在"已经开打"时合上（bot 在战斗 / 有 victim）。开打前那几 tick 状态机自己会
-        //   早退（dpsfsm::Tick 的 no-victim），引擎本来就不受闸 —— 那里放行是给猎人的宠物、
-        //   术士的宠物/恶魔牺牲、圣骑的圣印留的余地，全拦会把宠物 DPS 一起打掉。
-        bool const prevCastLock = m_fsmCastLock;
-        // [2026-11-02 站长口径] **拉怪阶段豁免施法锁**：`PullStrategy::RequestPull(target)` 会让
-        //   `bot->GetVictim()` 立刻有值 ⇒ 闸门马上合上 ⇒ 起手法术（faerie fire / shoot / frostbolt …）
-        //   被拦掉，等于永远拉不了怪。
-        //   只在"拉怪阶段"豁免：pendingToStart（刚请求、还没放出来）或 pullStartTime 已开且仍在脱战。
-        //   进了战斗、也没有 pending ⇒ prePull=false，闸门照旧合上（战斗施法仍归状态机）。
-        //   PullStrategy::Get(this) 为空（没有 pull 策略的 bot）⇒ 按原逻辑。
-        bool prePull = false;
-        if (ai::PullStrategy* pullStrat = ai::PullStrategy::Get(this))
-        {
-            prePull = pullStrat->IsPullPendingToStart() ||
-                (pullStrat->HasPullStarted() && !bot->IsInCombat());
-        }
-        m_fsmCastLock = fsmOwnsBot && (bot->IsInCombat() || bot->GetVictim()) && !prePull;
-        if (m_fsmCastLock && !prevCastLock)
-            NoteEngineCastGateArmed(bot);
-        DoNextAction(minimal);
-        m_fsmCastLock = prevCastLock;
-    }
-
-    // [2026-10-30 已删除] 这里曾有一条"远程职业绝不进近战"的不变量：
-    //   实测无效（`DistanceYourself` 只在 CHASE 态生效，且会被引擎下一 tick 覆盖），
-    //   更严重的是它会在目标失效时崩在 `ChaseMovementGenerator::DistanceYourself`。
-    //   远程站位问题已在引擎侧（`ReachTargetAction` 的接近距离）和场景侧（站位/后撤）解决。
-
-    LogKillEvents();
+    return true;
 }
+
+void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
+{
+    Player* bot = ai->GetBot();
+    BeginFrame(ai);
+    // A direct combat return owns this update before reactions, survival and
+    // cast-time sleeps; the executor interrupts casting and starts the full route.
+    if (ai::TickCombatPlayerPullback(ai))
+    {
+        (void)dpsfsm::TickTankMovingInstants(ai);
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
+    // Stay is renewed each update, so removing the strategy releases the hold.
+    // Survival and encounter movement can still preempt this ordinary command.
+    if (ai->HasStrategy("stay", ai->GetState()))
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Stay);
+
+    // The fixate must start/renew before reaction and cast sleeps, and stop
+    // on aura removal even when its strategy trigger is inactive.
+    if (ai::bigbadwolfkite::Tick(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
+    // Observe active heals before reactions, survival and cast-time AI sleeps.
+    // A successful cancellation owns this tick; reconsider healing on the next one.
+    if (!bot->IsBeingTeleported() && dpsfsm::CheckHealCast(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
+    if (ai->IsFollowingPlayerPull() && !dpsfsm::NeedsNonCombatRecovery(ai))
+        ai->UpdatePlayerPullFollow();
+
+    // Re-evaluate already-started casts when a reflection aura appears.
+    for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
+        if (Spell* cast = bot->GetCurrentSpell(slot))
+            if (BotSpellReflectionRisk(bot, ai->GetUnit(cast->m_targets.getUnitTargetGuid()), cast->m_spellInfo))
+                bot->InterruptSpell(slot, false);
+
+    if (bot->IsInWorld() && bot->IsAlive() && bot->GetMapId() == 540)
+    {
+        ai::kargath::ReleaseBladeDanceChase(ai);
+        if (ai::kargath::TryBladeDanceProtection(ai)) return;
+    }
+
+    // Survival preempts ordinary facing/reactions/cast waits, NOT core
+    // control rules or knockback/jump landing bookkeeping. Never freeze the
+    // mandatory movement protocol while retaining a defensive spline.
+    bool survivalChecked = false;
+    if (bot->IsInWorld() && bot->IsAlive()
+        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568
+            || ai::shareddamage::EnabledMap(bot->GetMapId())))
+    {
+        ai::encounterposition::mechanics::EnsureProviders();
+        ai::shareddamage::Choice shared;
+        (void)ai::shareddamage::Maintain(bot, shared);
+        ai::encounterposition::UpdateExplosionSlots(ai);
+        if (ai::encounterposition::TryEmergencyProtection(ai)) return;
+        auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
+        // Bomb warnings must be registered and escaped before a chased player
+        // renews the ordinary Janalai pickup/standing slot.
+        if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+        {
+            survivalChecked = true;
+            if (dpsfsm::TickSurvival(ai))
+            {
+                ai->ResetAIInternalUpdateDelay();
+                return;
+            }
+        }
+        if (TickUrgentPosition(ai))
+        {
+            if (TickEmergencyInstants(ai)) ai->ResetAIInternalUpdateDelay();
+            return;
+        }
+    }
+    if (!survivalChecked && dpsfsm::TickSurvival(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+    // Survival registers this frame's warnings before an ordinary escape path
+    // is considered. Its full route still goes through the shared hazard gate.
+    if (ai::meleeescape::Tick(ai, ai->meleeEscapeMovement))
+    {
+        dpsfsm::TickEmergencyInstants(ai);
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+    // Final-500ms cast windows cannot wait for an ordinary rotation's sleep.
+    // Survival/movement still run first; native readiness decides who can act.
+    if (dpsfsm::TickInterrupt(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+    if (!dpsfsm::OwnsMaintenance(ai) && ai::pullback::Tick(ai))
+        return;
+
+    // Add collection must not wait behind a permanent pickup/standing slot.
+    // A real taunt or shield cast owns this turn; bomb escape already ran above.
+    if (instance_zulaman* instance = ai::janalai::ActiveInstance(bot))
+        if (ai::janalai::TryPickup(ai, instance, ai::janalai::Hatchlings(bot)))
+        {
+            ai->ResetAIInternalUpdateDelay();
+            return;
+        }
+
+    // One-time combat arrival owns movement only. Healing, target discovery and FSM
+    // preparation must continue; their combat casts may stop this lower intent.
+    if (ai->UpdateCombatFollow()) ai->ResetAIInternalUpdateDelay();
+
+    // Update facing
+    ai->UpdateFaceTarget(elapsed, minimal);
+    bossstrategy::Update(ai);
+    if (TickAutonomousReactions(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
+    bool doMinimalReaction = minimal || !ai->AllowActivity(REACT_ACTIVITY);
+
+#ifdef PLAYERBOT_ELUNA
+    // used by eluna
+    if (Eluna* e = bot->GetEluna())
+        e->OnUpdateAI(ai, bot->GetName());
+#endif
+
+    // Only update the internal ai when no reaction is running and the internal ai can be updated
+    if (!ai->UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying())
+        && !EnterKargathArena(ai) && ai->CanUpdateAIInternal())
+    {
+        // Update the delay with the spell cast time
+        Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (currentSpell && (currentSpell->getState() == SPELL_STATE_CASTING) && (currentSpell->GetCastedTime() > 0U))
+        {
+            ai->SetAIInternalUpdateDelay(currentSpell->GetCastedTime() + sPlayerbotAIConfig.reactDelay + sWorld.GetAverageDiff());
+
+            // Cancel the update if the new delay increased
+            if (!ai->CanUpdateAIInternal())
+            {
+                return;
+            }
+        }
+
+        if (ai->PrepareDecision(elapsed, minimal))
+        {
+            ai::DungeonRouteStrategy::TickGauntletMovement(ai);
+            if (!ai::kargath::Active(bot)) bossarena::Tick(ai);
+            if (!minimal && ai->AllowActivity() && ai->TryAutoAttack())
+                return;
+            UpdateKargathTankPosition(ai);
+            Creature* akilzon = ai::akilzon::ActiveBoss(bot);
+            if (!akilzon || !ai::akilzon::RecoverBoss(ai, akilzon))
+            {
+                bool const combatDecision = Tick(ai);
+                if (!combatDecision && ai->GetState() != BotState::BOT_STATE_COMBAT)
+                {
+                    NoteEngineRun(bot->GetGUIDLow());
+                    ai->DoNextAction(minimal);
+                }
+                ai->FinishDecision(combatDecision);
+                ai->LogKillEvents();
+            }
+        }
+
+        bool min = minimal;
+        // test fix lags because of BG
+        if (!ai->inCombat)
+            min = true;
+
+        if (bot && ai->HasRealPlayerMaster())
+            min = false;
+
+        ai->YieldAIInternalThread(min);
+    }
+}
+
 
 void PlayerbotAI::HandleTeleportAck()
 {
@@ -4132,11 +3975,15 @@ void PlayerbotAI::DoNextAction(bool min)
 
     bool minimal = !AllowActivity();
 
-    if (!min && !minimal && TryAutoAttack())
-        return;
-
     currentEngine->DoNextAction(NULL, 0, (minimal || min), bot->IsTaxiFlying());
 
+    // Common lifecycle maintenance runs after either FSM state below.
+}
+
+void PlayerbotAI::FinishDecision(bool fsmOwned)
+{
+    bool const minimal = !AllowActivity();
+    if (fsmOwned && minimal) return;
     if (!bot->IsInWorld()) //Teleport out of bg
         return;
 
@@ -4324,10 +4171,7 @@ void PlayerbotAI::DoNextAction(bool min)
         return;
     }
 
-    // [BOSS 战策略 2026-10-16] 按队伍正在打的 BOSS 自动挂载 / 卸载 custom::boss_*（见 BossStrategyHook.h）
-    bossstrategy::Update(this);
-    if (!ai::kargath::Active(bot))
-        bossarena::Tick(this);
+
 }
 
 void PlayerbotAI::ReInitCurrentEngine()
@@ -6789,24 +6633,8 @@ uint8 PlayerbotAI::GetManaPercent() const
    return GetManaPercent(*bot);
 }
 
-// [2026-10-31 站长口径·假人测量台] **施法权完全归状态机**（引擎只保留走位/追击/平砍/自动射击）。
-//   两层闸门，都在 m_fsmCastLock（只有"跑引擎那一 tick"才合上）之内：
-//     ① 动作层 `EngineCastGuardListener`：引擎在 DoNextAction 里选中的"施法类动作"在**执行入口**被拒。
-//        必须有这一层，因为引擎的法术动作有的走 `ai->CastSpell`，有的直接走核心 `bot->CastSpell`
-//        （例：CastShadowstepAction、CastSelfCentered 类），后一种出口闸门拦不到。
-//     ② 出口层 `PlayerbotAI::CastSpell`：剩下那些自己 new Spell / 调 ai->CastSpell 的动作也被拒。
-//   "是不是施法动作"按**类型**判（CastSpellAction / CastCustomSpellAction 的派生类 —— 所有职业的
-//   法术动作都派生自这两个基类），既不看专精也不看技能名，新增技能自动被覆盖。
-//   走位/追击/平砍不是施法动作（MovementAction / AttackAction），自动射击由状态机自己在 Tick 里
-//   调 DoSpecificAction("auto shot")（那时闸门没合上），所以 melee 白字与猎人自动射击不受影响。
-static bool IsSpellCastingAction(ai::Action* action)
-{
-    return dynamic_cast<ai::CastSpellAction*>(action) != nullptr
-        || dynamic_cast<ai::CastCustomSpellAction*>(action) != nullptr;
-}
-
-// 诊断限流：每只 bot 每 10 秒一条，能看清引擎到底还想抢哪些技能（改完策略应逐步归零）。
-static void NoteEngineCastDenied(Player* bot, std::string const& detail)
+// Short preparation buffs wait for their FSM preparation window.
+static void NotePreparationDeferred(Player* bot, std::string const& detail)
 {
     static std::mutex s_mutex;
     static std::unordered_map<uint32, std::pair<uint32, uint32>> s_stat;   // guid -> (上次打印 ms, 期间被拒次数)
@@ -6819,42 +6647,15 @@ static void NoteEngineCastDenied(Player* bot, std::string const& detail)
     if (!e.first || WorldTimer::getMSTimeDiff(e.first, nowMs) >= 10000)
     {
         e.first = nowMs ? nowMs : 1;
-        sLog.outError("[FSM-CASTLOCK] bot=%s 引擎施法被拒 %u 次（最近 %s）—— 施法权在状态机",
+        sLog.outError("[FSM-PREP-DEFER] bot=%s preparation deferred %u times (last %s)",
             bot ? bot->GetName() : "?", e.second, detail.c_str());
         e.second = 0;
     }
 }
 
-// 每只 bot 只打一条：证明这份二进制里闸门对这只 bot**真的合上了**（否则"没有 [FSM-CASTLOCK]"
-// 分不清是"闸没开"还是"引擎根本没想施法"）。
-static void NoteEngineCastGateArmed(Player* bot)
+bool PreparationActionListener::Before(Action* action, const Event& event)
 {
-    static std::mutex s_mutex;
-    static std::set<uint32> s_seen;
-    uint32 const guid = bot ? bot->GetGUIDLow() : 0;
-
-    std::lock_guard<std::mutex> lock(s_mutex);
-    if (!s_seen.insert(guid).second)
-        return;
-    sLog.outError("[FSM-CASTLOCK] bot=%s 施法闸门已合上：本 tick 起引擎的施法动作/施法调用一律被拒（走位/平砍不受影响）",
-        bot ? bot->GetName() : "?");
-}
-
-bool EngineCastGuardListener::Before(Action* action, const Event& event)
-{
-    if (!ai || !action)
-        return true;
-
-    if (ai::dpsfsm::DeferEngineFormAction(ai, action->getName()))
-        return false;
-    if (!ai->IsEngineCastLocked())
-        return true;
-
-    if (!IsSpellCastingAction(action))
-        return true;
-
-    NoteEngineCastDenied(ai->GetBot(), "action=" + action->getName());
-    return false;
+    return !ai || !action || !ai::dpsfsm::DeferEngineFormAction(ai, action->getName());
 }
 
 bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
@@ -6876,11 +6677,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
 {
     MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (m_skillTick.Issued()) return false;
-    // [2026-10-31 站长口径] 假人场景里状态机独占施法 ⇒ 引擎这一 tick 的施法在这里被拒（第二层闸门，
-    //   见 NoteEngineCastDenied 上面的说明；第一层是 EngineCastGuardListener 的动作入口拦截）。
-    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
+    if (ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
-        NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
+        NotePreparationDeferred(bot, "spell=" + std::to_string(spellId));
         return false;
     }
 
@@ -7154,10 +6953,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
     if (!spellId)
         return false;
 
-    // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NoteEngineCastDenied 上面的说明）。
-    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
+    // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NotePreparationDeferred 上面的说明）。
+    if (ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
-        NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
+        NotePreparationDeferred(bot, "spell=" + std::to_string(spellId));
         return false;
     }
 
@@ -7310,10 +7109,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     if (!IsRealPlayer() && !dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(spellId), x, y, z))
         return false;
 
-    // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NoteEngineCastDenied 上面的说明）。
-    if (m_fsmCastLock || ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
+    // [2026-10-31 站长口径] 状态机独占施法：引擎这一 tick 的施法被拒（见 NotePreparationDeferred 上面的说明）。
+    if (ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
-        NoteEngineCastDenied(bot, "spell=" + std::to_string(spellId));
+        NotePreparationDeferred(bot, "spell=" + std::to_string(spellId));
         return false;
     }
 

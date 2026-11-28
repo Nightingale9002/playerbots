@@ -297,6 +297,10 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
     }
     else
     {
+        // A newer manual order replaces the older one. Without this, an active
+        // ManualPull keeps the 110-priority reservation and the new pullback can
+        // never move while its 30s timer still suppresses the whole update.
+        if (pull) pull->ClearManualPull();
         st.manualPullbackHeld.clear();
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot)

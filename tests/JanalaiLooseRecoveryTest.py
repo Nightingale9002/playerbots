@@ -77,8 +77,9 @@ def main():
     # so this helper cannot drift below the ordinary tank upkeep dispatch.
     inner = take('    static bool TickInner(')
     recovery = inner.index('TickJanalaiCollectorRecovery(ai, m, bot)')
-    assert inner.index('TickSurvival(ai)') < recovery
-    assert inner.index('ai::encounterposition::TickMechanic(ai)') < recovery
+    assert 'TickSurvival(ai)' not in inner   # survival runs once in PlayerbotAI::UpdateAI
+    assert inner.index('TickEmergencySkills(ai, m, bot)') < recovery
+    assert inner.index('TickPosition(ai, m, PositionPhase::Mechanic') < recovery
     assert recovery < inner.index('TickTankFsm(ai, m, ts)')
     focus = take('    static bool TryEncounterAddFocus(')
     assert focus.index('KeepJanalaiSeedCast(bot)') < focus.index('m->encounterFocus.Clear()')

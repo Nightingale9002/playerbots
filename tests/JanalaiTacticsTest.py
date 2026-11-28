@@ -28,7 +28,7 @@ enum { CLASS_WARRIOR=1, CLASS_PALADIN=2, CLASS_HUNTER=3, CLASS_ROGUE=4,
        CLASS_PRIEST=5, CLASS_SHAMAN=7, CLASS_MAGE=8, CLASS_WARLOCK=9, CLASS_DRUID=11,
        NPC_JANALAI=23578, NPC_HATCHLING=23598, CURRENT_GENERIC_SPELL,
        SPELL_EFFECT_SCHOOL_DAMAGE=2, DIST_CALC_NONE, EFFECT_INDEX_0=0,
-       GAMEOBJECT_TYPE_TRAP=6, SPELL_AURA_MOD_DECREASE_SPEED=33 };
+       GAMEOBJECT_TYPE_TRAP=6, SPELL_AURA_MOD_DECREASE_SPEED=33, POWER_MANA=0 };
 constexpr float DEFAULT_WORLD_OBJECT_SIZE=0.5f;
 enum class BotState { BOT_STATE_COMBAT };
 struct PlayerbotAI;
@@ -74,7 +74,11 @@ struct Unit
     float GetPositionX() const{return x;} float GetPositionY() const{return y;} float GetPositionZ() const{return z;}
     bool slow=false;
 };
-struct Creature : Unit {};
+struct Creature : Unit {
+    struct Threat {Creature* owner;float getThreat(Player*)const{return owner->threat;}};
+    Threat getThreatManager(){return {this};}
+    uint32 GetHealth()const{return 100;}
+};
 struct instance_zulaman
 {
     uint32 left=0,right=0,waves=0;
@@ -107,6 +111,7 @@ struct Player : Unit
     float GetAngle(float,float)const{return 0;}
     void SetFacingTo(float){}
     void GetClosePoint(float& px,float& py,float& pz,float)const{px=x;py=y;pz=z;}
+    uint32 GetPower(int)const{return 100;}
 };
 struct Context
 {
@@ -131,9 +136,11 @@ struct PlayerbotAI
     bool HasStrategy(char const* name,BotState state)const
     {return aoe&&std::string(name)=="aoe"&&state==BotState::BOT_STATE_COMBAT;}
     static bool IsTank(Player* player){return player->tank;}
+    static bool PullAdmissionTraceEnabled(){return false;}
 };
 template<class T> void AiSetValue(Context* context,char const*,T value){context->value=value;}
-struct Logger {template<class... T> void outDebug(char const*,T...)const{}} sLog;
+struct Logger {template<class... T> void outDebug(char const*,T...)const{}
+    template<class... T>void outError(char const*,T...)const{}} sLog;
 struct RadiusStore{float radius=5;float const* LookupEntry(uint32)const{return &radius;}} sSpellRadiusStore;
 float GetSpellRadius(float const* radius){return radius?*radius:0;}
 struct SpellStore
@@ -204,17 +211,24 @@ unsigned budgetChecks=0;
 bool WarlockSeedThreatSafe(PlayerbotAI*,BotMem*,Snapshot& seed){++budgetChecks;return seed.target->budget;}
 bool TryCast(PlayerbotAI* ai,BotMem*,Snapshot&,char const* spell,Unit* target)
 {ai->lastName=spell;return ai->CastSpell(std::string(spell)=="seed of corruption"?27243:1,target);}
-bool TryCastAt(PlayerbotAI* ai,BotMem* m,Snapshot& s,char const* spell,float,float,float)
+bool TryCastAt(PlayerbotAI* ai,BotMem* m,Snapshot& s,char const* spell,float,float,float,Unit* =nullptr)
 {return TryCast(ai,m,s,spell,nullptr);}
 bool TryCastSelf(PlayerbotAI* ai,BotMem* m,Snapshot& s,char const* spell)
 {return TryCast(ai,m,s,spell,s.bot);}
 bool CastSelfCentered(PlayerbotAI* ai,BotMem* m,Snapshot& s,char const* spell)
 {return TryCastSelf(ai,m,s,spell);}
+uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,unsigned){return 0;}
+bool CastIdAt(PlayerbotAI* ai,BotMem*,Snapshot& s,uint32 id,float,float,float,Unit*)
+{return ai->CastSpell(id,s.target);}
+bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}
 // SEEDS
 // SHARED_AOE
 }
 }
 namespace encounteradds{struct Context{Unit* anchor;};Context Inspect(Unit*){return {nullptr};}}
+namespace akilzon {bool GauntletActive(Player*){return false;}bool GauntletDamageHeld(Player*,Unit*){return false;}
+int GauntletDamagePriority(Player*,Unit*){return -1;}}
+namespace targetpolicy {bool IgnoresThreat(int){return false;}}
 namespace partypos
 {
 struct Slot{float x=0,y=0,z=0;};
@@ -227,6 +241,7 @@ struct PossibleAttackTargetsValue
     static bool AllowsTarget(Unit* add,Player* bot){return AllowsDamageTarget(add,bot);}
     static int ThreatTier(Unit*,Player*);
     static int PriorityTargetRank(Unit*){return 2;}
+    static int IgnoreModeOf(Unit*){return 0;}
 };
 struct AttackAction{static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* add){return add->heldThreat;}};
 '''
@@ -250,6 +265,7 @@ bool JanalaiPickupSlot(Player*,Creature*,partypos::Slot&){return false;}
 bool ProductionJanalaiSlot(Player* bot,Creature* boss,partypos::Slot& out)
 {
     bool const tank=PlayerbotAI::IsTank(bot),dragonhawk=true;
+    std::vector<Player*> const members{bot};
     // POSITION_JANALAI_BRANCH
     return false;
 }
@@ -268,7 +284,9 @@ struct Fixture
         control.bot=&bot;bot.control=&control;main.tank=collector.tank=true;
         janalai::tanks={&main,&collector};
         a.guid=10;b.guid=20;c.guid=30;far.guid=40;
-        a.x=0;b.x=1;c.x=2;far.x=30;
+        float px,py,pz;janalai::PickupPoint(&bot,px,py,pz);
+        a.x=px;b.x=px+1;c.x=px+2;far.x=px+30;
+        for(auto* add:{&a,&b,&c,&far}){add->y=py;add->z=pz;}
         for(auto* add:{&a,&b,&c,&far})add->victim=&collector;
         janalai::hatchlings={&a,&b,&c,&far};janalai::tauntTarget=nullptr;janalai::tauntOk=false;
     }
@@ -283,12 +301,13 @@ void seedCases()
     {Fixture f;f.a.budget=false;expect(f.seed()==&f.b,"try another budget-admitted center");
      f.b.canCast=false;expect(f.seed()==&f.c,"skip native inadmissible center");}
     {Fixture f;f.b.victim=f.c.victim=f.far.victim=&f.bot;
+     f.b.threat=f.c.threat=f.far.threat=0;
      expect(f.seed()==&f.a,"seed selection delegates the loose sidecar to the native footprint budget");
      f.a.budget=false;expect(f.seed()==nullptr,"real footprint budget may still reject the only held host");
-     f.a.budget=true;f.a.heldThreat=true;expect(f.seed()==nullptr,"held host retains ordinary threat gate");
+     f.a.budget=false;f.a.heldThreat=true;expect(f.seed()==nullptr,"held host still requires native footprint admission");
      f.a.heldThreat=false;f.a.threat=0;expect(f.seed()==nullptr,"host requires positive collector threat");}
-    {Fixture f;f.b.x=5;f.c.x=10;expect(f.seed()==&f.b,"rank complete blast footprint");
-     f.b.x=50;expect(f.seed()==nullptr,"isolated targets are not aoe");}
+    {Fixture f;f.b.x=f.a.x+5;f.c.x=f.a.x+10;expect(f.seed()==&f.b,"rank complete blast footprint");
+     f.b.x=f.a.x+50;expect(f.seed()==nullptr,"isolated targets are not aoe");}
     {Fixture f;f.bot.map=532;expect(f.seed()==nullptr,"other encounter untouched");
      f.bot.map=568;f.bot.clazz=CLASS_MAGE;expect(f.seed()==nullptr,"other class untouched");}
     {Fixture f;f.bot.known=false;expect(f.seed()==nullptr,"unknown seed");
@@ -306,10 +325,10 @@ void sharedAoeCases()
          "single collected hatchling immediately reaches shared AOE admission");
      f.control.castOk=false;
      expect(!dpsfsm::TryEncounterAddAoe(&f.control,&f.memory,s),"native minimum-hit or budget rejection leaves normal rotation fallback");
-     unsigned before=f.control.castAttempts;f.control.castOk=true;f.a.victim=&f.bot;
+     unsigned before=f.control.castAttempts;f.control.castOk=true;f.a.victim=&f.bot;f.a.threat=0;
      expect(!dpsfsm::TryEncounterAddAoe(&f.control,&f.memory,s)&&f.control.castAttempts==before,"uncollected current hatchling cannot enter AOE");
-     f.a.victim=&f.collector;f.a.heldThreat=true;
-     expect(!dpsfsm::TryEncounterAddAoe(&f.control,&f.memory,s)&&f.control.castAttempts==before,"shared AOE retains current-target threat admission");
+     f.a.victim=&f.collector;f.a.threat=10000;f.a.heldThreat=true;
+     expect(dpsfsm::TryEncounterAddAoe(&f.control,&f.memory,s),"damage AOE delegates threat to native footprint admission");
      f.a.heldThreat=false;f.control.aoe=false;
      expect(!dpsfsm::TryEncounterAddAoe(&f.control,&f.memory,s),"no AOE strategy leaves normal rotation");
      f.control.aoe=true;f.a.entry=23818;
@@ -344,14 +363,15 @@ void productionEntryCases()
 {
     {Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();partypos::Slot slot;
      expect(!ProductionFsmActions(&f.control),"remote preplacement leaves FSM free to move");
-     expect(ProductionJanalaiSlot(&f.bot,&f.a,slot)&&slot.x==-34&&slot.y==1133&&slot.z==19,
+     float hx,hy,hz;janalai::HunterPoint(&f.bot,hx,hy,hz);
+     expect(ProductionJanalaiSlot(&f.bot,&f.a,slot)&&slot.x==hx&&slot.y==hy&&slot.z==hz,
          "actual positioning branch routes ready trap to receiving point");
      f.bot.x=slot.x;f.bot.y=slot.y;f.bot.z=slot.z;
      expect(ProductionFsmActions(&f.control)&&f.control.lastSpell==13809,
          "actual FSM branch places trap on arrival before movement and rotations");
      f.bot.gameObject=true;
-     expect(!ProductionJanalaiSlot(&f.bot,&f.a,slot)&&!ProductionFsmActions(&f.control),
-         "existing own trap returns both branches to ordinary scheduling");}
+     expect(ProductionJanalaiSlot(&f.bot,&f.a,slot)&&!ProductionFsmActions(&f.control),
+         "existing own trap keeps hunter formation and prevents duplicate cast");}
     {Fixture f;f.bot.tank=true;f.bot.clazz=CLASS_PALADIN;janalai::tanks={&f.main,&f.bot};
      f.a.victim=&f.main;janalai::hatchlings={&f.a};janalai::tauntOk=true;
      expect(!ProductionFsmActions(&f.control)&&!janalai::tauntTarget,
@@ -374,23 +394,24 @@ int main()
      expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&!f.bot.victim,"remote-only collector stays parked");
      janalai::tauntOk=false;expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&f.control.lastCast==&f.b,"shield fallback keeps pickup remote");}
     {Fixture f;janalai::hatchlings.clear();float x,y,z;expect(janalai::Center(&f.bot,x,y,z)&&x==-34&&y==1150&&z==19,"center follows native spell position");
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first receiving side south");
-     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"twenty first-wave eggs cannot open northern side");
-     instance.waves=1;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first native summon holds southern receiving point");
-     instance.waves=2;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"second native summon opens northern receiving point");
-     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1150,"cleared finished second wave returns center");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-8.559509f))<0.001f,"first receiving side south");
+     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-8.559509f))<0.001f,"twenty first-wave eggs cannot open northern side");
+     instance.waves=1;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-8.559509f))<0.001f,"first native summon holds southern receiving point");
+     instance.waves=2;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+8.559509f))<0.001f,"second native summon opens northern receiving point");
+     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+8.559509f))<0.001f,"completed wave keeps the northern receiving point");
      sSpellMgr.position.target_mapId=532;expect(!janalai::Center(&f.bot,x,y,z),"native center map validation");}
     {Fixture f;float x,y,z;instance.right=20;instance.waves=1;f.a.y=1140;f.b.y=1160;f.c.y=1160;
      janalai::hatchlings={&f.a,&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"first wave holds south despite more northern live adds");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-8.559509f))<0.001f,"first wave holds south despite more northern live adds");
      janalai::hatchlings={&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1133,"clearing first wave cannot open north before second summon");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-8.559509f))<0.001f,"clearing first wave cannot open north before second summon");
      instance.waves=2;instance.left=20;janalai::hatchlings={&f.a,&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"second wave keeps northern point until living adds clear");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+8.559509f))<0.001f,"second wave keeps northern point until living adds clear");
      janalai::hatchlings={&f.a,&f.b};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&y==1167,"living side counts do not change second-wave receiving point");}
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+8.559509f))<0.001f,"living side counts do not change second-wave receiving point");}
     {Fixture f;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"collector-held damage target admitted");
-     f.a.victim=&f.main;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"main tank cannot stand in for collector");
+     f.a.victim=&f.main;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"short aggro loss preserves positive collector threat admission");
+     f.a.threat=0;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"main tank cannot stand in for missing collector threat");
      f.a.victim=&f.collector;f.a.threat=0;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"victim alone is not positive collector threat");
      f.bot.tank=true;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"tank threat generation is never collection-blocked");
      f.bot.tank=false;f.a.entry=23818;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"hatcher targeting unchanged");
@@ -398,7 +419,7 @@ int main()
     {Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();
      expect(janalai::NeedsFrostTrapPlacement(&f.control),"safe preplacement planned with no hatchlings");
      expect(!janalai::TryAreaSlow(&f.control,janalai::hatchlings),"do not preplace at remote seat");
-     f.bot.x=-34;f.bot.y=1133;f.bot.z=19;
+     janalai::HunterPoint(&f.bot,f.bot.x,f.bot.y,f.bot.z);
      expect(janalai::TryAreaSlow(&f.control,janalai::hatchlings)&&f.control.lastSpell==13809,"preplace native trap at receiving point");
      f.bot.gameObject=true;expect(!janalai::NeedsFrostTrapPlacement(&f.control),"existing own trap avoids duplicate journey");
      f.bot.gameObject=false;janalai::hatchlings={&f.a};
@@ -427,14 +448,16 @@ def main():
     tick = extract(fsm, '    static bool TickInner(')
     actions = extract(tick, 'if (janalai::ActiveInstance(bot))')
     ordered = [tick.index(marker) for marker in (
-        'if (TickSurvival(ai))', 'if (TickEmergencySkills(ai, m, bot))', actions,
-        'ai::encounterposition::TickMechanic(ai)', 'if (waitingForThreat)', 'TickTankFsm(ai, m, ts)')]
+        'if (TickEmergencySkills(ai, m, bot))', actions,
+        'TickPosition(ai, m, PositionPhase::Mechanic', 'if (waitingForThreat)', 'TickTankFsm(ai, m, ts)')]
     if ordered != sorted(ordered) or tick.count('janalai::TryPickup(') != 0 or tick.count('janalai::TryAreaSlow(') != 1:
-        raise AssertionError('Janalai slow must run once after survival/emergency; pickup belongs to the outer survival update')
-    update = extract(player_ai, 'void PlayerbotAI::UpdateAI(')
+        raise AssertionError('Janalai slow must run once after emergency skills; pickup belongs to the outer survival update')
+    if 'TickSurvival(ai)' in tick:
+        raise AssertionError('Survival is executed once in PlayerbotAI::UpdateAI, not again inside TickInner')
+    update = extract(player_ai, 'void ai::dpsfsm::Update(')
     pickup_at = update.index('ai::janalai::TryPickup(')
-    if not (update.index('dpsfsm::TickSurvival(this)') < pickup_at
-            < update.index('&& ai::encounterposition::SlotMayInterruptCast(this)')):
+    if not (update.index('dpsfsm::TickSurvival(ai)') < pickup_at
+            < update.index('ai->UpdateCombatFollow()')):
         raise AssertionError('Outer pickup must follow survival and precede ordinary slot correction')
     if update.count('ai::janalai::TryPickup(') != 1:
         raise AssertionError('Outer pickup must have one production entry')
@@ -443,7 +466,9 @@ def main():
         raise AssertionError('Do not leave the Janalai actions in the bypassed legacy scheduler')
     position_branch = extract(extract(positioning, '            inline bool ZulAmanSlot('), 'if (dragonhawk)\n')
     generated = STUBS.replace('// TACTICS', '\n'.join(extract(tactics, name) for name in
-        ('    inline bool Center(', '    inline bool PickupPoint(', '    inline bool DamageTargetCollected(', '    inline bool TryPickup(')))
+        ('    inline bool Center(', '    inline bool SecondFormation(', '    inline bool PickupPoint(',
+         '    inline bool HunterPoint(', '    inline bool AtPickupPoint(', '    inline bool CollectorRecovering(',
+         '    inline bool IsPackCaster(', '    inline bool DamageTargetCollected(', '    inline bool TryPickup(')))
     generated = generated.replace('// SLOWS', '\n'.join(extract(slows, name) for name in
         ('    inline bool NeedsFrostTrapPlacement(', '    inline unsigned CountUnslowed(', '    inline bool TryFrostTrap(')))
     generated = generated.replace('// AREA_SLOW', extract(slows, '    inline bool TryAreaSlow('))
@@ -452,8 +477,10 @@ def main():
     declarations = generated[generated.index('namespace encounteradds'):]
     generated = generated[:split] + declarations + generated[split:generated.index('namespace encounteradds')]
     generated = generated.replace('// SEEDS', '\n'.join(extract(fsm, name) for name in
-        ('    static Creature* JanalaiSeedTarget(', '    static bool TryJanalaiSeed(')))
-    generated = generated.replace('// SHARED_AOE', extract(fsm, '    static bool TryEncounterAddAoe(')) + CASES
+        ('    static bool JanalaiDamageReady(', '    static bool JanalaiSeedPreferred(',
+         '    static Creature* JanalaiSeedTarget(', '    static bool TryJanalaiSeed(')))
+    generated = generated.replace('// SHARED_AOE', extract(fsm, '    static bool TryAreaRotation(')
+                                  + '\n' + extract(fsm, '    static bool TryEncounterAddAoe(')) + CASES
     generated = generated.replace('// THREAT_TIER', extract(priority, 'int PossibleAttackTargetsValue::ThreatTier('))
     generated = generated.replace('// FSM_JANALAI_ACTIONS', actions)
     generated = generated.replace('// POSITION_JANALAI_BRANCH', position_branch)
