@@ -111,6 +111,7 @@ struct PathFinder {
     int getPathType(){return pathType;}auto const& getPath(){return path;}
 };
 namespace kargath {bool Active(Player*){return false;}std::optional<int> OccupiedBounds(Player*){return arena?std::optional<int>{}:1;}}
+namespace akilzon {bool GauntletTankAdvance(Player*){return false;}}
 namespace bossarena {bool Inside(int,float,float){return arena;}}
 namespace ai {namespace pullback {
 struct Point {float x=0,y=0,z=0;};
@@ -200,8 +201,24 @@ int main(){
     check("partial path stays rejected",!solve()&&stats.navigation==4);
     reset();selected=&target;pathType=PATHFIND_SHORTCUT;
     check("admitted approach still rejects shortcut paths",!solve()&&stats.navigation==4);
+    reset();bot.combat=false;
+    std::vector<ai::pullback::Point> checked;
+    check("idle caster receives a real checked route",ai::pullback::MoveAllowed(&bot,20,5,0,&checked)
+        &&checked.size()==2&&checked.back().x==20&&checked.back().y==5&&stats.navigation==1);
+    reset();navigation=false;checked={{99,99,99}};
+    check("idle caster cannot accept failed navigation",!ai::pullback::MoveAllowed(&bot,20,5,0,&checked)
+        &&checked.empty()&&stats.navigation==1);
+    reset();liveHazard=false;
+    check("idle caster route still respects live hazards",!ai::pullback::MoveAllowed(&bot,20,5,0,&checked)
+        &&checked.empty()&&stats.navigation==1);
+    reset();navigation=false;
+    check("boolean-only idle movement retains its existing shortcut",ai::pullback::MoveAllowed(&bot,20,5,0)
+        &&stats.navigation==0);
+    reset();visible=[](float x,float,float){return x>1;};
+    check("idle caster can reach its actual nearby casting position",solve()&&stats.navigation==1);
+    bot.combat=true;
     reset();sPlayerbotAIConfig.combatMoveSafetyEnabled=false;
-    check("safety early allow without checked route is rejected",!solve()&&stats.navigation==0);
+    check("requested cast route is still calculated when combat safety is disabled",solve()&&stats.navigation==1);
     reset();endpointOffset=1;
     check("path endpoint outside half-yard tolerance is rejected",!solve()&&stats.navigation==4);
     reset();endpointOffset=.25f;visible=[](float x,float,float){return std::abs(x-1.5f)<.01f;};
