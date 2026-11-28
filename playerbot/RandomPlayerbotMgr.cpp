@@ -1,6 +1,7 @@
 #include "Config/Config.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/Event.h"
 #include <cstdlib>
 #include "strategy/actions/ChangeTalentsAction.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -4160,8 +4161,9 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* handler, cha
     return true;
 }
 
-void RandomPlayerbotMgr::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, std::string channelName, Team team, uint32 lang)
+void RandomPlayerbotMgr::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, std::string channelName, Team team, uint32 lang, uint64 commandId, uint32 commandPart)
 {
+    if (!commandId) commandId = ai::Event::NextCommandId();
     ForEachPlayerbot([&](Player* bot)
     {
         if (type == CHAT_MSG_SAY)
@@ -4202,7 +4204,7 @@ void RandomPlayerbotMgr::HandleCommand(uint32 type, const std::string& text, Pla
             }
         }
 
-        bot->GetPlayerbotAI()->HandleCommand(type, text, fromPlayer, lang);
+        bot->GetPlayerbotAI()->HandleCommand(type, text, fromPlayer, lang, commandId, commandPart);
     });
 }
 

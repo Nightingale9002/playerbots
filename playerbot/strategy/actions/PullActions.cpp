@@ -45,6 +45,8 @@ namespace
         Player* bot = ai->GetBot();
         if (!bot->IsWithinLOSInMap(target, true))
             return true;
+        if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push)
+            return !bot->CanReachWithMeleeAttack(target);
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
 
@@ -81,10 +83,11 @@ bool ReachPullAction::Execute(Event& event)
     if (pull && !pull->RefreshManualPullOpener()) return false;
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target) return false;
-    float maximum = pull->GetRange();
+    bool const push = pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
+    float maximum = push ? 0.0f : pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
     bool const explicitOpening = pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic;
-    bool const spellRange = !pull->IsCloseBossPull()
+    bool const spellRange = !push && !pull->IsCloseBossPull()
         && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum, target) && spellMaximum > 0.0f;
     if (spellRange) maximum = spellMaximum;
     // Pull with the ranged opening, even when the puller is a melee tank.
@@ -128,7 +131,20 @@ bool ReachPullAction::Execute(Event& event)
         }
         return trace("movement-disabled", false);
     }
-    if (!bot->IsWithinLOSInMap(target, true))
+    // A gap closer can shorten the approach, but its range, cooldown or form
+    // must never become a prerequisite for walking into melee.
+    if (push && (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_DRUID))
+    {
+        std::string const spell = pull->GetSpellName();
+        if (ai->CanCastSpell(spell, target, 0) && ai->CastSpell(spell, target))
+        {
+            if (pull->HasPendingManualPull() && !bot->movespline->Finalized())
+                pull->SetManualPullMovement(bot->movespline->GetId());
+            pull->RecordPlayerPullbackPath();
+            return true;
+        }
+    }
+    if (!push && !bot->IsWithinLOSInMap(target, true))
     {
         float x = 0.0f, y = 0.0f, z = 0.0f;
         char const* failure = nullptr;
@@ -151,7 +167,7 @@ bool ReachPullAction::Execute(Event& event)
     }
     // 核心追击的 offset 是"目标战斗触及 + offset"：要停在起手距离，得先减掉触及。
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
-    float const chaseGap = std::max(0.0f, aim - target->GetCombatReach());
+    float const chaseGap = push ? 0.0f : std::max(0.0f, aim - target->GetCombatReach());
     uint32 const oldSpline = bot->movespline->GetId();
     // Chase expects an angle relative to the target's orientation. Zero keeps
     // the current approach side; a world bearing can select the far side of a
@@ -234,14 +250,7 @@ namespace
     {
         Player* bot = ai->GetBot();
         if (!requester || !bot->GetGroup()) return;
-        Player* holder = nullptr;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* tank = ref->getSource();
-            if (tank != bot && tanksplit::UsableTank(tank) && tank->IsInMap(bot)
-                && bot->GetDistance(tank) <= tanksplit::kPeerRange)
-            { holder = tank; break; }
-        }
+        Player* holder = bot;
         tanksplit::PullPlan plan;
         plan.puller = bot->GetObjectGuid();
         if (holder) plan.holder = holder->GetObjectGuid();
@@ -272,13 +281,14 @@ bool PullRequestAction::Execute(Event& event)
     Unit* target = GetTarget(event);
     if (manualTank && target && !event.getPullAssignee())
     {
-        auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull");
+        auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull",
+            event.getCommandId(), event.getCommandPart());
+        if (!assignment.fresh) return true;
         if (!assignment.tank)
         {
-            ai->TellPlayerNoFacing(requester, "坦克正在执行拉怪，请等接住怪后再下令。");
+            ai->TellPlayerNoFacing(requester, "命令未执行，请检查目标和坦克状态。");
             return false;
         }
-        if (!assignment.fresh) return true; // Other deliveries of this same party order.
         event.SetPullAssignment(assignment.tank->GetObjectGuid(), target->GetObjectGuid());
         if (assignment.tank != bot)
             return assignment.tank->GetPlayerbotAI()->DoSpecificAction(
@@ -367,10 +377,9 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    bool const combatCarry = manualTank && (push || ranged) && IsTankCombatPickup(ai);
-    // Explicit combat carry uses the command range, rather than autonomous target
-    // admission. Keep the underlying hostility, attackability and target policies.
-    bool const validTarget = combatCarry
+    bool const manualOpening = manualTank && (push || ranged);
+    // Explicit commands use the same attack admission before and during combat.
+    bool const validTarget = manualOpening
         ? PossibleTargetsValue::IsValid(target, bot, false, true)
             && AttackersValue::IsValid(target, bot, nullptr, false, false)
             && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false)
@@ -380,17 +389,6 @@ bool PullRequestAction::Execute(Event& event)
         if (manual) reply("未执行：目标不满足可攻击条件，无法拉怪。");
         else ai->TellPlayerNoFacing(requester, "目标不满足可攻击条件，无法拉怪。");
         return false;
-    }
-
-    if (combatCarry && push)
-    {
-        PullEndAction end(ai);
-        end.Execute(event);
-        bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
-        response.keepManualTarget = accepted;
-        reply(accepted ? "我把手里的怪带过去。"
-            : "现在无法带怪过去，请检查坦克和目标是否还在队伍附近。");
-        return accepted;
     }
 
     if (manualTank)
@@ -405,7 +403,7 @@ bool PullRequestAction::Execute(Event& event)
         strategy->AllowManualPull(target, requester, push ? OpeningMode::Push
             : ranged ? OpeningMode::Ranged : OpeningMode::Automatic);
         response.strategy = strategy;
-        if (push || ranged)
+        if (ranged)
         {
             float range = 0.0f;
             if (!ai->GetSpellRange(strategy->GetSpellName(), &range, nullptr, target) || range <= 0.0f)
@@ -520,7 +518,7 @@ bool PullRequestAction::Execute(Event& event)
     response.keepManualTarget = true;
     // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
     ai::StopFoodDrink(bot);
-    reply(manualTank && NeedsPullPosition(ai, strategy, target)
+    reply(push ? "我走到目标身边，近战接怪。" : manualTank && NeedsPullPosition(ai, strategy, target)
         ? "我先靠近一点，到位后远程开怪。"
         : "收到，我来开怪。");
     bot->GetMotionMaster()->Clear(false);
@@ -529,6 +527,12 @@ bool PullRequestAction::Execute(Event& event)
 
     // Force change combat state to have a faster reaction time
     ai->OnCombatStarted();
+    if (manualOpening)
+    {
+        ai->WakeForManualCommand();
+        PullAction opening(ai);
+        (void)opening.Execute(event);
+    }
 
     return true;
 }
@@ -586,7 +590,7 @@ bool PullStartAction::Execute(Event& event)
             else
             {
                 result = ai->DoSpecificAction(strategy->GetPreActionName(), event, true);
-                if (result && strategy->GetOpeningMode() != PullStrategy::OpeningMode::Push)
+                if (result && strategy->GetOpeningMode() == PullStrategy::OpeningMode::Automatic)
                     SetDuration(3000);
             }
 
@@ -646,6 +650,9 @@ bool PullAction::Execute(Event& event)
             ReachPullAction reach(ai);
             return reach.Execute(event);
         }
+        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
+            && !bot->GetMotionMaster()->CanChangeMovement())
+            return false;
 
         if (bot->IsMoving())
         {
@@ -653,14 +660,18 @@ bool PullAction::Execute(Event& event)
             if (bot->IsMoving())
                 return false;
         }
-        std::string const spell = strategy->GetSpellName();
-        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push && bot->getClass() == CLASS_DRUID)
+        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push)
         {
-            uint32 const id = context->GetValue<uint32>("spell id", spell)->Get();
-            SpellEntry const* charge = sServerFacade.LookupSpellInfo(id);
-            if (charge && bot->GetPower(POWER_RAGE) < Spell::CalculatePowerCost(charge, bot))
-                return ai->CanCastSpell("enrage", bot, 0) && ai->CastSpell("enrage", bot);
+            AttackAction attack(ai, "push melee");
+            if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target))
+                return false;
+            strategy->RequestPull(target);
+            strategy->OnPullStarted();
+            PullEndAction end(ai);
+            end.Execute(event);
+            return true;
         }
+        std::string const spell = strategy->GetSpellName();
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
         if (!bot->HasInArc(target))

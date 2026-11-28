@@ -140,6 +140,10 @@ struct PathFinder {
 namespace kargath { struct Bounds {}; bool occupied=false;
 std::optional<Bounds> OccupiedBounds(Player*) { return occupied ? std::optional<Bounds>(Bounds{}) : std::nullopt; }
 bool Active(Player*) { return false; } }
+namespace akilzon {
+bool GauntletTankAdvance(Player*) { return false; }
+bool GauntletRangedPosition(Player*) { return false; }
+}
 namespace bossarena { bool Inside(kargath::Bounds const&,float,float) { return ai::pullback::arenaSafe; } }
 namespace ai::pullback {
 struct State { std::vector<Obstacle> obstacles; bool scanned=true,routesKnown=true; } cached;
@@ -195,7 +199,8 @@ int main() {
     check("automatic request waits for preparation",!RequestGate(&ai,&pull,&target));
     check("automatic execution waits for preparation",!CanExecutePreparedPull(&ai,&target));
     pull.openingMode=PullStrategy::OpeningMode::Ranged;
-    check("ranged start delay retains existing behavior",StartDelay(&pull,true)==3000);
+    check("manual ranged preparation has no fixed three second delay",StartDelay(&pull,true)==100);
+    check("failed manual ranged preparation has no fixed delay",StartDelay(&pull,false)==100);
     check("manual ranged pull retains fast request",RequestGate(&ai,&pull,&target));
     check("manual ranged pull retains fast execution",CanExecutePreparedPull(&ai,&target));
     pull.openingMode=PullStrategy::OpeningMode::Automatic; pull.closeBoss=true;

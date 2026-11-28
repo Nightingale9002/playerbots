@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/Event.h"
 #include "playerbot/PlayerbotAIConfig.h"
 // [2026-10-18] `.bot route` 要切 DungeonRoute 的运行时开关
 #include "playerbot/DungeonRoute.h"
@@ -1161,8 +1162,9 @@ void PlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     CheckTellErrors(elapsed);
 }
 
-void PlayerbotMgr::HandleCommand(uint32 type, const std::string& text, uint32 lang)
+void PlayerbotMgr::HandleCommand(uint32 type, const std::string& text, uint32 lang, uint64 commandId, uint32 commandPart)
 {
+    if (!commandId) commandId = ai::Event::NextCommandId();
     Player *master = GetMaster();
     if (!master)
         return;
@@ -1176,7 +1178,7 @@ void PlayerbotMgr::HandleCommand(uint32 type, const std::string& text, uint32 la
         split(commands, text, sPlayerbotAIConfig.commandSeparator.c_str());
         for (std::vector<std::string>::iterator i = commands.begin(); i != commands.end(); ++i)
         {
-            HandleCommand(type, *i,lang);
+            HandleCommand(type, *i, lang, commandId, uint32(i - commands.begin()) + 1);
         }
         return;
     }
@@ -1191,7 +1193,7 @@ void PlayerbotMgr::HandleCommand(uint32 type, const std::string& text, uint32 la
             if (bot->GetMapId() != master->GetMapId() || sServerFacade.GetDistance2d(bot, master) > 300)
                return;
 
-        bot->GetPlayerbotAI()->HandleCommand(type, text, *master, lang);
+        bot->GetPlayerbotAI()->HandleCommand(type, text, *master, lang, commandId, commandPart);
     });
 
     sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot)
@@ -1205,7 +1207,7 @@ void PlayerbotMgr::HandleCommand(uint32 type, const std::string& text, uint32 la
                return;
 
         if (bot->GetPlayerbotAI()->GetMaster() == master)
-            bot->GetPlayerbotAI()->HandleCommand(type, text, *master, lang);
+            bot->GetPlayerbotAI()->HandleCommand(type, text, *master, lang, commandId, commandPart);
     });
 }
 

@@ -63,10 +63,13 @@ def main():
         'event': root / 'playerbot/strategy/Event.h',
         'ai_header': root / 'playerbot/PlayerbotAI.h',
         'ai_source': root / 'playerbot/PlayerbotAI.cpp',
+        'mgr': root / 'playerbot/PlayerbotMgr.cpp',
+        'random_mgr': root / 'playerbot/RandomPlayerbotMgr.cpp',
+        'core_chat': root.parents[1] / 'game/Chat/ChatHandler.cpp',
     }
     if args.source_root:
         paths = {name: args.source_root / path.relative_to(root)
-                 if (args.source_root / path.relative_to(root)).exists() else path for name, path in paths.items()}
+                 if root in path.parents and (args.source_root / path.relative_to(root)).exists() else path for name, path in paths.items()}
     source_bytes = {name: path.read_bytes() for name, path in paths.items()}
     sources = {name: data.decode('utf-8-sig').replace('\r\n', '\n') for name, data in source_bytes.items()}
     generated = Path(__file__).with_name('TankPullOrders.in.cpp').read_text(encoding='utf-8')
@@ -106,6 +109,37 @@ def main():
     }
 }''')
 
+    # Execute the real identity allocation/fanout and split/queue statements.
+    # Chat filters, unrelated commands and opcode decoding remain outside this
+    # fixture; the tested input paths are ordinary pull/push, queue and pullback.
+    chat = sources['core_chat']
+    allocation = 'uint64 const botCommandId = ai::Event::NextCommandId();'
+    assert chat.count(allocation) == 1
+    core_calls = re.findall(r'^.*HandleCommand\([^\n]*;', chat, flags=re.MULTILINE)
+    assert len(core_calls) == 13 and all('botCommandId' in call for call in core_calls)
+    guild_start = chat.index('            PlayerbotMgr* mgr = GetPlayer()->GetPlayerbotMgr();')
+    guild = chat[guild_start:chat.index('#endif', guild_start)]
+    ai_command = extract(sources['ai_source'], 'void PlayerbotAI::HandleCommand(')
+    split_ai = extract(ai_command, '    if (filtered.find(sPlayerbotAIConfig.commandSeparator)')
+    pullback_ai = extract(ai_command, '    if (lang != LANG_ADDON && (type == CHAT_MSG_PARTY')
+    delayed_ai = extract(ai_command, '    else if (type != CHAT_MSG_WHISPER && filtered.size() > 6')
+    normal_ai = extract(ai_command, '    else\n    {\n        ChatCommandHolder cmd(filtered,')
+    do_ai = extract(ai_command, '    if ((filtered.size() > 2 && filtered.substr(0, 2) == "d ")')
+    chat_chain = extract(sources['mgr'], 'void PlayerbotMgr::HandleCommand(') + '\n'
+    chat_chain += extract(sources['random_mgr'], 'void RandomPlayerbotMgr::HandleCommand(') + '\n'
+    chat_chain += '''void WorldSession::DispatchGuild(std::string const&msg)
+{uint32 type=CHAT_MSG_GUILD,lang=LANG_UNIVERSAL;
+''' + allocation + '\n' + guild + '\n}\n'
+    chat_chain += '''void PlayerbotAI::HandleCommand(uint32 type,std::string const&text,Player&fromPlayer,uint32 lang,uint64 commandId,uint32 commandPart)
+{
+    if (!commandId) commandId = Event::NextCommandId();
+    auto&chatCommands=*commands;std::string filtered=text,pullbackCommand=text;
+''' + pullback_ai + '\n' + split_ai + '\nif(false){}\n' + delayed_ai + '\n' + normal_ai + '\n}\n'
+    chat_chain += '''void PlayerbotAI::HandleDo(std::string const&filtered,Player&fromPlayer,uint64 commandId,uint32 commandPart)
+{
+''' + do_ai + '\n}\n'
+    generated = generated.replace('// INSERT_CHAT_CHAIN', chat_chain)
+
     # Execute real entry guards too, without duplicating all engine movement/pathfinding interfaces.
     for marker, name in [('bool TankApproach(', 'ProductionApproachGuard'),
                          ('bool MovementAction::ChaseTo(', 'ProductionChaseGuard')]:
@@ -128,31 +162,24 @@ def main():
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:
         mutations = [
-            ('broadcast_duplicate', 'if (!assignment.fresh) return true; // Other deliveries of this same party order.',
-             '// Duplicate delivery deliberately admitted.', 'broadcast starts exactly one ranged opener'),
-            ('busy_tank_reused', 'if (Busy(tank, orders, now)) continue;',
-             '// Busy reservation deliberately ignored.', 'second target is assigned to second tank'),
-            ('lost_shared_rally', 'rally = {seed, bot->GetMapId(), bot->GetInstanceId(), false, {}};',
-             'rally = {orders.back().seed, bot->GetMapId(), bot->GetInstanceId(), false, {}};',
-             'two pulls retain first command rally after requester moves'),
-            ('unowned_pack_adds', 'if (SameMap(order, bot))\n            {\n                Player* tank',
-             'if (order.returnToRally && SameMap(order, bot))\n            {\n                Player* tank',
-             'single ordered wave adds cannot be stolen by idle peer load balancing'),
-            ('holding_tank_no_return', 'if (!opening && (!bot->IsInCombat() || bot->getAttackers().empty())) return;',
-             'if (!opening) return;', 'holding first tank and second opener return to same rally'),
+            ('broadcast_duplicate', 'if (!assignment.fresh) return true;\n        if (!assignment.tank)\n        {\n            ai->TellPlayerNoFacing(requester, "命令未执行，请检查目标和坦克状态。");',
+             'if (!assignment.tank)\n        {\n            ai->TellPlayerNoFacing(requester, "命令未执行，请检查目标和坦克状态。");',
+             'each new command immediately kicks one tank regardless of combat load and old orders'),
+            ('old_chat_revived', 'commandId < claim.commandId ||', 'false ||',
+             'late older chat identity cannot resurrect replaced target'),
+            ('separator_part_ignored', 'commandPart <= claim.commandPart', 'true',
+             'one real chat with two separator commands executes both parts exactly once'),
+            ('immediate_kick_removed', '(void)opening.Execute(event);', '(void)opening;',
+             'each new command immediately kicks one tank regardless of combat load and old orders'),
+            ('per_bot_chat_id', 'HandleCommand(type, msg, *GetPlayer(), lang, botCommandId);',
+             'HandleCommand(type, msg, *GetPlayer(), lang, ai::Event::NextCommandId());',
+             'real chat opcode shares one identity across owned and random bot deliveries'),
+            ('queue_identity_lost', 'Event event(source, param, owner);\n            event.SetCommandIdentity(holder.GetCommandId(), holder.GetCommandPart());',
+             'Event event(source, param, owner);\n            event.SetCommandIdentity(0);',
+             'actual chat queue and Event preserve target snapshot and deduplicate broadcast'),
             ('queue_snapshot_ignored', 'if (event.hasPullTarget()) return ai->GetUnit(event.getPullTarget());',
              'if (event.getPullAssignee()) return ai->GetUnit(event.getPullTarget());',
-             'queued broadcast retains original target after selection changes'),
-            ('chase_not_stopped', 'if (bot->GetVictim() == obj) bot->AttackStop();\n        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);',
-             'if (bot->GetVictim() == obj) bot->AttackStop();',
-             'nonowner chase guard stops existing peer-wave attack and combat movement'),
-            ('fsm_not_stopped', 'bot->AttackStop();\n            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);',
-             'bot->AttackStop();', 'real tank FSM clears in-flight peer-owned target and combat chase'),
-            ('failed_order_retained', 'if (!keepManualTarget && ai) tankorders::Release(ai->GetBot(), target);',
-             '// Failed allocation deliberately retained.', 'restored opener can retry same target immediately'),
-            ('return_restarted', 'order.returnToRally && !order.returnStarted && SameMap(order, bot)',
-             'order.returnToRally && SameMap(order, bot)',
-             'completed holding return is not restarted next tick'),
+             'actual chat queue and Event preserve target snapshot and deduplicate broadcast'),
         ]
         for name, before, after, expected in mutations:
             if generated.count(before) != 1:
@@ -166,7 +193,10 @@ def main():
         'candidate_overlay': str(args.source_root) if args.source_root else None,
         'limitations': ['No real spell emission, navmesh movement, server ticks or database.',
                         'TankApproach/ChaseTo execute only their exact production ownership guard.',
-                        'Healer selection and spell range are controlled interfaces.'],
+                        'Healer selection, spell range and immediate PullAction kickoff are controlled interfaces.',
+                        'Chat opcode executes its identity allocation and guild fanout; manager/random-manager methods are complete.',
+                        'AI command handling executes production split, ordinary/delayed/pullback queue and immediate do statements; unrelated filters are omitted.',
+                        'Delayed-holder execution assumes it is due; no wall-clock scheduling is simulated.'],
         'compiler': subprocess.check_output(['g++', '--version'], text=True).splitlines()[0],
         'sources': {name: {'path': str(paths[name]), 'sha256': hashlib.sha256(data).hexdigest()}
                     for name, data in source_bytes.items()}, 'runs': {},

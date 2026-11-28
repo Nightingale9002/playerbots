@@ -401,7 +401,7 @@ private:
 class ChatCommandHolder
 {
 public:
-    ChatCommandHolder(std::string command, Player* owner = NULL, uint32 type = CHAT_MSG_WHISPER, time_t time = 0) : command(command), owner(owner), type(type), time(time), pullTarget(owner ? owner->GetSelectionGuid() : ObjectGuid()) {}
+    ChatCommandHolder(std::string command, Player* owner = NULL, uint32 type = CHAT_MSG_WHISPER, time_t time = 0, uint64 commandId = 0, uint32 commandPart = 0) : command(command), owner(owner), type(type), time(time), pullTarget(owner ? owner->GetSelectionGuid() : ObjectGuid()), commandId(commandId), commandPart(commandPart) {}
     ChatCommandHolder(ChatCommandHolder const& other)
     {
         this->command = other.command;
@@ -409,6 +409,8 @@ public:
         this->type = other.type;
         this->time = other.time;
         this->pullTarget = other.pullTarget;
+        this->commandId = other.commandId;
+        this->commandPart = other.commandPart;
     }
 
 public:
@@ -417,6 +419,8 @@ public:
     uint32 GetType() { return type; }
     time_t GetTime() { return time; }
     ObjectGuid GetPullTarget() const { return pullTarget; }
+    uint64 GetCommandId() const { return commandId; }
+    uint32 GetCommandPart() const { return commandPart; }
 
 private:
     std::string command;
@@ -424,6 +428,8 @@ private:
     uint32 type;
     time_t time;
     ObjectGuid pullTarget;
+    uint64 commandId;
+    uint32 commandPart;
 };
 
 class PlayerbotAI : public PlayerbotAIBase
@@ -488,7 +494,8 @@ public:
     std::string GetDefaultMovementStrategy();
     void EnsureDefaultMovementStrategy(Player* requester = nullptr);
 	std::string HandleRemoteCommand(std::string command);
-    void HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang = LANG_UNIVERSAL);
+    void HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang = LANG_UNIVERSAL, uint64 commandId = 0, uint32 commandPart = 0);
+    void WakeForManualCommand() { ResetAIInternalUpdateDelay(); }
     void QueueChatResponse(uint32 msgType, ObjectGuid guid1, ObjectGuid guid2, std::string message, std::string chanName, std::string name, bool noDelay = false);
 	void HandleBotOutgoingPacket(const WorldPacket& packet);
     void HandleMasterIncomingPacket(const WorldPacket& packet);

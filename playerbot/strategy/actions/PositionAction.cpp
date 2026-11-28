@@ -59,13 +59,13 @@ bool PositionAction::Execute(Event& event)
         if ((immediate || action == "go") && !event.getPullAssignee())
         {
             auto const assignment = tankorders::Assign(bot, requester, commandTarget,
-                immediate ? "pullback" : "pullback go", true);
+                immediate ? "pullback" : "pullback go", event.getCommandId(), event.getCommandPart(), true);
+            if (!assignment.fresh) return true;
             if (!assignment.tank)
             {
-                ai->TellPlayer(requester, "坦克正在执行其他拉怪，接住怪后才能接下一条命令。");
+                ai->TellPlayer(requester, "命令未执行，请检查目标和坦克状态。");
                 return false;
             }
-            if (!assignment.fresh) return true;
             event.SetPullAssignment(assignment.tank->GetObjectGuid(), commandTarget);
             if (assignment.tank != bot)
             {
@@ -275,8 +275,7 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
     PullStrategy* pull = PullStrategy::Get(ai);
     if (pull && pull->IsPlayerPullback()) { tankorders::MarkReturning(bot); return; }
     bool const opening = pull && pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged && pull->GetTarget();
-    // A tank that already finished opening still brings its existing pack to
-    // the shared point when the other tank receives a separate pull order.
+    // Only this tank's explicit pullback order can request a return.
     if (!opening && (!bot->IsInCombat() || bot->getAttackers().empty())) return;
     auto const rally = tankorders::GetRally(bot);
     Player* requester = tankorders::Requester(bot);

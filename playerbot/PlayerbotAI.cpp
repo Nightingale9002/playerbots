@@ -2155,6 +2155,7 @@ void PlayerbotAI::HandleCommands()
             ai::PositionAction action(this);
             Event event("position", command == "pullback" ? "pullback" : command.substr(9), owner);
             event.SetPullTarget(holder.GetPullTarget());
+            event.SetCommandIdentity(holder.GetCommandId(), holder.GetCommandPart());
             action.Execute(event);
         }
         else if (command.compare(0, 12, "party table ") == 0)
@@ -2189,16 +2190,6 @@ void PlayerbotAI::HandleCommands()
             || command == "push" || command.compare(0, 5, "push ") == 0)
         {
             std::string const verb = command.substr(0, 4);
-            if (!bot->IsAlive() || bot->IsStunned())
-            {
-                if (owner && owner->isRealPlayer() && IsTank(bot))
-                    TellPlayerNoFacing(owner, "[" + verb + "] " + (!bot->IsAlive()
-                        ? "未执行：我已死亡，复活后请重新下令。"
-                        : "未执行：我正处于昏迷状态，恢复后请重新下令。"),
-                        PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-                chatCommands.pop();
-                continue;
-            }
             // Handle an explicit pull on the owning thread, without waiting
             // for another reaction scan and its find/start round trip.
             std::string const marked = verb + " rti";
@@ -2206,6 +2197,7 @@ void PlayerbotAI::HandleCommands()
             std::string const source = rti ? marked : verb;
             std::string const param = command.size() > source.size() ? command.substr(source.size() + 1) : "";
             Event event(source, param, owner);
+            event.SetCommandIdentity(holder.GetCommandId(), holder.GetCommandPart());
             if (!rti) event.SetPullTarget(holder.GetPullTarget());
             DoSpecificAction(rti ? "pull rti target" : "pull my target", event, true);
         }
@@ -3204,8 +3196,9 @@ static bool ManualCooldownCommandCanQueue(PlayerbotAI* ai, Player* bot, Player* 
     return false;
 }
 
-void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang)
+void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang, uint64 commandId, uint32 commandPart)
 {
+    if (!commandId) commandId = Event::NextCommandId();
     std::string filtered = text;
     std::string pullbackCommand = text;
     trim(pullbackCommand);
@@ -3237,7 +3230,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && (GetMaster() == &fromPlayer || bot->GetGroup()->GetLeaderGuid() == fromPlayer.GetObjectGuid()))
         {
             // Starting a pull changes AI and movement state on the owning thread.
-            chatCommands.push(ChatCommandHolder("pullback", &fromPlayer, type));
+            chatCommands.push(ChatCommandHolder("pullback", &fromPlayer, type, 0, commandId, commandPart));
         }
         return;
     }
@@ -3342,7 +3335,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
         split(commands, filtered, sPlayerbotAIConfig.commandSeparator.c_str());
         for (std::vector<std::string>::iterator i = commands.begin(); i != commands.end(); ++i)
         {
-            HandleCommand(type, *i, fromPlayer, lang);
+            HandleCommand(type, *i, fromPlayer, lang, commandId, uint32(i - commands.begin()) + 1);
         }
         return;
     }
@@ -3422,12 +3415,14 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
     if ((filtered.size() > 2 && filtered.substr(0, 2) == "d ") || (filtered.size() > 3 && filtered.substr(0, 3) == "do "))
     {
         Event event("do", "", &fromPlayer);
+        event.SetCommandIdentity(commandId, commandPart);
         std::string action = filtered.substr(filtered.find(" ") + 1);
         DoSpecificAction(action, event);
     }
     if (ChatHelper::parseValue("command", filtered).substr(0, 3) == "do ")
     {
         Event event("do", "", &fromPlayer);
+        event.SetCommandIdentity(commandId, commandPart);
         std::string action = ChatHelper::parseValue("command", filtered);
         action = action.substr(3);
         DoSpecificAction(action, event);
@@ -3450,7 +3445,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
                 index++;
             }
         }
-        ChatCommandHolder cmd(remaining, &fromPlayer, type, time(0) + index);
+        ChatCommandHolder cmd(remaining, &fromPlayer, type, time(0) + index, commandId, commandPart);
         chatCommands.push(cmd);
     }
     else if (filtered == "reset")
@@ -3497,7 +3492,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
     }
     else
     {
-        ChatCommandHolder cmd(filtered, &fromPlayer, type);
+        ChatCommandHolder cmd(filtered, &fromPlayer, type, 0, commandId, commandPart);
         chatCommands.push(cmd);
     }
 }
@@ -10993,6 +10988,12 @@ bool PlayerbotAI::ShouldTankWaitForGroup()
 {
     if (!sPlayerbotAIConfig.tankWaitForGroupEnabled)
         return false;
+    if (PullStrategy* command = PullStrategy::Get(this))
+        if (command->HasPendingPlayerOpening())
+        {
+            tankWaitForGroupStart = tankWaitForGroupResumeAt = 0;
+            return false;
+        }
 
     // 战场/竞技场不适用（大团里总有人离得远，会变成集体发呆）
     if (bot->InBattleGround())

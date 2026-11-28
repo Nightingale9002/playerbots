@@ -42,11 +42,11 @@ def main():
     moves = '\n\n'.join(extract(movement, 'inline ' + name) for name in [
         'bool Available(', 'Unit* ThreatEnemy(', 'std::vector<ThreatSample> CollectThreat(',
         'bool ThreatSecured(', 'Progress Poll(', 'void Stop(', 'bool FinishEarlyForThreat(', 'bool Launch('])
-    condition = actions[actions.index('    bool const combatCarry ='):actions.index('    // Explicit combat carry')]
+    request = extract(actions, 'bool PullRequestAction::Execute(')
+    assert 'StartCombatPush' not in request and 'combatCarry' not in request
     fixture = Path(__file__).with_name('CombatCarryMovement.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_MOVEMENT', moves).replace('// INSERT_DPS', functions)
     generated = generated.replace('// INSERT_CLEAR', extract(pull, 'void PullStrategy::ClearManualPull('))
-    generated = generated.replace('// INSERT_COMMAND', condition + extract(actions, '    if (combatCarry)'))
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
     command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]

@@ -142,6 +142,8 @@ struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;
  bool IsRanged(Player*){return false;}float GetRange(char const*){return 30;}
  template<class... T>bool HasAnyAuraOf(T...){return seal;}
  bool CanCastSpell(char const*,Unit*,int,void*,bool){return true;}
+ bool CanCastSpell(std::string const&,Unit*,int){return canCast;}
+ bool CastSpell(std::string const&,Unit*){return canCast;}
  bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,SpellCastResult* result){*result=canCast?SPELL_CAST_OK:SPELL_FAILED_NOT_READY;return canCast;}
  template<class... T>void TellPlayerNoFacing(Player*,std::string const& text,T...){notices.push_back(text);}
  bool HasStrategy(char const*,int){return false;}Unit* GetUnit(ObjectGuid){return target;}

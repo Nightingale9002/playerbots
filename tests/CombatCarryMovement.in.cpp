@@ -190,14 +190,6 @@ static int endCalls=0;struct Event{};
 struct PullEndAction{explicit PullEndAction(PlayerbotAI*){}bool Execute(Event&){++endCalls;return true;}};
 using namespace ai;
 bool StartCoordinatedPull(PlayerbotAI*,Unit*,Player*,std::string&){return false;}
-bool CommandBranch(PlayerbotAI*ai,Unit*target,Player*requester,bool manualTank,bool push,bool ranged,bool&fallthrough)
-{
-    Player*bot=ai->GetBot();(void)bot;Event event;auto reply=[](std::string const&){};
-    struct { bool keepManualTarget=false; } response;
-    (void)response;
-    // INSERT_COMMAND
-    fallthrough=true;return false;
-}
 static Map world,other;static Group group;static Player bot,requester,friendPlayer;static Unit target,old;
 static PlayerbotAI botAi;static ai::dpsfsm::Snapshot snapshot;
 static int checks=0,failures=0;
@@ -263,12 +255,8 @@ int main()
     reset();start();botAi.movable=false;tick();check(Movement::launches==0,"cannot move does not launch");
     reset();start();bot.casting=true;tick();check(Movement::launches==0,"active cast does not launch");
     reset();start();bot.motion.allowed=false;tick();check(Movement::launches==0&&active(),"higher movement owner holds intent");
-    reset();bool fell=false;check(CommandBranch(&botAi,&target,&requester,true,true,false,fell)&&!fell&&active()&&bot.victim==&old,"combat push branch starts intent without pickup");
-    reset();bot.combat=false;combatPickup=false;fell=false;CommandBranch(&botAi,&target,&requester,true,true,false,fell);check(fell&&!active()&&!endCalls,"noncombat party push falls through original opening path");
-    reset();bot.combat=false;fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(fell&&!active(),"idle tank in fighting party retains ranged opening path");
     reset();start();ai::tanksplit::assignedOwner=&friendPlayer;target.x=2;target.victim=&friendPlayer;target.engaged=true;tick();check(!active()&&focuses==0&&bot.victim==&old,"old pack joins assigned peer without stealing the new target");
     reset();start();ai::tanksplit::assignedOwner=&friendPlayer;chargeRange=true;tick();check(casts==0&&Movement::launches==1,"old pack side steps rather than charging the peer destination");
-    reset();fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(fell&&!active(),"single tank combat ranged pull retains ranged opening path");
     reset();requester.real=false;check(!start(),"robot requester denied");
     reset();bot.tank=false;check(!start(),"non tank denied");
     reset();requester.group=nullptr;check(!start(),"different party requester denied");

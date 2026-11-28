@@ -77,19 +77,18 @@ namespace ai::tankorders
     inline bool ActiveReturn(std::vector<Order> const& orders, Player* bot)
     {
         return std::any_of(orders.begin(), orders.end(), [&](Order const& order)
-            { return order.returnToRally && SameMap(order, bot); });
+            { return order.owner == bot->GetObjectGuid() && order.returnToRally && SameMap(order, bot); });
     }
 
     // Called only while Mutex is held. GUIDs keep the registry independent of
     // player object lifetime, including groups whose members change maps.
-    inline void Prune(uint32 now)
+    inline void Prune(uint32 /*now*/)
     {
         for (auto group = Orders().begin(); group != Orders().end();)
         {
             auto& orders = group->second;
             orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
             {
-                if (WorldTimer::getMSTimeDiff(order.at, now) >= 45000) return true;
                 Player* owner = ObjectAccessor::FindPlayer(order.owner);
                 Player* requester = ObjectAccessor::FindPlayer(order.requester);
                 if (!InContext(owner, group->first, order.map, order.instance)
@@ -118,104 +117,83 @@ namespace ai::tankorders
         return {true, requester->GetPositionX(), requester->GetPositionY(), requester->GetPositionZ(), radius};
     }
 
-    inline bool Busy(Player* tank, std::vector<Order> const& orders, uint32 now)
+    struct Claim
     {
-        PullStrategy* pull = PullStrategy::Get(tank->GetPlayerbotAI());
-        auto const& state = dungeonroute::StateOf(tank);
-        return (pull && (pull->HasPendingManualPull() || pull->IsPlayerPullback()
-                || (pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic && pull->HasTarget())))
-            || state.combatPushTarget || state.manualPullbackUntil
-            || std::any_of(orders.begin(), orders.end(), [&](Order const& order)
-                { return order.owner == tank->GetObjectGuid() && WorldTimer::getMSTimeDiff(order.at, now) < 500; });
-    }
+        uint64 commandId = 0;
+        uint32 commandPart = 0;
+        ObjectGuid owner;
+    };
 
-    inline unsigned HeldCount(Player* tank)
+    inline std::map<uint32, std::map<ObjectGuid, Claim>>& Claims()
     {
-        unsigned held = 0;
-        for (Unit* mob : tank->getAttackers())
-            if (mob && mob->IsAlive() && mob->IsInWorld() && mob->IsInMap(tank) && mob->GetVictim() == tank)
-                ++held;
-        return held;
+        static std::map<uint32, std::map<ObjectGuid, Claim>> claims;
+        return claims;
     }
 
     inline Assignment Assign(Player* bot, Player* requester, ObjectGuid target,
-        std::string const& kind, bool returnToRally = false)
+        std::string const& kind, uint64 commandId, uint32 commandPart = 0, bool returnToRally = false)
     {
         if (!bot || !bot->GetGroup() || !bot->IsInWorld() || !bot->FindMap()
             || !InContext(requester, bot->GetGroup()->GetId(), bot->GetMapId(), bot->GetInstanceId())) return {};
         uint32 const groupId = bot->GetGroup()->GetId(), now = WorldTimer::getMSTime();
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(now);
-        auto& orders = Orders()[groupId];
-        for (Order const& order : orders)
-            if (SameMap(order, bot) && order.requester == requester->GetObjectGuid() && order.target == target && order.kind == kind)
-                return {ObjectAccessor::FindPlayer(order.owner), false,
-                    order.returnToRally ? Rallies()[groupId].point : Rally{}};
+        Claim& claim = Claims()[groupId][requester->GetObjectGuid()];
+        // Only copies of this chat delivery (or an older superseded delivery)
+        // are ignored. A new command never waits for the previous fight/order.
+        if (commandId < claim.commandId || (commandId == claim.commandId && commandPart <= claim.commandPart))
+            return {ObjectAccessor::FindPlayer(claim.owner), false, {}};
 
-        if (target)
+        Unit* mob = target ? bot->GetMap()->GetUnit(target) : nullptr;
+        if (target && (!mob || !mob->IsAlive() || !mob->IsInWorld() || !mob->IsInMap(bot)))
         {
-            Unit* mob = bot->GetMap()->GetUnit(target);
-            if (!mob || !mob->IsAlive() || !mob->IsInWorld() || !mob->IsInMap(bot)) return {};
+            claim = {commandId, commandPart, {}};
+            return {nullptr, true, {}};
         }
+        auto& orders = Orders()[groupId];
         ObjectGuid previousOwner;
         if (target)
             for (Order const& order : orders)
                 if (SameMap(order, bot) && order.target == target) { previousOwner = order.owner; break; }
-        if (!previousOwner && target && (kind == "pullback" || kind == "pullback go"))
-            if (Unit* mob = bot->GetMap()->GetUnit(target))
-                if (Unit* victim = mob->GetVictim())
-                    if (victim->GetTypeId() == TYPEID_PLAYER)
-                    {
-                        Player* holder = static_cast<Player*>(victim);
-                        if (InContext(holder, groupId, bot->GetMapId(), bot->GetInstanceId())
-                            && !holder->isRealPlayer() && PlayerbotAI::IsTank(holder))
-                            previousOwner = holder->GetObjectGuid();
-                    }
+        if (!previousOwner && mob && (kind == "pullback" || kind == "pullback go"))
+            if (Unit* victim = mob->GetVictim())
+                if (victim->GetTypeId() == TYPEID_PLAYER)
+                {
+                    Player* holder = static_cast<Player*>(victim);
+                    if (InContext(holder, groupId, bot->GetMapId(), bot->GetInstanceId())
+                        && !holder->isRealPlayer() && PlayerbotAI::IsTank(holder))
+                        previousOwner = holder->GetObjectGuid();
+                }
         Player* selected = nullptr;
-        unsigned leastHeld = 0;
+        float nearest = 0;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* tank = ref->getSource();
             if (!InContext(tank, groupId, bot->GetMapId(), bot->GetInstanceId()) || tank->isRealPlayer()
                 || !PlayerbotAI::IsTank(tank) || !Authorized(tank, requester)
                 || !tank->IsWithinDistInMap(requester, 60.0f) || tank->hasUnitState(UNIT_STAT_STUNNED)) continue;
-            PlayerbotAI* ai = tank->GetPlayerbotAI();
-            if (ai->HasStrategy("stay", ai->GetState())) continue;
             if (kind == "pullback go" && !tank->IsInCombat()) continue;
             if (previousOwner && tank->GetObjectGuid() == previousOwner) { selected = tank; break; }
-            if (Busy(tank, orders, now)) continue;
-            unsigned const held = HeldCount(tank);
-            if (!selected || held < leastHeld || (held == leastHeld && tank->GetGUIDLow() < selected->GetGUIDLow()))
+            float const distance = tank->GetDistance(mob ? mob : requester);
+            if (!selected || distance < nearest || (distance == nearest && tank->GetGUIDLow() < selected->GetGUIDLow()))
             {
                 selected = tank;
-                leastHeld = held;
+                nearest = distance;
             }
         }
-        // An existing target assignment cannot be handed to a competing tank
-        // just because its owner is temporarily unavailable for another command.
-        if (!selected || (previousOwner && selected->GetObjectGuid() != previousOwner)) return {};
+        if (previousOwner && selected && selected->GetObjectGuid() != previousOwner) selected = nullptr;
+        claim = {commandId, commandPart, selected ? selected->GetObjectGuid() : ObjectGuid()};
+        if (!selected) return {nullptr, true, {}};
 
-        bool const returning = ActiveReturn(orders, bot);
+        orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
+            { return order.owner == selected->GetObjectGuid() || (target && order.target == target); }), orders.end());
         orders.push_back({selected->GetObjectGuid(), requester->GetObjectGuid(), target, kind,
-            bot->GetMapId(), bot->GetInstanceId(), now, returnToRally || returning, Seed(requester)});
-        bool const sharedPull = kind == "pull" && std::count_if(orders.begin(), orders.end(),
-            [&](Order const& order) { return order.kind == "pull" && SameMap(order, bot); }) >= 2;
-        if (sharedPull)
-            for (Order& order : orders)
-                if (order.kind == "pull" && SameMap(order, bot)) order.returnToRally = true;
-        if (ActiveReturn(orders, bot))
-        {
-            auto& rally = Rallies()[groupId];
-            if (!rally.point.set || rally.map != bot->GetMapId() || rally.instance != bot->GetInstanceId())
-            {
-                Rally seed = orders.back().seed;
-                if (sharedPull)
-                    for (Order const& order : orders)
-                        if (order.kind == "pull" && SameMap(order, bot)) { seed = order.seed; break; }
-                rally = {seed, bot->GetMapId(), bot->GetInstanceId(), false, {}};
-            }
-        }
-        return {selected, true, orders.back().returnToRally ? Rallies()[groupId].point : Rally{}};
+            bot->GetMapId(), bot->GetInstanceId(), now, returnToRally, Seed(requester)});
+        auto const configured = Rallies().find(groupId);
+        Rally const rally = configured != Rallies().end() && configured->second.configured
+            && configured->second.map == bot->GetMapId() && configured->second.instance == bot->GetInstanceId()
+            ? configured->second.point : orders.back().seed;
+        return {selected, true, returnToRally ? rally : Rally{}};
     }
 
     inline Player* Owner(Player* bot, Unit* mob)
@@ -233,12 +211,6 @@ namespace ai::tankorders
         if (group == Orders().end()) return nullptr;
         for (Order const& order : group->second)
             if (SameMap(order, bot) && order.target == mob->GetObjectGuid()) return ObjectAccessor::FindPlayer(order.owner);
-        for (Order const& order : group->second)
-            if (SameMap(order, bot))
-            {
-                Player* tank = ObjectAccessor::FindPlayer(order.owner);
-                if (tank->GetVictim() == mob || tank->getAttackers().count(mob)) return tank;
-            }
         return nullptr;
     }
 
@@ -247,9 +219,15 @@ namespace ai::tankorders
         if (!bot || !bot->GetGroup()) return {};
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(WorldTimer::getMSTime());
-        auto rally = Rallies().find(bot->GetGroup()->GetId());
-        return rally != Rallies().end() && rally->second.map == bot->GetMapId()
-            && rally->second.instance == bot->GetInstanceId() ? rally->second.point : Rally{};
+        uint32 const groupId = bot->GetGroup()->GetId();
+        auto const rally = Rallies().find(groupId);
+        if (rally != Rallies().end() && rally->second.configured && rally->second.map == bot->GetMapId()
+            && rally->second.instance == bot->GetInstanceId()) return rally->second.point;
+        auto const group = Orders().find(groupId);
+        if (group != Orders().end())
+            for (Order const& order : group->second)
+                if (order.owner == bot->GetObjectGuid() && order.returnToRally && SameMap(order, bot)) return order.seed;
+        return {};
     }
 
     inline void SetRally(Player* bot, Player* requester, float radius)

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Execute production Push positioning and explicit-opening completion with engine stubs.
+
+This checks control flow against native melee/cast admission results; it does not
+simulate a navmesh, spell database, real movement packets or a game encounter.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def extract(source, marker):
+    start = source.index(marker)
+    end = source.index('{', start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--skip-negative-controls', action='store_true')
+    args = parser.parse_args()
+    module = Path(__file__).resolve().parents[1]
+    out = args.output_dir or Path(tempfile.mkdtemp(prefix='push-melee-'))
+    out.mkdir(parents=True, exist_ok=True)
+    actions = (module / 'playerbot/strategy/actions/PullActions.cpp').read_text(encoding='utf-8-sig')
+    strategy = (module / 'playerbot/strategy/generic/PullStrategy.cpp').read_text(encoding='utf-8-sig')
+    dps = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+    generated = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
+    for marker, token in [
+            ('float PullMaxDistance(', 'MAX_DISTANCE'),
+            ('bool NeedsPullPosition(', 'NEEDS_POSITION'),
+            ('bool ReachPullAction::isUseful(', 'REACH_USEFUL'),
+            ('bool ReachPullAction::Execute(', 'REACH_EXECUTE')]:
+        generated = generated.replace('// INSERT_' + token, extract(actions, marker))
+    # Keep all production statements from entry through the complete explicit
+    # opening branch. Autonomous boss/Automatic branches belong to other runners.
+    execute = extract(actions, 'bool PullAction::Execute(')
+    boundary = '\n    if (strategy && strategy->IsCloseBossPull())'
+    execute = execute[:execute.index(boundary)] + '\n    return false;\n}'
+    generated = generated.replace('// INSERT_EXPLICIT_EXECUTE', execute)
+    generated = generated.replace('// INSERT_REFRESH', extract(strategy, 'bool PullStrategy::RefreshManualPullOpener()'))
+    generated = generated.replace('// INSERT_WAITING', extract(dps, '    bool WaitingForPreparation('))
+    pump_start = dps.index('std::string const pre=opening->GetOpeningMode()')
+    pump = dps[pump_start:dps.index('uint32 const pumpNow=', pump_start)]
+    generated = generated.replace('// INSERT_PUMP', pump)
+    variants = [('fixed', generated, None)]
+    if not args.skip_negative_controls:
+        mutations = [
+            ('spell_distance_for_push', 'return !bot->CanReachWithMeleeAttack(target);',
+             'return bot->GetDistance(target) > 8.0f;', 'paladin in judgement range still approaches melee'),
+            ('ranged_chase_gap', 'float const chaseGap = push ? 0.0f :',
+             'float const chaseGap = push ? 8.0f :', 'push chase uses native zero gap and angle'),
+            ('charge_ends_order', 'pull->RecordPlayerPullbackPath();\n            return true;\n        }\n    }\n    if (!push',
+             'pull->RecordPlayerPullbackPath(); pull->pending=false; ++pull->ends;\n            return true;\n        }\n    }\n    if (!push',
+             'charge success keeps the exact push pending'),
+            ('attack_failure_ignored', 'if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target))',
+             'if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target) && false)',
+             'failed melee attack does not start or end the push'),
+            ('preparation_blocks_push', '&& command->IsPlayerPushTarget(target))',
+             '&& false && command->IsPlayerPushTarget(target))', 'same pending push bypasses preparation wait'),
+            ('fsm_waits_for_preaction', 'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Push',
+             'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Automatic',
+             'push pump calls pull action without seal stance or form prerequisite'),
+        ]
+        for name, before, after, expected in mutations:
+            if generated.count(before) != 1:
+                raise RuntimeError('Expected exactly one negative-control anchor: ' + name)
+            variants.append((name, generated.replace(before, after, 1), expected))
+    report = {
+        'scope': 'Verbatim NeedsPullPosition, Reach isUseful/Execute, RefreshManualPullOpener, WaitingForPreparation; '
+                 'verbatim explicit-opening PullAction entry/branch and FSM prerequisite selection statements.',
+        'limitations': 'Native melee reach, cast admission, AttackOrdered, navigation and movement execution are explicit interfaces. '
+                       'No game, spell-database, navmesh or full FSM tick execution.',
+        'variants': []}
+    for name, code, expected in variants:
+        directory = out / name
+        directory.mkdir(parents=True, exist_ok=True)
+        cpp = directory / 'generated.cpp'
+        cpp.write_text(code, encoding='utf-8')
+        binary = directory / 'test'
+        build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                                '-O1', '-g', '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                                str(cpp), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+        (directory / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+        if build.returncode:
+            print(build.stdout + build.stderr)
+            return build.returncode
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+        output = ran.stdout + ran.stderr
+        (directory / 'results.txt').write_text(output, encoding='utf-8')
+        detected = ran.returncode != 0 and expected and 'FAIL ' + expected in output
+        accepted = detected if expected else ran.returncode == 0
+        report['variants'].append({'name': name, 'returncode': ran.returncode,
+                                   'expected_failure': expected, 'accepted': bool(accepted), 'output': output})
+        print(name + ': ' + ('PASS' if accepted else 'FAIL') + '\n' + output, end='')
+        if not accepted:
+            (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+            return 1
+    (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

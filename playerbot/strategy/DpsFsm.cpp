@@ -20095,6 +20095,10 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "waiting-invalid-bot", false);
+        ai::PullStrategy* command = ai::PullStrategy::Get(ai);
+        if (command && command->IsPullPendingToStart() && command->GetTarget() == target
+            && command->IsPlayerPushTarget(target))
+            return TraceAdmissionDecision(ai, target, "waiting-manual-push", false);
         BotMem* m = Mem(bot->GetGUIDLow());
         uint32 const now = WorldTimer::getMSTime();
         if (!FsmAdmissionEligible(bot, m))
@@ -23551,7 +23555,8 @@ namespace ai
                         m->openingHoldThisTick=true;
                         if (CanExecutePreparedPull(ai,target))
                         {
-                            std::string const pre=opening->GetPreActionName();
+                            std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Push
+                                ? "" : opening->GetPreActionName();
                             Event event("boss opening");
                             Action* prerequisite=pre.empty()?nullptr:ai->GetAiObjectContext()->GetAction(pre);
                             bool const preUseful=prerequisite && prerequisite->isUseful();

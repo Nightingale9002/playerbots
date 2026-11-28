@@ -481,6 +481,7 @@ bool PullStrategy::RefreshManualPullOpener()
 {
     if (!HasPendingManualPull()) return true;
     if (GetManualPullFailure()) return false;
+    if (openingMode == OpeningMode::Push) return true;
     Player* bot = ai->GetBot();
     Unit* target = GetTarget();
     std::string const name = GetSpellName();
