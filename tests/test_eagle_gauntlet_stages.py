@@ -46,13 +46,16 @@ def main():
         r'    constexpr [^\n]*\b' + name + r'\b[^\n]*;', tactics).group(0)
         for name in ['GauntletEagle', 'GauntletWarrior', 'GauntletWalkers',
                      'GauntletProtectors', 'GauntletTempest'])
-    functions = '\n\n'.join(extract(tactics, marker) for marker in [
+    functions = extract(tactics, 'struct GauntletProgress') + ';\n'
+    functions += '\n\n'.join(extract(tactics, marker) for marker in [
         'inline bool GauntletActive(', 'inline Player* GauntletTank(',
         'inline std::set<Unit*> GauntletEnemies(Player* bot)\n',
         'inline Player* GauntletPullTank(', 'inline bool GauntletSpawnDead(',
-        'inline uint32 GauntletStage(', 'inline bool GauntletTankAdvance(',
+        'inline GauntletProgress& GauntletMemory(', 'inline uint32 GauntletStage(',
+        'inline int GauntletDamagePriority(', 'inline bool GauntletDamageHeld(',
+        'inline bool GauntletTankAdvance(',
         'inline Player* GauntletAssignedTank(', 'inline bool GauntletPermitsPull(',
-        'inline bool GauntletAdvanceSlot('])
+        'inline bool GauntletAdvanceSlot(', 'inline bool GauntletCasterSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
         'bool PermittedIdleHostile(', 'std::vector<Obstacle> LiveObstacles('])
     template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')

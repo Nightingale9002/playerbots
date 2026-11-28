@@ -33,13 +33,18 @@ def main():
         '// ACTUAL_COORDINATE': '    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)',
         '// ACTUAL_ADMITTED': '    static bool AdmittedAreaCast(',
         '// ACTUAL_SUSPEND': '    static bool SuspendUnitOffense(',
+        '// ACTUAL_GAUNTLET_SLOW': '    static bool TryGauntletAreaSlow(',
     }
     for marker, signature in definitions.items():
         fixture = fixture.replace(marker, extract(source, signature))
     admission = (module / 'playerbot/TargetCastAdmission.h').read_text(encoding='utf-8-sig')
-    begin = admission.index('        if (AttackAction::IsDamageArea(spell) && !AttackAction::UsesRankedTankCeiling(target, bot)')
+    begin = admission.index('        if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)')
     end = admission.index('\n    }', begin)
-    fixture = fixture.replace('// ACTUAL_PER_HIT_TAIL', admission[begin:end])
+    tail = admission[begin:end]
+    shortcut = tail.index('        if (star || delrissaControl')
+    budget = tail.index('        // The cast entry admitted', shortcut)
+    tail = tail[:shortcut] + tail[budget:]
+    fixture = fixture.replace('// ACTUAL_PER_HIT_TAIL', tail)
     with tempfile.TemporaryDirectory(prefix='global-area-threat-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)

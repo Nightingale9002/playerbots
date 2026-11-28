@@ -19,10 +19,13 @@ using SpellSchools=unsigned;
 SpellSchools GetFirstSchoolInMask(SpellSchoolMask mask) {
     unsigned school=0;while (!(unsigned(mask)&(1u<<school)))++school;return school;
 }
-enum SpellModOp { SPELLMOD_THREAT, SPELLMOD_CASTING_TIME, SPELLMOD_COST, SPELLMOD_RANGE, SPELLMOD_RADIUS };
+enum SpellModOp { SPELLMOD_THREAT, SPELLMOD_CASTING_TIME, SPELLMOD_COST, SPELLMOD_RANGE, SPELLMOD_RADIUS, SPELLMOD_CRIT_DAMAGE_BONUS };
 enum SpellModType { SPELLMOD_FLAT, SPELLMOD_PCT };
 constexpr int IN_MILLISECONDS=1000;
 constexpr uint32 SPELL_ATTR_EX_NO_THREAT=1, SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS=2;
+constexpr uint32 SPELL_ATTR_EX2_CANT_CRIT=4,SPELL_AURA_MOD_CRIT_DAMAGE_BONUS=12,SPELL_AURA_MOD_CRIT_PERCENT_VERSUS=13;
+enum DamageEffectType {DOT,SPELL_DIRECT_DAMAGE};
+enum SpellDmgClass {SPELL_DAMAGE_CLASS_NONE=0,SPELL_DAMAGE_CLASS_MAGIC=1,SPELL_DAMAGE_CLASS_MELEE=2,SPELL_DAMAGE_CLASS_RANGED=3};
 constexpr uint32 SPELL_AURA_MOD_THREAT=10, SPELL_AURA_MOD_CRITICAL_THREAT=11;
 constexpr uint32 SPELL_AURA_ADD_FLAT_MODIFIER=107,SPELL_AURA_ADD_PCT_MODIFIER=108;
 constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2, SPELL_EFFECT_ENVIRONMENTAL_DAMAGE=7,
@@ -30,7 +33,8 @@ constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2, SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
     SPELL_EFFECT_PERSISTENT_AREA_AURA=27,
     SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=31, SPELL_EFFECT_WEAPON_DAMAGE=58,
     SPELL_EFFECT_POWER_BURN=62, SPELL_EFFECT_THREAT=63, SPELL_EFFECT_THREAT_ALL=91,
-    SPELL_EFFECT_NORMALIZED_WEAPON_DMG=121, SPELL_EFFECT_TRIGGER_SPELL=64;
+    SPELL_EFFECT_NORMALIZED_WEAPON_DMG=121, SPELL_EFFECT_TRIGGER_SPELL=64,
+    SPELL_EFFECT_DUMMY=3,SPELL_EFFECT_SCRIPT_EFFECT=77;
 constexpr uint32 SPELL_AURA_PERIODIC_DAMAGE=3, SPELL_AURA_PROC_TRIGGER_DAMAGE=43,
     SPELL_AURA_PERIODIC_LEECH=53, SPELL_AURA_PERIODIC_DAMAGE_PERCENT=89,
     SPELL_AURA_POWER_BURN_MANA=162, SPELL_AURA_PERIODIC_TRIGGER_SPELL=23;
@@ -43,7 +47,7 @@ constexpr unsigned PLAYERSPELL_REMOVED=3;
 // ACTUAL_SPELL_TARGETS
 // ACTUAL_AREA_TARGET
 struct SpellEntry {
-    uint32 Id=0, SpellFamilyName=1, attrs=0;
+    uint32 Id=0, SpellFamilyName=1, attrs=0,DmgClass=SPELL_DAMAGE_CLASS_MAGIC,AttributesEx2=0,AttributesEx3=0;
     uint32 Effect[3]={}, EffectApplyAuraName[3]={}, EffectTriggerSpell[3]={};
     uint32 EffectImplicitTargetA[3]={}, EffectImplicitTargetB[3]={}, EffectChainTarget[3]={};
     uint32 EffectBaseDice[3]={},EffectAmplitude[3]={},EffectRadiusIndex[3]={};
@@ -51,7 +55,12 @@ struct SpellEntry {
     float EffectPointsPerComboPoint[3]={};
     uint32 DurationIndex=0,CastingTimeIndex=0,StartRecoveryTime=0,rangeIndex=0,AttributesEx=0;
     SpellSchoolMask school=SPELL_SCHOOL_MASK_FIRE;
-    bool HasAttribute(uint32 attr)const{return (attrs&attr)!=0;}
+    bool HasAttribute(uint32 attr)const{
+        if(attr==SPELL_ATTR_EX2_CANT_CRIT)return (attrs&attr)||(AttributesEx2&0x20000000u);
+        if(attr==SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS)return (attrs&attr)||(AttributesEx3&0x20000000u);
+        if(attr==SPELL_ATTR_EX_NO_THREAT)return (attrs&attr)||(AttributesEx&0x400u);
+        return (attrs&attr)!=0;
+    }
 };
 SpellSchoolMask GetSpellSchoolMask(SpellEntry const* spell){return spell->school;}
 std::map<uint32,SpellEntry> spells;
@@ -124,6 +133,23 @@ struct Unit {
     bool IsWithinLOSInMap(Unit* target,bool)const{return los&&target->los;}
     bool IsWithinDistInMap(Unit* target,float radius)const{return GetDistance(target->x,target->y,target->z,0)<=radius*radius;}
     float tank=0,criticalThreat=1,m_threatModifier[7]={1,1,1,1,1,1,1};
+    float damageDone=1,damageTaken=1,critTaken=1;unsigned previewCalls=0;
+    uint32 GetCreatureTypeMask()const{return 1;}
+    float GetTotalAuraModifierByMiscMask(uint32, uint32)const{return 0;}
+    float GetCritTakenMultiplier(SpellSchoolMask,SpellDmgClass,float,bool)const{return critTaken;}
+    int32 CalculateSpellEffectValue(Unit const*,SpellEntry const* spell,SpellEffectIndex e,int32 const*,bool maximum,bool finalUse){
+        if(!maximum||finalUse)std::abort();
+        ++previewCalls;
+        return spell->EffectBasePoints[e]+std::max(int32(spell->EffectBaseDice[e]),spell->EffectDieSides[e]);
+    }
+    uint32 SpellDamageBonusDone(Unit*,SpellSchoolMask,SpellEntry const*,SpellEffectIndex,uint32 damage,DamageEffectType,uint32,bool finalUse){
+        if(finalUse)std::abort();
+        return uint32(damage*damageDone);
+    }
+    uint32 SpellDamageBonusTaken(Unit*,SpellSchoolMask,SpellEntry const*,SpellEffectIndex,uint32 damage,DamageEffectType,uint32,bool finalUse){
+        if(finalUse)std::abort();
+        return uint32(damage*damageTaken);
+    }
     ThreatManager manager;
     std::vector<Aura*> flatAuras,pctAuras;
     std::vector<Aura*> const& GetAurasByType(uint32 type)const{
@@ -159,7 +185,7 @@ struct Player:Unit {
     PlayerbotAI* ai=nullptr;Spell* casts[2]={};
     Spell* GetCurrentSpell(CurrentSpellTypes slot)const{return casts[slot];}
     PlayerbotAI* GetPlayerbotAI()const{return ai;}
-    std::vector<SpellModifier*> m_spellMods[5];
+    std::vector<SpellModifier*> m_spellMods[6];
     std::set<SpellModifierPair>* m_consumedMods=nullptr;int removedCharges=0;
     Player(){type=TYPEID_PLAYER;}
     Group* GetGroup()const{return group;}
@@ -216,7 +242,7 @@ namespace dpsfsm::policy {
 constexpr uint32 kSeedLearnedSpell=27243,kSeedExplosionSpell=27285;
 // ACTUAL_THREAT_POLICY
 }
-namespace encountertactics {bool IgnoresThreat(Unit* target){return target&&target->ignoresThreat;}}
+namespace encountertactics {bool IgnoresThreat(Unit* target){return target&&target->noThreat;}}
 namespace curatorburst {bool IsCuratorBoss(uint32 entry){return entry==15691;}}
 namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return false;}}
 namespace targetpolicy {bool IgnoresThreat(bool value){return value;}}
@@ -238,13 +264,15 @@ struct ThreatValue {static float GetTankThreat(PlayerbotAI*,Unit* target,uint32=
 struct AttackAction {
     static bool UsesRankedTankCeiling(Unit* target,Player*){return target->ranked;}
     static bool RedirectingThreatToTank(Player*){return false;}
-    static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*);
+    static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*,bool strictEliteArea=false);
+    static bool IsEliteThreatTarget(Unit const*);
     static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*);
-    static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const*);
+    static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const*,unsigned seedExplosions=1);
     static bool IsDamageArea(SpellEntry const*);
     static float AreaDamageWeight(SpellEntry const*);
     static float AreaDamageShare(Player*,Unit*,SpellEntry const*);
     static bool AreaCastCanHit(Player*,Unit*,Spell*);
+    static float AreaDamageThreat(Player*,Unit*,SpellEntry const*,unsigned seedExplosions=1);
     static bool CanFinishWithinTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const* = nullptr);
     static float DamageThreat(Player*,Unit*,SpellEntry const*,float,bool critical=false);
 };
@@ -270,7 +298,9 @@ using namespace ai;
 // ACTUAL_DAMAGE_EFFECT
 // ACTUAL_DAMAGE_AREA
 // ACTUAL_AREA_SHARE
+// ACTUAL_AREA_THREAT
 // ACTUAL_TAIL_WINDOW
+// ACTUAL_ELITE_TARGET
 // ACTUAL_CONTROL_THREAT
 // ACTUAL_WAIT_THREAT
 // ACTUAL_WAIT_SPELL_THREAT
@@ -287,6 +317,7 @@ int main(){
         SpellEntry spell;spell.Id=id;spell.Effect[0]=effect;spells[id]=spell;bot.learned[id]={};
     };
     check(allowed(),"equal remaining HP damage budget releases");
+    target.elite=true;check(allowed(),"legacy non-area elite HP proof remains unchanged");target.elite=false;
     target.tank=1099;check(!allowed(),"below HP budget holds");
     target.tank=1101;check(allowed(),"above HP budget releases");
     target.tank=0;target.manager.mine=0;check(!allowed(),"zero tank threat preserves opening");
@@ -397,6 +428,40 @@ int main(){
     check(wait(6141),"higher Blizzard rank keeps threat gate");
     target.tank=1050;target.manager.mine=1000;
     check(AttackAction::IsDamageArea(&spells[10])&&AttackAction::IsDamageArea(&spells[6141]),"ground persistent area damage recognized");
+    target.elite=true;
+    check(!spellAllowed(400)&&wait(400),"elite cannot borrow remaining HP tail window");
+    check(spellAllowed(402),"single-target elite HP proof remains unchanged");
+    check(wait(10)&&wait(42208),"rank one Blizzard root and trigger keep elite strict gate");
+    target.health=1;check(wait(400),"one HP elite cannot claim lethal HP exemption");target.health=100;
+    target.tank=2501;spells[400].EffectBasePoints[0]=1999;spells[400].EffectBaseDice[0]=1;
+    check(wait(400),"passing current elite lead still holds projected cast over ceiling");
+    check(AttackAction::AreaDamageThreat(&bot,&target,&spells[400])==1500,"full direct max-roll crit uses spell threat multiplier");
+    target.tank=4001;check(!wait(400),"elite releases when full cast stays under percent and absolute lead");
+    target.tank=4000;check(wait(400),"elite projected equality holds");
+    target.tank=NAN;check(wait(400),"invalid elite tank threat cannot pass projected gate");target.tank=4000;
+    spells[400].Effect[0]=SPELL_EFFECT_WEAPON_DAMAGE;
+    check(std::isnan(AttackAction::AreaDamageThreat(&bot,&target,&spells[400]))&&wait(400),
+        "unmodeled weapon area damage holds elite without inventing a budget");
+    spells[400].Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;
+    spells[400].Effect[1]=SPELL_EFFECT_SCRIPT_EFFECT;
+    check(std::isnan(AttackAction::AreaDamageThreat(&bot,&target,&spells[400]))&&wait(400),
+        "script-bearing elite damage AOE cannot receive invented zero extra threat");
+    spells[400].Effect[1]=SPELL_EFFECT_DUMMY;
+    check(std::isnan(AttackAction::AreaDamageThreat(&bot,&target,&spells[400])),"dummy damage branch remains unmodeled");
+    spells[400].Effect[1]=0;
+    modifier=SpellModifier();modifier.appliesTo=400;modifier.value=-50;finiteAura.mod=&modifier;
+    bot.pctAuras.push_back(&finiteAura);bot.m_spellMods[SPELLMOD_THREAT].push_back(&modifier);
+    target.tank=10000;
+    check(wait(400)&&modifier.charges==2&&bot.removedCharges==0,"finite threat reduction cannot underprice elite full-cast budget or consume charges");
+    bot.pctAuras.clear();bot.m_spellMods[SPELLMOD_THREAT].clear();target.tank=4000;
+    target.ignoresThreat=true;target.noThreatWait=true;target.level=1;
+    check(wait(400),"DB ignore threat no-wait and grey elite cannot bypass AOE safety");
+    target.ordered=true;target.inCombat=false;
+    check(wait(400),"unengaged ordered elite cannot bypass AOE safety");
+    target.noThreat=true;check(!wait(400),"native threat-free encounter mechanic retained");target.noThreat=false;
+    target.ignoresThreat=false;target.noThreatWait=false;target.level=70;target.ordered=false;target.inCombat=true;
+    spells[400].EffectBasePoints[0]=0;spells[400].EffectBaseDice[0]=0;
+    target.elite=false;target.tank=1050;
     learn(410,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[410].EffectTriggerSpell[0]=411;
     learn(411);bot.learned.erase(411);sSpellMgr.entries[411].multiplier=0.5f;
     check(AttackAction::IsDamageArea(&spells[410]),"ground area root inherits scope into damage child");
@@ -543,6 +608,15 @@ int main(){
     peerCast.m_targets.x=0;peerCast.m_targets.unit=nullptr;
     target.health=100;target.manager.mine=1000;target.tank=1050;
     check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"AOE tail gate applies allocated half-HP damage budget");
+    target.elite=true;
+    check(!AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"active peer cannot allocate elite HP");
+    check(near(AttackAction::AreaDamageThreat(&bot,&target,&spells[27085]),1472),"actual Blizzard projects all eight ticks");
+    std::cout<<"preview Blizzard="<<AttackAction::AreaDamageThreat(&bot,&target,&spells[27085])
+        <<" Seed2="<<AttackAction::AreaDamageThreat(&bot,&target,&spells[27285],2)<<"\n";
+    check(near(AttackAction::AreaDamageThreat(&bot,&target,&spells[27285],2),3870),"Seed projects two maximum-roll critical explosions without HP truncation");
+    bot.damageDone=2;target.damageTaken=1.5f;
+    check(near(AttackAction::AreaDamageThreat(&bot,&target,&spells[27085]),4416),"area projection includes caster and victim damage bonuses");
+    bot.damageDone=1;target.damageTaken=1;target.elite=false;
     target.tank=1049;
     check(!AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated threat budget boundary retained");
     target.tank=1050;bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;

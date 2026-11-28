@@ -216,11 +216,17 @@ namespace ai { namespace targetadmission {
         if (damage && !operalovers::AllowsDamage(bot, target)) return false;
         if (direct && !IsReservedOpening(bot, caster, spell, target)
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
+        if (damage && direct && !AttackAction::IsDamageArea(spell)
+            && akilzon::GauntletDamageHeld(bot, target)) return false;
+        // Elite damage must recheck current threat when each hit is emitted,
+        // before the interrupt/control shortcuts and ordinary AOE allowance.
+        if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)
+            && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
         if (star || delrissaControl || (interrupt
             && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
         // The cast entry admitted the full footprint using its 50% budget.
-        // Ordinary collateral may OT; per-hit checks must not silently remove
-        // those hits. Target/CC/mechanic restrictions above still apply.
+        // Ordinary collateral may OT; elites passed the strict gate above.
+        // Target/CC/mechanic restrictions above still apply.
         if (AttackAction::IsDamageArea(spell) && !AttackAction::UsesRankedTankCeiling(target, bot)
             && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return true;
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell);

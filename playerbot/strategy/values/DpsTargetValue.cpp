@@ -17,6 +17,7 @@ ObjectGuid DpsTargetValue::Calculate()
     ObjectGuid rti = RtiTargetValue::Calculate();
     if (Unit* marked = ai->GetUnit(rti))
         if (PossibleAttackTargetsValue::AllowsDamageTarget(marked, ai->GetBot())
+            && PossibleAttackTargetsValue::ThreatTier(marked, bot) >= 0
             && (!target || PossibleAttackTargetsValue::ThreatTier(marked, ai->GetBot())
                 >= PossibleAttackTargetsValue::ThreatTier(target, ai->GetBot()))) return rti;
 
@@ -36,6 +37,7 @@ ObjectGuid DpsTargetValue::Calculate()
             if (focus && focus->IsAlive() && focus->IsInWorld() && focus->IsInMap(bot)
                 && focus->GetTypeId() == TYPEID_UNIT && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::AllowsDamageTarget(focus, bot)
+                && PossibleAttackTargetsValue::ThreatTier(focus, bot) >= 0
                 && (!target || PossibleAttackTargetsValue::ThreatTier(focus, bot)
                     >= PossibleAttackTargetsValue::ThreatTier(target, bot)))
                 return focus->GetObjectGuid();
@@ -46,7 +48,8 @@ ObjectGuid DpsTargetValue::Calculate()
 ObjectGuid DpsAoeTargetValue::Calculate()
 {
     ObjectGuid rti = RtiTargetValue::Calculate();
-    if (rti && PossibleAttackTargetsValue::AllowsDamageTarget(ai->GetUnit(rti), ai->GetBot())) return rti;
+    if (rti && PossibleAttackTargetsValue::AllowsDamageTarget(ai->GetUnit(rti), ai->GetBot())
+        && PossibleAttackTargetsValue::ThreatTier(ai->GetUnit(rti), ai->GetBot()) >= 0) return rti;
 
     // AOE 也一样：优先把"会加血/可打断的施法怪"和"正在打队友的怪"拉进 AOE 范围。
     FindDpsThreatTargetStrategy strategy(ai);

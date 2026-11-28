@@ -122,7 +122,7 @@ namespace ai {
 namespace dpsfsm {bool WaitingForPreparation(PlayerbotAI*,Unit*){return preparationWait;}}
 namespace targetadmission {bool AllowsAttack(Player*,Unit* unit){return unit->admitted;}}
 struct AttackAction {
-    static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*);
+    static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*,bool strictEliteArea=false);
     static bool RedirectingThreatToTank(Player*){return false;}
 };
 struct PossibleAttackTargetsValue {
@@ -177,7 +177,7 @@ bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return haz
         'namespace MaNGOS {namespace XP {',
         extract('../../game/Tools/Formulas.h', 'inline bool IsTrivialLevelDifference(uint32 unitLvl, uint32 targetLvl)'),
         '}} namespace ai {',
-        extract('playerbot/strategy/actions/AttackAction.cpp', 'bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)'),
+        extract('playerbot/strategy/actions/AttackAction.cpp', 'bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target,'),
         '}', r'''
 namespace ai {namespace pullback {
 State cachedState;

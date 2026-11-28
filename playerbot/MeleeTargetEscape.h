@@ -123,7 +123,7 @@ namespace ai::meleeescape
         Unit* closest = nullptr;
         float distance = Clearance;
         for (Unit* enemy : bot->getAttackers())
-            if (Pursuing(bot, enemy) && !fleerules::Ignored(enemy))
+            if (Pursuing(bot, enemy) && !fleerules::Ignored(bot, enemy))
             {
                 threats.push_back(enemy);
                 float const gap = bot->GetDistance(enemy);
@@ -133,7 +133,7 @@ namespace ai::meleeescape
         // Only already-engaged enemies count; idle packs never drive this movement.
         if (healer)
             for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
-                if (ThreatensHealer(bot, enemy) && !fleerules::Ignored(enemy))
+                if (ThreatensHealer(bot, enemy) && !fleerules::Ignored(bot, enemy))
                 {
                     if (std::find(threats.begin(), threats.end(), enemy) == threats.end()) threats.push_back(enemy);
                     float const gap = bot->GetDistance(enemy);

@@ -61,7 +61,7 @@ def area_data(core):
     for spell_id in sorted(wanted):
         row = all_rows[spell_id]
         code += [f'{{ SpellEntry s; s.Id={spell_id};']
-        for name in ['DurationIndex', 'CastingTimeIndex', 'StartRecoveryTime', 'rangeIndex', 'AttributesEx']:
+        for name in ['DurationIndex', 'CastingTimeIndex', 'StartRecoveryTime', 'rangeIndex', 'AttributesEx', 'AttributesEx2', 'AttributesEx3', 'DmgClass']:
             # SQL uses RangeIndex; the core member is rangeIndex.
             key = 'RangeIndex' if name == 'rangeIndex' else name
             code.append(f's.{name}={row[key]};')
@@ -121,9 +121,11 @@ def main():
     share_source = attack[attack.index('namespace\n{\n    bool IsUtilityBlizzard('):attack.index('bool AttackAction::CanFinishWithinTankThreat(')]
     generated = generated.replace('// ACTUAL_AREA_SHARE', share_source)
     generated = generated.replace('// ACTUAL_TAIL_WINDOW', extract(attack, 'bool AttackAction::CanFinishWithinTankThreat('))
+    generated = generated.replace('// ACTUAL_AREA_THREAT', '')  # included in the contiguous area helpers above
+    generated = generated.replace('// ACTUAL_ELITE_TARGET', extract(attack, 'bool AttackAction::IsEliteThreatTarget('))
     generated = generated.replace('// ACTUAL_CONTROL_THREAT', extract(attack, 'bool AttackAction::ShouldControlThreat('))
     generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
-    generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)'))
+    generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell,'))
     with tempfile.TemporaryDirectory(prefix='remaining-health-threat-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)

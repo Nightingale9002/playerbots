@@ -7,15 +7,23 @@
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
 #include "Entities/DynamicObject.h"
+#include "Entities/Creature.h"
 #include "Groups/Group.h"
 #include <cmath>
 #include <string>
 
 namespace ai::fleerules
 {
-    inline bool Ignored(Unit* enemy)
+    inline bool Ignored(Player* bot, Unit* enemy)
     {
-        return enemy && targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
+        if (!enemy) return false;
+        if (targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return true;
+        // Ordinary creatures never drive automatic flight. Low-level elites use
+        // the core's player-relative trivial test, including native boss levels.
+        // This is flee-only: target admission, threat and mechanic escapes stay
+        // with their existing policies and higher-priority movement owners.
+        return bot && enemy->GetTypeId() == TYPEID_UNIT
+            && (!static_cast<Creature*>(enemy)->IsElite() || enemy->IsTrivialForTarget(bot));
     }
 
     inline bool Pursuing(Player* bot, Unit* enemy)
@@ -35,12 +43,12 @@ namespace ai::fleerules
         {
             if (!Pursuing(bot, enemy)) return;
             pursued = true;
-            if (!Ignored(enemy) && (!closest || bot->GetDistance(enemy) < bot->GetDistance(closest)))
+            if (!Ignored(bot, enemy) && (!closest || bot->GetDistance(enemy) < bot->GetDistance(closest)))
                 closest = enemy;
         };
         for (Unit* enemy : bot->getAttackers()) consider(enemy);
         consider(fallback);
-        return pursued ? closest : (Ignored(fallback) ? nullptr : fallback);
+        return pursued ? closest : (Ignored(bot, fallback) ? nullptr : fallback);
     }
 
     inline bool HasDanger(Player* bot, Unit* fallback = nullptr)

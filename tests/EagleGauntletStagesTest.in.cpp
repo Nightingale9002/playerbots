@@ -17,6 +17,7 @@
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 constexpr uint32 CLASS_PALADIN = 2;
+constexpr uint32 CLASS_MAGE = 8, CLASS_WARLOCK = 9;
 constexpr uint32 TYPEID_UNIT = 3;
 constexpr uint32 TYPEID_PLAYER = 4;
 constexpr uint32 TYPE_AKILZON = 1;
@@ -123,13 +124,20 @@ struct Unit
     float GetDistance(float px, float py, float pz, int) const
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
     float GetPositionZ() const { return z; }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
     bool IsWithinDist3d(float px, float py, float pz, float range) const
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz) <= range*range; }
     float GetAttackDistance(Player*) const { return 10.0f; }
 };
 struct Pet : Unit {};
 using WorldObject = Unit;
-struct Creature : Unit { uint32 GetDbGuid() const { return guid; } };
+struct Creature : Unit
+{
+    bool elite = true;
+    uint32 GetDbGuid() const { return guid; }
+    bool IsElite() const { return elite; }
+};
 struct GroupReference
 {
     Player* member = nullptr;
@@ -211,6 +219,7 @@ struct Map
     SpawnManager& GetSpawnManager() { return spawns; }
     Creature* GetCreature(uint32 guid)
     { auto const it = loaded.find(guid); return it == loaded.end() ? nullptr : it->second; }
+    Unit* GetUnit(ObjectGuid guid) { return GetCreature(uint32(guid.value)); }
 };
 uint32 Player::GetMapId() const { return map->id; }
 struct CreatureData { uint32 mapid = 568; float posX = 0, posY = 0, posZ = 0; };
@@ -223,6 +232,7 @@ struct ObjectMgr
 struct Log { template<class... Args> void outError(char const*, Args...) {} } sLog;
 namespace partypos
 {
+    constexpr uint32 ROLE_RANGED = 2;
     struct Slot { uint32 guid = 0, role = 0; float x = 0, y = 0, z = 0; };
     uint32 RoleOf(Player*, Unit*) { return 0; }
     bool EngagedByParty(Player*, Unit* unit) { return unit->engaged; }
@@ -230,10 +240,17 @@ namespace partypos
     MechanicInterruptFn interrupt = nullptr;
     MechanicInterruptFn MechanicInterruptProvider() { return interrupt; }
     std::list<Unit*> ScanHostiles(Player*, float) { return {}; }
+    bool terrainSafe = true, lineOfSight = true;
+    bool TerrainOK(Map*, float reference, float, float, float& z, bool)
+    { z = reference; return terrainSafe; }
+    bool SlotHasLosTo(Unit*, Map*, float, float, float) { return lineOfSight; }
+    float UsableCombatCenterRange(Player*, Unit*, uint32) { return 30.0f; }
 }
 namespace akilzon
 {
     inline std::set<Unit*> GauntletEnemies(Player* bot);
+    bool sideRouteSafe = true;
+    inline bool GauntletRouteAllowed(Player*, partypos::Slot const&) { return sideRouteSafe; }
     // INSERT_GAUNTLET
 }
 namespace Movement
@@ -415,8 +432,9 @@ static void OpeningAndAssignment()
     Expect(GauntletAssignedTank(&w.puller, &w.protectors[0]) == &w.collector, "first protector assigned collector");
     for (size_t i = 1; i < w.walkers.size(); ++i)
     {
-        Expect(GauntletAssignedTank(&w.collector, &w.walkers[i]) == &w.puller, "later walker assigned puller");
-        Expect(GauntletAssignedTank(&w.collector, &w.protectors[i]) == &w.puller, "later protector assigned puller");
+        Player* assigned = i == 3 ? &w.collector : &w.puller;
+        Expect(GauntletAssignedTank(&w.collector, &w.walkers[i]) == assigned, "fourth walker collector, middle walkers puller");
+        Expect(GauntletAssignedTank(&w.collector, &w.protectors[i]) == assigned, "fourth protector collector, middle protectors puller");
     }
     w.protectors[0].combat = true;
     Expect(w.Slot(&w.collector, 20), "first protector combat joins collector at pair two");
@@ -443,38 +461,51 @@ static void ThirdPairAndRelease()
     World w;
     using namespace akilzon;
     w.FirstTwoDead();
-    w.walkers[2].alive = false;
-    Expect(GauntletStage(&w.collector) == 2, "third walker death alone cannot release");
-    w.walkers[2].alive = true; w.protectors[2].alive = false;
+    w.protectors[2].alive = false;
     Expect(GauntletStage(&w.collector) == 2, "third protector death alone cannot release");
+    Creature reinforcement, later;
+    w.Setup(reinforcement, 9010, GauntletWarrior);
+    w.healer.attackers.insert(&reinforcement);
+    reinforcement.victim = &w.collector; reinforcement.threat.threats[&w.collector] = 5000;
+    w.walkers[2].alive = false;
+    Expect(GauntletStage(&w.collector) == 3, "third walker death starts reinforcement cleanup");
+    Expect(w.Slot(&w.collector, 30) && w.Slot(&w.puller, 30), "both tanks retain third point during cleanup");
+    Expect(GauntletDamagePriority(&w.ranged, &reinforcement) == 5, "first backlog has cleanup priority");
+    Expect(!GauntletPermitsPull(&w.puller, &w.tempest), "live first backlog keeps tempest closed");
+    w.map.loaded.erase(reinforcement.guid);
+    Expect(GauntletStage(&w.collector) == 3, "missing reference is not proof of death");
+    w.map.loaded[reinforcement.guid] = &reinforcement;
+    reinforcement.cc = true;
+    Expect(GauntletStage(&w.collector) == 3, "controlled first backlog must still be killed");
+    reinforcement.alive = false;
     w.walkers[2].alive = false; w.ranged.x = 35.01f;
-    Expect(GauntletStage(&w.collector) == 2, "distant member prevents final release");
+    Expect(GauntletStage(&w.collector) == 3, "distant member prevents final release");
     w.ranged.x = 0; w.ranged.teleport = true;
-    Expect(GauntletStage(&w.collector) == 2, "teleporting member prevents final release");
+    Expect(GauntletStage(&w.collector) == 3, "teleporting member prevents final release");
     w.ranged.teleport = false; w.ranged.alive = false;
-    Expect(GauntletStage(&w.collector) == 2, "dead member prevents final release");
+    Expect(GauntletStage(&w.collector) == 3, "dead member prevents final release");
     w.ranged.alive = true; w.ranged.world = false;
-    Expect(GauntletStage(&w.collector) == 2, "member outside world prevents final release");
+    Expect(GauntletStage(&w.collector) == 3, "member outside world prevents final release");
     w.ranged.world = true;
     Map otherMap; w.ranged.map = &otherMap;
-    Expect(GauntletStage(&w.collector) == 2, "member outside map prevents final release");
+    Expect(GauntletStage(&w.collector) == 3, "member outside map prevents final release");
     w.ranged.map = &w.map;
-    Creature reinforcement; w.Setup(reinforcement, 9010, GauntletWarrior);
-    w.healer.attackers.insert(&reinforcement);
-    Expect(GauntletStage(&w.collector) == 2, "unassigned reinforcement prevents release");
-    reinforcement.victim = &w.healer; reinforcement.threat.threats[&w.healer] = 50;
-    Expect(GauntletStage(&w.collector) == 2, "reinforcement on healer prevents release");
-    reinforcement.victim = &w.outsider; reinforcement.threat.threats[&w.outsider] = 50;
-    Expect(GauntletStage(&w.collector) == 2, "outside tank cannot satisfy release");
-    reinforcement.victim = &w.collector; reinforcement.threat.threats[&w.collector] = 0;
-    Expect(GauntletStage(&w.collector) == 2, "zero-threat tank victim cannot satisfy release");
-    reinforcement.threat.threats[&w.collector] = 1;
+    w.Setup(later, 9012, GauntletEagle); w.collector.attackers.insert(&later);
+    later.elite = false; later.victim = &w.healer;
     w.ranged.x = 35;
-    Expect(GauntletStage(&w.collector) == 3, "third pair dead, members ready and tank threat releases final stage");
+    Expect(GauntletStage(&w.collector) == 4, "first backlog dead releases despite later ordinary reinforcements on DPS");
+    Expect(w.Slot(&w.collector, 40), "collector opens fourth pair");
+    Expect(w.Slot(&w.puller, 50), "puller simultaneously advances to tempest");
+    w.walkers[3].combat = true;
     Expect(w.Slot(&w.collector, 30), "collector retains third pair collection point");
     Expect(w.Slot(&w.puller, 50), "released puller advances to tempest");
-    reinforcement.victim = &w.healer; w.ranged.x = 100;
-    Expect(GauntletStage(&w.collector) == 3 && w.Slot(&w.puller, 50), "new reinforcement never recalls dispatched puller");
+    later.victim = &w.healer; w.ranged.x = 100;
+    Expect(GauntletStage(&w.collector) == 4 && w.Slot(&w.puller, 50), "new reinforcement never recalls dispatched puller");
+    Expect(GauntletDamageHeld(&w.ranged, &w.tempest), "DPS delays tempest while trash remains");
+    Expect(!GauntletDamageHeld(&w.puller, &w.tempest), "tempest tank continues threat");
+    Expect(GauntletDamagePriority(&w.ranged, &later) == 5, "second reinforcements precede tempest");
+    later.alive = false;
+    Expect(!GauntletDamageHeld(&w.ranged, &w.tempest), "DPS resumes tempest after engaged trash dies");
     w.collector.ai.route = false;
     Expect(GauntletStage(&w.puller) == 0, "route off disables stages");
     Expect(!GauntletTankAdvance(&w.collector), "route off disables tank advance");
@@ -483,11 +514,15 @@ static void ThirdPairAndRelease()
     partypos::Slot slot;
     Expect(!GauntletAdvanceSlot(&w.collector, slot), "route off disables advance slot");
     w.collector.ai.route = true;
-    Expect(GauntletStage(&w.collector) == 2, "route off clears final release latch");
+    Expect(GauntletStage(&w.collector) == 3, "route off clears final release latch");
     World controlled; controlled.ThirdDead();
     Creature cc; controlled.Setup(cc, 9011, GauntletWarrior); cc.cc = true;
     controlled.healer.attackers.insert(&cc);
-    Expect(GauntletStage(&controlled.collector) == 3, "controlled reinforcement does not block release");
+    Expect(GauntletStage(&controlled.collector) == 3, "controlled reinforcement remains in first backlog");
+    cc.alive = false;
+    Expect(GauntletStage(&controlled.collector) == 4, "killed controlled reinforcement releases");
+    World protector; protector.FirstTwoDead(); protector.walkers[2].alive = false;
+    Expect(GauntletStage(&protector.collector) == 4, "third protector death is not a progression prerequisite");
     World single; single.ThirdDead(); single.puller.tank = false;
     Expect(single.Slot(&single.collector, 50), "single tank takes tempest after final release");
 }
@@ -560,6 +595,37 @@ static void ScheduledIdleObstacles()
     w.collector.ai.route = false; w.puller.combat = true;
     obstacles = pullback::LiveObstacles(&w.puller);
     Expect(HasObstacle(obstacles, w.walkers[3].guid) && HasObstacle(obstacles, w.tempest.guid), "route off retains ordinary idle-obstacle safety");
+}
+
+static void CasterSidePosition()
+{
+    using namespace akilzon;
+    World w;
+    w.FirstTwoDead();
+    w.collector.x = 30;
+    w.ranged.classId = CLASS_MAGE;
+    partypos::Slot slot;
+    Expect(!w.ranged.IsInCombat() && GauntletCasterSlot(&w.ranged, &w.collector, slot),
+        "non-combat mage receives third-point side slot");
+    Expect(std::abs(slot.y) >= 18 && std::abs(slot.x - 30) < 0.01f,
+        "mage stays off incoming and outgoing road at ranged distance");
+    float const mageSide = slot.y;
+    w.ranged.classId = CLASS_WARLOCK;
+    Expect(GauntletCasterSlot(&w.ranged, &w.collector, slot) && slot.y * mageSide < 0,
+        "warlock takes deterministic opposite side when both are safe");
+    w.ranged.x = slot.x; w.ranged.y = slot.y; w.ranged.z = slot.z;
+    Expect(GauntletCasterSlot(&w.ranged, &w.collector, slot) && slot.x == w.ranged.x && slot.y == w.ranged.y,
+        "valid side slot persists across target changes");
+    sideRouteSafe = false;
+    Expect(!GauntletCasterSlot(&w.ranged, &w.collector, slot), "side positioning never bypasses route safety");
+    sideRouteSafe = true; w.ranged.x = w.ranged.y = 0; partypos::terrainSafe = false;
+    Expect(!GauntletCasterSlot(&w.ranged, &w.collector, slot), "blocked terrain yields no synthetic side slot");
+    partypos::terrainSafe = true; partypos::lineOfSight = false;
+    Expect(!GauntletCasterSlot(&w.ranged, &w.collector, slot), "side caster requires line of sight to receiving tank");
+    partypos::lineOfSight = true; w.ranged.classId = 1;
+    Expect(!GauntletCasterSlot(&w.ranged, &w.collector, slot), "other classes retain ordinary encounter positioning");
+    w.ranged.classId = CLASS_MAGE; w.walkers[2].alive = false;
+    Expect(!GauntletCasterSlot(&w.ranged, &w.collector, slot), "no remaining trash releases side slot for tempest position");
 }
 
 static void MovementDoesNotConsumeThreatTick()
@@ -659,6 +725,7 @@ int main()
     ThirdPairAndRelease();
     NativeDeathState();
     ScheduledIdleObstacles();
+    CasterSidePosition();
     MovementDoesNotConsumeThreatTick();
     std::cout << "Eagle gauntlet stages: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;

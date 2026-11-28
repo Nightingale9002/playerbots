@@ -398,7 +398,12 @@ bool AttackAction::UsesRankedTankCeiling(Unit* target, Player* bot)
     return false;
 }
 
-bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target)
+bool AttackAction::IsEliteThreatTarget(Unit const* target)
+{
+    return target && target->GetTypeId() == TYPEID_UNIT && static_cast<Creature const*>(target)->IsElite();
+}
+
+bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
     if (encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
@@ -410,12 +415,12 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
     // Reuse the core's grey-level threshold instead of a second level formula.
     if (target && (target->GetTypeId() != TYPEID_UNIT ||
-        MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot))
+        (!strictEliteArea && MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot)))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
-    if (target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
+    if (!strictEliteArea && target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::CuratorBurnPhase(bot, target)) return false;
-    if (targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
-    if (PossibleAttackTargetsValue::NoThreatWait(target)
+    if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
+    if (!strictEliteArea && PossibleAttackTargetsValue::NoThreatWait(target)
         && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;
@@ -562,6 +567,80 @@ namespace
             damage += CompleteAreaDamage(sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell), path);
         path.erase(spell->Id);
         return damage;
+    }
+
+    double CompleteAreaThreat(Player* bot, Unit* target, SpellEntry const* spell,
+        std::set<uint32>& path, unsigned seedExplosions)
+    {
+        double const invalid = std::numeric_limits<double>::quiet_NaN();
+        if (!spell || !path.insert(spell->Id).second) return invalid;
+        SpellThreatEntry const* fixed = sSpellMgr.GetSpellThreatEntry(spell->Id);
+        if (fixed && (fixed->threat || fixed->ap_bonus != 0.0f)) return invalid;
+        double threat = 0.0;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            // Script effects may add damage outside SpellEntry. This preview is
+            // only used for damaging elite AOE, so ordinary control stays out.
+            if (spell->Effect[e] == SPELL_EFFECT_DUMMY || spell->Effect[e] == SPELL_EFFECT_SCRIPT_EFFECT) return invalid;
+            bool const periodic = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
+                || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH;
+            bool const periodicTrigger = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_TRIGGER_SPELL;
+            double repeats = 1.0;
+            if (periodic || periodicTrigger)
+            {
+                int32 const duration = GetSpellDuration(spell);
+                if (duration <= 0 || !spell->EffectAmplitude[e]) return invalid;
+                repeats = duration / spell->EffectAmplitude[e];
+                if (repeats < 1.0) return invalid;
+            }
+            if (spell->Effect[e] == SPELL_EFFECT_THREAT || spell->Effect[e] == SPELL_EFFECT_THREAT_ALL) return invalid;
+            if (IsThreatDamageEffect(spell, e) && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(e), false))
+            {
+                // Use the same core previews as FillExpectedDamage, retaining
+                // maximum rolls and crits and every tick rather than a mean.
+                // Weapon/proc/percentage/mana damage needs a different model.
+                if (!periodic && spell->Effect[e] != SPELL_EFFECT_SCHOOL_DAMAGE
+                    && spell->Effect[e] != SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
+                    && spell->Effect[e] != SPELL_EFFECT_HEALTH_LEECH) return invalid;
+                SpellEffectIndex const effect = SpellEffectIndex(e);
+                SpellSchoolMask const school = GetSpellSchoolMask(spell);
+                int32 const base = bot->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                uint32 damage = bot->SpellDamageBonusDone(target, school, spell, effect,
+                    uint32(std::max(0, base)), periodic ? DOT : SPELL_DIRECT_DAMAGE, 1, false);
+                damage = target->SpellDamageBonusTaken(bot, school, spell, effect, damage,
+                    periodic ? DOT : SPELL_DIRECT_DAMAGE, 1, false);
+                float worst = AttackAction::DamageThreat(bot, target, spell, float(damage), false);
+                if (!periodic && !spell->HasAttribute(SPELL_ATTR_EX2_CANT_CRIT)
+                    && !spell->HasAttribute(SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS))
+                {
+                    float const baseMultiplier = spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE
+                        || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED ? 2.0f : 1.5f;
+                    float multiplier = baseMultiplier * (1.0f + 0.01f * (
+                        bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, school)
+                        + bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, target->GetCreatureTypeMask())));
+                    float bonus = multiplier - 1.0f;
+                    bot->ApplySpellMod(spell->Id, SPELLMOD_CRIT_DAMAGE_BONUS, bonus, false);
+                    multiplier = std::max(1.0f, (bonus + 1.0f)
+                        * target->GetCritTakenMultiplier(school, SpellDmgClass(spell->DmgClass), 0.0f, false));
+                    float const critical = AttackAction::DamageThreat(bot, target, spell, float(damage) * multiplier, true);
+                    if (!std::isfinite(critical)) return invalid;
+                    worst = std::max(worst, critical);
+                }
+                if (!std::isfinite(worst) || worst < 0.0f) return invalid;
+                threat += double(worst) * repeats;
+            }
+            if (spell->EffectTriggerSpell[e])
+            {
+                if (!periodicTrigger && spell->Effect[e] != SPELL_EFFECT_TRIGGER_SPELL) return invalid;
+                threat += CompleteAreaThreat(bot, target, sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]), path, seedExplosions) * repeats;
+            }
+        }
+        // Seed's script adds an explosion that is absent from DBC triggers.
+        if (sSpellMgr.GetFirstSpellInChain(spell->Id) == dpsfsm::policy::kSeedLearnedSpell)
+            threat += CompleteAreaThreat(bot, target, sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell), path, seedExplosions)
+                * seedExplosions;
+        path.erase(spell->Id);
+        return threat;
     }
 
     bool AreaSpellContains(SpellEntry const* root, uint32 id)
@@ -725,12 +804,30 @@ float AttackAction::AreaDamageShare(Player* bot, Unit* target, SpellEntry const*
     return float(share);
 }
 
+float AttackAction::AreaDamageThreat(Player* bot, Unit* target, SpellEntry const* spell, unsigned seedExplosions)
+{
+    if (!bot || !target || !spell || !seedExplosions) return std::numeric_limits<float>::quiet_NaN();
+    // As in the existing HP proof, a finite reduction may expire between ticks.
+    for (auto type : {SPELL_AURA_ADD_FLAT_MODIFIER, SPELL_AURA_ADD_PCT_MODIFIER})
+        for (Aura* aura : bot->GetAurasByType(type))
+        {
+            SpellModifier* mod = aura->GetSpellModifier();
+            if (mod && mod->op == SPELLMOD_THREAT && mod->isFinite) return std::numeric_limits<float>::quiet_NaN();
+        }
+    std::set<uint32> path;
+    double const threat = CompleteAreaThreat(bot, target, spell, path, seedExplosions)
+        * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
+    return float(threat);
+}
+
 bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)
 {
     if (!ai || !bot || !target || !bot->IsInWorld() || !bot->IsAlive()
         || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot)
         || target->GetTypeId() != TYPEID_UNIT || !bot->CanAttack(target)
         || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    // Elite AOE safety never derives from another DPS's expected share of HP.
+    if (IsEliteThreatTarget(target) && IsDamageArea(damageSpell)) return false;
     // A ranked/mechanic ceiling must exist even when the target is almost dead.
     if (creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()
         || UsesRankedTankCeiling(target, bot)) return false;
@@ -818,11 +915,12 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     return WaitingForTankThreat(ai, bot, target, nullptr);
 }
 
-bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell)
+bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)
 {
-    // Rank one Blizzard and its damage trigger are the explicit utility casts.
-    if (damageSpell && (damageSpell->Id == 10 || damageSpell->Id == 42208)) return false;
-    if (!target || !ShouldControlThreat(ai, bot, target))
+    bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
+    // Rank one Blizzard remains a utility exception only against ordinary mobs.
+    if (!eliteArea && IsUtilityBlizzard(damageSpell)) return false;
+    if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
@@ -857,7 +955,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     //   如果根本还没进战斗，坦克仇恨必然是 0 ⇒ 老门会把它永久 hold 住，DPS 永远不转火。
     //   只豁免"没有任何人接战"（不在战斗且没有当前受害者）的目标；一旦它开始打人、
     //   或者身上有仇恨，立刻回到原有仇恨门（11-20 "优先级不越仇恨"的口径不破）。
-    if (PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
+    if (!eliteArea && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim())
         return false;
 
@@ -894,9 +992,15 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         // Both also require self+absLead < tank, with equality held.
         bool const ordinaryHold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
             || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, 100.0f);
-        bool const finishAllowed = ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
+        float const extra = eliteArea ? AreaDamageThreat(bot, target, damageSpell, seedExplosions) : 0.0f;
+        float const predicted = selfThreat + extra;
+        bool const eliteHold = eliteArea && (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(predicted)
+            || !std::isfinite(tankThreat) || !std::isfinite(rankedTankThreat) || !std::isfinite(selfThreat)
+            || dpsfsm::policy::TankThreatHolds(true, tankThreat, predicted, pct, float(absLead))
+            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, predicted, 100.0f));
+        bool const finishAllowed = !eliteArea && ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
             IsDamageArea(damageSpell) ? damageSpell : nullptr);
-        bool const hold = ordinaryHold && !finishAllowed;
+        bool const hold = eliteHold || (ordinaryHold && !finishAllowed);
         dungeonroute::BotState& state=dungeonroute::StateOf(bot);
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
@@ -917,8 +1021,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             || WorldTimer::getMSTimeDiff(state.threatLogAt,now?now:1)>=(audit?1000u:30000u)))
         {
             state.threatLogAt=now?now:1;
-            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u ranked=%.3f ranked_ceiling=%u",
-                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee),rankedTankThreat,uint32(rankedTankCeiling));
+            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u ranked=%.3f ranked_ceiling=%u elite_area=%u spell=%u extra=%.3f predicted=%.3f",
+                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee),rankedTankThreat,uint32(rankedTankCeiling),
+                uint32(eliteArea),damageSpell?damageSpell->Id:0u,extra,predicted);
         }
         return hold;
     }

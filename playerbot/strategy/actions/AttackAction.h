@@ -27,10 +27,11 @@ namespace ai
 
         // [2026-10-29] 同一道门的可复用入口：DPS 状态机在副本里也必须守它（否则状态机会 OT）。
         // 参数名故意与成员同名，函数体一行不用改。
-        static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr);
+        static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr, bool strictEliteArea = false);
+        static bool IsEliteThreatTarget(Unit const* target);
         static bool RedirectingThreatToTank(Player* bot);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
-        static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell);
+        static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions = 1);
         // Damage-bearing area/chain effects, including triggered damage branches.
         static bool IsDamageArea(SpellEntry const* spell);
         // Static full damage / max(cast occupancy, GCD); unknown damage returns zero.
@@ -38,8 +39,10 @@ namespace ai
         // Expected remaining-HP fraction for this candidate, by skill group and head count.
         static float AreaDamageShare(Player* bot, Unit* target, SpellEntry const* candidate);
         static bool AreaCastCanHit(Player* caster, Unit* target, Spell* cast);
+        // Full-cast damage threat preview; unsupported damage returns NaN.
+        static float AreaDamageThreat(Player* bot, Unit* target, SpellEntry const* spell, unsigned seedExplosions = 1);
         static bool UsesRankedTankCeiling(Unit* target, Player* bot);
-        // Damage-only tail window; explicit encounter threat ceilings are retained.
+        // Damage-only tail window; elite AOE and encounter ceilings never use it.
         // A supplied spell bounds only that cast and its triggered damage, never white hits.
         static bool CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell = nullptr);
         // Core damage threat without consuming finite spell modifiers; nullptr is white damage.

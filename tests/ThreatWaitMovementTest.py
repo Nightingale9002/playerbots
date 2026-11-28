@@ -102,7 +102,7 @@ struct BotMem{bool holdThisTick=false;};
 namespace ai {
 namespace dpsfsm {void SuspendOffense(Player* bot){bot->hostileCast=false;bot->petAttacking=false;}}
 namespace threatwait {void Hold(PlayerbotAI* ai, SIGNATURE);}
-struct AttackAction{static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*);};
+struct AttackAction{static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*,bool strictEliteArea=false);};
 }
 // HOLD
 namespace encountertactics{bool IgnoresThreat(Unit*){return false;}}

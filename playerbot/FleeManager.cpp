@@ -15,7 +15,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
 {
     path.clear();
     Player* bot = ai->GetBot();
-    if (!fleerules::Pursuing(bot, source) || fleerules::Ignored(source)) return false;
+    if (!fleerules::Pursuing(bot, source) || fleerules::Ignored(bot, source)) return false;
     auto const bounds = fleerules::Bounds(ai, source);
     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
     float const start = bounds.Distance(bx, by, bz);
@@ -46,7 +46,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
             if (!bounds.tank)
                 for (Unit* enemy : bot->getAttackers())
                 {
-                    if (!fleerules::Pursuing(bot, enemy) || fleerules::Ignored(enemy)) continue;
+                    if (!fleerules::Pursuing(bot, enemy) || fleerules::Ignored(bot, enemy)) continue;
                     for (size_t i = 1; i < checked.size(); ++i)
                     {
                         float const sx=checked[i-1].x-enemy->GetPositionX(), sy=checked[i-1].y-enemy->GetPositionY();
@@ -70,7 +70,7 @@ void FleeManager::calculateDistanceToCreatures(FleePoint *point)
 	for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
     {
 		Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-        if (!unit || (respectFleeRules && fleerules::Ignored(unit)))
+        if (!unit || (respectFleeRules && fleerules::Ignored(bot, unit)))
 		    continue;
 
         // do not count non-LOS mobs
@@ -111,7 +111,7 @@ void FleeManager::calculatePossibleDestinations(std::list<FleePoint*> &points)
     for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
     {
         Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-        if (!unit || (respectFleeRules && fleerules::Ignored(unit)))
+        if (!unit || (respectFleeRules && fleerules::Ignored(bot, unit)))
             continue;
 
         float ori = bot->GetAngle(unit);
@@ -235,7 +235,7 @@ bool FleeManager::isUseful()
         for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
         {
             Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-            if (unit && (!respectFleeRules || !fleerules::Ignored(unit)))
+            if (unit && (!respectFleeRules || !fleerules::Ignored(bot, unit)))
             {
                 float const distanceSquared = startPosition.sqDistance(WorldPosition(unit));
                 float attackDistanceSquared = unit->GetAttackDistance(bot);

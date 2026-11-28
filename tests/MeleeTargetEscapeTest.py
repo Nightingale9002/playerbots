@@ -40,8 +40,16 @@ flee_policy = '\n'.join(line for line in (module/'playerbot/FleeTargetPolicy.h')
                        if not line.startswith(('#include', '#pragma')))
 state = '\n'.join(line for line in (module/'playerbot/BotMovementState.h').read_text().splitlines()
                   if not line.startswith(('#include', '#pragma')))
+core_creature = (core/'src/game/Entities/Creature.h').read_text()
+native_trivial_difference = extract((core/'src/game/Tools/Formulas.h').read_text(), '        inline bool IsTrivialLevelDifference(')
+native_trivial = extract((core/'src/game/Entities/Relations.cpp').read_text(), 'bool Unit::IsTrivialForTarget(')
+native_elite = extract(core_creature, '        bool IsElite() const')
+native_worldboss = extract(core_creature, '        bool IsWorldBoss() const')
+native_creature_level = extract((core/'src/game/Entities/Creature.cpp').read_text(), 'uint32 Creature::GetLevelForTarget(')
+native_creature_ranks = extract((core/'src/game/Globals/SharedDefines.h').read_text(), 'enum CreatureEliteType') + ';'
 stub = r'''
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -55,6 +63,8 @@ stub = r'''
 #include <ctime>
 #include <type_traits>
 using uint32=uint32_t;
+enum { TYPEID_UNIT, TYPEID_PLAYER };
+#define MANGOS_ASSERT(condition) assert(condition);
 struct ObjectGuid { uint32 id=0; void Clear(){id=0;}
  bool operator==(ObjectGuid other) const{return id==other.id;} bool operator!=(ObjectGuid other) const{return id!=other.id;} };
 struct Unit;
@@ -81,11 +91,16 @@ struct DynamicObject;
 struct Map {std::map<uint32,DynamicObject*> grounds;DynamicObject* GetDynamicObject(ObjectGuid guid){return grounds.count(guid.id)?grounds[guid.id]:nullptr;}};
 struct Unit {
     float x=0,y=0,z=0,radius=0.5f; uint32 guid=1,map=1,instance=1;
+    uint32 level=70;
     bool alive=true,world=true,hostile=true,melee=true,casting=false,ignored=false;
     Unit* victim=nullptr;
     struct Threat {std::map<Unit*,float> values;float getThreat(Unit* member){return values[member];}} threat;
     Threat& getThreatManager(){return threat;}
     virtual ~Unit()=default;
+    virtual int GetTypeId() const{return TYPEID_UNIT;}
+    uint32 GetLevel() const{return level;}
+    virtual uint32 GetLevelForTarget(Unit const*) const{return GetLevel();}
+    bool IsTrivialForTarget(Unit const*) const;
     bool IsAlive() const { return alive; } bool IsInWorld() const { return world; }
     bool IsInMap(Unit* other) const { return map==other->map && instance==other->instance; }
     Unit* GetVictim() const { return victim; }
@@ -95,6 +110,20 @@ struct Unit {
     float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
     float GetDistance(float px,float py,float pz) const{return std::max(0.0f,std::sqrt((x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz))-radius);}
 };
+'''
+stub += '\nnamespace MaNGOS::XP {\n'+native_trivial_difference+'\n}\n'+native_trivial+'\n'+native_creature_ranks+'\n'
+stub += r'''
+struct Creature : Unit {
+    struct Info {uint32 Rank=CREATURE_ELITE_ELITE;} info;
+    bool pet=false;
+    bool IsPet() const{return pet;}
+    Info const* GetCreatureInfo() const{return &info;}
+    uint32 GetLevelForTarget(Unit const*) const override;
+'''+native_elite+'\n'+native_worldboss+r'''
+};
+enum { CONFIG_UINT32_WORLD_BOSS_LEVEL_DIFF };
+struct World {uint32 getConfig(int) const{return 3;}} sWorld;
+'''+native_creature_level+r'''
 WorldPosition::WorldPosition(Unit* u):map(u->map),x(u->x),y(u->y),z(u->z){}
 struct DynamicObject:Unit {uint32 spell=26573,duration=1000;ObjectGuid caster;
  uint32 GetSpellId(){return spell;}uint32 GetDuration(){return duration;}ObjectGuid GetCasterGuid(){return caster;}float GetRadius(){return radius;}};
@@ -120,6 +149,7 @@ public:
     void MovePath(std::vector<G3D::Vector3>& points,int,bool flying=false,bool cyclic=true);
 };
 struct Player : Unit {
+    int GetTypeId() const override{return TYPEID_PLAYER;}
     bool real=false,charmed=false,tank=false,heal=false,ranged=true,teleport=false,crowd=false,combat=true;
     int interrupts=0; Map worldMap; Spline spline; Spline* movespline=&spline;
     Group* group=nullptr; Group* GetGroup(){return group;}
@@ -285,7 +315,7 @@ bool noDeeper(Player* bot,std::vector<Unit*> threats,std::vector<G3D::Vector3> c
  return true;
 }
 struct Scene {
-    Player bot; Unit enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
+    Player bot; Creature enemy,other; PlayerbotAI ai{&bot}; BotMeleeEscapeMovement state;
     Scene(){enemy.x=-5;enemy.guid=2;enemy.victim=&bot;other.x=20;other.guid=3;other.victim=&bot;bot.attackers={&enemy};
         ai::partypos::terrain=true; ai::partypos::mechanic=false; ai::partypos::seat=false; ai::partypos::los=true;
         ai::partypos::healRange=35; ai::partypos::hostiles.clear(); ai::partypos::engaged.clear(); ai::partypos::workingCandidates.clear(); ai::pullback::navigable=ai::pullback::hazardSafe=ai::pullback::idleSafe=ai::pullback::arenaSafe=true;
@@ -294,6 +324,45 @@ struct Scene {
 };
 int main(){
     using namespace ai::meleeescape;
+    {Scene s;check("null flee sources and missing observer are harmless",
+      !ai::fleerules::Ignored(&s.bot,nullptr) && !ai::fleerules::Ignored(nullptr,&s.enemy));}
+    for(auto rank : {CREATURE_ELITE_NORMAL,CREATURE_ELITE_RARE}) {
+      Scene s;s.enemy.info.Rank=rank;s.enemy.level=80;s.bot.casting=true;
+      check("native nonelite ranks are ignored even above bot level",ai::fleerules::Ignored(&s.bot,&s.enemy));
+      check("ordinary pursuer never interrupts casting for automatic flight",!s.tick() && !s.bot.interrupts && s.bot.casting);
+      ai::dpsfsm::Snapshot snap{&s.bot,&s.enemy};
+      check("ordinary pursuer does not drive Frost panic",ai::dpsfsm::EvalFrost(&s.ai,&ai::dpsfsm::memory,snap)!=ai::dpsfsm::State::Flee);
+      FleeAction flee(&s.ai);flee.currentGuid={s.enemy.guid};Event panic{"panic"},floor{"has area debuff"},mechanic{"val::boss mechanic"};
+      check("ordinary pursuer cannot drive legacy automatic Flee",!flee.Execute(panic));
+      check("ordinary rank preserves ground escape and scripted movement",flee.Execute(floor) && flee.Execute(mechanic));
+      s.other.x=4;s.bot.attackers.insert(&s.other);
+      check("ordinary current target cannot hide a real elite pursuer",ai::fleerules::Source(&s.bot,&s.enemy)==&s.other && s.tick());
+    }
+    for(auto rank : {CREATURE_ELITE_ELITE,CREATURE_ELITE_RAREELITE,CREATURE_UNKNOWN}) {
+      Scene s;s.enemy.info.Rank=rank;
+      check("native elite ranks at bot level remain automatic danger",!ai::fleerules::Ignored(&s.bot,&s.enemy) && s.tick());
+    }
+    for(auto levels : {std::pair<uint32,uint32>{10,4},{20,13},{30,22},{40,31},{70,61}}) {
+      Scene s;s.bot.level=levels.first;s.enemy.level=levels.second;
+      check("core trivial boundary ignores low-level elite pursuer",ai::fleerules::Ignored(&s.bot,&s.enemy) && !s.tick());
+      s.enemy.level=levels.second+1;
+      check("first nontrivial elite level still triggers pursuit recovery",!ai::fleerules::Ignored(&s.bot,&s.enemy) && s.tick());
+    }
+    {Scene s;s.bot.level=5;s.enemy.level=1;
+      check("lowest ordinary player bracket keeps nontrivial four-level elite gap",!ai::fleerules::Ignored(&s.bot,&s.enemy));}
+    {Scene s;s.enemy.info.Rank=CREATURE_ELITE_WORLDBOSS;s.enemy.level=1;
+      check("native relative boss level prevents low database level from ignoring boss",!ai::fleerules::Ignored(&s.bot,&s.enemy) && s.tick());
+      s.enemy.ignored=true;check("explicit DB flee bit still overrides creature classification",ai::fleerules::Ignored(&s.bot,&s.enemy) && !s.tick());}
+    {Scene s;Player opponent;opponent.level=1;
+      check("low-level player is outside ordinary-creature flee rule",!ai::fleerules::Ignored(&s.bot,&opponent));}
+    {Scene s;s.bot.heal=true;s.bot.attackers.clear();s.enemy.victim=&s.other;s.enemy.info.Rank=CREATURE_ELITE_NORMAL;
+      ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
+      check("ordinary melee does not force healer active escape",!s.tick() && !s.bot.interrupts);
+      check("ordinary melee still participates in safe healer working-position checks",ThreatensHealer(&s.bot,&s.enemy));}
+    {Scene s;check("nontrivial elite begins ordinary escape",s.tick());s.enemy.info.Rank=CREATURE_ELITE_NORMAL;
+      check("native rank change releases only owned automatic escape",!s.tick() && s.bot.motion.stops==1 && !s.state.spline);}
+    {Scene s;s.enemy.level=62;check("level 62 elite begins level 70 bot recovery",s.tick());s.bot.level=71;
+      check("observer level change is evaluated without stale per-entry ignore cache",!s.tick() && s.bot.motion.stops==1);}
     { Scene s; s.bot.casting=true; check("full-health ranged immediately escapes",s.tick());
       check("escape interrupts current cast",!s.bot.casting && s.bot.interrupts==1);
       check("escape owns ordinary melee clearance movement",s.bot.motion.OwnsBotMovement(MovementOwner::MeleeEscape));
@@ -525,7 +594,10 @@ result = subprocess.run([str(binary)],text=True,capture_output=True,timeout=30)
 (out/'manifest.json').write_text(json.dumps({'header_sha256':hashlib.sha256(header.read_bytes()).hexdigest(),
     'planner_sha256':hashlib.sha256((module/'playerbot/FleeManager.cpp').read_bytes()).hexdigest(),
     'policy_sha256':hashlib.sha256((module/'playerbot/FleeTargetPolicy.h').read_bytes()).hexdigest(),
-    'limits':'Actual controller, bounded planner, target policy, automatic Flee branch and movement ownership; explicit world, role, physics, spell-chain and navigation stubs. No live game, actual pathfinding, DynamicObject lifecycle or damage.'},indent=2))
+    'native_rule_sha256':{name:hashlib.sha256(body.encode()).hexdigest() for name,body in (
+        ('IsElite',native_elite),('IsWorldBoss',native_worldboss),('GetLevelForTarget',native_creature_level),
+        ('IsTrivialForTarget',native_trivial),('IsTrivialLevelDifference',native_trivial_difference),('CreatureEliteType',native_creature_ranks))},
+    'limits':'Actual controller, bounded planner, target policy, native creature-rank and relative trivial-level rules, automatic Flee branch and movement ownership; explicit world, role, physics, boss-level-difference configuration, spell-chain and navigation stubs. No live game, actual pathfinding, DynamicObject lifecycle or damage.'},indent=2))
 print(result.stdout,end='')
 result.check_returncode()
 

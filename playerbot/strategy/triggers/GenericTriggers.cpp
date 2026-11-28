@@ -200,7 +200,7 @@ bool OutNumberedTrigger::IsActive()
         if (!creature)
             continue;
 
-        if (fleerules::Ignored(creature))
+        if (fleerules::Ignored(bot, creature))
             continue;
 
         if (!creature->CanAttackOnSight(bot))
@@ -1148,7 +1148,7 @@ bool HasNearestAddsTrigger::IsActive()
 {
     std::list<ObjectGuid> targets = AI_VALUE(std::list<ObjectGuid>, "nearest adds");
     for (ObjectGuid guid : targets)
-        if (Unit* enemy = ai->GetUnit(guid); enemy && !fleerules::Ignored(enemy)) return true;
+        if (Unit* enemy = ai->GetUnit(guid); enemy && !fleerules::Ignored(bot, enemy)) return true;
     return false;
 }
 

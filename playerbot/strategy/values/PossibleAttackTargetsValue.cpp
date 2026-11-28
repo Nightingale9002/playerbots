@@ -1666,6 +1666,9 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
 {
     if (!kaelthas::MayFocusPhoenix(bot, target)) return -1;
     if (!AllowsDamageTarget(target, bot)) return -1;
+    if (akilzon::GauntletDamageHeld(bot, target)) return -1;
+    int const gauntletPriority = akilzon::GauntletDamagePriority(bot, target);
+    if (gauntletPriority >= 0) return gauntletPriority;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
     {

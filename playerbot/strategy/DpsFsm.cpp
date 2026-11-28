@@ -3111,12 +3111,16 @@ namespace
             {
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
+                bool const elite = AttackAction::IsEliteThreatTarget(enemy);
+                // Protection and the ordinary 50% allowance cannot spend an
+                // elite's threat margin, including during channel rechecks.
+                if (!scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
                 if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
                 if (!scenario && !defensive)
                 {
-                    bool const held = !ai::akilzon::ProtectedGauntletAoe(bot, enemy)
+                    bool const held = !elite && !ai::akilzon::ProtectedGauntletAoe(bot, enemy)
                         && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
                     // Explicit mechanic ceilings retain their own hard limit.
                     if (held && (AttackAction::UsesRankedTankCeiling(enemy, bot)
@@ -3131,7 +3135,7 @@ namespace
             }
         if (!checkPack) return hits > 0;
         // At least half the actual valid footprint must fit the shared budget.
-        // The remaining ordinary targets may briefly change victims.
+        // Elites have already passed individually; ordinary targets may OT.
         if (threatTargets && threatPassed * 2 < threatTargets) return reject(3);
         // Protection uses Consecration for single-target threat as well. Keep
         // the full footprint scan above: CC and target guards still apply.
@@ -4047,6 +4051,8 @@ namespace
     bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (sSpellMgr.GetFirstSpellInChain(spellId) == 10
+            && !akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
         if (!MageAreaSafe(ai, s.bot, spellId, x, y, z)) return false;
         if (!Ready(s.bot, spellId))
             return false;
@@ -8828,7 +8834,8 @@ namespace ai
 
     // [2026-11-28] Supersedes the whole-footprint maximum-chain threat gate.
     // Ordinary collateral threat can briefly change victims; the primary still
-    // waits for tank pickup. Known tank-ceiling mechanics remain checked.
+    // waits for tank pickup. Every elite and known tank-ceiling mechanic keeps
+    // a strict current-plus-cast threat margin.
     // Seed geometry comes from 27285; its shared remaining-HP budget uses the
     // same spell-aware threat admission as other damage AOE.
     bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -8841,6 +8848,7 @@ namespace ai
             return false;
         SpellEntry const* seedSpell = sServerFacade.LookupSpellInfo(learnedSeedId);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
+        if (!akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
         if (!seedSpell || !explosion)
         {
             uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -8891,6 +8899,10 @@ namespace ai
 
         Unit* const primary = s.target;
         if (!JanalaiDamageReady(s.bot, primary)) return false;
+        // The direct DoT target still needs admission when explosion immunity
+        // excludes it from the collateral footprint below.
+        if (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && AttackAction::IsEliteThreatTarget(primary)
+            && AttackAction::WaitingForTankThreat(ai, s.bot, primary, seedSpell)) return false;
 
         // 候选：以 bot 为中心扫一次（半径 = 到种子的距离 + 爆炸半径），再按"到种子目标的距离"过滤。
         //   `CountHostilesNear` 与 pack/AoE 判据同一份过滤（敌对 + 存活 + 假人场景目标），
@@ -8922,15 +8934,25 @@ namespace ai
             if (!PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || victim->HasBreakableByDamageCrowdControlAura()) return false;
             if (akilzon::GauntletActive(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
+            bool const elite = AttackAction::IsEliteThreatTarget(victim);
+            unsigned explosions = 1;
+            if (elite)
+                for (Unit* source : nearby)
+                    if (source && source != primary && source->IsAlive()
+                        && source->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid())
+                        && ai::dpsfsm::policy::WithinRadius(source->GetPositionX() - victim->GetPositionX(),
+                            source->GetPositionY() - victim->GetPositionY(), source->GetPositionZ() - victim->GetPositionZ(), blastRadius))
+                        ++explosions;
             bool const held = !dpsfsm::SkipEngine(s.bot->GetGUIDLow())
-                && !akilzon::ProtectedGauntletAoe(s.bot, victim)
-                && AttackAction::WaitingForTankThreat(ai, s.bot, victim, seedSpell);
-            if (held && (AttackAction::UsesRankedTankCeiling(victim, s.bot)
+                && (elite || !akilzon::ProtectedGauntletAoe(s.bot, victim))
+                && AttackAction::WaitingForTankThreat(ai, s.bot, victim,
+                    elite && victim != primary ? explosion : seedSpell, explosions);
+            if (held && (elite || AttackAction::UsesRankedTankCeiling(victim, s.bot)
                 || creaturecombat::GetThreatRule(victim->GetMapId(), victim->GetEntry()).Enabled())) return false;
             if (!held) ++passed;
         }
         // The same 50% footprint budget as other damage AOE. Do not demand
-        // that every possible chain-explosion victim have a full threat lead.
+        // that every ordinary chain-explosion victim have a full threat lead.
         bool const allowed = !blast.empty() && passed * 2 >= blast.size();
         uint32 const now = WorldTimer::getMSTime();
         if (PlayerbotAI::PullAdmissionTraceEnabled()
@@ -9027,6 +9049,8 @@ namespace ai
             seed.target = target;
             return WarlockSeedThreatSafe(bot->GetPlayerbotAI(), Mem(bot->GetGUIDLow()), seed);
         }
+        if (sSpellMgr.GetFirstSpellInChain(spell->Id) == 10 && target && target != bot
+            && !akilzon::GauntletAoeTargetAllowed(bot, target)) return false;
         if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
         {
             // Match PlayerbotAI's native unit-target destination selection.
@@ -9621,7 +9645,8 @@ namespace ai
         std::rotate(targets.begin(), next, targets.end());
         for (Unit* enemy : targets)
         {
-            if (enemy->GetSpellAuraHolder(id, s.bot->GetObjectGuid())
+            if (!akilzon::GauntletAoeTargetAllowed(s.bot, enemy)
+                || enemy->GetSpellAuraHolder(id, s.bot->GetObjectGuid())
                 || !ai->CanCastSpell(id, enemy, 0)) continue;
             if (!CastChecked(ai, m, s, "seed of corruption", enemy, nullptr, true)) continue;
             m->wlSeedTarget = enemy->GetObjectGuid();
@@ -23066,6 +23091,52 @@ namespace ai
         return ShTickTotems(ai, m, totems, c, safeNow);
     }
 
+    static bool TryGauntletAreaSlow(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (bot->getClass() != CLASS_MAGE || !akilzon::GauntletStage(bot)
+            || !bot->HasSpell(10) || bot->IsNonMeleeSpellCasted(false, false, true)
+            || bot->HasGCD(nullptr) || m->castThisTick
+            || (!bot->HasOverrideScript(836) && !bot->HasOverrideScript(988) && !bot->HasOverrideScript(989))
+            || aurahazard::Active(bot) || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
+        Player* tank = akilzon::GauntletTank(bot);
+        DynamicObject* ground = akilzon::GauntletConsecration(bot, tank);
+        partypos::Slot slot;
+        if (!ground || !akilzon::GauntletCasterSlot(bot, tank, slot)
+            || bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 1.5f * 1.5f) return false;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(10);
+        if (!spell) return false;
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
+        bot->ApplySpellMod(10, SPELLMOD_RADIUS, radius, false);
+        if (radius <= 0.0f) return false;
+        float const x = ground->GetPositionX(), y = ground->GetPositionY(), z = ground->GetPositionZ();
+        unsigned unslowed = 0;
+        Unit* anchor = nullptr;
+        for (Unit* enemy : akilzon::GauntletEnemies(bot))
+            if (akilzon::InsideConsecration(enemy, ground)
+                && enemy->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
+                && enemy->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
+            {
+                ++unslowed;
+                if (!anchor || enemy->GetObjectGuid() < anchor->GetObjectGuid()) anchor = enemy;
+            }
+        if (unslowed < 2) return false;
+        Snapshot slow;
+        slow.bot = bot;
+        slow.target = anchor;
+        // The existing cast path owns native readiness, footprint admission and
+        // the elite no-OT proof. A rejected slow waits instead of trying rank 7.
+        bool const cast = CastIdAt(ai, m, slow, 10, x, y, z);
+        if (cast)
+            sLog.outError("[GAUNTLET-SLOW] bot=%u spell=10 targets=%u center=%.2f,%.2f,%.2f",
+                bot->GetGUIDLow(), unslowed, x, y, z);
+        else
+        {
+            m->holdThisTick = true;
+            m->holdIntent = "gauntlet-slow-admission";
+        }
+        return true;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -23546,6 +23617,8 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
+
+            if (TryGauntletAreaSlow(ai, m, bot)) return true;
 
             // Native non-combat resurrection owns this recovery window. In particular,
             // do not reapply shadowform/buffs between the engine's remove-form
