@@ -311,9 +311,10 @@ namespace ai { namespace pullback
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-            Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
             bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
-            if (!ai || !bot->IsInWorld() || (!gauntletAdvance && !permittedIdleTarget && !approachTarget
+            bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
+            Unit* const approachTarget = permittedIdleTarget || gauntletRanged ? nullptr : AdmittedApproachTarget(bot);
+            if (!ai || !bot->IsInWorld() || (!gauntletAdvance && !gauntletRanged && !permittedIdleTarget && !approachTarget
                 && ((!bot->IsInCombat() && !kargath::Active(bot)) || !sPlayerbotAIConfig.combatMoveSafetyEnabled)))
                 return obstacles;
             Unit* const permitted = permittedIdleTarget
@@ -357,7 +358,13 @@ namespace ai { namespace pullback
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
                     obstacle.sourceEntry = unit->GetEntry();
                     obstacle.points.push_back(At(unit));
-                    obstacle.radius = unit->GetAttackDistance(bot) + sPlayerbotAIConfig.combatMoveSafetyMargin;
+                    // Fixed eagle-road slots were checked against native aggro
+                    // distances. The generic five-yard padding would reject
+                    // the right-wall route despite clearing the unopened pair.
+                    float const margin = gauntletAdvance || gauntletRanged
+                        ? std::min(1.0f, sPlayerbotAIConfig.combatMoveSafetyMargin)
+                        : sPlayerbotAIConfig.combatMoveSafetyMargin;
+                    obstacle.radius = unit->GetAttackDistance(bot) + margin;
                     Bound(obstacle);
                     obstacles.push_back(std::move(obstacle));
                 }
@@ -509,16 +516,17 @@ namespace ai { namespace pullback
         if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return fail("target-permission");
         Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
         bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
+        bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         Player* owner = Owner(bot);
         // A requested route must contain checked points even before this bot enters combat.
-        if (!checkedPath && !gauntletAdvance && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
+        if (!checkedPath && !gauntletAdvance && !gauntletRanged && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            || ((gauntletAdvance || ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
+            || ((gauntletAdvance || gauntletRanged || ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
@@ -533,7 +541,7 @@ namespace ai { namespace pullback
         }
         // Cached simulation obstacles do not retain unit identity, so a targeted
         // exemption must rebuild the live set along this exact navigation path.
-        State const* state = owner && !gauntletAdvance && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
+        State const* state = owner && !gauntletAdvance && !gauntletRanged && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
         std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path, permittedIdleTarget);
         auto const& obstacles = state ? state->obstacles : live;
         if (state && (!state->scanned || !state->routesKnown)) return fail("unknown-patrol");

@@ -170,6 +170,25 @@ bool MoveToPartySlotAction::Execute(Event& event)
             pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true);
             return false;
         }
+        if (akilzon::GauntletRangedPosition(bot))
+        {
+            auto const enemies = akilzon::GauntletEnemies(bot);
+            bool const pursued = std::any_of(enemies.begin(), enemies.end(),
+                [&](Unit* enemy) { return enemy->GetVictim() == bot; });
+            if (!pursued)
+            {
+                std::vector<pullback::Point> checked;
+                if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return false;
+                G3D::Vector3 const destination(slot.x, slot.y, slot.z);
+                if (!bot->movespline->Finalized()
+                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance) return true;
+                Movement::PointsArray path;
+                for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+                bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
+                return !bot->movespline->Finalized();
+            }
+        }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);
         if (!bot->movespline->Finalized()
             && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance)

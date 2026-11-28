@@ -34,6 +34,7 @@ def main():
     sources = {
         'playerbot/AkilzonTactics.h': (root / 'playerbot/AkilzonTactics.h').read_bytes(),
         'playerbot/PullbackSafety.cpp': (root / 'playerbot/PullbackSafety.cpp').read_bytes(),
+        'playerbot/PullbackSafety.h': (root / 'playerbot/PullbackSafety.h').read_bytes(),
         'playerbot/strategy/actions/PartyPositionActions.cpp':
             (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_bytes(),
         'playerbot/TankCarryPolicy.h': (root / 'playerbot/TankCarryPolicy.h').read_bytes(),
@@ -41,6 +42,7 @@ def main():
     tactics = sources['playerbot/AkilzonTactics.h'].decode('utf-8-sig').replace('\r\n', '\n')
     safety = sources['playerbot/PullbackSafety.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
     actions = sources['playerbot/strategy/actions/PartyPositionActions.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    geometry = sources['playerbot/PullbackSafety.h'].decode('utf-8-sig').replace('\r\n', '\n')
     carry = sources['playerbot/TankCarryPolicy.h'].decode('utf-8-sig').replace('\r\n', '\n')
     constants = '\n'.join(re.search(
         r'    constexpr [^\n]*\b' + name + r'\b[^\n]*;', tactics).group(0)
@@ -48,21 +50,35 @@ def main():
                      'GauntletProtectors', 'GauntletTempest'])
     functions = extract(tactics, 'struct GauntletProgress') + ';\n'
     functions += '\n\n'.join(extract(tactics, marker) for marker in [
-        'inline bool GauntletActive(', 'inline Player* GauntletTank(',
+        'inline bool GauntletActive(', 'inline Player* GauntletHumanLeader(',
+        'inline Player* GauntletTank(',
         'inline std::set<Unit*> GauntletEnemies(Player* bot)\n',
         'inline Player* GauntletPullTank(', 'inline bool GauntletSpawnDead(',
-        'inline GauntletProgress& GauntletMemory(', 'inline uint32 GauntletStage(',
+        'inline GauntletProgress& GauntletMemory(', 'inline Player* GauntletFollowLeader(',
+        'inline uint32 GauntletStage(',
         'inline int GauntletDamagePriority(', 'inline bool GauntletDamageHeld(',
-        'inline bool GauntletTankAdvance(',
+        'inline bool GauntletTankAdvance(', 'inline bool GauntletBurstTarget(',
+        'inline bool GauntletRunIn(', 'inline bool GauntletMountedAdvance(',
+        'inline void GauntletGroundPoint(',
         'inline bool InsideConsecration(Unit* unit, DynamicObject* ground)\n',
         'inline bool GauntletFourthDelivered(',
         'inline Player* GauntletAssignedTank(', 'inline bool GauntletPermitsPull(',
-        'inline bool GauntletAdvanceSlot(', 'inline bool GauntletCasterSlot('])
+        'inline bool GauntletAdvanceSlot(', 'inline Player* GauntletReturnTank(',
+        'inline bool GauntletRangedPosition(', 'inline bool GauntletPositionActive(',
+        'inline bool GauntletRouteAllowed(',
+        'inline bool GauntletCasterSlot(', 'inline bool GauntletSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
-        'bool PermittedIdleHostile(', 'std::vector<Obstacle> LiveObstacles('])
+        'float ObstacleDistance(', 'bool PermittedIdleHostile(',
+        'std::vector<Obstacle> LiveObstacles(', 'bool RouteSafe(', 'bool MoveAllowed('])
     template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')
     generated = template.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
     generated = generated.replace('// INSERT_OBSTACLES', obstacle_functions)
+    geometry_functions = '\n\n'.join(extract(geometry, marker) for marker in [
+        'inline void RecordObstacleFailure(', 'inline void Bound(', 'inline bool Outside(',
+        'inline float SegmentDistance(', 'inline bool Clear('])
+    generated = generated.replace('// INSERT_GEOMETRY', geometry_functions)
+    generated = generated.replace('// INSERT_EXECUTE_FLOOR_GUARD',
+        re.search(r'    if \(bot->HasAura\(29768\)\) return false;', actions).group(0))
     prefix_functions = re.search(r'    constexpr float MaxStep[^\n]*;', carry).group(0)
     prefix_functions += '\n' + '\n\n'.join(extract(carry, marker) for marker in [
         'template<class PointT> inline bool Finite(',

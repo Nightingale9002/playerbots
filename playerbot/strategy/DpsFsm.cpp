@@ -4024,6 +4024,7 @@ namespace
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         uint32 id = SpellId(ai, s.bot, m, name);
+        akilzon::GauntletGroundPoint(s.bot, id, x, y, z);
         if (!MageAreaSafe(ai, s.bot, id, x, y, z)) return false;
         if (!Ready(s.bot, id))
             return false;
@@ -4058,6 +4059,7 @@ namespace
     bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        akilzon::GauntletGroundPoint(s.bot, spellId, x, y, z);
         if (sSpellMgr.GetFirstSpellInChain(spellId) == 10
             && !akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
         if (!MageAreaSafe(ai, s.bot, spellId, x, y, z)) return false;
@@ -21619,6 +21621,7 @@ namespace ai
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             return false;
+        if (bot->IsMounted() && akilzon::GauntletMountedAdvance(bot)) return false;
 
         // 只在 mode=5（Fsm）生效：Legacy / Value / Table 一个字节都不改。
         if (m->mode != int(DecisionMode::Fsm))

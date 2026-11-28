@@ -360,12 +360,12 @@ namespace simmechanic
                 uint32(boss->IsWithinLOSInMap(bot)), bot->GetGroup() ? bot->GetGroup()->GetMembersCount() : 1,
                 enemyCast ? enemyCast->m_spellInfo->Id : 0);
         }
-        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f z=%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u boss=%u bossCast=%u",
+        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f z=%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u boss=%u bossCast=%u mounted=%u",
             WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealthPercent(),
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), std::hypot(bot->GetPositionX() - p.x, bot->GetPositionY() - p.y),
             static_cast<unsigned long long>(bot->botDamageTaken - p.taken), uint32(bot->IsInCombat()), cast ? cast->m_spellInfo->Id : 0,
             uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), uint32(hazards.size()), uint32(unsafe), boss ? boss->GetEntry() : 0,
-            enemyCast ? enemyCast->m_spellInfo->Id : 0);
+            enemyCast ? enemyCast->m_spellInfo->Id : 0, uint32(bot->IsMounted()));
         if (bot->GetMapId() == 568)
         {
             partypos::Slot slot;

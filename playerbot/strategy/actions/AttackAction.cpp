@@ -137,6 +137,7 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
         ai->TracePullAdmission("attack-preparation-blocked", target, int(preparationBlocked), admissionCall);
         if (preparationBlocked)
             return false;
+        if (!ordered && bot->IsMounted() && akilzon::GauntletMountedAdvance(bot)) return false;
         if (bot->IsMounted() && (ordered || sServerFacade.GetDistance2d(bot, target) < 40.0f || bot->IsFlying()))
         {
             ai->Unmount();
@@ -405,7 +406,7 @@ bool AttackAction::IsEliteThreatTarget(Unit const* target)
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
-    if (encountertactics::IgnoresThreat(target)
+    if (akilzon::GauntletBurstTarget(bot, target) || encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.

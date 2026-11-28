@@ -69,7 +69,7 @@ using Predicate=std::function<bool(float,float,float)>;
 Predicate visible,ground,terrain,idle,hazard,cone,front,sector,clear;
 bool navigation=true,routeSafe=true,liveHazard=true,legacyLos=true,walk=true,
     ownerActive=false,patrolKnown=true,patrolScanned=true,admit=true,preparation=false,
-    controlled=false,arena=true,combatSafety=true;
+    controlled=false,arena=true,combatSafety=true,gauntletRanged=false;
 int pathType=PATHFIND_NORMAL;
 float endpointOffset=0;
 Movement::PointsArray routeOverride;
@@ -111,7 +111,7 @@ struct PathFinder {
     int getPathType(){return pathType;}auto const& getPath(){return path;}
 };
 namespace kargath {bool Active(Player*){return false;}std::optional<int> OccupiedBounds(Player*){return arena?std::optional<int>{}:1;}}
-namespace akilzon {bool GauntletTankAdvance(Player*){return false;}}
+namespace akilzon {bool GauntletTankAdvance(Player*){return false;}bool GauntletRangedPosition(Player*){return gauntletRanged;}}
 namespace bossarena {bool Inside(int,float,float){return arena;}}
 namespace ai {namespace pullback {
 struct Point {float x=0,y=0,z=0;};
@@ -176,7 +176,7 @@ bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
 void reset(){
     stats={};visible=ground=terrain=idle=hazard=cone=front=sector=clear=[](float,float,float){return true;};
     navigation=routeSafe=liveHazard=legacyLos=walk=patrolKnown=patrolScanned=admit=arena=true;
-    ownerActive=preparation=controlled=false;pathType=PATHFIND_NORMAL;endpointOffset=0;routeOverride.clear();
+    ownerActive=preparation=controlled=gauntletRanged=false;pathType=PATHFIND_NORMAL;endpointOffset=0;routeOverride.clear();
     sPlayerbotAIConfig.combatMoveSafetyEnabled=true;nearby.clear();selected=nullptr;
 }
 int main(){
@@ -214,6 +214,12 @@ int main(){
     reset();navigation=false;
     check("boolean-only idle movement retains its existing shortcut",ai::pullback::MoveAllowed(&bot,20,5,0)
         &&stats.navigation==0);
+    reset();gauntletRanged=true;navigation=false;
+    check("idle gauntlet ranged boolean query still requires navigation",!ai::pullback::MoveAllowed(&bot,20,5,0)
+        &&stats.navigation==1);
+    reset();gauntletRanged=true;pathType=PATHFIND_SHORTCUT;
+    check("idle gauntlet ranged cannot accept shortcut navigation",!ai::pullback::MoveAllowed(&bot,20,5,0,&checked)
+        &&checked.empty()&&stats.navigation==1);
     reset();visible=[](float x,float,float){return x>1;};
     check("idle caster can reach its actual nearby casting position",solve()&&stats.navigation==1);
     bot.combat=true;

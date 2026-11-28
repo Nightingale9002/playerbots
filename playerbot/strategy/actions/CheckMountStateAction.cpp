@@ -6,6 +6,7 @@
 #include "playerbot/strategy/values/MountValues.h"
 #include "BattleGround/BattleGroundWS.h"
 #include "playerbot/TravelMgr.h"
+#include "playerbot/AkilzonTactics.h"
 
 using namespace ai;
 
@@ -25,6 +26,9 @@ bool CheckMountStateAction::Execute(Event& event)
     }
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
+    // Finish the eagle-road mounted approach before ordinary range-based
+    // dismount logic. Mount casting itself still follows native combat rules.
+    if (bot->IsMounted() && akilzon::GauntletMountedAdvance(bot)) return false;
     bool hasEnemy = AI_VALUE(bool, "has enemy player targets") || ai->GetUnit(AI_VALUE(ObjectGuid, "dps target"));
 
     bool canFly = CanFly();
