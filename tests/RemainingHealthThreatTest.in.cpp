@@ -13,6 +13,7 @@
 using uint32 = std::uint32_t;
 using int32 = std::int32_t;
 constexpr uint32 TYPEID_UNIT=1, TYPEID_PLAYER=2, MAX_EFFECT_INDEX=3;
+// ACTUAL_UNIT_STATE
 enum SpellSchoolMask { SPELL_SCHOOL_MASK_NONE=0, SPELL_SCHOOL_MASK_NORMAL=1,
     SPELL_SCHOOL_MASK_FIRE=4, SPELL_SCHOOL_MASK_SHADOW=32 };
 using SpellSchools=unsigned;
@@ -114,7 +115,7 @@ struct ThreatManager{
     Player* getCurrentVictim()const{return victim;}
 };
 struct Unit {
-    uint32 type=TYPEID_UNIT,health=100,map=1,entry=1,guid=1,level=70;
+    uint32 type=TYPEID_UNIT,health=100,maxHealth=100,map=1,entry=1,guid=1,level=70,unitState=0;
     bool world=true,alive=true,inMap=true,attackable=true,ranked=false,rule=false;
     bool inCombat=true,ordered=false,teleporting=false,ignoresMisdirection=false;
     bool ignoresThreat=false,noThreatWait=false;
@@ -161,8 +162,10 @@ struct Unit {
     uint32 GetGUIDLow()const{return guid;}uint32 GetLevel()const{return level;}
     uint32 GetLevelForTarget(Player*)const{return level;}Map const* GetMap()const{return &worldMap;}
     bool IsInCombat()const{return inCombat;}bool IsBeingTeleported()const{return teleporting;}
+    bool hasUnitState(uint32 flags)const{return (unitState&flags)!=0;}
     bool IsIgnoringMisdirection()const{return ignoresMisdirection;}
     uint32 GetHealth()const{return health;}ThreatManager& getThreatManager(){return manager;}
+    float GetHealthPercent()const{return maxHealth?100.0f*health/maxHealth:0.0f;}
     bool GetNoThreatState()const{return noThreat;}bool IsSupportThreatOnly()const{return supportOnly;}
     bool HasAuraType(uint32)const{return hasThreatAura;}
     float GetTotalAuraMultiplierByMiscMask(uint32,SpellSchoolMask)const{return criticalThreat;}
@@ -242,7 +245,17 @@ namespace dpsfsm::policy {
 constexpr uint32 kSeedLearnedSpell=27243,kSeedExplosionSpell=27285;
 // ACTUAL_THREAT_POLICY
 }
-namespace encountertactics {bool IgnoresThreat(Unit* target){return target&&target->noThreat;}}
+namespace kaelthas {
+// ACTUAL_KAEL_PHASE_TWO
+}
+// Unrelated encounter helpers are explicit stubs. Keep the fixture's original
+// noThreat switch through RandomThreat so existing regressions retain meaning.
+namespace delrissa {bool RandomThreat(Unit* target){return target&&target->noThreat;}}
+namespace vexallus {bool EnergyThreatIrrelevant(Unit*){return false;}}
+namespace spread {
+struct CombatRule {uint32 mapId=0,entry=0,priorityAdd=0;bool ignoreThreat=false;};
+CombatRule const* CombatRules(size_t& count){count=0;return nullptr;}
+}
 namespace curatorburst {bool IsCuratorBoss(uint32 entry){return entry==15691;}}
 namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return false;}}
 namespace targetpolicy {bool IgnoresThreat(bool value){return value;}}
@@ -276,6 +289,9 @@ struct AttackAction {
     static bool CanFinishWithinTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const* = nullptr);
     static float DamageThreat(Player*,Unit*,SpellEntry const*,float,bool critical=false);
 };
+}
+namespace encountertactics {
+// ACTUAL_ENCOUNTER_IGNORE_THREAT
 }
 namespace MaNGOS::XP {
 bool IsTrivialLevelDifference(uint32 own,uint32 target){return own>target+10;}
@@ -635,5 +651,84 @@ int main(){
     PlayerbotAI::trace=false;
     std::cout<<"weights Blizzard="<<weight(27085)<<" Rain="<<weight(5740)<<" Volley="<<weight(27022)
         <<" Hurricane="<<weight(27012)<<" Seed="<<weight(27243)<<"\n";
+
+    // Real classifier and admission functions, with explicit world/group stubs.
+    // Height changes represent flight/landed inputs, not a live encounter. The
+    // fixture has no player HasAura API: P2 admission cannot require that aura.
+    Player kaelBot,kaelTank;PlayerbotAI kaelAI;Creature kael;
+    kael.map=kaelBot.map=kaelTank.map=585;kael.entry=24664;kael.elite=true;
+    kael.maxHealth=100000;kael.health=100000;kaelTank.tankRole=true;
+    GroupReference kaelTankRef{&kaelTank,nullptr};Group kaelGroup{&kaelTankRef};
+    kaelBot.group=&kaelGroup;
+    SpellEntry const* kaelArea=&spells.at(27085);
+    auto kaelHolds=[&]{
+        return AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&kael)
+            && AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&kael,true)
+            && AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&kael)
+            && AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&kael,kaelArea);
+    };
+    auto kaelReleases=[&]{
+        return !AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&kael)
+            && !AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&kael,true)
+            && !AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&kael)
+            && !AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&kael,kaelArea);
+    };
+    check(AttackAction::IsEliteThreatTarget(&kael)&&AttackAction::IsDamageArea(kaelArea),
+        "Kael fixture exercises strict elite AOE admission");
+    check(!kaelthas::PhaseTwo(nullptr)&&!encountertactics::IgnoresThreat(nullptr),
+        "missing Kael target cannot receive encounter exemption");
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "Kael P1 normal and strict AOE still hold with zero tank threat");
+    kael.health=50001;
+    check(!kaelthas::PhaseTwo(&kael)&&kaelHolds(),"Kael just above 50 percent keeps threat gate");
+    kael.health=50000;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "Kael exactly 50 percent keeps normal and strict AOE threat gates");
+    kael.health=49999;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "Kael below 50 percent before successful P2 transition still holds threat");
+    kael.unitState=UNIT_STAT_NO_COMBAT_MOVEMENT;
+    check(kaelthas::PhaseTwo(&kael)&&encountertactics::IgnoresThreat(&kael)&&kaelReleases(),
+        "Kael native P2 state releases both gates with no tank threat");
+    kael.health=100000;
+    check(kaelthas::PhaseTwo(&kael)&&kaelReleases(),"Kael native P2 state does not depend on current health");
+    kael.health=49999;
+    kael.manager.mine=100000000;
+    check(kaelReleases(),"Kael P2 high personal threat cannot hold either production waiting path");
+    kael.ranked=true;creaturecombat::ruleEnabled=true;
+    check(kaelReleases(),"Kael P2 encounter exemption precedes configured and ranked ceilings");
+    kael.ranked=false;creaturecombat::ruleEnabled=false;
+    kael.z=kaelBot.z=20;
+    check(kaelBot.holders.empty()&&kaelthas::PhaseTwo(&kael)&&kaelReleases(),
+        "Kael P2 flight-height inputs release without a player gravity aura");
+    kael.z=kaelBot.z=0;
+    check(kaelBot.holders.empty()&&kaelthas::PhaseTwo(&kael)&&kaelReleases(),
+        "Kael P2 landed feedback interval releases without a player gravity aura");
+    kael.inCombat=false;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "Kael disengage clears P2 exemption even while health remains low");
+    kael.unitState=0;kael.inCombat=true;
+    check(!kaelthas::PhaseTwo(&kael)&&kaelHolds(),"Kael reset clears P2 state even before health restoration");
+    kael.health=100000;
+    check(!kaelthas::PhaseTwo(&kael)&&kaelHolds(),"Kael reset and new P1 pull retain threat control");
+    kael.health=49999;
+    kael.unitState=UNIT_STAT_NO_COMBAT_MOVEMENT;
+    check(kaelthas::PhaseTwo(&kael)&&kaelReleases(),"Kael next P2 pull reacquires exemption without sticky state");
+    kael.alive=false;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelReleases(),
+        "dead Kael has no P2 exemption and existing stale-target guard releases waiting");
+    kael.alive=true;kael.world=false;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelReleases(),
+        "despawned Kael has no P2 exemption and existing stale-target guard releases waiting");
+    kael.world=true;kael.map=kaelBot.map=584;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "Kael entry on another map cannot bypass normal or strict AOE threat");
+    kael.map=kaelBot.map=585;kael.entry=24674;
+    check(!kaelthas::PhaseTwo(&kael)&&!encountertactics::IgnoresThreat(&kael)&&kaelHolds(),
+        "other creature on map 585 cannot borrow Kael P2 exemption");
+    Player kaelImpostor;kaelImpostor.map=585;kaelImpostor.entry=24664;kaelImpostor.health=1;
+    kaelImpostor.unitState=UNIT_STAT_NO_COMBAT_MOVEMENT;
+    check(!kaelthas::PhaseTwo(&kaelImpostor)&&!encountertactics::IgnoresThreat(&kaelImpostor),
+        "player carrying Kael map and entry values cannot receive P2 exemption");
     std::cout<<"checks="<<checks<<" failures="<<failed<<"\n";return failed?1:0;
 }

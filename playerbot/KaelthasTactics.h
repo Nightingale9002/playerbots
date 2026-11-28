@@ -24,6 +24,15 @@ namespace ai { namespace kaelthas {
     // Ranged DPS help finish a weakened phoenix; melee wait for its egg.
     constexpr float PhoenixFocusHealth = 60.f;
 
+    inline bool PhaseTwo(Unit const* boss)
+    {
+        // The native script disables combat movement only after entering P2,
+        // and restores it on reset. This persists across gravity and feedback.
+        return boss && boss->GetTypeId() == TYPEID_UNIT && boss->GetMapId() == 585
+            && boss->GetEntry() == 24664 && boss->IsAlive() && boss->IsInWorld()
+            && boss->IsInCombat() && boss->hasUnitState(UNIT_STAT_NO_COMBAT_MOVEMENT);
+    }
+
     inline bool MeleeDamage(Player* bot)
     {
         return bot && bot->GetPlayerbotAI() && !PlayerbotAI::IsTank(bot)

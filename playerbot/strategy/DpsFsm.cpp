@@ -1853,7 +1853,8 @@ namespace
             }
             e.dots = present;
             e.dotFull = (learned > 0 && present >= learned);
-            e.threatOpen = NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
+            e.threatOpen = encountertactics::IgnoresThreat(u)
+                || NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
             if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
             {
                 if (!AttackAction::ShouldControlThreat(ai, s.bot, u))

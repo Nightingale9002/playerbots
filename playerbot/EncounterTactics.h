@@ -7,6 +7,7 @@
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/DelrissaTactics.h"
 #include "playerbot/VexallusTactics.h"
+#include "playerbot/KaelthasTactics.h"
 #include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
@@ -34,6 +35,7 @@ namespace encountertactics
     inline bool IgnoresThreat(Unit* target)
     {
         if (!target) return false;
+        if (ai::kaelthas::PhaseTwo(target)) return true;
         if (ai::delrissa::RandomThreat(target)) return true;
         if (ai::vexallus::EnergyThreatIrrelevant(target)) return true;
         size_t count = 0;

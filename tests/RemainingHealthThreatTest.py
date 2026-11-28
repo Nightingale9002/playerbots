@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production tail-window function and core threat/modifier paths.
+"""Exercise production encounter admission, tail-window and threat/modifier paths.
 
 The fixture supplies explicit world/spell data. It is not a game encounter test.
 """
@@ -101,12 +101,24 @@ def main():
     attack = (module / 'playerbot/strategy/actions/AttackAction.cpp').read_text(encoding='utf-8-sig')
     manager = (core / 'src/game/Combat/ThreatManager.cpp').read_text(encoding='utf-8-sig')
     unit = (core / 'src/game/Entities/Unit.cpp').read_text(encoding='utf-8-sig')
+    unit_header = (core / 'src/game/Entities/Unit.h').read_text(encoding='utf-8-sig')
     player = (core / 'src/game/Entities/Player.h').read_text(encoding='utf-8-sig')
     spell_manager = (core / 'src/game/Spells/SpellMgr.h').read_text(encoding='utf-8-sig')
     targets = (core / 'src/game/Spells/SpellTargetDefines.h').read_text(encoding='utf-8-sig')
     policy = (module / 'playerbot/strategy/DpsFsmPolicy.h').read_text(encoding='utf-8-sig')
+    kaelthas = (module / 'playerbot/KaelthasTactics.h').read_text(encoding='utf-8-sig')
+    encounter = (module / 'playerbot/EncounterTactics.h').read_text(encoding='utf-8-sig')
+    dps_fsm = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+    # A static connection check only; the complete snapshot builder is not simulated.
+    nearby = re.sub(r'\s+', '', extract(dps_fsm, 'void BuildNearbyEnemies('))
+    assert ('e.threatOpen=encountertactics::IgnoresThreat(u)'
+            '||NearbyThreatOpen(m,s,e.myThreat,e.tankThreat,e.tankAlive);') in nearby, \
+        'secondary DoT admission must include the encounter threat exemption'
     fixture = (module / 'tests/RemainingHealthThreatTest.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// ACTUAL_AREA_DATA', area_data(core))
+    generated = generated.replace('// ACTUAL_UNIT_STATE', extract(unit_header, 'enum UnitState\n') + ';')
+    generated = generated.replace('// ACTUAL_KAEL_PHASE_TWO', extract(kaelthas, 'inline bool PhaseTwo('))
+    generated = generated.replace('// ACTUAL_ENCOUNTER_IGNORE_THREAT', extract(encounter, 'inline bool IgnoresThreat('))
     spell_header = (core / 'src/game/Spells/Spell.h').read_text(encoding='utf-8-sig')
     generated = generated.replace('// ACTUAL_SPELL_STATE', extract(spell_header, 'enum SpellState\n') + ';')
     generated = generated.replace('// ACTUAL_SPELL_MOD', extract(player, 'template <class T> void Player::ApplySpellMod('))
@@ -129,12 +141,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix='remaining-health-threat-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)
+        print('static wiring: secondary DoT encounter threat exemption present', flush=True)
         cpp, binary = output / 'actual.cpp', output / 'RemainingHealthThreatTest'
         cpp.write_text(generated, encoding='utf-8')
         built = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
                                 '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                                 str(cpp), '-o', str(binary)], text=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=60)
+                               stderr=subprocess.STDOUT, timeout=180)
         (output / 'compile.log').write_text(built.stdout, encoding='utf-8')
         if built.returncode:
             print(built.stdout, end='')
