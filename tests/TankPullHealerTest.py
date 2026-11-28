@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Exercise real pull-healer selection, patient range and movement with controlled map APIs."""
+from pathlib import Path
+import argparse
+import subprocess
+import tempfile
+
+
+def extract(source, marker):
+    start = source.index(marker)
+    end = source.index('{', start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    if marker.startswith('struct '):
+        end += 1
+    return source[start:end]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-pull-healer-'))
+    out.mkdir(parents=True, exist_ok=True)
+    # Keep core types controlled while including the production healer header verbatim.
+    (out / 'playerbot').mkdir(exist_ok=True)
+    (out / 'playerbot/playerbot.h').write_text('#pragma once\n', encoding='utf-8')
+    dps = (root / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+    split = (root / 'playerbot/strategy/TankSplit.h').read_text(encoding='utf-8-sig')
+    fixture = Path(__file__).with_name('TankPullHealer.in.cpp').read_text(encoding='utf-8')
+    plans = '\n\n'.join(extract(split, name) for name in [
+        'struct PullPlan', 'inline std::mutex& PullPlanMutex(', 'inline std::map<uint32, PullPlan>& PullPlans(',
+        'inline PullPlan GetPullPlan(', 'inline void SetPullPlan('])
+    healing = '\n\n'.join(extract(dps, name) for name in [
+        'struct HealPullContext', 'static HealPullContext HealPullAssignment(', 'static bool HealPullPatient(',
+        'static bool HealInWorkingRange(', 'static bool CorrectHealerWorkingPosition('])
+    cpp = out / 'generated.cpp'
+    cpp.write_text(fixture.replace('// INSERT_PLANS', plans).replace('// INSERT_HEALING', healing), encoding='utf-8')
+    build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-g',
+                            '-I', str(out), '-I', str(root), str(cpp), '-o', str(out / 'test')],
+                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (out / 'compile.log').write_text(build.stdout, encoding='utf-8')
+    if build.returncode:
+        print(build.stdout)
+        return build.returncode
+    result = subprocess.run([str(out / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (out / 'results.txt').write_text(result.stdout, encoding='utf-8')
+    print(result.stdout, end='')
+    return result.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

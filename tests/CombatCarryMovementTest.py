@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--compiler', default='g++')
     parser.add_argument('--baseline', help='Read production functions from this Git revision (negative control).')
     args = parser.parse_args()
     root = args.source_root.resolve()
@@ -48,7 +49,7 @@ def main():
     generated = generated.replace('// INSERT_COMMAND', condition + extract(actions, '    if (combatCarry)'))
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
-    command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]
+    command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]
     if 'bool urgent, bool needPrep, bool heldThreatStable)' in functions:
         command += ['-DOLD_CARRY']
     command += [str(cpp), '-o', str(output / 'test')]

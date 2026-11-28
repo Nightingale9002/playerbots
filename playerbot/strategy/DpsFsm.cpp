@@ -15,6 +15,7 @@
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/TankSplit.h"      // [2026-11-20 站长口径·双坦分流]
 #include "playerbot/TankPullPolicy.h"
+#include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/DungeonRoute.h"
@@ -14280,6 +14281,52 @@ namespace ai
         return false;
     }
 
+    struct HealPullContext
+    {
+        Player* puller = nullptr;
+        Player* holder = nullptr;
+        bool escort = false, shared = false;
+    };
+
+    static HealPullContext HealPullAssignment(Player* bot)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
+            || !bot->FindMap() || !bot->GetGroup() || !PlayerbotAI::IsHeal(bot)) return {};
+        auto const plan = tanksplit::GetPullPlan(bot);
+        if (!plan.target || !plan.healer) return {};
+        Player* puller = bot->GetMap()->GetPlayer(plan.puller);
+        Player* holder = bot->GetMap()->GetPlayer(plan.holder);
+        auto validTank = [&](Player* tank)
+        {
+            return tank && tank->IsAlive() && tank->IsInWorld() && !tank->IsBeingTeleported()
+                && tank->GetGroup() == bot->GetGroup() && tank->IsInMap(bot)
+                && PlayerbotAI::IsTank(tank);
+        };
+        Unit* target = ai->GetUnit(plan.target);
+        if (!validTank(puller) || !validTank(holder) || !target || !target->IsAlive()
+            || !target->IsInWorld() || !target->IsInMap(bot)) return {};
+        bool const escort = bot->GetObjectGuid() == plan.healer;
+        return {puller, holder, escort,
+            escort && (plan.sharedHealer || !tankpullhealer::HolderCovered(holder, bot))};
+    }
+
+    static bool HealPullPatient(HealPullContext const& pull, Unit* patient)
+    {
+        return pull.puller && (patient == pull.puller || patient == pull.holder);
+    }
+
+    static bool HealInWorkingRange(Player* bot, Unit* patient, HealPullContext const& pull,
+        float defaultRange, float* actualRange = nullptr)
+    {
+        bool const assigned = HealPullPatient(pull, patient);
+        float const range = assigned ? tankpullhealer::Range(bot, patient) : defaultRange;
+        if (actualRange) *actualRange = range;
+        return assigned ? tankpullhealer::WithinRange(patient,
+            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), range)
+            : bot->IsWithinDistInMap(patient, range);
+    }
+
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
     //   去重 + 只要活着的、在同一个地图上、够得着的。
     static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out,
@@ -14287,6 +14334,7 @@ namespace ai
     {
         Player* bot = s.bot;
         float const range = ai::dpsfsm::HealingTargetRange(bot);
+        HealPullContext const pull = HealPullAssignment(bot);
 
         std::set<ObjectGuid> ids;
         uint32 tankGuid = 0;
@@ -14387,7 +14435,8 @@ namespace ai
                     //   进表：奶德的三花预铺只对 h.tank 生效。
                     || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient));
             }
-            bool const inRange = bot->IsWithinDistInMap(u, range);
+            float targetRange = range;
+            bool const inRange = HealInWorkingRange(bot, u, pull, range, &targetRange);
             bool const inLos = inRange && bot->IsWithinLOSInMap(u, true);
             if (!inRange || !inLos)
             {
@@ -14401,7 +14450,7 @@ namespace ai
                         m->healExcludeAt = nowMs ? nowMs : 1;
                         sLog.outError("[DPSFSM-HEAL-EXCLUDE] healer=%s tgt=%s reason=%s dist=%.1f range=%.0f hp=%.0f%%",
                             bot->GetName(), u->GetName(), inRange ? "los" : "range",
-                            bot->GetDistance(u), range, h.hpPct);
+                            bot->GetDistance(u), targetRange, h.hpPct);
                     }
                 }
                 continue;
@@ -17051,74 +17100,49 @@ namespace ai
         {
             tanksplit::SetPullPlan(bot, {});
             for (Player* tank : {puller, holder})
-                if (tank && tank->IsInMap(bot) && tank->GetPlayerbotAI()
-                    && dungeonroute::StateOf(tank).combatPushTarget) CancelCombatPush(tank->GetPlayerbotAI());
+                if (tank && tank->IsInMap(bot) && tank->GetPlayerbotAI())
+                {
+                    PlayerbotAI* tankAI = tank->GetPlayerbotAI();
+                    if (dungeonroute::StateOf(tank).combatPushTarget == plan.target) CancelCombatPush(tankAI);
+                    PullStrategy* opening = PullStrategy::Get(tankAI);
+                    if (tank->GetObjectGuid() == plan.puller && opening && opening->GetTarget()
+                        && opening->GetTarget()->GetObjectGuid() == plan.target && !opening->IsPlayerPullback())
+                    {
+                        PullEndAction end(tankAI);
+                        Event event;
+                        end.Execute(event);
+                    }
+                }
             sLog.outError("[TANK-PULL] bot=%u phase=cancelled reason=participant-or-target", bot->GetGUIDLow());
-            if (expired && plan.handoff && requester)
-                ai->TellPlayerNoFacing(requester, "嘲讽交接未完成，已取消本次合波，坦克继续处理当前怪物。",
+            if (requester)
+                ai->TellPlayerNoFacing(requester, expired ? "这次拉怪用时太久，已取消。"
+                    : "坦克或目标状态变了，已取消这次拉怪。",
                     PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
             return;
         }
-        if (plan.handoff)
-        {
-            unsigned remaining = 0;
+        if (!plan.handoff) return;
+        // Handoff is observed in parallel with fetching and carrying. Never
+        // hold the outgoing tank, or replace its ranged opener with a push.
+        PullStrategy* opening = PullStrategy::Get(puller->GetPlayerbotAI());
+        if (opening && opening->HasPendingPlayerOpening())
             for (Unit* enemy : puller->getAttackers())
-                if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
-                    && enemy != target && enemy->GetVictim() == puller)
-                {
-                    ++remaining;
-                    if (std::find(plan.oldPack.begin(), plan.oldPack.end(), enemy->GetObjectGuid()) == plan.oldPack.end())
-                    {
-                        plan.oldPack.push_back(enemy->GetObjectGuid());
-                        tanksplit::SetPullPlan(bot, plan);
-                    }
-                }
-            bool const secured = std::all_of(plan.oldPack.begin(), plan.oldPack.end(), [&](ObjectGuid guid)
-            {
-                Unit* enemy = ai->GetUnit(guid);
-                return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
-                    || enemy->GetVictim() == holder;
-            });
-            if (tankpull::Released(remaining, secured))
-            {
-                plan.handoff = false;
-                tanksplit::SetPullPlan(bot, plan);
-                sLog.outError("[TANK-PULL] puller=%u holder=%u phase=released reason=current-victim",
-                    puller->GetGUIDLow(), holder->GetGUIDLow());
-            }
-            else
-            {
-                if (bot->GetObjectGuid() == plan.puller)
-                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
-                else
-                    for (ObjectGuid guid : plan.oldPack)
-                    {
-                        Unit* enemy = ai->GetUnit(guid);
-                        if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || enemy->GetVictim() == holder) continue;
-                        // The receiving tank may need to close native taunt range.
-                        // Reuse the <=5-yard lateral carry and its threat cadence.
-                        if (dungeonroute::StateOf(bot).combatPushTarget != guid)
-                            StartCombatPush(ai, enemy, requester);
-                        break;
-                    }
-                return;
-            }
-        }
-        if (!plan.started)
+                if (enemy && enemy != target && enemy->IsAlive() && enemy->IsInWorld()
+                    && enemy->IsInMap(bot) && enemy->GetVictim() == puller
+                    && std::find(plan.oldPack.begin(), plan.oldPack.end(), enemy->GetObjectGuid()) == plan.oldPack.end())
+                    plan.oldPack.push_back(enemy->GetObjectGuid());
+        bool const secured = std::all_of(plan.oldPack.begin(), plan.oldPack.end(), [&](ObjectGuid guid)
         {
-            plan.started = true;
-            plan.at = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-            tanksplit::SetPullPlan(bot, plan);
-            bool const fetch = StartCombatPush(puller->GetPlayerbotAI(), target, requester);
-            bool const carry = fetch && StartCombatPush(holder->GetPlayerbotAI(), target, requester);
-            if (!fetch || !carry)
-            {
-                tanksplit::SetPullPlan(bot, {});
-                if (fetch) CancelCombatPush(puller->GetPlayerbotAI());
-                ai->TellPlayerNoFacing(requester, "双坦合波未能开始，请检查目标及坦克状态。",
-                    PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
-            }
+            Unit* enemy = ai->GetUnit(guid);
+            return !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
+                || enemy->GetVictim() == holder;
+        });
+        if (secured)
+        {
+            plan.handoff = false;
+            sLog.outError("[TANK-PULL] puller=%u holder=%u phase=released reason=current-victim",
+                puller->GetGUIDLow(), holder->GetGUIDLow());
         }
+        tanksplit::SetPullPlan(bot, plan);
     }
 
     static bool TankFocusTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* tgt)
@@ -17957,15 +17981,6 @@ namespace ai
         if (kind == TankKind::None)
             return TickResult::Decline;
         auto const pullPlan = tanksplit::GetPullPlan(bot);
-        bool const awaitingHandoff = pullPlan.handoff && pullPlan.puller == bot->GetObjectGuid();
-        if (awaitingHandoff)
-        {
-            // Continuing the outgoing tank's threat rotation fights the
-            // receiving tank's handoff. Keep survival available below.
-            bot->AttackStop();
-            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", ObjectGuid());
-            s.target = nullptr;
-        }
         if (pullPlan.target && s.target && tanksplit::PullOwner(bot, s.target)
             && !tanksplit::Decide(bot, s.target).take)
         {
@@ -18191,12 +18206,6 @@ namespace ai
         bool const veryLow = (bot->GetHealthPercent() <= float(TP(m, "tank_surv_emerg", 20.0)));
 
         bool const survivalNeeded = (bot->IsInCombat() || !adds.empty()) && (expectedDying || veryLow);
-        if (awaitingHandoff && !survivalNeeded)
-        {
-            if (needPrep && TickUpkeep(ai, m, s, /*requiresTankForm=*/true) == TickResult::Acted)
-                return TickResult::Acted;
-            return HoldWait(m, "tank-pull-await-handoff");
-        }
         if (kind == TankKind::PaladinProt && survivalNeeded)
             for (Unit* enemy : adds)
                 if (PalBeginBossRecovery(ai, m, s, enemy)) return TickResult::Acted;
@@ -18207,8 +18216,8 @@ namespace ai
             ++m->tankSurvivals;
             return TickResult::Acted;
         }
-        // Native taunts transfer the pack; only observed victims and secured
-        // threat release the other tank. A successful cast attempt is not enough.
+        // Transfer the old pack while both assigned tanks are already moving.
+        // Observe actual victims; accepting a taunt is not a completed transfer.
         if (pullPlan.handoff && !survivalNeeded && !needPrep)
         {
             if (pullPlan.holder == bot->GetObjectGuid())
@@ -18233,8 +18242,6 @@ namespace ai
                     }
                 }
             }
-            else if (pullPlan.puller == bot->GetObjectGuid() && !s.target)
-                return TickResult::Hold;
         }
         if (!pullPlan.handoff && !phoenixFocus && !survivalNeeded && tankPickupAdds >= 1.0 && bot->IsInCombat()
             && (kind == TankKind::WarriorProt || (kind == TankKind::Bear && TankIsBearForm(bot)))
@@ -21872,6 +21879,7 @@ namespace ai
             return false;
         float const range = float(TP(m, "heal_range", 35.0));
         float const threshold = float(TP(m, "heal_target", 80.0));
+        HealPullContext const pull = HealPullAssignment(bot);
         auto hurt = [&](Unit* p) -> bool
         {
             if (!p || !p->IsAlive() || !p->IsInWorld() || p->GetMap() != bot->GetMap())
@@ -21881,7 +21889,7 @@ namespace ai
                 return false;
             if (p == bot)
                 return true;
-            return bot->IsWithinDistInMap(p, range) && bot->IsWithinLOSInMap(p, true);
+            return HealInWorkingRange(bot, p, pull, range) && bot->IsWithinLOSInMap(p, true);
         };
         if (hurt(bot))
             return true;
@@ -22019,20 +22027,40 @@ namespace ai
         uint32 const now = WorldTimer::getMSTime();
         if (!bot->IsInCombat() && !CombatPrepActive(bot, m, now ? now : 1)
             && !PartyInCombat(bot, false)) return false;
-        Player* tank = nullptr;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (member && member != bot && member->IsAlive() && member->IsInWorld()
-                && member->IsInMap(bot) && PlayerbotAI::IsTank(member))
-            { tank = member; break; }
-        }
+        HealPullContext const pull = HealPullAssignment(bot);
+        Player* tank = pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr;
+        if (!tank)
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member != bot && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(bot) && PlayerbotAI::IsTank(member))
+                { tank = member; break; }
+            }
         if (!tank) return false;
-        float const range = partypos::UsableCombatRange(bot, tank, partypos::ROLE_HEALER);
+        float const range = pull.puller ? std::max(0.0f, tankpullhealer::Range(bot, tank) - 0.75f)
+            : partypos::UsableCombatRange(bot, tank, partypos::ROLE_HEALER);
+        float const holderRange = pull.shared
+            ? std::max(0.0f, tankpullhealer::Range(bot, pull.holder) - 0.75f) : 0.0f;
+        auto holderWorking = [&](float x, float y, float z)
+        {
+            return !pull.shared || (tankpullhealer::WithinRange(pull.holder, x, y, z, holderRange)
+                && partypos::SlotHasLosTo(pull.holder, bot->GetMap(), x, y, z));
+        };
+        bool const holderCoveredHere = holderWorking(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        // A remaining healer can die or lose LOS while this escort is moving.
+        // Do not let the previous spline carry our only coverage away from the holder.
+        if (pull.shared && !bot->movespline->Finalized())
+        {
+            auto const end = bot->movespline->FinalDestination();
+            if (!holderWorking(end.x, end.y, end.z))
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+        }
         float const dx = bot->GetPositionX() - tank->GetPositionX();
         float const dy = bot->GetPositionY() - tank->GetPositionY();
         float const dz = bot->GetPositionZ() - tank->GetPositionZ();
         if (dx * dx + dy * dy + dz * dz <= range * range
+            && holderCoveredHere
             && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(tank, true)) return false;
         if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
@@ -22042,7 +22070,7 @@ namespace ai
         for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
             if (meleeescape::ThreatensHealer(bot, enemy)) meleeThreats.push_back(enemy);
         auto allowed = [&](float px, float py, float pz)
-        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}); };
+        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && holderWorking(px, py, pz); };
         float x, y, z;
         if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z,
             false, true, false, false, false, allowed)) return false;
@@ -22054,6 +22082,9 @@ namespace ai
         if (!meleeescape::ClearAt(bot, meleeThreats, {x,y,z})) return false;
         std::vector<pullback::Point> checked;
         if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return false;
+        if (pull.shared && holderCoveredHere)
+            for (auto const& point : checked)
+                if (!holderWorking(point.x, point.y, point.z)) return false;
         std::vector<G3D::Vector3> path;
         for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
         if (!meleeescape::RouteClear(bot, meleeThreats, path)) return false;
@@ -23573,7 +23604,7 @@ namespace ai
                 else if (opening->IsPullPendingToStart() && target
                     && (opening->IsBossOpening(target) || opening->HasPendingManualPull()))
                 {
-                    if (ai::IsTankCombatPickup(ai))
+                    if (ai::IsTankCombatPickup(ai) && !opening->HasPendingPlayerOpening())
                         (void)ai::ExecuteTankCombatPickup(ai,target);
                     else
                     {

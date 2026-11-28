@@ -101,6 +101,10 @@ namespace ai
             return openingMode == OpeningMode::Push && manualPullRequester && IsManualPullTarget(target);
         }
         bool HasPendingManualPull() const { return pendingToStart && !manualPullRequester.IsEmpty(); }
+        bool HasPendingPlayerOpening() const
+        {
+            return HasPendingManualPull() && openingMode != OpeningMode::Automatic;
+        }
         bool HasAcceptedPlayerPull() const;
         uint64 GetPlayerPullCommandId() const { return playerPullCommandId; }
         void RequestPlayerPullback();

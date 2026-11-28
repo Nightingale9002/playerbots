@@ -165,6 +165,7 @@ namespace ai::tankcarry
         Movement::MoveSplineInit movement(*bot);
         movement.MovebyPath(route);
         movement.SetFacing(facing.orientation);
+        movement.SetPlayerMovement();
         movement.SetWalk(false);
         movement.SetVelocity(bot->GetSpeed(facing.backward ? MOVE_RUN_BACK : MOVE_RUN));
         if (!movement.Launch()) return false;

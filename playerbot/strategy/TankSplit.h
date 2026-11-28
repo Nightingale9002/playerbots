@@ -39,10 +39,10 @@ namespace tanksplit
 
     struct PullPlan
     {
-        ObjectGuid puller, holder, target, requester;
+        ObjectGuid puller, holder, target, requester, healer;
         std::vector<ObjectGuid> oldPack;
         uint32 map = 0, instance = 0, at = 0;
-        bool handoff = false, started = false;
+        bool handoff = false, started = false, sharedHealer = false;
     };
 
     inline std::mutex& PullPlanMutex() { static std::mutex mutex; return mutex; }
@@ -252,11 +252,8 @@ namespace tanksplit
         }
         if (Player* assigned = PullOwner(bot, mob))
         {
-            // During the transfer the original tank may finish holding enemies
-            // still hitting it; it must stop attacking them once they swap.
-            PullPlan const plan = GetPullPlan(bot);
-            v.take = assigned == bot || (plan.handoff && plan.puller == bot->GetObjectGuid()
-                && mob->GetVictim() == bot && mob->GetObjectGuid() != plan.target);
+            // Transfer threat while the outgoing tank opens the next pack.
+            v.take = assigned == bot;
             v.owner = assigned;
             v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
             return v;
@@ -320,8 +317,6 @@ namespace tanksplit
     inline bool AllowsPullAttack(Player* bot, Unit* mob)
     {
         if (!bot || !PlayerbotAI::IsTank(bot)) return true;
-        PullPlan const plan = GetPullPlan(bot);
-        if (plan.handoff && plan.puller == bot->GetObjectGuid()) return false;
         Player* owner = PullOwner(bot, mob);
         return !owner || owner == bot;
     }

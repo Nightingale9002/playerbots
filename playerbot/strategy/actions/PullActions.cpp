@@ -13,6 +13,7 @@
 #include "playerbot/DungeonRoute.h"   // [2026-11-23] [PULLBLOCK] 要打 route stage
 #include "Movement/MoveSpline.h"
 #include "playerbot/TankPullPolicy.h"
+#include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/TankSplit.h"
 
 using namespace ai;
@@ -64,7 +65,7 @@ bool ReachPullAction::isUseful()
     if (pull) pull->RecordPlayerPullbackPath();
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target || !target->IsAlive() || !bot->IsInMap(target) || !pull->IsPullPendingToStart()
-        || pull->GetManualPullFailure() || IsTankCombatPickup(ai)
+        || pull->GetManualPullFailure() || (IsTankCombatPickup(ai) && !pull->HasPendingPlayerOpening())
         || (!pull->HasPendingManualPull() && ai->HasStrategy("stay", ai->GetState()))
         || bot->IsNonMeleeSpellCasted(true, false, true))
         return false;
@@ -256,7 +257,7 @@ namespace
         auto active = tanksplit::GetPullPlan(bot);
         if (active.target == target->GetObjectGuid() && active.requester == requester->GetObjectGuid())
         {
-            feedback = "已按双坦分工执行合波，空闲坦克负责新目标。";
+            feedback = "两名坦克已经在行动，不用重复下令。";
             return true;
         }
         std::vector<tankpull::Candidate> candidates;
@@ -280,6 +281,8 @@ namespace
             if (tank->GetGUIDLow() == roles.holder) holder = tank;
         }
         if (!puller || !holder) return false;
+        PullStrategy* opening = PullStrategy::Get(puller->GetPlayerbotAI());
+        if (!opening) return false;
         tanksplit::PullPlan plan;
         plan.puller = puller->GetObjectGuid();
         plan.holder = holder->GetObjectGuid();
@@ -289,6 +292,9 @@ namespace
         plan.instance = bot->GetInstanceId();
         plan.at = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
         plan.handoff = roles.handoff;
+        auto const escort = tankpullhealer::Select(puller, holder);
+        if (escort.healer) plan.healer = escort.healer->GetObjectGuid();
+        plan.sharedHealer = escort.sharedHealer;
         for (Player* tank : {puller, holder})
             for (Unit* enemy : tank->getAttackers())
                 if (enemy && enemy != target && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
@@ -304,11 +310,34 @@ namespace
             end.Execute(endEvent);
         }
         tanksplit::SetPullPlan(bot, plan);
-        feedback = plan.handoff
-            ? "双坦合波：由" + std::string(holder->GetName()) + "嘲讽接怪，确认交接后由"
-                + puller->GetName() + "去拉新一波。"
-            : "双坦合波：由空闲坦克" + std::string(puller->GetName()) + "去拉新一波，"
-                + holder->GetName() + "留住当前怪物。";
+        // Start both jobs on the command, without waiting for old victims to
+        // transfer. Fetching stays a ranged opening, never a combat push.
+        PlayerbotAI* pullerAI = puller->GetPlayerbotAI();
+        pullerAI->Unmount();
+        opening->AllowManualPull(target, requester, PullStrategy::OpeningMode::Ranged);
+        float range = 0.0f;
+        if (!pullerAI->GetSpellRange(opening->GetSpellName(), &range, nullptr, target) || range <= 0.0f
+            || !dpsfsm::StartCombatPush(holder->GetPlayerbotAI(), target, requester))
+        {
+            opening->ClearManualPull();
+            tanksplit::SetPullPlan(bot, {});
+            feedback = "没有可用的远程开怪技能，或带怪坦克现在无法行动。";
+            return false;
+        }
+        opening->RequestPull(target);
+        // Do not keep auto-attacking the old pack while its new tank taunts it.
+        // This does not wait for the transfer or cancel the ranged opening.
+        puller->AttackStop();
+        ai::StopFoodDrink(puller);
+        puller->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPull);
+        pullerAI->OnCombatStarted();
+        plan.started = true;
+        tanksplit::SetPullPlan(bot, plan);
+        feedback = std::string(puller->GetName()) + "去远程开" + target->GetName()
+            + "，" + holder->GetName() + "同时把旧怪带过去。";
+        if (escort.healer)
+            feedback += std::string(escort.healer->GetName()) + (plan.sharedHealer
+                ? "照顾两边坦克。" : "跟着开怪坦克加血。");
         sLog.outError("[TANK-PULL] puller=%u holder=%u target=%u phase=%s old=%u",
             roles.puller, roles.holder, target->GetGUIDLow(), plan.handoff ? "handoff" : "fetch", uint32(plan.oldPack.size()));
         return true;
@@ -349,12 +378,10 @@ bool PullRequestAction::Execute(Event& event)
             //   线上"命令卡住"时，这句话就是唯一能区分"为什么没动"的证据。
             sLog.outError("[PULLREPLY] bot=%s -> %s: %s",
                 ai && ai->GetBot() ? ai->GetBot()->GetName() : "?", requester->GetName(), text.c_str());
-            ai->TellPlayerNoFacing(requester, (push ? "[push] " : "[pull] ") + text,
+            ai->TellPlayerNoFacing(requester, text,
                 PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
         }
     } response{ai, manualTank ? requester : nullptr, push};
-    if (manual)
-        if (PullStrategy* previous = PullStrategy::Get(ai)) previous->ClearManualPull();
     auto reply = [&](std::string const& text)
     {
         response.text = text;
@@ -423,26 +450,37 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    // Noncombat pull/push retain the opening path below. Combat adds a separate
-    // carry intent; selecting the next pack must not replace the current victim.
+    // A coordinated pull starts a ranged opener and a simultaneous carry.
+    // A lone tank also keeps ranged pull semantics while the party is fighting.
     if (combatCarry)
     {
         std::string coordinatedReply;
         if (StartCoordinatedPull(ai, target, requester, coordinatedReply))
         {
             reply(coordinatedReply);
+            response.keepManualTarget = true;
             return true;
         }
-        PullEndAction end(ai);
-        end.Execute(event);
-        bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
-        reply(accepted ? "已接收战斗合波：带着当前怪物侧移小步，并穿插仇恨技能，向目标推进：" + std::string(target->GetName()) + "。"
-            : "本次战斗合波未接受，请检查坦克、目标及队伍状态。");
-        return accepted;
+        if (!coordinatedReply.empty())
+        {
+            reply(coordinatedReply);
+            return false;
+        }
+        if (push)
+        {
+            PullEndAction end(ai);
+            end.Execute(event);
+            bool const accepted = dpsfsm::StartCombatPush(ai, target, requester);
+            reply(accepted ? "我把旧怪带到" + std::string(target->GetName()) + "那里。"
+                : "现在无法带怪过去，请检查坦克和目标是否还在队伍附近。");
+            return accepted;
+        }
     }
 
     if (manualTank)
     {
+        PullEndAction end(ai);
+        end.Execute(event);
         // Explicit opening replaces travel, just like an ordered attack. The
         // direct pull/push path does not run AttackAction's dismount step, so
         // mounted tanks otherwise retry form/seal preparation without progress.
@@ -451,7 +489,7 @@ bool PullRequestAction::Execute(Event& event)
         strategy->AllowManualPull(target, requester, push ? OpeningMode::Push
             : ranged ? OpeningMode::Ranged : OpeningMode::Automatic);
         response.strategy = strategy;
-        if ((push || ranged) && !IsTankCombatPickup(ai))
+        if (push || ranged)
         {
             float range = 0.0f;
             if (!ai->GetSpellRange(strategy->GetSpellName(), &range, nullptr, target) || range <= 0.0f)
@@ -461,7 +499,7 @@ bool PullRequestAction::Execute(Event& event)
             }
         }
     }
-    if (IsTankCombatPickup(ai))
+    if (IsTankCombatPickup(ai) && !ranged && !push)
     {
         bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
         response.keepManualTarget = pickedUp;
@@ -532,7 +570,7 @@ bool PullRequestAction::Execute(Event& event)
         };
         if (!hasOpener())
         {
-            reply("未执行：当前没有可用的起手技能，本次未进入拉怪队列。");
+            reply("我没有可用的开怪技能，请检查技能和远程武器。");
             return false;
         }
 
@@ -543,14 +581,14 @@ bool PullRequestAction::Execute(Event& event)
         for (float r : {3.0f, 5.0f, 8.0f, 12.0f})
             if (findPullSpot(r))
             {
-                reply("已进入拉怪队列：正在移动到有视线的起手位置，到位后自动起手。");
+                reply("被挡住了，我换个位置再开怪。");
                 return true;
             }
 
         // 四个半径都没找到能起手的位置：用 mmap 寻路继续往目标走。
         //   队列已经入好，同样不需要玩家重发。
         bot->GetMotionMaster()->MovePoint(0, tx, ty, tz, FORCED_MOVEMENT_RUN);
-        reply("已进入拉怪队列：未找到直接起手位，正在向目标寻路。");
+        reply("我先绕过去，到位后开怪。");
         return true;
     }
 
@@ -566,8 +604,8 @@ bool PullRequestAction::Execute(Event& event)
     // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
     ai::StopFoodDrink(bot);
     reply(manualTank && NeedsPullPosition(ai, strategy, target)
-        ? "已接收拉怪指令，正在向起手距离移动，到位后自动起手。"
-        : "已接收拉怪指令，正在准备起手。");
+        ? "我先靠近一点，到位后远程开怪。"
+        : "收到，我来开怪。");
     bot->GetMotionMaster()->Clear(false);
     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
     ai->StopMoving();
@@ -609,7 +647,8 @@ bool PullStartAction::Execute(Event& event)
     // Actions are cached: a previous form change must not delay a later pull
     // whose opening stance is already ready.
     SetDuration(sPlayerbotAIConfig.reactDelay);
-    if (IsTankCombatPickup(ai))
+    PullStrategy* pending = PullStrategy::Get(ai);
+    if (IsTankCombatPickup(ai) && !(pending && pending->HasPendingPlayerOpening()))
     {
         PullStrategy* pull = PullStrategy::Get(ai);
         return ExecuteTankCombatPickup(ai, pull ? pull->GetTarget() : nullptr,
@@ -670,7 +709,7 @@ bool PullAction::Execute(Event& event)
     if (PullStrategy* pull = PullStrategy::Get(ai))
         if (pull->GetManualPullFailure())
             return false;
-    if (IsTankCombatPickup(ai))
+    if (IsTankCombatPickup(ai) && !(command && command->HasPendingPlayerOpening()))
     {
         PullStrategy* pull = PullStrategy::Get(ai);
         return ExecuteTankCombatPickup(ai, pull ? pull->GetTarget() : nullptr,

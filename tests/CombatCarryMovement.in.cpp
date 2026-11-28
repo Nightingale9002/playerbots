@@ -94,13 +94,14 @@ enum { UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOL
 namespace G3D {struct Vector3{float x,y,z;Vector3(float a,float b,float c):x(a),y(b),z(c){}};}
 namespace Movement {
 using PointsArray=std::vector<G3D::Vector3>;
-static int launches=0; static PointsArray route;
+static int launches=0; static PointsArray route; static bool playerMovement=false;
 class MoveSplineInit
 {
     Player&bot;
 public:
     explicit MoveSplineInit(Player& b):bot(b){}
     void MovebyPath(PointsArray const&p){route=p;}void SetFacing(float){}void SetWalk(bool){}void SetVelocity(float){}
+    void SetPlayerMovement(){playerMovement=true;}
     bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;return true;}
 };
 }
@@ -192,6 +193,8 @@ bool StartCoordinatedPull(PlayerbotAI*,Unit*,Player*,std::string&){return false;
 bool CommandBranch(PlayerbotAI*ai,Unit*target,Player*requester,bool manualTank,bool push,bool ranged,bool&fallthrough)
 {
     Player*bot=ai->GetBot();(void)bot;Event event;auto reply=[](std::string const&){};
+    struct { bool keepManualTarget=false; } response;
+    (void)response;
     // INSERT_COMMAND
     fallthrough=true;return false;
 }
@@ -214,6 +217,7 @@ void reset()
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
     ai::tanksplit::assignedOwner=nullptr;
+    Movement::playerMovement=false;
 }
 bool start(){return ai::dpsfsm::StartCombatPush(&botAi,&target,&requester);}
 bool tick(bool urgent=false,bool prep=false,bool stable=true)
@@ -231,6 +235,7 @@ int main()
 {
     reset();check(start()&&bot.victim==&old&&ai::dungeonroute::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
+    check(Movement::playerMovement,"combat carry opts into player strafe protocol");
     check(ai::tankcarry::PathLength(Movement::route)<=5.001f,"short step at most five yards");
     check(ai::pullback::broad&&ai::pullback::permitted==nullptr,"explicit carry exempts idle adds without target idle admission");
     check(!tick()&&Movement::launches==1,"moving returns control for normal tank threat logic");
@@ -260,10 +265,10 @@ int main()
     reset();start();bot.motion.allowed=false;tick();check(Movement::launches==0&&active(),"higher movement owner holds intent");
     reset();bool fell=false;check(CommandBranch(&botAi,&target,&requester,true,true,false,fell)&&!fell&&active()&&bot.victim==&old,"combat push branch starts intent without pickup");
     reset();bot.combat=false;combatPickup=false;fell=false;CommandBranch(&botAi,&target,&requester,true,true,false,fell);check(fell&&!active()&&!endCalls,"noncombat party push falls through original opening path");
-    reset();bot.combat=false;fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(!fell&&active(),"idle tank in fighting party receives combat carry intent");
+    reset();bot.combat=false;fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(fell&&!active(),"idle tank in fighting party retains ranged opening path");
     reset();start();ai::tanksplit::assignedOwner=&friendPlayer;target.x=2;target.victim=&friendPlayer;target.engaged=true;tick();check(!active()&&focuses==0&&bot.victim==&old,"old pack joins assigned peer without stealing the new target");
     reset();start();ai::tanksplit::assignedOwner=&friendPlayer;chargeRange=true;tick();check(casts==0&&Movement::launches==1,"old pack side steps rather than charging the peer destination");
-    reset();fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(!fell&&active(),"combat ranged pull starts same carry path");
+    reset();fell=false;CommandBranch(&botAi,&target,&requester,true,false,true,fell);check(fell&&!active(),"single tank combat ranged pull retains ranged opening path");
     reset();requester.real=false;check(!start(),"robot requester denied");
     reset();bot.tank=false;check(!start(),"non tank denied");
     reset();requester.group=nullptr;check(!start(),"different party requester denied");

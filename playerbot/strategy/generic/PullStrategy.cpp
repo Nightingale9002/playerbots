@@ -518,13 +518,25 @@ void PullStrategy::ReportManualPullSpellFailure(std::string const& name, Unit* t
         target->GetUInt32Value(UNIT_FIELD_FLAGS), own, spell ? spell->Category : 0, category,
         spell ? spell->StartRecoveryCategory : 0, gcd, uint32(permanent), waitReason ? waitReason : "cast-failed");
     std::ostringstream text;
-    text << "起手暂未成功：" << name << "(" << id << ")，技能CD=" << own
-        << "毫秒，分类CD=" << category << "毫秒，公共CD=" << gcd << "毫秒"
-        << "，区域检查=" << (area < 0 ? "未检查" : (area ? "通过" : "拒绝")) << "，核心结果=";
-    if (waitReason) text << "未检查，等待原因=" << waitReason;
-    else text << int(result);
-    if (permanent) text << "，事件冷却尚未解除";
-    text << "。";
+    if (permanent) text << "开怪技能还不能用，恢复后我会继续。";
+    else if (uint32 remaining = std::max(own, std::max(category, gcd)))
+        text << "开怪技能还差" << (remaining + 999) / 1000 << "秒，我会接着开怪。";
+    else if (waitReason) text << "暂时走不过去，正在找路。";
+    else if (result == SPELL_FAILED_OUT_OF_RANGE) text << "目标太远，我再靠近一点。";
+    else if (result == SPELL_FAILED_TOO_CLOSE) text << "目标太近，我退开一点再拉。";
+    else if (result == SPELL_FAILED_LINE_OF_SIGHT) text << "被墙挡住了，我换个位置再拉。";
+    else if (result == SPELL_FAILED_NO_POWER) text << "开怪技能的法力或能量不够。";
+    else if (result == SPELL_FAILED_MOVING) text << "正在停下，站稳后开怪。";
+    else if (result == SPELL_FAILED_STUNNED || result == SPELL_FAILED_FLEEING)
+        text << "我被控制了，恢复后继续开怪。";
+    else if (result == SPELL_FAILED_SILENCED) text << "我被沉默了，恢复后继续开怪。";
+    else if (result == SPELL_FAILED_NOT_SHAPESHIFT || result == SPELL_FAILED_ONLY_SHAPESHIFT)
+        text << "正在调整姿态，随后开怪。";
+    else if (result == SPELL_FAILED_BAD_TARGETS || result == SPELL_FAILED_TARGETS_DEAD || !affects)
+        text << "这个目标无法用当前技能拉到，请换一个目标。";
+    else if (area == 0 || !gate || !targetAllowed)
+        text << "现在不能安全开这个目标，请换个位置或目标。";
+    else text << "这次没能放出开怪技能，我会继续尝试。";
     ReportStatus(text.str());
     if (!manualPullNoticeAt || WorldTimer::getMSTimeDiff(manualPullNoticeAt, now) >= 5000)
     {
@@ -538,17 +550,7 @@ void PullStrategy::ReportManualPullFailure(char const* reason) const
 {
     if (Player* requester = sObjectMgr.GetPlayer(manualPullRequester))
     {
-        std::string const name = GetSpellName();
-        uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
-        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        uint32 own = 0, category = 0, gcd = 0;
-        bool permanent = false;
-        if (spell) ai->GetBot()->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);
-        std::ostringstream cooldown;
-        cooldown << " 起手=" << name << "(" << id << ")，技能CD=" << own
-            << "毫秒，分类CD=" << category << "毫秒，公共CD=" << gcd << "毫秒。";
-        ai->TellPlayerNoFacing(requester, std::string(openingMode == OpeningMode::Push ? "[push]" : "[pull]")
-            + " 已取消开怪：" + reason + "。" + cooldown.str(),
+        ai->TellPlayerNoFacing(requester, std::string("已取消开怪：") + reason + "。",
             PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
     }
 }

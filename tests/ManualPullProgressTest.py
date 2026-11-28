@@ -57,7 +57,7 @@ def main():
 #include <vector>
 #include "playerbot/PullbackTrail.h"
 using uint32=uint32_t;using uint8=uint8_t;using uint64=uint64_t;
-using SpellCastResult=int;constexpr int SPELL_CAST_OK=255,SPELL_FAILED_NOT_READY=63;
+// INSERT_SPELL_CAST_RESULT
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,CREATURE_TYPE_UNDEAD=6,
  CREATURE_TYPE_DEMON=3,CREATURE_TYPE_HUMANOID=7,POWER_MANA=0,FORM_BATTLESTANCE=1,
  FORM_BEAR=5,FORM_DIREBEAR=8,TYPEID_UNIT=1,DIST_CALC_NONE=0,MAX_EFFECT_INDEX=3,
@@ -177,6 +177,7 @@ struct PullStrategy {enum class OpeningMode {Automatic,Ranged,Push};PlayerbotAI*
  ai::PullbackTrail<ai::pullback::Point> playerPullbackTrail;
  uint32 manualPullSpline=0,manualPullDiagnosticAt=0,manualPullNoticeAt=0;
  static PullStrategy* Get(PlayerbotAI* a){return a->pull;}bool HasPendingManualPull()const{return pendingToStart&&!manualPullRequester.IsEmpty();}
+ bool HasPendingPlayerOpening()const{return HasPendingManualPull()&&openingMode!=OpeningMode::Automatic;}
  bool IsCloseBossPull(Unit* =nullptr)const{return false;}OpeningMode GetOpeningMode()const{return openingMode;}
  bool IsPullPendingToStart()const{return pendingToStart;}static int GetMaxPullTime(){return 15;}
  bool HasPullStarted()const{return pullStartTime>0;}time_t GetPullStartTime()const{return pullStartTime;}
@@ -261,12 +262,20 @@ int main(){
  clockNow=115;check(end.IsActive(),"autonomous Automatic pull retains 15 second timeout");
  reset();pull.openingMode=PullStrategy::OpeningMode::Automatic;pull.pendingToStart=false;pull.manualPullRequester.Clear();clockNow=115;
  check(end.IsActive(),"started manual Automatic pull retains ordinary post-start timeout");
- reset();ai.areaSafe=false;bot.categoryCD=3210;check(pull.RefreshManualPullOpener()&&pull.GetSpellName()=="avenger's shield"&&ai.notices.back().find("3210")!=std::string::npos,"real category cooldown waits and reports without replacing shield");
- check(pull.status.find("未检查")!=std::string::npos,"cooldown wait does not claim area passed");
+ reset();ai.areaSafe=false;bot.categoryCD=3210;check(pull.RefreshManualPullOpener()&&pull.GetSpellName()=="avenger's shield"&&ai.notices.back().find("还差4秒")!=std::string::npos,"cooldown is rounded up to readable seconds without replacing shield");
+ check(pull.status.find("区域检查")==std::string::npos&&pull.status.find("核心结果")==std::string::npos,"cooldown message omits internal diagnostic gates");
  auto notices=ai.notices.size();check(pull.RefreshManualPullOpener()&&ai.notices.size()==notices,"cooldown notice throttles per command");
- reset();bot.ownCD=2100;bot.gcdCD=990;check(pull.RefreshManualPullOpener()&&pull.status.find("2100")!=std::string::npos&&pull.status.find("990")!=std::string::npos,"own and GCD remain separate values");
+ reset();bot.ownCD=2100;bot.gcdCD=990;check(pull.RefreshManualPullOpener()&&pull.status.find("还差3秒")!=std::string::npos&&pull.status.find("毫秒")==std::string::npos,"report longest actual cooldown in seconds without internal counters");
  reset();ai.areaSafe=false;ai.prepared=false;check(pull.RefreshManualPullOpener(),"preparation is allowed before checking chain footprint");
  reset();ai.areaSafe=false;ai.canCast=false;check(pull.RefreshManualPullOpener(),"native range or LOS admission can recover before chain footprint");
+ reset();pull.ReportManualPullSpellFailure("avenger's shield",&target,SPELL_FAILED_LINE_OF_SIGHT,1);
+ check(pull.status.find("被墙挡住了")!=std::string::npos&&pull.status.find("avenger")==std::string::npos,"wall failure explains the cause without an English skill name");
+ reset();pull.ReportManualPullSpellFailure("avenger's shield",&target,SPELL_FAILED_OUT_OF_RANGE,1);
+ check(pull.status.find("目标太远")!=std::string::npos,"range failure uses player language");
+ reset();pull.ReportManualPullSpellFailure("avenger's shield",&target,SPELL_FAILED_NO_POWER,1);
+ check(pull.status.find("不够")!=std::string::npos,"resource failure is understandable");
+ reset();pull.ReportManualPullFailure("目标或自身状态已失效");
+ check(ai.notices.back()=="已取消开怪：目标或自身状态已失效。","cancellation has no numeric diagnostics or internal prefix");
  reset();target.type=CREATURE_TYPE_DEMON;ai.knowsExorcism=true;pull.RequestPull(&target);
  ai.areaSafe=false;check(pull.RefreshManualPullOpener()&&pull.GetSpellName()=="exorcism","native demon exorcism is kept and not treated as chain");
  reset();target.alive=false;check(!pull.RefreshManualPullOpener()&&pull.GetManualPullFailure(),"dead target fails immediately");
@@ -290,7 +299,7 @@ int main(){
  check(!noRoute.Execute(event)&&noRoute.moves==1&&bot.motion.chases==0,"execution path rejection remains a failure");
  reset();ai.areaSafe=true;target.los=false;bot.motion.allowed=false;ReachPullAction owner(&ai);
  check(!owner.Execute(event)&&partypos::searches==0&&owner.moves==0,"movement owner rejection does not move");
- check(!ai.notices.empty()&&ai.notices.back().find("当前移动由其他动作占用")!=std::string::npos&&ai.notices.back().find("未检查")!=std::string::npos,"movement wait reports actual reason without inventing native cast result");
+ check(!ai.notices.empty()&&ai.notices.back().find("正在找路")!=std::string::npos&&ai.notices.back().find("核心结果")==std::string::npos,"movement wait uses plain language without internal result codes");
  reset();ai.prepared=false;ReachPullAction prep(&ai);check(!prep.Execute(event)&&bot.motion.chases==0,"preparation gate retained");
  reset();clockNow=145;ReachPullAction delayed(&ai);check(delayed.Execute(event)&&bot.motion.chases==1,"delayed valid manual command can still reach");
  reset();pull.pendingToStart=false;clockNow=116;check(!pull.IsManualPullTarget(&target),"existing post-start time window remains bounded");
@@ -310,6 +319,8 @@ int main(){
  std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }
 '''
+    spell_defines = (root.parents[1] / 'game/Spells/SpellDefines.h').read_text(encoding='utf-8-sig')
+    fixture = fixture.replace('// INSERT_SPELL_CAST_RESULT', block(spell_defines, 'enum SpellCastResult') + ';')
     cpp = output / 'generated.cpp'
     cpp.write_text(fixture, encoding='utf-8')
     built = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

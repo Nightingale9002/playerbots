@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Exercise production carry wire dispatch, spline, serialization and stop lifecycle."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def extract(source, marker):
+    start = source.index(marker)
+    end = source.index('{', start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[4])
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--compiler', default='g++-10')
+    parser.add_argument('--g3d-library', type=Path, default=Path('/root/nb-build/dep/g3dlite/libg3dlite.a'))
+    parser.add_argument('--negative-control', action='store_true', help='Restore old monster-move wire dispatch.')
+    parser.add_argument('--stop-negative-control', action='store_true', help='Restore the stale server position at ordinary stops.')
+    args = parser.parse_args()
+    root = args.source_root.resolve()
+    output = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-strafe-'))
+    output.mkdir(parents=True, exist_ok=True)
+    read = lambda name: (root / name).read_text(encoding='utf-8-sig')
+    unit = read('src/game/Entities/Unit.cpp')
+    obj = read('src/game/Entities/Object.h')
+    init = read('src/game/Movement/MoveSplineInit.cpp')
+    spline = read('src/game/Movement/MoveSpline.cpp')
+    opcodes = read('src/game/Server/Opcodes.h')
+    enum_ops = extract(opcodes, 'enum Opcodes') + ';'
+    declarations = '\n'.join(extract(obj, marker) + ';' for marker in
+                             ['struct Position\n', 'enum UnitMoveType\n', 'enum MovementFlags\n', 'class MovementInfo\n'])
+    definitions = '\n\n'.join(extract(unit, marker) for marker in [
+        'void MovementInfo::Write(', 'void Unit::UpdateSplineMovement(',
+        'void Unit::DisableSpline(', 'void Unit::EndSpline('])
+    definitions += '\nnamespace Movement {\n' + '\n'.join(extract(init, marker) for marker in [
+        'void MoveSplineInit::SendPlayerMovement(', 'void MoveSplineInit::Stop(']) + '\n}\n'
+    if args.stop_negative_control:
+        definitions = definitions.replace('bool const serverDriven = IsServerDrivenMover(unit);',
+                                          'bool const serverDriven = IsServerDrivenMover(unit); (void)serverDriven;')
+        definitions = definitions.replace('if (serverDriven && !move_spline.Finalized())',
+                                          'if (playerMovement && !move_spline.Finalized())')
+        definitions = definitions.replace('if (!serverDriven && !move_spline.Finalized())',
+                                          'if (!move_spline.Finalized())')
+        definitions = definitions.replace(extract(init, '        if (serverDriven)\n'), '')
+    # Keep the actual movement flag and wire-dispatch sections. Terrain admission
+    # remains covered by the existing collision tests and the complete core build.
+    flags = init[init.index('        uint32 moveFlags ='):init.index('        if (args.velocity == 0.f)')]
+    tail = init[init.index('        args.splineId = splineCounter++;'):init.index('    void MoveSplineInit::Stop(')]
+    guard = extract(init, '        if (args.playerMovement &&')
+    if args.negative_control:
+        tail = tail.replace('        if (args.playerMovement)\n', '        if (false)\n', 1)
+    launch = 'int32 Movement::MoveSplineInit::LaunchWire() {\n' + guard + flags + tail
+    fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
+    generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
+    collision = extract(read('src/game/Movement/MovementCollision.h'), '    template<class SegmentCheck>')
+    packet_source = read('src/game/Movement/packet_builder.cpp')
+    generated = generated.replace('// INSERT_COLLISION', collision)
+    generated = generated.replace('// INSERT_PACKETS', packet_source[packet_source.index('namespace Movement'):])
+    create = extract(read('src/game/Entities/Object.cpp'), '    if (updateFlags & UPDATEFLAG_LIVING)')
+    generated = generated.replace('// INSERT_CREATE', create)
+    generated = generated.replace('// INSERT_SPLINE', spline[spline.index('namespace Movement'):])
+    generated = generated.replace('// INSERT_PRODUCTION', definitions + '\n' + launch)
+    common = '''#pragma once
+#include "Platform/Define.h"
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <list>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+#define MANGOS_ASSERT assert
+#define M_PI_F 3.14159265358979323846f
+struct TestLog { template<class... T> void outError(T...) {} };
+inline TestLog sLog;
+'''
+    (output / 'Common.h').write_text(common, encoding='utf-8')
+    cpp = output / 'generated.cpp'
+    cpp.write_text(generated, encoding='utf-8')
+    command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unknown-pragmas',
+               '-Wno-cast-function-type', '-Wno-deprecated-copy', '-ffunction-sections', '-fdata-sections', '-O0',
+               '-I', str(output), '-I', str(root / 'src/shared'), '-I', str(root / 'src/game'),
+               '-I', str(root / 'dep/g3dlite'), '-I', str(root / 'dep/include/utf8cpp'),
+               str(cpp), str(root / 'src/game/Movement/spline.cpp'), str(args.g3d_library),
+               '-Wl,--gc-sections', '-lpthread', '-ldl', '-lz', '-o', str(output / 'test')]
+    build = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (output / 'compile.log').write_text(build.stdout, encoding='utf-8')
+    if build.returncode:
+        print('\n'.join(line for line in build.stdout.splitlines() if 'error:' in line)[:5000])
+        return build.returncode
+    result = subprocess.run([str(output / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (output / 'results.txt').write_text(result.stdout, encoding='utf-8')
+    print(result.stdout, end='')
+    return result.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
