@@ -40,7 +40,7 @@ public:
 
         AiObjectContext* context = ai->GetAiObjectContext();
 
-        // Ordinary creature CC belongs to priority 4/3, even with an RTI mark.
+        // Automatic CC belongs to priority 4/3; an explicit star authorizes any rank.
         if (!PossibleAttackTargetsValue::IsControlEligible(creature, bot))
             return;
         if (!PossibleAttackTargetsValue::CanStartCrowdControl(creature, bot)) return;

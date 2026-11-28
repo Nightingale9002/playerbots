@@ -68,6 +68,8 @@ def main():
 #include <set>
 #include <string>
 #include <vector>
+#include "playerbot/TargetRulePolicy.h"
+namespace targetpolicy=ai::targetpolicy;
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 using SpellEffectIndex=int;
 struct ObjectGuid {
@@ -101,10 +103,12 @@ struct SpellEntry {
     parts.append(block(core + 'Spells/SpellMgr.h', 'inline uint32 GetAllSpellMechanicMask('))
     parts.append(block(core + 'Spells/SpellMgr.h', 'inline bool IsAuraApplyEffect('))
     parts.append(r'''
+struct Unit;
 struct Spell {
     SpellEntry const* m_spellInfo=nullptr;int state=SPELL_STATE_CASTING;uint32 remaining=1000;
     struct Targets {ObjectGuid guid=0;ObjectGuid getUnitTargetGuid(){return guid;}} m_targets;
     int getState(){return state;}uint32 GetCastedTime(){return remaining;}
+    static bool CheckTargetCreatureType(Unit*,SpellEntry const*);
 };
 struct SpellAuraHolder {SpellEntry const* info;bool positive=false,deleted=false;
     SpellEntry const* GetSpellProto()const{return info;}bool IsPositive()const{return positive;}
@@ -116,11 +120,11 @@ struct Unit {
     uint32 guid=1;int type=TYPEID_UNIT,rank=4,instance=1,ignore=0,map=1,entry=1;
     bool alive=true,world=true,attackable=true,engaged=true,allowed=true,cc=false,
         breakable=false,skull=false,charmed=false,team=false,hasCharmer=false,scripted=false,
-        stunned=false,feared=false,rooted=false,marked=false;
+        stunned=false,feared=false,rooted=false,marked=false,spellImmune=false,creatureTypeAllowed=true;
     float health=100;uint32 immune=0;Spell* casts[2]={};CombatManager combat;
     std::map<uint32,SpellAuraHolder*> auras;
     bool IsAlive(){return alive;}bool IsInWorld(){return world;}
-    bool IsInMap(Unit* other){return instance==other->instance;}
+    bool IsInMap(Unit* other){return map==other->map&&instance==other->instance;}
     bool IsPlayer(){return type==TYPEID_PLAYER;}bool IsCreature(){return type==TYPEID_UNIT;}
     bool IsInTeam(Player*,bool){return team;}bool HasCharmer(){return hasCharmer;}
     int GetTypeId(){return type;}ObjectGuid GetObjectGuid(){return guid;}
@@ -134,7 +138,9 @@ struct Unit {
     Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
     auto const& GetSpellAuraHolderMap(){return auras;}
     bool IsImmuneToDamage(SpellSchoolMask mask){return (immune&uint32(mask))!=0;}
+    bool IsImmuneToSpell(SpellEntry const*,bool,uint8,Player*){return spellImmune;}
 };
+bool Spell::CheckTargetCreatureType(Unit* target,SpellEntry const*){return target->creatureTypeAllowed;}
 struct CreatureInfo {uint32 SchoolImmuneMask=0;};
 struct Creature:Unit {CreatureInfo info;CreatureInfo* GetCreatureInfo(){return &info;}
     bool IsCritter(){return false;}};
@@ -155,6 +161,7 @@ struct Player:Unit {
     bool CanAttack(Unit* target){return target->attackable;}
     bool IsInGroup(Player* member){return group&&group==member->group;}
     bool IsWithinDistInMap(Unit* target,float){return IsInMap(target);}
+    std::set<uint32> known;bool HasSpell(uint32 id){return known.count(id)!=0;}
 };
 struct PlayerbotAI {
     Player* bot=nullptr;
@@ -166,11 +173,13 @@ struct PlayerbotAI {
 #define PAI_VALUE(type, name) type{}
 struct {float sightDistance=60,mediumHealth=50;bool skipCritters=true;}sPlayerbotAIConfig;
 struct ThreatManager {Unit* getCurrentVictim(){return nullptr;}};
+std::map<uint32,SpellEntry const*> spellBook;
 struct {
     bool IsCharmed(Unit* u){return u->charmed;}
     bool IsAlive(Unit* u){return u->alive;}
     bool IsFeared(Unit* u){return u->feared;}bool IsInRoots(Unit* u){return u->rooted;}
     ThreatManager& GetThreatManager(Unit*){static ThreatManager threat;return threat;}
+    SpellEntry const* LookupSpellInfo(uint32 id){return spellBook.count(id)?spellBook.at(id):nullptr;}
 }sServerFacade;
 struct {Player* GetPlayer(ObjectGuid){return nullptr;}}sObjectMgr;
 struct RtiTargetValue {static int GetRtiIndex(std::string){return 0;}};
@@ -187,7 +196,6 @@ template<class Check>struct UnitListSearcher {std::list<Unit*>& units;
 namespace Cell {template<class Search>void VisitAllObjects(WorldObject const*,Search& search,float){
     ++perceptions;search.units=nearby;}}
 namespace partypos {bool EngagedByParty(Player*,Unit* target){return target->engaged;}}
-namespace targetpolicy {bool IgnoresAll(int ignore){return ignore!=0;}}
 namespace delrissa {bool assigned=false;
     Creature* Leader(Unit* target){return target->scripted?static_cast<Creature*>(target):nullptr;}
     bool ReleasedFocus(Player*,Unit*){return false;}
@@ -197,13 +205,14 @@ namespace wizardofoz {bool assigned=false;
     bool ReleaseLion(Player*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
 struct PullStrategy {static PullStrategy* Get(PlayerbotAI*){return nullptr;}
     bool IsManualPullTarget(Unit*){return false;}};
-std::vector<uint32> StarControlSpells(Player*){return {};}
-bool CanControlStarWith(Player*,Unit*,uint32){return false;}
+// Learned hard-control IDs are engine facts; the real skill eligibility gate follows.
+std::vector<uint32> StarControlSpells(Player* player){return {player->known.begin(),player->known.end()};}
+bool CanControlStarWith(Player*,Unit*,uint32);
 struct PossibleAttackTargetsValue {
     Player* bot;PlayerbotAI* ai;
     PossibleAttackTargetsValue(Player* bot,PlayerbotAI* ai):bot(bot),ai(ai){}
     static int PriorityRankOf(Unit* target){return target->rank;}
-    static int IgnoreModeOf(Unit* target){return target->ignore;}
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){return targetpolicy::IgnoreMode(target->ignore);}
     static bool AllowsTargetWithoutControl(Unit* target,Player*){return target->allowed;}
     static bool IsSkullMarked(Unit* target,Player*){return target->skull;}
     static bool HasIgnoreCCRti(Unit* target,Player*){return target->skull;}
@@ -238,6 +247,7 @@ struct PossibleAttackTargetsValue {
     parts.append('namespace partycontrol=ai::partycontrol;')
     for marker in ['bool PossibleAttackTargetsValue::IsImmuneToDamage(',
                    'bool PossibleAttackTargetsValue::IsControlEligible(',
+                   '    bool CanControlStarWith(',
                    '    bool MechanicControlActor(',
                    '    bool StarControlled(',
                    '    Unit* ControlKillTarget(',
@@ -267,9 +277,73 @@ int main(){
     SpellEntry banish;banish.Mechanic=MECHANIC_BANISH;banish.Effect[0]=SPELL_EFFECT_APPLY_AURA;
     SpellEntry stun;stun.Mechanic=MECHANIC_STUN;stun.Effect[0]=SPELL_EFFECT_APPLY_AURA;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
     SpellEntry counter;counter.Mechanic=MECHANIC_INTERRUPT;counter.Effect[0]=SPELL_EFFECT_INTERRUPT_CAST;
+    sheep.Id=118;
     ai.units={{a.guid,&a},{b.guid,&b},{kill.guid,&kill},{teammate.guid,&teammate}};
     PossibleAttackTargetsValue candidateValue{&bot,&ai};
     SpellAuraHolder sheepAura{&sheep},stunAura{&stun},counterAura{&counter},deletedSheep{&sheep,false,true},missingInfo{nullptr};
+    // A star authorizes every configured rank; removing it restores 3/4 only.
+    for(int rank=0;rank<=5;++rank){
+        a.rank=rank;a.marked=false;
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(rank==3||rank==4),"unmarked rank 0..5 keeps only rank 3/4 eligible");
+        a.marked=true;
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot),"star explicitly authorizes control eligibility at every rank 0..5");
+        a.marked=false;
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(rank==3||rank==4),"removing star restores unmarked rank eligibility");
+    }
+    a.marked=true;a.rank=0;nearby={&kill,&a};bot.known={sheep.Id};spellBook[sheep.Id]=&sheep;
+    check(ControlKillTarget(&bot,nullptr)==&kill,"rank-zero star leaves rank-five enemy as kill target");
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"rank-zero star enters real CanStart control gate");
+    check(PossibleAttackTargetsValue::ProtectStar(&a,&bot),"rank-zero star is protected using a real learned compatible control");
+    check(NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-zero star passes extracted final long-control gate");
+    a.rank=5;a.health=100;kill.health=75;
+    check(kill.guid<a.guid&&ControlKillTarget(&bot,nullptr)==&kill,"two rank-five enemies keep lower-health kill target with deterministic lower GUID");
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-five star off kill target passes start protection and final control gates");
+    a.marked=false;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"removing rank-five star revokes all general control authorization");
+    a.marked=true;a.rank=0;kill.health=100;
+    auto unsafe=[&](char const* name){
+        check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
+            &&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+            &&!NativeLongControlGate(&bot,&bot,&sheep,&a),name);
+    };
+    a.world=false;unsafe("star cannot bypass departed-world target gates");a.world=true;
+    a.alive=false;unsafe("star cannot bypass dead-target gates");a.alive=true;
+    a.map=2;unsafe("star cannot bypass different-map gates");a.map=1;
+    a.instance=2;unsafe("star cannot bypass different-instance gates");a.instance=1;
+    a.combat.evade=true;unsafe("star cannot bypass evade gates");a.combat.evade=false;
+    a.ignore=int(targetpolicy::IgnoreMode::All);unsafe("star cannot bypass ignore-all gates");a.ignore=0;
+    a.attackable=false;unsafe("star cannot bypass native cannot-attack gates");a.attackable=true;
+    a.spellImmune=true;
+    check(!CanControlStarWith(&bot,&a,sheep.Id)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot),"star cannot protect with a spell rejected by native immunity fact");a.spellImmune=false;
+    a.creatureTypeAllowed=false;
+    check(!CanControlStarWith(&bot,&a,sheep.Id)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot),"star cannot protect with native creature-type mismatch");a.creatureTypeAllowed=true;
+    bot.known.clear();
+    check(!CanControlStarWith(&bot,&a,sheep.Id)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot),"star cannot invent an unlearned control spell");bot.known={sheep.Id};
+    a.info.SchoolImmuneMask=SPELL_SCHOOL_MASK_ALL;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"star cannot bypass full damage-immunity control safety gate");a.info.SchoolImmuneMask=0;
+    a.health=49;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"star cannot bypass configured minimum health");a.health=100;
+    nearby={&a};
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"last remaining enemy cannot be newly controlled through star");nearby={&kill,&a};
+    teammate.victim=&a;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"star cannot control a current group kill victim");teammate.victim=nullptr;
+    a.rank=5;a.health=60;kill.health=90;
+    check(ControlKillTarget(&bot,nullptr)==&a&&!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
+        &&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)&&!NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-five star does not override actual health-based kill ordering");
+    a.rank=0;a.health=kill.health=100;a.skull=true;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!NativeLongControlGate(&bot,&bot,&sheep,&a),"star cannot authorize new control on a skull target");a.skull=false;
+    a.scripted=true;perceptions=0;
+    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!NativeLongControlGate(&bot,&bot,&sheep,&a)
+        &&perceptions==0,"star does not make a Delrissa actor enter ordinary control planning");a.scripted=false;
+    // Restore every original fact before executing the pre-existing checks.
+    a.marked=false;a.rank=4;bot.known.clear();spellBook.clear();nearby.clear();
     check(!partycontrol::IsLongControl(&stun),"ordinary Hammer of Justice is not long control");
     check(!partycontrol::IsLongControl(&counter),"Counterspell is not long control");
     check(partycontrol::IsLongControl(&sheep),"polymorph is long control");
@@ -379,8 +453,13 @@ int main(){
     fixture.write_text('\n'.join(parts))
     (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2))
     binary = output / 'crowd_control_order_fixture'
-    subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
-                    str(fixture), '-o', str(binary)], check=True, timeout=60)
+    build = subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
+                            '-I' + str(module), str(fixture), '-o', str(binary)],
+                           capture_output=True, text=True, timeout=60)
+    (output / 'compile.log').write_text(build.stdout + build.stderr)
+    if build.returncode:
+        print(build.stderr)
+        raise SystemExit(build.returncode)
     result = subprocess.run([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, timeout=30)
     (output / 'result.log').write_text(result.stdout)
