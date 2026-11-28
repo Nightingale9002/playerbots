@@ -21395,56 +21395,6 @@ namespace ai
             if (!collector || !JanalaiDamageReady(s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
-        size_t ruleCount = 0;
-        auto const* rules = spread::CombatRules(ruleCount);
-        for (size_t i = 0; i < ruleCount; ++i)
-        {
-            auto const& rule = rules[i];
-            if (!rule.aoeAdd || rule.mapId != s.bot->GetMapId()) continue;
-            if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
-
-            Unit* boss = s.target;
-            if (boss->GetEntry() != rule.entry)
-                boss = encounteradds::Inspect(s.target).anchor;
-            if (!boss || boss->GetEntry() != rule.entry || !partypos::EngagedByParty(s.bot, boss))
-                return false;
-            Group* group = s.bot->GetGroup();
-            if (!group) return false;
-
-            struct CleaveState
-            {
-                bool active = false;
-                uint32 checkedAt = 0;
-            };
-            static std::mutex mutex;
-            static std::map<std::tuple<uint32, uint32, ObjectGuid>, CleaveState> groups;
-            auto const key = std::make_tuple(s.bot->GetInstanceId(), group->GetId(), boss->GetObjectGuid());
-            std::lock_guard<std::mutex> lock(mutex);
-            CleaveState& state = groups[key];
-            uint32 const now = WorldTimer::getMSTime();
-            if (!state.checkedAt || WorldTimer::getMSTimeDiff(state.checkedAt, now) >= 250)
-            {
-                state.checkedAt = now ? now : 1;
-                uint32 imps = 0;
-                auto& objects = boss->GetMap()->GetObjectsStore();
-                for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
-                {
-                    Creature* imp = it->second;
-                    if (imp && imp->GetEntry() == rule.aoeAdd
-                        && imp->IsAlive() && imp->IsInWorld() && imp->IsInCombat()
-                        && boss->IsWithinDistInMap(imp, 8.0f) && s.bot->CanAttack(imp)
-                        && PossibleAttackTargetsValue::AllowsTarget(imp, s.bot))
-                        ++imps;
-                }
-                state.active = state.active ? imps >= rule.aoeStopBelow : imps > rule.aoeStartAbove;
-            }
-
-            // Track the pack during chains, but only cleave while attacking the boss.
-            // Native cast/GCD admission controls cadence; teammates share no spell cooldown.
-            if (!state.active || s.target != boss || s.casting || s.gcd)
-                return false;
-            return tryCleave(boss);
-        }
         return false;
     }
 
@@ -21549,7 +21499,7 @@ namespace ai
             Unit* focus = bot->GetVictim();
             if (bossburst::CuratorBurnPhase(bot, CuratorFocusTarget(bot))
                 || (focus && focus->GetMapId() == 532
-                    && (focus->GetEntry() == 15688 || focus->GetEntry() == 17248))) continue;
+                    && focus->GetEntry() == 17248)) continue;
             bool const multiDot = (m->spec == Spec::Affliction || m->spec == Spec::Shadow)
                 && s.pack30 >= (m->spec == Spec::Affliction
                     ? int(TP(m, "multidot_min_targets", 2.0)) : 2);
@@ -23282,11 +23232,14 @@ namespace ai
         if (encounterFocus)
         {
             // The boss planner has already chosen its target and control duties.
-            // Only its explicit add-cleave policy may replace that single cast.
+            // Illhoof uses ordinary pack selection until chains need focused damage.
+            // Other encounters keep their explicit add-cleave policy.
             Snapshot s;
             BuildSnapshot(ai, m, s);
             s.aoeLayer = true;
             if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
+            if (s.target && s.target->GetMapId() == 532 && s.target->GetEntry() == 15688
+                && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         }

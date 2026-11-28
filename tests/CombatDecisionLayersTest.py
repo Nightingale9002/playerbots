@@ -168,6 +168,7 @@ namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;
 namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}
 Unit* CuratorFocusTarget(Player* bot){return bot->victim;}
 namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletActive(Player*){return active;}
+ void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}
  std::vector<Unit*> GauntletEnemies(Player*){return enemies;}bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
 namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
 struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){event("threat",u);return u->threatHold;}};
@@ -326,8 +327,10 @@ int main(){
  {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;f.a.areaCount=f.b.areaCount=2;
   check(f.run()==DamageLayerResult::Acted&&count("native",300)==1,"Affliction two-target AOE layer retains original multidot threshold");}
  {Fixture f;burnPhase=true;check(f.run()==DamageLayerResult::Single&&!count("native",200),"Curator burn phase retains single-target restriction");}
- for(uint32 entry:{15688U,17248U}){Fixture f;f.s.map=532;f.s.entry=entry;
-  check(f.run()!=DamageLayerResult::Acted&&!count("native",200),"Illhoof or chains focus retains single-target restriction");}
+ {Fixture f;f.bot.map=f.s.map=f.a.map=f.b.map=532;f.s.entry=15688;
+  check(f.run()==DamageLayerResult::Acted&&count("native",200)==1,"Illhoof permits ordinary AOE at eligible three-target center");}
+ {Fixture f;f.bot.map=f.s.map=f.a.map=f.b.map=532;f.s.entry=17248;
+  check(f.run()!=DamageLayerResult::Acted&&!count("native",200),"chains focus retains single-target restriction");}
  std::cout<<checks<<" combat-layer production checks, "<<failures<<" failures; controlled engine facts, not live combat\n";
  return failures?1:0;
 }
