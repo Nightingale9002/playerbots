@@ -886,7 +886,10 @@ protected:
     time_t allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
     bool inCombat = false;
     bool partyInCombat = false;
+    // A fixed formation waypoint, consumed once on this combat's arrival/cancel.
     ObjectGuid combatFollowTarget;
+    WorldLocation combatFollowPosition;
+    uint32 combatFollowInstance = 0;
     MovementGenerator const* endedCombatMovement = nullptr;
     uint32 endedCombatSpline = 0;
     bool isMoving = false;

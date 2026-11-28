@@ -1171,7 +1171,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         }
     }
 
-    // Ordinary follow owns movement only. Healing, target discovery and FSM
+    // One-time combat arrival owns movement only. Healing, target discovery and FSM
     // preparation must continue; their combat casts may stop this lower intent.
     if (UpdateCombatFollow()) ResetAIInternalUpdateDelay();
 
@@ -1918,19 +1918,46 @@ void PlayerbotAI::UpdateCombatState()
         }
         if (fighting && (!partyInCombat || IsStateActive(BotState::BOT_STATE_NON_COMBAT)))
         {
+            if (!partyInCombat) combatFollowTarget.Clear();
             tankWaitForGroupStart = tankWaitForGroupResumeAt = 0;
             reactionEngine->Reset();
             isWaiting = false;
             PullStrategy* pull = PullStrategy::Get(this);
             bool const opening = pull && (pull->IsPullPendingToStart() || pull->HasPullStarted());
-            // Direct combat restores combat follow without discarding the
-            // noncombat stay command, manual target or a live pull opening.
-            if (!opening && bot->GetGroup() && !IsGroupLeader())
+            // Combat arrival is a single trip to the formation position at
+            // engagement, never a persistent follow strategy that drags the
+            // party after a moving leader. Keep noncombat commands intact.
+            if (bot->GetGroup() && !IsGroupLeader())
             {
-                ChangeStrategy("+follow,-stay", BotState::BOT_STATE_COMBAT);
-                for (MovementOwner owner : { MovementOwner::Ordinary, MovementOwner::Follow,
-                    MovementOwner::Combat, MovementOwner::Opening, MovementOwner::Pullback, MovementOwner::Reaction })
-                    bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                ChangeStrategy("-follow", BotState::BOT_STATE_COMBAT);
+                if (!opening)
+                {
+                    ChangeStrategy("-stay", BotState::BOT_STATE_COMBAT);
+                    for (MovementOwner owner : { MovementOwner::Ordinary, MovementOwner::Follow,
+                        MovementOwner::Combat, MovementOwner::Opening, MovementOwner::Pullback, MovementOwner::Reaction })
+                        bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                    // Re-entering the combat engine after Reset is not a new
+                    // engagement and must not replace or revive this waypoint.
+                    if (!partyInCombat)
+                    {
+                        Unit* target = GetFollowTarget();
+                        Formation* formation = aiObjectContext->GetValue<Formation*>("formation")->Get();
+                        if (target && target->IsPlayer() && target != bot && target->IsAlive()
+                            && target->IsInWorld() && target->IsInMap(bot)
+                            && static_cast<Player*>(target)->GetGroup() == bot->GetGroup() && formation)
+                        {
+                            WorldLocation const position = formation->GetLocation();
+                            if (!Formation::IsNullLocation(position) && position.mapid == bot->GetMapId())
+                            {
+                                combatFollowTarget = target->GetObjectGuid();
+                                combatFollowPosition = position;
+                                combatFollowInstance = bot->GetInstanceId();
+                                sLog.outError("[COMBAT-ARRIVAL] bot=%u phase=captured target=%u point=%.2f,%.2f,%.2f",
+                                    bot->GetGUIDLow(), target->GetGUIDLow(), position.coord_x, position.coord_y, position.coord_z);
+                            }
+                        }
+                    }
+                }
             }
             OnCombatStarted();
             ResetAIInternalUpdateDelay();
@@ -1951,49 +1978,53 @@ void PlayerbotAI::UpdateCombatState()
 bool PlayerbotAI::UpdateCombatFollow()
 {
     auto& motion = *bot->GetMotionMaster();
-    auto release = [&]()
+    auto release = [&](char const* reason)
     {
         if (combatFollowTarget && motion.OwnsBotMovement(MovementOwner::Follow))
             motion.StopOwnedBotMovement(MovementOwner::Follow);
+        if (combatFollowTarget)
+            sLog.outError("[COMBAT-ARRIVAL] bot=%u phase=%s", bot->GetGUIDLow(), reason);
         combatFollowTarget.Clear();
         return false;
     };
+    if (!combatFollowTarget) return false;
     PullStrategy* pull = PullStrategy::Get(this);
     if (!partyInCombat || !bot->IsAlive() || IsRealPlayer() || bot->HasCharmer()
-        || !HasStrategy("follow", BotState::BOT_STATE_COMBAT)
         || HasStrategy("stay", BotState::BOT_STATE_COMBAT) || HasStrategy("guard", BotState::BOT_STATE_COMBAT)
         || IsFollowingPlayerPull() || (pull && pull->HasTarget())
         || partypos::MechanicOwnsPosition(bot) || partypos::TankWallAssigned(bot)
         || partypos::TacticalSpreadAssigned(bot)
-        || (partypos::SeatActiveProvider() && partypos::SeatActiveProvider()(bot))) return release();
+        || (partypos::SeatActiveProvider() && partypos::SeatActiveProvider()(bot))) return release("cancelled");
     // An acquired live enemy is handled by the existing combat approach and
     // rotation, including a tank collecting away from the group leader.
-    if (Unit* enemy = bot->GetVictim(); enemy && enemy->IsAlive() && enemy->IsInMap(bot)) return release();
+    if (Unit* enemy = bot->GetVictim(); enemy && enemy->IsAlive() && enemy->IsInMap(bot)) return release("engaged");
     Unit* target = GetFollowTarget();
     if (!target || !target->IsPlayer() || target == bot || !target->IsAlive() || !target->IsInWorld()
         || !target->IsInMap(bot) || !bot->GetGroup()
-        || static_cast<Player*>(target)->GetGroup() != bot->GetGroup()) return release();
-    // Reuse the pull catch-up distance. Ordinary combat positioning/rotation
-    // takes over within it; a distant bot must not wait for a pull command.
-    constexpr float distance = 25.0f;
-    if (bot->GetDistance(target) <= distance && bot->IsWithinLOSInMap(target, true)) return release();
+        || static_cast<Player*>(target)->GetGroup() != bot->GetGroup()
+        || target->GetObjectGuid() != combatFollowTarget
+        || bot->GetMapId() != combatFollowPosition.mapid || bot->GetInstanceId() != combatFollowInstance)
+        return release("invalid");
+    float const x = combatFollowPosition.coord_x, y = combatFollowPosition.coord_y, z = combatFollowPosition.coord_z;
+    if (bot->GetDistance(x, y, z) <= 1.5f) return release("arrived");
     if (!CanMove() || !CanMoveDuringFsmCast()) return false;
-    float x, y, z;
-    if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, distance, x, y, z)) return false;
+    // Keep an admitted path running instead of rebuilding it around the leader
+    // every tick. Combat casts and higher-priority movement can still stop it.
+    if (motion.OwnsBotMovement(MovementOwner::Follow) && !bot->movespline->Finalized()) return true;
     std::vector<ai::pullback::Point> checked;
     if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2) return false;
     MotionMaster::MovementScope scope(motion, MovementOwner::Follow);
-    if (!motion.CanChangeMovement()) return false;
+    if (!motion.CanChangeMovement()) return release("superseded");
     std::vector<G3D::Vector3> path;
     for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
     motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
     if (!motion.OwnsBotMovement(MovementOwner::Follow) || bot->movespline->Finalized()) return false;
-    combatFollowTarget = target->GetObjectGuid();
     return true;
 }
 
 void PlayerbotAI::OnDeath()
 {
+    combatFollowTarget.Clear();
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
     ResetTrackedMovement();
@@ -2947,6 +2978,7 @@ void PlayerbotAI::HandleTeleportAck()
 
 void PlayerbotAI::Reset(bool full)
 {
+    combatFollowTarget.Clear();
     m_manualInnervateUntil = 0;
     m_manualPowerInfusionUntil = 0;
     m_manualPartyHasteUntil = 0;
