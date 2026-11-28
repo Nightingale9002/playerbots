@@ -163,7 +163,7 @@ namespace ai {class PositionAction {PlayerbotAI*ai;Player*bot;public:explicit Po
 bool Execute(Event&event){Player*requester=event.getOwner()?event.getOwner():ai->GetMaster();std::string param=event.getParam();auto GetMaster=[&](){return ai->GetMaster();};
 // INSERT_COMMAND
 return false;}};}
-bool Command(PlayerbotAI*ai,Player*requester,std::string param){Event event("position",param,requester);PositionAction action(ai);return action.Execute(event);}
+bool Command(PlayerbotAI*ai,Player*requester,std::string param,uint64 commandId=0){Event event("position",param,requester);if(commandId)event.SetCommandIdentity(commandId);PositionAction action(ai);return action.Execute(event);}
 // INSERT_TICK
 // INSERT_EARLY_GATE
 static Map world,other;static Group group;static GroupReference botRef,ownerRef,mateRef;static Player bot,owner,mate;static Unit enemy,second;static PlayerbotAI botAi;static PullStrategy strategy;
@@ -188,14 +188,25 @@ bool start(){return Command(&botAi,&owner,"pullback go");}bool tick(){return Tic
 void finishRoute(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.z=Movement::route.back().z;bot.spline.finalized=true;bot.spline.elapsed=1;nowMs+=600;}
 void afterPull(){strategy.playerPullback=true;strategy.opening=PullStrategy::OpeningMode::Ranged;dungeonroute::state.manualPullbackUntil=nowMs+30000;enemy.x=10;}
 int main(){
-    reset();owner.selection=enemy.guid;check(start()&&tankorders::Owner(&bot,&enemy)==&bot
+    reset();owner.selection=enemy.guid;uint64 const assignedCommand=Event::NextCommandId();
+    check(Command(&botAi,&owner,"pullback go",assignedCommand)&&tankorders::Owner(&bot,&enemy)==&bot
         &&tankorders::Orders().at(group.GetId()).size()==1,"single tank command registers a real target assignment");
     tick();uint32 const assignedSpline=bot.spline.id,assignedUntil=dungeonroute::state.manualPullbackUntil,assignedMoveAt=dungeonroute::state.manualPullbackMoveAt;
     int const assignedEnds=endCalls,assignedStops=bot.motion.stopRequests;nowMs+=1000;
-    check(start()&&bot.spline.id==assignedSpline&&!bot.spline.finalized&&endCalls==assignedEnds
+    // 2026-11-28: only copies of one delivery share an identity. A later human
+    // command is a new order and may immediately replace the active route.
+    check(Command(&botAi,&owner,"pullback go",assignedCommand)&&bot.spline.id==assignedSpline&&!bot.spline.finalized&&endCalls==assignedEnds
         &&bot.motion.stopRequests==assignedStops&&dungeonroute::state.manualPullbackUntil==assignedUntil
         &&dungeonroute::state.manualPullbackMoveAt==assignedMoveAt&&tankorders::Orders().at(group.GetId()).size()==1,
         "duplicate assigned command preserves active return without restarting");
+    check(start()&&dungeonroute::state.manualPullbackUntil==nowMs+30000
+        &&dungeonroute::state.manualPullbackUntil!=assignedUntil&&endCalls==assignedEnds+1
+        &&bot.motion.stopRequests==assignedStops+1&&dungeonroute::state.manualPullbackMoveAt==0
+        &&tankorders::Orders().at(group.GetId()).size()==1,
+        "new command identity immediately replaces active return without waiting");
+    int const previousLaunches=Movement::launches;
+    check(!tick()&&Movement::launches==previousLaunches+1&&bot.spline.id!=assignedSpline&&!bot.spline.finalized,
+        "new command starts exactly one replacement native route on its first tick");
     check(Command(&botAi,&owner,"pullback cancel")&&!tankorders::Owner(&bot,&enemy)
         &&!tankorders::HasActiveReturn(&bot),"cancel releases the actual single tank assignment");
     reset();bot.combat=false;owner.selection=enemy.guid;Event saved("position","pullback",&owner);

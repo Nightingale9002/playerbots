@@ -430,6 +430,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // cast-time sleeps; the executor interrupts casting and starts the full route.
     if (ai::TickCombatPlayerPullback(this))
     {
+        (void)dpsfsm::TickTankMovingInstants(this);
         ResetAIInternalUpdateDelay();
         return;
     }

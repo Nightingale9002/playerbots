@@ -654,7 +654,16 @@ bool PullAction::Execute(Event& event)
             && !bot->GetMotionMaster()->CanChangeMovement())
             return false;
 
-        if (bot->IsMoving())
+        std::string const spell = strategy->GetSpellName();
+        uint32 const spellId = context->GetValue<uint32>("spell id", spell)->Get();
+        SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
+        bool needsStop = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push;
+        if (spellInfo && !needsStop)
+        {
+            Spell probe(bot, spellInfo, false);
+            needsStop = GetSpellCastTime(spellInfo, bot, &probe) > 0 || IsChanneledSpell(spellInfo);
+        }
+        if (bot->IsMoving() && needsStop)
         {
             ai->StopMoving();
             if (bot->IsMoving())
@@ -671,7 +680,6 @@ bool PullAction::Execute(Event& event)
             end.Execute(event);
             return true;
         }
-        std::string const spell = strategy->GetSpellName();
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
         if (!bot->HasInArc(target))

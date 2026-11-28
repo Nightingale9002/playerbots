@@ -30,7 +30,11 @@ struct MotionMaster {
     bool CanChangeMovement()const{return allowed;}int GetCurrentMovementGeneratorType()const{return type;}
     void MoveChase(Unit*,float,float);
 };
-struct SpellEntry{} entry;
+struct SpellEntry {int castTime=0;bool channel=false;} entry;
+unsigned procProbes=0;int procCharges=0;bool instantProc=false;
+struct Spell {Spell(Player*,SpellEntry const*,bool){++procProbes;}};
+int GetSpellCastTime(SpellEntry const* spell,Player*,Spell* probe=nullptr){return probe&&instantProc&&procCharges>0?0:spell->castTime;}
+bool IsChanneledSpell(SpellEntry const* spell){return spell->channel;}
 struct Player:Unit {
     int cls=CLASS_PALADIN;bool casting=false,moving=false;uint32 cooldown=0;int cooldownChecks=0;
     Spline spline;Spline* movespline=&spline;MotionMaster motion;PlayerbotAI* ai=nullptr;
@@ -70,7 +74,8 @@ struct PlayerbotAI {
     bool GetSpellRange(std::string const&,float* maximum,float* minimum=nullptr,Unit* =nullptr){++rangeCalls;*maximum=rangeMaximum;if(minimum)*minimum=rangeMinimum;return rangeAvailable;}
     bool CanCastSpell(std::string const&,Unit*,int){++canCastCalls;return nativeCanCast;}
     bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,SpellCastResult* result){*result=nativeCanCast?SPELL_CAST_OK:SPELL_FAILED_NOT_READY;return nativeCanCast;}
-    bool CastSpell(std::string const& name,Unit* target){++casts;castName=name;castTarget=target;if(castSuccess&&chargeMoves&&bot->cls!=CLASS_PALADIN){++bot->spline.id;bot->spline.finalized=false;}return castSuccess;}
+    bool movingAtCast=false;
+    bool CastSpell(std::string const& name,Unit* target){++casts;castName=name;castTarget=target;movingAtCast=bot->IsMoving();if(castSuccess&&instantProc&&procCharges>0)--procCharges;if(castSuccess&&chargeMoves&&bot->cls!=CLASS_PALADIN){++bot->spline.id;bot->spline.finalized=false;}return castSuccess;}
     void StopMoving(){++stops;if(stopWorks){bot->moving=false;bot->spline.finalized=true;}}
     bool IsEngineCastLocked()const{return false;}bool SkillIssuedThisTick()const{return false;}
 };
@@ -157,7 +162,7 @@ void reset(int cls=CLASS_PALADIN){
     pull=PullStrategy{};pull.ai=&controller;pull.target=&target;controller.pull=&pull;
     pull.spell=cls==CLASS_WARRIOR?"charge":cls==CLASS_DRUID?"feral charge":"judgement";
     event=Event{};event.owner=&requester;worldMap.driver=&bot;sServerFacade.lookups=0;partypos::searches=0;partypos::candidate=true;
-    ai::dpsfsm::memory={};ai::dpsfsm::prepActive=true;ai::dpsfsm::prepareReady=false;ai::dpsfsm::prepareCalls=0;combatPickup=false;
+    ai::dpsfsm::memory={};ai::dpsfsm::prepActive=true;ai::dpsfsm::prepareReady=false;ai::dpsfsm::prepareCalls=0;combatPickup=false;entry={};procProbes=0;procCharges=0;instantProc=false;
 }
 int main(){
     reset();PullAction action(&controller);ReachPullAction reach(&controller);
@@ -215,6 +220,31 @@ int main(){
     target.distance=4;check(NeedsPullPosition(&controller,&pull,&target),"ranged native minimum still requires repositioning");
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;
     check(action.Execute(event)&&controller.casts==1&&!controller.attacks&&pull.starts==1&&!pull.ends&&controller.ctx.positions["pull"].sets==1,"ranged opener still casts at spell range and reserves return position");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
+    uint32 const instantSpline=bot.spline.id;
+    check(action.Execute(event)&&controller.casts==1&&controller.movingAtCast&&!controller.stops&&bot.IsMoving()&&bot.spline.id==instantSpline,
+        "ranged primary instant casts while retaining current movement");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
+    entry.castTime=1500;instantProc=true;procCharges=1;
+    check(action.Execute(event)&&controller.casts==1&&controller.movingAtCast&&!controller.stops&&bot.IsMoving()
+        &&procProbes==1&&procCharges==0,"ranged primary effective proc instant does not stop or consume proc during probe");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
+    entry.castTime=1500;instantProc=true;procCharges=1;controller.castSuccess=false;
+    check(!action.Execute(event)&&!controller.stops&&bot.IsMoving()&&procProbes==1&&procCharges==1,
+        "failed ranged primary proc instant keeps movement and unconsumed proc");
+    for(bool channel:{false,true}){
+        reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
+        entry.castTime=channel?0:1500;entry.channel=channel;
+        check(action.Execute(event)&&controller.casts==1&&!controller.movingAtCast&&controller.stops==1&&!bot.IsMoving(),
+            "ranged primary cast time and channel stop before casting");
+        reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
+        entry.castTime=channel?0:1500;entry.channel=channel;controller.stopWorks=false;
+        check(!action.Execute(event)&&controller.stops==1&&!controller.casts&&pull.pending&&!pull.starts,
+            "ranged primary cast time cannot cast until movement actually stops");
+    }
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;controller.castSuccess=false;
+    check(!action.Execute(event)&&controller.casts==1&&!controller.stops&&bot.IsMoving()&&pull.pending&&!pull.starts,
+        "failed ranged primary instant preserves movement and pending order");
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.los=false;
     check(reach.Execute(event)&&partypos::searches==1&&reach.moves==1,"ranged LOS still uses nearby cast position");
     reset();bot.cooldown=30000;

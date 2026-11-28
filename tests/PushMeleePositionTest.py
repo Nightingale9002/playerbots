@@ -5,6 +5,7 @@ This checks control flow against native melee/cast admission results; it does no
 simulate a navmesh, spell database, real movement packets or a game encounter.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -29,9 +30,12 @@ def main():
     module = Path(__file__).resolve().parents[1]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='push-melee-'))
     out.mkdir(parents=True, exist_ok=True)
-    actions = (module / 'playerbot/strategy/actions/PullActions.cpp').read_text(encoding='utf-8-sig')
-    strategy = (module / 'playerbot/strategy/generic/PullStrategy.cpp').read_text(encoding='utf-8-sig')
-    dps = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+    paths = {'actions': module / 'playerbot/strategy/actions/PullActions.cpp',
+             'strategy': module / 'playerbot/strategy/generic/PullStrategy.cpp',
+             'dps': module / 'playerbot/strategy/DpsFsm.cpp'}
+    source_bytes = {name: path.read_bytes() for name, path in paths.items()}
+    sources = {name: data.decode('utf-8-sig').replace('\r\n', '\n') for name, data in source_bytes.items()}
+    actions, strategy, dps = (sources[name] for name in ('actions', 'strategy', 'dps'))
     generated = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     for marker, token in [
             ('float PullMaxDistance(', 'MAX_DISTANCE'),
@@ -68,6 +72,15 @@ def main():
             ('fsm_waits_for_preaction', 'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Push',
              'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Automatic',
              'push pump calls pull action without seal stance or form prerequisite'),
+            ('instant_opener_stopped', 'if (bot->IsMoving() && needsStop)',
+             'if (bot->IsMoving() && (needsStop || true))',
+             'ranged primary instant casts while retaining current movement'),
+            ('cast_time_opener_keeps_moving', 'if (bot->IsMoving() && needsStop)',
+             'if (bot->IsMoving() && needsStop && false)',
+             'ranged primary cast time and channel stop before casting'),
+            ('proc_opener_uses_base_cast_time', 'needsStop = GetSpellCastTime(spellInfo, bot, &probe) > 0 || IsChanneledSpell(spellInfo);',
+             'needsStop = GetSpellCastTime(spellInfo, bot, &probe) > 0 || GetSpellCastTime(spellInfo, bot) > 0 || IsChanneledSpell(spellInfo);',
+             'ranged primary effective proc instant does not stop or consume proc during probe'),
         ]
         for name, before, after, expected in mutations:
             if generated.count(before) != 1:
@@ -78,6 +91,8 @@ def main():
                  'verbatim explicit-opening PullAction entry/branch and FSM prerequisite selection statements.',
         'limitations': 'Native melee reach, cast admission, AttackOrdered, navigation and movement execution are explicit interfaces. '
                        'No game, spell-database, navmesh or full FSM tick execution.',
+        'sources': {name: {'path': str(paths[name]), 'sha256': hashlib.sha256(data).hexdigest()}
+                    for name, data in source_bytes.items()},
         'variants': []}
     for name, code, expected in variants:
         directory = out / name
@@ -103,8 +118,11 @@ def main():
         if not accepted:
             (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
             return 1
+    report['sources_unchanged_during_test'] = all(path.read_bytes() == source_bytes[name] for name, path in paths.items())
+    report['passed'] = all(variant['accepted'] for variant in report['variants']) and report['sources_unchanged_during_test']
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    return 0
+    print('passed=' + str(report['passed']) + ' output=' + str(out))
+    return 0 if report['passed'] else 1
 
 
 if __name__ == '__main__':

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Execute production combat-pullback functions with movement and navmesh test doubles."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -29,15 +31,21 @@ def main():
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='combat-pullback-'))
     output.mkdir(parents=True, exist_ok=True)
 
+    source_bytes = {}
+
     def read(name):
         if args.baseline:
             return subprocess.check_output(['git', '-C', str(root), 'show', args.baseline + ':' + name]).decode('utf-8')
-        return (root / name).read_text(encoding='utf-8-sig')
+        if name not in source_bytes:
+            source_bytes[name] = (root / name).read_bytes()
+        return source_bytes[name].decode('utf-8-sig')
 
     position = read('playerbot/strategy/actions/PositionAction.cpp')
     safety = read('playerbot/PullbackSafety.cpp')
     split = read('playerbot/strategy/TankSplit.h')
     outer = read('playerbot/PlayerbotAI.cpp')
+    for name in ['playerbot/TankCarryPolicy.h', 'playerbot/TankPullOrders.h', 'playerbot/strategy/Event.h']:
+        read(name)
     import re
     blocks = {
         '// INSERT_TANKSPLIT_CONSTANT': re.search(r'constexpr float kMinimumThreatLead = [^;]+;', split).group(0),
@@ -71,11 +79,11 @@ def main():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#pragma once\n', encoding='utf-8')
     if args.assignment_negative_control:
-        header = (root / 'playerbot/TankPullOrders.h').read_text(encoding='utf-8-sig')
-        old = 'return {ObjectAccessor::FindPlayer(order.owner), false,'
+        header = read('playerbot/TankPullOrders.h')
+        old = 'return {ObjectAccessor::FindPlayer(claim.owner), false,'
         assert header.count(old) == 1
         (stubs / 'playerbot/TankPullOrders.h').write_text(
-            header.replace(old, 'return {ObjectAccessor::FindPlayer(order.owner), true,'), encoding='utf-8')
+            header.replace(old, 'return {ObjectAccessor::FindPlayer(claim.owner), true,'), encoding='utf-8')
     command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0',
                '-I', str(stubs), '-I', str(root)]
     command += [str(cpp), '-o', str(output / 'test')]
@@ -87,6 +95,19 @@ def main():
     result = subprocess.run([str(output / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / 'results.txt').write_text(result.stdout, encoding='utf-8')
     print(result.stdout, end='')
+    report = {
+        'sources': {name: {'sha256': hashlib.sha256(data).hexdigest()}
+                    for name, data in source_bytes.items()},
+        'sources_unchanged_during_test': all((root / name).read_bytes() == data for name, data in source_bytes.items()),
+        'returncode': result.returncode,
+        'assignment_negative_control': args.assignment_negative_control,
+        'failed_checks': [line[5:] for line in result.stdout.splitlines() if line.startswith('FAIL ')],
+        'superseded_fixture_assumption': '2026-11-28: repeated human commands have new Event identities; only copies of one delivery are duplicates.',
+    }
+    (output / 'REGRESSION.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    if not report['sources_unchanged_during_test']:
+        print('sources_unchanged_during_test=False')
+        return 1
     return result.returncode
 
 

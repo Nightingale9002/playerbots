@@ -90,6 +90,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <ctime>
 #include <fstream>
 #include <map>
@@ -555,6 +556,7 @@ namespace
         bool shFireBurst = false;
         uint32 bossPullPumpLogAt = 0;
         bool openingHoldThisTick = false;
+        bool tankMovingInstants = false;
         ObjectGuid bossPullAdmitted;
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
@@ -3155,6 +3157,14 @@ namespace
         return false;
     }
 
+    static bool TankMovingSpellAllowed(Player* bot, SpellEntry const* spell)
+    {
+        if (!Mem(bot->GetGUIDLow())->tankMovingInstants) return true;
+        if (!spell || IsChanneledSpell(spell)) return false;
+        Spell probe(bot, spell, false);
+        return GetSpellCastTime(spell, bot, &probe) == 0;
+    }
+
     SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
     {
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
@@ -3162,12 +3172,14 @@ namespace
             && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return SPELL_FAILED_NOT_READY;
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!TankMovingSpellAllowed(bot, spell)) return SPELL_FAILED_MOVING;
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
             return SPELL_FAILED_IMMUNE;
         SpellCastResult const result = bottrace::Cast(bot, reason, target, id, flags);
         if (result == SPELL_CAST_OK && spell && PlayerbotAI::IsTank(bot)
-            && !IsPositiveSpell(id) && GetSpellCastTime(spell, bot) == 0
+            && !IsPositiveSpell(id)
+            && (Mem(bot->GetGUIDLow())->tankMovingInstants || GetSpellCastTime(spell, bot) == 0)
             && !IsChanneledSpell(spell) && !IsNextMeleeSwingSpell(spell))
             ++Mem(bot->GetGUIDLow())->tankThreatSequence;
         return result;
@@ -3220,7 +3232,8 @@ namespace
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-        if (!info || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
+        if (!info || !TankMovingSpellAllowed(s.bot, info)
+            || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
         if (s.bot->getClass() == CLASS_MAGE
             && !MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
             return false;
@@ -3289,7 +3302,8 @@ namespace
         if (tgt && tgt != s.bot)
         {
             SpellEntry const* castEntry = sServerFacade.LookupSpellInfo(id);
-            if (castEntry && (GetSpellCastTime(castEntry, s.bot) > 0 || IsChanneledSpell(castEntry)))
+            if (!m->tankMovingInstants && castEntry
+                && (GetSpellCastTime(castEntry, s.bot) > 0 || IsChanneledSpell(castEntry)))
             {
                 s.bot->GetMotionMaster()->Clear(false);
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
@@ -3312,7 +3326,8 @@ namespace
             if (!ai->CastSpell(id, tgt)) return false;
             SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
             if (entry && PlayerbotAI::IsTank(s.bot) && !IsPositiveSpell(id)
-                && GetSpellCastTime(entry, s.bot) == 0 && !IsChanneledSpell(entry) && !IsNextMeleeSwingSpell(entry))
+                && (m->tankMovingInstants || GetSpellCastTime(entry, s.bot) == 0)
+                && !IsChanneledSpell(entry) && !IsNextMeleeSwingSpell(entry))
                 ++m->tankThreatSequence;
         }
         ++m->castCount;
@@ -17907,6 +17922,153 @@ namespace ai
         return true;
     }
 
+    static bool TankMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, TankKind kind,
+        std::vector<Unit*> const& adds, Unit* lowThreat, bool damagePickup)
+    {
+        Player* bot = s.bot;
+        bool acted = false;
+        if (lowThreat && bot->CanReachWithMeleeAttack(lowThreat))
+            TankFocusTarget(ai, m, s, lowThreat);
+
+        int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));
+        // [2026-11-02 修] 群拉判据同样只看"已进战"（原来 adds.size() 把站桩怪也算进来）。
+        bool const aoe = (AoeCount10(s, m) >= aoePack) || (AoeCount30(s, m) >= aoePack);
+        int const rage = s.rage;
+
+        if (kind == TankKind::WarriorProt)
+        {
+            // Maintain mitigation on engaged enemies, including a single boss.
+            // A queued next-swing cleave must not starve these GCD actions.
+            auto debuffRadius = [&](char const* name) -> float
+            {
+                uint32 const id = SpellId(ai, bot, m, name, false);
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
+                float radius = 0.0f;
+                if (spell)
+                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                        if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
+                            radius = std::max(radius, GetSpellRadius(entry));
+                return radius;
+            };
+            float const thunderRadius = debuffRadius("thunder clap");
+            float const demoRadius = debuffRadius("demoralizing shout");
+            bool needThunder = false, needDemo = false;
+            auto considerDebuffs = [&](Unit* enemy)
+            {
+                if (!enemy || !enemy->IsAlive() || !enemy->IsInCombat()) return;
+                float const distance = bot->GetDistance(enemy);
+                if (thunderRadius > 0.0f && distance <= thunderRadius && TargetAuraRemain(ai, bot, m, "thunder clap", enemy) <= 3000)
+                    needThunder = true;
+                if (demoRadius > 0.0f && distance <= demoRadius && TargetAuraRemain(ai, bot, m, "demoralizing shout", enemy) <= 3000)
+                    needDemo = true;
+            };
+            considerDebuffs(s.target);
+            for (Unit* enemy : adds) considerDebuffs(enemy);
+            if (needThunder && TP(m, "tank_thunder_clap", 1.0) >= 1.0
+                && rage >= SpellCost(ai, m, "thunder clap")
+                && CastSelfCentered(ai, m, s, "thunder clap"))
+                acted = true;
+            else if (needDemo && rage >= SpellCost(ai, m, "demoralizing shout")
+                && CastSelfCentered(ai, m, s, "demoralizing shout"))
+                acted = true;
+            else if (aoe && lowThreat && rage >= SpellCost(ai, m, "thunder clap")
+                && CastSelfCentered(ai, m, s, "thunder clap"))
+                acted = true;
+            else if (aoe && rage >= SpellCost(ai, m, "cleave") && TrySwing(ai, m, s, "cleave"))
+                acted = true;
+            // 单体仇恨：盾猛(6s) → 复仇(5s) → 盾牌格挡(提高格挡/复仇触发) → 破甲/毁灭打击
+            else if (CastFirst(ai, m, s, { "shield slam" }))
+                acted = true;
+            else if (CastFirst(ai, m, s, { "revenge" }))
+                acted = true;
+            else if (TP(m, "tank_shield_block", 1.0) >= 1.0 && CastFirst(ai, m, s, { "shield block" }))
+                acted = true;
+            else
+            {
+                // 破甲没叠满就先用便宜的破甲；叠满 5 层后改打毁灭打击（同族技能、伤害更高），
+                //   叠满后继续打也是纯仇恨收益（站长口径"能打多少打多少"，不压着打）。
+                int const want = int(TP(m, "tank_sunder_stack", 5.0));
+                int const stacks = AuraStacks(ai, s.bot, m, "sunder armor", s.target);
+                if (stacks < want)
+                {
+                    if (CastFirst(ai, m, s, { "sunder armor", "devastate" }))
+                        acted = true;
+                }
+                else if (CastFirst(ai, m, s, { "devastate", "sunder armor" }))
+                    acted = true;
+            }
+        }
+        else if (kind == TankKind::PaladinProt)
+        {
+            // [2026-11-20 站长口径] 防骑：动作表见 `PalMaintain()`（**奉献优先** → 圣印 →
+            //   审判 → 锤子；蓝 < `prot_mana_low` 只留最省的几手；奉献不再要求多目标）。
+            acted = PalMaintain(ai, m, s, damagePickup);
+        }
+        else
+        {
+            // [2026-11-12 站长口径] 熊坦**保持挫志**（Demoralizing Roar）：和战士的挫志同一口径 ——
+            //   按法术半径扫"已进战"的怪，目标/近身怪缺了或 3 秒内过期就补；范围外的不算。
+            bool const bearNeedDemo = [&]() -> bool
+            {
+                uint32 const demoId = SpellId(ai, bot, m, "demoralizing roar", false);
+                SpellEntry const* demoSpell = sSpellTemplate.LookupEntry<SpellEntry>(demoId);
+                if (!demoSpell)
+                    return false;
+                float demoRadius = 0.0f;
+                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                    if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(demoSpell->EffectRadiusIndex[effect]))
+                        demoRadius = std::max(demoRadius, GetSpellRadius(entry));
+                if (demoRadius <= 0.0f)
+                    return false;
+                bool need = false;
+                auto consider = [&](Unit* enemy)
+                {
+                    if (need || !enemy || !enemy->IsAlive() || !enemy->IsInCombat())
+                        return;
+                    if (bot->GetDistance(enemy) <= demoRadius
+                        && TargetAuraRemain(ai, bot, m, "demoralizing roar", enemy) <= 3000)
+                        need = true;
+                };
+                consider(s.target);
+                for (Unit* enemy : adds)
+                    consider(enemy);
+                return need;
+            }();
+            // Keep Mangle on cooldown on the focus target; Swipe fills the
+            // remaining AoE GCDs instead of starving every single-target hit.
+            if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
+                && CastSelfCentered(ai, m, s, "demoralizing roar"))
+                acted = true;
+            else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
+                acted = true;
+            // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
+            //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
+            //   `SpellId()` 的名字兜底一旦命中它，就变成每 tick 都放得出来
+            //   （实测熊坦 45 秒 mangle 373 次、casts=393）。绝不加 "mangle" 这个名字兜底。
+            else if (CastFirst(ai, m, s, { "mangle (bear)" }))
+                acted = true;
+            else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
+                acted = true;
+            else
+            {
+                // 割伤叠满 `tank_lacerate_stack` 之后改用槌击（下一次平砍附带、没 GCD），
+                //   仍然是"能打多少打多少"；怒气不够就继续割伤。
+                int const want = int(TP(m, "tank_lacerate_stack", 5.0));
+                int const stacks = AuraStacks(ai, s.bot, m, "lacerate", s.target);
+                if (stacks < want)
+                {
+                    if (CastFirst(ai, m, s, { "lacerate" }))
+                        acted = true;
+                }
+                else if (rage >= 10 && CastFirst(ai, m, s, { "maul" }))
+                    acted = true;
+                else if (CastFirst(ai, m, s, { "lacerate" }))
+                    acted = true;
+            }
+        }
+        return acted;
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -18517,145 +18679,8 @@ namespace ai
                 return HoldWait(m, "tanking");
             }
 
-            if (!phoenixFocus && lowThreat && !rescue && bot->CanReachWithMeleeAttack(lowThreat))
-                TankFocusTarget(ai, m, s, lowThreat);
-
-            int const aoePack = int(TP(m, "tank_aoe_pack", 2.0));
-            // [2026-11-02 修] 群拉判据同样只看"已进战"（原来 adds.size() 把站桩怪也算进来）。
-            bool const aoe = (AoeCount10(s, m) >= aoePack) || (AoeCount30(s, m) >= aoePack);
-            int const rage = s.rage;
-
-            if (kind == TankKind::WarriorProt)
-            {
-                // Maintain mitigation on engaged enemies, including a single boss.
-                // A queued next-swing cleave must not starve these GCD actions.
-                auto debuffRadius = [&](char const* name) -> float
-                {
-                    uint32 const id = SpellId(ai, bot, m, name, false);
-                    SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
-                    float radius = 0.0f;
-                    if (spell)
-                        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                            if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
-                                radius = std::max(radius, GetSpellRadius(entry));
-                    return radius;
-                };
-                float const thunderRadius = debuffRadius("thunder clap");
-                float const demoRadius = debuffRadius("demoralizing shout");
-                bool needThunder = false, needDemo = false;
-                auto considerDebuffs = [&](Unit* enemy)
-                {
-                    if (!enemy || !enemy->IsAlive() || !enemy->IsInCombat()) return;
-                    float const distance = bot->GetDistance(enemy);
-                    if (thunderRadius > 0.0f && distance <= thunderRadius && TargetAuraRemain(ai, bot, m, "thunder clap", enemy) <= 3000)
-                        needThunder = true;
-                    if (demoRadius > 0.0f && distance <= demoRadius && TargetAuraRemain(ai, bot, m, "demoralizing shout", enemy) <= 3000)
-                        needDemo = true;
-                };
-                considerDebuffs(s.target);
-                for (Unit* enemy : adds) considerDebuffs(enemy);
-                if (needThunder && TP(m, "tank_thunder_clap", 1.0) >= 1.0
-                    && rage >= SpellCost(ai, m, "thunder clap")
-                    && CastSelfCentered(ai, m, s, "thunder clap"))
-                    acted = true;
-                else if (needDemo && rage >= SpellCost(ai, m, "demoralizing shout")
-                    && CastSelfCentered(ai, m, s, "demoralizing shout"))
-                    acted = true;
-                else if (aoe && lowThreat && rage >= SpellCost(ai, m, "thunder clap")
-                    && CastSelfCentered(ai, m, s, "thunder clap"))
-                    acted = true;
-                else if (aoe && rage >= SpellCost(ai, m, "cleave") && TrySwing(ai, m, s, "cleave"))
-                    acted = true;
-                // 单体仇恨：盾猛(6s) → 复仇(5s) → 盾牌格挡(提高格挡/复仇触发) → 破甲/毁灭打击
-                else if (CastFirst(ai, m, s, { "shield slam" }))
-                    acted = true;
-                else if (CastFirst(ai, m, s, { "revenge" }))
-                    acted = true;
-                else if (TP(m, "tank_shield_block", 1.0) >= 1.0 && CastFirst(ai, m, s, { "shield block" }))
-                    acted = true;
-                else
-                {
-                    // 破甲没叠满就先用便宜的破甲；叠满 5 层后改打毁灭打击（同族技能、伤害更高），
-                    //   叠满后继续打也是纯仇恨收益（站长口径"能打多少打多少"，不压着打）。
-                    int const want = int(TP(m, "tank_sunder_stack", 5.0));
-                    int const stacks = AuraStacks(ai, s.bot, m, "sunder armor", s.target);
-                    if (stacks < want)
-                    {
-                        if (CastFirst(ai, m, s, { "sunder armor", "devastate" }))
-                            acted = true;
-                    }
-                    else if (CastFirst(ai, m, s, { "devastate", "sunder armor" }))
-                        acted = true;
-                }
-            }
-            else if (kind == TankKind::PaladinProt)
-            {
-                // [2026-11-20 站长口径] 防骑：动作表见 `PalMaintain()`（**奉献优先** → 圣印 →
-                //   审判 → 锤子；蓝 < `prot_mana_low` 只留最省的几手；奉献不再要求多目标）。
-                acted = PalMaintain(ai, m, s, phoenixRescue);
-            }
-            else
-            {
-                // [2026-11-12 站长口径] 熊坦**保持挫志**（Demoralizing Roar）：和战士的挫志同一口径 ——
-                //   按法术半径扫"已进战"的怪，目标/近身怪缺了或 3 秒内过期就补；范围外的不算。
-                bool const bearNeedDemo = [&]() -> bool
-                {
-                    uint32 const demoId = SpellId(ai, bot, m, "demoralizing roar", false);
-                    SpellEntry const* demoSpell = sSpellTemplate.LookupEntry<SpellEntry>(demoId);
-                    if (!demoSpell)
-                        return false;
-                    float demoRadius = 0.0f;
-                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                        if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(demoSpell->EffectRadiusIndex[effect]))
-                            demoRadius = std::max(demoRadius, GetSpellRadius(entry));
-                    if (demoRadius <= 0.0f)
-                        return false;
-                    bool need = false;
-                    auto consider = [&](Unit* enemy)
-                    {
-                        if (need || !enemy || !enemy->IsAlive() || !enemy->IsInCombat())
-                            return;
-                        if (bot->GetDistance(enemy) <= demoRadius
-                            && TargetAuraRemain(ai, bot, m, "demoralizing roar", enemy) <= 3000)
-                            need = true;
-                    };
-                    consider(s.target);
-                    for (Unit* enemy : adds)
-                        consider(enemy);
-                    return need;
-                }();
-                // Keep Mangle on cooldown on the focus target; Swipe fills the
-                // remaining AoE GCDs instead of starving every single-target hit.
-                if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
-                    && CastSelfCentered(ai, m, s, "demoralizing roar"))
-                    acted = true;
-                else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
-                    acted = true;
-                // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
-                //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
-                //   `SpellId()` 的名字兜底一旦命中它，就变成每 tick 都放得出来
-                //   （实测熊坦 45 秒 mangle 373 次、casts=393）。绝不加 "mangle" 这个名字兜底。
-                else if (CastFirst(ai, m, s, { "mangle (bear)" }))
-                    acted = true;
-                else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
-                    acted = true;
-                else
-                {
-                    // 割伤叠满 `tank_lacerate_stack` 之后改用槌击（下一次平砍附带、没 GCD），
-                    //   仍然是"能打多少打多少"；怒气不够就继续割伤。
-                    int const want = int(TP(m, "tank_lacerate_stack", 5.0));
-                    int const stacks = AuraStacks(ai, s.bot, m, "lacerate", s.target);
-                    if (stacks < want)
-                    {
-                        if (CastFirst(ai, m, s, { "lacerate" }))
-                            acted = true;
-                    }
-                    else if (rage >= 10 && CastFirst(ai, m, s, { "maul" }))
-                        acted = true;
-                    else if (CastFirst(ai, m, s, { "lacerate" }))
-                        acted = true;
-                }
-            }
+            acted = TankMaintain(ai, m, s, kind, adds,
+                !phoenixFocus && !rescue ? lowThreat : nullptr, phoenixRescue);
         }
 
         LogTransition(ai, m, s, st);
@@ -22122,6 +22147,63 @@ namespace ai
         return ShTickGroundingProtection(ai, m, support, now ? now : 1);
     }
 
+    static bool TickTankMovingInstants(PlayerbotAI* ai, BotMem* m, Player* bot, bool withSurvival = true)
+    {
+        if (m->spec == Spec::Unknown)
+        {
+            m->spec = DetectSpec(ai);
+            m->specCheckedAt = time(nullptr);
+        }
+        TankKind const kind = TankKindOf(ai, m);
+        if (kind == TankKind::None || !kaelthas::MovingForCast(bot)
+            || !ai->CanMove() || ai->SkillIssuedThisTick()) return false;
+
+        bool const previousInside = m->insideFsm, previousInstants = m->tankMovingInstants;
+        m->insideFsm = m->tankMovingInstants = true;
+        struct Restore
+        {
+            BotMem* mem; bool inside; bool instants;
+            ~Restore() { mem->insideFsm = inside; mem->tankMovingInstants = instants; }
+        } restore{m, previousInside, previousInstants};
+        if (withSurvival && TickSurvivalInstants(ai, m, bot)) return true;
+
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        if (s.casting) return false;
+        auto engaged = [&](Unit* enemy)
+        {
+            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                && enemy->IsInCombat() && PossibleAttackTargetsValue::AllowsDamageTarget(enemy, bot);
+        };
+        // Keep the command's fresh target reserved for its own opener. A spell
+        // on the existing pack must not change the victim, focus or chase target.
+        if (!engaged(s.target))
+        {
+            s.target = nullptr;
+            for (Unit* enemy : bot->getAttackers())
+                if (engaged(enemy)) { s.target = enemy; break; }
+        }
+        s.targetHp = s.target ? s.target->GetHealthPercent() : 100.0f;
+        s.dist = s.target ? bot->GetDistance(s.target) : std::numeric_limits<float>::max();
+        std::vector<Unit*> adds;
+        CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
+        ++m->tickCount;
+        bool const acted = TankMaintain(ai, m, s, kind, adds, nullptr, false);
+        if (acted) m->state = State::Maintain;
+        ManaLogTick(m, bot);
+        return acted;
+    }
+
+    bool TickTankMovingInstants(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
+            || !PlayerPullMovement(ai)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        m->castThisTick = false;
+        return TickTankMovingInstants(ai, m, bot);
+    }
+
     bool TickEmergencyInstants(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -22881,14 +22963,16 @@ namespace ai
         if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)
             && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
         {
-            TickSurvivalInstants(ai, m, bot);
+            if (!TickSurvivalInstants(ai, m, bot))
+                (void)TickTankMovingInstants(ai, m, bot, false);
             m->holdThisTick = true;
             return true;
         }
 
         if (!dungeonroute::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))
         {
-            TickSurvivalInstants(ai, m, bot);
+            if (!TickSurvivalInstants(ai, m, bot))
+                (void)TickTankMovingInstants(ai, m, bot, false);
             m->holdThisTick = true;
             return true;
         }
@@ -23463,7 +23547,10 @@ namespace ai
                 }
             }
             if (playerPullMovement && TickPlayerPullback(ai))
-            { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
+            {
+                (void)TickTankMovingInstants(ai, m, bot);
+                m->holdThisTick=true; m->openingHoldThisTick=true; return true;
+            }
             if (bossopening::MoveEntry(ai))
             { m->holdThisTick=true; m->openingHoldThisTick=true; return true; }
             if (ai::PullStrategy* opening=ai::PullStrategy::Get(ai))
@@ -23529,11 +23616,20 @@ namespace ai
                                 m->bossPullPumpLogAt=pumpNow?pumpNow:1;
                                 sLog.outError("[BOSS-OPEN-PUMP] bot=%u inst=%u pre=%s preUseful=%u aura=%u action=%s result=%u distance=%.2f moving=%u",bot->GetGUIDLow(),bot->GetInstanceId(),pre.c_str(),uint32(preUseful),uint32(!pre.empty()&&ai->HasAura(pre,bot)),action.c_str(),uint32(acted),bot->GetDistance(target),uint32(bot->IsMoving()));
                             }
+                            (void)TickTankMovingInstants(ai, m, bot);
                             return true;
                         }
                     }
                 }
                 else {m->bossPullAdmitted.Clear();m->bossPullAdmittedRequest=0;}
+            }
+            // Combat pullback keeps moving while its executor returns false.
+            // Reserve the tick for instants instead of re-entering charge/pickup.
+            if (dungeonroute::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))
+            {
+                (void)TickTankMovingInstants(ai, m, bot);
+                m->holdThisTick = m->openingHoldThisTick = true;
+                return true;
             }
             ai::encounterposition::EnsureMechanicProviders();
             ObserveEncounterOpening(m,bot);
@@ -23691,6 +23787,7 @@ namespace ai
 
             if (!spreadAssigned && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
+                (void)TickTankMovingInstants(ai, m, bot);
                 m->holdThisTick = true;
                 if (PullStrategy* pull = PullStrategy::Get(ai))
                     m->openingHoldThisTick = pull->IsPlayerPullback();

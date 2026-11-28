@@ -330,6 +330,8 @@ namespace ai
         // even while the FSM is waiting on recovery, GCD or movement.
         // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
         bool TickSurvival(PlayerbotAI* ai);
+        // Ordinary tank instants while a manual movement command owns the update.
+        bool TickTankMovingInstants(PlayerbotAI* ai);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         bool TickInterrupt(PlayerbotAI* ai);
