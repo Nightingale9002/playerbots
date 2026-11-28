@@ -21089,9 +21089,6 @@ namespace ai
             }
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick()) return false;
         bool const healer = PlayerbotAI::IsHeal(bot);
-        if (bot->getClass() == CLASS_SHAMAN && healer)
-            return ai->DoSpecificAction("heroism", Event("vexallus overload"), true)
-                || ai->DoSpecificAction("bloodlust", Event("vexallus overload"), true);
         if (bot->getClass() != CLASS_DRUID) return false;
         auto castSupport = [&](char const* name, uint32 id)
         {
