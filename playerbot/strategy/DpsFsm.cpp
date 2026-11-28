@@ -18901,6 +18901,10 @@ namespace ai
             // Frost mages maintain their barrier as a routine buff in both windows.
             if (strcmp(item, "ice barrier") == 0)
                 return true;
+            // Righteous Fury is the tank's threat stance despite its 30-minute
+            // duration. Restore it during combat when it is missing or dispelled.
+            if (strcmp(item, "righteous fury") == 0)
+                return true;
             uint32 const id = SpellId(ai, bot, m, item, false);
             SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
             int32 const duration = info ? GetSpellDuration(info) : 0;

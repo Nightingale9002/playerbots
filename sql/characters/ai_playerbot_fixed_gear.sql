@@ -7459,4 +7459,9 @@ UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the
 WHERE phase = 2 AND class = 8 AND tab = 2 AND slot = 14 AND item_entry = 32590;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 32331, item_name = 'Cloak of the Illidari Council'
 WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 32590;
+-- 2026-11-28: phase-0 protection paladins use a spell-damage tank weapon.
+-- Shard of the Virtuous is a healing mace; Crystalforged Sword keeps ilvl 115
+-- and provides 121 spell damage, 30 stamina and 11 block rating.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32660, item_name = 'Crystalforged Sword'
+WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 28522;
 COMMIT;
