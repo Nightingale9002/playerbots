@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/AkilzonTactics.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/SimScenario.h"
 #include "playerbot/strategy/actions/MovementActions.h"
@@ -311,7 +312,8 @@ namespace ai { namespace pullback
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
             Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
-            if (!ai || !bot->IsInWorld() || (!permittedIdleTarget && !approachTarget
+            bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
+            if (!ai || !bot->IsInWorld() || (!gauntletAdvance && !permittedIdleTarget && !approachTarget
                 && ((!bot->IsInCombat() && !kargath::Active(bot)) || !sPlayerbotAIConfig.combatMoveSafetyEnabled)))
                 return obstacles;
             Unit* const permitted = permittedIdleTarget
@@ -346,6 +348,10 @@ namespace ai { namespace pullback
                     // member retains its own control/protection/attack admission gate.
                     if ((unit == permitted || (pack
                         && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
+                        && PermittedIdleHostile(bot, unit)) continue;
+                    // Only this stage's explicitly scheduled native pairs are
+                    // intended pulls. Other idle enemies remain obstacles.
+                    if (gauntletAdvance && akilzon::GauntletPermitsPull(bot, unit)
                         && PermittedIdleHostile(bot, unit)) continue;
                     Obstacle obstacle;
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
@@ -502,15 +508,16 @@ namespace ai { namespace pullback
         };
         if (permittedIdleTarget && !PermittedIdleHostile(bot, permittedIdleTarget)) return fail("target-permission");
         Unit* const approachTarget = permittedIdleTarget ? nullptr : AdmittedApproachTarget(bot);
+        bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         Player* owner = Owner(bot);
-        if (!ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
+        if (!gauntletAdvance && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !owner && !bounds && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            || ((ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
+            || ((gauntletAdvance || ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
@@ -525,7 +532,7 @@ namespace ai { namespace pullback
         }
         // Cached simulation obstacles do not retain unit identity, so a targeted
         // exemption must rebuild the live set along this exact navigation path.
-        State const* state = owner && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
+        State const* state = owner && !gauntletAdvance && !permittedIdleTarget && !approachTarget ? &OwnState(owner) : nullptr;
         std::vector<Obstacle> const live = state ? std::vector<Obstacle>() : LiveObstacles(bot, &path, permittedIdleTarget);
         auto const& obstacles = state ? state->obstacles : live;
         if (state && (!state->scanned || !state->routesKnown)) return fail("unknown-patrol");

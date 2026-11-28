@@ -261,6 +261,14 @@ namespace tanksplit
             v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
             return v;
         }
+        if (Player* assigned = ai::akilzon::GauntletAssignedTank(bot, mob))
+        {
+            v.take = assigned == bot;
+            v.owner = assigned;
+            v.why = "gauntlet-stage-assigned";
+            LogSplit(bot, mob, v.why, v.owner);
+            return v;
+        }
         if (Player* holder = HeldByPeer(bot, mob))
         {
             v.owner = holder;

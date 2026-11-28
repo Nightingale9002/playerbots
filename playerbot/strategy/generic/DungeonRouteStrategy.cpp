@@ -130,6 +130,13 @@ bool DungeonRouteStrategy::TickGauntletMovement(PlayerbotAI* ai)
         if (state.gauntletOwnsMovement) motion.StopOwnedBotMovement(MovementOwner::Opening);
         state.gauntletOwnsMovement = false;
     };
+    if (zulAman)
+    {
+        // ZA's staged combat slots own movement above ordinary chase/assist.
+        // Do not run the older Opening push/hold loop alongside that planner.
+        release();
+        return false;
+    }
     Group* group = bot->GetGroup();
     if (!group || !bot->IsAlive() || bot->IsBeingTeleported() || !GauntletActive(bot)
         || !ai->HasStrategy("dungeon route", ::BotState::BOT_STATE_COMBAT))

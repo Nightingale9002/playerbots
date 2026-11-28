@@ -136,6 +136,12 @@ bool MoveToPartySlotAction::Execute(Event& event)
     // 已到安全点（对机制槽位用 3D 中心距；其它保持原 bounding-radius 口径）。
     if (mechanic)
     {
+        // Collection must keep its threat rotation while the movement lease
+        // prevents ordinary chase from replacing the planned gauntlet route.
+        partypos::Slot advance;
+        bool const movementOnly = akilzon::GauntletAdvanceSlot(bot, advance)
+            && std::abs(slot.x - advance.x) < 0.01f && std::abs(slot.y - advance.y) < 0.01f
+            && std::abs(slot.z - advance.z) < 0.01f;
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         bool const interruptCast = storm || (mayCast && mayCast(bot)) || encounterposition::SlotMayInterruptCast(ai);
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -148,6 +154,20 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (!ai->CanMove())
         {
             trace("controlled");
+            return false;
+        }
+        if (movementOnly)
+        {
+            // Reuse manual pullback: an admitted short path, native facing
+            // while carrying melee enemies, and no consumption of the cast tick.
+            if (bot->IsNonMeleeSpellCasted(false, false, true)
+                || bot->movespline->IsFalling() || ai->IsJumping()) return false;
+            if (!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(owner)) return false;
+            std::vector<pullback::Point> path;
+            if (!pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path)) return false;
+            path = tankcarry::ShortPrefix(path);
+            if (!pullback::PathAllowed(bot, path)) return false;
+            pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true);
             return false;
         }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);

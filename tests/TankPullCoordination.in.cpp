@@ -85,6 +85,15 @@ struct PullStrategy
     bool IsPlayerPullback()const{return returning;}
 };
 std::map<PlayerbotAI*,PullStrategy>PullStrategy::states;
+namespace ai::akilzon
+{
+Player* assigned=nullptr;
+bool GauntletActive(Player*){return false;}
+Player* GauntletAssignedTank(Player*,Unit*){return assigned;}
+Player* GauntletTank(Player*){return nullptr;}
+void* GauntletConsecration(Player*){return nullptr;}
+bool InsideConsecration(Unit*,void*){return false;}
+}
 namespace tanksplit
 {
 constexpr float kPeerRange=45,kMinimumThreatLead=1000;
@@ -141,6 +150,7 @@ void reset()
     for(int i=0;i<5;++i){old[i]=Unit();old[i].guid={uint32(20+i)};old[i].map=&world;world.units[old[i].guid]=&old[i];}
     group.refs[0]={&war,&group.refs[1]};group.refs[1]={&pal,nullptr};
     tanksplit::PullPlans().clear();dungeonroute::states.clear();PullStrategy::states.clear();
+    akilzon::assigned=nullptr;
     now=100;starts=replies=castCalls=recorded=0;ready=canCast=castAccepted=true;issued=false;castTarget=nullptr;castName.clear();
 }
 void held(Unit&mob,Player&by)
@@ -206,5 +216,11 @@ int main()
     roles=tankpull::Choose({{1,1,false,20},{2,3,false,10}});check(roles.puller==1&&roles.holder==2,"without paladin free the lighter tank");
     roles=tankpull::Choose({{1,0,false,20},{2,0,true,10}});check(roles.puller!=roles.holder&&!roles.handoff,"two idle tanks remain distinct");
     check(!tankpull::Choose({{1,1,false,1}}).puller,"single tank keeps original carry");
+    reset();akilzon::assigned=&pal;
+    check(!tanksplit::Decide(&war,&next).take&&tanksplit::Decide(&pal,&next).take,
+        "fixed gauntlet ownership precedes ordinary held-pack balancing");
+    held(old[0],war);held(old[1],pal);command(warAI);
+    check(tanksplit::Decide(&war,&next).take,
+        "explicit coordinated pull overrides automatic gauntlet assignment");
     std::cout<<"checks="<<checks<<" failures="<<failures<<'\n';return failures?1:0;
 }

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Execute eagle-gauntlet helpers, idle obstacles and the mechanic Execute branch.
+
+Functions/branch are extracted verbatim. World, roster, threat, search and path
+interfaces are explicit stubs. This does not run a server, real navigation,
+spell effects, or an encounter simulation.
+"""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+
+
+def extract(source, marker):
+    start = source.index(marker)
+    end = source.index('{', start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    out = args.output_dir or Path(tempfile.mkdtemp(prefix='eagle-stages-'))
+    out.mkdir(parents=True, exist_ok=True)
+    sources = {
+        'playerbot/AkilzonTactics.h': (root / 'playerbot/AkilzonTactics.h').read_bytes(),
+        'playerbot/PullbackSafety.cpp': (root / 'playerbot/PullbackSafety.cpp').read_bytes(),
+        'playerbot/strategy/actions/PartyPositionActions.cpp':
+            (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_bytes(),
+        'playerbot/TankCarryPolicy.h': (root / 'playerbot/TankCarryPolicy.h').read_bytes(),
+    }
+    tactics = sources['playerbot/AkilzonTactics.h'].decode('utf-8-sig').replace('\r\n', '\n')
+    safety = sources['playerbot/PullbackSafety.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    actions = sources['playerbot/strategy/actions/PartyPositionActions.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    carry = sources['playerbot/TankCarryPolicy.h'].decode('utf-8-sig').replace('\r\n', '\n')
+    constants = '\n'.join(re.search(
+        r'    constexpr [^\n]*\b' + name + r'\b[^\n]*;', tactics).group(0)
+        for name in ['GauntletEagle', 'GauntletWarrior', 'GauntletWalkers',
+                     'GauntletProtectors', 'GauntletTempest'])
+    functions = '\n\n'.join(extract(tactics, marker) for marker in [
+        'inline bool GauntletActive(', 'inline Player* GauntletTank(',
+        'inline std::set<Unit*> GauntletEnemies(Player* bot)\n',
+        'inline Player* GauntletPullTank(', 'inline bool GauntletSpawnDead(',
+        'inline uint32 GauntletStage(', 'inline bool GauntletTankAdvance(',
+        'inline Player* GauntletAssignedTank(', 'inline bool GauntletPermitsPull(',
+        'inline bool GauntletAdvanceSlot('])
+    obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
+        'bool PermittedIdleHostile(', 'std::vector<Obstacle> LiveObstacles('])
+    template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')
+    generated = template.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
+    generated = generated.replace('// INSERT_OBSTACLES', obstacle_functions)
+    prefix_functions = re.search(r'    constexpr float MaxStep[^\n]*;', carry).group(0)
+    prefix_functions += '\n' + '\n\n'.join(extract(carry, marker) for marker in [
+        'template<class PointT> inline bool Finite(',
+        'template<class PointT> inline float Distance(',
+        'template<class PointT> inline float PathLength(',
+        'template<class PointT> inline std::vector<PointT> ShortPrefix('])
+    generated = generated.replace('// INSERT_TANKCARRY', prefix_functions)
+    execute = extract(actions, 'bool MoveToPartySlotAction::Execute(')
+    # Execute's actual mechanic branch, without unrelated seat/formation setup.
+    generated = generated.replace('// INSERT_EXECUTE_MECHANIC', extract(execute, 'if (mechanic)\n'))
+    cpp = out / 'generated.cpp'
+    cpp.write_text(generated, encoding='utf-8')
+    manifest = {name: hashlib.sha256(data).hexdigest() for name, data in sources.items()}
+    manifest['generated.cpp'] = hashlib.sha256(cpp.read_bytes()).hexdigest()
+    (out / 'source_hashes.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    build = subprocess.run([
+        'g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+        '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp),
+        '-o', str(out / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (out / 'compile.log').write_text(build.stdout, encoding='utf-8')
+    if build.returncode:
+        print(build.stdout)
+        return build.returncode
+    result = subprocess.run([str(out / 'test')], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    (out / 'results.txt').write_text(result.stdout, encoding='utf-8')
+    print(result.stdout, end='')
+    print('Source SHA256: ' + json.dumps(manifest, sort_keys=True))
+    return result.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
