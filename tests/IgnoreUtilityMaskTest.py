@@ -62,7 +62,7 @@ def main():
 #include "playerbot/TargetRulePolicy.h"
 using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;
 /* NATIVE_ENUMS */
-constexpr int MAX_EFFECT_INDEX=3,EFFECT_MASK_ALL=7,TYPEID_UNIT=3;
+constexpr int MAX_EFFECT_INDEX=3,EFFECT_MASK_ALL=7,TYPEID_UNIT=3,TYPEID_PLAYER=4;
 constexpr int CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_WARLOCK=9;
 constexpr int NPC_AKILZON=23574,NPC_JANALAI=23578;
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
@@ -71,7 +71,7 @@ using SpellEffectIndex=int;
 struct Unit;struct Player;struct PlayerbotAI;
 struct SpellEntry {uint32 Id=1,Dispel=DISPEL_MAGIC;
  uint32 Effect[3]{},EffectApplyAuraName[3]{},EffectChainTarget[3]{},EffectImplicitTargetA[3]{};
- char const* SpellName[1]{};bool positive=false,positiveAura=false;};
+ char const* SpellName[1]{};bool positive=false,positiveAura=false,area=false,requireTarget=true;};
 struct Aura {SpellEntry const* info;int effect=0,duration=10000;
  SpellEntry const* GetSpellProto()const{return info;}int GetEffIndex()const{return effect;}
  int GetAuraDuration()const{return duration;}};
@@ -84,7 +84,7 @@ struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casti
  bool IsFriend(Unit* u){return u==this||u->friendly;}bool IsAlive(){return alive;}bool IsInWorld(){return inWorld;}
  bool IsInCombat(){return engaged;}bool IsInterruptible(){return interruptible;}
  bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return casting;}
- uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}int GetTypeId(){return TYPEID_UNIT;}
+ uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}virtual int GetTypeId(){return TYPEID_UNIT;}
  uint32 GetInstanceId(){return 1;}uint32 GetGUIDLow(){return 1;}
  Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
  struct Combat {bool IsInEvadeMode(){return false;}};Combat GetCombatManager(){return {};}
@@ -92,7 +92,8 @@ struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casti
  std::map<uint32,Aura const*> GetSpellAuraHolderMap(){return {};}
 };
 struct Player:Unit {PlayerbotAI* ai=nullptr;bool tank=false;int cls=CLASS_PALADIN;
- Player(){owner=this;}PlayerbotAI* GetPlayerbotAI(){return ai;}int getClass(){return cls;}};
+ Player(){owner=this;}PlayerbotAI* GetPlayerbotAI(){return ai;}int getClass(){return cls;}
+ int GetTypeId() override{return TYPEID_PLAYER;}};
 struct Creature:Unit {Unit* GetVictim(){return nullptr;}};
 template<class T>struct Value {T value{};T Get(){return value;}};
 struct Context {Value<uint32> spell;template<class T>Value<T>* GetValue(std::string,std::string){return reinterpret_cast<Value<T>*>(&spell);}};
@@ -110,7 +111,7 @@ struct PossibleAttackTargetsValue {
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
  static bool AllowsTarget(Unit*,Player*){return true;}static bool ProtectBreakableCC(Unit*,Player*){return false;}
  static bool ProtectStar(Unit*,Player*){return false;}static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}};
-struct AttackAction {static bool IsDamageArea(SpellEntry const*){return false;}
+struct AttackAction {static bool IsDamageArea(SpellEntry const* s){return s->area;}
  static bool IsEliteThreatTarget(Unit*){return false;}static bool UsesRankedTankCeiling(Unit*,Player*){return false;}
  static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const*){return false;}};
 struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
@@ -120,6 +121,9 @@ bool IsAutoRepeatRangedSpell(SpellEntry const*){return false;}bool IsChanneledSp
 int GetSpellCastTime(SpellEntry const*,Player*){return 0;}
 bool IsSpellEffectDamage(SpellEntry const& s,int i){return s.Effect[i]==SPELL_EFFECT_SCHOOL_DAMAGE;}
 bool IsPositiveEffect(SpellEntry const* s,int,Unit*,Unit*){return s->positive;}
+bool IsSpellRequireTarget(SpellEntry const* s){return s->requireTarget;}
+bool IsPositiveSpell(SpellEntry const* s,Player*,Unit*){return s->positive;}
+struct Item {};
 std::map<uint32,bool> positiveSpells;
 bool IsPositiveSpell(uint32 id){return positiveSpells.at(id);}bool IsPositiveAuraEffect(SpellEntry const* s,int){return s->positiveAura;}
 int strcmpi(char const* a,char const* b){return strcasecmp(a,b);}
@@ -151,6 +155,9 @@ namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){
 namespace wizardofoz {bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace creaturecombat {struct Rule{bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
+namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit*){return true;}}
+namespace bossburst {bool OffensiveSpell(SpellEntry const*,bool){return false;}
+ int ForEncounter(Player*){return 0;}bool Allows(int,bool){return true;}}
 namespace spread {struct Rule{uint32 mapId,entry,spell,remainingMs;};std::vector<Rule> timing;
  Rule const* InterruptTimingRules(size_t& count){count=timing.size();return timing.data();}}
 }
@@ -170,8 +177,10 @@ void check(bool okay,char const* name){++checks;if(!okay){++failures;std::cerr<<
     parts += [take('playerbot/TargetCastAdmission.h', marker) for marker in [
         '    inline Player* Controller(', '    inline bool IsReservedOpening(',
         '    inline bool IsManualOpening(', '    inline bool AllowsVexallusSpell(',
-        '    inline bool AllowsUtility(', '    inline bool Allows(']]
-    parts += ['}', take('playerbot/strategy/values/TargetValue.cpp', '    static bool IsEnemyCastingCandidate('),
+        '    inline bool AllowsUtility(', '    inline bool AllowsAoePrimary(', '    inline bool Allows(']]
+    parts += ['}', 'namespace ai::bossburst {',
+              take('playerbot/BossBurstControl.h', '    inline bool AllowCast('), '}',
+              take('playerbot/strategy/values/TargetValue.cpp', '    static bool IsEnemyCastingCandidate('),
               take('playerbot/PlayerbotAI.cpp', 'bool PlayerbotAI::HasAuraToDispel('),
               take('playerbot/PlayerbotAI.cpp', 'bool PlayerbotAI::canDispel(')]
     parts += [r'''
@@ -274,6 +283,27 @@ int main(){
  }
  check(!interrupts::IsPlanningProbe(&bot,&kick,&target),"planning scope restores previous context");
  Unit human;check(targetadmission::Allows(&human,&kick,&target,7,true),"non-bot caster retains native behavior");
+ // Area/target classification is a native fact; both actual admission gates run.
+ ai::spread::timing.clear();mode(128);SpellEntry area=damage;area.area=true;
+ // Fixture-only identifiers; this suite supplies area/target classification.
+ for(uint32 id:{600U,200U}){area.Id=id;
+  check(!admit(area),"ignore aoe rejects direct seed or chain-lightning primary");
+  check(admit(area,&target,7,false,&bot,&friendUnit),"ignore aoe admits collateral resolved damage");
+  check(!admit(area,&target,7,true,&pet),"pet direct area primary obeys owner policy");
+ }
+ check(admit(damage),"ignore aoe keeps ordinary single-target damage");
+ check(admit(area,&friendUnit)&&admit(area,&bot),"friendly and self primary placeholders remain usable");
+ area.requireTarget=false;
+ check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"self or ground AOE ignores hostile placeholder mask");
+ area.requireTarget=true;
+ check(targetadmission::AllowsAoePrimary(nullptr,&area,&target)
+  &&targetadmission::AllowsAoePrimary(&bot,nullptr,&target)
+  &&targetadmission::AllowsAoePrimary(&bot,&area,nullptr),"null planning inputs preserve previous native behavior");
+ PullStrategy::current=&pull;pull.target=&target;pull.manual=true;bot.tank=true;ai.context.spell.value=area.Id;
+ check(targetadmission::IsManualOpening(&bot,&bot,&area,&target),"manual area opener fixture is actually authorized");
+ check(!admit(area)&&!bossburst::AllowCast(&bot,&area,nullptr,&target),"both real gates reject masked manual area primary before opener shortcut");
+ mode(0);check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"unmasked manual area opener keeps original admission");
+ PullStrategy::current=nullptr;bot.tank=false;
  std::cout<<checks<<" ignore utility selection/admission checks, "<<failures<<" failures; real policy bodies, controlled engine facts\n";
  return failures?1:0;
 }

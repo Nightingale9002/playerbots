@@ -4035,9 +4035,10 @@ namespace
     //   兽王猎同理（Aoe 里箭雨幽灵化 ⇒ 0~216 dps，绕开 Aoe 反而 471）。
     //   现在先跑一次完整的 CanCastSpell（射程/视线/资源/站姿/地形都算上，还带回结果码），
     //   失败就按资源类/其它类退避，并且**返回 false 让表里的下一个技能兜底**。
-    bool TryCastAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, float x, float y, float z)
+    bool TryCastAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, float x, float y, float z, Unit* center = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (center && targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(center))) return false;
         uint32 id = SpellId(ai, s.bot, m, name);
         akilzon::GauntletGroundPoint(s.bot, id, x, y, z);
         if (!MageAreaSafe(ai, s.bot, id, x, y, z)) return false;
@@ -4071,9 +4072,10 @@ namespace
     //   而冰法 Aoe 要按 `aoe_slow_rank` 放**低 rank 暴风雪**（1 级一样减速、蓝耗低得多）。
     //   实现照抄 TryCastAt：Ready → failUntil 退避 → CanCastSpell 带结果码 → 核心位置施法 → 记账，
     //   失败同样按资源类/其它类退避，并返回 false 让调用方回落到下一个技能。
-    bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z)
+    bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z, Unit* center = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
+        if (center && targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(center))) return false;
         akilzon::GauntletGroundPoint(s.bot, spellId, x, y, z);
         if (sSpellMgr.GetFirstSpellInChain(spellId) == 10
             && !akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
@@ -4257,11 +4259,11 @@ namespace
                 if (s.dist <= 10.0f && TryCast(ai, m, s, "arcane explosion", nullptr)) break;
                 if (fire)
                 {
-                    if (TryCastAt(ai, m, s, "flamestrike", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
+                    if (TryCastAt(ai, m, s, "flamestrike", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 }
                 else if (frost)
                 {
-                    if (TryCastAt(ai, m, s, "blizzard", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
+                    if (TryCastAt(ai, m, s, "blizzard", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 }
                 CastFirst(ai, m, s, { filler });
                 break;
@@ -4957,7 +4959,7 @@ namespace
                 CastFirst(ai, m, s, { "shoot" });
                 break;
             case State::Aoe:
-                if (canInstant && TryCastAt(ai, m, s, "volley", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
+                if (canInstant && TryCastAt(ai, m, s, "volley", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 if (canInstant && CastFirst(ai, m, s, { "multi-shot" })) break;
                 if (canSteady && CastFirst(ai, m, s, { "steady shot" })) break;
                 st = State::Weave;
@@ -5054,7 +5056,7 @@ namespace
                 //   现在：每个目标只种一颗；群体主输出改用地狱火雨(Rain of Fire，地面通道技)，
                 //   火雨也不满足条件（站位/蓝不够）时才回到暗影箭。
                 if (CastFirst(ai, m, s, { "seed of corruption" })) break;
-                if (TryCastAt(ai, m, s, "rain of fire", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
+                if (TryCastAt(ai, m, s, "rain of fire", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 if (CastFirst(ai, m, s, { "shadow bolt" })) break;
                 break;
             case State::Burst:
@@ -5317,7 +5319,7 @@ namespace
                 CastFirst(ai, m, s, { "shoot" });
                 break;
             case State::Aoe:
-                if (TryCastAt(ai, m, s, "hurricane", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ())) break;
+                if (TryCastAt(ai, m, s, "hurricane", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 CastFirst(ai, m, s, { "starfire" });
                 break;
             case State::Burst:
@@ -6725,13 +6727,13 @@ namespace ai
                 // Damage uses the highest learned Blizzard; rank 1 is reserved for actual slowing duty.
                 if (wantBlizzard && blizzardId
                     && CastIdAt(ai, m, s, blizzardId, s.target->GetPositionX(),
-                        s.target->GetPositionY(), s.target->GetPositionZ()))
+                        s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                     return ai::dpsfsm::TickResult::Acted;
                 if (!slowing && wantBlizzard && ScanSpellbookByName(s.bot, "Improved Blizzard"))
                 {
                     uint32 const low = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
                     if (low && low != blizzardId && CastIdAt(ai, m, s, low,
-                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ()))
+                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                         return ai::dpsfsm::TickResult::Acted;
                 }
                 if (threat == ThreatLevel::Wait) return HoldWait(m, "threat-wait");
@@ -7412,7 +7414,7 @@ namespace ai
                     result = TickResult::Acted;
                 else if (SpellId(ai, s.bot, m, "blizzard", false)
                     && TryCastAt(ai, m, s, "blizzard", s.target->GetPositionX(),
-                        s.target->GetPositionY(), s.target->GetPositionZ()))
+                        s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                     result = TickResult::Acted;
                 else
                     result = FsmResult(CastFirst(ai, m, s, { "arcane blast" }));
@@ -8112,7 +8114,7 @@ namespace ai
                 CommandPetAttack(s);
                 // 箭雨（地面）→ 多重 → 回落到 Maintain 计时器表
                 if (!s.moving && TryCastAt(ai, m, s, "volley",
-                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ()))
+                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                     result = TickResult::Acted;
                 else if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
                     result = TickResult::Acted;
@@ -9082,7 +9084,10 @@ namespace ai
             if (aoe.coord_x != 0.0f)
                 return FsmAreaCanAffect(bot, spell, aoe.coord_x, aoe.coord_y, aoe.coord_z);
             if (target && target != bot)
+            {
+                if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
                 return FsmAreaCanAffect(bot, spell, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+            }
         }
         if (target && target != bot && !IsPositiveSpell(spell, bot, target))
             for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
@@ -10351,7 +10356,7 @@ namespace ai
                 alternate ? 1 : 0, s.pack30, s.dist);
         }
         if (id && CastIdAt(ai, m, s, id, s.target->GetPositionX(), s.target->GetPositionY(),
-                s.target->GetPositionZ()))
+                s.target->GetPositionZ(), s.target))
         {
             ++m->fireFlameToggle;
             return TickResult::Acted;
@@ -10363,7 +10368,7 @@ namespace ai
             uint32 const slowRank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
             uint32 const blizzardId = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
             if (blizzardId && CastIdAt(ai, m, s, blizzardId, s.target->GetPositionX(),
-                    s.target->GetPositionY(), s.target->GetPositionZ()))
+                    s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                 return TickResult::Acted;
         }
 
@@ -13396,7 +13401,7 @@ namespace ai
                     && TryCast(ai, m, s, "insect swarm", nullptr))
                     result = TickResult::Acted;
                 else if (TryCastAt(ai, m, s, "hurricane",
-                    s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ()))
+                    s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
                     result = TickResult::Acted;
                 else if (CastFirst(ai, m, s, { "starfire" }))
                     result = TickResult::Acted;
@@ -21361,17 +21366,19 @@ namespace ai
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         auto const ground = [&](char const* spell)
         {
+            Unit* aim = center;
             float x = center->GetPositionX(), y = center->GetPositionY(), z = center->GetPositionZ();
             if (dragonhawks && janalai::IsPackCaster(s.bot) && center->GetEntry() == NPC_HATCHLING)
             {
                 if (!janalai::PickupPoint(s.bot, x, y, z)) return false;
+                aim = nullptr; // Fixed collection point; monsters there are collateral.
             }
             if (s.moving) return false;
-            if (TryCastAt(ai, m, s, spell, x, y, z)) return true;
+            if (TryCastAt(ai, m, s, spell, x, y, z, aim)) return true;
             if (s.bot->getClass() == CLASS_MAGE && std::string(spell) == "blizzard")
             {
                 uint32 const low = SpellIdAtRank(ai, m, "blizzard", 1);
-                return low && CastIdAt(ai, m, s, low, x, y, z);
+                return low && CastIdAt(ai, m, s, low, x, y, z, aim);
             }
             return false;
         };
@@ -21430,7 +21437,7 @@ namespace ai
         auto const ground = [&](char const* name)
         {
             return TryCastAt(ai, m, s, name, s.target->GetPositionX(),
-                s.target->GetPositionY(), s.target->GetPositionZ());
+                s.target->GetPositionY(), s.target->GetPositionZ(), s.target);
         };
         switch (s.bot->getClass())
         {
@@ -21447,12 +21454,12 @@ namespace ai
                 uint32 const id = slowing ? SpellIdAtRank(ai, m, "blizzard", rank ? rank : 1)
                     : SpellId(ai, s.bot, m, "blizzard", false);
                 if (id && CastIdAt(ai, m, s, id, s.target->GetPositionX(),
-                    s.target->GetPositionY(), s.target->GetPositionZ())) return true;
+                    s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) return true;
                 if (!slowing && ScanSpellbookByName(s.bot, "Improved Blizzard"))
                 {
                     uint32 const low = SpellIdAtRank(ai, m, "blizzard", rank ? rank : 1);
                     return low && low != id && CastIdAt(ai, m, s, low, s.target->GetPositionX(),
-                        s.target->GetPositionY(), s.target->GetPositionZ());
+                        s.target->GetPositionY(), s.target->GetPositionZ(), s.target);
                 }
                 return false;
             }

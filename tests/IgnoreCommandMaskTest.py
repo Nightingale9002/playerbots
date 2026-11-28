@@ -5,6 +5,7 @@ Creature/player selection, ignore storage and the logger are mocks. This checks
 command behavior only; it does not connect to a database or run the game server.
 Run: python3 src/modules/PlayerBots/tests/IgnoreCommandMaskTest.py
 """
+import argparse
 import hashlib
 from pathlib import Path
 import subprocess
@@ -22,10 +23,15 @@ def extract_function(source, marker):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', type=Path, help='PlayerbotMgr.cpp override for negative controls')
+    parser.add_argument('--policy', type=Path, help='TargetRulePolicy.h override for negative controls')
+    parser.add_argument('--output-dir', type=Path, help='Keep generated source, binary and logs')
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    source = (root / 'playerbot/PlayerbotMgr.cpp').read_text(encoding='utf-8-sig')
+    source = (args.source or root / 'playerbot/PlayerbotMgr.cpp').read_text(encoding='utf-8-sig')
     body = extract_function(source, 'std::list<std::string> PlayerbotHolder::HandleIgnore(')
-    policy = (root / 'playerbot/TargetRulePolicy.h').read_bytes()
+    policy = (args.policy or root / 'playerbot/TargetRulePolicy.h').read_bytes()
     fixture = r'''
 #include <algorithm>
 #include <cctype>
@@ -100,7 +106,7 @@ void reset(unsigned oldMode, bool writeSucceeds = true) {
     sLog.messages.clear();
 }
 std::string const label = "ignore: Fixture creature (entry 42) ";
-std::string const invalid = "ignore: 参数必须是 0–127、t、dps、all、threat、combat、flee、interrupt 或 decur";
+std::string const invalid = "ignore: 参数必须是 0–255、t、dps、all、threat、combat、flee、interrupt、decur 或 aoe";
 std::string const dbFailure = "ignore: 设置失败，请检查角色库目标规则迁移";
 std::string const missingTarget = "ignore: 先在游戏内选中一只怪物";
 PlayerbotHolder holder;
@@ -133,13 +139,13 @@ void expectSuccess(std::string const& arg, unsigned oldMode, unsigned newMode) {
 struct Keyword { char const* text; unsigned mask; };
 Keyword const keywords[] = {
     {"t", 1}, {"dps", 2}, {"all", 3}, {"threat", 4},
-    {"combat", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}
+    {"combat", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}, {"aoe", 128}
 };
 int main() {
     master.target = &creature;
     unsigned const numericStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
-        for (unsigned newMode = 0; newMode < 128; ++newMode) {
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
+        for (unsigned newMode = 0; newMode < 256; ++newMode) {
             reset(oldMode);
             expectSuccess(std::to_string(newMode), oldMode, newMode);
         }
@@ -147,7 +153,7 @@ int main() {
     unsigned const numericCommands = commands - numericStart;
 
     unsigned const keywordStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
         for (auto const& keyword : keywords) {
             std::string upper = keyword.text, mixed = keyword.text;
             std::transform(upper.begin(), upper.end(), upper.begin(),
@@ -163,7 +169,7 @@ int main() {
     unsigned const keywordCommands = commands - keywordStart;
 
     unsigned const twiceStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
         for (auto const& keyword : keywords) {
             reset(oldMode);
             unsigned const toggled = oldMode ^ keyword.mask;
@@ -174,10 +180,10 @@ int main() {
     unsigned const twiceCommands = commands - twiceStart;
 
     unsigned const invalidStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
-        for (auto arg : {"128", "999", "-1", "+1", "1x", "00", "01", "007", "000", "0127",
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
+        for (auto arg : {"256", "999", "-1", "+1", "1x", "00", "01", "007", "000", "0255",
                          " 1", "1 ", "t ", " all", "t dps", "0x1", "1.0", "none", "２",
-                         "threatx", "combatx", "fleex", "interruptx", "decurx"}) {
+                         "threatx", "combatx", "fleex", "interruptx", "decurx", "aoex"}) {
             reset(oldMode);
             auto const messages = invoke(&master, arg);
             check(messages == std::list<std::string>{invalid}, "exact invalid response");
@@ -190,12 +196,13 @@ int main() {
     unsigned const invalidCommands = commands - invalidStart;
 
     unsigned const queryStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
         reset(oldMode);
         auto const messages = invoke(&master, "");
         check(messages.size() == 2, "query has value and help");
         check(messages.front() == label + std::to_string(oldMode), "query exact current mask");
-        for (auto token : {".bot ignore", "0–127", "t", "dps", "all", "threat", "combat", "flee", "interrupt", "decur"})
+        for (auto token : {".bot ignore", "0–255", "t", "dps", "all", "threat", "combat", "flee", "interrupt", "decur", "128/aoe",
+                           "文字切换对应位，其他位保留", "数字覆盖整个掩码", "不作为AOE选点或主目标，允许被波及"})
             check(messages.back().find(token) != std::string::npos, "query help lists supported inputs");
         check(Storage::writes.empty(), "empty query never writes");
         check(Storage::mode == oldMode, "empty query preserves state");
@@ -208,27 +215,27 @@ int main() {
     Player otherPlayer;
     Creature invalidCreature;
     invalidCreature.validInfo = false;
-    for (auto arg : {"", "0", "127", "interrupt", "bad"}) {
+    for (auto arg : {"", "0", "255", "aoe", "bad"}) {
         for (Unit* target : {static_cast<Unit*>(nullptr), static_cast<Unit*>(&otherPlayer),
                              static_cast<Unit*>(&invalidCreature)}) {
-            reset(96);
+            reset(224);
             master.target = target;
             auto const messages = invoke(&master, arg);
             check(messages == std::list<std::string>{missingTarget}, "exact missing target response");
             check(Storage::reads == 0 && Storage::writes.empty(), "missing target never reads or writes");
-            check(Storage::mode == 96 && sLog.messages.empty(), "missing target preserves state and logs");
+            check(Storage::mode == 224 && sLog.messages.empty(), "missing target preserves state and logs");
         }
-        reset(96);
+        reset(224);
         auto const messages = invoke(nullptr, arg);
         check(messages == std::list<std::string>{missingTarget}, "null master response");
         check(Storage::reads == 0 && Storage::writes.empty(), "null master never reads or writes");
-        check(Storage::mode == 96 && sLog.messages.empty(), "null master preserves state and logs");
+        check(Storage::mode == 224 && sLog.messages.empty(), "null master preserves state and logs");
     }
     master.target = &creature;
     unsigned const missingCommands = commands - missingStart;
 
     unsigned const failureStart = commands;
-    for (unsigned oldMode = 0; oldMode < 128; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 256; ++oldMode) {
         for (auto const& keyword : keywords) {
             reset(oldMode, false);
             auto const messages = invoke(&master, keyword.text);
@@ -238,7 +245,7 @@ int main() {
             check(Storage::mode == oldMode && Storage::reads == 1, "failed keyword write preserves state");
             check(sLog.messages.empty(), "failed keyword write never logs success");
         }
-        for (unsigned newMode : {0U, 127U}) {
+        for (unsigned newMode : {0U, 128U, 255U}) {
             reset(oldMode, false);
             auto const messages = invoke(&master, std::to_string(newMode));
             check(messages == std::list<std::string>{dbFailure}, "exact failed numeric write response");
@@ -259,12 +266,22 @@ int main() {
     print('HandleIgnore SHA256=' + hashlib.sha256(body.encode()).hexdigest(), flush=True)
     print('TargetRulePolicy.h SHA256=' + hashlib.sha256(policy).hexdigest(), flush=True)
     with tempfile.TemporaryDirectory(prefix='ignore-command-mask-') as directory:
-        cpp = Path(directory) / 'test.cpp'
-        exe = Path(directory) / 'test'
+        output = args.output_dir or Path(directory)
+        output.mkdir(parents=True, exist_ok=True)
+        headers = output / 'headers'
+        (headers / 'playerbot').mkdir(parents=True, exist_ok=True)
+        (headers / 'playerbot/TargetRulePolicy.h').write_bytes(policy)
+        cpp, exe = output / 'test.cpp', output / 'test'
         cpp.write_text(fixture + body + checks, encoding='utf-8')
-        subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(root),
-                        str(cpp), '-o', str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            '-I', str(headers), '-I', str(root), str(cpp), '-o', str(exe)], capture_output=True, text=True)
+        (output / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+        print(build.stdout + build.stderr, end='')
+        build.check_returncode()
+        result = subprocess.run([str(exe)], capture_output=True, text=True)
+        (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+        print(result.stdout + result.stderr, end='')
+        result.check_returncode()
 
 
 if __name__ == '__main__':

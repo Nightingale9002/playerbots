@@ -2,10 +2,10 @@
 #include <string_view>
 
 namespace ai { namespace targetpolicy {
-    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Combat = 8, Flee = 16, Interrupt = 32, Decur = 64 };
+    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Combat = 8, Flee = 16, Interrupt = 32, Decur = 64, Aoe = 128 };
 
     inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
-    constexpr bool ValidIgnore(unsigned value) { return value <= 127; }
+    constexpr bool ValidIgnore(unsigned value) { return value <= 255; }
 
     // The low two bits use the historical database encoding. Higher bits are shared.
     constexpr IgnoreMode FromStorage(unsigned value)
@@ -39,6 +39,7 @@ namespace ai { namespace targetpolicy {
         if (arg == "flee") return int(IgnoreMode::Flee);
         if (arg == "interrupt") return int(IgnoreMode::Interrupt);
         if (arg == "decur") return int(IgnoreMode::Decur);
+        if (arg == "aoe") return int(IgnoreMode::Aoe);
         return -1;
     }
 
@@ -70,6 +71,11 @@ namespace ai { namespace targetpolicy {
     constexpr bool IgnoresDecur(IgnoreMode mode)
     {
         return (unsigned(mode) & unsigned(IgnoreMode::Decur)) != 0;
+    }
+
+    constexpr bool IgnoresAoe(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::Aoe)) != 0;
     }
 
     constexpr bool Allows(IgnoreMode ignore, bool tank)

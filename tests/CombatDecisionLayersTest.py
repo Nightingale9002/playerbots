@@ -60,6 +60,7 @@ FIXTURE = r'''
 #include <string>
 #include <vector>
 #include "playerbot/TargetRulePolicy.h"
+namespace targetpolicy=ai::targetpolicy;
 using uint8=uint8_t;using uint32=uint32_t;using ObjectGuid=unsigned;
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
  CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,FORM_CAT=1,
@@ -137,7 +138,7 @@ struct Snapshot {
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
-struct BotMem {Spec spec=Spec::Other;bool castThisTick=false,scanCacheValid=true;uint32 ccCastAt=0,curatorBurstLogAt=0;
+struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true;uint32 ccCastAt=0,curatorBurstLogAt=0;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
 uint32 nowMs=1000;
 struct WorldTimer {static uint32 getMSTime(){return nowMs;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
@@ -155,6 +156,7 @@ bool Ready(Player*,uint32 id){return id&&spellBook.count(id)&&!cooldowns.count(i
 bool nativeAreaSafe=true;
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return nativeAreaSafe;}
 bool IsPositiveSpell(uint32){return false;}bool IsChanneledSpell(SpellEntry const* s){return s->channel;}
+bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool IsNextMeleeSwingSpell(SpellEntry const*){return false;}int GetSpellCastTime(SpellEntry const* s,Player*){return s->castTime;}
 SpellCastResult FsmCast(Player*,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);return target->emissionResult;}
 namespace ai {
@@ -174,6 +176,7 @@ namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
 struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){event("threat",u);return u->threatHold;}};
 bool starSuccess=false;
 struct PossibleAttackTargetsValue {
+ static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
  static bool MaintainStar(PlayerbotAI*,bool movement=true){event(movement?"star-move":"star-check");return starSuccess;}
  static bool AllowsDamageTarget(Unit* u,Player*){return u->damageAllowed&&!u->protectedControl&&u->ignore!=3;}
  static bool AllowsIdleTarget(Unit* u,Player*){return u->idleAllowed;}

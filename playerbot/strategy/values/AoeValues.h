@@ -18,7 +18,7 @@ namespace ai
         AoeCountValue(PlayerbotAI* ai) : CalculatedValue<uint8>(ai, "aoe count") {}
 
 	public:
-        static std::list<ObjectGuid> FindMaxDensity(Player* bot, float range = 100.0f);
+        static std::list<ObjectGuid> FindMaxDensity(Player* bot, float range = 100.0f, bool selectGroundCenter = false);
         virtual uint8 Calculate() override;
     };
 

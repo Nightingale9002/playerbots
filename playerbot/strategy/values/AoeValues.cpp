@@ -8,6 +8,7 @@
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "HazardsValue.h"
+#include "PossibleAttackTargetsValue.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -224,7 +225,7 @@ namespace
     }
 }
 
-std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range)
+std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range, bool selectGroundCenter)
 {
     int maxCount = 0;
     ObjectGuid maxGroup;
@@ -236,7 +237,8 @@ std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range)
         for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
         {
             Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-            if (unit)
+            if (unit && (!selectGroundCenter
+                || !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit))))
             {
                 float distanceToPlayer = sServerFacade.GetDistance2d(unit, bot);
                 if (sServerFacade.IsDistanceLessOrEqualThan(distanceToPlayer, range))
@@ -274,27 +276,31 @@ std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range)
 
 WorldLocation AoePositionValue::Calculate()
 {
-    std::list<ObjectGuid> group = AoeCountValue::FindMaxDensity(bot);
+    std::list<ObjectGuid> group = AoeCountValue::FindMaxDensity(bot, 100.0f, true);
     if (group.empty())
         return WorldLocation();
 
-    // Note: don't know where these values come from or even used.
-    float x1, y1, x2, y2;
+    // Collateral still counts toward density, but cannot move the chosen ground point.
+    float x1 = 0.0f, y1 = 0.0f, x2 = 0.0f, y2 = 0.0f;
+    bool haveBounds = false;
     for (std::list<ObjectGuid>::iterator i = group.begin(); i != group.end(); ++i)
     {
         Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-        if (!unit)
+        if (!unit || targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit)))
             continue;
 
-        if (i == group.begin() || x1 > unit->GetPositionX())
+        if (!haveBounds || x1 > unit->GetPositionX())
             x1 = unit->GetPositionX();
-        if (i == group.begin() || x2 < unit->GetPositionX())
+        if (!haveBounds || x2 < unit->GetPositionX())
             x2 = unit->GetPositionX();
-        if (i == group.begin() || y1 > unit->GetPositionY())
+        if (!haveBounds || y1 > unit->GetPositionY())
             y1 = unit->GetPositionY();
-        if (i == group.begin() || y2 < unit->GetPositionY())
+        if (!haveBounds || y2 < unit->GetPositionY())
             y2 = unit->GetPositionY();
+        haveBounds = true;
     }
+    if (!haveBounds)
+        return WorldLocation();
     float x = (x1 + x2) / 2;
     float y = (y1 + y2) / 2;
     float z = bot->GetPositionZ() + CONTACT_DISTANCE;;

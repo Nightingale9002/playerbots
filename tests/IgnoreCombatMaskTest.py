@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Compile the production ignore policy and extracted idle-target admission in WSL."""
 from pathlib import Path
+import argparse
+import hashlib
 import subprocess
 import tempfile
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--policy', type=Path, help='TargetRulePolicy.h override for negative controls')
+parser.add_argument('--output-dir', type=Path, help='Keep generated source, binary and logs')
+args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
+policy = (args.policy or root / 'playerbot/TargetRulePolicy.h').read_bytes()
 source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8-sig')
 begin = source.index('bool PossibleAttackTargetsValue::AllowsIdleTarget(')
 opening = source.index('{', begin)
@@ -15,7 +22,7 @@ while depth:
     end += 1
 body = source[begin:end]
 fixture = r'''
-#include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include "playerbot/TargetRulePolicy.h"
 using namespace ai;
@@ -36,46 +43,71 @@ struct PossibleAttackTargetsValue {
 };
 '''
 checks = r'''
+unsigned assertions=0;
+void check(bool condition,char const* expression,int line){
+ ++assertions;if(!condition){std::cerr<<"FAIL line="<<line<<" "<<expression<<'\n';std::exit(1);}
+}
+#define CHECK(condition) check((condition),#condition,__LINE__)
 int main(){
  using namespace targetpolicy;
- assert(ParseIgnore("combat")==8 && ParseIgnore("flee")==16);
- assert(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
- assert(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
- for(unsigned mask=0;mask<128;++mask){
+ CHECK(ParseIgnore("combat")==8 && ParseIgnore("flee")==16);
+ CHECK(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
+ CHECK(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
+ CHECK(ParseIgnore("aoe")==128 && unsigned(IgnoreMode::Aoe)==128);
+ for(unsigned mask=0;mask<256;++mask){
    auto mode=IgnoreMode(mask);
-   assert(ValidIgnore(mask)); assert(ParseIgnore(std::to_string(mask))==int(mask));
-   assert(unsigned(FromStorage(ToStorage(mode)))==mask);
-   assert(Allows(mode,true)==((mask&1)==0));
-   assert(Allows(mode,false)==((mask&2)==0));
-   assert(IgnoresThreat(mode)==bool(mask&4));
-   assert(IgnoresFlee(mode)==bool(mask&16));
-   assert(IgnoresInterrupt(mode)==bool(mask&32));
-   assert(IgnoresDecur(mode)==bool(mask&64));
+   CHECK(ValidIgnore(mask)); CHECK(ParseIgnore(std::to_string(mask))==int(mask));
+   CHECK(unsigned(FromStorage(ToStorage(mode)))==mask);
+   CHECK(ToStorage(FromStorage(mask))==mask);
+   CHECK(ToStorage(mode)==(mask^((mask&2)?1U:0U)));
+   CHECK((ToStorage(mode)&~3U)==(mask&~3U));
+   CHECK(Allows(mode,true)==((mask&1)==0));
+   CHECK(Allows(mode,false)==((mask&2)==0));
+   CHECK(IgnoresAll(mode)==((mask&3)==3));
+   CHECK(IgnoresThreat(mode)==bool(mask&4));
+   CHECK(IgnoresCombat(mode)==bool(mask&8));
+   CHECK(IgnoresFlee(mode)==bool(mask&16));
+   CHECK(IgnoresInterrupt(mode)==bool(mask&32));
+   CHECK(IgnoresDecur(mode)==bool(mask&64));
+   CHECK(IgnoresAoe(mode)==bool(mask&128));
    Unit target; Player bot; bot.combat=true; target.ignore=mode;
-   assert(PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot)==bool(mask&8));
+   CHECK(PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot)==bool(mask&8));
  }
- for(auto arg:{"128","999","-1","1x","","008","combatx","fleex","interruptx","decurx"}) assert(ParseIgnore(arg)==-1);
- assert(!ValidIgnore(128));
+ for(auto arg:{"256","999","-1","1x","","008","combatx","fleex","interruptx","decurx","aoex"}) CHECK(ParseIgnore(arg)==-1);
+ CHECK(!ValidIgnore(256));
  Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Combat;
  auto allow=[&](){return PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot);};
- assert(allow()); bot.combat=false; assert(!allow()); bot.combat=true;
- target.combat=true; assert(!allow()); target.combat=false;
- target.alive=false; assert(!allow()); target.alive=true;
- target.world=false; assert(!allow()); target.world=true;
- target.map=false; assert(!allow()); target.map=true;
- target.attackable=false; assert(!allow()); target.attackable=true;
- target.state.evade=true; assert(!allow()); target.state.evade=false;
- target.type=2; assert(!allow()); target.type=TYPEID_UNIT;
- bot.alive=false; assert(!allow()); bot.alive=true;
- bot.world=false; assert(!allow()); bot.world=true;
- assert(!PossibleAttackTargetsValue::AllowsIdleTarget(nullptr,&bot));
- assert(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,nullptr));
- std::cout<<"PASS: ignore 0..127 parsing/storage/role/threat/flee/interrupt/decur independence and idle admission guards\n";
+ CHECK(allow()); bot.combat=false; CHECK(!allow()); bot.combat=true;
+ target.combat=true; CHECK(!allow()); target.combat=false;
+ target.alive=false; CHECK(!allow()); target.alive=true;
+ target.world=false; CHECK(!allow()); target.world=true;
+ target.map=false; CHECK(!allow()); target.map=true;
+ target.attackable=false; CHECK(!allow()); target.attackable=true;
+ target.state.evade=true; CHECK(!allow()); target.state.evade=false;
+ target.type=2; CHECK(!allow()); target.type=TYPEID_UNIT;
+ bot.alive=false; CHECK(!allow()); bot.alive=true;
+ bot.world=false; CHECK(!allow()); bot.world=true;
+ CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(nullptr,&bot));
+ CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,nullptr));
+ std::cout<<"PASS: assertions="<<assertions<<" ignore 0..255 parsing/storage/role/threat/combat/flee/interrupt/decur/aoe independence and idle admission guards\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='ignore_combat_') as directory:
-    cpp = Path(directory) / 'test.cpp'
-    exe = Path(directory) / 'test'
+    output = args.output_dir or Path(directory)
+    output.mkdir(parents=True, exist_ok=True)
+    headers = output / 'headers'
+    (headers / 'playerbot').mkdir(parents=True, exist_ok=True)
+    (headers / 'playerbot/TargetRulePolicy.h').write_bytes(policy)
+    cpp, exe = output / 'test.cpp', output / 'test'
     cpp.write_text(fixture + body + checks, encoding='utf-8')
-    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(root), str(cpp), '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    print('AllowsIdleTarget SHA256=' + hashlib.sha256(body.encode()).hexdigest(), flush=True)
+    print('TargetRulePolicy.h SHA256=' + hashlib.sha256(policy).hexdigest(), flush=True)
+    build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+        '-I', str(headers), '-I', str(root), str(cpp), '-o', str(exe)], capture_output=True, text=True)
+    (output / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+    print(build.stdout + build.stderr, end='')
+    build.check_returncode()
+    result = subprocess.run([str(exe)], capture_output=True, text=True)
+    (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+    print(result.stdout + result.stderr, end='')
+    result.check_returncode()
