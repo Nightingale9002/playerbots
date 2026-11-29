@@ -404,7 +404,7 @@ namespace ai { namespace pullback
                 ++finders;
                 PathFinder finder(bot);
                 if (!finder.calculate(point.x, point.y, point.z)
-                    || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) continue;
+                    || !finder.IsPathExecutable() || !finder.IsPathComplete()) continue;
                 auto path = finder.getPath();
                 if (path.size() < 2) continue;
                 path.front() = G3D::Vector3(start.x, start.y, start.z);
@@ -504,8 +504,9 @@ namespace ai { namespace pullback
         return Clear({x, y, z}, LiveObstacles(bot), failure);
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
-        Unit* permittedIdleTarget, FailureDetails* failure)
+        Unit* permittedIdleTarget, FailureDetails* failure, bool* complete)
     {
+        if (complete) *complete = false;
         if (checkedPath) checkedPath->clear();
         if (failure) *failure = FailureDetails();
         auto fail = [&](char const* reason)
@@ -529,7 +530,7 @@ namespace ai { namespace pullback
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
         if (!finder.calculate(x, y, z)
-            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)))
+            || !finder.IsPathExecutable())
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
@@ -541,6 +542,7 @@ namespace ai { namespace pullback
             if (!LiveHazardRouteSafe(bot, path, failure)) return fail("hazard-route");
             if (checkedPath)
                 for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
+            if (complete) *complete = finder.IsPathComplete();
             return true;
         }
         // Cached simulation obstacles do not retain unit identity, so a targeted
@@ -564,6 +566,7 @@ namespace ai { namespace pullback
         if (!state && !LiveHazardRouteSafe(bot, path, failure)) return fail("hazard-route");
         if (checkedPath)
             for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
+        if (complete) *complete = finder.IsPathComplete();
         return true;
     }
     bool PathAllowed(Player* bot, std::vector<Point> const& points)
@@ -600,7 +603,8 @@ namespace ai { namespace pullback
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         return LiveHazardRouteSafe(bot, path);
     }
-    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred, bool lateral)
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred, bool lateral,
+        Movement::PathOrigin origin, bool complete)
     {
         if (!tank || !tank->IsInWorld() || tank->GetTransport() || points.size() < 2)
             return false;
@@ -637,7 +641,7 @@ namespace ai { namespace pullback
         tank->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
 
         Movement::MoveSplineInit movement(*tank);
-        movement.MovebyPath(path);
+        movement.MovebyPath(path, origin, complete);
         if (lateral)
         {
             std::vector<tankcarry::Point> route, threats;
@@ -792,7 +796,8 @@ namespace ai { namespace pullback
         for (auto const& point : path) own.escapePath.push_back({point.x, point.y, point.z});
         if (bot == owner)
         {
-            if (!MoveFacingEnemy(bot, own.escapePath, ai->GetUnit(ObjectGuid(state.target))))
+            if (!MoveFacingEnemy(bot, own.escapePath, ai->GetUnit(ObjectGuid(state.target)), false,
+                Movement::PathOrigin::Navmesh, true))
                 return false;
         }
         else

@@ -51,7 +51,7 @@ def main():
 using uint8=uint8_t; using uint32=uint32_t; using uint64=uint64_t;
 constexpr float INVALID_HEIGHT=-100000;
 constexpr int DIST_CALC_NONE=0, PATHFIND_NORMAL=1, PATHFIND_NOPATH=8,
-    PATHFIND_INCOMPLETE=4, PATHFIND_SHORTCUT=2;
+    PATHFIND_INCOMPLETE=4, PATHFIND_SHORTCUT=2,PATHFIND_NOT_USING_PATH=16,PATHFIND_SHORT=32;
 namespace G3D {
 struct Vector3 {
     float x,y,z; Vector3(float a=0,float b=0,float c=0):x(a),y(b),z(c){}
@@ -71,11 +71,11 @@ bool navigation=true,routeSafe=true,liveHazard=true,legacyLos=true,walk=true,
     ownerActive=false,patrolKnown=true,patrolScanned=true,admit=true,preparation=false,
     controlled=false,arena=true,combatSafety=true,gauntletRanged=false;
 int pathType=PATHFIND_NORMAL;
-float endpointOffset=0;
+float endpointOffset=0,groundHeight=0;
 Movement::PointsArray routeOverride;
 bool lastNative=false;float lastSourceHeight=0,lastTargetHeight=0;
 struct Map {
-    float GetHeight(float x,float y,float z,bool){++stats.height;return ground(x,y,z)?0:INVALID_HEIGHT;}
+    float GetHeight(float x,float y,float z,bool){++stats.height;return ground(x,y,z)?groundHeight:INVALID_HEIGHT;}
     bool IsInLineOfSight(float x,float y,float z,float,float,float tz,bool native){
         ++stats.los;if(native){++stats.nativeLos;lastNative=native;lastSourceHeight=z;lastTargetHeight=tz;}
         return native?visible(x,y,z):legacyLos;
@@ -107,9 +107,17 @@ struct PathFinder {
     Player* bot;Movement::PointsArray path;
     PathFinder(Player* b):bot(b){}
     bool calculate(float x,float y,float z){++stats.navigation;path=routeOverride.empty()?
-        Movement::PointsArray{{bot->x,bot->y,bot->z},{x+endpointOffset,y,z}}:routeOverride;return navigation;}
+        Movement::PointsArray{{bot->x,bot->y,bot->z},{x+endpointOffset,y,z}}:routeOverride;
+        if(routeOverride.empty() && (pathType&PATHFIND_INCOMPLETE))
+            path.back()={bot->x+(x-bot->x)*.5f,bot->y+(y-bot->y)*.5f,bot->z+(z-bot->z)*.5f};
+        return navigation;}
     int getPathType(){return pathType;}auto const& getPath(){return path;}
+    bool IsPathExecutable()const{return !(pathType&(PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return IsPathExecutable() && !(pathType&PATHFIND_INCOMPLETE);}
 };
+namespace janalai {void* ActiveInstance(Player*){return nullptr;}
+bool FirewallPointSafe(Player*,float,float){return true;}
+template<class T>bool FirewallPathSafe(Player*,T const&){return true;}}
 namespace kargath {bool Active(Player*){return false;}std::optional<int> OccupiedBounds(Player*){return arena?std::optional<int>{}:1;}}
 namespace akilzon {bool GauntletTankAdvance(Player*){return false;}bool GauntletRangedPosition(Player*){return gauntletRanged;}}
 namespace bossarena {bool Inside(int,float,float){return arena;}}
@@ -131,7 +139,7 @@ std::vector<Obstacle> LiveObstacles(Player*,Movement::PointsArray const* =nullpt
 bool Clear(Point p,std::vector<Obstacle>const&,FailureDetails* =nullptr){return clear(p.x,p.y,p.z);}
 bool RouteSafe(Player*,Movement::PointsArray const&,std::vector<Obstacle>const&,bool,FailureDetails*){return routeSafe;}
 bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&,FailureDetails*){return liveHazard;}
-bool MoveAllowed(Player*,float,float,float,std::vector<Point>* =nullptr,bool=false,Unit* =nullptr,FailureDetails* =nullptr);
+bool MoveAllowed(Player*,float,float,float,std::vector<Point>* =nullptr,bool=false,Unit* =nullptr,FailureDetails* =nullptr,bool* =nullptr);
 ''', extract('playerbot/PullbackSafety.cpp', '    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,'), r'''
 }}
 namespace partypos {
@@ -176,7 +184,7 @@ bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
 void reset(){
     stats={};visible=ground=terrain=idle=hazard=cone=front=sector=clear=[](float,float,float){return true;};
     navigation=routeSafe=liveHazard=legacyLos=walk=patrolKnown=patrolScanned=admit=arena=true;
-    ownerActive=preparation=controlled=gauntletRanged=false;pathType=PATHFIND_NORMAL;endpointOffset=0;routeOverride.clear();
+    ownerActive=preparation=controlled=gauntletRanged=false;pathType=PATHFIND_NORMAL;endpointOffset=groundHeight=0;routeOverride.clear();
     sPlayerbotAIConfig.combatMoveSafetyEnabled=true;nearby.clear();selected=nullptr;
 }
 int main(){
@@ -198,7 +206,14 @@ int main(){
     reset();pathType=PATHFIND_NOPATH;
     check("no-path closed-door result stays rejected",!solve()&&stats.navigation==4);
     reset();pathType=PATHFIND_INCOMPLETE;
-    check("partial path stays rejected",!solve()&&stats.navigation==4);
+    check("a short prefix chooses its actual endpoint when cast LOS is restored",solve()&&stats.navigation==1&&std::abs(x-.75f)<.01f);
+    reset();pathType=PATHFIND_INCOMPLETE;visible=[](float x,float,float){return std::abs(x-1.5f)<.01f;};
+    check("a short prefix without actual endpoint LOS cannot select its requested point",!solve()&&stats.navigation==1);
+    reset();pathType=PATHFIND_INCOMPLETE;routeOverride={{0,0,0},{-25,0,0}};
+    check("a prefix outside actual casting range is not a casting position",!solve()&&stats.navigation==4);
+    reset();pathType=PATHFIND_INCOMPLETE;routeOverride={{0,0,0},{.5f,0,0}};
+    hazard=[](float x,float,float){return x>=1;};
+    check("a prefix ending in a live hazard is not a casting position",!solve()&&stats.navigation==4);
     reset();selected=&target;pathType=PATHFIND_SHORTCUT;
     check("admitted approach still rejects shortcut paths",!solve()&&stats.navigation==4);
     reset();bot.combat=false;
@@ -226,7 +241,9 @@ int main(){
     reset();sPlayerbotAIConfig.combatMoveSafetyEnabled=false;
     check("requested cast route is still calculated when combat safety is disabled",solve()&&stats.navigation==1);
     reset();endpointOffset=1;
-    check("path endpoint outside half-yard tolerance is rejected",!solve()&&stats.navigation==4);
+    check("a projected native endpoint outside old half-yard tolerance remains usable",solve()&&stats.navigation==1&&std::abs(x-2.5f)<.01f);
+    reset();groundHeight=4;
+    check("walkable native stairs above old three-yard height gate remain usable",solve()&&stats.navigation==1&&z==4);
     reset();endpointOffset=.25f;visible=[](float x,float,float){return std::abs(x-1.5f)<.01f;};
     check("actual path endpoint needs native cast LOS too",!solve()&&stats.navigation==1);
     reset();ground=[](float,float,float){return false;};

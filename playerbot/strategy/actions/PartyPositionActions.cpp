@@ -198,7 +198,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
             if (!pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path)) return false;
             path = tankcarry::ShortPrefix(path);
             if (!pullback::PathAllowed(bot, path)) return false;
-            pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true);
+            pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, false);
             return false;
         }
         if (akilzon::GauntletRangedPosition(bot))

@@ -50,7 +50,7 @@ namespace G3D {struct Vector3 {
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 enum {PATHFIND_NORMAL=1,PATHFIND_SHORTCUT=2,PATHFIND_INCOMPLETE=4,PATHFIND_NOPATH=8,
  PATHFIND_NOT_USING_PATH=16,PATHFIND_SHORT=32};
-namespace env {bool calculated=true,hazard=false,endHazard=false;int type=PATHFIND_NORMAL,geometryQueries=0;
+namespace env {bool calculated=true,hazard=false,endHazard=false,retainedPrefix=false;int type=PATHFIND_NORMAL,geometryQueries=0;
 Movement::PointsArray path{{0,0,0},{0,5,8},{8,5,12}};}
 struct Map {bool IsInLineOfSight(float,float,float,float,float,float,bool){++env::geometryQueries;return false;}
  float GetHeight(float,float,float,bool){++env::geometryQueries;return -1000;}};
@@ -62,6 +62,8 @@ struct Player {float GetPositionX(){return 0;}float GetPositionY(){return 0;}flo
  char const* GetName(){return "fixture";}AI* GetPlayerbotAI(){static AI a;return &a;}
  Map* GetMap(){static Map m;return &m;}};
 struct PathFinder {explicit PathFinder(Player*){}bool calculate(float,float,float){return env::calculated;}
+ bool IsPathExecutable()const{return env::retainedPrefix || !(env::type & (PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+ bool IsPathComplete()const{return env::calculated && !(env::type & (PATHFIND_NOPATH|PATHFIND_INCOMPLETE|PATHFIND_SHORT));}
  int getPathType(){return env::type;}Movement::PointsArray const& getPath(){return env::path;}};
 struct Logger {template<class... A>void outError(char const*,A...) {}} sLog;
 namespace ai::pullback {bool NeedsAggroClearance(Unit*){return true;}}
@@ -80,13 +82,22 @@ struct Point {float x=10,y=5,z=12;};enum class RouteEnd{Exact,Advance};
 }
 int main(){int checks=0,failures=0;auto check=[&](bool ok,char const* label){++checks;if(!ok){++failures;std::cout<<"FAIL "<<label<<'\n';}};
 Player bot;Movement::PointsArray path;float cost=0;char const* failure=nullptr;ai::spread::Point goal;
+env::type=PATHFIND_NORMAL|PATHFIND_NOT_USING_PATH;PathFinder native(&bot);
+check(native.IsPathComplete()&&!native.IsPathExecutable(),"native completeness carries no navigation proof");
+check(!ai::spread::Route(&bot,goal,path,cost,.5f),"complete native fallback cannot select a generated tactical route");
+env::type=PATHFIND_NORMAL;
 check(ai::spread::Route(&bot,goal,path,cost,.5f,&failure),"bent stair route accepts native endpoint beyond old projection tolerance");
 check(cost>10&&env::geometryQueries==0,"route is measured without extra terrain or LOS samples");
 env::type=PATHFIND_INCOMPLETE;env::path={{0,0,0},{0,5,8}};
-check(ai::spread::Route(&bot,goal,path,cost,.5f),"partial route advances to the core endpoint");
-env::hazard=true;check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure),"hazard on a partial route still blocks movement");
+check(!ai::spread::Route(&bot,goal,path,cost,.5f),"exact tactical destination rejects a legal prefix");
+bool complete=true;
+check(ai::spread::Route(&bot,goal,path,cost,.5f,nullptr,ai::spread::RouteEnd::Advance,&complete) && !complete,"ordinary approach carries prefix status and advances to the core endpoint");
+env::retainedPrefix=true;env::type|=PATHFIND_SHORT;
+check(ai::spread::Route(&bot,goal,path,cost,.5f,nullptr,ai::spread::RouteEnd::Advance),"retained point-limit prefix uses generation evidence instead of rejecting SHORT flags");
+env::retainedPrefix=false;env::type=PATHFIND_INCOMPLETE;
+env::hazard=true;check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure,ai::spread::RouteEnd::Advance),"hazard on a partial route still blocks movement");
 env::hazard=false;env::endHazard=true;
-check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure),"projected endpoint inside a hazard still blocks movement");
+check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure,ai::spread::RouteEnd::Advance),"projected endpoint inside a hazard still blocks movement");
 env::endHazard=false;Unit idle;std::list<Unit*> units{&idle};
 check(!castavoid::RemainingPathSafe(&bot,env::path,&failure,&units),"idle hostile intrusion still blocks movement");
 for(int type:{PATHFIND_NOPATH,PATHFIND_SHORTCUT,PATHFIND_NOT_USING_PATH,PATHFIND_SHORT}){

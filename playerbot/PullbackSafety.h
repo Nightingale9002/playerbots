@@ -9,6 +9,7 @@
 class Player;
 class Unit;
 class PlayerbotAI;
+namespace Movement { enum class PathOrigin; }
 
 namespace ai { namespace pullback
 {
@@ -124,16 +125,21 @@ namespace ai { namespace pullback
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate the requested endpoint and its navigation path against
     // nearby idle hostiles. Only dungeon simulations use the offline 31-yard planner.
-    // A nonempty output is the exact checked path and must be executed without rewriting.
+    // A nonempty output is the exact executable PathFinder path; complete reports
+    // whether it reaches the requested navigation destination. Do not rewrite it.
     // A permitted idle target exempts only that legal target and its proven spawn group;
     // protected/controlled members and all other idle hostiles still block the route.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
-        bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr);
+        bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr,
+        bool* complete = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
     // Explicit returns admit idle packs, retaining arena and hazard checks.
     // They may leave an occupied hazard, must finish outside every hazard,
     // and must not intrude farther on any path segment.
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path);
-    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr, bool lateral = false);
+    // Omitted origin value-initializes PathOrigin to Unverified. Only an executable
+    // generated route (or a prefix of its unchanged segments) may supply Navmesh.
+    bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr, bool lateral = false,
+        Movement::PathOrigin origin = {}, bool complete = false);
     bool Tick(PlayerbotAI* ai);
 } }

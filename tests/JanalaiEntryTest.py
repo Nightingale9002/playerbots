@@ -42,7 +42,7 @@ assert slot.index(entry_slot) < slot.index('if (dragonhawk && !JanalaiRingActive
 assert slot.index(entry_slot) < slot.index('if (tank)')
 tick_start = dps.index('if (bossopening::MoveEntry(ai))')
 tick = dps[tick_start:dps.index('if (mechanic.consumesTick)', tick_start)]
-assert tick.index('TickEmergencySkills(ai, m, bot)') < tick.index('janalai::TryAreaSlow(ai,')
+assert tick.index('TickPriorityProtection(ai, m, bot)') < tick.index('janalai::TryAreaSlow(ai,')
 update = extract(read('playerbot/PlayerbotAI.cpp'), 'void ai::dpsfsm::Update(')
 assert update.index('dpsfsm::TickSurvival(ai)') < update.index('ai::janalai::TryPickup(')
 assert update.index('ai::janalai::TryPickup(') < update.index('ai->UpdateCombatFollow()')
@@ -175,7 +175,7 @@ bool FirewallPointSafe(Player*,float,float) { return true; } // Real wall policy
 template<class Points> bool FirewallPathSafe(Player*,Points const&) { return true; }
 }
 namespace Movement { using PointsArray=std::vector<G3D::Vector3>; }
-enum { PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2 };
+enum { PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2,PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16 };
 namespace nav {
 bool complete=true,hazardSafe=true;int flags=0,count=2;float projection=0;
 }
@@ -184,6 +184,8 @@ struct PathFinder {
     explicit PathFinder(Player* bot):member(bot) {}
     bool calculate(float x,float y,float z) { goal={x,y,z};return nav::complete; }
     int getPathType() const { return nav::flags; }
+    bool IsPathExecutable()const{return !(nav::flags&(PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return IsPathExecutable() && !(nav::flags&PATHFIND_INCOMPLETE);}
     Movement::PointsArray getPath() const {
         if(nav::count<2)return nav::count==0?Movement::PointsArray{}:Movement::PointsArray{goal};
         return {{member->x,member->y,member->z},{goal.x+nav::projection,goal.y,goal.z}};
@@ -196,14 +198,14 @@ struct Log { template<class... T> void outError(T...) {} } sLog;
 namespace ai::spread {
 using Point=G3D::Vector3;
 enum class RouteEnd { Exact,Advance };
-bool Route(Player*,Point const&,Movement::PointsArray&,float&,float,char const**,RouteEnd);
+bool Route(Player*,Point const&,Movement::PointsArray&,float&,float,char const**,RouteEnd,bool*);
 }
 namespace ai::encounterposition::mechanics {
 bool& pathComplete=nav::complete; int pathCalls=0;
 bool MoveToPoint(Player* bot,G3D::Vector3 const& p,Unit*) {
     ++pathCalls;
     Movement::PointsArray path;float cost=0;
-    if(!ai::spread::Route(bot,p,path,cost,1.0f,nullptr,ai::spread::RouteEnd::Exact))return false;
+    if(!ai::spread::Route(bot,p,path,cost,1.0f,nullptr,ai::spread::RouteEnd::Exact,nullptr))return false;
     bot->movespline->destination=p;bot->movespline->finalized=false;bot->moving=true;
     return true;
 }
@@ -279,7 +281,7 @@ int main() {
     partypos::Slot seat;
     check("combat entry accepts an occluded but safe platform endpoint",EntrySlot(&member,fight,seat)
         &&near(seat.x,center.target_X-10)&&near(seat.z,center.target_Z));
-    check("ordinary floor slot still rejects current LOS failure",!ZulAmanGround(&member,&boss,seat.x,seat.y,seat.z,seat));
+    check("ordinary floor slot defers walking through occluded ground to navigation",ZulAmanGround(&member,&boss,seat.x,seat.y,seat.z,seat));
     // Feed the selected combat endpoint to the real exact Route function via
     // the explicit MoveToPoint double; this is not prepull admission/movement.
     G3D::Vector3 const goal(seat.x,seat.y,seat.z);
@@ -293,7 +295,7 @@ int main() {
     nav::flags=0;nav::count=1;
     check("combat entry rejects a one-point route",!MoveToPoint(&member,goal,nullptr));nav::count=2;
     nav::projection=2;
-    check("combat entry rejects a projected endpoint outside tolerance",!MoveToPoint(&member,goal,nullptr));nav::projection=0;
+    check("combat entry accepts a complete native projection beyond the old tolerance",MoveToPoint(&member,goal,nullptr));nav::projection=0;
     nav::hazardSafe=false;
     check("combat entry retains remaining-path hazard gate",!MoveToPoint(&member,goal,nullptr));nav::hazardSafe=true;
     partypos::hazardSafe=false;

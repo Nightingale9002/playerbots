@@ -17690,7 +17690,8 @@ namespace ai
         if (needPrep) return false;
         path = tankcarry::ShortPrefix(path);
         if (!tankcarry::Launch(bot, path, bot->GetVictim(), MovementOwner::ManualPull,
-            state.combatPushCarry, TankThreatSequence(bot), approaching, false)) return false;
+            state.combatPushCarry, TankThreatSequence(bot), approaching, false,
+            Movement::PathOrigin::Navmesh, false)) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
         {
@@ -23369,7 +23370,7 @@ namespace ai
         motion.MoveIdle();
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(bestPath);
+        movement.MovebyPath(bestPath, Movement::PathOrigin::Navmesh, true);
         movement.SetFacing(bestFacing);
         movement.SetWalk(false);
         if (!movement.Launch())

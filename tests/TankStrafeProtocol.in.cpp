@@ -125,7 +125,12 @@ namespace Movement
     bool GroundBotFloorZ(Unit const&,float,float,float,float,float&) { return false; }
     bool GroundBotStopZ(Unit const&,float,float,float&) { return false; }
     bool ChecksMovementCollision(Unit const&) { return true; }
-    bool MovementSegmentClear(Unit const&, Vector3 const&, Vector3 const& to) { return !blocked && to.y <= wall; }
+    float MovementSegmentFraction(Unit const&, Vector3 const& from, Vector3 const& to, bool = false)
+    {
+        if (blocked) return 0.f;
+        if (to.y <= wall) return 1.f;
+        return std::max(0.f, std::min(1.f, (wall-from.y)/(to.y-from.y)));
+    }
     float computeFallTime(float, bool) { return 0; }
     float computeFallElevation(float, bool, float) { return 0; }
     float computeFallElevation(float) { return 0; }

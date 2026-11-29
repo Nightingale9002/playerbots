@@ -1736,7 +1736,7 @@ namespace partypos
                 float const px = cx + radius * direction[0], py = cy + radius * direction[1];
                 if (!MaNGOS::IsValidMapCoord(px, py, cz)) { fail("terrain"); continue; }
                 float pz = map->GetHeight(px, py, cz, true);
-                if (!std::isfinite(pz) || pz <= INVALID_HEIGHT || fabsf(pz - cz) > 3.0f)
+                if (!std::isfinite(pz) || pz <= INVALID_HEIGHT)
                 { fail("terrain"); continue; }
                 if (!castable(px, py, pz)) continue;
                 if (!TerrainOK(map, cz, px, py, pz)) { fail("terrain"); continue; }
@@ -1745,14 +1745,14 @@ namespace partypos
                 ++routeChecks;
                 std::vector<ai::pullback::Point> path;
                 ai::pullback::FailureDetails detail;
-                // Reuse the native path and complete combat-safety gate once.
+                // Reuse the generated route and combat-safety gate once.
                 // An early allow without a checked path is insufficient here.
                 if (!ai::pullback::MoveAllowed(member, px, py, pz, &path, false, nullptr, &detail))
                 { fail(detail.reason ? detail.reason : "route"); continue; }
                 if (path.size() < 2) { fail("unchecked-route"); continue; }
                 auto const& end = path.back();
-                float const ex = end.x - px, ey = end.y - py, ez = end.z - pz;
-                if (ex * ex + ey * ey + ez * ez > 0.25f) { fail("endpoint"); continue; }
+                // A prefix or mmap projection can still restore casting range
+                // and LOS. Choose its actual endpoint, never the requested point.
                 if (!castable(end.x, end.y, end.z) || !safeSlot(end.x, end.y, end.z)) continue;
                 bool safe = true;
                 for (size_t i = 1; i < path.size() && safe; ++i)

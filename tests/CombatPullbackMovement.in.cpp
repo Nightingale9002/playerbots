@@ -98,15 +98,20 @@ namespace tanksplit {
 // INSERT_TANKSPLIT
 }
 namespace Movement {
+enum class PathOrigin {Unverified,Navmesh};
+static PathOrigin routeOrigin=PathOrigin::Unverified;static bool routeComplete=false;
 using PointsArray=std::vector<G3D::Vector3>; static int launches=0,rejectLaunches=0; static bool rejectAllLaunches=false;static PointsArray route;static bool walking=false;static float velocity=0;
 class MoveSplineInit { Player&bot; public: explicit MoveSplineInit(Player&b):bot(b){}
-    void MovebyPath(PointsArray const&p){route=p;} void SetFacing(float a){bot.spline.faceTarget=false;bot.spline.facing.angle=a;}
+    void MovebyPath(PointsArray const&p,PathOrigin origin=PathOrigin::Unverified,bool complete=false)
+    {route=p;routeOrigin=origin;routeComplete=complete;} void SetFacing(float a){bot.spline.faceTarget=false;bot.spline.facing.angle=a;}
     void SetFacing(Unit*u){bot.spline.faceTarget=true;bot.spline.facing.target=u->guid.v;}void SetWalk(bool b){walking=b;} void SetVelocity(float v){velocity=v;}
     bool Launch(){++launches;if(rejectAllLaunches||rejectLaunches>0){if(rejectLaunches>0)--rejectLaunches;return false;}++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;bot.spline.destination=route.back();return true;} };
 }
 static bool navAllowed=true,navBend=false; static uint32 navFlags=0; static int navCalls=0;
 class PathFinder { Player*bot; Movement::PointsArray path; public: explicit PathFinder(Player*b):bot(b){}
     bool calculate(float x,float y,float z){++navCalls;path={{bot->x,bot->y,bot->z}};if(navBend)path.push_back({5,2,0});path.push_back({x,y,z});return navAllowed;}
+    bool IsPathExecutable()const{return navAllowed && !(navFlags&(PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return navAllowed && !(navFlags&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE|PATHFIND_SHORT));}
     uint32 getPathType()const{return navFlags;} Movement::PointsArray const&getPath()const{return path;} };
 namespace ai {
 struct PossibleAttackTargetsValue {static bool IsMeleeAttacker(Unit*u){return u->melee;}};
@@ -119,7 +124,8 @@ namespace pullback {
 struct Point {float x=0,y=0,z=0;};static bool hazardSafe=true,idleAdd=false;static int hazardCalls=0;
 bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&){++hazardCalls;return hazardSafe;}
 // INSERT_PATH_ALLOWED
-bool MoveFacingEnemy(Player*,std::vector<Point>const&,Unit* =nullptr,bool=false);
+bool MoveFacingEnemy(Player*,std::vector<Point>const&,Unit* =nullptr,bool=false,
+ Movement::PathOrigin=Movement::PathOrigin::Unverified,bool=false);
 // INSERT_MOVE_FACING
 }
 namespace dungeonroute {struct State {
@@ -233,6 +239,8 @@ int main(){
         &&strategy.playerPullback,"copied production Event preserves the assigned opening target");
     reset();check(start()&&active(),"combat command accepted");
     check(!tick()&&Movement::launches==1,"combat first tick immediately launches");
+    check(Movement::routeOrigin==Movement::PathOrigin::Navmesh&&Movement::routeComplete,
+        "a complete generated return carries its real navigation origin");
     check(Movement::route.size()==2&&tankcarry::PathLength(Movement::route)>5&&std::fabs(Movement::route.back().x-16.5f)<0.01f,"complete native route reaches chosen area");
     check(!bot.spline.faceTarget&&!Movement::walking&&std::fabs(std::cos(bot.spline.facing.angle))<0.0001f,"combat route uses lateral facing and run mode");
     std::vector<tankcarry::Point> sampled;for(auto p:Movement::route)sampled.push_back({p.x,p.y,p.z});bool covered=true;
@@ -258,6 +266,9 @@ int main(){
     check(!tick()&&Movement::launches==10&&navCalls==10&&!active()&&bot.spline.finalized,
         "combat return ends only after every native endpoint launch fails");
     for(uint32 f:{PATHFIND_NOPATH,PATHFIND_INCOMPLETE,PATHFIND_SHORTCUT,PATHFIND_NOT_USING_PATH,PATHFIND_SHORT}){reset();navFlags=f;start();tick();check(!Movement::launches&&navCalls==10,"native invalid path flags reject unreachable route");}
+    reset();navFlags=PATHFIND_NOT_USING_PATH;PathFinder native(&bot);native.calculate(20,0,0);
+    check(native.IsPathComplete()&&!native.IsPathExecutable(),"a complete native fallback is distinct from generated navigation proof");
+    start();tick();check(!Movement::launches&&!active(),"a complete native fallback never receives invented Navmesh origin for return");
     reset();start();tick();int stops=bot.motion.stopRequests;int clears=bot.motion.cleared;++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;bot.motion.allowed=false;
     check(!tick()&&Movement::launches==1&&bot.motion.stopRequests==stops&&bot.motion.cleared==clears&&active(),"native higher movement ownership remains intact");
     reset();start();bot.casting=true;bot.autoRepeat=true;tick();check(Movement::launches==1&&!bot.casting&&!bot.autoRepeat&&bot.interrupts>0,"active cast is interrupted and return launches immediately");
@@ -271,6 +282,8 @@ int main(){
     reset();bot.combat=false;afterPull();bot.casting=true;check(tick()&&!Movement::launches&&active(),"legacy afterPull waits for opening cast");
     reset();bot.combat=false;afterPull();bot.autoRepeat=true;check(tick()&&!Movement::launches&&active(),"legacy afterPull waits for first shot");
     reset();bot.combat=false;afterPull();check(tick()&&Movement::launches==1&&Movement::route.size()==3&&bot.spline.faceTarget&&Movement::walking,"legacy afterPull keeps full recorded trail");
+    check(Movement::routeOrigin==Movement::PathOrigin::Unverified&&Movement::routeComplete,
+        "a complete recorded return preserves its requested completion without inventing navigation proof");
     check(tick()&&Movement::launches==1,"legacy active route avoids relaunch");
     reset();bot.combat=false;afterPull();strategy.hasRoute=false;check(tick()&&Movement::launches==1&&Movement::route.size()==2,"legacy native fallback route retained");
     reset();bot.combat=false;afterPull();Movement::rejectLaunches=1;

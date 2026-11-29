@@ -449,7 +449,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 <= st.manualPullbackRadius * st.manualPullbackRadius)
         {
             bot->InterruptNonMeleeSpells(false);
-            if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget()))
+            if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget(), false,
+                Movement::PathOrigin::Unverified, true))
                 return true;
         }
     }
@@ -475,8 +476,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     {
         PathFinder path(bot);
         if (!path.calculate(candidate.x, candidate.y, candidate.z)
-            || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT
-                | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)) || path.getPath().size() < 2) continue;
+            || !path.IsPathExecutable() || !path.IsPathComplete() || path.getPath().size() < 2) continue;
         auto const& end = path.getPath().back();
         if ((end - G3D::Vector3(candidate.x, candidate.y, candidate.z)).squaredLength() > 1.5f * 1.5f
             || (end - G3D::Vector3(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ)).squaredLength()
@@ -486,14 +486,14 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         if (!afterPull)
         {
-            if (ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true))
+            if (ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, true))
                 return false;
             continue;
         }
         // The player explicitly requested this return. Do not reclassify a
         // native reachable path as unsafe; the complete navmesh path is required.
         bot->InterruptNonMeleeSpells(false);
-        if (ai::pullback::MoveFacingEnemy(bot, route))
+        if (ai::pullback::MoveFacingEnemy(bot, route, nullptr, false, Movement::PathOrigin::Navmesh, true))
             return true;
     }
     finish("unreachable", "拉回已结束：暂时没有可达路线。");
@@ -628,7 +628,7 @@ bool ReturnToPullPositionAction::Execute(Event& event)
     if (!ai->CanMove() || !bot->GetMotionMaster()->CanChangeMovement())
         return false;
     PathFinder path(bot);
-    if (!path.calculate(point.x, point.y, point.z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)))
+    if (!path.calculate(point.x, point.y, point.z) || !path.IsPathExecutable() || !path.IsPathComplete())
         return false;
     auto const& points = path.getPath();
     if (points.size() < 2 || (points.back() - G3D::Vector3(point.x, point.y, point.z)).squaredLength() > 1.0f)
@@ -638,7 +638,7 @@ bool ReturnToPullPositionAction::Execute(Event& event)
         route.push_back({node.x, node.y, node.z});
     if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z))
         return false;
-    return ai::pullback::MoveFacingEnemy(bot, route, target);
+    return ai::pullback::MoveFacingEnemy(bot, route, target, false, Movement::PathOrigin::Navmesh, true);
 }
 
 bool ReturnToPullPositionAction::isPossible()

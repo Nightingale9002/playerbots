@@ -113,13 +113,14 @@ namespace ai { namespace spread {
     enum class RouteEnd { Exact, Advance };
 
     inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,
-        char const** failure=nullptr, RouteEnd = RouteEnd::Exact)
+        char const** failure=nullptr, RouteEnd end = RouteEnd::Exact, bool* complete=nullptr)
     {
+        if (complete) *complete = false;
         PathFinder finder(member);
         // Let the core supply the reachable endpoint, including partial paths.
         // Failed-path shortcuts are not navmesh routes.
         if (!finder.calculate(p.x,p.y,p.z)
-            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)))
+            || !finder.IsPathExecutable() || (end == RouteEnd::Exact && !finder.IsPathComplete()))
         {
             if (failure) *failure = "navmesh";
             return false;
@@ -139,6 +140,7 @@ namespace ai { namespace spread {
         {if(failure)*failure="hazard-endpoint";return false;}
         cost=0;
         for(std::size_t i=1;i<path.size();++i)cost+=(path[i]-path[i-1]).length();
+        if (complete) *complete = finder.IsPathComplete();
         return true;
     }
     inline float MagicDispelRange(Player* member)

@@ -27,6 +27,8 @@ def main():
     else:
         source = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
     planner = extract_function(source, '        inline bool TankCrowdControlPoint(')
+    route = extract_function((root / 'playerbot/EncounterSpread.h').read_text(encoding='utf-8-sig'),
+        '    inline bool Route(')
     protection_source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8-sig')
     protection = extract_function(protection_source,
         'bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(')
@@ -34,6 +36,7 @@ def main():
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <iostream>
 #include <map>
@@ -72,24 +75,36 @@ struct PossibleAttackTargetsValue {
  static bool ShouldProtectCrowdControl(Unit* c,Player*){return static_cast<Creature*>(c)->protect;}
  static bool IsCcTarget(Unit*,Player*){return false;}
  static bool ShouldKeepCrowdControlDistance(Unit*,Player*);};
-namespace Movement {struct Point {float x,y,z;};using PointsArray=std::vector<Point>;}
+namespace G3D {struct Vector3 {float x,y,z;Vector3(float a=0,float b=0,float c=0):x(a),y(b),z(c){}
+ Vector3 operator-(Vector3 p)const{return {x-p.x,y-p.y,z-p.z};}
+ float squaredLength()const{return x*x+y*y+z*z;}float length()const{return std::sqrt(squaredLength());}};}
+namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 namespace Movement {
-bool wall=false,returnOnly=false;int collisionChecks=0;
+bool wall=false,returnOnly=false,prefixOnly=false;int collisionChecks=0,routes=0,prefixes=0;
 bool ChecksMovementCollision(Player const&){return true;}
-bool MovementPathClear(Player const& p,PointsArray const& path){
+bool MovementPathClear(Player const&,PointsArray const&){
  ++collisionChecks;
- if(std::hypot(path.front().x-p.x,path.front().y-p.y)>.001f)return false;
- if(wall && path.back().x < -8)return false;
- if(returnOnly && (path.back().x < p.x+1 || std::abs(path.back().y)>.1f))return false;
- return true;}
+ return false;} // Raw WMO stair faces must never veto a generated walkable route.
 }
+bool blocked=false;
+struct PathFinder {Player* player;Movement::PointsArray path;bool complete=false;
+ explicit PathFinder(Player* p):player(p){}
+ bool calculate(float x,float y,float z){++Movement::routes;if(blocked)return false;
+ complete=!Movement::prefixOnly && !(Movement::wall && x < -8)
+  && !(Movement::returnOnly && (x < player->x+1 || std::abs(y)>.1f));
+ if(!complete){++Movement::prefixes;x=player->x-1;y=player->y;z=player->z;}
+ path={{player->x,player->y,player->z},{x,y,z}};return true;}
+ bool IsPathExecutable()const{return !blocked;}bool IsPathComplete()const{return complete;}
+ Movement::PointsArray const& getPath()const{return path;}};
+namespace castavoid {bool RemainingPathSafe(Player*,Movement::PointsArray const&,char const**){return true;}}
+namespace partypos {bool SafeFromHazards(Player*,float,float){return true;}}
+struct Log {template<class... T> void outError(char const*,T...){}} sLog;
 namespace ai::spread {
 struct Point {float x=0,y=0,z=0;};
 Point At(Unit* u){return {u->x,u->y,u->z};}
 float Distance(Point a,Point b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}
-bool blocked=false;int routes=0;
-bool Route(Player*,Point p,Movement::PointsArray& path,float&,float){++routes;if(blocked)return false;
- path={{999,999,999},{p.x,p.y,p.z}};return true;}
+enum class RouteEnd {Exact,Advance};
+@ROUTE@
 }
 namespace ai::partycontrol {bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}bool IsLongControl(int p){return p==1;}}
 namespace ai::delrissa {bool Reserved(Player*,Unit*){return false;}}
@@ -97,7 +112,6 @@ namespace ai::malacrass {bool Reserved(Player*,Unit* c){return static_cast<Creat
 using namespace ai;
 @PROTECTION@
 namespace partypos {bool EngagedByParty(Player*,Creature* c){return c->engaged;}}
-struct Log {template<class... T> void outError(char const*,T...){}} sLog;
 namespace ai::encounterposition {
 struct FixedBossPoint {Unit* boss=nullptr;ai::spread::Point center,seat;float tolerance=.5f;};
 @PLANNER@
@@ -196,7 +210,8 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"a route back into the room is allowed");
  check(point.center.x>boss.x && std::abs(point.center.y)<.1f,
    "pull can reverse the original retreat direction");
- check(Movement::collisionChecks>0,"candidate choice uses native collision admission");
+ check(Movement::routes>0 && Movement::prefixes>0,"candidate choice rejects generated door prefixes before moving");
+ check(Movement::collisionChecks==0,"walkable generated stairs never receive a duplicate raw body veto");
  Movement::wall=false;Movement::returnOnly=false;
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
  Movement::wall=true;
@@ -223,15 +238,29 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"a boss already beyond fifty yards receives a return destination");
  check(point.center.x<boss.x && ai::spread::Distance(point.center,ai::spread::At(&cc))<=50,
    "pull turns back toward the adds before continuing farther away");
+ for(int change=0;change<4;++change){
+   boss.x=point.center.x;boss.y=point.center.y;tank.x=point.seat.x;tank.y=point.seat.y;
+   cc.x=boss.x+45;cc.y=boss.y;cc.z=30;
+   check(ai::spread::Distance(ai::spread::At(&boss),ai::spread::At(&cc))>50,
+     "vertical separation contributes to the fifty yard maximum");
+   check(TankCrowdControlPoint(&tank,point),"moving control repeatedly triggers return within the maximum");
+   check(ai::spread::Distance(point.center,ai::spread::At(&cc))<=50
+     && std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10,
+     "continuous return preserves both three dimensional maximum and body clearance minimum");
+ }
+ cc.z=0;boss.y=tank.y=cc.y=0;
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
  boss.x=0;tank.x=2;cc.x=4;
- ai::spread::blocked=true;
+ Movement::prefixOnly=true;
+ check(!TankCrowdControlPoint(&tank,point),"only legal prefixes never fabricate a complete CC destination");
+ Movement::prefixOnly=false;
+ blocked=true;
  check(!TankCrowdControlPoint(&tank,point),"no native route never fabricates a movement destination");
- ai::spread::blocked=false;boss.x=-40;
+ blocked=false;boss.x=-40;
  check(!TankCrowdControlPoint(&tank,point),"already separated pack does not acquire a needless pull");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
 }
-'''.replace('@PLANNER@', planner).replace('@PROTECTION@', protection)
+'''.replace('@PLANNER@', planner).replace('@PROTECTION@', protection).replace('@ROUTE@', route)
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-cc-separation-'))
     out.mkdir(parents=True, exist_ok=True)
     cpp, binary = out / 'fixture.cpp', out / 'fixture'

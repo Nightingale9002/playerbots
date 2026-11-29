@@ -183,7 +183,8 @@ namespace ai
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             trace(goal.phase == BossPullPhase::Seat ? "to-seat"
                 : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
-            if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence))
+            if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence, nullptr, true,
+                Movement::PathOrigin::Navmesh, false))
                 moveAt = now ? now : 1;
             return false;
         }
@@ -290,11 +291,9 @@ namespace ai
             {
                 Movement::PointsArray path;
                 float cost = 0.0f;
-                if (!ai::spread::Route(bot, seat, path, cost, tolerance)) return false;
-                // Use the same start and collision admission as spline launch.
-                // Navmesh alone still routes through a door closed after pull.
-                path.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-                return !Movement::ChecksMovementCollision(*bot) || Movement::MovementPathClear(*bot, path);
+                // CC needs a complete destination before taking its first step.
+                // A door prefix is useful for ordinary approach, not for this pull.
+                return ai::spread::Route(bot, seat, path, cost, tolerance);
             };
             bool const separated = clear(target, here, 0.0f);
             if (separated)
@@ -468,6 +467,7 @@ namespace ai
                 auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
                 if (!bot) return reject("no-bot");
                 Movement::PointsArray path;
+                bool complete = true;
                 float cost = 0.0f;
                 ai::shareddamage::Choice shared;
                 bool const sharing = ai::shareddamage::GetChoice(bot, shared)
@@ -478,7 +478,7 @@ namespace ai
                     auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
                     if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
                 }
-                else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end)) return false;
+                else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete)) return false;
                 if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
                 if (!janalai::FirewallPathSafe(bot, path)) return reject("janalai-firewall-route");
                 G3D::Vector3 const destination = path.back();
@@ -498,7 +498,7 @@ namespace ai
                 bot->GetMotionMaster()->MoveIdle();
                 bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 Movement::MoveSplineInit movement(*bot);
-                movement.MovebyPath(path);
+                movement.MovebyPath(path, Movement::PathOrigin::Navmesh, complete);
                 if (face) movement.SetFacing(face);
                 movement.SetWalk(backpedal);
                 if (backpedal)
@@ -1956,7 +1956,8 @@ namespace ai
                 auto const step = BossCarryStep(path);
                 if (!ai::pullback::PathAllowed(bot, step)) {trace("step-denied");return false;}
                 if (!ai::tankcarry::Launch(bot, step, tankTarget, MovementOwner::Seat,
-                    dungeonroute::StateOf(bot).bossCarry, threatSequence))
+                    dungeonroute::StateOf(bot).bossCarry, threatSequence, nullptr, true,
+                    Movement::PathOrigin::Navmesh, false))
                     return false;
             }
             else

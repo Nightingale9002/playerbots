@@ -24,7 +24,12 @@ def main():
     def extract(relative, signature):
         source = (module / relative).read_text(encoding='utf-8-sig')
         start = source.index(signature)
-        opening = source.index('{', start)
+        cursor = source.index('(', start) + 1
+        parameters = 1
+        while parameters:
+            parameters += (source[cursor] == '(') - (source[cursor] == ')')
+            cursor += 1
+        opening = source.index('{', cursor)
         depth, end = 1, opening + 1
         while depth:
             depth += (source[end] == '{') - (source[end] == '}')
@@ -42,6 +47,7 @@ def main():
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -50,9 +56,9 @@ def main():
 #include <string>
 #include <vector>
 using uint8=uint8_t;
-using ObjectGuid=int;
+struct ObjectGuid {int value=0;ObjectGuid(int v=0):value(v){}operator int()const{return value;}unsigned long long GetRawValue()const{return value;}};
 constexpr float IDLE_MOB_MARGIN=8.0f, HAZARD_MARGIN=2.0f;
-constexpr int DIST_CALC_NONE=0, PATHFIND_NOPATH=1, PATHFIND_INCOMPLETE=2, PATHFIND_SHORTCUT=4;
+constexpr int DIST_CALC_NONE=0, PATHFIND_NOPATH=1, PATHFIND_INCOMPLETE=2, PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16;
 constexpr int SPELL_AURA_MOD_ROOT=1, TYPEID_UNIT=1;
 struct Player;
 struct PlayerbotAI;
@@ -87,7 +93,8 @@ struct Unit {
     bool HasAuraType(int)const{return root;}
     bool IsInMap(Unit* unit)const{return map==unit->map&&instance==unit->instance;}
     bool IsWithinDist3d(float px,float py,float pz,float d)const{return GetDistance(px,py,pz,0)<d*d;}
-    float GetCombatReach()const{return reach;} int GetObjectGuid()const{return guid;}
+    float GetCombatReach()const{return reach;} ObjectGuid GetObjectGuid()const{return guid;}
+    unsigned GetGUIDLow()const{return guid;}unsigned GetInstanceId()const{return instance;}
     float GetAttackDistance(Player*)const{return aggro;}
     float GetDistance(float px,float py,float pz,int)const{return (px-x)*(px-x)+(py-y)*(py-y)+(pz-z)*(pz-z);}
     int GetEntry()const{return 1;} float GetOrientation()const{return 0;}
@@ -119,6 +126,7 @@ struct PlayerbotAI {
 bool preparationWait=false, hazardsSafe=true, terrainSafe=true, navigationSafe=true;
 int navigationType=0;
 namespace ai {
+namespace akilzon {bool GauntletBurstTarget(Player*,Unit*){return false;}bool GauntletTankAdvance(Player*){return false;}bool GauntletRangedPosition(Player*){return false;}bool GauntletPermitsPull(Player*,Unit*){return false;}}
 namespace dpsfsm {bool WaitingForPreparation(PlayerbotAI*,Unit*){return preparationWait;}}
 namespace targetadmission {bool AllowsAttack(Player*,Unit* unit){return unit->admitted;}}
 struct AttackAction {
@@ -152,8 +160,12 @@ struct PathFinder {
     PathFinder(Player* b):bot(b){}
     bool calculate(float x,float y,float z){path={{bot->x,bot->y,bot->z},{x,y,z}};return navigationSafe;}
     int getPathType(){return navigationType;} auto const& getPath(){return path;}
+    bool IsPathExecutable()const{return navigationSafe && !(navigationType&(PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return IsPathExecutable() && !(navigationType&PATHFIND_INCOMPLETE);}
 };
+namespace janalai {void* ActiveInstance(Player*){return nullptr;}bool FirewallPointSafe(Player*,float,float){return true;}template<class T>bool FirewallPathSafe(Player*,T const&){return true;}}
 struct {bool combatMoveSafetyEnabled=true;float combatMoveSafetyMargin=0;} sPlayerbotAIConfig;
+struct Log {template<class... Args>void outError(char const*,Args...){}} sLog;
 std::list<Unit*> nearby;
 namespace MaNGOS {
 template<class Check> struct UnitListSearcher {
@@ -184,7 +196,8 @@ State cachedState;
 Player* Owner(Player*){return nullptr;}
 State& OwnState(Player*){return cachedState;}
 bool NeedsAggroClearance(Unit* unit){return unit->clearance;}
-bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&){return hazardsSafe;}
+bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&,FailureDetails* =nullptr){return hazardsSafe;}
+bool CombatPositionDiagnosticDue(Player*,bool){return false;}
 ''']
     for signature in ['Point At(Unit* unit)', 'float Distance(Point a, Point b)',
                       'float ObstacleDistance(Point p, Obstacle const& obstacle)',
@@ -192,7 +205,7 @@ bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&){return hazardsSaf
                       'bool PermittedIdleHostile(Player* bot, Unit* unit)',
                       'Unit* AdmittedApproachTarget(Player* bot)',
                       'std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,',
-                      'bool PositionSafe(Player* bot, float x, float y, float z)',
+                      'bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)',
                       'bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,',
                       'bool PathAllowed(Player* bot, std::vector<Point> const& points)']:
         parts.append(extract('playerbot/PullbackSafety.cpp', signature))
@@ -213,6 +226,18 @@ bool FrontConeBlocks(Player*,Hazard const&,Unit*,float,float){return false;}
     parts.append(r'''
 }
 namespace partypos {
+using Point=ai::pullback::Point;
+struct CombatPositionDiagnostic {
+    enum Check {Range,Behind,Terrain,Los,Idle,Hazard,Move,Walk,DetourBudget,Navmesh,Endpoint};
+    unsigned rejected[11]={};Check first=Range;Point firstProbe,idleProbe,storedA,storedB,moveProbe;
+    bool idleObserved=false,storedObserved=false,moveObserved=false;
+    ai::pullback::FailureDetails obstacle;char const* moveFailure=nullptr;
+    bool Reject(Check c,float,float,float){++rejected[c];return false;}
+    void NoteIdle(float,float,float){}void NoteStored(float,float,float,float){}void NoteMove(float,float,float){}
+    void IdleObstacle(Player*,float,float,std::list<Unit*>const&){}
+    void StoredSegmentObstacle(Player*,float,float,float,float){}
+};
+
 auto ScanHostiles(Player*,float){return nearby;}
 float Dist2d(float x,float y,float a,float b){return std::hypot(x-a,y-b);}
 bool TerrainOK(Map*,float,float,float,float&z,bool){z=0;return terrainSafe;}
@@ -228,7 +253,9 @@ bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
 ''')
     party = 'playerbot/PartyPositionCoordinator.h'
     parts.append(extract(party, 'inline bool AdmitApproachTarget(Player* bot, Unit* target)'))
-    parts.append('bool FindCombatPositionAroundTarget(Player*,Unit*,float,float,float&,float&,float&,bool=false,bool=false,bool=false,bool=false,bool=false);')
+    source = (module / party).read_text(encoding='utf-8-sig')
+    forward = source.index('    inline bool FindCombatPositionAroundTarget(')
+    parts.append(source[forward:source.index(';', forward) + 1])
     parts.append(extract(party, 'inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,'))
     parts.append(extract(party, 'inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,\n        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,'))
     parts.append(r'''
@@ -304,7 +331,7 @@ int main(){
     hazardsSafe=false; check("dangerous point or route still blocks",!solve()&&!MoveAllowed(&bot,-4,0,0)); hazardsSafe=true;
     navigationSafe=false; check("failed navigation still blocks",!solve()&&!MoveAllowed(&bot,-4,0,0)); navigationSafe=true;
     navigationType=PATHFIND_NOPATH; check("no-path flag remains rejected",!MoveAllowed(&bot,-4,0,0));
-    navigationType=PATHFIND_INCOMPLETE; check("incomplete path remains rejected",!MoveAllowed(&bot,-4,0,0)); navigationType=0;
+    navigationType=PATHFIND_INCOMPLETE; check("ordinary approach accepts executable prefix",MoveAllowed(&bot,-4,0,0)); navigationType=0;
     navigationType=PATHFIND_SHORTCUT; check("shortcut path remains rejected for admitted approach",!MoveAllowed(&bot,-4,0,0)); navigationType=0;
     target.combat=true; check("engaged target still permits melee position",solve());
     std::cout<<"checks="<<checks<<"; production functions; controlled world/navigation/admission dependencies; not gameplay\n";

@@ -95,6 +95,8 @@ enum { UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOL
 namespace G3D {struct Vector3{float x,y,z;Vector3(float a,float b,float c):x(a),y(b),z(c){}};}
 namespace Movement {
 using PointsArray=std::vector<G3D::Vector3>;
+enum class PathOrigin {Unverified,Navmesh};
+static PathOrigin routeOrigin=PathOrigin::Unverified;static bool routeComplete=false;
 static int launches=0; static PointsArray route; static bool playerMovement=false;
 static bool facingSet=false,walking=true; static float facing=0,velocity=0;
 class MoveSplineInit
@@ -102,7 +104,8 @@ class MoveSplineInit
     Player&bot;
 public:
     explicit MoveSplineInit(Player& b):bot(b){playerMovement=false;facingSet=false;walking=true;velocity=0;}
-    void MovebyPath(PointsArray const&p){route=p;}void SetFacing(float value){facing=value;facingSet=true;}
+    void MovebyPath(PointsArray const&p,PathOrigin origin=PathOrigin::Unverified,bool complete=false)
+    {route=p;routeOrigin=origin;routeComplete=complete;}void SetFacing(float value){facing=value;facingSet=true;}
     void SetWalk(bool value){walking=value;}void SetVelocity(float value){velocity=value;}
     void SetPlayerMovement(){playerMovement=true;}
     bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;return true;}
@@ -239,6 +242,8 @@ int main()
         std::vector<ai::pullback::Point> const checked{{0,0,0},{0,1,0},{-3,1,0}};
         ai::tankcarry::State carry;
         check(ai::tankcarry::Launch(&bot,checked,nullptr,MovementOwner::ManualPull,carry,0),"checked carry with a bend launches");
+        check(Movement::routeOrigin==Movement::PathOrigin::Unverified&&!Movement::routeComplete,
+            "an arbitrary point array never invents navigation proof or completion");
         check(!Movement::playerMovement&&Movement::route.size()==checked.size(),"carry submits the complete polyline through ordinary spline dispatch");
         bool same=Movement::route.size()==checked.size();
         for(std::size_t i=0;same&&i<checked.size();++i)
@@ -384,6 +389,8 @@ int main()
     ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,false,false,&target);
 #endif
     check(Movement::launches==1&&ai::pullback::broad,"rescue during explicit carry uses the same admitted lateral route");
+    check(Movement::routeOrigin==Movement::PathOrigin::Navmesh&&!Movement::routeComplete,
+        "a short carry preserves generated navigation proof and unfinished destination status");
     reset();target.x=13;target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);start();old.victim=&friendPlayer;tick(false,false,false);
     check(!Movement::launches,"excluding remote destination never exempts original pack attacking another player");
     reset();start();target.x=2;target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);tick(false,false,false);

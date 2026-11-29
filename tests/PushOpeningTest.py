@@ -83,6 +83,7 @@ struct PullStrategy {
     bool IsPlayerPushTarget(Unit* t) const { return authorized && t==target && openingMode==OpeningMode::Push; }
     bool HasPendingManualPull() const { return pending && authorized; }
     bool IsBossOpening(Unit*) const { return closeBoss; } bool IsCloseBossPull() const { return closeBoss; }
+    bool UsesMeleeFallback(Unit*) const { return false; }
     std::string GetPullActionName() const { return pullActionName; } std::string GetPreActionName() const;
     int GetPullStartTime() const { return 7; } void ReportStatus(char const*) {}
 };
@@ -98,7 +99,7 @@ struct FailureDetails { char const* reason=nullptr; Point probe{}; };
 bool routeSafe=true, hazardSafe=true, idleBlocked=true, arenaSafe=true, targetPermitted=true;
 int navType=0, scans=0;
 bool emptyPath=false;
-bool MoveAllowed(Player*,float,float,float,std::vector<Point>* =nullptr,bool =false,Unit* =nullptr,FailureDetails* =nullptr);
+bool MoveAllowed(Player*,float,float,float,std::vector<Point>* =nullptr,bool =false,Unit* =nullptr,FailureDetails* =nullptr,bool* =nullptr);
 }
 namespace dpsfsm { bool requestReady=false; int requestCalls=0;
 bool CanRequestPreparedPull(PlayerbotAI*,Unit*) { ++requestCalls; return requestReady; } }
@@ -137,9 +138,11 @@ struct Log { template<class... T> void outError(T...) {} } sLog;
 struct Config { bool combatMoveSafetyEnabled=true; } sPlayerbotAIConfig;
 namespace G3D { using Vector3=ai::pullback::Point; }
 namespace Movement { using PointsArray=std::vector<G3D::Vector3>; }
-enum { PATHFIND_NOPATH=1, PATHFIND_INCOMPLETE=2, PATHFIND_SHORTCUT=4 };
+enum { PATHFIND_NOPATH=1, PATHFIND_INCOMPLETE=2, PATHFIND_SHORTCUT=4,PATHFIND_NOT_USING_PATH=8,PATHFIND_SHORT=16 };
 struct PathFinder {
     explicit PathFinder(Player*) {} bool calculate(float,float,float) { return ai::pullback::routeSafe; }
+    bool IsPathExecutable()const{return !(ai::pullback::navType&(PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return IsPathExecutable() && !(ai::pullback::navType&PATHFIND_INCOMPLETE);}
     int getPathType() const { return ai::pullback::navType; }
     Movement::PointsArray getPath() const { return ai::pullback::emptyPath ? Movement::PointsArray{} : Movement::PointsArray{{0,0,0},{10,0,0}}; }
 };
@@ -233,7 +236,9 @@ int main() {
     check("combat push still stops for failed navigation",!PushRoute(&bot,&target)); ai::pullback::routeSafe=true;
     ai::pullback::hazardSafe=false;
     check("combat push still stops for hazards",!PushRoute(&bot,&target)); ai::pullback::hazardSafe=true;
-    for(int type : {PATHFIND_NOPATH,PATHFIND_INCOMPLETE,PATHFIND_SHORTCUT}) {
+    ai::pullback::navType=PATHFIND_INCOMPLETE;
+    check("combat push admits the core's executable prefix",PushRoute(&bot,&target));
+    for(int type : {PATHFIND_NOPATH,PATHFIND_SHORTCUT,PATHFIND_NOT_USING_PATH,PATHFIND_SHORT}) {
         ai::pullback::navType=type; check("combat push rejects invalid path flags",!PushRoute(&bot,&target));
     }
     ai::pullback::navType=0; ai::pullback::emptyPath=true;

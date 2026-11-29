@@ -1177,8 +1177,10 @@ static void UpdateKargathTankPosition(PlayerbotAI* ai)
     }
 
     std::vector<ai::pullback::Point> checked;
-    if (bossarena::Inside(*bounds, x, y) && ai::pullback::MoveAllowed(bot, x, y, z, &checked))
-        ai::pullback::MoveFacingEnemy(bot, checked, boss);
+    bool complete = false;
+    if (bossarena::Inside(*bounds, x, y) && ai::pullback::MoveAllowed(bot, x, y, z, &checked,
+        false, nullptr, nullptr, &complete))
+        ai::pullback::MoveFacingEnemy(bot, checked, boss, false, Movement::PathOrigin::Navmesh, complete);
 }
 
 void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)

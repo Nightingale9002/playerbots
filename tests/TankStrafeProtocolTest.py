@@ -63,7 +63,9 @@ def main():
               '    auto trace = [](char const*) {};\n' + guard + flags + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
-    collision = extract(read('src/game/Movement/MovementCollision.h'), '    template<class SegmentCheck>')
+    collision_source = read('src/game/Movement/MovementCollision.h')
+    collision = '\n'.join(extract(collision_source, marker) for marker in (
+        '    template<class SegmentCheck, class CycleHandler>', '    template<class SegmentCheck>'))
     packet_source = read('src/game/Movement/packet_builder.cpp')
     generated = generated.replace('// INSERT_COLLISION', collision)
     generated = generated.replace('// INSERT_PACKETS', packet_source[packet_source.index('namespace Movement'):])

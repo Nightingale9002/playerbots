@@ -154,7 +154,7 @@ namespace ai::shareddamage
                 if ((candidate.back() - destination).squaredLength() <= 0.01f) continue;
                 PathFinder finder(member);
                 if (!finder.calculate(candidate.back(), destination)
-                    || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) { valid = false; break; }
+                    || !finder.IsPathExecutable() || !finder.IsPathComplete()) { valid = false; break; }
                 auto const& segment = finder.getPath();
                 if (segment.size() < 2 || (segment.back() - destination).squaredLength() > tolerance * tolerance)
                 { valid = false; break; }

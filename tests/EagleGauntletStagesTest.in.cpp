@@ -67,6 +67,7 @@ enum class MovementOwner { Mechanic };
 constexpr uint32 FORCED_MOVEMENT_RUN = 2; // MotionMaster.h -> ForcedMovement
 constexpr uint32 PATHFIND_NORMAL = 0x0001, PATHFIND_SHORTCUT = 0x0002;
 constexpr uint32 PATHFIND_INCOMPLETE = 0x0004, PATHFIND_NOPATH = 0x0008;
+constexpr uint32 PATHFIND_NOT_USING_PATH = 0x0010, PATHFIND_SHORT = 0x0020;
 namespace G3D
 {
     struct Vector3
@@ -356,6 +357,7 @@ namespace akilzon
 }
 namespace Movement
 {
+    enum class PathOrigin { Unverified, Navmesh };
     using PointsArray = std::vector<G3D::Vector3>;
 }
 namespace MaNGOS
@@ -409,7 +411,7 @@ namespace pullback
     Point requestedGoal;
     std::vector<Point> checkedRoute, checkedPrefix, facingPath;
     bool MoveAllowed(Player*, float, float, float, std::vector<Point>* = nullptr,
-        bool = false, Unit* = nullptr, FailureDetails* = nullptr);
+        bool = false, Unit* = nullptr, FailureDetails* = nullptr, bool* = nullptr);
     // The production hazard engine is an explicit boundary stub. Production
     // MoveAllowed must still propagate a failed hazard gate and clear its output.
     bool LiveHazardRouteSafe(Player*, Movement::PointsArray const&, FailureDetails* failure = nullptr)
@@ -426,6 +428,9 @@ struct PathFinder
     bool calculate(float x, float y, float z)
     { ++pullback::admissionCalls; pullback::requestedGoal = {x,y,z}; return pullback::admittedRoute; }
     uint32 getPathType() const { return pullback::navFlags; }
+    bool IsPathExecutable()const{return pullback::admittedRoute && !(pullback::navFlags &
+        (PATHFIND_NOPATH|PATHFIND_SHORTCUT|PATHFIND_NOT_USING_PATH|PATHFIND_SHORT));}
+    bool IsPathComplete()const{return IsPathExecutable() && !(pullback::navFlags & PATHFIND_INCOMPLETE);}
     Movement::PointsArray getPath() const
     {
         Movement::PointsArray path;
@@ -436,12 +441,19 @@ struct PathFinder
         return path;
     }
 };
+namespace janalai
+{
+    void* ActiveInstance(Player*) { return nullptr; }
+    bool FirewallPointSafe(Player*,float,float) { return true; }
+    template<class Points> bool FirewallPathSafe(Player*,Points const&) { return true; }
+}
 namespace pullback
 {
     // INSERT_OBSTACLES
     bool PathAllowed(Player*, std::vector<Point> const& path)
     { ++pathCalls; checkedPrefix = path; return admittedPrefix; }
-    void MoveFacingEnemy(Player* bot, std::vector<Point> const& path, Unit* enemy, bool lateral)
+    void MoveFacingEnemy(Player* bot, std::vector<Point> const& path, Unit* enemy, bool lateral,
+        Movement::PathOrigin = Movement::PathOrigin::Unverified, bool = false)
     {
         ++facingCalls; facingPath = path; facingTarget = enemy; facingLateral = lateral;
         if (!path.empty()) bot->movespline->destination = {path.back().x,path.back().y,path.back().z};
@@ -475,6 +487,9 @@ namespace ai
 }
 namespace encounterposition
 {
+    struct FixedBossPoint {};
+    bool MechanicFixedBossPoint(Player*,partypos::Slot const&,FixedBossPoint&) { return false; }
+    void DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const&,MovementOwner,uint32&,uint32&) {}
     bool SlotMayInterruptCast(PlayerbotAI* ai) { return ai->interruptAllowed; }
     void InterruptSlotCast(PlayerbotAI* ai, Player* bot) { ++ai->interrupts; bot->casting = false; }
     namespace mechanics
@@ -499,7 +514,7 @@ namespace encounterposition
 static bool ExecuteMechanic(Player* bot, PlayerbotAI* ai, partypos::Slot slot, bool storm = false)
 {
     using namespace encounterposition::mechanics;
-    bool const mechanic = true, murmur = false, traceStorm = false;
+    bool const mechanic = true, murmur = false, traceStorm = false, sampleSlot = false;
     MovementOwner const owner = MovementOwner::Mechanic;
     auto trace = [](char const*) {};
     // INSERT_EXECUTE_FLOOR_GUARD
@@ -966,11 +981,11 @@ static void RealRouteSafety()
     pullback::checkedRoute.clear(); pullback::emptyPath=true; checked={{999,999,999}};
     Expect(!GauntletRouteAllowed(&w.ranged,slot,&checked) && checked.empty(), "empty checked navigation never authorizes movement");
     pullback::emptyPath=false;
-    for (uint32 flags : {PATHFIND_NOPATH,PATHFIND_INCOMPLETE,PATHFIND_SHORTCUT})
+    for (uint32 flags : {PATHFIND_NOPATH,PATHFIND_SHORTCUT,PATHFIND_NOT_USING_PATH,PATHFIND_SHORT})
     {
         pullback::navFlags=flags; checked={{999,999,999}};
         Expect(!GauntletRouteAllowed(&w.ranged,slot,&checked,&failure) && checked.empty()
-            && failure.reason && std::strcmp(failure.reason,"navmesh")==0, "ranged rejects failed incomplete and shortcut navigation");
+            && failure.reason && std::strcmp(failure.reason,"navmesh")==0, "ranged rejects failed and unproven shortcut navigation");
     }
     pullback::navFlags=PATHFIND_NORMAL; pullback::admittedRoute=false;
     Expect(!GauntletRouteAllowed(&w.ranged,slot), "failed navigation calculation cannot produce a side route");

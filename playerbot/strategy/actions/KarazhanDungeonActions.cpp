@@ -213,8 +213,7 @@ namespace
     {
         PathFinder finder(bot);
         if (!finder.calculate(from, to)
-            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT
-                | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT))) return false;
+            || !finder.IsPathExecutable() || !finder.IsPathComplete()) return false;
         auto const& path = finder.getPath();
         if (path.size() < 2 || (path.front()-from).length() > 0.5f || (path.back()-to).length() > 0.5f)
             return false;
@@ -240,7 +239,7 @@ namespace
         for (size_t i = 1; i < path.size(); ++i)
         {
             if (!castavoid::SegmentSafe(bot, route.back(), path[i])) return false;
-            if ((route.back()-path[i]).length() > 0.01f) route.push_back(path[i]);
+            if ((route.back()-path[i]).squaredLength() > 0.0f) route.push_back(path[i]);
         }
         return true;
     }
@@ -296,6 +295,7 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
     G3D::Vector3 const origin(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     float const speed = bot->GetSpeed(MOVE_RUN);
     Movement::PointsArray best;
+    Movement::PathOrigin bestOrigin = Movement::PathOrigin::Unverified;
     float bestScore = -std::numeric_limits<float>::infinity();
     int direction = samePull ? state.direction : 0;
     // Find both directions in this tick instead of spending two failed ticks
@@ -318,6 +318,7 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
         for (unsigned entry = 0; entry < TrackPoints; ++entry)
         {
             Movement::PointsArray route;
+            Movement::PathOrigin routeOrigin = Movement::PathOrigin::Navmesh;
             if (!AppendKiteSegment(bot, origin, legs[entry].front(), route, true)) continue;
             float const entryLength = KiteLength(route);
             float length = entryLength;
@@ -333,6 +334,10 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
                 if (std::hypot(route.back().x-leg.front().x, route.back().y-leg.front().y) > 0.01f
                     || !castavoid::SegmentSafe(bot, route.back(), leg[1]))
                 { joined = false; break; }
+                // A tolerated projection seam changes the next generated segment.
+                // Preserve raw-path collision admission for that assembled route.
+                if ((route.back()-leg.front()).squaredLength() > 0.0f)
+                    routeOrigin = Movement::PathOrigin::Unverified;
                 route.insert(route.end(), leg.begin()+1, leg.end());
                 length += KiteLength(leg);
                 index = (index+sign+int(TrackPoints)) % int(TrackPoints);
@@ -345,6 +350,7 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
             {
                 bestScore = score;
                 best = std::move(route);
+                bestOrigin = routeOrigin;
                 state.direction = sign;
             }
         }
@@ -372,7 +378,7 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
     }
     bot->InterruptNonMeleeSpells(false);
     Movement::MoveSplineInit movement(*bot);
-    movement.MovebyPath(best);
+    movement.MovebyPath(best, bestOrigin, true);
     movement.SetWalk(false);
     if (!movement.Launch()) return true;
     motion.AdoptBotSpline();

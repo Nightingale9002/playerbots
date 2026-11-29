@@ -115,7 +115,8 @@ namespace ai::tankcarry
     // checkedPath is the caller's already admitted route, possibly ShortPrefix(route).
     // Do not re-route or repeat idle-add admission here: push and boss callers own that policy.
     inline bool Launch(Player* bot, std::vector<ai::pullback::Point> const& checkedPath, Unit* preferred,
-        MovementOwner owner, State& state, uint32 threatSequence, Unit* approaching = nullptr, bool requireThreatLead = true)
+        MovementOwner owner, State& state, uint32 threatSequence, Unit* approaching = nullptr, bool requireThreatLead = true,
+        Movement::PathOrigin origin = Movement::PathOrigin::Unverified, bool complete = false)
     {
         Progress const progress = Poll(bot, state, owner, threatSequence, approaching, requireThreatLead);
         if (progress == Progress::Moving) return true;
@@ -159,7 +160,7 @@ namespace ai::tankcarry
         motion.MoveIdle();
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(route);
+        movement.MovebyPath(route, origin, complete);
         movement.SetFacing(facing.orientation);
         // Observers need the admitted polyline, including its bends. Player
         // direction packets would quantize it and extrapolate between corrections.
