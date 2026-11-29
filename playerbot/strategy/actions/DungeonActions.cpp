@@ -75,21 +75,51 @@ namespace
     }
 
     bool EscapePathSafe(Player* bot, Movement::PointsArray const& path,
-        std::list<HazardPosition> const& hazards)
+        std::list<HazardPosition> const& hazards, std::map<std::string, std::pair<uint32, std::string>>* failures = nullptr)
     {
-        if (path.size() < 2) return false;
+        // Diagnostic output is optional: preserve every existing admission predicate.
+        auto reject = [&](char const* reason, size_t segment = 0, uint32 spell = 0,
+            uint32 remaining = 0, float value = 0.0f, uint32 source = 0)
+        {
+            if (failures)
+            {
+                auto& failure = (*failures)[reason];
+                ++failure.first;
+                if (failure.second.empty())
+                {
+                    float length = 0.0f;
+                    for (size_t i = 1; i < path.size(); ++i) length += (path[i] - path[i - 1]).length();
+                    failure.second = "segment=" + std::to_string(segment) + " spell=" + std::to_string(spell)
+                        + " sourceLow=" + std::to_string(source) + " remaining=" + std::to_string(remaining) + " length=" + std::to_string(length)
+                        + " eta=" + std::to_string(EscapeTravelTime(bot, length)) + " value=" + std::to_string(value);
+                    if (!path.empty())
+                    {
+                        auto position = [](G3D::Vector3 const& p)
+                        { return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z); };
+                        size_t const a = std::min(segment, path.size() - 1);
+                        size_t const b = std::min(a + 1, path.size() - 1);
+                        failure.second += " from=" + position(path[a]) + " to=" + position(path[b])
+                            + " end=" + position(path.back());
+                    }
+                }
+            }
+            return false;
+        };
+
+        if (path.size() < 2) return reject("points");
         float length = 0.0f;
         for (size_t i = 1; i < path.size(); ++i)
             length += (path[i] - path[i - 1]).length();
         if (!std::isfinite(length) || length > hazard::MaxEscapeRange)
-            return false;
+            return reject("length");
         G3D::Vector3 const& end = path.back();
         for (HazardPosition const& hazard : hazards)
         {
             if (hazard.first.getMapId() != bot->GetMapId()) continue;
             if (!hazard::Dodges(bot, hazard.info)) continue;
             if (hazard::HazardBlocks(bot, hazard.info, end.x, end.y, end.z))
-                return false;
+                return reject("endpoint-hazard", path.size() - 1, hazard.info.spell,
+                    failures ? PendingExplosionRemaining(bot, hazard) : 0, hazard::Reach(hazard.info), hazard.info.source.GetCounter());
         }
 
         for (size_t i = 1; i < path.size(); ++i)
@@ -103,7 +133,8 @@ namespace
                 if (EscapeBeforeExplosion(bot, hazard, length)) continue;
                 if (!pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
                         hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
-                    return false;
+                    return reject("segment-hazard", i - 1, hazard.info.spell,
+                        failures ? PendingExplosionRemaining(bot, hazard) : 0, hazard::Reach(hazard.info), hazard.info.source.GetCounter());
             }
 
             // Check both feet and body: head-height LOS alone can pass over a
@@ -111,7 +142,7 @@ namespace
             // not merely have some ground within TerrainOK's three-yard band.
             for (float height : { 0.5f, bot->GetCollisionHeight() })
                 if (!bot->GetMap()->IsInLineOfSight(a.x, a.y, a.z + height, b.x, b.y, b.z + height, false))
-                    return false;
+                    return reject("segment-los", i - 1, 0, 0, height);
             uint32 const steps = std::max(1u, uint32(std::ceil((b - a).length() / 0.5f)));
             for (uint32 step = 0; step <= steps; ++step)
             {
@@ -120,12 +151,12 @@ namespace
                 float ground;
                 if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, ground)
                     || fabsf(ground - point.z) > 0.75f)
-                    return false;
+                    return reject("segment-terrain", i - 1);
             }
         }
         std::vector<ai::pullback::Point> addPath;
         for (auto const& point : path) addPath.push_back({point.x, point.y, point.z});
-        return ai::pullback::PathAllowed(bot, addPath);
+        return ai::pullback::PathAllowed(bot, addPath) || reject("pullback");
     }
 
     Movement::PointsArray RemainingEscapePath(Player* bot)
@@ -216,6 +247,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
             const float maxEscapeDistance = std::min(hazard::MaxEscapeRange, hazardRadius * 2.0f + 3.0f);
             bool const traceEscape = sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
                 && bot->GetMapId() == 568;
+            std::map<std::string, std::pair<uint32, std::string>> pathFailures;
             enum EscapeGate
             {
                 Terrain, Wall, EndHazard, Route, Walkable, NavCalc, NavType,
@@ -256,6 +288,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     passed[WallPath], rejected[WallPath], passed[FsmCastMove], rejected[FsmCastMove],
                     passed[CanMove], rejected[CanMove], passed[Transport], rejected[Transport], passed[MovePath], rejected[MovePath]);
                 uint32 index = 0;
+                for (auto const& failure : pathFailures)
+                    sLog.outError("[ESCAPE-PATH-FAIL] tick=%u guid=%u reason=%s rejected=%u sample={%s}",
+                        now, bot->GetGUIDLow(), failure.first.c_str(), failure.second.first, failure.second.second.c_str());
                 for (HazardPosition const& value : hazards)
                     sLog.outError("[ESCAPE-HAZARD] tick=%u guid=%u index=%u source=" UI64FMTD " sourceLow=%u spell=%u kind=%u map=%u center=%.3f,%.3f,%.3f radius=%.3f reach=%.3f blocks=%u explosionRemaining=%u",
                         now, bot->GetGUIDLow(), index++, value.info.source.GetRawValue(), value.info.source.GetCounter(),
@@ -310,7 +345,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                             if (!path.empty()) path.front() = origin.getVector3();
                             if (gate(PathSize, path.size() >= 2)
                                 && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
-                                && gate(PathHazard, EscapePathSafe(bot, path, hazards))
+                                && gate(PathHazard, EscapePathSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr))
                                 && gate(WallPath, !wallBoss || PathFollowsWall(wallBoss, path)))
                             {
                                 if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
@@ -334,7 +369,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 }
                                 // Navigation and candidate search consume warning
                                 // time. Revalidate against the live deadline.
-                                if (!gate(PathHazard, EscapePathSafe(bot, path, hazards)))
+                                if (!gate(PathHazard, EscapePathSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                                 {
                                     angle += angleIncrement;
                                     continue;

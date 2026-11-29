@@ -78,8 +78,31 @@ namespace simmechanic
                         uint32(victim && victim->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)), uint32(victim && victim->HasAura(25771)));
                     break;
                 }
-                case ai::janalai::HatcherRight: ++right; break;
-                case ai::janalai::HatcherLeft: ++left; break;
+                case ai::janalai::HatcherRight:
+                case ai::janalai::HatcherLeft:
+                {
+                    if (actor->GetEntry() == ai::janalai::HatcherRight) ++right; else ++left;
+                    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* member = ref->getSource();
+                        if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                        PlayerbotAI* ai = member->GetPlayerbotAI();
+                        if (!ai) continue;
+                        Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        if (!cast) cast = member->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                        ObjectGuid const current = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get();
+                        sLog.outError("[JANALAI-HATCHER] tick=%u guid=%u inst=%u hatcher=%u entry=%u hp=%u keep=%u xyz=%.3f,%.3f,%.3f botxyz=%.3f,%.3f,%.3f centerDistance=%.3f los=%u meleeReach=%u canAttack=%u victim=%u current=%u cast=%u castTarget=%u",
+                            tick, member->GetGUIDLow(), member->GetInstanceId(), actor->GetGUIDLow(), actor->GetEntry(),
+                            actor->GetHealth(), uint32(instance->GetJanalaiHatcherToKeep() == actor->GetObjectGuid()),
+                            actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ(),
+                            member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(),
+                            std::sqrt(member->GetDistance(actor, true, DIST_CALC_NONE)), uint32(member->IsWithinLOSInMap(actor, true)),
+                            uint32(member->CanReachWithMeleeAttack(actor)), uint32(member->CanAttack(actor)),
+                            member->GetVictim() ? member->GetVictim()->GetGUIDLow() : 0, current.GetCounter(),
+                            cast ? cast->m_spellInfo->Id : 0, cast ? cast->m_targets.getUnitTargetGuid().GetCounter() : 0);
+                    }
+                    break;
+                }
                 case 23920:
                     ++bombs;
                     if (actor->HasAura(42629)) ++marked;
@@ -88,14 +111,15 @@ namespace simmechanic
         }
         Spell* cast = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cast) cast = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        sLog.outError("[JANALAI-SCENE] tick=%u leader=%u map=568 inst=%u encounter=%u boss=%u dbguid=%u alive=%u hp=%u maxhp=%u combat=%u x=%.3f y=%.3f z=%.3f bossCast=%u bombChannel=%u enraged=%u berserk=%u hatchedLeft=%u hatchedRight=%u keepHatcher=%u hatchlings=%u hatchersRight=%u hatchersLeft=%u bombs=%u markedBombs=%u mainTank=%u paladin=%u",
+        sLog.outError("[JANALAI-SCENE] tick=%u leader=%u map=568 inst=%u encounter=%u boss=%u dbguid=%u alive=%u hp=%u maxhp=%u combat=%u x=%.3f y=%.3f z=%.3f bossCast=%u bombChannel=%u enraged=%u berserk=%u hatchedLeft=%u hatchedRight=%u keepHatcher=%u hatchlings=%u hatchersRight=%u hatchersLeft=%u bombs=%u markedBombs=%u mainTank=%u paladin=%u orientation=%.6f castTarget=%u",
             tick, bot->GetGUIDLow(), bot->GetInstanceId(), instance->GetData(TYPE_JANALAI), boss->GetGUIDLow(), boss->GetDbGuid(),
             uint32(boss->IsAlive()), boss->GetHealth(), boss->GetMaxHealth(), uint32(boss->IsInCombat()),
             boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), cast ? cast->m_spellInfo->Id : 0,
             uint32(boss->HasAura(42621)), uint32(boss->HasAura(44779)), uint32(boss->HasAura(47008)),
             uint32(instance->GetJanalaiHatchedEggs(true)), uint32(instance->GetJanalaiHatchedEggs(false)),
             instance->GetJanalaiHatcherToKeep().GetCounter(), hatchlings, right, left, bombs, marked,
-            tanks.main ? tanks.main->GetGUIDLow() : 0, paladin ? paladin->GetGUIDLow() : 0);
+            tanks.main ? tanks.main->GetGUIDLow() : 0, paladin ? paladin->GetGUIDLow() : 0,
+            boss->GetOrientation(), cast ? cast->m_targets.getUnitTargetGuid().GetCounter() : 0);
     }
 
     inline void Snapshot(Player* bot)
