@@ -52,14 +52,18 @@ def main():
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline WarlockPhase WarlockWork(',
         '    inline bool PickupPoint(',
+        '    inline bool AtPickupPoint(',
         '    inline bool UnslowedHatchling(',
         '    inline bool HeldBy(',
         '    inline bool DamageTargetCollected(',
         '    inline Player* HatchlingProtectionTarget(',
     ))
     damage_code = '\n\n'.join(definition(dps, marker) for marker in (
+        '    static void ResetJanalaiAoeEntries(',
+        '    static bool JanalaiAoeReady(',
         '    static bool JanalaiDamageReady(',
         '    static bool JanalaiSeedPreferred(',
+        '    static Creature* JanalaiSeedTarget(',
         '    bool DungeonFrostNovaAllowed(',
         '    bool CanStartDamageArea(Player* bot, SpellEntry const* spell, float x, float y, float z)',
     ))
@@ -84,6 +88,18 @@ def main():
         body = definition(dps, marker)
         require(name + '_uses_helper_once', body.count('JanalaiDamageReady(') == 1)
         require(name + '_no_old_collection_bypass', 'janalai::DamageTargetCollected(' not in body)
+    for name, marker in sites:
+        require(name + '_uses_entry_gate', '!JanalaiAoeReady(' in extract(dps, marker))
+    require('collector_observes_entries_before_cast_state',
+            extract(dps, '    bool PalConsecrate(').index('JanalaiAoeReady(') <
+            extract(dps, '    bool PalConsecrate(').index('if (s.casting)'))
+    require('retry_reset_is_connected_to_frame',
+            'ResetJanalaiAoeEntries(ai->GetBot(), m);' in extract(dps, '    void BeginFrame('))
+    aoe_layer = extract(dps, '    static bool TryThreatAllowedAoe(')
+    require('aoe_centers_prefer_actual_health',
+            'return a.target->GetHealth() > b.target->GetHealth();' in aoe_layer)
+    require('aoe_health_precedes_coverage', aoe_layer.index('if (a.target->GetHealth()') <
+            aoe_layer.index('if (a.aoe30 != b.aoe30)'))
     area = extract(dps, '    bool FsmAreaCanAffect(')
     require('damage_gate_keeps_control_and_defensive_exemptions',
             re.search(r'if\s*\(damage\s*&&\s*!defensive\s*&&\s*enemy == primary\s*&&\s*!JanalaiDamageReady\(', area))
@@ -184,7 +200,7 @@ def main():
     template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     generated = template.replace('// @TACTICS@', tactic_code).replace('// @DAMAGE@', damage_code).replace('// @SLOWS@', slow_code)
     summary = {
-        'scope': 'verbatim admission/seed-priority/protection/slow helpers with explicit world and native-cast stubs',
+        'scope': 'verbatim entry gate, remaining-health seed selector, admission/protection/slow helpers with explicit world and native-cast stubs',
         'source_sha256': source_sha256,
         'test_sha256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                         for path in (Path(__file__), Path(__file__).with_suffix('.in.cpp'))},
@@ -192,7 +208,7 @@ def main():
         'static_checks': static_checks,
         'limits': [
             'Tank assignment and ignore-mode DB lookup are fixtures; real TargetRulePolicy is included.',
-            'Full area/seed threat, focus and ordinary flee branches are statically checked, not executed.',
+            'Full area/seed threat, focus and ordinary flee branches are statically checked, not executed; seed selector uses an explicit threat-acceptance stub.',
             'Shared CanFinishWithinTankThreat/DamageThreat implementations and database ignore rows are outside this fixture.',
             'Core CheckCast, LOS/range, mana/CD/GCD, interruptibility and movement budgets are not simulated.',
             'BoP availability/effect, real bomb timing, target selection scheduling and live survival remain game-test work.',

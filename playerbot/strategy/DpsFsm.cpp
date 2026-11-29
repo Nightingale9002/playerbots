@@ -424,6 +424,8 @@ namespace
         //   dot*           —— "目标预期存活"的采样（同一目标的血量斜率，见 WarlockDotLifetimeSec）。
         uint32 lastWarlockLog = 0;
         uint32 lastCastId = 0;
+        uint32 janalaiAoeInstance = 0, janalaiAoeWave = 0;
+        std::set<ObjectGuid> janalaiAoeEntered;
         uint32 engagedAt = 0;
         bool shatterUsed = false;
         // Only a successful FSM cast creates a recovery obligation. Never cancel
@@ -3061,6 +3063,46 @@ namespace
         return false;
     }
 
+    static void ResetJanalaiAoeEntries(Player* bot, BotMem* m)
+    {
+        if (!bot->IsInCombat())
+        {
+            m->janalaiAoeInstance = m->janalaiAoeWave = 0;
+            m->janalaiAoeEntered.clear();
+        }
+    }
+
+    static bool JanalaiAoeReady(Player* bot)
+    {
+        auto* instance = janalai::ActiveInstance(bot);
+        if (!instance) return true;
+        auto const tanks = janalai::AssignTanks(bot);
+        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        if (!collector) return PlayerbotAI::IsTank(bot);
+        BotMem* m = Mem(collector->GetGUIDLow());
+        uint32 const wave = instance->GetJanalaiHatcherWaves();
+        if (m->janalaiAoeInstance != bot->GetInstanceId() || m->janalaiAoeWave != wave)
+        {
+            m->janalaiAoeInstance = bot->GetInstanceId();
+            m->janalaiAoeWave = wave;
+            m->janalaiAoeEntered.clear();
+        }
+        // Count each hatchling once on entering the collector's Consecration
+        // range. Deaths, later movement and temporary aggro loss cannot reclose it.
+        float const radius = float(TP(m, "pal_cons_radius", 8.0));
+        for (Creature* add : janalai::Hatchlings(bot))
+            if (collector->IsWithinDistInMap(add, radius)
+                && m->janalaiAoeEntered.insert(add->GetObjectGuid()).second
+                && PlayerbotAI::PullAdmissionTraceEnabled())
+                sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
+                    WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
+                    add->GetGUIDLow(), uint32(m->janalaiAoeEntered.size()),
+                    uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0))));
+        // The collector keeps casting from the first add; only damage AOE waits.
+        return PlayerbotAI::IsTank(bot) || m->janalaiAoeEntered.size()
+            >= uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0)));
+    }
+
     static bool JanalaiDamageReady(Player* bot, Unit* target)
     {
         // The shared ignore-threat flag also exempts the encounter's collection
@@ -3125,6 +3167,8 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
+                if (damage && !defensive && enemy->GetEntry() == NPC_HATCHLING
+                    && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
@@ -8982,6 +9026,8 @@ namespace ai
         if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
             { return unit != primary && (partypos::EngagedByParty(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }))
             return false;
+        if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
+            { return victim->GetEntry() == NPC_HATCHLING; }) && !JanalaiAoeReady(s.bot)) return false;
         unsigned passed = 0;
         for (Unit* victim : blast)
         {
@@ -9030,7 +9076,8 @@ namespace ai
     static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return nullptr;
+        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)
+            || !JanalaiAoeReady(bot)) return nullptr;
         auto const tanks = janalai::AssignTanks(bot);
         Player* collector = tanks.adds ? tanks.adds : tanks.main;
         if (!collector) return nullptr;
@@ -17019,6 +17066,7 @@ namespace ai
     // checks GCD, cooldown, mana and the complete damage footprint.
     bool PalConsecrate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        (void)JanalaiAoeReady(s.bot);
         if (s.casting) return false;
         bool const collecting = janalai::CollectingHatchlings(s.bot);
         if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
@@ -21922,6 +21970,7 @@ namespace ai
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         if (dragonhawks)
         {
+            if (!JanalaiAoeReady(s.bot)) return false;
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
                 || s.casting || s.gcd) return false;
             if (s.target && janalai::IsHatcher(s.target)) return false;
@@ -22028,6 +22077,8 @@ namespace ai
         }
         std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
         {
+            if (a.target->GetHealth() != b.target->GetHealth())
+                return a.target->GetHealth() > b.target->GetHealth();
             if (a.aoe30 != b.aoe30) return a.aoe30 > b.aoe30;
             return a.target->GetObjectGuid() < b.target->GetObjectGuid();
         });
@@ -25006,6 +25057,7 @@ namespace ai
     void BeginFrame(PlayerbotAI* ai)
     {
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        ResetJanalaiAoeEntries(ai->GetBot(), m);
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;

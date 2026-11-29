@@ -191,6 +191,8 @@ bool CollectingHatchlings(Player*){return false;}
 bool CollectorBossTarget(Player*,Unit*){return false;}
 std::vector<Creature*> Hatchlings(Player*){return {};}
 }
+// Entry collection is exercised by JanalaiAoeProtectionTest; inactive here.
+bool JanalaiAoeReady(Player*){return true;}
 bool PalBeginBossRecovery(PlayerbotAI*,BotMem*,Snapshot&,Unit*){return false;}
 bool gConsecration=false, gEmergency=false;uint32 gEmergencyCalls=0;
 std::vector<Unit*> gNearby;bool gConsecGcd=false,gConsecReady=true;
