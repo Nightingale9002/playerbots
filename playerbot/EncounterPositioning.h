@@ -1447,7 +1447,12 @@ namespace ai
                 if (boss->GetEntry() == NPC_MALACRASS)
                 {
                     float x, y, z;
-                    return malacrass::Position(bot, x, y, z) && ZulAmanGround(bot, boss, x, y, z, out);
+                    if (!malacrass::Position(bot, x, y, z)) return false;
+                    // Preparation can reach the room around a wall. Resolve the
+                    // destination floor independently of the boss spawn height;
+                    // native movement still validates the complete route.
+                    bot->UpdateGroundPositionZ(x, y, z);
+                    return ZulAmanGround(bot, boss, x, y, z, out, boss->IsInCombat());
                 }
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);

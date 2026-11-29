@@ -23486,9 +23486,9 @@ namespace ai
 
         if (!bot->IsInCombat() && !PartyInCombat(bot, false) && malacrass::Current(bot).active)
         {
-            // The tank and raid use the same existing seat executor during
-            // preparation; native instant buffs may accompany that movement.
-            bool const moving = TickPosition(ai, m, PositionPhase::Seat).consumesTick;
+            // Preparation uses the encounter mechanic slot provider, just as
+            // combat does; native instant buffs may accompany that movement.
+            bool const moving = TickPosition(ai, m, PositionPhase::Mechanic).consumesTick;
             bool const preparing = TryMalacrassPreparation(ai, m);
             if (moving || preparing)
             {

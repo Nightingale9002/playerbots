@@ -52,6 +52,7 @@ def main():
         ('    inline bool IsPackCaster(', False),
         ('    struct Tanks', True),
         ('    inline Tanks AssignTanks(', False),
+        ('    inline bool CollectorAwaitingHatchlings(', False),
         ('    inline bool CollectorRecovering(', False),
     ))
     positioning = '\n\n'.join(body('EncounterPositioning', marker) for marker in (

@@ -51,6 +51,7 @@ namespace env {
     bool reaction = false, enterArena = false, allow = true, allowReaction = true;
     bool autonomousReaction = false, finishOwned = false;
     bool bossAction = false, bossEventGate = true, playerPull = false, collector = false, rescue = false;
+    bool collectorWaiting = false;
     bool protection = false, fearProtection = false, groundingProtection = false, bossInside = false;
     bool bossMovement = false;
     bool malacrassActive = false, assignedControl = false, malacrassDefense = false, delrissaControl = false;
@@ -66,7 +67,7 @@ struct WorldTimer {
     static uint32 getMSTimeDiff(uint32 from, uint32 to) { return to - from; }
 };
 struct World { uint32 GetAverageDiff() const { return 20; } } sWorld;
-struct Config { uint32 reactDelay = 50; } sPlayerbotAIConfig;
+struct Config { uint32 reactDelay = 50; bool simMode = false; } sPlayerbotAIConfig;
 struct Log { template<class... Args> void outError(char const*, Args...) {} } sLog;
 std::atomic<uint32> s_lastCombatMs{0};
 struct Map { bool IsDungeon() const { return true; } } dungeon;
@@ -109,6 +110,7 @@ struct Creature : Unit { int GetEntry() const { return NPC_JANALAI; } } boss;
 struct instance_zulaman {} instance;
 struct ReactionEngine {
     bool PrepareBossPriority(uint32 elapsed) { note("event-clock"); return env::bossEventGate; }
+    bool CancelReaction(char const*) { return false; }
 } reactionEngine;
 struct PlayerbotAI {
     ReactionEngine* reactionEngine = &::reactionEngine;
@@ -183,6 +185,8 @@ namespace meleeescape { bool Tick(PlayerbotAI*, int&) { note("escape"); return e
 namespace pullback { bool Tick(PlayerbotAI*) { note("pullback"); return env::pullback; } }
 namespace janalai {
 bool CollectorRecovering(Player*) { return env::collector; }
+bool CollectorAwaitingHatchlings(Player*) { return env::collectorWaiting; }
+bool IsHatcher(Unit*) { return false; }
 instance_zulaman* ActiveInstance(Player*) { return env::janalai ? &instance : nullptr; }
 int Hatchlings(Player*) { return 0; }
 bool TryPickup(PlayerbotAI*, instance_zulaman*, int) { note("pickup"); return env::pickup; }
@@ -195,6 +199,9 @@ bool RecoverBoss(PlayerbotAI*, Creature*) { note("recover-boss"); return env::re
 }
 namespace dpsfsm {
 void Update(PlayerbotAI*, uint32, bool);
+void ResetJanalaiAoeEntries(Player*, BotMem*) {}
+bool JanalaiHatcherDuty(Player*) { return false; }
+bool TickEncounterAddPriority(PlayerbotAI*) { return false; }
 bool TickTankMovingInstants(PlayerbotAI*) {
     note("tank-instants"); if (env::instant) memory.castThisTick = true; return env::instant;
 }
@@ -274,6 +281,7 @@ void reset(PlayerbotAI& ai, char const* title) {
     env::reaction = env::enterArena = env::preparationCast = env::autoAttack = false;
     env::autonomousReaction = env::finishOwned = false;
     env::bossAction = env::playerPull = env::collector = env::rescue = false;
+    env::collectorWaiting = false;
     env::protection = env::fearProtection = env::groundingProtection = env::bossInside = false;
     env::bossEventGate = true; env::mechanic = {}; env::bossMovement = false;
     env::malacrassActive = env::assignedControl = env::malacrassDefense = env::delrissaControl = false;
@@ -387,10 +395,13 @@ int main() {
     check(!count("boss-action") && count("reaction") == 1 && !count("double-event-clock"), "event facility retains ownership and elapsed is not doubled");
     for (int gate = 0; gate != 4; ++gate) {
         reset(ai, "Boss exclusive gates"); ai.bot.combat = true; env::bossAction = true;
-        env::playerPull = gate == 0; env::collector = gate == 1; env::rescue = gate == 2;
+        env::playerPull = gate == 0; env::collectorWaiting = gate == 1; env::rescue = gate == 2;
         if (gate == 3) env::mechanic.ownsPosition = true;
-        update(ai); check(!count("boss-action"), "manual pull, collector, rescue and exclusive mechanic block Boss");
+        update(ai); check(!count("boss-action"), "manual pull, waiting collector, rescue and exclusive mechanic block Boss");
     }
+    reset(ai, "recovering collector permits support"); ai.bot.combat = true;
+    env::bossAction = env::collector = true; update(ai);
+    check(count("boss-action") == 1, "recovering collector does not suppress Boss support outside the hatchling wait");
     reset(ai, "Boss mechanic moving hold"); ai.bot.combat = true; env::bossAction = true; env::mechanic.consumesTick = true; update(ai);
     check(!count("boss-action") && memory.holdThisTick && !count("autonomous-reaction"), "mechanic movement consumes once before Boss");
     reset(ai, "Boss stationary mechanic support"); ai.bot.combat = true; env::bossAction = true;
