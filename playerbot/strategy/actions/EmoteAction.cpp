@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "EmoteAction.h"
 #include "playerbot/PlayerbotTextMgr.h"
+#include <mutex>
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -13,7 +14,8 @@ char *strstri(const char *haystack, const char *needle);
 
 EmoteActionBase::EmoteActionBase(PlayerbotAI* ai, std::string name) : Action(ai, name)
 {
-    if (emotes.empty()) InitEmotes();
+    static std::once_flag initialized;
+    std::call_once(initialized, [this]() { InitEmotes(); });
 }
 
 EmoteAction::EmoteAction(PlayerbotAI* ai) : EmoteActionBase(ai, "emote"), Qualified()
