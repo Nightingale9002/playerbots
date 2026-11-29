@@ -176,6 +176,9 @@ AFTER_TYPES = r'''
 std::vector<HealTgt> gPatients;
 Unit* gLastPatient=nullptr; std::string gLastSpell; uint32 gCasts=0;
 bool HealCastNamed(PlayerbotAI*,BotMem*,Snapshot&,char const* name,HealTgt const& h,State){gLastPatient=h.u;gLastSpell=name;++gCasts;return gCastSuccess;}
+// This single-target priority fixture disables the group-recipient seam;
+// PriestGroupHealTest executes the real group selectors and native DBC coverage.
+bool HealPriestGroup(PlayerbotAI*,BotMem*,Snapshot&,HealCfg const*,std::vector<HealTgt> const&){return false;}
 bool DiscShieldBlocked(Unit*){return false;}
 int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
 bool CastChecked(PlayerbotAI*,BotMem*,Snapshot&,char const* n,Unit* u){gLastPatient=u;gLastSpell=n;++gCasts;return gCastSuccess;}

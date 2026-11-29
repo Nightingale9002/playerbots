@@ -199,6 +199,8 @@ CombatRule const* CombatRules(size_t& count){count=0;return nullptr;}
 }
 namespace dpsfsm
 {
+// The wave-wide entry threshold has a dedicated fixture; this suite isolates per-add admission.
+bool JanalaiAoeReady(Player*){return true;}
 struct BotMem{};
 struct Snapshot{Player* bot=nullptr;Unit* target=nullptr;bool casting=false,gcd=false,moving=false;};
 namespace policy
@@ -228,7 +230,7 @@ bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}
 namespace encounteradds{struct Context{Unit* anchor;};Context Inspect(Unit*){return {nullptr};}}
 namespace akilzon {bool GauntletActive(Player*){return false;}bool GauntletDamageHeld(Player*,Unit*){return false;}
 int GauntletDamagePriority(Player*,Unit*){return -1;}}
-namespace targetpolicy {bool IgnoresThreat(int){return false;}}
+namespace targetpolicy {bool IgnoresThreat(int){return false;}bool IgnoresAoe(int){return false;}}
 namespace partypos
 {
 struct Slot{float x=0,y=0,z=0;};
@@ -239,6 +241,8 @@ struct PossibleAttackTargetsValue
 {
     static bool AllowsDamageTarget(Unit* add,Player* bot){return add&&bot&&add->allowed;}
     static bool AllowsTarget(Unit* add,Player* bot){return AllowsDamageTarget(add,bot);}
+    // These encounter fixtures have no raid marks; skull precedence is exercised separately.
+    static bool IsSkullMarked(Unit*,Player*){return false;}
     static int ThreatTier(Unit*,Player*);
     static int PriorityTargetRank(Unit*){return 2;}
     static int IgnoreModeOf(Unit*){return 0;}
@@ -467,7 +471,8 @@ def main():
     position_branch = extract(extract(positioning, '            inline bool ZulAmanSlot('), 'if (dragonhawk)\n')
     generated = STUBS.replace('// TACTICS', '\n'.join(extract(tactics, name) for name in
         ('    inline bool Center(', '    inline bool SecondFormation(', '    inline bool PickupPoint(',
-         '    inline bool HunterPoint(', '    inline bool AtPickupPoint(', '    inline bool CollectorRecovering(',
+         '    inline bool HunterPoint(', '    inline bool AtPickupPoint(',
+         '    inline bool CollectorAwaitingHatchlings(', '    inline bool CollectorRecovering(',
          '    inline bool IsPackCaster(', '    inline bool DamageTargetCollected(', '    inline bool TryPickup(')))
     generated = generated.replace('// SLOWS', '\n'.join(extract(slows, name) for name in
         ('    inline bool NeedsFrostTrapPlacement(', '    inline unsigned CountUnslowed(', '    inline bool TryFrostTrap(')))

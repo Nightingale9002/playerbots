@@ -21,19 +21,36 @@ int main(){
  for(auto const& e:spellIds)spellBook[e.second]={e.second};
  spellBook[200].area=true;spellBook[200].requireTarget=true;
  for(uint32 id:{201U,700U,701U}){spellBook[id].area=true;spellBook[id].requireTarget=false;}
+ {Fixture f;f.bot.distance=5;f.a.ignore=128;f.b.ignore=32;f.s.ignore=64;
+  auto counts=MeasureSnapshotCounts(&f.bot,&f.a,world,true);
+  check(counts.pack10==3&&counts.pack30==3&&counts.eng10==3&&counts.eng30==3,
+   "AOE ignore leaves ordinary pack and engaged diagnostics unchanged");
+  check(counts.aoe10==2&&counts.aoe30==2,"real snapshot scan excludes only AOE-masked creature from both radii");
+  f.s.engaged=false;counts=MeasureSnapshotCounts(&f.bot,&f.a,world,true);
+  check(counts.aoe10==1&&counts.aoe30==1,"engaged-only requirement and AOE-ignore count apply independently");
+  counts=MeasureSnapshotCounts(&f.bot,&f.a,world,false);
+  check(counts.aoe10==2&&counts.aoe30==2,"disabling engaged requirement still excludes AOE-masked targets");
+  f.a.ignore=f.b.ignore=f.s.ignore=128;counts=MeasureSnapshotCounts(&f.bot,&f.a,world,false);
+  check(!counts.aoe10&&!counts.aoe30&&counts.pack30==3,"all masked snapshot retains pack size with zero strategy count");
+  akilzon::enemies={&f.a,&f.b,&f.s};
+  check(GauntletAoeCount(&f.bot)==0,"gauntlet strategy excludes masked creatures");
+  f.b.ignore=32;f.s.ignore=64;
+  check(GauntletAoeCount(&f.bot)==2,"gauntlet quantity excludes AOE bit without conflating other ignore flags");}
  {Fixture f;f.a.ignore=128;
-  check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>{21},
-   "ordinary unit AOE rejects masked first center and still casts next center");
-  check(f.bot.victim==&f.s&&!f.mem.failUntil.count(200),"primary refusal preserves victim and next-center admission");}
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(200)==std::vector<ObjectGuid>{20},
+   "ordinary unit AOE may cast at masked first center when measured strategy count qualifies");
+  check(f.bot.victim==&f.s&&!f.mem.failUntil.count(200),"masked center keeps victim and ordinary cast admission");}
  {Fixture f;f.a.ignore=f.b.ignore=f.s.ignore=128;
+  f.a.areaCount=f.b.areaCount=f.s.areaCount=0;
   check(f.run()==DamageLayerResult::Single&&!count("native",200)&&f.bot.victim==&f.s,
-   "all unit AOE centers refused fall through to original single target");}
+   "zero measured strategy targets leaves the ordinary single-target layer available");}
  {Fixture f;f.bot.cls=CLASS_MAGE;f.a.ignore=128;
-  check(f.run()==DamageLayerResult::Acted&&nativeTargets(701)==std::vector<ObjectGuid>{21},
-   "ordinary ground AOE explicitly owns its center and skips masked first center");}
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(701)==std::vector<ObjectGuid>{20},
+   "ordinary ground AOE may explicitly choose masked first center");}
  {Fixture f;f.bot.cls=CLASS_MAGE;f.a.ignore=f.b.ignore=f.s.ignore=128;
-  check(f.run()==DamageLayerResult::Single&&!count("native",701),"all masked ground centers leave single-target layer available");}
- {Fixture f;f.bot.cls=CLASS_MAGE;f.a.ignore=f.b.ignore=f.s.ignore=128;
+  f.a.areaCount=f.b.areaCount=f.s.areaCount=0;
+  check(f.run()==DamageLayerResult::Single&&!count("native",701),"zero measured ground AOE strategy count leaves single-target layer available");}
+ {Fixture f;f.bot.cls=CLASS_MAGE;f.s.ignore=128;
   f.a.distance=f.b.distance=f.s.distance=5;
   check(f.run()==DamageLayerResult::Acted&&count("native",700)==1,
    "masked planning victim does not suppress ordinary self-centered arcane explosion");}
@@ -42,10 +59,12 @@ int main(){
     :TryCastAt(&f.ai,&f.mem,s,"ground",20,0,0,&f.a);};
   auto fixedPoint=[&](){return helper?CastIdAt(&f.ai,&f.mem,s,201,20,0,0)
     :TryCastAt(&f.ai,&f.mem,s,"ground",20,0,0);};
-  check(!explicitCenter()&&!count("native",201)&&!f.mem.failUntil.count(201),"explicit masked ground center refused without native attempt or spell backoff");
+  check(explicitCenter()&&count("native",201)==1&&!f.mem.failUntil.count(201),"explicit masked ground center reaches native admission");
+  f.next();
   check(fixedPoint()&&count("native",201)==1,"independent fixed ground point still casts with masked collateral nearby");}
  {Fixture f;f.a.ignore=128;SpellEntry ground{701};ground.area=true;ground.requireTarget=false;ground.Targets=TARGET_FLAG_DEST_LOCATION;
-  check(!CanStartDamageArea(&f.bot,&ground,&f.a)&&proofX.empty(),"destination fallback cannot secretly choose masked unit coordinates");
+  check(CanStartDamageArea(&f.bot,&ground,&f.a)&&proofX==std::vector<float>{f.a.x},"destination fallback may choose masked unit coordinates");
+  proofX.clear();
   AiSetValue<WorldLocation>(&f.ai.context,"aoe position",WorldLocation(1,90,91,92,0));
   check(CanStartDamageArea(&f.bot,&ground,&f.a)&&proofX==std::vector<float>{90},"valid independent aoe position bypasses masked placeholder");
   proofX.clear();AiSetValue<WorldLocation>(&f.ai.context,"aoe position",WorldLocation());ground.Targets=0;
@@ -54,15 +73,34 @@ int main(){
  {Fixture f;f.a.x=10;f.b.x=12;f.s.x=13;f.a.ignore=f.s.ignore=128;
   AiSetValue<std::list<ObjectGuid>>(&f.ai.context,"possible attack targets",{20,21,30});
   AoeCountValue countValue{&f.bot};AoePositionValue pointValue{&f.bot};
-  check(AoeCountValue::FindMaxDensity(&f.bot,100,true).size()==3&&countValue.Calculate()==3,
-   "one legal center retains masked nearby collateral in density and default count");
+  check(AoeCountValue::FindMaxDensity(&f.bot,100,true).size()==1&&countValue.Calculate()==1,
+   "ground-position density and strategy count both exclude masked neighbors");
   auto point=pointValue.Calculate();check(point.valid&&point.coord_x==12,
-   "masked first group member cannot initialize bounds or move sole legal ground center");
+   "masked neighbors do not shift the counted cluster bounds");
   f.b.ignore=128;
   check(AoeCountValue::FindMaxDensity(&f.bot,100,true).empty()&&!pointValue.Calculate().valid,
-   "all masked units provide no selectable ground point");
-  check(countValue.Calculate()==3&&AoeCountValue::FindMaxDensity(&f.bot).size()==3,
-   "all masked units still count for self or source AOE");}
+   "zero counted neighbors provide no strategic ground cluster");
+  check(countValue.Calculate()==0&&AoeCountValue::FindMaxDensity(&f.bot).empty(),
+   "all masked units contribute zero strategy targets for self or source AOE");
+  f.a.ignore=32;f.b.ignore=64;f.s.ignore=128|32|64;
+  check(countValue.Calculate()==2,"only AOE bit removes a creature from the count, including combined masks");
+  f.a.ignore=f.b.ignore=f.s.ignore=0;
+  check(countValue.Calculate()==3,"unmasked strategy count retains original behavior");}
+ {Fixture f;f.a.x=1;f.b.x=-5;f.s.x=7;f.a.ignore=128;
+  AiSetValue<std::list<ObjectGuid>>(&f.ai.context,"possible attack targets",{20,21,30});
+  auto group=AoeCountValue::FindMaxDensity(&f.bot,2);
+  check(group==std::list<ObjectGuid>({21,30}),"only masked candidate center in range still connects two counted neighbors without counting itself");
+  AoePositionValue pointValue{&f.bot};auto point=pointValue.Calculate();
+  check(point.valid&&point.coord_x==1,"ground point may be exactly the masked creature position");}
+ {Fixture f;f.a.x=10;f.b.x=12;f.s.x=14;
+  std::vector<Unit> masked(5);std::list<ObjectGuid> units={20,21,30};
+  for(size_t i=0;i<masked.size();++i){auto& u=masked[i];u.guid=80+i;u.x=80;u.ignore=128;
+   worldMap.units[u.guid]=&u;units.push_back(u.guid);}
+  AiSetValue<std::list<ObjectGuid>>(&f.ai.context,"possible attack targets",units);
+  AoeCountValue countValue{&f.bot};AoePositionValue pointValue{&f.bot};auto point=pointValue.Calculate();
+  check(countValue.Calculate()==3&&AoeCountValue::FindMaxDensity(&f.bot,100,true).size()==3,
+   "larger remote masked pack cannot outrank the counted three-target cluster");
+  check(point.valid&&point.coord_x==12,"remote masked pack cannot steal ground position from the counted cluster");}
  std::cout<<checks<<" ignore AOE routing/ground/density production checks, "<<failures
   <<" failures; explicit native facts, not live combat\n";return failures?1:0;
 }
@@ -73,6 +111,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, help='DpsFsm.cpp override for negative controls')
     parser.add_argument('--aoe-source', type=Path, help='AoeValues.cpp override for negative controls')
+    parser.add_argument('--admission-source', type=Path, help='TargetCastAdmission.h override for negative controls')
     parser.add_argument('--output-dir', type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -106,6 +145,8 @@ def main():
     change('struct Player:Unit {', 'struct Player:Unit {PlayerbotAI* attachedAi=nullptr;PlayerbotAI* GetPlayerbotAI(){return attachedAi;}'
            'void UpdateAllowedPositionZ(float,float,float&){}')
     change('PlayerbotAI(Player* b):bot(b){}', 'PlayerbotAI(Player* b):bot(b){bot->attachedAi=this;}')
+    change('return ai::targetpolicy::IgnoreMode(u->ignore);',
+           'return u?ai::targetpolicy::IgnoreMode(u->ignore):ai::targetpolicy::IgnoreMode::None;')
     change('T Get(){return value;}', 'T Get(){return value;}operator T()const{return value;}')
     change('struct Facade {', 'struct Facade {float GetDistance2d(Unit* a,Unit* b){return std::abs(a->x-b->x);}'
            'bool IsDistanceLessOrEqualThan(float a,float b){return a<=b;}')
@@ -125,8 +166,10 @@ def main():
     fsm = 'playerbot/strategy/DpsFsm.cpp'
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
-        '    int AoeCount10(', '    int AoeCount30(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
-    primary = read_take('playerbot/TargetCastAdmission.h', '    inline bool AllowsAoePrimary(')
+        '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
+        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+    primary = take((args.admission_source or root / 'playerbot/TargetCastAdmission.h').read_text(encoding='utf-8-sig'),
+                   'playerbot/TargetCastAdmission.h', '    inline bool AllowsAoePrimary(')
     admission = 'bool IsSpellRequireTarget(SpellEntry const* s){return s->requireTarget;}\n'
     admission += 'namespace ai::targetadmission {bool IsManualOpening(Player*,Unit*,SpellEntry const*,Unit*){return false;}\n' + primary + '\n}\n'
     admission += 'namespace ai::bossburst {bool AllowCast(Player* b,SpellEntry const* s,void*,Unit* t){return targetadmission::AllowsAoePrimary(b,s,t);}}\n'
@@ -152,6 +195,18 @@ struct AoePositionValue {Player* bot;WorldLocation Calculate();};
     for marker in ['std::list<ObjectGuid> AoeCountValue::FindMaxDensity(',
                    'WorldLocation AoePositionValue::Calculate(', 'uint8 AoeCountValue::Calculate(']:
         extra += '\n' + take(aoe, 'playerbot/strategy/values/AoeValues.cpp', marker)
+    snapshot = block(source, '    void BuildSnapshot(')
+    snapshot_loop = take(snapshot, fsm, '            for (Unit* u : nearUnits)')
+    extra += r'''
+bool IsEngagedHostile(Unit* unit){return unit->engaged;}
+struct StrategyCounts {int pack10,pack30,eng10,eng30,aoe10,aoe30;};
+StrategyCounts MeasureSnapshotCounts(Player* bot,Unit* center30,std::vector<Unit*> const& nearUnits,bool engagedOnly){
+ Unit* const center10=bot;float const radius10=10,radius30=30;
+ int pack10=0,pack30=0,eng10=0,eng30=0,aoe10=0,aoe30=0;
+''' + snapshot_loop + r'''
+ return {pack10,pack30,eng10,eng30,aoe10,aoe30};
+}
+'''
     with tempfile.TemporaryDirectory(prefix='ignore-aoe-admission-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)

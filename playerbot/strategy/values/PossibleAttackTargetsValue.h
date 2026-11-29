@@ -56,7 +56,8 @@ namespace ai
         static bool ProtectStar(Unit* target, Player* bot);
         static bool MaintainStar(PlayerbotAI* ai, bool allowMovement = true);
         // [aggro 2026-10-17 站长口径] **威胁分级**（数字越大越优先），DPS 与坦克共用同一套：
-        //     5 = 骷髅标记（人工指定优先于一切自动判断）
+        //     有效骷髅是独立的最高比较条件，不扩展0..5等级。
+        //     5 = 最高表/自动优先级
         //     4 = 有高威胁技能（HasHighThreatAbility：治疗/击晕/召唤/高额伤害 —— **怪的属性**）
         //     3 = 正在交战（在打自己/队友）
         //     2 = 正在施放可打断的法术（打断即减输出）
@@ -64,6 +65,9 @@ namespace ai
         //     0 = 其余
         //   放在这里而不是各自的策略类里：避免 TankTargetValue.cpp ↔ LeastHpTargetValue.h 循环包含。
         static int ThreatTier(Unit* target, Player* bot);
+        // Positive/zero/negative: candidate precedes/ties/follows current.
+        // Hard admission first, then skull, 0..5 tier, same-tier walker order.
+        static int CompareFocusPriority(Unit* candidate, Unit* current, Player* bot);
         // [2026-10-18 站长口径] 表 `ai_playerbot_priority_target` 里的优先级原值（0 = 不在表里）。
         //   语义：5=任何情况立刻转火杀、4=**需要优先控制**、3=优先击杀、2=无对应驱散才优先、1=只打断。
         static int32 PriorityRankOf(Unit* target);

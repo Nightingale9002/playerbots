@@ -46,6 +46,7 @@ def main():
         '    inline bool HeldBy(',
         '    inline bool HoldAgainstHatchlings(',
         '    inline bool DamageTargetCollected(',
+        '    inline bool CollectorAwaitingHatchlings(',
         '    inline bool CollectorRecovering(',
     ))
     positioning = '\n\n'.join(get('EncounterPositioning', marker) for marker in (
@@ -70,6 +71,12 @@ def main():
         'janalai_interrupt_checks_unarrived_non_tank': '!PlayerbotAI::IsTank(bot) && ZulAmanSlot(bot, fight, slot)' in interrupt,
     }
     template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
+    # This positional/rank fixture has no ignore rules; dedicated AOE tests cover bit 128.
+    template = '#include "playerbot/TargetRulePolicy.h"\n' + template
+    template = template.replace('namespace ai::janalai\n',
+        'namespace ai {struct PossibleAttackTargetsValue {\n'
+        'static targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return targetpolicy::IgnoreMode::None;}\n'
+        '};}\nnamespace ai::janalai\n', 1)
     generated = template.replace('// @TACTICS@', tactics).replace('// @POSITIONING@', positioning).replace('// @SLOWS@', slows)
     summary = {
         'scope': 'verbatim Janalai pickup/collection/slow/rank-selection/caster-position bodies; explicit world and native-cast fixtures',
@@ -89,7 +96,7 @@ def main():
         cpp, binary = output / 'JanalaiFixedPackTest.cpp', output / 'JanalaiFixedPackTest'
         cpp.write_text(generated, encoding='utf-8')
         command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
-                   '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp), '-o', str(binary)]
+                   '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-I', str(module), str(cpp), '-o', str(binary)]
         summary['compiler_command'] = command
         built = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
         (output / 'compile.log').write_text(built.stdout, encoding='utf-8')

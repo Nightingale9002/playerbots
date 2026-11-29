@@ -361,7 +361,8 @@ def main():
     fsm = read(fsm_path)
     casts = '\n'.join(take(fsm_path, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
-        '    int AoeCount10(', '    int AoeCount30(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+        '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
+        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layers = '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
@@ -381,10 +382,14 @@ def main():
     assert tick.index('if (!damageTargetReady) return false;') < tick.rindex('s.singleTargetOnly = true;')
     boss_control = take(fsm_path, '    static bool TryDelrissaControls(')
     assert boss_control[:boss_control.index('{')].strip() == 'static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)'
-    reach_control = block(boss_control, '            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))')
+    assigned_control = take(fsm_path, '    static bool TryAssignedControls(')
+    assert 'return TryAssignedControls(ai, m, plan.controls);' in boss_control
+    reach_control = block(assigned_control, '            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))')
     assert 'm->holdThisTick = true;' in reach_control and 'return true;' in reach_control
     boss_decision = take(fsm_path, '    static bool TryBossMechanicDecision(')
-    assert 'TryDelrissaControls(ai, m)' in boss_decision and tick.index('TryBossMechanicDecision(ai, m)') < tick.index('DamageLayerResult const layer = TryDamageLayers(')
+    priority_control = take(fsm_path, '    static bool TickPriorityControls(')
+    assert 'TryDelrissaControls(ai, m)' in priority_control
+    assert 'TickPriorityControls(ai, m)' in boss_decision and tick.index('TryBossMechanicDecision(ai, m)') < tick.index('DamageLayerResult const layer = TryDamageLayers(')
     assert 'if (!damageTargetReady && !forcedFocus && PossibleAttackTargetsValue::MaintainStar(ai))' in tick and 'TryDelrissaControls(' not in tick
     generated = FIXTURE.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
     source, binary = output / 'combat_decision_layers_fixture.cpp', output / 'combat_decision_layers_fixture'

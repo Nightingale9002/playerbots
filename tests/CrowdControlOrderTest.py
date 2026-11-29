@@ -52,8 +52,8 @@ def main():
     assert 'ShouldProtectCrowdControl(victim, bot)' in route
     assert 'if (!ShouldProtectCrowdControl(target, bot)) return false;' in block(possible, 'bool PossibleAttackTargetsValue::ProtectStar(')
     admission = read('playerbot/TargetCastAdmission.h')
-    native_gate = admission[admission.index('        bool const delrissaControl ='):
-                            admission.index('        if (delrissa::Reserved(')]
+    native_gate = admission[admission.index('        bool const assignedControl ='):
+                            admission.index('        if ((delrissa::Reserved(')]
     manifest.append({'file': 'playerbot/TargetCastAdmission.h', 'marker': 'native long-control gate',
                      'sha256': hashlib.sha256(native_gate.encode()).hexdigest()})
 
@@ -200,6 +200,8 @@ namespace delrissa {bool assigned=false;
     Creature* Leader(Unit* target){return target->scripted?static_cast<Creature*>(target):nullptr;}
     bool ReleasedFocus(Player*,Unit*){return false;}
     bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}}
+namespace malacrass {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+    bool IsActor(Unit*){return false;}bool Reserved(Player*,Unit*){return false;}}
 namespace wizardofoz {bool assigned=false;
     bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}
     bool ReleaseLion(Player*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
@@ -263,6 +265,7 @@ struct PossibleAttackTargetsValue {
                    'bool PossibleAttackTargetsValue::IsValid(',
                    'void PossibleAttackTargetsValue::RemoveNonThreating(']:
         parts.append(block(possible, marker))
+    parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AssignedControl('))
     parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
                  + native_gate + '\nreturn true;\n}')
     parts.append(r'''

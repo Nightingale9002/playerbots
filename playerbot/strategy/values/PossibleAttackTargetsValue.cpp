@@ -634,7 +634,6 @@ void PossibleAttackTargetsValue::RankCandidates(std::list<ObjectGuid>& targets)
     struct Ranked
     {
         Unit* unit;
-        int tier;
         bool melee;
         float distance;
     };
@@ -646,16 +645,15 @@ void PossibleAttackTargetsValue::RankCandidates(std::list<ObjectGuid>& targets)
     {
         Ranked entry;
         entry.unit = unit;
-        entry.tier = PossibleAttackTargetsValue::ThreatTier(unit, bot);
         entry.melee = PossibleAttackTargetsValue::IsMeleeAttacker(unit);
         entry.distance = bot->GetDistance(unit, true, DIST_CALC_COMBAT_REACH);
         ranked.push_back(entry);
     }
 
-    std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked& a, const Ranked& b)
+    std::stable_sort(ranked.begin(), ranked.end(), [bot = this->bot](const Ranked& a, const Ranked& b)
     {
-        if (a.tier != b.tier)
-            return a.tier > b.tier;
+        int const priority = PossibleAttackTargetsValue::CompareFocusPriority(a.unit, b.unit, bot);
+        if (priority) return priority > 0;
 
         if (a.melee != b.melee)
             return a.melee;
@@ -1416,9 +1414,9 @@ namespace
             if (!best) return true;
             int const rank = PossibleAttackTargetsValue::PriorityRankOf(candidate);
             int const previous = PossibleAttackTargetsValue::PriorityRankOf(best);
-            if (rank != previous) return rank > previous;
             bool const marked = PossibleAttackTargetsValue::IsSkullMarked(candidate, bot);
             if (marked != PossibleAttackTargetsValue::IsSkullMarked(best, bot)) return marked;
+            if (rank != previous) return rank > previous;
             if (candidate->GetHealthPercent() != best->GetHealthPercent())
                 return candidate->GetHealthPercent() < best->GetHealthPercent();
             return candidate->GetObjectGuid() < best->GetObjectGuid();
@@ -1677,6 +1675,9 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     if (!kaelthas::MayFocusPhoenix(bot, target)) return -1;
     if (!AllowsDamageTarget(target, bot)) return -1;
     if (akilzon::GauntletDamageHeld(bot, target)) return -1;
+    // Keep a marked focus eligible for priority consumers; its precedence is
+    // the independent skull condition in CompareFocusPriority, not a new tier.
+    if (IsSkullMarked(target, bot)) return 5;
     int const gauntletPriority = akilzon::GauntletDamagePriority(bot, target);
     if (gauntletPriority >= 0) return gauntletPriority;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
@@ -1687,6 +1688,27 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
         return ai && ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT) ? 4 : 0;
     }
     return PriorityTargetRank(target);
+}
+
+int PossibleAttackTargetsValue::CompareFocusPriority(Unit* candidate, Unit* current, Player* bot)
+{
+    int const candidateTier = ThreatTier(candidate, bot);
+    int const currentTier = ThreatTier(current, bot);
+    if (candidateTier < 0) return currentTier < 0 ? 0 : -1;
+    if (currentTier < 0) return 1;
+    bool const candidateSkull = IsSkullMarked(candidate, bot);
+    bool const currentSkull = IsSkullMarked(current, bot);
+    if (candidateSkull != currentSkull) return candidateSkull ? 1 : -1;
+    if (candidateTier != currentTier) return candidateTier > currentTier ? 1 : -1;
+    if (candidateTier == 5)
+    {
+        int const candidateOrder = akilzon::GauntletDamageOrder(bot, candidate);
+        int const currentOrder = akilzon::GauntletDamageOrder(bot, current);
+        if (bool(candidateOrder) != bool(currentOrder)) return candidateOrder ? 1 : -1;
+        if (candidateOrder && currentOrder && candidateOrder != currentOrder)
+            return candidateOrder < currentOrder ? 1 : -1;
+    }
+    return 0;
 }
 
 // [pull 2026-10-18 站长口径] 坦克拿怪排序：先近战怪、再距离近的（见 TankTargetValue.cpp 的排序）。

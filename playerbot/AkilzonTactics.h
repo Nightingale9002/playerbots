@@ -217,11 +217,23 @@ namespace ai::akilzon
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
         size_t const walkers = stage == 1 ? 2 : stage == 2 ? 3 : 0;
         for (size_t i = 0; i < walkers; ++i)
-            if (guid == GauntletWalkers[i]) return 7 - int(i);
+            if (guid == GauntletWalkers[i]) return 5;
         if (stage == 3 && GauntletMemory(bot).firstReinforcements.count(enemy->GetObjectGuid())) return 5;
         if (stage >= 4 && (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior
             || enemy->GetEntry() == NPC_PROTECTOR || enemy->GetEntry() == NPC_WIND_WALKER)) return 5;
         return -1;
+    }
+
+    // Walkers share priority 5. Their scripted order is only a same-tier tie-break.
+    inline int GauntletDamageOrder(Player* bot, Unit* enemy)
+    {
+        if (!enemy || !enemy->IsCreature() || !bot || PlayerbotAI::IsTank(bot)) return 0;
+        uint32 const stage = GauntletStage(bot);
+        uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
+        size_t const walkers = stage == 1 ? 2 : stage == 2 ? 3 : 0;
+        for (size_t i = 0; i < walkers; ++i)
+            if (guid == GauntletWalkers[i]) return int(i) + 1;
+        return 0;
     }
 
     inline bool GauntletDamageHeld(Player* bot, Unit* enemy)

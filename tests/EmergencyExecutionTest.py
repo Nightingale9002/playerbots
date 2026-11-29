@@ -84,7 +84,8 @@ struct Unit {
     uint32 GetMapId(){return map;}
     int type=TYPEID_UNIT, map=1; bool alive=true, world=true, friendly=false,
         melee=true, casting=false, evade=false, immune=false, effectImmune=false,
-        rooted=false, cc=false, dots=false, engaged=true, los=true, interruptible=true,threatHold=false,chasing=true;
+        rooted=false, cc=false, dots=false, engaged=true, los=true, interruptible=true,threatHold=false,chasing=true,
+        elite=false,rankedCeiling=false;
     float distance=1; Unit* victim=nullptr; std::set<Unit*> attackers;
     struct Combat {bool evade; bool IsInEvadeMode(){return evade;}};
     int GetTypeId(){return type;} bool IsAlive(){return alive;} bool IsInWorld(){return world;}
@@ -185,6 +186,7 @@ SpellCastResult FsmCast(Player*,char const*,Unit*,uint32,uint32){++nativeCasts;r
 struct Log {template<class... T>void outError(const char*,T...){}}sLog;
 namespace ai {
 namespace janalai {bool DamageTargetCollected(Player*,Unit*){return true;}}
+namespace akilzon {bool ProtectedGauntletAoe(Player*,Unit*){return false;}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace dpsfsm {bool CanStartDamageArea(Player*,SpellEntry const*,Unit*){return areaAllowed;}
 bool IsForbiddenRankOneHeal(uint32 id){return sServerFacade.LookupSpellInfo(id)->forbidden;}
@@ -211,8 +213,20 @@ bool CastCoverActive(Player*){return false;}}
 namespace aurahazard {bool Active(Player*){return false;}}
 bool pendingEmergency=true;
 bool HasPendingEmergencyHeal(PlayerbotAI*){return pendingEmergency;}
-struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){return u->threatHold;}};
-struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return true;}};
+// Encounter readiness and threat classification remain explicit fixture seams.
+constexpr uint32 NPC_HATCHLING=23598;
+bool JanalaiAoeReady(Player*){return true;}
+bool JanalaiDamageReady(Player*,Unit*){return true;}
+struct AttackAction {
+    static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u,SpellEntry const*){return u->threatHold;}
+    static bool IsEliteThreatTarget(Unit* u){return u->elite;}
+    static bool UsesRankedTankCeiling(Unit* u,Player*){return u->rankedCeiling;}
+    static bool IsDamageArea(SpellEntry const* spell){return spell->area&&!spell->heal;}
+};
+namespace creaturecombat {struct Rule {bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
+namespace targetpolicy {bool IgnoresAoe(int mode){return mode!=0;}}
+struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return true;}static int IgnoreModeOf(Unit*){return 0;}};
+bool AdmittedAreaCast(Player*,Spell*,Unit*){return areaAllowed;}
 struct SpellTargetMgr {static float GetJumpRadius(uint32){return 10;}};
 struct SpellManager {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 bool IsPositiveSpell(uint32){return false;}

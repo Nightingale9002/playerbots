@@ -159,6 +159,9 @@ namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(
  bool ActiveInstance(Player*){return false;}struct Tanks{Player* main=nullptr;};Tanks AssignTanks(Player*){return {};}}
 namespace kargath {bool AllowsTarget(Player*,Unit*){return true;}}
 namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){return true;}}
+// The fixture has no NPC-specific friendly dispel exclusion auras.
+namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}
+ bool AllowsMask(Player*,Unit*,uint32){return true;}}
 namespace wizardofoz {bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace creaturecombat {struct Rule{bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
@@ -294,9 +297,9 @@ int main(){
  ai::spread::timing.clear();mode(128);SpellEntry area=damage;area.area=true;
  // Fixture-only identifiers; this suite supplies area/target classification.
  for(uint32 id:{600U,200U}){area.Id=id;
-  check(!admit(area),"ignore aoe rejects direct seed or chain-lightning primary");
+  check(admit(area),"ignore aoe permits direct seed or chain-lightning primary");
   check(admit(area,&target,7,false,&bot,&friendUnit),"ignore aoe admits collateral resolved damage");
-  check(!admit(area,&target,7,true,&pet),"pet direct area primary obeys owner policy");
+  check(admit(area,&target,7,true,&pet),"pet direct area primary remains usable with ignore aoe");
  }
  check(admit(damage),"ignore aoe keeps ordinary single-target damage");
  check(admit(area,&friendUnit)&&admit(area,&bot),"friendly and self primary placeholders remain usable");
@@ -308,7 +311,7 @@ int main(){
   &&targetadmission::AllowsAoePrimary(&bot,&area,nullptr),"null planning inputs preserve previous native behavior");
  PullStrategy::current=&pull;pull.target=&target;pull.manual=true;bot.tank=true;ai.context.spell.value=area.Id;
  check(targetadmission::IsManualOpening(&bot,&bot,&area,&target),"manual area opener fixture is actually authorized");
- check(!admit(area)&&!bossburst::AllowCast(&bot,&area,nullptr,&target),"both real gates reject masked manual area primary before opener shortcut");
+ check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"both real gates permit masked manual area primary");
  mode(0);check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"unmasked manual area opener keeps original admission");
  PullStrategy::current=nullptr;bot.tank=false;
  std::cout<<checks<<" ignore utility selection/admission checks, "<<failures<<" failures; real policy bodies, controlled engine facts\n";

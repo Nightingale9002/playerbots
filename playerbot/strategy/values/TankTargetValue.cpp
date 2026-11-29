@@ -83,7 +83,9 @@ public:
             && !tanksplit::HasSecuredMob(*creature, *bot, tanksplit::ThreatLead(*creature, *bot));
         int const duty = attackingFriend ? 2 : (needsThreat ? 1 : 0);
 
-        if (IsBetter(duty, tier, melee, distance, threat))
+        int const priority = PossibleAttackTargetsValue::CompareFocusPriority(creature, result, bot);
+        if (!result || duty > resultDuty || (duty == resultDuty
+            && (priority > 0 || (priority == 0 && IsBetter(duty, tier, melee, distance, threat)))))
         {
             resultDuty = duty;
             result = creature;

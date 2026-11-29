@@ -12,7 +12,8 @@ namespace ai
     //   可以打断的，我们可以用'有高威胁技能'作为高威胁怪物的判断规则" / "我们应该加一个优先打带骷髅标记的"。
     //
     //   分级（数字越大越优先）：
-    //     5 = 带**骷髅标记**（全队约定的第一集火目标，人工指定优先于一切自动判断）
+    //     有效骷髅独立最高，不扩展0..5等级。
+    //     5 = 最高表/自动优先级（骷髅优先于它）
     //     4 = 有高威胁技能（HasHighThreatAbility：治疗/击晕/定身/恐惧/召唤/高额伤害 —— **怪的属性**）
     //     3 = 正在交战（在打自己/队友）—— 还没交战的怪不该抢
     //     2 = 正在施放可打断的法术（打断即减输出）
@@ -27,7 +28,6 @@ namespace ai
         {
             minHealth = 0;
             resultTier = -1;
-            resultSkull = false;
             resultCurrent = false;
             resultMelee = false;
             resultDistance = 0.0f;
@@ -58,18 +58,15 @@ namespace ai
             const float threat = threatManager->getThreat(bot);
             const float health = attacker->GetHealth();
 
-            bool const skull = PossibleAttackTargetsValue::IsSkullMarked(attacker, bot);
             bool const current = bot->GetVictim() == attacker;
-            // Priority first, then skull and the current admitted target.
-            bool const better = !result || (tier != resultTier ? tier > resultTier
-                : skull != resultSkull ? skull
-                : current != resultCurrent ? current
-                : IsBetter(tier, melee, distance, threat, health));
+            int const priority = PossibleAttackTargetsValue::CompareFocusPriority(attacker, result, bot);
+            // Preserve the admitted current target after shared focus ordering.
+            bool const better = !result || priority > 0 || (priority == 0
+                && (current != resultCurrent ? current : IsBetter(tier, melee, distance, threat, health)));
             if (better)
             {
                 result = attacker;
                 resultTier = tier;
-                resultSkull = skull;
                 resultCurrent = current;
                 resultMelee = melee;
                 resultDistance = distance;
@@ -99,7 +96,6 @@ namespace ai
     protected:
         float minHealth;
         int resultTier;
-        bool resultSkull;
         bool resultCurrent;
         bool resultMelee;
         float resultDistance;

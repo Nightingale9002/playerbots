@@ -1038,6 +1038,13 @@ namespace
     {
         return ai::kargath::Active(bot) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot);
     }
+    size_t GauntletAoeCount(Player* bot)
+    {
+        size_t count = 0;
+        for (Unit* enemy : akilzon::GauntletEnemies(bot))
+            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) ++count;
+        return count;
+    }
     // [2026-11-02 修·副本拉整间房] AoE 判据读哪一列：
     //   `aoe_require_engaged`（默认 1）= 只数**已进战**；设 0 = 回旧行为（pack，含站桩怪）。
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
@@ -2086,7 +2093,9 @@ namespace
         Unit* previous = bot->GetVictim();
         Unit* target = boss;
         auto const eagles = ai::akilzon::LiveEagles(boss);
-        if (!hunter && eagles.size() >= ai::akilzon::SeedPackSize)
+        size_t const aoeEagles = std::count_if(eagles.begin(), eagles.end(), [](Creature* eagle)
+            { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle)); });
+        if (!hunter && aoeEagles >= ai::akilzon::SeedPackSize)
         {
             SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
             float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
@@ -2097,7 +2106,8 @@ namespace
                 if (center->HasAura(ai::akilzon::Seed)) return;
                 size_t count = 0;
                 for (Creature* eagle : eagles)
-                    if (eagle == center || center->IsWithinDistInMap(eagle, radius))
+                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle))
+                        && (eagle == center || center->IsWithinDistInMap(eagle, radius)))
                         ++count;
                 if (count <= bestCount || !ai->CanCastSpell(ai::akilzon::Seed, center, 0)) return;
                 bestCount = count;
@@ -2128,7 +2138,8 @@ namespace
                 if (!PossibleAttackTargetsValue::AllowsTarget(eagle, bot)) continue;
                 size_t neighbours = 0;
                 for (Creature* other : eagles)
-                    if (eagle == other || eagle->IsWithinDistInMap(other, radius))
+                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(other))
+                        && (eagle == other || eagle->IsWithinDistInMap(other, radius)))
                         ++neighbours;
                 if (neighbours >= ai::akilzon::SeedPackSize) continue;
                 float const candidate = eagle == previous ? -1.0f : bot->GetDistance(eagle);
@@ -2470,6 +2481,7 @@ namespace
                 if (toBot <= 10.0f) { ++pack10; if (engaged) ++eng10; }
                 if (toBot <= 30.0f) { ++pack30; if (engaged) ++eng30; }
                 if (engagedOnly && !engaged) continue;
+                if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(u))) continue;
                 if (bot->IsInMap(u) && center10->GetDistance(u) <= radius10) ++aoe10;
                 if (bot->IsInMap(u) && center30->GetDistance(u) <= radius30) ++aoe30;
             }
@@ -3091,7 +3103,8 @@ namespace
         // range. Deaths, later movement and temporary aggro loss cannot reclose it.
         float const radius = float(TP(m, "pal_cons_radius", 8.0));
         for (Creature* add : janalai::Hatchlings(bot))
-            if (collector->IsWithinDistInMap(add, radius)
+            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                && collector->IsWithinDistInMap(add, radius)
                 && m->janalaiAoeEntered.insert(add->GetObjectGuid()).second
                 && PlayerbotAI::PullAdmissionTraceEnabled())
                 sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
@@ -3136,7 +3149,7 @@ namespace
         MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
         Cell::VisitAllObjects(bot, searcher, scan);
-        unsigned hits = 0;
+        unsigned hits = 0, actualHits = 0;
         unsigned threatTargets = 0, threatPassed = 0;
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
@@ -3191,7 +3204,10 @@ namespace
                 if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
-                    ++hits;
+                {
+                    ++actualHits;
+                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) ++hits;
+                }
             }
         if (!checkPack) return hits > 0;
         // At least half the actual valid footprint must fit the shared budget.
@@ -3206,7 +3222,7 @@ namespace
         // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        if (damage) return chainOpening || hits >= ((tankConsecration || defensive) ? 1u : 2u) || reject(5);
+        if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= 2u) || reject(5);
         return false;
     }
 
@@ -4103,7 +4119,7 @@ namespace
     bool TryCastAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, float x, float y, float z, Unit* center = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
-        if (center && targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(center))) return false;
+        (void)center; // ignore aoe changes strategy counts, not legal cast centers.
         uint32 id = SpellId(ai, s.bot, m, name);
         akilzon::GauntletGroundPoint(s.bot, id, x, y, z);
         if (!MageAreaSafe(ai, s.bot, id, x, y, z)) return false;
@@ -4140,7 +4156,7 @@ namespace
     bool CastIdAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 spellId, float x, float y, float z, Unit* center = nullptr)
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
-        if (center && targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(center))) return false;
+        (void)center;
         akilzon::GauntletGroundPoint(s.bot, spellId, x, y, z);
         if (sSpellMgr.GetFirstSpellInChain(spellId) == 10
             && !akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
@@ -9023,8 +9039,10 @@ namespace ai
                 continue;
             blast.push_back(u);
         }
-        if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
-            { return unit != primary && (partypos::EngagedByParty(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }))
+        if (std::count_if(blast.begin(), blast.end(), [&](Unit* unit)
+            { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit))
+                && (unit == primary || partypos::EngagedByParty(s.bot, unit)
+                    || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return victim->GetEntry() == NPC_HATCHLING; }) && !JanalaiAoeReady(s.bot)) return false;
@@ -9101,7 +9119,8 @@ namespace ai
                 || !JanalaiDamageReady(bot, center)) continue;
             unsigned count = 0;
             for (Creature* add : adds)
-                if (add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
+                if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                    && add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
                     && ai::spelladmission::CanAffect(bot, explosion, add))
                     ++count;
             if (count < 2 || !JanalaiSeedPreferred(center, count, best, bestCount)
@@ -9167,7 +9186,6 @@ namespace ai
                 return FsmAreaCanAffect(bot, spell, aoe.coord_x, aoe.coord_y, aoe.coord_z);
             if (target && target != bot)
             {
-                if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
                 return FsmAreaCanAffect(bot, spell, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
             }
         }
@@ -9262,7 +9280,7 @@ namespace ai
         // Count the engaged pack even when Thunderclap keeps us beyond 30 yards.
         if (AoeCount30(s, m) >= AoEPack(m)
             || (!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
-                && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m))))
+                && GauntletAoeCount(s.bot) >= size_t(AoEPack(m))))
             return State::Aoe;
 
         // ③ 射程：先到位再谈爆发
@@ -9433,7 +9451,7 @@ namespace ai
 
         // The eagle gauntlet uses spreading Seed for every warlock spec.
         if ((!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
-                && akilzon::GauntletEnemies(s.bot).size() >= size_t(AoEPack(m)))
+                && GauntletAoeCount(s.bot) >= size_t(AoEPack(m)))
             || (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m)))
             return State::Aoe;
 
@@ -14882,7 +14900,7 @@ namespace ai
             return false;
         int32 theory = HealTheory(s.bot, h.u, id);
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
-        if (entry && st != State::Emergency && !IsChanneledSpell(entry)
+        if (entry && st != State::Emergency && !IsChanneledSpell(entry) && !IsAreaOfEffectSpell(entry)
             && GetSpellCastTime(entry, nullptr) > 1500)
         {
             int32 const deficit = std::max(1, int32(h.maxHp - h.hp));
@@ -14906,6 +14924,85 @@ namespace ai
         m->healTargetGuid = h.u->GetGUIDLow();
         m->state = st;
         return true;
+    }
+
+    // Count the recipients of the learned priest spell, not the entire raid.
+    // Prayer is caster-party centred; Circle follows FRIEND_AND_PARTY's target
+    // owner/subgroup and radius, as in Spell::SetTargetMap().
+    static HealTgt const* HealPriestGroupTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        char const* name, std::vector<HealTgt> const& list)
+    {
+        uint32 const id = name ? SpellId(ai, s.bot, m, name, false) : 0;
+        SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        if (!entry) return nullptr;
+        HealTgt const* best = nullptr;
+        int bestCount = 0;
+        double const hp = TP(m, "group_heal_hp", 85.0);
+        for (HealTgt const& anchor : list)
+        {
+            if (!anchor.u) continue;
+            UnitList recipients;
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            {
+                if (entry->Effect[i] != SPELL_EFFECT_HEAL) continue;
+                float const radius = ai::healcast::PartyRadius(s.bot, entry, SpellEffectIndex(i));
+                if (entry->EffectImplicitTargetA[i] == TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE)
+                {
+                    if (anchor.u != s.bot) continue;
+                    ai::healcast::PartyTargets(s.bot, entry, radius, recipients);
+                }
+                else if (entry->EffectImplicitTargetA[i] == TARGET_UNIT_FRIEND_AND_PARTY)
+                {
+                    if (!s.bot->CanAssistSpell(anchor.u, entry)) continue;
+                    recipients.push_back(anchor.u);
+                    Player const* owner = anchor.u->GetControllingPlayer();
+                    if (!owner) continue;
+                    if (owner != anchor.u) recipients.push_back(const_cast<Player*>(owner));
+                    if (Group const* group = owner->GetGroup())
+                    {
+                        for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+                        {
+                            Player* member = ref->getSource();
+                            if (!member || member == anchor.u || member == owner
+                                || member->GetSubGroup() != owner->GetSubGroup()
+                                || !s.bot->CanAssistSpell(member, entry)) continue;
+                            if (owner->IsWithinDistInMap(member, radius)) recipients.push_back(member);
+                            if (Pet* pet = member->GetPet())
+                                if (owner->IsWithinDistInMap(pet, radius)) recipients.push_back(pet);
+                        }
+                    }
+                    else if (Pet* pet = owner->GetPet())
+                        if (s.bot->IsWithinDistInMap(pet, radius)) recipients.push_back(pet);
+                }
+            }
+            recipients.sort();
+            recipients.unique();
+            int count = 0;
+            for (Unit* patient : recipients)
+                if (patient && patient->IsAlive() && patient->IsInWorld() && patient->IsInMap(s.bot)
+                    && encountertactics::AllowsHealingTarget(patient)
+                    && patient->GetHealthPercent() < hp && s.bot->CanAssistSpell(patient, entry)
+                    && s.bot->IsWithinLOSInMap(patient, true)
+                    && !patient->IsImmuneToSpell(entry, patient == s.bot, EFFECT_MASK_ALL, s.bot)) ++count;
+            if (count > bestCount || (count && count == bestCount && best && anchor.hpPct < best->hpPct))
+            {
+                best = &anchor;
+                bestCount = count;
+            }
+        }
+        return bestCount >= std::max(1, int(TP(m, "group_heal_count", 3.0))) ? best : nullptr;
+    }
+
+    static bool HealPriestGroup(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt> const& list)
+    {
+        if (s.bot->getClass() != CLASS_PRIEST) return false;
+        int const role = HealDutyFor(s.bot, m).role;
+        if (role == 1 || role == 3) return false;
+        for (char const* name : {cfg->groupHeal2, cfg->groupHeal})
+            if (HealTgt const* target = HealPriestGroupTarget(ai, m, s, name, list))
+                if (HealCastNamed(ai, m, s, name, *target, State::Raid)) return true;
+        return false;
     }
 
     // ==========================================================================
@@ -14984,7 +15081,6 @@ namespace ai
         double const tankPct = TP(m, "heal_tank_target", 85.0);
         double const psHp = TP(m, "disc_ps_hp", 55.0);
         double const shieldHp = TP(m, "disc_shield_hp", 70.0);
-        double const groupHp = TP(m, "group_heal_hp", 85.0);
         double const bindingSelfHp = TP(m, "disc_binding_self_hp", 70.0);
         double const bindingAllyHp = TP(m, "disc_binding_ally_hp", 70.0);
         double const pomHp = TP(m, "disc_pom_hp", 85.0);
@@ -15113,8 +15209,6 @@ namespace ai
         //   永远放不出。这里提前到主坦维护之前，但"主坦正在被打穿"时让位（不饿死坦克）。
         if (cfg->groupHeal && !lowMana)
         {
-            int const need = int(TP(m, "group_heal_count", 3.0));
-            int const hurt = DiscHurtCount(list, groupHp);
             bool tankDying = false;
             for (HealTgt const& h : list)
             {
@@ -15126,22 +15220,10 @@ namespace ai
                     break;
                 }
             }
-            if (hurt >= need && !tankDying)
+            if (!tankDying && HealPriestGroup(ai, m, s, cfg, list))
             {
-                HealTgt const* lowestHurt = nullptr;
-                for (HealTgt const& h : list)
-                {
-                    if (!h.u || double(h.hpPct) >= groupHp)
-                        continue;
-                    if (!lowestHurt || h.hpPct < lowestHurt->hpPct)
-                        lowestHurt = &h;
-                }
-                if (lowestHurt
-                    && HealCastNamed(ai, m, s, cfg->groupHeal, *lowestHurt, State::Raid))
-                {
-                    DiscNote(s.bot, m, "k4-poh", lowestHurt, "hurt>=need");
-                    return TickResult::Acted;
-                }
+                DiscNote(s.bot, m, "k4-poh", nullptr, "covered hurt>=need");
+                return TickResult::Acted;
             }
         }
 
@@ -16169,6 +16251,11 @@ namespace ai
                 if (patient.tank && HealOneTarget(ai, m, s, cfg, patient, tankPct, goalPct, lowMana, State::Tank))
                     return TickResult::Acted;
 
+        // Emergency healing above keeps the rescue GCD. Do not let ordinary
+        // tank Renew/upkeep starve a useful Circle or Prayer for raid patients.
+        if (role != 1 && !lowMana && HealPriestGroup(ai, m, s, cfg, list))
+            return TickResult::Acted;
+
         // ---- ③ 主坦维护（只盯"分配的主坦"）----
         if (role != 2)
         {
@@ -16243,7 +16330,7 @@ namespace ai
                 }
             }
             // 群体治疗：小队里**多个人**同时掉血才值得（单人掉血放群体治疗是纯浪费蓝）
-            if (!lowMana && cfg->groupHeal)
+            if (s.bot->getClass() != CLASS_PRIEST && !lowMana && cfg->groupHeal)
             {
                 int const need = int(TP(m, "group_heal_count", 3.0));
                 double const groupHp = TP(m, "group_heal_hp", 85.0);
@@ -22115,7 +22202,7 @@ namespace ai
                     ? int(TP(m, "multidot_min_targets", 2.0)) : 2);
             if (!multiDot && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)
                 && !(akilzon::GauntletActive(bot)
-                    && akilzon::GauntletEnemies(bot).size() >= size_t(AoEPack(m)))) continue;
+                    && GauntletAoeCount(bot) >= size_t(AoEPack(m)))) continue;
             if (TryRotationAoe(ai, m, s)) return true;
         }
         return false;
@@ -22245,12 +22332,10 @@ namespace ai
 
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
-            bool const currentSkull = victim && PossibleAttackTargetsValue::IsSkullMarked(victim, bot);
-            int const currentTier = victim ? PossibleAttackTargetsValue::ThreatTier(victim, bot) : -1;
             // With no victim, reacquire an enemy already engaged by this party.
             // Priority zero cannot preempt an existing target or start a new pull.
-            if (tier < 0 || (tier == 0 && !skull && (victim || !partypos::EngagedByParty(bot, u))) || tier < currentTier
-                || (tier == currentTier && (!skull || currentSkull)))
+            if (tier < 0 || (tier == 0 && !skull && (victim || !partypos::EngagedByParty(bot, u)))
+                || (victim && PossibleAttackTargetsValue::CompareFocusPriority(u, victim, bot) <= 0))
                 continue;
 
             // 仇恨门：与 AttackAction 完全同一份实现（高优先级目标仍需通过仇恨门）。
@@ -22258,10 +22343,9 @@ namespace ai
                 continue;
 
             // 排序：先"已经在打人/被我们打"的（即时威胁），同档取最近的。
-            bool const pickSkull = pick && PossibleAttackTargetsValue::IsSkullMarked(pick, bot);
-            bool const better = !pick || tier > pickTier
-                || (tier == pickTier && (skull != pickSkull ? skull
-                    : engaged != pickEngaged ? engaged : dist < pickDist));
+            int const priority = pick ? PossibleAttackTargetsValue::CompareFocusPriority(u, pick, bot) : 1;
+            bool const better = priority > 0
+                || (priority == 0 && (engaged != pickEngaged ? engaged : dist < pickDist));
             if (better)
             {
                 pick = u;
@@ -22281,7 +22365,7 @@ namespace ai
                 && PossibleAttackTargetsValue::IsFocusEligible(focus, bot)
                 && focus != bot->GetVictim()
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
-                && (!victim || PossibleAttackTargetsValue::ThreatTier(focus, bot) > PossibleAttackTargetsValue::ThreatTier(victim, bot))
+                && (!victim || PossibleAttackTargetsValue::CompareFocusPriority(focus, victim, bot) > 0)
                 && bot->GetDistance(focus) <= kScanRange
                 && !AttackAction::WaitingForTankThreat(ai, bot, focus))
             {

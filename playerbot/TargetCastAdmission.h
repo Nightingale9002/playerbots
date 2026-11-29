@@ -149,13 +149,11 @@ namespace ai { namespace targetadmission {
             }
         return true;
     }
-    inline bool AllowsAoePrimary(Player* bot, SpellEntry const* spell, Unit* target)
+    inline bool AllowsAoePrimary(Player*, SpellEntry const*, Unit*)
     {
-        // Self/ground casts have no hostile unit primary. A planning placeholder
-        // must not make one collateral monster veto a self-centered area spell.
-        return !bot || !spell || !target || bot->IsFriend(target)
-            || !IsSpellRequireTarget(spell) || !AttackAction::IsDamageArea(spell)
-            || !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(target));
+        // Ignore AOE only excludes a creature from strategy counts. It does
+        // not prohibit hitting it or choosing it as the area spell's center.
+        return true;
     }
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct, Unit* primary = nullptr)
     {

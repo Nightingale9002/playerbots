@@ -126,6 +126,8 @@ struct ServerFacade {
     bool IsHostileTo(Player*,Unit* target)const{return target->hostile;}
 } sServerFacade;
 namespace kaelthas { bool MayFocusPhoenix(Player*,Unit* target){return !target||target->focusAllowed;} }
+// This admission fixture has no Akilzon wave; real stage ordering has its own suite.
+namespace akilzon { int GauntletDamageOrder(Player*,Unit*){return 0;} }
 namespace partypos { bool EngagedByParty(Player*,Unit* target){return target->partyEngaged;} }
 struct RtiTargetValue { static int GetRtiIndex(std::string const&){return 7;} };
 struct CanFreeMoveValue { static bool CanFreeAttack(PlayerbotAI*,Unit* target){return target->freeAttack;} };
@@ -136,10 +138,12 @@ struct PossibleAttackTargetsValue {
     static bool IsPlayerSkullMarked(Unit*,Player*);
     static bool IsOrderedFocus(Unit*,Player*);
     static bool AllowsIdleTarget(Unit*,Player*);
+    static int CompareFocusPriority(Unit*,Unit*,Player*);
     static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){return ai::targetpolicy::FromStorage(target->ignore);}
     static bool IsEngagedFocusSummon(Unit* target,Player*){return target->focusSummon;}
     // Real role-mask policy; encounter/immune/control answers are explicit fixtures.
     static int ThreatTier(Unit* target,Player* bot){
+        if(!target||!bot)return -1;
         return ai::targetpolicy::Allows(IgnoreModeOf(target),bot->tank)
             && !target->immune && !target->protectedControl ? target->priority : -1;
     }
@@ -218,7 +222,7 @@ int main(){
     {Fixture f;f.prio();f.target.immune=true;check(f.pick()==nullptr,"damage immunity answer still rejects");}
     {Fixture f;f.prio();f.target.protectedControl=true;check(f.pick()==nullptr,"control protection answer still rejects");}
     {Fixture f;f.prio();f.target.threatHold=true;check(f.pick()==nullptr,"threat hold answer still rejects");}
-    {Fixture f;f.skull();f.current.priority=5;check(f.pick()==nullptr,"lower tier skull ordering unchanged");}
+    {Fixture f;f.skull();f.current.priority=5;check(f.pick()==&f.target,"skull precedes automatic priority five");}
     {Fixture f;f.skull();f.prio();f.current.priority=5;check(f.pick()==&f.target,"equal tier skull wins");}
     {Fixture f;f.prio();f.current.priority=5;check(f.pick()==nullptr,"equal tier automatic target stays stable");}
     {Fixture f;f.prio();f.target.ignore=29;f.target.ai.react=1;
@@ -281,13 +285,15 @@ def generate(module):
         if(victim&&!victim->IsAlive())victim=nullptr;
     '''
     selection = ('Unit* SelectCandidate(PlayerbotAI* ai,Player* bot,bool orderedOnly=false){\n' + prefix
-                 + candidate_body + '\nreturn pick;\n}\n')
+                 # Full preemption uses pickTier after this extracted discovery/selection scope.
+                 + candidate_body + '\n(void)pickTier;\nreturn pick;\n}\n')
     old_selection_scan = selection.replace('SelectCandidate(', 'SelectOldDiscovery(', 1).replace(
         'CountHostilesNear(', 'CountHostilesNearOld(')
     old_selection_recheck = selection.replace('SelectCandidate(', 'SelectOldRecheck(', 1).replace(
         recheck, '!sServerFacade.IsHostileTo(bot, u)')
     functions = ['AllowsIdleTarget', 'IsFocusEligible', 'IsSkullMarked', 'IsPlayerSkullMarked', 'IsOrderedFocus']
     focus_functions = '\n\n'.join(block(focus, 'bool PossibleAttackTargetsValue::' + name + '(') for name in functions)
+    focus_functions += '\n\n' + block(focus, 'int PossibleAttackTargetsValue::CompareFocusPriority(')
     possible_functions = '\n\n'.join(block(possible, 'bool PossibleTargetsValue::' + name + '(')
                                       for name in ['IsFriendly', 'IsAttackable', 'IsValid'])
     combat_gate = block(preempt, '        if (!bot->IsInCombat())')

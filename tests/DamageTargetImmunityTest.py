@@ -64,6 +64,7 @@ def main():
 using uint32=uint32_t;using int32=int32_t;using uint8=uint8_t;
 using ObjectGuid=uint32;
 constexpr int TYPEID_UNIT=1,TYPEID_PLAYER=2;
+enum class BotState {BOT_STATE_COMBAT};
 constexpr int MECHANIC_BANISH=18,MECHANIC_INVULNERABILITY=25,MECHANIC_IMMUNE_SHIELD=29;
 constexpr uint32 SPELL_SCHOOL_NORMAL=0,MAX_SPELL_SCHOOL=7,NPC_HATCHLING=99;
 enum SpellSchoolMask {SPELL_SCHOOL_MASK_ALL=127};
@@ -112,6 +113,7 @@ constexpr int DIST_CALC_COMBAT_REACH=0;
 struct ThreatManager {float threat=20;float getThreat(Player*){return threat;}};
 struct PlayerbotAI {Player* bot;ObjectGuid mark=0;std::vector<Unit*> attackers;
  Player* GetBot(){return bot;}static bool IsTank(Player* p){return p->tank;}
+ bool HasStrategy(char const*,BotState){return false;}
  Unit* GetUnit(ObjectGuid guid){for(Unit* u:attackers)if(u->guid==guid)return u;return nullptr;}
 };
 struct Facade {bool IsCharmed(Unit* u){return u->charmed;}}sServerFacade;
@@ -120,6 +122,10 @@ struct PullStrategy {static PullStrategy* Get(PlayerbotAI*){return nullptr;}
  bool IsManualPullTarget(Unit*){return false;}};
 namespace targetpolicy {bool IgnoresAll(int ignore){return ignore!=0;}}
 namespace kaelthas {bool MayFocusPhoenix(Player*,Unit*){return true;}}
+namespace akilzon {bool GauntletDamageHeld(Player*,Unit*){return false;}
+ int GauntletDamagePriority(Player*,Unit*){return -1;}
+ // This damage-immunity fixture has no encounter wave/stage order.
+ int GauntletDamageOrder(Player*,Unit*){return 0;}}
 namespace janalai {bool IsHatcher(Unit*){return false;}bool ActiveInstance(Player*){return false;}}
 namespace wizardofoz {bool ReservedLion(Player*,Unit*){return false;}}
 int PriorityTargetRank(Unit* u){return u->rank;}
@@ -128,6 +134,7 @@ struct PossibleAttackTargetsValue {
  static bool AllowsDamageTarget(Unit*,Player*);static bool IsImmuneToDamage(Unit*,Player*);
  static bool IsPossibleTarget(Unit*,Player*,float,bool);static bool IsControlEligible(Unit*,Player*);
  static int ThreatTier(Unit*,Player*);
+ static int CompareFocusPriority(Unit*,Unit*,Player*);
  static int PriorityRankOf(Unit* u){return u->rank;}static int IgnoreModeOf(Unit*){return 0;}
  static bool HasIgnoreCCRti(Unit*,Player*){return false;}static bool IsTapped(Unit*,Player*){return true;}
  static bool HasBreakableCC(Unit* u,Player*){return u->cc;}
@@ -135,6 +142,7 @@ struct PossibleAttackTargetsValue {
  static bool ShouldProtectCrowdControl(Unit*,Player*){return true;}
  static bool HasUnBreakableCC(Unit*,Player*){return false;}
  static bool IsCcTarget(Unit* u,Player*){return u->marked;}
+ static bool IsCcMarked(Unit* u,Player*){return u->marked;}
  static bool IsMeleeAttacker(Unit* u){return u->melee;}
  static bool IsSkullMarked(Unit* u,Player*){return u->skull;}
 };
@@ -150,6 +158,7 @@ struct FindNonCcTargetStrategy {PlayerbotAI* ai;Unit* result=nullptr;
         (possible, 'bool PossibleAttackTargetsValue::IsImmuneToDamage('),
         (possible, 'bool PossibleAttackTargetsValue::AllowsDamageTarget('),
         (possible, 'int PossibleAttackTargetsValue::ThreatTier('),
+        (possible, 'int PossibleAttackTargetsValue::CompareFocusPriority('),
         (possible, 'bool PossibleAttackTargetsValue::IsPossibleTarget('),
         (possible, 'bool PossibleAttackTargetsValue::IsControlEligible('),
     ]:

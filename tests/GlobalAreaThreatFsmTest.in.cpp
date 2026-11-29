@@ -9,13 +9,15 @@
 #include <tuple>
 #include <vector>
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/TargetRulePolicy.h"
 using uint8=std::uint8_t;using uint32=std::uint32_t;
 constexpr int MAX_EFFECT_INDEX=3;
 constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2,SPELL_EFFECT_PERSISTENT_AREA_AURA=27,
     SPELL_EFFECT_WEAPON_DAMAGE=58,SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL=17,
     SPELL_EFFECT_NORMALIZED_WEAPON_DMG=121,SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=31,
     SPELL_AURA_PERIODIC_DAMAGE=3,SPELLMOD_RADIUS=0,DIST_CALC_NONE=0,CLASS_PALADIN=2,
-    TARGET_FLAG_DEST_LOCATION=64,TYPEID_PLAYER=4,UNIT_STAT_MELEE_ATTACKING=1,CLASS_MAGE=8,SPELL_AURA_MOD_DECREASE_SPEED=33;
+    TARGET_FLAG_DEST_LOCATION=64,TYPEID_PLAYER=4,UNIT_STAT_MELEE_ATTACKING=1,CLASS_MAGE=8,SPELL_AURA_MOD_DECREASE_SPEED=33,
+    NPC_HATCHLING=23598;
 enum SpellEffectIndex {EFFECT_INDEX_0,EFFECT_INDEX_1,EFFECT_INDEX_2};
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL,CURRENT_AUTOREPEAT_SPELL};
 struct ObjectGuid {uint32 value=0;explicit operator bool()const{return value!=0;}bool operator<(ObjectGuid other)const{return value<other.value;}};
@@ -35,7 +37,7 @@ struct Unit {
     uint32 guid=1,type=1,map=1,entry=1;float x=0,y=0,z=0,reach=0;
     bool alive=true,world=true,hostile=true,immune=false,immuneExplosion=false,los=true,evade=false,eligible=true,cc=false;
     bool held=false,ranked=false,protectedAoe=false,collected=true,engaged=true,seeded=false,melee=false,elite=false;
-    unsigned explosionsSeen=0;
+    unsigned explosionsSeen=0,ignore=0;
     int slow=0;int GetMaxNegativeAuraModifier(uint32)const{return slow;}
     Unit* victim=nullptr;Spell* casts[3]={};unsigned interrupts=0;
     struct Combat {bool evade=false;bool IsInEvadeMode()const{return evade;}}combat;
@@ -134,12 +136,16 @@ struct AttackAction {
     static bool UsesRankedTankCeiling(Unit* target,Player*){return target->ranked;}
     static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* target,SpellEntry const* spell,unsigned explosions=1){target->explosionsSeen=explosions;return (target->elite||(spell->Id!=10&&spell->Id!=42208))&&target->held;}
 };
-struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit* target,Player*){return target->eligible;}};
+struct PossibleAttackTargetsValue {
+    static bool AllowsTarget(Unit* target,Player*){return target->eligible;}
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){return targetpolicy::IgnoreMode(target->ignore);}
+};
 struct WaitForAttackStrategy {static bool ShouldWait(PlayerbotAI*,SpellEntry const*,Unit*,bool checkThreat=true){return checkThreat;}};
 namespace dpsfsm {
 namespace partypos=ai::partypos;
 bool SkipEngine(uint32){return false;}
 bool JanalaiDamageReady(Player*,Unit* target){return target->collected;}
+bool JanalaiAoeReady(Player*){return true;}
 struct BotMem {uint32 wlSeedRadiusLogAt=0,wlSeedThreatLogAt=0;bool castThisTick=false,holdThisTick=false;char const* holdIntent=nullptr;}memory;
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;};
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 27243;}
@@ -222,6 +228,32 @@ int main(){
     b.los=false;check(!areaAllowed(),"LOS blocked target excluded from real footprint denominator");b.los=true;
     a.collected=false;check(!areaAllowed()&&!seedAllowed(),"collection gate still protects primary encounter pickup");a.collected=true;
     worldUnits={&a};a.held=false;check(!areaAllowed()&&!seedAllowed(),"one enemy preserves two-target AOE minimum");
+    worldUnits={&a,&b};a.ignore=128;b.ignore=0;a.held=b.held=false;
+    check(!areaAllowed(),"masked creature does not make one ordinary target reach two-target strategy minimum");
+    check(!seedAllowed(),"masked Seed primary plus one ordinary target does not reach two-target strategy minimum");
+    check(ai::dpsfsm::FsmAreaCanAffect(&bot,&area,0,0,0,false),"channel footprint recheck still observes masked actual damage targets");
+    worldUnits={&a,&b,&c};c.ignore=0;c.held=false;
+    check(areaAllowed(),"two ordinary targets allow AOE through masked primary center");
+    check(seedAllowed(),"two ordinary targets allow Seed on a masked primary center");
+    Unit ignored;ignored.guid=5;ignored.x=4;ignored.ignore=128;
+    worldUnits.push_back(&ignored);
+    ignored.cc=true;check(!seedAllowed(),"ignored Seed collateral still enforces breakable control protection");ignored.cc=false;
+    ignored.eligible=false;check(!seedAllowed(),"ignored Seed collateral still enforces target protection");ignored.eligible=true;
+    ignored.elite=ignored.held=true;check(!seedAllowed(),"ignored Seed collateral still enforces elite threat ceiling");
+    worldUnits={&a,&b,&c};
+    a.cc=true;check(!areaAllowed(),"masked collateral still enforces breakable control protection");a.cc=false;
+    a.eligible=false;check(!areaAllowed(),"masked collateral still enforces target protection");a.eligible=true;
+    a.held=true;a.elite=true;check(!areaAllowed(),"masked elite still enforces its threat ceiling");a.elite=false;a.held=false;
+    b.held=c.held=true;check(!areaAllowed()&&!seedAllowed(),"masked target remains in actual area and Seed footprint threat budget");b.held=c.held=false;
+    b.ignore=c.ignore=128;
+    check(!areaAllowed()&&!seedAllowed(),"all masked enemies contribute zero ordinary AOE and Seed strategy targets");
+    worldUnits={&a};
+    check(ai::dpsfsm::FsmAreaCanAffect(&bot,&area,0,0,0,false),"all masked footprint still exists for channel admission");
+    check(ai::dpsfsm::FsmAreaCanAffect(&bot,&area,0,0,0,true,nullptr,true),"defensive single-target area still works on masked enemy");
+    bot.tank=true;bot.playerClass=CLASS_PALADIN;area.Id=26573;
+    check(areaAllowed(),"single-target tank Consecration still works on masked enemy");
+    bot.tank=false;bot.playerClass=9;area.Id=20;
+    a.ignore=b.ignore=c.ignore=0;
     worldUnits={&a,&b};a.held=true;b.held=false;
     Spell channel;channel.m_spellInfo=&area;bot.casts[CURRENT_CHANNELED_SPELL]=&channel;
     check(!ai::dpsfsm::SuspendUnitOffense(&bot,true)&&bot.interrupts==0&&bot.casts[CURRENT_CHANNELED_SPELL],"threat-only hold preserves admitted area channel");

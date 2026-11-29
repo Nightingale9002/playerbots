@@ -10,6 +10,7 @@
 #include "Spells/SpellMgr.h"
 #include "strategy/AiObjectContext.h"
 #include "strategy/DpsFsm.h"
+#include "strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/JanalaiTactics.h"
 
 #include <algorithm>
@@ -37,7 +38,8 @@ namespace ai::janalai
     {
         unsigned count = 0;
         for (Creature* hatchling : hatchlings)
-            if (hatchling->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
+            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(hatchling))
+                && hatchling->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
                 && hatchling->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
                 ++count;
         return count;

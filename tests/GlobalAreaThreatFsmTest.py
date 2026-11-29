@@ -23,9 +23,10 @@ def extract(source, signature):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--source', type=Path, help='DpsFsm.cpp override for negative controls')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
-    source = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
+    source = (args.source or module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
     fixture = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     definitions = {
         '// ACTUAL_AREA': '    bool FsmAreaCanAffect(',

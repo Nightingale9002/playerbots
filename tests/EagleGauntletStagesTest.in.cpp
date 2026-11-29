@@ -606,6 +606,16 @@ static void OpeningAndAssignment()
         "paladin receives and second tank pulls");
     Expect(GauntletStage(&w.collector) == 1 && w.Slot(&w.collector,225,1380,45.38220f),
         "opening collector goal is fixed N rather than a native spawn");
+    Expect(GauntletDamagePriority(&w.ranged,&w.walkers[0])==5
+        && GauntletDamagePriority(&w.ranged,&w.walkers[1])==5,
+        "opening walkers share priority five without extra tiers");
+    Expect(GauntletDamageOrder(&w.ranged,&w.walkers[0])==1
+        && GauntletDamageOrder(&w.ranged,&w.walkers[1])==2
+        && GauntletDamageOrder(&w.ranged,&w.walkers[2])==0
+        && GauntletDamageOrder(&w.ranged,&w.protectors[0])==0,
+        "opening damage order includes only the current-stage walkers");
+    Expect(GauntletDamageOrder(&w.collector,&w.walkers[0])==0,
+        "tank duties do not inherit damage walker order");
     w.collector.x=220; w.collector.y=1390; w.collector.z=43;
     Expect(w.Slot(&w.puller,220,1394,43), "puller follows four yards behind collector before the wall");
     w.collector.y=1383;
@@ -632,6 +642,10 @@ static void OpeningAndAssignment()
     w.FirstTwoDead();
     Expect(GauntletStage(&w.collector)==2 && w.Slot(&w.collector,236.619034f,1383.934814f,45.590046f),
         "both opening walkers dead move collector to fixed T");
+    Expect(GauntletDamagePriority(&w.ranged,&w.walkers[2])==5
+        && GauntletDamageOrder(&w.ranged,&w.walkers[2])==3
+        && GauntletDamageOrder(&w.ranged,&w.walkers[3])==0,
+        "third stage walker uses priority five with independent native order");
     Expect(w.Slot(&w.puller,30), "second tank opens third native pair while collector stays T");
     w.protectors[2].combat=true;
     Expect(w.Slot(&w.puller,236.619034f,1383.934814f,45.590046f), "either third actor entering combat returns puller to T");
@@ -657,6 +671,9 @@ static void ThirdPairAndRelease()
     Expect(GauntletStage(&w.collector) == 3, "third walker death starts reinforcement cleanup");
     Expect(w.Slot(&w.collector, 236.619034f, 1383.934814f, 45.590046f) && w.Slot(&w.puller, 236.619034f, 1383.934814f, 45.590046f), "both tanks retain third point during cleanup");
     Expect(GauntletDamagePriority(&w.ranged, &reinforcement) == 5, "first backlog has cleanup priority");
+    Expect(GauntletDamageOrder(&w.ranged,&reinforcement)==0
+        && GauntletDamageOrder(&w.ranged,&w.walkers[2])==0,
+        "reinforcement cleanup clears walker ordering");
     Expect(!GauntletPermitsPull(&w.puller, &w.tempest), "live first backlog keeps tempest closed");
     w.map.loaded.erase(reinforcement.guid);
     Expect(GauntletStage(&w.collector) == 3, "missing reference is not proof of death");
@@ -717,6 +734,9 @@ static void ThirdPairAndRelease()
     Expect(!GauntletDamageHeld(&w.ranged, &w.tempest), "DPS resumes tempest after engaged trash dies");
     w.collector.ai.route = false;
     Expect(GauntletStage(&w.puller) == 0, "route off disables stages");
+    Expect(GauntletDamagePriority(&w.ranged,&w.walkers[0])==-1
+        && GauntletDamageOrder(&w.ranged,&w.walkers[0])==0,
+        "route off disables scripted damage tier and order");
     Expect(!GauntletTankAdvance(&w.collector), "route off disables tank advance");
     Expect(!GauntletPermitsPull(&w.puller, &w.tempest), "route off disables idle-pull exception");
     Expect(!GauntletAssignedTank(&w.puller, &w.tempest), "route off disables tank assignment");

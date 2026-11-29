@@ -1849,7 +1849,7 @@ namespace dungeonroute
             return nullptr;
 
         Creature* best = nullptr;
-        float bestScore = -1.0f;
+        float bestHpPct = 101.0f;
         std::set<ObjectGuid> seen;
         for (GroupReference* ref = grp->GetFirstMember(); ref; ref = ref->next())
         {
@@ -1868,10 +1868,10 @@ namespace dungeonroute
                 int const tier = PossibleAttackTargetsValue::ThreatTier(c, bot);
                 if (tier < 0) continue;
                 float const hpPct = c->GetMaxHealth() ? float(c->GetHealth()) * 100.0f / float(c->GetMaxHealth()) : 100.0f;
-                float const score = float(tier) * 101.0f + (100.0f - hpPct);
-                if (score > bestScore)
+                int const priority = PossibleAttackTargetsValue::CompareFocusPriority(c, best, bot);
+                if (!best || priority > 0 || (priority == 0 && hpPct < bestHpPct))
                 {
-                    bestScore = score;
+                    bestHpPct = hpPct;
                     best = c;
                 }
             }

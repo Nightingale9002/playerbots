@@ -225,7 +225,7 @@ namespace
     }
 }
 
-std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range, bool selectGroundCenter)
+std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range, bool /*selectGroundCenter*/)
 {
     int maxCount = 0;
     ObjectGuid maxGroup;
@@ -237,8 +237,7 @@ std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range, bo
         for (std::list<ObjectGuid>::iterator i = units.begin(); i != units.end(); ++i)
         {
             Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-            if (unit && (!selectGroundCenter
-                || !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit))))
+            if (unit)
             {
                 float distanceToPlayer = sServerFacade.GetDistance2d(unit, bot);
                 if (sServerFacade.IsDistanceLessOrEqualThan(distanceToPlayer, range))
@@ -246,7 +245,9 @@ std::list<ObjectGuid> AoeCountValue::FindMaxDensity(Player* bot, float range, bo
                     for (std::list<ObjectGuid>::iterator j = units.begin(); j != units.end(); ++j)
                     {
                         Unit* other = bot->GetPlayerbotAI()->GetUnit(*j);
-                        if (other)
+                        // Every creature may be a center; only unmarked
+                        // neighbors contribute to density and strategy counts.
+                        if (other && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(other)))
                         {
                             float d = sServerFacade.GetDistance2d(unit, other);
                             if (sServerFacade.IsDistanceLessOrEqualThan(d, sPlayerbotAIConfig.aoeRadius * 2.0f))
@@ -280,13 +281,13 @@ WorldLocation AoePositionValue::Calculate()
     if (group.empty())
         return WorldLocation();
 
-    // Collateral still counts toward density, but cannot move the chosen ground point.
+    // Use the counted cluster's bounds; its midpoint may be a marked creature.
     float x1 = 0.0f, y1 = 0.0f, x2 = 0.0f, y2 = 0.0f;
     bool haveBounds = false;
     for (std::list<ObjectGuid>::iterator i = group.begin(); i != group.end(); ++i)
     {
         Unit* unit = bot->GetPlayerbotAI()->GetUnit(*i);
-        if (!unit || targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit)))
+        if (!unit)
             continue;
 
         if (!haveBounds || x1 > unit->GetPositionX())

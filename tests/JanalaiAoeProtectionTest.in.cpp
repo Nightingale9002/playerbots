@@ -222,6 +222,7 @@ bool WarlockSeedThreatSafe(PlayerbotAI*,BotMem*,Snapshot&){return seedThreatAllo
 namespace ai::janalai
 {
 namespace dpsfsm = ai::dpsfsm;
+using dpsfsm::PossibleAttackTargetsValue;
 // Hunter trap placement is outside this mage regression fixture.
 inline bool TryFrostTrap(PlayerbotAI*, Player*, std::vector<Creature*> const&) { return false; }
 // @SLOWS@
@@ -295,8 +296,10 @@ int main()
     using ai::dpsfsm::JanalaiSeedPreferred;
     using ai::janalai::HatchlingProtectionTarget;
     namespace policy=ai::targetpolicy;
-    for (unsigned storage=0; storage<=31; ++storage)
+    for (unsigned aoe : {0u,128u})
+    for (unsigned flags=0; flags<=31; ++flags)
     {
+        unsigned const storage=aoe|flags;
         Fixture f;
         f.add.threat.threat=0;
         f.add.ignoreStorage=storage;
@@ -447,6 +450,20 @@ int main()
         check("mage_cast_center_is_pickup",f.ai.castX==px && f.ai.castY==py && f.ai.castZ==pz);
     }
     {
+        Fixture f; f.mage();
+        float x,y,z;ai::janalai::PickupPoint(&f.caster,x,y,z);
+        f.add2.ignoreStorage=128;
+        check("ignore_aoe_slow_counts_only_eligible_hatchlings",
+            ai::janalai::CountUnslowed({&f.add,&f.add2},x,y,z,8)==1);
+        check("ignore_aoe_slow_cannot_supply_second_target",
+            !ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}) && f.ai.casts==0);
+        f.add.ignoreStorage=128;
+        check("ignore_aoe_all_ignored_slow_count_zero",
+            ai::janalai::CountUnslowed({&f.add,&f.add2},x,y,z,8)==0);
+        f.add.ignoreStorage=f.add2.ignoreStorage=0;
+        check("ignore_aoe_clear_restores_slow_threshold",ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
+    }
+    {
         Fixture f; f.mage(); ai::dpsfsm::areaAllowed=false;
         check("mage_area_admission_rejection",!ai::janalai::TryAreaSlow(&f.ai,{&f.add,&f.add2}));
         check("mage_rejection_prevents_cast",f.ai.casts==0 && ai::dpsfsm::areaCalls==1);
@@ -565,6 +582,50 @@ int main()
         check("collector_not_delayed_by_aoe_entry_gate",JanalaiAoeReady(&f.collector));
         f.instance.state=0;
         check("inactive_encounter_aoe_unchanged",JanalaiAoeReady(&f.caster));
+    }
+    {
+        Fixture f; f.caster.classId=CLASS_WARLOCK;
+        f.collector.x=f.add.x;f.collector.y=f.add.y;f.collector.z=f.add.z;
+        auto* memory=Mem(f.collector.GetGUIDLow());
+        std::vector<Creature> adds(10);f.map.store.creatures.clear();
+        for(unsigned i=0;i<adds.size();++i){auto& add=adds[i];
+            add.guid=1000+i;add.entry=NPC_HATCHLING;add.map=&f.map;
+            add.x=f.collector.x;add.y=f.collector.y;add.z=f.collector.z;
+            f.map.store.creatures.emplace(add.guid,&add);}
+        adds.back().ignoreStorage=128;
+        check("ignore_aoe_nine_eligible_plus_one_ignored_keeps_entry_gate_closed",
+            !JanalaiAoeReady(&f.caster)&&memory->janalaiAoeEntered.size()==9);
+        check("ignore_aoe_collector_keeps_first_add_consecration",JanalaiAoeReady(&f.collector));
+        adds.back().ignoreStorage=0;
+        check("ignore_aoe_clear_tenth_entry_opens_gate",
+            JanalaiAoeReady(&f.caster)&&memory->janalaiAoeEntered.size()==10);
+    }
+    {
+        Fixture f; f.caster.classId=CLASS_WARLOCK;
+        float x,y,z;ai::janalai::PickupPoint(&f.caster,x,y,z);
+        f.collector.x=x;f.collector.y=y;f.collector.z=z;
+        f.map.store.creatures.emplace(f.add2.guid,&f.add2);
+        for(Creature* add:{&f.add,&f.add2}){add->x=x;add->y=y;add->z=z;}
+        Mem(f.collector.GetGUIDLow())->params["janalai_aoe_entry_count"]=1;
+        auto* memory=Mem(f.caster.GetGUIDLow());
+        f.add2.ignoreStorage=128;
+        check("ignore_aoe_seed_cannot_count_ignored_second_blast_target",
+            ai::dpsfsm::JanalaiSeedTarget(&f.ai,memory)==nullptr);
+        f.add2.ignoreStorage=0;
+        check("ignore_aoe_clear_restores_two_target_seed",ai::dpsfsm::JanalaiSeedTarget(&f.ai,memory)!=nullptr);
+        Creature eligible;eligible.guid=1002;eligible.entry=NPC_HATCHLING;eligible.map=&f.map;
+        eligible.x=x;eligible.y=y;eligible.z=z;
+        f.map.store.creatures.emplace(eligible.guid,&eligible);f.add2.ignoreStorage=128;
+        f.add2.threat.owner=&f.collector;
+        f.add2.health=1000;f.add.health=100;eligible.health=100;
+        check("ignore_aoe_seed_center_remains_legal_with_two_other_counted_targets",
+            ai::dpsfsm::JanalaiSeedTarget(&f.ai,memory)==&f.add2);
+        f.add2.threat.threat=0;
+        check("ignore_aoe_does_not_grant_collection_or_threat_exemption",
+            !JanalaiDamageReady(&f.caster,&f.add2));
+        f.add2.ignoreStorage=132;f.add2.threat.threat=0;
+        check("ignore_aoe_seed_preserves_independent_ignore_threat_bit",
+            JanalaiDamageReady(&f.caster,&f.add2));
     }
     {
         Fixture f;f.caster.classId=CLASS_WARLOCK;

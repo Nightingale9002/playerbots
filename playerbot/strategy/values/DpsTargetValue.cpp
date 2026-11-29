@@ -18,8 +18,7 @@ ObjectGuid DpsTargetValue::Calculate()
     if (Unit* marked = ai->GetUnit(rti))
         if (PossibleAttackTargetsValue::AllowsDamageTarget(marked, ai->GetBot())
             && PossibleAttackTargetsValue::ThreatTier(marked, bot) >= 0
-            && (!target || PossibleAttackTargetsValue::ThreatTier(marked, ai->GetBot())
-                >= PossibleAttackTargetsValue::ThreatTier(target, ai->GetBot()))) return rti;
+            && (!target || PossibleAttackTargetsValue::CompareFocusPriority(marked, target, bot) >= 0)) return rti;
 
     // Tank pickup/taunt may briefly change its victim. That is not an order
     // for every DPS to drop its equally-ranked live target and run across mobs.
@@ -38,8 +37,7 @@ ObjectGuid DpsTargetValue::Calculate()
                 && focus->GetTypeId() == TYPEID_UNIT && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::AllowsDamageTarget(focus, bot)
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) >= 0
-                && (!target || PossibleAttackTargetsValue::ThreatTier(focus, bot)
-                    >= PossibleAttackTargetsValue::ThreatTier(target, bot)))
+                && (!target || PossibleAttackTargetsValue::CompareFocusPriority(focus, target, bot) >= 0))
                 return focus->GetObjectGuid();
         }
     return target ? target->GetObjectGuid() : ObjectGuid();
