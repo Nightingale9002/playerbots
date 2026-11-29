@@ -80,6 +80,7 @@ namespace ai
         std::string GetPullActionName() const;
         std::string GetSpellName() const;
         float GetRange() const;
+        bool UsesMeleeFallback(Unit* target) const;
 
         std::string GetPreActionName() const;
 

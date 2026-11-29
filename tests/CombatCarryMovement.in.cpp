@@ -96,12 +96,14 @@ namespace G3D {struct Vector3{float x,y,z;Vector3(float a,float b,float c):x(a),
 namespace Movement {
 using PointsArray=std::vector<G3D::Vector3>;
 static int launches=0; static PointsArray route; static bool playerMovement=false;
+static bool facingSet=false,walking=true; static float facing=0,velocity=0;
 class MoveSplineInit
 {
     Player&bot;
 public:
-    explicit MoveSplineInit(Player& b):bot(b){}
-    void MovebyPath(PointsArray const&p){route=p;}void SetFacing(float){}void SetWalk(bool){}void SetVelocity(float){}
+    explicit MoveSplineInit(Player& b):bot(b){playerMovement=false;facingSet=false;walking=true;velocity=0;}
+    void MovebyPath(PointsArray const&p){route=p;}void SetFacing(float value){facing=value;facingSet=true;}
+    void SetWalk(bool value){walking=value;}void SetVelocity(float value){velocity=value;}
     void SetPlayerMovement(){playerMovement=true;}
     bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;return true;}
 };
@@ -215,7 +217,7 @@ void reset()
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
     ai::tanksplit::assignedOwner=nullptr;
-    Movement::playerMovement=false;
+    Movement::playerMovement=false;Movement::facingSet=false;Movement::walking=true;Movement::facing=Movement::velocity=0;
 }
 bool start(){return ai::dpsfsm::StartCombatPush(&botAi,&target,&requester);}
 bool tick(bool urgent=false,bool prep=false,bool stable=true)
@@ -231,9 +233,24 @@ void finish(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.
 void validCase(char const*label){check(ai::dpsfsm::CombatPushTarget(&botAi)==&target,label);}
 int main()
 {
+    {
+        reset();old.x=100;
+        std::vector<ai::pullback::Point> const checked{{0,0,0},{0,1,0},{-3,1,0}};
+        ai::tankcarry::State carry;
+        check(ai::tankcarry::Launch(&bot,checked,nullptr,MovementOwner::ManualPull,carry,0),"checked carry with a bend launches");
+        check(!Movement::playerMovement&&Movement::route.size()==checked.size(),"carry submits the complete polyline through ordinary spline dispatch");
+        bool same=Movement::route.size()==checked.size();
+        for(std::size_t i=0;same&&i<checked.size();++i)
+            same=Movement::route[i].x==checked[i].x&&Movement::route[i].y==checked[i].y&&Movement::route[i].z==checked[i].z;
+        check(same,"carry preserves the admitted corner instead of replacing it with an endpoint shortcut");
+        check(Movement::facingSet&&std::fabs(Movement::facing)<0.0001f&&!Movement::walking,
+            "ordinary carry keeps its selected facing and run mode");
+        check(Movement::velocity==bot.GetSpeed(MOVE_RUN_BACK),"a backward carry leg retains the selected backpedal speed");
+    }
     reset();check(start()&&bot.victim==&old&&ai::dungeonroute::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
-    check(Movement::playerMovement,"combat carry opts into player strafe protocol");
+    check(!Movement::playerMovement,"combat carry keeps the complete monster spline protocol");
+    check(Movement::facingSet&&!Movement::walking&&Movement::velocity>0,"combat carry retains explicit facing, run mode and velocity");
     check(ai::tankcarry::PathLength(Movement::route)<=5.001f,"short step at most five yards");
     check(ai::pullback::broad&&ai::pullback::permitted==nullptr,"explicit carry exempts idle adds without target idle admission");
     check(!tick()&&Movement::launches==1,"moving returns control for normal tank threat logic");
@@ -301,10 +318,18 @@ int main()
     check(!active()&&!ai::pullback::calls,"near charge target completion precedes navigation CC gate");
     reset();start();tick();PullStrategy strategy;strategy.ai=&botAi;strategy.ClearManualPull();
     check(!active()&&bot.motion.stopped==1&&bot.victim==&old,"manual follow cleanup cancels only own carry");
-    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;PullStrategy newer;newer.ai=&botAi;newer.ClearManualPull();
+    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;ai::dpsfsm::CancelCombatPush(&botAi);
     check(!active()&&!bot.motion.stopRequests&&bot.motion.owned==MovementOwner::Hazard,"cancel cannot stop superseding hazard spline");
-    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::ManualPull;PullStrategy sameOwner; sameOwner.ai=&botAi;sameOwner.ClearManualPull();
+    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::ManualPull;ai::dpsfsm::CancelCombatPush(&botAi);
     check(!active()&&!bot.motion.stopRequests&&bot.motion.owned==MovementOwner::ManualPull,"cancel cannot stop another spline with same owner");
+    // Clearing the whole manual command also releases its lease; that broader
+    // cleanup may request a stop, while MotionMaster must preserve another owner.
+    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::Hazard;PullStrategy newer;newer.ai=&botAi;newer.ClearManualPull();
+    check(!active()&&bot.motion.stopRequests==1&&!bot.motion.stopped&&bot.motion.owned==MovementOwner::Hazard,
+        "manual command cleanup does not stop a superseding hazard owner");
+    reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::ManualPull;PullStrategy sameOwner;sameOwner.ai=&botAi;sameOwner.ClearManualPull();
+    check(!active()&&bot.motion.stopped==1&&bot.motion.owned==MovementOwner::Native,
+        "manual command cleanup releases the current manual movement lease");
     reset();spellPositive=true;ai::dpsfsm::FsmCast(&bot,"buff",&bot,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"positive spell cannot pay threat beat");
     reset();castResult=SPELL_FAILED_OTHER;ai::dpsfsm::FsmCast(&bot,"failed",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"failed spell cannot pay threat beat");
     reset();spellCastTime=1000;ai::dpsfsm::FsmCast(&bot,"cast-time",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"cast-time start cannot pay threat beat");

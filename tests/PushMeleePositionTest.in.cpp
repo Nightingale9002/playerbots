@@ -6,7 +6,7 @@
 #include <string>
 using uint32=std::uint32_t;
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,DIST_CALC_NONE=0,
-      CHASE_MOTION_TYPE=1,UNIT_STAND_STATE_STAND=0,POWER_MANA=0};
+      CHASE_MOTION_TYPE=1,POINT_MOTION_TYPE=2,UNIT_STAND_STATE_STAND=0,POWER_MANA=0};
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_NOT_READY};
 enum class MovementOwner {ManualPull,Opening};
 constexpr float kPullRangeShorten=2;
@@ -23,12 +23,16 @@ struct Unit {
 using Creature=Unit;
 struct Map {Player* driver=nullptr;Player* GetPlayer(uint32){return driver;}Creature* GetCreature(uint32){return nullptr;}} worldMap;
 struct Spline {uint32 id=1;bool finalized=true;bool Finalized()const{return finalized;}uint32 GetId()const{return id;}};
+struct ChaseMovementGenerator {bool combat=true;float offset=0,angle=0;bool IsCombat()const{return combat;}float GetOffset()const{return offset;}float GetAngle()const{return angle;}};
 struct MotionMaster {
-    Player* bot=nullptr;Unit* target=nullptr;int type=0,chases=0;bool allowed=true,path=true;
+    Player* bot=nullptr;Unit* target=nullptr;int type=0,chases=0,clears=0;bool allowed=true,path=true;
+    ChaseMovementGenerator chase;
     float gap=-1,angle=-1;
     struct MovementScope {MovementScope(MotionMaster&,MovementOwner){}};
     bool CanChangeMovement()const{return allowed;}int GetCurrentMovementGeneratorType()const{return type;}
-    void MoveChase(Unit*,float,float);
+    ChaseMovementGenerator const* GetCurrent()const{return &chase;}
+    void Clear(bool){++clears;type=0;target=nullptr;}
+    void MoveChase(Unit*,float,float,bool=false,bool=false,bool=true);
 };
 struct SpellEntry {int castTime=0;bool channel=false;} entry;
 unsigned procProbes=0;int procCharges=0;bool instantProc=false;
@@ -52,7 +56,7 @@ struct Player:Unit {
         ++cooldownChecks;own=cooldown;category=gcd=0;permanent=false;
     }
 };
-void MotionMaster::MoveChase(Unit* u,float g,float a){++chases;target=u;gap=g;angle=a;type=CHASE_MOTION_TYPE;if(path){bot->spline.finalized=false;++bot->spline.id;}}
+void MotionMaster::MoveChase(Unit* u,float g,float a,bool,bool,bool combat){++chases;target=u;gap=g;angle=a;chase.offset=g;chase.angle=a;chase.combat=combat;type=CHASE_MOTION_TYPE;if(path){bot->spline.finalized=false;++bot->spline.id;}}
 struct Event {Player* owner=nullptr;Event()=default;explicit Event(char const*){}Player* getOwner()const{return owner;}};
 struct Action {bool useful=true;bool isUseful()const{return useful;}};
 struct PositionEntry {int sets=0;void Set(float,float,float,uint32){++sets;}};
@@ -82,6 +86,7 @@ struct PlayerbotAI {
 struct PullStrategy {
     enum class OpeningMode {Automatic,Ranged,Push};OpeningMode openingMode=OpeningMode::Push;
     PlayerbotAI* ai=nullptr;Unit* target=nullptr;bool pending=true,authorized=true,failure=false,manual=true,closeBoss=false;
+    bool playerPullback=false,returning=false,accepted=true;
     int records=0,requests=0,starts=0,ends=0,reports=0,preCalls=0;uint32 manualSpline=0;
     std::string spell="judgement",pre="seal of righteousness";
     static PullStrategy* Get(PlayerbotAI* a){return a->pull;}
@@ -92,11 +97,12 @@ struct PullStrategy {
     bool IsCloseBossPull(Unit* =nullptr)const{return closeBoss;}float GetRange()const{return 30;}
     char const* GetManualPullFailure()const{return failure?"invalid":nullptr;}
     std::string GetSpellName()const{return spell;}bool RefreshManualPullOpener();
-    std::string GetPreActionName(){++preCalls;return pre;}
+    bool UsesMeleeFallback(Unit* target)const;
+    std::string GetPreActionName(){++preCalls;return UsesMeleeFallback(target)?"":pre;}
     void RecordPlayerPullbackPath(){++records;}void SetManualPullMovement(uint32 id){manualSpline=id;}
     bool IsManualPullMoving()const{return manualSpline&&manualSpline==ai->bot->spline.id&&!ai->bot->spline.finalized;}
     void ReportStatus(char const*){}void ReportManualPullSpellFailure(std::string const&,Unit*,SpellCastResult,int,char const* =nullptr){++reports;}
-    void RequestPull(Unit* u){++requests;target=u;}void OnPullStarted(){++starts;pending=false;}
+    void RequestPull(Unit* u){++requests;target=u;}void OnPullStarted(){++starts;pending=false;returning=playerPullback;}
     bool CanDoPullAction(Unit*)const{return true;}
 };
 struct Facade {
@@ -124,26 +130,27 @@ namespace ai::dpsfsm {
     // INSERT_WAITING
 }
 namespace ai::partypos {
-    constexpr float IDLE_MOB_MARGIN=3;int searches=0;bool candidate=true;
-    bool FindNearbyCastPosition(Player*,Unit*,float,float,float& x,float& y,float& z,char const**){++searches;x=y=z=0;return candidate;}
+    constexpr float IDLE_MOB_MARGIN=3;int searches=0;bool candidate=true;float lastMinimum=0,lastMaximum=0;
+    bool FindNearbyCastPosition(Player*,Unit*,float minimum,float maximum,float& x,float& y,float& z,char const**){++searches;lastMinimum=minimum;lastMaximum=maximum;x=y=z=0;return candidate;}
 }
 namespace partypos=ai::partypos;
 struct ReachPullAction {
-    PlayerbotAI* ai;Player* bot;int moves=0;explicit ReachPullAction(PlayerbotAI* a):ai(a),bot(a->bot){}
+    PlayerbotAI* ai;Player* bot;int moves=0;bool pathAllowed=true;explicit ReachPullAction(PlayerbotAI* a):ai(a),bot(a->bot){}
     bool isUseful();bool Execute(Event&);
-    bool MoveTo(uint32,float,float,float){++moves;bot->spline.finalized=false;++bot->spline.id;return true;}
+    bool MoveTo(uint32,float,float,float){++moves;if(!pathAllowed)return false;bot->motion.type=POINT_MOTION_TYPE;bot->motion.target=nullptr;bot->spline.finalized=false;++bot->spline.id;return true;}
 };
 struct AttackAction {
     PlayerbotAI* ai;AttackAction(PlayerbotAI* a,char const*):ai(a){}
     bool AttackOrdered(Player* requester,Unit* target){++ai->attacks;ai->attackRequester=requester;ai->attackedTarget=target;return ai->attackSuccess&&!ai::dpsfsm::WaitingForPreparation(ai,target);}
 };
-struct PullEndAction {PlayerbotAI* ai;explicit PullEndAction(PlayerbotAI* a):ai(a){}bool Execute(Event&){++ai->pull->ends;ai->pull->pending=false;return true;}};
+struct PullEndAction {PlayerbotAI* ai;explicit PullEndAction(PlayerbotAI* a):ai(a){}bool Execute(Event&){++ai->pull->ends;ai->pull->pending=false;ai->pull->target=nullptr;ai->pull->playerPullback=ai->pull->accepted=false;return true;}};
 struct PullAction {
     PlayerbotAI* ai;Player* bot;Context* context;explicit PullAction(PlayerbotAI* a):ai(a),bot(a->bot),context(&a->ctx){}
     Player* GetMaster(){return ai->master;}void InitPullAction(){++ai->initCalls;}bool Execute(Event&);
 };
 #define AI_VALUE(T,N) ai->ctx.positions
 // INSERT_MAX_DISTANCE
+// INSERT_MELEE_FALLBACK
 // INSERT_NEEDS_POSITION
 // INSERT_REFRESH
 // INSERT_REACH_USEFUL
@@ -169,6 +176,7 @@ int main(){
     check(NeedsPullPosition(&controller,&pull,&target),"paladin in judgement range still approaches melee");
     check(action.Execute(event)&&bot.motion.chases==1&&controller.casts==0&&controller.attacks==0,"paladin walks through judgement range without casting");
     check(bot.motion.gap==0&&bot.motion.angle==0,"push chase uses native zero gap and angle");
+    check(!bot.motion.chase.IsCombat(),"pending opening uses noncombat chase before a native victim exists");
     check(pull.pending&&!pull.starts&&!pull.ends&&pull.manualSpline==bot.spline.id,"walking retains pending command and owned spline");
     check(action.Execute(event)&&bot.motion.chases==1&&controller.casts==0,"moving push reuses native chase");
     target.distance=3;
@@ -217,7 +225,42 @@ int main(){
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;pull.spell="avenger's shield";controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=29;
     check(reach.Execute(event)&&bot.motion.chases==1&&bot.motion.gap==26,"ranged shield retains native shortened spell range");
     target.distance=28;check(!NeedsPullPosition(&controller,&pull,&target),"ranged exact shortened maximum holds position");
-    target.distance=4;check(NeedsPullPosition(&controller,&pull,&target),"ranged native minimum still requires repositioning");
+    target.distance=4;target.nativeMeleeReach=3;
+    check(pull.UsesMeleeFallback(&target)&&NeedsPullPosition(&controller,&pull,&target),"inside ranged minimum uses native melee reach");
+    check(reach.Execute(event)&&bot.motion.chases==2&&bot.motion.gap==0&&!partypos::searches&&!reach.moves,
+        "minimum range updates running ranged chase to zero gap without cast point or retreat");
+    check(reach.Execute(event)&&bot.motion.chases==2,"same fallback chase is reused without another spline");
+    target.distance=3;bot.moving=true;
+    check(!NeedsPullPosition(&controller,&pull,&target)&&action.Execute(event)&&controller.attacks==1&&!controller.casts,
+        "minimum range attacks accepted target only after native melee reach");
+    check(pull.starts==1&&pull.requests==1&&!pull.ends&&!pull.pending&&pull.target==&target
+        &&pull.openingMode==PullStrategy::OpeningMode::Ranged&&controller.ctx.positions["pull"].sets==1,
+        "melee fallback starts ranged lifecycle without immediate push cleanup");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=3;controller.attackSuccess=false;pull.playerPullback=true;
+    check(!action.Execute(event)&&controller.attacks==1&&pull.pending&&!pull.requests&&!pull.starts&&!pull.ends
+        &&pull.playerPullback&&pull.accepted&&pull.target==&target&&!pull.returning,
+        "failed fallback attack retains pending target without acknowledging start");
+    controller.attackSuccess=true;
+    check(action.Execute(event)&&controller.attacks==2&&pull.starts==1&&!pull.ends&&pull.target==&target
+        &&pull.playerPullback&&pull.accepted&&pull.returning,
+        "fallback attack retries accepted target without losing return lifecycle");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=4;target.nativeMeleeReach=3;target.los=false;
+    check(reach.Execute(event)&&bot.motion.gap==0&&!partypos::searches&&!controller.attacks,
+        "too close blocked LOS follows melee chase without ranged search");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=4;target.nativeMeleeReach=3;bot.motion.type=POINT_MOTION_TYPE;bot.spline.finalized=false;pull.manualSpline=bot.spline.id;
+    check(reach.Execute(event)&&bot.motion.chases==1&&bot.motion.gap==0&&!partypos::searches,
+        "fallback replaces an old ranged cast point instead of retaining its spline");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=3;bot.motion.allowed=false;
+    check(!action.Execute(event)&&!controller.attacks&&pull.pending&&!pull.starts,"fallback keeps movement ownership gate before melee attack");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=0;target.distance=3;
+    check(!pull.UsesMeleeFallback(&target)&&action.Execute(event)&&controller.casts==1&&!controller.attacks,"zero minimum keeps normal ranged opening at melee distance");
+    reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;controller.rangeMaximum=30;controller.rangeMinimum=5;target.distance=5;
+    check(!pull.UsesMeleeFallback(&target)&&!pull.UsesMeleeFallback(&other),"exact minimum and different target do not enter fallback");
+    reset();target.distance=20;bot.motion.type=CHASE_MOTION_TYPE;bot.motion.target=&target;bot.motion.chase.combat=true;bot.spline.finalized=false;pull.manualSpline=bot.spline.id;
+    check(reach.Execute(event)&&bot.motion.chases==1&&!bot.motion.chase.IsCombat(),
+        "running owned combat chase is replaced before the movement early return");
+    check(reach.Execute(event)&&bot.motion.chases==1,
+        "replacement noncombat chase is retained on the next opening tick");
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;
     check(action.Execute(event)&&controller.casts==1&&!controller.attacks&&pull.starts==1&&!pull.ends&&controller.ctx.positions["pull"].sets==1,"ranged opener still casts at spell range and reserves return position");
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.distance=7;bot.moving=true;bot.spline.finalized=false;
@@ -246,7 +289,8 @@ int main(){
     check(!action.Execute(event)&&controller.casts==1&&!controller.stops&&bot.IsMoving()&&pull.pending&&!pull.starts,
         "failed ranged primary instant preserves movement and pending order");
     reset();pull.openingMode=PullStrategy::OpeningMode::Ranged;target.los=false;
-    check(reach.Execute(event)&&partypos::searches==1&&reach.moves==1,"ranged LOS still uses nearby cast position");
+    ReachPullAction losReach(&controller);
+    check(losReach.Execute(event)&&partypos::searches==1&&losReach.moves==1,"ranged LOS still uses nearby cast position");
     reset();bot.cooldown=30000;
     check(pull.RefreshManualPullOpener()&&!bot.cooldownChecks&&!sServerFacade.lookups&&!pull.reports,"push refresh skips spell cooldown diagnostics");
     pull.openingMode=PullStrategy::OpeningMode::Ranged;
@@ -257,6 +301,9 @@ int main(){
     check(ai::dpsfsm::WaitingForPreparation(&controller,&other),"different target retains preparation wait");
     pull.openingMode=PullStrategy::OpeningMode::Ranged;
     check(ai::dpsfsm::WaitingForPreparation(&controller,&target),"ordinary ranged order retains preparation wait");
+    controller.rangeMinimum=5;target.distance=3;
+    check(!ai::dpsfsm::WaitingForPreparation(&controller,&target),"same pending melee fallback bypasses ranged preparation wait");
+    check(ai::dpsfsm::WaitingForPreparation(&controller,&other),"fallback does not bypass preparation for another target");
     pull.openingMode=PullStrategy::OpeningMode::Push;pull.pending=false;
     check(ai::dpsfsm::WaitingForPreparation(&controller,&target),"finished push cannot bypass preparation wait");
     pull.pending=true;pull.authorized=false;
@@ -264,6 +311,9 @@ int main(){
     reset();check(PumpAction(&controller,&pull)=="pull action"&&!pull.preCalls&&!controller.ctx.lookups,"push pump calls pull action without seal stance or form prerequisite");
     pull.openingMode=PullStrategy::OpeningMode::Ranged;
     check(PumpAction(&controller,&pull)==pull.pre&&pull.preCalls==1&&controller.ctx.lookups==1,"ranged pump retains useful preaction");
+    controller.rangeMinimum=5;target.distance=3;
+    check(PumpAction(&controller,&pull)=="pull action"&&controller.ctx.lookups==1,"melee fallback pump skips ranged skill prerequisite");
+    target.distance=7;
     controller.ctx.prerequisite.useful=false;
     check(PumpAction(&controller,&pull)=="pull action","ranged pump advances when preaction no longer useful");
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; explicit native reach/cast/movement/attack stubs\n";

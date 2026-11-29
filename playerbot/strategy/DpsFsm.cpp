@@ -20118,7 +20118,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "waiting-invalid-bot", false);
         ai::PullStrategy* command = ai::PullStrategy::Get(ai);
         if (command && command->IsPullPendingToStart() && command->GetTarget() == target
-            && command->IsPlayerPushTarget(target))
+            && (command->IsPlayerPushTarget(target) || command->UsesMeleeFallback(target)))
             return TraceAdmissionDecision(ai, target, "waiting-manual-push", false);
         BotMem* m = Mem(bot->GetGUIDLow());
         uint32 const now = WorldTimer::getMSTime();

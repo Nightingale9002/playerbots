@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise production carry wire dispatch, spline, serialization and stop lifecycle."""
+"""Exercise optional player packets, ordinary spline routes, serialization and stops."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--compiler', default='g++-10')
     parser.add_argument('--g3d-library', type=Path, default=Path('/root/nb-build/dep/g3dlite/libg3dlite.a'))
-    parser.add_argument('--negative-control', action='store_true', help='Restore old monster-move wire dispatch.')
+    parser.add_argument('--negative-control', action='store_true', help='Disable the optional player packet dispatch.')
     parser.add_argument('--stop-negative-control', action='store_true', help='Restore the stale server position at ordinary stops.')
     args = parser.parse_args()
     root = args.source_root.resolve()
@@ -57,7 +57,10 @@ def main():
     guard = extract(init, '        if (args.playerMovement &&')
     if args.negative_control:
         tail = tail.replace('        if (args.playerMovement)\n', '        if (false)\n', 1)
-    launch = 'int32 Movement::MoveSplineInit::LaunchWire() {\n' + guard + flags + tail
+    # Launch's diagnostic callback lives before the extracted wire sections.
+    # Keep their production trace calls and stub only the logging dependency.
+    launch = ('int32 Movement::MoveSplineInit::LaunchWire() {\n'
+              '    auto trace = [](char const*) {};\n' + guard + flags + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
     collision = extract(read('src/game/Movement/MovementCollision.h'), '    template<class SegmentCheck>')

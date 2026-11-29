@@ -145,15 +145,21 @@ bool PositionAction::Execute(Event& event)
                 pullEvent.SetPullAssignment(bot->GetObjectGuid(), event.getPullTarget());
                 bool const accepted = ai->DoSpecificAction("pull my target", pullEvent, true);
                 PullStrategy* pull = PullStrategy::Get(ai);
-                if (!accepted || !pull || !pull->HasPendingManualPull()
-                    || pull->GetOpeningMode() != PullStrategy::OpeningMode::Ranged)
+                // The request can emit its opener synchronously and clear pending.
+                // Its return must already be bound before that opener starts.
+                bool const admitted = pull && pull->GetTarget()
+                    && pull->GetTarget()->GetObjectGuid() == event.getPullTarget()
+                    && pull->HasAcceptedPlayerPull() && pull->IsPlayerPullback()
+                    && pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
+                    && (pull->HasPendingManualPull()
+                        || (pull->HasPullStarted() && !pull->IsPullPendingToStart()));
+                if (!accepted || !admitted)
                 {
                     tankorders::Release(bot, event.getPullTarget());
                     return false;
                 }
-                pull->RequestPlayerPullback();
                 tankorders::MarkReturning(bot);
-                ai->TellPlayer(requester, "我来远程开怪，随后把怪带回共同接怪点。");
+                ai->TellPlayer(requester, "我来开怪，随后把怪带回共同接怪点。");
                 return true;
             }
         }
@@ -443,7 +449,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 <= st.manualPullbackRadius * st.manualPullbackRadius)
         {
             bot->InterruptNonMeleeSpells(false);
-            return ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget());
+            if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget()))
+                return true;
         }
     }
     // The command chooses an area: one blocked point on its near edge must not
@@ -479,13 +486,15 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         if (!afterPull)
         {
-            ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true);
-            return false;
+            if (ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true))
+                return false;
+            continue;
         }
         // The player explicitly requested this return. Do not reclassify a
         // native reachable path as unsafe; the complete navmesh path is required.
         bot->InterruptNonMeleeSpells(false);
-        return ai::pullback::MoveFacingEnemy(bot, route);
+        if (ai::pullback::MoveFacingEnemy(bot, route))
+            return true;
     }
     finish("unreachable", "拉回已结束：暂时没有可达路线。");
     return false;

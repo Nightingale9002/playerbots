@@ -184,14 +184,50 @@ G3D::Vector3 monsterStop(WorldPacket packet,bool transport=false)
     check(kind==Movement::MonsterMoveStop&&packet.rpos()==packet.size(),"monster stop has complete packet layout");
     return p;
 }
-bool launch(Player& bot, Movement::PointsArray path, float facing, bool playerProtocol = true)
+struct MonsterRoute
+{
+    Movement::PointsArray points;
+    float facing=0;
+    uint32 duration=0;
+};
+MonsterRoute decodeMonsterRoute(WorldPacket packet)
+{
+    uint8 mask=0;
+    packet>>mask;
+    for(unsigned i=0;i<8;++i) if(mask&(1<<i)){uint8 byte;packet>>byte;}
+    G3D::Vector3 start,end;
+    uint32 id=0,flags=0,count=0;
+    uint8 kind=0;
+    MonsterRoute route;
+    packet>>start.x>>start.y>>start.z>>id>>kind;
+    check(packet.opcode==SMSG_MONSTER_MOVE&&id&&kind==Movement::MonsterMoveFacingAngle,"ordinary carry emits a facing monster spline");
+    packet>>route.facing>>flags>>route.duration>>count>>end.x>>end.y>>end.z;
+    check((flags&Movement::MoveSplineFlag::Runmode)&&count>0,"ordinary carry packet includes run mode and route points");
+    route.points.push_back(start);
+    G3D::Vector3 const middle=(start+end)/2.f;
+    auto unpack=[](uint32 packed,unsigned shift,unsigned width)
+    {
+        int value=int((packed>>shift)&((1u<<width)-1));
+        if(value&(1<<(width-1))) value-=1<<width;
+        return float(value)*0.25f;
+    };
+    for(uint32 i=1;i<count;++i)
+    {
+        uint32 packed=0;packet>>packed;
+        route.points.push_back(middle-G3D::Vector3(unpack(packed,0,11),unpack(packed,11,11),unpack(packed,22,10)));
+    }
+    route.points.push_back(end);
+    check(packet.rpos()==packet.size(),"ordinary carry consumes every waypoint in the monster packet");
+    return route;
+}
+bool launch(Player& bot, Movement::PointsArray path, float facing, bool playerProtocol = true, float speed = 5)
 {
     Movement::MoveSplineInit init(bot);
     init.args.path = path;
     init.args.facing.angle = facing;
     init.args.flags.EnableFacingAngle();
     init.args.flags.runmode = true;
-    init.args.velocity = 5;
+    init.args.velocity = speed;
     init.args.playerMovement = playerProtocol;
     return init.LaunchWire() > 0;
 }
@@ -270,6 +306,25 @@ int main()
     check(ordinary.packets.back().opcode==SMSG_MONSTER_MOVE, "ordinary spline retains monster-move dispatch");
     initial=ordinary.packets.size(); tick(ordinary,100);
     check(ordinary.packets.size()==initial, "ordinary spline does not acquire player heartbeats");
+    Player ordinaryCarry;
+    Movement::PointsArray const checkedCarry{{0,0,0},{0,1,0},{-3,1,0}};
+    float const carryFacing=0.35f;
+    check(launch(ordinaryCarry,checkedCarry,carryFacing,false,ordinaryCarry.GetSpeed(MOVE_RUN_BACK)),"ordinary carry route launches with explicit backpedal speed");
+    auto carryWire=decodeMonsterRoute(ordinaryCarry.packets.back());
+    bool complete=carryWire.points.size()==checkedCarry.size();
+    for(std::size_t i=0;complete&&i<checkedCarry.size();++i)
+        complete=near(carryWire.points[i].x,checkedCarry[i].x)&&near(carryWire.points[i].y,checkedCarry[i].y)&&near(carryWire.points[i].z,checkedCarry[i].z);
+    check(complete,"monster spline sends the checked start, corner and endpoint to observers");
+    check(!ordinaryCarry.movespline->UsesPlayerMovement()&&near(carryWire.facing,carryFacing)
+        &&near(ordinaryCarry.movespline->Speed(),4.5f)&&carryWire.duration==ordinaryCarry.movespline->Duration(),
+        "ordinary carry preserves facing and explicit velocity in the complete route duration");
+    uint32 const cornerTime=ordinaryCarry.movespline->ComputeTimeToIndex(ordinaryCarry.movespline->_Spline().first()+1);
+    tick(ordinaryCarry,cornerTime);
+    auto carryAt=ordinaryCarry.movespline->ComputePosition();
+    check(near(carryAt.x,0)&&near(carryAt.y,1),"server carry reaches the admitted corner before turning");
+    tick(ordinaryCarry,100);
+    carryAt=ordinaryCarry.movespline->ComputePosition();
+    check(carryAt.x<0&&near(carryAt.y,1),"server carry follows the next leg instead of cutting across the bend");
     Player finalized;
     launch(finalized,{{0,0,0},{0,5,0}},0); tick(finalized,100); finalized.EndSpline();
     auto finalizedStop=decode(finalized.packets.back());

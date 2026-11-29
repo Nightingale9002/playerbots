@@ -99,11 +99,14 @@ enum class MovementOwner {ManualPull,Opening};
 struct Player;struct PlayerbotAI;struct PullStrategy;
 struct GroupReference {Player* getSource(){return nullptr;}GroupReference* next(){return nullptr;}};
 struct Group {GroupReference* GetFirstMember(){return nullptr;}};
-struct MotionMaster {Player* bot=nullptr;Unit* target=nullptr;bool allowed=true,manualOwner=true,chaseAllowed=true;int type=0,chases=0,stops=0;float gap=0;
+struct ChaseMovementGenerator {bool combat=true;float offset=0,angle=0;bool IsCombat()const{return combat;}float GetOffset()const{return offset;}float GetAngle()const{return angle;}};
+struct MotionMaster {Player* bot=nullptr;Unit* target=nullptr;bool allowed=true,manualOwner=true,chaseAllowed=true;int type=0,chases=0,stops=0;float gap=0;ChaseMovementGenerator chase;
  struct MovementScope {MovementScope(MotionMaster&,MovementOwner){}};
  bool CanChangeMovement(){return allowed;}int GetCurrentMovementGeneratorType(){return type;}
  bool OwnsBotMovement(MovementOwner){return manualOwner;}
- void StopOwnedBotMovement(MovementOwner);void MoveChase(Unit*,float,float);
+ ChaseMovementGenerator const* GetCurrent()const{return &chase;}
+ void Clear(bool){type=0;target=nullptr;}
+ void StopOwnedBotMovement(MovementOwner);void MoveChase(Unit*,float,float,bool=false,bool=false,bool=true);
 };
 struct Player:Unit {PlayerbotAI* ai=nullptr;int cls=CLASS_PALADIN,form=FORM_BATTLESTANCE,power=1000;
  bool combat=false,ready=true,tank=true;Spline spline;Spline* movespline=&spline;MotionMaster motion;
@@ -124,7 +127,7 @@ struct Player:Unit {PlayerbotAI* ai=nullptr;int cls=CLASS_PALADIN,form=FORM_BATT
  bool IsNonMeleeSpellCasted(bool,bool,bool){return false;}
 };
 void MotionMaster::StopOwnedBotMovement(MovementOwner){++stops;type=0;bot->spline.finalized=true;}
-void MotionMaster::MoveChase(Unit* u,float g,float){++chases;if(!chaseAllowed)return;target=u;type=CHASE_MOTION_TYPE;gap=g;bot->spline.finalized=false;++bot->spline.id;}
+void MotionMaster::MoveChase(Unit* u,float g,float a,bool,bool,bool combat){++chases;if(!chaseAllowed)return;target=u;type=CHASE_MOTION_TYPE;gap=g;chase.offset=g;chase.angle=a;chase.combat=combat;bot->spline.finalized=false;++bot->spline.id;}
 struct PositionEntry {float x=0,y=0,z=0;bool isSet(){return false;}};
 using PositionMap=std::map<std::string,PositionEntry>;
 struct Context {PositionMap positions;template<class T>struct Value {T value{};T Get(){return value;}};
@@ -135,7 +138,7 @@ struct Context {PositionMap positions;template<class T>struct Value {T value{};T
 struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;Context ctx;
  bool seal=false,knowsSingle=true,knowsSeal=true,knowsExorcism=false,areaSafe=true,move=true,prepared=true,canCast=true;
  std::vector<std::string> notices;
- int areaChecks=0;Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &ctx;}
+ int areaChecks=0;float minimumRange=0;Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &ctx;}
  bool IsTank(Player* p){return p->tank;}bool HasSpell(std::string const& s){
   if(s=="judgement"||s=="judgement of light")return knowsSingle;
   if(s=="seal of righteousness")return knowsSeal;
@@ -148,9 +151,9 @@ struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;
  bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,SpellCastResult* result){*result=canCast?SPELL_CAST_OK:SPELL_FAILED_NOT_READY;return canCast;}
  template<class... T>void TellPlayerNoFacing(Player*,std::string const& text,T...){notices.push_back(text);}
  bool HasStrategy(char const*,int){return false;}Unit* GetUnit(ObjectGuid){return target;}
- bool CanMove(){return move;}int GetState(){return 0;}
+ bool CanMove(){return move;}int GetState(){return 0;}void StopMoving(){bot->spline.finalized=true;}
  bool GetSpellRange(std::string const& s,float* maximum,float* minimum=nullptr,Unit* =nullptr){
-  *maximum=(s=="judgement"||s=="judgement of light")?10.f:30.f;if(minimum)*minimum=0;return true;}
+  *maximum=(s=="judgement"||s=="judgement of light")?10.f:30.f;if(minimum)*minimum=minimumRange;return true;}
  static bool PullAdmissionTraceEnabled(){return false;}
 };
 namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
@@ -190,7 +193,7 @@ struct PullStrategy {enum class OpeningMode {Automatic,Ranged,Push};PlayerbotAI*
  void ClearFeedback(){}void RecordPlayerPullbackPath();void ReportStatus(std::string const& s){status=s;}
  void SetManualPullMovement(uint32 id){manualPullSpline=id;}bool IsManualPullMoving()const;
  std::string GetPullActionName()const;std::string GetSpellName()const{return GetPullActionName();}
- std::string GetPreActionName()const;float GetRange(){return GetPullActionName()=="judgement"?10.f:30.f;}
+ std::string GetPreActionName()const;bool UsesMeleeFallback(Unit* target)const;float GetRange(){return GetPullActionName()=="judgement"?10.f:30.f;}
  char const* GetManualPullFailure()const;bool RefreshManualPullOpener();bool IsManualPullTarget(Unit*)const;
  void ReportManualPullSpellFailure(std::string const&,Unit*,SpellCastResult,int,char const* =nullptr);void ReportManualPullFailure(char const*)const;
  void RequestPull(Unit*,bool=true);enum{TRACE_REQUEST};template<class... T>void TracePull(T...){}
@@ -201,6 +204,7 @@ void ClearStalePartyCombat(Player*){}template<class... T>void TraceAdmissionPull
 #define AI_VALUE(T,N) context->GetValue<T>(N)->Get()
 '''
     for marker in ['std::string PullStrategy::GetPullActionName() const',
+                   'bool PullStrategy::UsesMeleeFallback(',
                    'std::string PullStrategy::GetPreActionName() const',
                    'char const* PullStrategy::GetManualPullFailure() const',
                    'bool PullStrategy::RefreshManualPullOpener()',
@@ -248,7 +252,7 @@ int main(){
  clockNow=145;check(pull.RefreshManualPullOpener()&&!pull.GetManualPullFailure()&&pull.IsManualPullTarget(&target),"valid pending order remains live after 45 seconds");
  clockNow=200;bot.categoryCD=123000;check(pull.RefreshManualPullOpener()&&pull.IsManualPullTarget(&target),"long native cooldown preserves selected manual order");
  auto reset=[&](){clockNow=100;pull=PullStrategy{&ai};ai.pull=&pull;ai.target=&target;target=Unit{};
-  ai.areaSafe=true;ai.knowsSingle=true;ai.knowsSeal=true;ai.knowsExorcism=false;ai.seal=false;ai.prepared=true;ai.move=true;ai.canCast=true;ai.notices.clear();
+  ai.areaSafe=true;ai.knowsSingle=true;ai.knowsSeal=true;ai.knowsExorcism=false;ai.seal=false;ai.prepared=true;ai.move=true;ai.canCast=true;ai.minimumRange=0;ai.notices.clear();
   bot.ownCD=bot.categoryCD=bot.gcdCD=0;bot.permanentCD=false;
   bot.alive=true;bot.motion.allowed=true;bot.motion.chaseAllowed=true;bot.motion.type=0;bot.spline.finalized=true;bot.motion.chases=0;bot.motion.stops=0;
   partypos::candidate=true;partypos::searches=0;};
@@ -285,6 +289,14 @@ int main(){
  reset();target.damageAllowed=false;check(pull.RefreshManualPullOpener()&&!pull.GetManualPullFailure(),"temporary damage immunity preserves manual order");
  reset();target.evade=true;check(!pull.RefreshManualPullOpener()&&pull.GetManualPullFailure(),"evading target fails immediately");
  reset();pull.manualPullRequester.Clear();check(pull.RefreshManualPullOpener()&&pull.GetSpellName()=="avenger's shield","automatic chain admission untouched");
+ reset();ai.minimumRange=8;target.distance=6;pull.preActionName="battle stance";bot.ownCD=30000;
+ check(pull.UsesMeleeFallback(&target)&&pull.GetPreActionName().empty(),"actual ranged minimum bypasses only ranged prerequisite");
+ check(pull.RefreshManualPullOpener()&&pull.status.empty()&&ai.notices.empty(),"melee fallback does not wait for ranged cooldown");
+ check(pull.GetOpeningMode()==PullStrategy::OpeningMode::Ranged&&pull.IsManualPullTarget(&target)&&pull.HasPendingManualPull(),"fallback predicate preserves ranged target and pending reservation");
+ ReachPullAction close(&ai);Event closeEvent;
+ check(close.Execute(closeEvent)&&bot.motion.gap==0&&bot.motion.chases==1&&!partypos::searches&&!close.moves,"inside minimum but outside melee uses zero gap chase without retreat search");
+ ai.minimumRange=0;
+ check(!pull.UsesMeleeFallback(&target)&&pull.GetPreActionName()=="battle stance","zero minimum restores normal ranged prerequisite");
  reset();ReachPullAction reach(&ai);Event event;
  check(reach.Execute(event)&&pull.GetSpellName()=="avenger's shield"&&bot.motion.chases==1&&bot.motion.gap==26,"shield retains native opening range");
  int const chases=bot.motion.chases;check(reach.Execute(event)&&bot.motion.chases==chases,"running same chase is reused");

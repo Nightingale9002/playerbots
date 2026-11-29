@@ -51,6 +51,7 @@ def main():
     execute = execute[:execute.index(boundary)] + '\n    return false;\n}'
     generated = generated.replace('// INSERT_EXPLICIT_EXECUTE', execute)
     generated = generated.replace('// INSERT_REFRESH', extract(strategy, 'bool PullStrategy::RefreshManualPullOpener()'))
+    generated = generated.replace('// INSERT_MELEE_FALLBACK', extract(strategy, 'bool PullStrategy::UsesMeleeFallback('))
     generated = generated.replace('// INSERT_WAITING', extract(dps, '    bool WaitingForPreparation('))
     pump_source = sources['pump']
     pump_start = pump_source.index('std::string const pre=opening->GetOpeningMode()')
@@ -62,16 +63,28 @@ def main():
         mutations = [
             ('spell_distance_for_push', 'return !bot->CanReachWithMeleeAttack(target);',
              'return bot->GetDistance(target) > 8.0f;', 'paladin in judgement range still approaches melee'),
-            ('ranged_chase_gap', 'float const chaseGap = push ? 0.0f :',
-             'float const chaseGap = push ? 8.0f :', 'push chase uses native zero gap and angle'),
-            ('charge_ends_order', 'pull->RecordPlayerPullbackPath();\n            return true;\n        }\n    }\n    if (!push',
-             'pull->RecordPlayerPullbackPath(); pull->pending=false; ++pull->ends;\n            return true;\n        }\n    }\n    if (!push',
+            ('ranged_chase_gap', 'float const chaseGap = melee ? 0.0f :',
+             'float const chaseGap = melee ? 8.0f :', 'push chase uses native zero gap and angle'),
+            ('charge_ends_order', 'pull->RecordPlayerPullbackPath();\n            return true;\n        }\n    }\n    if (!melee',
+             'pull->RecordPlayerPullbackPath(); pull->pending=false; ++pull->ends;\n            return true;\n        }\n    }\n    if (!melee',
              'charge success keeps the exact push pending'),
+            ('minimum_melee_fallback_skipped', '&& maximum > 0.0f && minimum > 0.0f',
+             '&& false && maximum > 0.0f && minimum > 0.0f',
+             'inside ranged minimum uses native melee reach'),
+            ('combat_chase_for_opening', 'motion.MoveChase(target, chaseGap, 0.0f, false, false, false);',
+             'motion.MoveChase(target, chaseGap, 0.0f, false, false, true);',
+             'pending opening uses noncombat chase before a native victim exists'),
             ('attack_failure_ignored', 'if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target))',
              'if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target) && false)',
              'failed melee attack does not start or end the push'),
-            ('preparation_blocks_push', '&& command->IsPlayerPushTarget(target))',
-             '&& false && command->IsPlayerPushTarget(target))', 'same pending push bypasses preparation wait'),
+            ('preparation_blocks_push', '&& (command->IsPlayerPushTarget(target) || command->UsesMeleeFallback(target)))',
+             '&& false && (command->IsPlayerPushTarget(target) || command->UsesMeleeFallback(target)))', 'same pending push bypasses preparation wait'),
+            ('preparation_blocks_melee_fallback', '&& (command->IsPlayerPushTarget(target) || command->UsesMeleeFallback(target)))',
+             '&& command->IsPlayerPushTarget(target))', 'same pending melee fallback bypasses ranged preparation wait'),
+            ('fallback_chase_keeps_ranged_gap', '&& !chase->IsCombat() && chase->GetOffset() == chaseGap && chase->GetAngle() == 0.0f;',
+             '&& !chase->IsCombat();', 'minimum range updates running ranged chase to zero gap without cast point or retreat'),
+            ('fallback_ends_return', 'if (!meleeFallback)\n            {\n                PullEndAction end(ai);',
+             'if (true)\n            {\n                PullEndAction end(ai);', 'melee fallback starts ranged lifecycle without immediate push cleanup'),
             ('fsm_waits_for_preaction', 'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Push',
              'std::string const pre=opening->GetOpeningMode() == PullStrategy::OpeningMode::Automatic',
              'push pump calls pull action without seal stance or form prerequisite'),
@@ -90,7 +103,7 @@ def main():
                 raise RuntimeError('Expected exactly one negative-control anchor: ' + name)
             variants.append((name, generated.replace(before, after, 1), expected))
     report = {
-        'scope': 'Verbatim NeedsPullPosition, Reach isUseful/Execute, RefreshManualPullOpener, WaitingForPreparation; '
+        'scope': 'Verbatim UsesMeleeFallback, NeedsPullPosition, Reach isUseful/Execute, RefreshManualPullOpener, WaitingForPreparation; '
                  'verbatim explicit-opening PullAction entry/branch and FSM prerequisite selection statements.',
         'limitations': 'Native melee reach, cast admission, AttackOrdered, navigation and movement execution are explicit interfaces. '
                        'No game, spell-database, navmesh or full FSM tick execution.',

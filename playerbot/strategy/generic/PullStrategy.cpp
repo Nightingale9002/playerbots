@@ -215,8 +215,19 @@ float PullStrategy::GetRange() const
     return range;
 }
 
+bool PullStrategy::UsesMeleeFallback(Unit* target) const
+{
+    if (openingMode != OpeningMode::Ranged || !target || target != GetTarget())
+        return false;
+    float maximum = 0.0f, minimum = 0.0f;
+    return ai->GetSpellRange(GetSpellName(), &maximum, &minimum, target)
+        && maximum > 0.0f && minimum > 0.0f
+        && ai->GetBot()->GetDistance(target, true, DIST_CALC_NONE) < minimum * minimum;
+}
+
 std::string PullStrategy::GetPreActionName() const
 {
+    if (UsesMeleeFallback(GetTarget())) return "";
     if (GetPullActionName() == "exorcism") return "";
     if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return ai->GetBot()->GetShapeshiftForm() == FORM_BATTLESTANCE ? "" : "battle stance";
@@ -484,7 +495,7 @@ bool PullStrategy::RefreshManualPullOpener()
 {
     if (!HasPendingManualPull()) return true;
     if (GetManualPullFailure()) return false;
-    if (openingMode == OpeningMode::Push) return true;
+    if (openingMode == OpeningMode::Push || UsesMeleeFallback(GetTarget())) return true;
     Player* bot = ai->GetBot();
     Unit* target = GetTarget();
     std::string const name = GetSpellName();
@@ -527,7 +538,7 @@ void PullStrategy::ReportManualPullSpellFailure(std::string const& name, Unit* t
         text << "开怪技能还差" << (remaining + 999) / 1000 << "秒，我会接着开怪。";
     else if (waitReason) text << "暂时走不过去，正在找路。";
     else if (result == SPELL_FAILED_OUT_OF_RANGE) text << "目标太远，我再靠近一点。";
-    else if (result == SPELL_FAILED_TOO_CLOSE) text << "目标太近，我退开一点再拉。";
+    else if (result == SPELL_FAILED_TOO_CLOSE) text << "目标太近，我改用近战开怪。";
     else if (result == SPELL_FAILED_LINE_OF_SIGHT) text << "被墙挡住了，我换个位置再拉。";
     else if (result == SPELL_FAILED_NO_POWER) text << "开怪技能的法力或能量不够。";
     else if (result == SPELL_FAILED_MOVING) text << "正在停下，站稳后开怪。";

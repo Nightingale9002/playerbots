@@ -42,6 +42,7 @@ def main():
 
     position = read('playerbot/strategy/actions/PositionAction.cpp')
     safety = read('playerbot/PullbackSafety.cpp')
+    pull_actions = read('playerbot/strategy/actions/PullActions.cpp')
     split = read('playerbot/strategy/TankSplit.h')
     outer = read('playerbot/PlayerbotAI.cpp')
     for name in ['playerbot/TankCarryPolicy.h', 'playerbot/TankPullOrders.h', 'playerbot/strategy/Event.h']:
@@ -54,6 +55,7 @@ def main():
         '// INSERT_PATH_ALLOWED': extract(safety, 'bool PlayerPullbackPathAllowed('),
         '// INSERT_MOVE_FACING': extract(safety, 'bool MoveFacingEnemy('),
         '// INSERT_COMMAND': extract(position, '    if (param == "pullback" ||'),
+        '// INSERT_SYNC_ASSIGNED': extract(position, 'void ai::SyncAssignedPullback('),
         '// INSERT_TICK': extract(position, 'bool ai::TickPlayerPullback('),
         '// INSERT_EARLY_GATE': extract(position, 'bool ai::TickCombatPlayerPullback(') if 'bool ai::TickCombatPlayerPullback(' in position else 'bool ai::TickCombatPlayerPullback(PlayerbotAI*) { return false; }',
     }
@@ -62,11 +64,21 @@ def main():
         assert generated.count(marker) == 1, marker
         generated = generated.replace(marker, block)
     if not args.baseline:
-        update = extract(outer, 'void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)')
-        gate = update.index('ai::TickCombatPlayerPullback(this)')
-        assert update.index('HandleCommands();') < gate
+        request = extract(pull_actions, 'bool PullRequestAction::Execute(')
+        sync = request.index('SyncAssignedPullback(ai)')
+        assert request.rindex('strategy->RequestPull(target);', 0, sync) < sync
+        assert sync < request.index('PullAction opening(ai);')
+        entry = extract(outer, 'void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)')
+        dispatch = entry.index('dpsfsm::Update(this, elapsed, minimal);')
+        assert entry.index('HandleCommands();') < dispatch
+        update = extract(outer, 'void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)')
+        gate = update.index('ai::TickCombatPlayerPullback(ai)')
+        assert update.index('BeginFrame(ai);') < gate
         for marker in ['ai::meleeescape::Tick(', 'dpsfsm::CheckHealCast(', 'dpsfsm::TickSurvival(', 'UpdateAIReaction(', 'CanUpdateAIInternal()']:
             assert gate < update.index(marker), marker
+        return_owner = extract(update, 'if (ai::TickCombatPlayerPullback(ai))')
+        assert return_owner.index('dpsfsm::TickTankMovingInstants(ai)') < return_owner.index('ai->ResetAIInternalUpdateDelay();')
+        assert re.search(r'\breturn\s*;', return_owner)
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
     # Keep assignment and Event production headers intact; only their world/AI

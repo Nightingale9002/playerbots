@@ -9,6 +9,8 @@
 #include "AttackAction.h"
 #include "playerbot/strategy/values/PositionValue.h"
 #include "ReachTargetActions.h"
+#include "PositionAction.h"
+#include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/DungeonRoute.h"   // [2026-11-23] [PULLBLOCK] 要打 route stage
 #include "Movement/MoveSpline.h"
@@ -63,7 +65,7 @@ namespace
         Player* bot = ai->GetBot();
         if (!bot->IsWithinLOSInMap(target, true))
             return true;
-        if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push)
+        if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push || pull->UsesMeleeFallback(target))
             return !bot->CanReachWithMeleeAttack(target);
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
@@ -102,14 +104,16 @@ bool ReachPullAction::Execute(Event& event)
     Unit* target = pull ? pull->GetTarget() : nullptr;
     if (!target) return false;
     bool const push = pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
-    float maximum = push ? 0.0f : pull->GetRange();
+    bool const meleeFallback = pull->UsesMeleeFallback(target);
+    bool const melee = push || meleeFallback;
+    float maximum = melee ? 0.0f : pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
     bool const explicitOpening = pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic;
-    bool const spellRange = !push && !pull->IsCloseBossPull()
+    bool const spellRange = !melee && !pull->IsCloseBossPull()
         && ai->GetSpellRange(pull->GetSpellName(), &spellMaximum, &minimum, target) && spellMaximum > 0.0f;
     if (spellRange) maximum = spellMaximum;
-    // Pull with the ranged opening, even when the puller is a melee tank.
-    // In particular, never hand this to ChaseTo's melee-only range calculation.
+    // Normal ranged openings retain their spell range. Inside a nonzero minimum
+    // range, approach for a melee opener with the native zero-gap chase.
     auto trace = [&](char const* reason, bool result)
     {
         static std::map<uint32,uint32> last;
@@ -126,18 +130,25 @@ bool ReachPullAction::Execute(Event& event)
     if ((explicitOpening || closeBoss) && !ai::dpsfsm::CanExecutePreparedPull(ai,target))
         return trace("prep-pending",false);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
-    if (pull->IsManualPullMoving())
+    float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
+    float const chaseGap = melee ? 0.0f : std::max(0.0f, aim - target->GetCombatReach());
+    auto& motion = *bot->GetMotionMaster();
+    bool const chasing = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
+    ChaseMovementGenerator const* chase = chasing
+        ? static_cast<ChaseMovementGenerator const*>(motion.GetCurrent()) : nullptr;
+    bool const reusableChase = chase
+        && sServerFacade.GetChaseTarget(bot) == target
+        && !chase->IsCombat() && chase->GetOffset() == chaseGap && chase->GetAngle() == 0.0f;
+    if (pull->IsManualPullMoving() && ((!meleeFallback && !chasing) || reusableChase))
         return true;
 
     // [2026-11-25 站长口径] 起手位接近**参考生物追击**：直接 `MoveChase()`。
     //   追击生成器自己持续跟随目标（只在必需时重算路径），不像"每 tick 求一个点再
     //   MoveTo"那样把移动包刷成一帧一个（观感"鬼畜"）。
     //   已经在追这一只 ⇒ 直接返回，绝不重发。
-    auto& motion = *bot->GetMotionMaster();
     MotionMaster::MovementScope owner(motion, pull->HasPendingManualPull()
         ? MovementOwner::ManualPull : MovementOwner::Opening);
-    if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
-        && sServerFacade.GetChaseTarget(bot) == target && !bot->movespline->Finalized())
+    if (reusableChase && !bot->movespline->Finalized())
         return true;
     if (!motion.CanChangeMovement())
     {
@@ -162,7 +173,7 @@ bool ReachPullAction::Execute(Event& event)
             return true;
         }
     }
-    if (!push && !bot->IsWithinLOSInMap(target, true))
+    if (!melee && !bot->IsWithinLOSInMap(target, true))
     {
         float x = 0.0f, y = 0.0f, z = 0.0f;
         char const* failure = nullptr;
@@ -184,13 +195,12 @@ bool ReachPullAction::Execute(Event& event)
         // both the opening range and target LOS are satisfied.
     }
     // 核心追击的 offset 是"目标战斗触及 + offset"：要停在起手距离，得先减掉触及。
-    float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
-    float const chaseGap = push ? 0.0f : std::max(0.0f, aim - target->GetCombatReach());
     uint32 const oldSpline = bot->movespline->GetId();
     // Chase expects an angle relative to the target's orientation. Zero keeps
     // the current approach side; a world bearing can select the far side of a
     // wall or ledge even when the near side is a valid ranged opening point.
-    motion.MoveChase(target, chaseGap, 0.0f);
+    // The opening target is not a native attack victim until the opener lands.
+    motion.MoveChase(target, chaseGap, 0.0f, false, false, false);
     pull->RecordPlayerPullbackPath();
     if (pull->HasPendingManualPull() && !bot->movespline->Finalized()
         && bot->movespline->GetId() != oldSpline)
@@ -536,7 +546,7 @@ bool PullRequestAction::Execute(Event& event)
     response.keepManualTarget = true;
     // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
     ai::StopFoodDrink(bot);
-    reply(push ? "我走到目标身边，近战接怪。" : manualTank && NeedsPullPosition(ai, strategy, target)
+    reply(push || strategy->UsesMeleeFallback(target) ? "我走到目标身边，近战接怪。" : manualTank && NeedsPullPosition(ai, strategy, target)
         ? "我先靠近一点，到位后远程开怪。"
         : "收到，我来开怪。");
     bot->GetMotionMaster()->Clear(false);
@@ -548,6 +558,7 @@ bool PullRequestAction::Execute(Event& event)
     if (manualOpening)
     {
         ai->WakeForManualCommand();
+        ai::SyncAssignedPullback(ai);
         PullAction opening(ai);
         (void)opening.Execute(event);
     }
@@ -664,19 +675,20 @@ bool PullAction::Execute(Event& event)
         Unit* target = strategy->GetTarget();
         if (!target || !strategy->IsPullPendingToStart() || !ai::dpsfsm::CanExecutePreparedPull(ai, target))
             return false;
+        bool const meleeFallback = strategy->UsesMeleeFallback(target);
+        bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push || meleeFallback;
         if (NeedsPullPosition(ai, strategy, target))
         {
             ReachPullAction reach(ai);
             return reach.Execute(event);
         }
-        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
-            && !bot->GetMotionMaster()->CanChangeMovement())
+        if (melee && !bot->GetMotionMaster()->CanChangeMovement())
             return false;
 
         std::string const spell = strategy->GetSpellName();
         uint32 const spellId = context->GetValue<uint32>("spell id", spell)->Get();
         SpellEntry const* spellInfo = sServerFacade.LookupSpellInfo(spellId);
-        bool needsStop = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push;
+        bool needsStop = melee;
         if (spellInfo && !needsStop)
         {
             Spell probe(bot, spellInfo, false);
@@ -688,15 +700,23 @@ bool PullAction::Execute(Event& event)
             if (bot->IsMoving())
                 return false;
         }
-        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push)
+        if (melee)
         {
-            AttackAction attack(ai, "push melee");
+            AttackAction attack(ai, meleeFallback ? "pull melee" : "push melee");
             if (!attack.AttackOrdered(event.getOwner() ? event.getOwner() : GetMaster(), target))
                 return false;
+            if (meleeFallback)
+            {
+                PositionMap& positions = AI_VALUE(PositionMap&, "position");
+                positions["pull"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+            }
             strategy->RequestPull(target);
             strategy->OnPullStarted();
-            PullEndAction end(ai);
-            end.Execute(event);
+            if (!meleeFallback)
+            {
+                PullEndAction end(ai);
+                end.Execute(event);
+            }
             return true;
         }
         if (!bot->IsStandState())
