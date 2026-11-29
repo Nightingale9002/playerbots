@@ -21855,7 +21855,7 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         Unit* target = bot->GetVictim();
-        if (!JanalaiHatcherDuty(bot) || !janalai::IsHatcher(target)
+        if (!JanalaiHatcherDuty(bot) || !target || !janalai::IsHatcher(target)
             || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
             || !janalai::AllowsTarget(bot, target) || !bot->CanAttack(target)
             || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
@@ -24996,7 +24996,8 @@ namespace ai
         if (HasPendingEmergencyHeal(ai)) return false;
         // Unassigned pack DPS must spend this cast opportunity on the released
         // hatcher. Survival, assigned controls and emergency support ran above.
-        if (JanalaiHatcherDuty(bot) && janalai::IsHatcher(bot->GetVictim())) return false;
+        if (JanalaiHatcherDuty(bot) && bot->GetVictim()
+            && janalai::IsHatcher(bot->GetVictim())) return false;
         if (!TickBossStrategyActions(ai)) return false;
         m->holdThisTick = true;
         return true;

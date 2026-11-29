@@ -35,7 +35,7 @@ def main():
         'retarget_releases_wait_in_owner': 'if (addAction || bot->GetVictim() != previous) ai->ResetAIInternalUpdateDelay();' in update,
         'early_focus_before_position': early<update.index('TickUrgentPosition(ai)',jan),
         'early_focus_before_cast_reaction_sleep':early<update.index('ai->CanUpdateAIInternal()',jan),
-        'hatcher_preempts_boss_upkeep': source.index('if (JanalaiHatcherDuty(bot) && janalai::IsHatcher(bot->GetVictim())) return false;')<source.index('if (!TickBossStrategyActions(ai)) return false;'),
+        'hatcher_preempts_boss_upkeep': source.index('if (JanalaiHatcherDuty(bot) && bot->GetVictim()\n            && janalai::IsHatcher(bot->GetVictim())) return false;')<source.index('if (!TickBossStrategyActions(ai)) return false;'),
         'native_control_admission_retained':'CastChecked(ai, m, s, name, target, nullptr, true)' in extract(source,markers[2]),
     }
     receipt={'returncode':run.returncode,'result':run.stdout.strip(),'integration_checks':checks,

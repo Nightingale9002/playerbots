@@ -72,7 +72,8 @@ namespace encountertactics {Unit*ManualFocus(Player*){return nullptr;}}
 namespace ai {namespace spread {struct Combat{uint32 mapId=0,entry=0,priorityAdd=0;bool rangedAddsInRange=false;};Combat const*CombatRules(size_t&n){n=0;return nullptr;}}}
 namespace partypos {bool EngagedByParty(Player*,Creature*){return true;}float RangedRotationRange(Player*b,float){return b->range;}float HunterMinimumShotCenterRange(Player*b,Unit*){return b->minimum;}}
 struct PossibleAttackTargetsValue{static bool AllowsTarget(Unit*u,Player*){return u->allowed;}static bool IsImmuneToDamage(Unit*u,Player*){return u->immune;}};
-struct AttackAction{static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*){return false;}};
+bool waitingForThreat=false;
+struct AttackAction{static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*){return waitingForThreat;}};
 namespace behavoraudit {enum class Kind{Target};void Note(Player*,Kind,char const*,char const*,char const*){}}
 struct Logger{template<class...T>void outError(char const*,T...){}}sLog;
 bool keepSeed=false;bool KeepJanalaiSeedCast(Player*){return keepSeed;}
@@ -83,7 +84,7 @@ bool CastChecked(PlayerbotAI*a,BotMem*,Snapshot&,char const*n,Unit*,Unit*,bool){
 int checks=0;void check(bool b){++checks;if(!b){std::cerr<<"failed check "<<checks<<"\n";std::exit(1);}}
 struct Fixture {
  Map map;Player bot;Creature boss,hatcher,hawk;PlayerbotAI ai;
- Fixture(){memory={};ready.clear();attempts.clear();keepSeed=false;
+ Fixture(){memory={};ready.clear();attempts.clear();keepSeed=false;waitingForThreat=false;
   bot.id=100;boss.id=101;hatcher.id=102;hawk.id=103;boss.entry=NPC_JANALAI;hatcher.entry=23818;hawk.entry=NPC_HATCHLING;
   for(Unit*u:std::vector<Unit*>{&bot,&boss,&hatcher,&hawk})u->map=&map;
   map.store.items={{boss.id,&boss},{hatcher.id,&hatcher},{hawk.id,&hawk}};
@@ -92,6 +93,8 @@ struct Fixture {
  bool tick(){return TickEncounterAddPriority(&ai);}
 };
 int main(){
+ {Fixture f;f.bot.victim=nullptr;check(!TryJanalaiHatcherControl(&f.ai,&memory));check(attempts.empty());}
+ {Fixture f;f.bot.victim=nullptr;waitingForThreat=true;check(!f.tick());check(!f.bot.victim);check(attempts.empty());}
  {Fixture f;f.bot.casting=true;check(!f.tick());check(f.bot.victim==&f.hatcher);check(!f.bot.casting);check(f.ai.resets==0);check(attempts.empty());check(memory.lastDecisionMs==0);}
  {Fixture f;f.hatcher.allowed=false;check(!f.tick());check(f.bot.victim==&f.hawk);check(attempts.empty());}
  {Fixture f;f.hatcher.allowed=false;f.hawk.alive=false;check(!f.tick());check(f.bot.victim==&f.boss);}
