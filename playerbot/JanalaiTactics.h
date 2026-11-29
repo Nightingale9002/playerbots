@@ -243,10 +243,21 @@ namespace ai::janalai
         return collector && target->GetVictim() && target->GetVictim() != collector;
     }
 
+    inline bool CollectorAwaitingHatchlings(Player* bot)
+    {
+        return bot->getClass() == CLASS_PALADIN && ActiveInstance(bot)
+            && AssignTanks(bot).adds == bot && Hatchlings(bot).empty();
+    }
+
+    inline bool CollectorBossTarget(Player* bot, Unit* target)
+    {
+        return target && target->GetEntry() == NPC_JANALAI && bot->getClass() == CLASS_PALADIN
+            && ActiveInstance(bot) && AssignTanks(bot).adds == bot;
+    }
+
     inline bool CollectorRecovering(Player* bot)
     {
-        if (bot->getClass() != CLASS_PALADIN || !ActiveInstance(bot)
-            || AssignTanks(bot).adds != bot || !Hatchlings(bot).empty()) return false;
+        if (!CollectorAwaitingHatchlings(bot)) return false;
         auto& store = bot->GetMap()->GetObjectsStore();
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             if (Creature* hatcher = it->second; hatcher && IsHatcher(hatcher)

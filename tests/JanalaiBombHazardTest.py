@@ -74,11 +74,15 @@ struct ObjectGuid {
     bool operator<(ObjectGuid o) const{return value<o.value;}
 };
 struct Unit; struct Player; struct PlayerbotAI; struct DynamicObject;
+using Creature=Unit; constexpr uint32 NPC_JANALAI=23578;
+struct InstanceData { virtual ~InstanceData()=default; };
+struct ScriptedInstance:InstanceData { Creature* GetSingleCreatureFromStorage(uint32,bool){return nullptr;} };
 struct Map {
     uint32 id=568, instance=1;
     std::map<ObjectGuid,Unit*> units;
     uint32 GetId() const{return id;} uint32 GetInstanceId() const{return instance;}
     DynamicObject* GetDynamicObject(ObjectGuid) const{return nullptr;}
+    InstanceData* GetInstanceData() const{return nullptr;}
 };
 struct WorldObject {
     Map* map=nullptr; float x=0,y=0,z=0; bool world=true;
@@ -314,6 +318,8 @@ def main():
     }
     extracted['MODEL'] = '\n'.join((
         block(sources['model'], '    enum class HazardKind') + ';',
+        block(sources['model'], '    enum class WarningClock') + ';',
+        block(sources['model'], '    struct Warning') + ';',
         block(sources['model'], '    struct Hazard\n') + ';',
         re.search(r'constexpr float HAZARD_MARGIN\s*=\s*[^;]+;', sources['model']).group(0),
     ))

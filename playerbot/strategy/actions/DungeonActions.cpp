@@ -10,7 +10,6 @@
 #include "playerbot/strategy/values/LastMovementValue.h"
 #include "Movement/MoveSpline.h"
 #include "MotionGenerators/PathFinder.h"
-#include "playerbot/EscapePathSafety.h"
 #include "playerbot/PullbackSafety.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -34,7 +33,7 @@ namespace
         float const speed = bot->GetSpeed(MOVE_RUN);
         if (!std::isfinite(length) || length < 0.0f || !std::isfinite(speed) || speed <= 0.0f)
             return std::numeric_limits<float>::infinity();
-        return length * 1000.0f / speed + 500.0f;
+        return length * 1000.0f / speed;
     }
 
     bool EscapeBeforeExplosion(Player* bot, HazardPosition const& hazard, float length)
@@ -43,120 +42,43 @@ namespace
         return remaining && EscapeTravelTime(bot, length) <= float(remaining);
     }
 
-    bool EscapeRouteSafe(Player* bot, WorldPosition const& from, WorldPosition const& to,
-        std::list<HazardPosition> const& hazards)
-    {
-        for (HazardPosition const& hazard : hazards)
-        {
-            if (hazard.first.getMapId() != from.getMapId()) continue;
-            // [统一危险模型 2026-11-20] 角色豁免（含坦克 soak）先过闸；
-            //   半径 = 模型 Reach（= 有效半径 + 2.0 余量，与旧 HazardAvoidanceRadius 同值）。
-            if (!hazard::Dodges(bot, hazard.info)) continue;
-            // Candidate enumeration has no navigation path yet. Defer this
-            // warning's crossing/deadline check to EscapePathSafe's actual path;
-            // every safe endpoint is still checked separately.
-            if (PendingExplosionRemaining(bot, hazard)) continue;
-            float const radius = hazard::Reach(hazard.info);
-            float previous = partypos::Dist2d(from.getX(), from.getY(), hazard.first.getX(), hazard.first.getY());
-            bool outside = previous >= radius;
-            for (int step = 1; step <= 12; ++step)
-            {
-                float const t = float(step) / 12.0f;
-                float const distance = partypos::Dist2d(from.getX() + (to.getX() - from.getX()) * t,
-                    from.getY() + (to.getY() - from.getY()) * t, hazard.first.getX(), hazard.first.getY());
-                if ((outside && distance < radius) || (!outside && distance + 0.05f < previous))
-                    return false;
-                outside = outside || distance >= radius;
-                previous = distance;
-            }
-            if (!outside) return false;
-        }
-        return true;
-    }
 
-    bool EscapePathSafe(Player* bot, Movement::PointsArray const& path,
+    bool EscapeDestinationSafe(Player* bot, Movement::PointsArray const& path,
         std::list<HazardPosition> const& hazards, std::map<std::string, std::pair<uint32, std::string>>* failures = nullptr)
     {
-        // Diagnostic output is optional: preserve every existing admission predicate.
-        auto reject = [&](char const* reason, size_t segment = 0, uint32 spell = 0,
-            uint32 remaining = 0, float value = 0.0f, uint32 source = 0)
+        float length = 0.0f;
+        for (size_t i = 1; i < path.size(); ++i)
+            length += (path[i] - path[i - 1]).length();
+        auto reject = [&](char const* reason, HazardPosition const* hazard = nullptr, uint32 remaining = 0)
         {
             if (failures)
             {
                 auto& failure = (*failures)[reason];
                 ++failure.first;
                 if (failure.second.empty())
-                {
-                    float length = 0.0f;
-                    for (size_t i = 1; i < path.size(); ++i) length += (path[i] - path[i - 1]).length();
-                    failure.second = "segment=" + std::to_string(segment) + " spell=" + std::to_string(spell)
-                        + " sourceLow=" + std::to_string(source) + " remaining=" + std::to_string(remaining) + " length=" + std::to_string(length)
-                        + " eta=" + std::to_string(EscapeTravelTime(bot, length)) + " value=" + std::to_string(value);
-                    if (!path.empty())
-                    {
-                        auto position = [](G3D::Vector3 const& p)
-                        { return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z); };
-                        size_t const a = std::min(segment, path.size() - 1);
-                        size_t const b = std::min(a + 1, path.size() - 1);
-                        failure.second += " from=" + position(path[a]) + " to=" + position(path[b])
-                            + " end=" + position(path.back());
-                    }
-                }
+                    failure.second = "spell=" + std::to_string(hazard ? hazard->info.spell : 0)
+                        + " sourceLow=" + std::to_string(hazard ? hazard->info.source.GetCounter() : 0)
+                        + " remaining=" + std::to_string(remaining) + " length=" + std::to_string(length)
+                        + " eta=" + std::to_string(EscapeTravelTime(bot, length));
             }
             return false;
         };
-
-        if (path.size() < 2) return reject("points");
-        float length = 0.0f;
-        for (size_t i = 1; i < path.size(); ++i)
-            length += (path[i] - path[i - 1]).length();
-        if (!std::isfinite(length) || length > hazard::MaxEscapeRange)
-            return reject("length");
-        G3D::Vector3 const& end = path.back();
+        if (path.size() < 2 || !std::isfinite(length)) return reject("points");
+        auto const& start = path.front();
+        auto const& end = path.back();
         for (HazardPosition const& hazard : hazards)
         {
-            if (hazard.first.getMapId() != bot->GetMapId()) continue;
-            if (!hazard::Dodges(bot, hazard.info)) continue;
+            if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info)) continue;
+            uint32 const remaining = PendingExplosionRemaining(bot, hazard);
             if (hazard::HazardBlocks(bot, hazard.info, end.x, end.y, end.z))
-                return reject("endpoint-hazard", path.size() - 1, hazard.info.spell,
-                    failures ? PendingExplosionRemaining(bot, hazard) : 0, hazard::Reach(hazard.info), hazard.info.source.GetCounter());
+                return reject("endpoint-hazard", &hazard, remaining);
+            // Judge only the destination and arrival time for hazards covering us.
+            // Normal navigation supplies the route; do not inspect its segments.
+            if (remaining && hazard::HazardBlocks(bot, hazard.info, start.x, start.y, start.z)
+                && !EscapeBeforeExplosion(bot, hazard, length))
+                return reject("deadline", &hazard, remaining);
         }
-
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            G3D::Vector3 const& a = path[i - 1];
-            G3D::Vector3 const& b = path[i];
-            for (HazardPosition const& hazard : hazards)
-            {
-                if (hazard.first.getMapId() != bot->GetMapId()) continue;
-                if (!hazard::Dodges(bot, hazard.info)) continue;
-                if (EscapeBeforeExplosion(bot, hazard, length)) continue;
-                if (!pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
-                        hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
-                    return reject("segment-hazard", i - 1, hazard.info.spell,
-                        failures ? PendingExplosionRemaining(bot, hazard) : 0, hazard::Reach(hazard.info), hazard.info.source.GetCounter());
-            }
-
-            // Check both feet and body: head-height LOS alone can pass over a
-            // low wall. The spline's actual Z must stay on the sampled floor,
-            // not merely have some ground within TerrainOK's three-yard band.
-            for (float height : { 0.5f, bot->GetCollisionHeight() })
-                if (!bot->GetMap()->IsInLineOfSight(a.x, a.y, a.z + height, b.x, b.y, b.z + height, false))
-                    return reject("segment-los", i - 1, 0, 0, height);
-            uint32 const steps = std::max(1u, uint32(std::ceil((b - a).length() / 0.5f)));
-            for (uint32 step = 0; step <= steps; ++step)
-            {
-                float const t = float(step) / steps;
-                G3D::Vector3 const point = a + (b - a) * t;
-                float ground;
-                if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, ground)
-                    || fabsf(ground - point.z) > 0.75f)
-                    return reject("segment-terrain", i - 1);
-            }
-        }
-        std::vector<ai::pullback::Point> addPath;
-        for (auto const& point : path) addPath.push_back({point.x, point.y, point.z});
-        return ai::pullback::PathAllowed(bot, addPath) || reject("pullback");
+        return true;
     }
 
     Movement::PointsArray RemainingEscapePath(Player* bot)
@@ -169,20 +91,6 @@ namespace
         return path;
     }
 
-    bool PathFollowsWall(Unit* boss, Movement::PointsArray const& path)
-    {
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            G3D::Vector3 const segment = path[i] - path[i - 1];
-            unsigned const samples = std::max(1u, unsigned(std::ceil(segment.length() / 2.0f)));
-            for (unsigned j = 1; j <= samples; ++j)
-            {
-                auto const point = path[i - 1] + segment * (float(j) / samples);
-                if (!partypos::WallBehind(boss, point.x, point.y, point.z)) return false;
-            }
-        }
-        return true;
-    }
 }
 
 void MoveAwayFromHazard::StopObsoleteAuraEscape()
@@ -211,6 +119,11 @@ bool MoveAwayFromHazard::Execute(Event& event)
 {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+    // Ordinary splines publish the unit position every 400ms. Safety checks
+    // must start at the spline's current progress, otherwise the remaining
+    // route keeps travelled distance while the explosion deadline decreases.
+    if (!bot->GetTransport() && !bot->movespline->Finalized())
+        bot->UpdateSplinePosition();
     const std::list<HazardPosition>& hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
 
     // Get the closest hazard to move away from
@@ -242,16 +155,14 @@ bool MoveAwayFromHazard::Execute(Event& event)
             // [BOT-METRICS 2026-10-17] 记一次"被地面技覆盖"（= 需要躲），用于量化躲地板能力。
             sPlayerbotAIConfig.logEvent(ai, "bm_dodge", std::to_string((int)closestHazardDistance));
 
-            const WorldPosition initialPosition(closestHazard->first);
             const WorldPosition origin(bot);
-            const float maxEscapeDistance = std::min(hazard::MaxEscapeRange, hazardRadius * 2.0f + 3.0f);
-            bool const traceEscape = sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
-                && bot->GetMapId() == 568;
+            const float maxEscapeDistance = 10.0f;
+            bool const traceEscape = sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled();
             std::map<std::string, std::pair<uint32, std::string>> pathFailures;
             enum EscapeGate
             {
-                Terrain, Wall, EndHazard, Route, Walkable, NavCalc, NavType,
-                PathSize, PathEnd, PathHazard, WallPath, FsmCastMove, CanMove, Transport, MovePath, GateCount
+                Terrain, Wall, EndHazard, NavCalc, NavType,
+                PathSize, PathEnd, Destination, FsmCastMove, CanMove, Transport, MovePath, GateCount
             };
             uint32 passed[GateCount] = {}, rejected[GateCount] = {};
             uint32 candidates = 0, splineBefore = 0, splineAfter = 0;
@@ -276,16 +187,16 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         previous.first->second = now;
                     }
                 }
-                sLog.outError("[ESCAPE-FAIL] tick=%u guid=%u map=%u inst=%u stage=%s pos=%.3f,%.3f,%.3f motion=%u requestedOwner=%u activeOwner=unavailable nearest=" UI64FMTD " nearestDistance=%.3f radius=%.3f maxrange=%.3f hazards=%u candidates=%u splineBefore=%u splineAfter=%u finalized=%u terrain=%u/%u wall=%u/%u endhazard=%u/%u route=%u/%u walkable=%u/%u navcalc=%u/%u navtype=%u/%u pathsize=%u/%u pathend=%u/%u pathhazard=%u/%u wallpath=%u/%u fsmcastmove=%u/%u canmove=%u/%u transport=%u/%u movepath=%u/%u counts=pass/fail",
+                sLog.outError("[ESCAPE-FAIL] tick=%u guid=%u map=%u inst=%u stage=%s pos=%.3f,%.3f,%.3f motion=%u requestedOwner=%u activeOwner=unavailable nearest=" UI64FMTD " nearestDistance=%.3f radius=%.3f maxrange=%.3f hazards=%u candidates=%u splineBefore=%u splineAfter=%u finalized=%u terrain=%u/%u wall=%u/%u endhazard=%u/%u navcalc=%u/%u navtype=%u/%u pathsize=%u/%u pathend=%u/%u destination=%u/%u fsmcastmove=%u/%u canmove=%u/%u transport=%u/%u movepath=%u/%u counts=pass/fail",
                     now, bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), failureStage,
                     origin.getX(), origin.getY(), origin.getZ(), uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()),
                     uint32(MovementOwner::Escape), closestHazard->info.source.GetRawValue(), closestHazardDistance,
                     hazardRadius, maxEscapeDistance, uint32(hazards.size()), candidates, splineBefore, splineAfter,
                     uint32(bot->movespline->Finalized()), passed[Terrain], rejected[Terrain], passed[Wall], rejected[Wall],
-                    passed[EndHazard], rejected[EndHazard], passed[Route], rejected[Route], passed[Walkable], rejected[Walkable],
+                    passed[EndHazard], rejected[EndHazard],
                     passed[NavCalc], rejected[NavCalc], passed[NavType], rejected[NavType],
-                    passed[PathSize], rejected[PathSize], passed[PathEnd], rejected[PathEnd], passed[PathHazard], rejected[PathHazard],
-                    passed[WallPath], rejected[WallPath], passed[FsmCastMove], rejected[FsmCastMove],
+                    passed[PathSize], rejected[PathSize], passed[PathEnd], rejected[PathEnd], passed[Destination], rejected[Destination],
+                    passed[FsmCastMove], rejected[FsmCastMove],
                     passed[CanMove], rejected[CanMove], passed[Transport], rejected[Transport], passed[MovePath], rejected[MovePath]);
                 uint32 index = 0;
                 for (auto const& failure : pathFailures)
@@ -303,27 +214,31 @@ bool MoveAwayFromHazard::Execute(Event& event)
             if (!bot->GetTransport() && !bot->movespline->Finalized()
                 && lastMove.hazardEscapeSpline == bot->movespline->GetId())
             {
-                if (EscapePathSafe(bot, RemainingEscapePath(bot), hazards))
+                std::map<std::string, std::pair<uint32, std::string>> oldPathFailures;
+                if (EscapeDestinationSafe(bot, RemainingEscapePath(bot), hazards, traceEscape ? &oldPathFailures : nullptr))
                     return true;
+                if (traceEscape)
+                    for (auto const& failure : oldPathFailures)
+                        sLog.outError("[ESCAPE-STOP] tick=%u guid=%u spline=%u rawindex=%d pos=%.3f,%.3f,%.3f reason=%s sample={%s}",
+                            WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->movespline->GetId(),
+                            bot->movespline->GetRawPathIndex(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                            failure.first.c_str(), failure.second.second.c_str());
                 ai->StopMoving();
             }
             lastMove.hazardEscapeSpline = 0;
             lastMove.hazardEscapeAuraSource.Clear();
             lastMove.hazardEscapeAuraSpell = 0;
 
-            // Every direction must leave the floor hazard without entering an idle
-            // hostile's aggro radius. A rejected path advances to the next direction.
+            // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {
-                // Start with the outward direction, then test the full circle.
-                float angle = initialPosition.getAngleTo(origin);
-                const uint8 attempts = 24;
-                float angleIncrement = (float)((2 * M_PI) / attempts);
-
+                // Search near to far with the original 24 directions per ring.
+                float const initialAngle = closestHazard->first.getAngleTo(origin);
                 for (float distance = 0.75f; distance <= maxEscapeDistance; distance += 0.75f)
-                for (uint8 i = 0; i < attempts; i++)
+                for (uint8 i = 0; i < 24; ++i)
                 {
                     if (traceEscape) ++candidates;
+                    float const angle = initialAngle + float(i) * float(2 * M_PI / 24);
                     WorldPosition point = origin + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
@@ -332,10 +247,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     // Exit the current floor hazard without entering another one.
                     if (gate(Terrain, onFloor)
                         && gate(Wall, !wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
-                        && gate(EndHazard, !IsHazardNearby(point, hazards))
-                        && gate(Route, EscapeRouteSafe(bot, origin, point, hazards))
-                        && gate(Walkable, partypos::PathLooksWalkable(bot->GetMap(), origin.getX(), origin.getY(), origin.getZ(),
-                            point.getX(), point.getY(), point.getZ())))
+                        && gate(EndHazard, !IsHazardNearby(point, hazards)))
                     {
                         PathFinder finder(bot);
                         if (gate(NavCalc, finder.calculate(point.getX(), point.getY(), point.getZ()))
@@ -345,8 +257,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                             if (!path.empty()) path.front() = origin.getVector3();
                             if (gate(PathSize, path.size() >= 2)
                                 && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
-                                && gate(PathHazard, EscapePathSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr))
-                                && gate(WallPath, !wallBoss || PathFollowsWall(wallBoss, path)))
+                                && gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                             {
                                 if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
                                     bot->SummonCreature(15631, path.back().x, path.back().y, path.back().z, 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
@@ -369,9 +280,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 }
                                 // Navigation and candidate search consume warning
                                 // time. Revalidate against the live deadline.
-                                if (!gate(PathHazard, EscapePathSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
+                                if (!gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                                 {
-                                    angle += angleIncrement;
                                     continue;
                                 }
                                 if (traceEscape) splineBefore = bot->movespline->GetId();
@@ -411,7 +321,6 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         bot->SummonCreature(1, point.getX(), point.getY(), point.getZ(), 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
                     }
 
-                    angle += angleIncrement;
                 }
                 return false;
             };

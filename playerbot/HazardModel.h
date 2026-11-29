@@ -8,7 +8,7 @@
 //     IdleHostiles / MeleeFront / MoveAwayFromHazard）都改调这里的判定；
 //   - radius 口径：**建好时已经算进去的"有效中心半径"**（含 bot 身位、含源自身
 //     combat reach；与旧 partypos::HazardAvoidanceRadius(bot, hazard.second) 的入参
-//     完全一致），不含 2 码固定余量；Reach() 再按 kind 补余量。
+//     完全一致），不含 1 码固定余量；Reach() 再按 kind 补余量。
 //   - dodgeRoles = 0 表示"全部角色都要躲"（保持现状）；置位 = 只对这些角色生效。
 //
 // ⚠ 实现放在 strategy/values/HazardsValue.cpp（不新增 .cpp；header-only 会引出
@@ -71,7 +71,7 @@ namespace hazard
     };
 
     // 余量参数唯一定义处（旧 partypos::HAZARD_MARGIN / IDLE_MOB_MARGIN 改为别名）
-    constexpr float HAZARD_MARGIN = 2.0f;      // 地面/读条/自光环/脚本点的固定余量（码）
+    constexpr float HAZARD_MARGIN = 1.0f;      // 地面/读条/自光环/脚本点的固定余量（码）
     constexpr float IDLE_MOB_MARGIN = 8.0f;    // 未参战怪仇恨圈额外余量（码）
     constexpr float MaxEscapeRange = 35.0f;
 
