@@ -46,6 +46,7 @@
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
+#include "Movement/MovementCollision.h"
 #include "Maps/Map.h"
 #include <algorithm>
 #include <cmath>
@@ -253,6 +254,7 @@ namespace ai
             }
             if (controlled.empty() || held.empty()) return release();
             constexpr float clearance = 10.0f;
+            constexpr float maximumSeparation = 50.0f;
             constexpr float tolerance = 0.25f;
             auto clear = [&](Creature* target, ai::spread::Point const& center, float margin)
             {
@@ -263,8 +265,12 @@ namespace ai
                     {
                         float const x = center.x + mob->GetPositionX() - target->GetPositionX();
                         float const y = center.y + mob->GetPositionY() - target->GetPositionY();
+                        float const z = center.z + mob->GetPositionZ() - target->GetPositionZ();
+                        float const dx = x - cc->GetPositionX(), dy = y - cc->GetPositionY();
+                        float const dz = z - cc->GetPositionZ();
                         float const minimum = clearance + margin + mob->GetCombatReach() + cc->GetCombatReach();
-                        if (std::hypot(x - cc->GetPositionX(), y - cc->GetPositionY()) < minimum) return false;
+                        if (std::hypot(dx, dy) < minimum
+                            || std::sqrt(dx * dx + dy * dy + dz * dz) > maximumSeparation - margin) return false;
                     }
                 return true;
             };
@@ -280,6 +286,16 @@ namespace ai
                 if (!target) target = held.front();
             }
             auto const here = ai::spread::At(target);
+            auto reachable = [&](ai::spread::Point const& seat)
+            {
+                Movement::PointsArray path;
+                float cost = 0.0f;
+                if (!ai::spread::Route(bot, seat, path, cost, tolerance)) return false;
+                // Use the same start and collision admission as spline launch.
+                // Navmesh alone still routes through a door closed after pull.
+                path.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+                return !Movement::ChecksMovementCollision(*bot) || Movement::MovementPathClear(*bot, path);
+            };
             bool const separated = clear(target, here, 0.0f);
             if (separated)
             {
@@ -290,7 +306,8 @@ namespace ai
                 return true;
             }
             if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
-                && clear(target, previous->second.center, tolerance))
+                && clear(target, previous->second.center, tolerance)
+                && reachable(previous->second.seat))
             {
                 out = {target, previous->second.center, previous->second.seat, tolerance};
                 return true;
@@ -305,6 +322,7 @@ namespace ai
                     float const angle = bearing + float(i) * float(M_PI) / 8.0f;
                     ai::spread::Point center{here.x + radius * std::cos(angle),
                         here.y + radius * std::sin(angle), here.z};
+                    target->UpdateGroundPositionZ(center.x, center.y, center.z);
                     if (!clear(target, center, tolerance)) continue;
                     ai::spread::Point seat{center.x + reach * std::cos(angle),
                         center.y + reach * std::sin(angle), center.z};
@@ -315,17 +333,14 @@ namespace ai
                 [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; });
             for (Candidate const& candidate : candidates)
             {
-                Movement::PointsArray path;
-                float cost = 0.0f;
-                if (!ai::spread::Route(bot, candidate.seat, path, cost, tolerance)) continue;
-                auto center = candidate.center;
-                target->UpdateGroundPositionZ(center.x, center.y, center.z);
-                Pull const pull{target->GetObjectGuid(), center, candidate.seat};
+                if (!reachable(candidate.seat)) continue;
+                Pull const pull{target->GetObjectGuid(), candidate.center, candidate.seat};
                 pulls[bot->GetObjectGuid()] = pull;
                 out = {target, pull.center, pull.seat, tolerance};
-                sLog.outError("[TANK-CC-PULL] tank=%u map=%u inst=%u target=%u held=%u controlled=%u clearance=%.1f center=(%.3f,%.3f,%.3f)",
+                sLog.outError("[TANK-CC-PULL] tank=%u map=%u inst=%u target=%u held=%u controlled=%u clearance=%.1f maximum=%.1f center=(%.3f,%.3f,%.3f)",
                     bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), target->GetGUIDLow(),
-                    uint32(held.size()), uint32(controlled.size()), clearance, center.x, center.y, center.z);
+                    uint32(held.size()), uint32(controlled.size()), clearance, maximumSeparation,
+                    pull.center.x, pull.center.y, pull.center.z);
                 return true;
             }
             return release();

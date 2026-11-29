@@ -73,13 +73,23 @@ struct PossibleAttackTargetsValue {
  static bool IsCcTarget(Unit*,Player*){return false;}
  static bool ShouldKeepCrowdControlDistance(Unit*,Player*);};
 namespace Movement {struct Point {float x,y,z;};using PointsArray=std::vector<Point>;}
+namespace Movement {
+bool wall=false,returnOnly=false;int collisionChecks=0;
+bool ChecksMovementCollision(Player const&){return true;}
+bool MovementPathClear(Player const& p,PointsArray const& path){
+ ++collisionChecks;
+ if(std::hypot(path.front().x-p.x,path.front().y-p.y)>.001f)return false;
+ if(wall && path.back().x < -8)return false;
+ if(returnOnly && (path.back().x < p.x+1 || std::abs(path.back().y)>.1f))return false;
+ return true;}
+}
 namespace ai::spread {
 struct Point {float x=0,y=0,z=0;};
 Point At(Unit* u){return {u->x,u->y,u->z};}
 float Distance(Point a,Point b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}
 bool blocked=false;int routes=0;
 bool Route(Player*,Point p,Movement::PointsArray& path,float&,float){++routes;if(blocked)return false;
- path={{0,0,0},{p.x,p.y,p.z}};return true;}
+ path={{999,999,999},{p.x,p.y,p.z}};return true;}
 }
 namespace ai::partycontrol {bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}bool IsLongControl(int p){return p==1;}}
 namespace ai::delrissa {bool Reserved(Player*,Unit*){return false;}}
@@ -169,6 +179,52 @@ int main(){
  aura.caster=999;
  check(!TankCrowdControlPoint(&tank,point),"another party's idle control does not own this tank's movement");
  cc.auras.clear();cc.engaged=true;tank.pet=nullptr;
+ // A destination can remain clear of CC while its route is blocked by a
+ // door that closed after the plan. Change direction instead of retrying it.
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ boss.x=0;boss.y=0;tank.x=2;tank.y=0;cc.x=4;cc.y=0;
+ check(TankCrowdControlPoint(&tank,point),"open room admits the initial pull");
+ saved=point;
+ check(saved.seat.x < -8,"initial pull heads toward the later closed door");
+ Movement::wall=true;
+ check(TankCrowdControlPoint(&tank,point),"a closed door replans the cached destination");
+ check(point.seat.x>=-8 && ai::spread::Distance(point.center,saved.center)>1,
+   "blocked retreat turns to another available direction");
+ check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f,
+   "turning still moves the boss ten yards clear of control");
+ Movement::returnOnly=true;
+ check(TankCrowdControlPoint(&tank,point),"a route back into the room is allowed");
+ check(point.center.x>boss.x && std::abs(point.center.y)<.1f,
+   "pull can reverse the original retreat direction");
+ check(Movement::collisionChecks>0,"candidate choice uses native collision admission");
+ Movement::wall=false;Movement::returnOnly=false;
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ Movement::wall=true;
+ check(TankCrowdControlPoint(&tank,point),"a door already closed is considered before the first movement");
+ check(point.seat.x>=-8,"initial plan avoids the blocked direction without first approaching the door");
+ Movement::wall=false;
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ check(TankCrowdControlPoint(&tank,point),"unbounded old bearing can be established in an open room");
+ saved=point;
+ Creature farControl;farControl.guid=14;farControl.x=44;farControl.controlled=true;
+ map.store.objects[14]=&farControl;
+ check(ai::spread::Distance(saved.center,ai::spread::At(&farControl))>50,
+   "old retreat would exceed the new fifty yard boundary");
+ check(TankCrowdControlPoint(&tank,point),"a farther control target invalidates an otherwise clear cached retreat");
+ for(Creature* control:{&cc,&farControl}){
+   check(ai::spread::Distance(point.center,ai::spread::At(control))<=50,
+     "boss destination stays within fifty yards of every control target");
+   check(std::hypot(point.center.x-control->x,point.center.y-control->y)-boss.reach-control->reach>=10,
+     "maximum range also preserves the ten yard minimum");
+ }
+ map.store.objects.erase(14);
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ boss.x=60;tank.x=62;cc.x=0;
+ check(TankCrowdControlPoint(&tank,point),"a boss already beyond fifty yards receives a return destination");
+ check(point.center.x<boss.x && ai::spread::Distance(point.center,ai::spread::At(&cc))<=50,
+   "pull turns back toward the adds before continuing farther away");
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ boss.x=0;tank.x=2;cc.x=4;
  ai::spread::blocked=true;
  check(!TankCrowdControlPoint(&tank,point),"no native route never fabricates a movement destination");
  ai::spread::blocked=false;boss.x=-40;
