@@ -146,6 +146,8 @@ struct PullStrategy
     OpeningMode mode=OpeningMode::Automatic;int requestCount=0,clearCount=0;
     static std::map<PlayerbotAI*,PullStrategy>states;static PullStrategy*Get(PlayerbotAI*ai){return &states[ai];}
     bool IsPlayerPullback()const{return returning;}
+    bool UsesMeleeFallback(Unit* =nullptr)const{return false;}
+    bool HasAcceptedPlayerPull()const{return requester&&target;}
     void AllowManualPull(Unit*t,Player*p,OpeningMode m){ClearManualPull();target=t;requester=p;mode=m;}
     void RequestPull(Unit*t){++requests;++requestCount;target=t;pending=true;}
     void ClearManualPull(){++clearCount;target=nullptr;requester=nullptr;pending=false;mode=OpeningMode::Automatic;}
@@ -280,7 +282,6 @@ bool ExecutePullLeaf(PlayerbotAI* ai, std::string const& name, Event& event)
 { return ai->DoSpecificAction(name, event, true); }
 // INSERT_START
 // INSERT_PRODUCTIONAPPROACHGUARD
-// INSERT_PRODUCTIONCHASEGUARD
 // INSERT_FSM_GUARD
 // INSERT_QUEUE_PROCESS
 // INSERT_CHAT_CHAIN
@@ -415,8 +416,8 @@ int main()
     reset();request(warAI);held(mobs[4],war);held(mobs[5],war);
     check(!tankorders::Owner(&pal,&mobs[4])&&!tankorders::Owner(&pal,&mobs[5]),"exact target command does not infer ownership of whole held pack");
     check(!tanksplit::AllowsPullAttack(&pal,&mobs[0])&&tanksplit::AllowsPullAttack(&war,&mobs[0])&&tanksplit::AllowsPullAttack(&healer,&mobs[0]),"exact commanded target guard applies only to competing tanks");
-    pal.victim=&mobs[0];check(!ProductionApproachGuard(&pal,&mobs[0])&&!ProductionChaseGuard(&pal,&mobs[0])&&!pal.victim&&pal.motion.combatStops==1,
-        "production approach and chase guards stop competing tank only on exact commanded target");
+    pal.victim=&mobs[0];check(!ProductionApproachGuard(&pal,&mobs[0])&&pal.victim==&mobs[0],
+        "production combat approach guard stops competing tank only on exact commanded target");
     reset();tankpullhealer::selection={&healer,false};request(warAI);
     auto plan=tanksplit::GetPullPlan(&war);
     check(plan.puller==war.guid&&plan.holder==war.guid&&plan.healer==healer.guid&&!plan.sharedHealer,"healer escort plan contains only commanded tank and independent healer");

@@ -141,8 +141,7 @@ def main():
     generated = generated.replace('// INSERT_CHAT_CHAIN', chat_chain)
 
     # Execute real entry guards too, without duplicating all engine movement/pathfinding interfaces.
-    for marker, name in [('bool TankApproach(', 'ProductionApproachGuard'),
-                         ('bool MovementAction::ChaseTo(', 'ProductionChaseGuard')]:
+    for marker, name in [('bool TankApproach(', 'ProductionApproachGuard')]:
         key = 'dps' if name == 'ProductionApproachGuard' else 'movement'
         body = extract(sources[key], marker)
         if 'tanksplit::AllowsPullAttack' not in body:
@@ -192,7 +191,7 @@ def main():
         'scope': 'Verbatim TankPullOrders definitions and extracted production command functions; engine interfaces are stubs.',
         'candidate_overlay': str(args.source_root) if args.source_root else None,
         'limitations': ['No real spell emission, navmesh movement, server ticks or database.',
-                        'TankApproach/ChaseTo execute only their exact production ownership guard.',
+                        'TankApproach executes its combat ownership guard; generic movement is covered separately.',
                         'Healer selection, spell range and immediate PullAction kickoff are controlled interfaces.',
                         'Chat opcode executes its identity allocation and guild fanout; manager/random-manager methods are complete.',
                         'AI command handling executes production split, ordinary/delayed/pullback queue and immediate do statements; unrelated filters are omitted.',

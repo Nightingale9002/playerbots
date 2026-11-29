@@ -42,6 +42,9 @@ namespace ai
         //   近战 bot（没有 ranged 策略）仍按调用方给的 range 走（0 = 贴脸）。
         virtual float GetApproachRange(Unit* target) const
         {
+            // An explicit spell reach uses that spell's range, including
+            // controls whose range is shorter than the damage rotation.
+            if (!spellName.empty()) return range;
             if (target && sServerFacade.IsHostileTo(bot, target) &&
                 ai->HasStrategy("ranged", BotState::BOT_STATE_COMBAT))
             {
@@ -114,12 +117,6 @@ namespace ai
                     // Do not move while casting
                     if (!bot->IsNonMeleeSpellCasted(true, false, true))
                     {
-                        // Check if the spell for which the reach action is used for can be casted
-                        if (!spellName.empty() && !ai->CanCastSpell(spellName, target, true, nullptr, true, true, true))
-                        {
-                            return false;
-                        }
-
                         // Force move if not in los
                         if (bot->IsWithinLOSInMap(target, true))
                         {

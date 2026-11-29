@@ -2564,7 +2564,6 @@ static void BotMoveTrace(Player* bot, char const* kind, WorldObject const* targe
 
 bool MovementAction::MoveTo(Unit* target, float distance)
 {
-    if (target && !bot->IsFriend(target) && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     if (!target || !target->IsInWorld())
     {
         //ai->TellError("Seems I am stuck");
@@ -2981,25 +2980,14 @@ WorldPosition CalculatePerpendicularPoint(const WorldPosition& A, const WorldPos
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
-    if (obj && obj->IsUnit() && !bot->IsFriend(static_cast<Unit*>(obj))
-        && !tanksplit::AllowsPullAttack(bot, static_cast<Unit*>(obj)))
-    {
-        if (bot->GetVictim() == obj) bot->AttackStop();
-        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
-        return false;
-    }
+    // Movement does not authorize an attack. Attack/cast admission is checked
+    // when acting; reserved control targets must remain reachable.
+    bool const defaultRange = distance <= 0.0f;
     if (obj && obj->IsUnit() && PlayerbotAI::IsTank(bot))
         if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss == obj && ai::nalorakk::SurgeReturning(boss))
             return false;
-    if (obj && obj->IsUnit() && !bot->IsFriend(static_cast<Unit*>(obj))
-        && !PossibleAttackTargetsValue::AllowsTarget(static_cast<Unit*>(obj), bot)) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-    if (obj && obj->IsUnit() && ai::dpsfsm::ShouldWaitForTankContact(bot, static_cast<Unit*>(obj)))
-    {
-        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Combat);
-        return false;
-    }
     // Position ownership follows the solved plan, not the presence of a rule row:
     // a configured encounter whose plan is not available must not freeze movement.
     // This is the same gate PartyPositionActions uses for slot movement.
@@ -3063,7 +3051,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         bool const rangedDps = ranged && !PlayerbotAI::IsHeal(bot);
         float const rangeOffset = rangedDps ? bot->GetCombinedCombatReach(target, false) : bounds;
         float attackRange = std::max(8.0f, distance);
-        if (rangedDps)
+        if (rangedDps && defaultRange)
         {
             float const spellRange = partypos::RangedRotationRange(bot, 0.0f);
             if (spellRange > 0.0f)
@@ -3076,9 +3064,8 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         float x, y, z;
         // [2026-11-19 站长口径·S1] 目标自己不是 idle 禁区（只放宽这一只，其它未参战怪照旧）；
         //   求解器内部仍然逐点过地形/LOS/hazard/`pullback::MoveAllowed`。
-        bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
-            false, rangedDps, admittedTarget))
+            false, rangedDps, true))
             return false;
         if (bot->GetDistance(x, y, z) <= 0.5f) return false;
 
