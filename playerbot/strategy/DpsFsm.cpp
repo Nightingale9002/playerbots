@@ -20912,6 +20912,8 @@ namespace ai
             || !PossibleAttackTargetsValue::AllowsTarget(straw, bot)
             || wizardofoz::FireOwner(bot) != bot) return false;
         Unit* target = encountertactics::ManualFocus(bot);
+        // Automatic skull marks follow prio; only a player's mark overrides this duty.
+        if (target && !bot->GetGroup()->IsPlayerTargetIcon(7)) target = nullptr;
         if (!target) target = straw;
         Unit* previous = bot->GetVictim();
         if (previous != target)
@@ -20970,6 +20972,7 @@ namespace ai
         }
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         Unit* manual = encountertactics::ManualFocus(bot);
+        if (manual && !bot->GetGroup()->IsPlayerTargetIcon(7)) manual = nullptr;
         if (fight.straw && (!manual || manual == fight.straw)
             && fight.straw->IsInCombat() && wizardofoz::FireOwner(bot) == bot
             && PossibleAttackTargetsValue::AllowsTarget(fight.straw, bot)
