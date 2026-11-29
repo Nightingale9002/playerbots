@@ -340,6 +340,8 @@ namespace ai
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         bool TickInterrupt(PlayerbotAI* ai);
+        // Released hatchers preempt Boss casts after survival, before reaction sleeps.
+        bool TickEncounterAddPriority(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);
         bool KeepTankFacing(Player* bot, Unit* target);
 

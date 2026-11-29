@@ -16,7 +16,7 @@ using ObjectGuid = std::uint64_t;
 enum { CLASS_PALADIN=2, CLASS_HUNTER=3, CLASS_MAGE=8, CLASS_WARLOCK=9,
        NPC_JANALAI=23578, NPC_HATCHLING=23598, TYPE_JANALAI=2, IN_PROGRESS=1,
        SPELL_SCHOOL_MASK_NORMAL=1, SPELL_AURA_MOD_DECREASE_SPEED=33,
-       DIST_CALC_NONE=0, EFFECT_INDEX_0=0, SPELLMOD_RADIUS=0 };
+       DIST_CALC_NONE=0, EFFECT_INDEX_0=0, SPELLMOD_RADIUS=0, SPELL_EFFECT_SCHOOL_DAMAGE=2 };
 struct Player;
 struct PlayerbotAI;
 struct Creature;
@@ -30,7 +30,7 @@ struct Store
 };
 struct Map
 {
-    uint32 id=568;
+    uint32 id=568, instanceId=4;
     bool dungeon=true;
     InstanceData* instance=nullptr;
     Store store;
@@ -38,7 +38,9 @@ struct Map
     Store& GetObjectsStore() { return store; }
     bool IsDungeon() const { return dungeon; }
 };
-struct SpellEntry { uint32 Id=10; uint32 EffectRadiusIndex[1]={0}; };
+struct SpellEntry { uint32 Id=10, EffectRadiusIndex[3]={0}, Effect[3]={SPELL_EFFECT_SCHOOL_DAMAGE,0,0}; };
+struct WorldTimer { static uint32 now; static uint32 getMSTime(){return now;} static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;} };
+uint32 WorldTimer::now=10000;
 struct Unit
 {
     virtual ~Unit() = default;
@@ -52,6 +54,9 @@ struct Unit
     int slow=0;
     Unit* victim=nullptr;
     std::set<uint32> auras;
+    std::set<std::pair<uint32,ObjectGuid>> ownedAuras;
+    bool GetSpellAuraHolder(uint32 id,ObjectGuid caster)const{return ownedAuras.count({id,caster})!=0;}
+    uint32 GetInstanceId()const{return map->instanceId;}
     uint32 GetEntry() const { return entry; }
     uint32 GetHealth() const { return health; }
     uint32 GetMaxHealth() const { return maxHealth; }
@@ -72,6 +77,8 @@ struct Unit
     float GetPositionY() const { return y; }
     float GetPositionZ() const { return z; }
     int GetMaxNegativeAuraModifier(uint32) const { return slow; }
+    float GetDistance(Unit const* other,bool,int)const{return GetDistance(other->x,other->y,other->z,DIST_CALC_NONE);}
+    bool IsWithinDistInMap(Unit const* other,float radius)const{return IsInMap(other)&&GetDistance(other,true,DIST_CALC_NONE)<=radius*radius;}
     float GetDistance(float px, float py, float pz, int) const
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
 };
@@ -97,6 +104,7 @@ struct Player : Unit
     uint32 getClass() const { return classId; }
     Group* GetGroup() const { return group; }
     bool CanAttack(Unit* enemy) const { return enemy->hostile; }
+    using Unit::GetDistance;
     float GetDistance(Unit* enemy) const { return enemy->distance; }
     bool HasOverrideScript(uint32 id) const { return overrides.count(id) != 0; }
     bool HasSpell(uint32 id) const { return learned.count(id) != 0; }
@@ -130,11 +138,13 @@ struct PlayerbotAI
     static unsigned records;
     explicit PlayerbotAI(Player* player) : bot(player) {player->ai=this;}
     static bool IsTank(Player* player) { return player->tank; }
+    static bool PullAdmissionTraceEnabled(){return false;}
     static void RecordSpellCast(ObjectGuid, uint32) { ++records; }
     Player* GetBot() { return bot; }
     Context* GetAiObjectContext() { return &context; }
     bool SkillIssuedThisTick() const { return issued; }
     bool CanCastSpell(uint32, float, float, float, uint32) const { return canCast; }
+    bool CanCastSpell(uint32,Unit* target,uint32)const{return canCast&&target->IsAlive()&&!bot->casting;}
     bool CastSpell(uint32, float x, float y, float z)
     { ++casts; castX=x; castY=y; castZ=z; return castResult; }
 };
@@ -166,7 +176,9 @@ struct SpellMgr
     uint32 GetFirstSpellInChain(uint32 id) const { return id == 865 || id == 122 ? 122 : id; }
     uint32 GetPrevSpellInChain(uint32) const { return 0; } // This fixture has one learned Blizzard rank.
 } sSpellMgr;
-struct Log { template<class... Args> void outDebug(char const*, Args...) {} } sLog;
+struct ServerFacade { SpellEntry seed,explosion; SpellEntry const* LookupSpellInfo(uint32 id)const {return id==27243?&seed:id==ai::dpsfsm::policy::kSeedExplosionSpell?&explosion:nullptr;} } sServerFacade;
+namespace ai::spelladmission { bool CanAffect(Player*,SpellEntry const*,Unit*){return true;} }
+struct Log { template<class... Args> void outDebug(char const*, Args...) {} template<class... Args> void outError(char const*,Args...){} } sLog;
 
 namespace ai::janalai
 {
@@ -185,6 +197,7 @@ namespace targetpolicy = ai::targetpolicy;
 namespace janalai = ai::janalai;
 struct PossibleAttackTargetsValue
 {
+    static bool AllowsDamageTarget(Unit* target,Player*){return target->hostile;}
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target)
     { return targetpolicy::FromStorage(target->ignoreStorage); }
 };
@@ -192,6 +205,18 @@ bool areaAllowed=true;
 unsigned areaCalls=0;
 bool FsmAreaCanAffect(Player*, SpellEntry const*, float, float, float)
 { ++areaCalls; return areaAllowed; }
+struct BotMem {
+    uint32 janalaiAoeInstance=0,janalaiAoeWave=0;
+    std::set<ObjectGuid> janalaiAoeEntered;
+    std::map<std::string,double> params;
+};
+std::map<uint32,BotMem> memories;
+BotMem* Mem(uint32 guid){return &memories[guid];}
+double TP(BotMem* m,char const* key,double fallback){auto it=m->params.find(key);return it==m->params.end()?fallback:it->second;}
+uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 27243;}
+struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;};
+bool seedThreatAllowed=true;
+bool WarlockSeedThreatSafe(PlayerbotAI*,BotMem*,Snapshot&){return seedThreatAllowed;}
 // @DAMAGE@
 }
 namespace ai::janalai
@@ -212,6 +237,8 @@ struct Fixture
     PlayerbotAI ai{&caster};
     Fixture()
     {
+        ai::dpsfsm::memories.clear(); WorldTimer::now=10000; ai::dpsfsm::seedThreatAllowed=true;
+        sServerFacade.seed=SpellEntry{}; sServerFacade.explosion=SpellEntry{};
         map.instance=&instance;
         otherMap.instance=&instance;
         instance.boss=&boss;
@@ -233,6 +260,8 @@ struct Fixture
         sSpellTemplate.present=true; sSpellTemplate.spell.Id=10;
         sSpellRadiusStore.radius=8; PlayerbotAI::records=0;
         sSpellMgr.present=true;
+        for (Creature* c : {&boss,&add,&add2,&bomb})
+        { c->x=sSpellMgr.point.target_X; c->y=sSpellMgr.point.target_Y; c->z=sSpellMgr.point.target_Z; }
     }
     void waitingBomb()
     { boss.auras.clear(); map.store.creatures.emplace(bomb.guid,&bomb); }
@@ -257,14 +286,14 @@ template<class Change>
 void reject(std::string const& name, Change change)
 {
     Fixture f; change(f);
-    check(name, ai::janalai::BombProtectionTarget(&f.caster) == nullptr);
+    check(name, ai::janalai::HatchlingProtectionTarget(&f.caster) == nullptr);
 }
 
 int main()
 {
     using ai::dpsfsm::JanalaiDamageReady;
     using ai::dpsfsm::JanalaiSeedPreferred;
-    using ai::janalai::BombProtectionTarget;
+    using ai::janalai::HatchlingProtectionTarget;
     namespace policy=ai::targetpolicy;
     for (unsigned storage=0; storage<=31; ++storage)
     {
@@ -332,11 +361,28 @@ int main()
     }
     {
         Fixture f;
-        check("channel_aura_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("channel_aura_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.waitingBomb();
-        check("post_channel_live_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("post_channel_live_bomb_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.bomb.combat=false;
-        check("post_throw_waiting_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("post_throw_waiting_bomb_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+    }
+    {
+        using ai::janalai::WarlockWork; using ai::janalai::WarlockPhase;
+        Fixture f;
+        check("warlock_phase_other_class",WarlockWork(&f.caster)==WarlockPhase::None);
+        f.caster.classId=CLASS_WARLOCK; f.add.alive=false;
+        check("warlock_boss_window_without_adds",WarlockWork(&f.caster)==WarlockPhase::Boss);
+        f.add.alive=true; f.add.entry=23818;
+        check("warlock_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
+        f.add.entry=24504;
+        check("warlock_left_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
+        f.add.entry=23598;
+        check("warlock_hatchlings_override_refill",WarlockWork(&f.caster)==WarlockPhase::Hatchlings);
+        f.add2.entry=23818; f.map.store.creatures.emplace(f.add2.guid,&f.add2);
+        check("warlock_mixed_wave_keeps_aoe",WarlockWork(&f.caster)==WarlockPhase::Hatchlings);
+        f.instance.state=0;
+        check("warlock_no_encounter_no_phase",WarlockWork(&f.caster)==WarlockPhase::None);
     }
     reject("reject_non_paladin",[](Fixture& f){f.caster.classId=CLASS_MAGE;});
     reject("reject_wrong_map",[](Fixture& f){f.map.id=1;});
@@ -349,18 +395,24 @@ int main()
     reject("reject_missing_boss",[](Fixture& f){f.instance.boss=nullptr;});
     reject("reject_dead_boss",[](Fixture& f){f.boss.alive=false;});
     reject("reject_boss_out_of_combat",[](Fixture& f){f.boss.combat=false;});
-    reject("reject_no_bomb_phase",[](Fixture& f){f.boss.auras.clear();});
-    reject("reject_old_unlit_bomb",[](Fixture& f){f.waitingBomb();f.bomb.auras.clear();});
-    reject("reject_dead_bomb",[](Fixture& f){f.waitingBomb();f.bomb.alive=false;});
-    reject("reject_wrong_bomb_entry",[](Fixture& f){f.waitingBomb();f.bomb.entry=23921;});
+    {
+        Fixture f; f.boss.auras.clear();
+        check("protect_without_bomb_phase",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.waitingBomb(); f.bomb.auras.clear();
+        check("unlit_bomb_does_not_block_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.bomb.alive=false;
+        check("dead_bomb_does_not_block_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.bomb.entry=23921;
+        check("bomb_entry_does_not_gate_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+    }
     reject("reject_no_adds",[](Fixture& f){f.map.store.creatures.erase(f.add.guid);});
     reject("reject_null_store_entry",[](Fixture& f){f.map.store.creatures[f.add.guid]=nullptr;});
     reject("reject_non_hatchling",[](Fixture& f){f.add.entry=999;});
     reject("reject_dead_hatchling",[](Fixture& f){f.add.alive=false;});
     reject("reject_idle_hatchling",[](Fixture& f){f.add.combat=false;});
     reject("reject_friendly_hatchling",[](Fixture& f){f.add.hostile=false;});
-    reject("reject_hatchling_at_range_boundary",[](Fixture& f){f.add.distance=55;});
-    reject("reject_hatchling_beyond_range",[](Fixture& f){f.add.distance=60;});
+    reject("reject_hatchling_at_range_boundary",[](Fixture& f){f.add.x=sSpellMgr.point.target_X+60;});
+    reject("reject_hatchling_beyond_range",[](Fixture& f){f.add.x=sSpellMgr.point.target_X+60.01f;});
     reject("reject_no_actual_victim",[](Fixture& f){f.add.victim=nullptr;});
     reject("reject_creature_victim",[](Fixture& f){f.add.victim=&f.boss;});
     reject("reject_non_warlock_victim",[](Fixture& f){f.low.classId=CLASS_MAGE;});
@@ -373,16 +425,16 @@ int main()
     reject("reject_physical_immunity",[](Fixture& f){f.low.physicalImmune=true;});
     {
         Fixture f;
-        f.add.distance=54.99f;
-        check("inside_hatchling_range",BombProtectionTarget(&f.caster)==&f.low);
+        f.add.x=sSpellMgr.point.target_X+59.99f;
+        check("inside_hatchling_range",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.map.store.creatures.emplace(f.add2.guid,&f.add2);
-        check("two_warlocks_choose_lower_guid",BombProtectionTarget(&f.caster)==&f.low);
+        check("two_warlocks_choose_lower_guid",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.map.store.creatures[2]=&f.add2; f.map.store.creatures[3]=&f.add;
-        check("two_warlocks_independent_of_scan_order",BombProtectionTarget(&f.caster)==&f.low);
+        check("two_warlocks_independent_of_scan_order",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.low.auras.insert(25771);
-        check("skip_ineligible_lower_guid",BombProtectionTarget(&f.caster)==&f.high);
+        check("skip_ineligible_lower_guid",HatchlingProtectionTarget(&f.caster)==&f.high);
         f.low.auras.clear(); f.add.victim=&f.high;
-        check("uses_actual_victim_not_group_membership",BombProtectionTarget(&f.caster)==&f.high);
+        check("uses_actual_victim_not_group_membership",HatchlingProtectionTarget(&f.caster)==&f.high);
     }
     {
         Fixture f; f.mage();
@@ -463,6 +515,91 @@ int main()
         check("non_nova_coordinate_area_admitted",ai::dpsfsm::CanStartDamageArea(&f.caster,&spell,0,0,0));
         ai::dpsfsm::areaAllowed=false;
         check("non_nova_coordinate_area_still_gated",!ai::dpsfsm::CanStartDamageArea(&f.caster,&spell,0,0,0));
+    }
+
+    using ai::dpsfsm::JanalaiAoeReady;
+    using ai::dpsfsm::Mem;
+    // Real entry-gate body: same native-distance API as PalConsecrate.
+    // Synthetic world has zero body radii; body-size geometry is core-owned.
+    for (unsigned threshold : {5u,10u})
+    {
+        Fixture f; f.caster.classId=CLASS_WARLOCK;
+        auto* memory=Mem(f.collector.GetGUIDLow());
+        memory->params["janalai_aoe_entry_count"]=threshold;
+        std::vector<Creature> adds(threshold);
+        f.map.store.creatures.clear();
+        f.collector.x=sSpellMgr.point.target_X;
+        f.collector.y=sSpellMgr.point.target_Y;
+        f.collector.z=sSpellMgr.point.target_Z;
+        for (unsigned i=0;i<threshold;++i)
+        {
+            auto& add=adds[i];add.guid=1000+i;add.entry=NPC_HATCHLING;add.map=&f.map;
+            add.x=f.collector.x+9;add.y=f.collector.y;add.z=f.collector.z;
+            f.map.store.creatures.emplace(add.guid,&add);
+        }
+        std::string prefix="entries_"+std::to_string(threshold)+"_";
+        check(prefix+"spawned_outside_does_not_count",!JanalaiAoeReady(&f.caster)&&memory->janalaiAoeEntered.empty());
+        for (unsigned i=0;i<threshold;++i)
+        {
+            adds[i].x=f.collector.x+7;
+            check(prefix+"opens_at_exact_count_"+std::to_string(i+1),
+                JanalaiAoeReady(&f.caster)==(i+1==threshold));
+            JanalaiAoeReady(&f.caster);
+            check(prefix+"duplicates_do_not_increment_"+std::to_string(i+1),memory->janalaiAoeEntered.size()==i+1);
+        }
+        adds[0].alive=false; adds[1].x=f.collector.x+20;
+        check(prefix+"death_and_leaving_do_not_reclose",JanalaiAoeReady(&f.caster));
+        f.instance.waves=2;
+        check(prefix+"second_wave_resets",!JanalaiAoeReady(&f.caster)&&memory->janalaiAoeEntered.size()==threshold-2);
+        f.map.instanceId=5;f.map.store.creatures.clear();
+        check(prefix+"new_instance_resets",!JanalaiAoeReady(&f.caster)&&memory->janalaiAoeEntered.empty());
+        memory->janalaiAoeEntered.insert(99);f.collector.combat=false;
+        ai::dpsfsm::ResetJanalaiAoeEntries(&f.collector,memory);
+        check(prefix+"out_of_combat_retry_resets",memory->janalaiAoeEntered.empty()&&memory->janalaiAoeWave==0);
+    }
+    {
+        Fixture f;
+        f.collector.x=f.add.x;f.collector.y=f.add.y;f.collector.z=f.add.z;
+        check("default_ten_entries_blocks_dps_at_one",!JanalaiAoeReady(&f.caster)
+            && Mem(f.collector.GetGUIDLow())->janalaiAoeEntered.size()==1);
+        check("collector_not_delayed_by_aoe_entry_gate",JanalaiAoeReady(&f.collector));
+        f.instance.state=0;
+        check("inactive_encounter_aoe_unchanged",JanalaiAoeReady(&f.caster));
+    }
+    {
+        Fixture f;f.caster.classId=CLASS_WARLOCK;
+        float x,y,z;ai::janalai::PickupPoint(&f.caster,x,y,z);
+        f.collector.x=x;f.collector.y=y;f.collector.z=z;
+        auto* memory=Mem(f.caster.GetGUIDLow());
+        std::vector<Creature> adds(10);
+        f.map.store.creatures.clear();
+        for(unsigned i=0;i<adds.size();++i)
+        {
+            auto& add=adds[i];add.guid=1000+i;add.entry=NPC_HATCHLING;add.map=&f.map;
+            add.x=x;add.y=y;add.z=z;add.health=10000-i*100;
+            add.ignoreStorage=4;add.threat.owner=&f.collector;
+            f.map.store.creatures.emplace(add.guid,&add);
+        }
+        auto choose=[&](){return ai::dpsfsm::JanalaiSeedTarget(&f.ai,memory);};
+        for(unsigned i=0;i<adds.size();++i)
+        {
+            Creature* selected=choose();
+            check("seed_spreads_to_fresh_center_"+std::to_string(i),selected==&adds[i]);
+            if(selected) selected->ownedAuras.insert({27243,f.caster.GetObjectGuid()});
+        }
+        check("all_centers_seeded_prevents_overwrite",choose()==nullptr);
+        adds[0].ownedAuras.clear();
+        check("resolved_seed_center_becomes_eligible",choose()==&adds[0]);
+        adds[0].ownedAuras.insert({27243,f.high.GetObjectGuid()});
+        check("different_casters_seed_does_not_block_own_seed",choose()==&adds[0]);
+        f.caster.casting=true;
+        check("pending_cast_remains_native_admission",choose()==nullptr);
+        f.caster.casting=false;ai::dpsfsm::seedThreatAllowed=false;
+        check("seed_selector_preserves_blast_threat_admission",choose()==nullptr);
+        ai::dpsfsm::seedThreatAllowed=true;
+        for(auto& add : adds) add.ownedAuras.clear();
+        adds[0].health=100;
+        check("seed_selector_prefers_higher_remaining_health",choose()==&adds[1]);
     }
     std::cout << "{\"checks\":" << passed.size()+failed.size()
               << ",\"passed\":" << passed.size() << ",\"failed\":" << failed.size()

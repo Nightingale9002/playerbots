@@ -2602,6 +2602,11 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     // A successful cancellation owns this tick; reconsider healing on the next one.
     if (!bot->IsBeingTeleported() && dpsfsm::CheckHealCast(ai))
     {
+        // Interrupting the channel must also release its eight-second action wait.
+        // Preserve unrelated reactions and pending events.
+        if (ai->reactionEngine->CancelReaction("use bandage") && sPlayerbotAIConfig.simMode)
+            sLog.outError("[BOT-REACTION-CANCEL] tick=%u guid=%u action=use-bandage reason=spell-interrupted",
+                WorldTimer::getMSTime(), bot->GetGUIDLow());
         ai->ResetAIInternalUpdateDelay();
         return;
     }
@@ -2645,6 +2650,10 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 ai->ResetAIInternalUpdateDelay();
                 return;
             }
+            Unit* previous = bot->GetVictim();
+            bool const addAction = dpsfsm::TickEncounterAddPriority(ai);
+            if (addAction || bot->GetVictim() != previous) ai->ResetAIInternalUpdateDelay();
+            if (addAction) return;
         }
         if (TickUrgentPosition(ai))
         {

@@ -424,6 +424,8 @@ namespace
         //   dot*           —— "目标预期存活"的采样（同一目标的血量斜率，见 WarlockDotLifetimeSec）。
         uint32 lastWarlockLog = 0;
         uint32 lastCastId = 0;
+        uint32 janalaiAoeInstance = 0, janalaiAoeWave = 0;
+        std::set<ObjectGuid> janalaiAoeEntered;
         uint32 engagedAt = 0;
         bool shatterUsed = false;
         // Only a successful FSM cast creates a recovery obligation. Never cancel
@@ -731,6 +733,8 @@ namespace
         // [2026-11-01 站长口径] 坦克常驻 HoT/护盾（大地之盾）上一次**真的挂上去**的时刻：
         //   只用来做"最多每 tank_hot_recast_ms 挂一次"的节流，防止读取口径出岔子时把 GCD 全烧在重挂上。
         uint32 healTankHotAt = 0;
+        int healDutyRole = -1;
+        uint32 healDutyTank = 0;
         // The exact form intentionally left for Spirit Bolts Barkskin. Restore
         // it after that cast's native GCD, including an early end of the channel.
         uint32 malacrassBearReturn = 0;
@@ -3059,6 +3063,46 @@ namespace
         return false;
     }
 
+    static void ResetJanalaiAoeEntries(Player* bot, BotMem* m)
+    {
+        if (!bot->IsInCombat())
+        {
+            m->janalaiAoeInstance = m->janalaiAoeWave = 0;
+            m->janalaiAoeEntered.clear();
+        }
+    }
+
+    static bool JanalaiAoeReady(Player* bot)
+    {
+        auto* instance = janalai::ActiveInstance(bot);
+        if (!instance) return true;
+        auto const tanks = janalai::AssignTanks(bot);
+        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        if (!collector) return PlayerbotAI::IsTank(bot);
+        BotMem* m = Mem(collector->GetGUIDLow());
+        uint32 const wave = instance->GetJanalaiHatcherWaves();
+        if (m->janalaiAoeInstance != bot->GetInstanceId() || m->janalaiAoeWave != wave)
+        {
+            m->janalaiAoeInstance = bot->GetInstanceId();
+            m->janalaiAoeWave = wave;
+            m->janalaiAoeEntered.clear();
+        }
+        // Count each hatchling once on entering the collector's Consecration
+        // range. Deaths, later movement and temporary aggro loss cannot reclose it.
+        float const radius = float(TP(m, "pal_cons_radius", 8.0));
+        for (Creature* add : janalai::Hatchlings(bot))
+            if (collector->IsWithinDistInMap(add, radius)
+                && m->janalaiAoeEntered.insert(add->GetObjectGuid()).second
+                && PlayerbotAI::PullAdmissionTraceEnabled())
+                sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
+                    WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
+                    add->GetGUIDLow(), uint32(m->janalaiAoeEntered.size()),
+                    uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0))));
+        // The collector keeps casting from the first add; only damage AOE waits.
+        return PlayerbotAI::IsTank(bot) || m->janalaiAoeEntered.size()
+            >= uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0)));
+    }
+
     static bool JanalaiDamageReady(Player* bot, Unit* target)
     {
         // The shared ignore-threat flag also exempts the encounter's collection
@@ -3123,6 +3167,8 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
+                if (damage && !defensive && enemy->GetEntry() == NPC_HATCHLING
+                    && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
@@ -5545,18 +5591,28 @@ namespace ai
 
         Unit* ActiveEncounterFocusTarget(Player* bot)
         {
-            if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
+            if (!bot || !bot->IsAlive() || !bot->IsInCombat()
                 || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
                 return nullptr;
             ObjectGuid const guid = Mem(bot->GetGUIDLow())->encounterFocus;
             if (!guid) return nullptr;
             Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
-            Unit* boss = encounteradds::PolicyBoss(bot);
-            auto const add = encounteradds::Inspect(target);
-            bool const active = (boss && (target == boss || add.anchor == boss))
-                || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor))
-                || (target && target->GetEntry() == 15688 && target->IsInCombat()
-                    && partypos::EngagedByParty(bot, target));
+            bool active = false;
+            if (auto* instance = janalai::ActiveInstance(bot))
+            {
+                Unit* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+                active = boss && boss->IsAlive() && boss->IsInCombat() && target
+                    && (target == boss || target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target));
+            }
+            else
+            {
+                Unit* boss = encounteradds::PolicyBoss(bot);
+                auto const add = encounteradds::Inspect(target);
+                active = (boss && (target == boss || add.anchor == boss))
+                    || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor))
+                    || (target && target->GetEntry() == 15688 && target->IsInCombat()
+                        && partypos::EngagedByParty(bot, target));
+            }
             return active && target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(target, bot)
                 && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
@@ -8970,6 +9026,8 @@ namespace ai
         if (std::none_of(blast.begin(), blast.end(), [&](Unit* unit)
             { return unit != primary && (partypos::EngagedByParty(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }))
             return false;
+        if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
+            { return victim->GetEntry() == NPC_HATCHLING; }) && !JanalaiAoeReady(s.bot)) return false;
         unsigned passed = 0;
         for (Unit* victim : blast)
         {
@@ -9018,7 +9076,8 @@ namespace ai
     static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return nullptr;
+        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)
+            || !JanalaiAoeReady(bot)) return nullptr;
         auto const tanks = janalai::AssignTanks(bot);
         Player* collector = tanks.adds ? tanks.adds : tanks.main;
         if (!collector) return nullptr;
@@ -9810,9 +9869,20 @@ namespace ai
             return TickResult::Acted;
         }
 
+        // Between packs, spend the damage window on the boss. Combat pet setup
+        // and proactive refills wait for the hatchers; an unaffordable filler still
+        // uses the single-target table's health-safe Life Tap.
+        if (janalai::WarlockWork(s.bot) == janalai::WarlockPhase::Boss
+            && s.target && s.target->GetEntry() == NPC_JANALAI)
+        {
+            m->state = State::Maintain;
+            return dotSpec ? TickWarlockDotsMaintain(ai, m, s) : TickWarlockMaintain(ai, m, s);
+        }
+
         // Refill during the rotation instead of waiting until the next filler is
         // unaffordable. Keep both a health reserve and a meaningful mana deficit.
-        if (s.power < float(TP(m, "lifetap_power", 60.0))
+        if (janalai::WarlockWork(s.bot) != janalai::WarlockPhase::Boss
+            && s.power < float(TP(m, "lifetap_power", 60.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
             && TryCastSelf(ai, m, s, "life tap"))
@@ -13701,6 +13771,79 @@ namespace ai
         return nullptr;
     }
 
+    struct HealDuty
+    {
+        int role = 0; // Existing roles: auto, tank, raid, dispel.
+        Player* tank = nullptr;
+    };
+
+    static HealDuty HealDutyFor(Player* bot, BotMem* m)
+    {
+        HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
+        if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup() || duty.role == 2 || duty.role == 3) return duty;
+        {
+            std::lock_guard<std::mutex> lock(s_disabledMutex);
+            if (s_healTargets.count(bot->GetGUIDLow())) return duty;
+        }
+        struct Healer { Player* player; int role; int raidRank; };
+        std::vector<Healer> healers;
+        std::vector<Player*> tanks;
+        auto raidRank = [](Player* p, BotMem* mem)
+        {
+            if (p->getClass() == CLASS_SHAMAN) return 0;
+            if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Holy) return 1;
+            if (p->getClass() == CLASS_DRUID) return 2;
+            if (p->getClass() == CLASS_PRIEST) return 3;
+            return 4;
+        };
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot) || p->HasCharmer()) continue;
+            if (PlayerbotAI::IsTank(p)) tanks.push_back(p);
+            if (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
+            {
+                std::lock_guard<std::mutex> lock(s_disabledMutex);
+                if (s_healTargets.count(p->GetGUIDLow())) return duty;
+            }
+            BotMem* mem = p == bot ? m : Mem(p->GetGUIDLow());
+            int const role = int(TP(mem, "heal_role", 0.0) + 0.5);
+            if (role != 3) healers.push_back({p, role, raidRank(p, mem)});
+        }
+        // Preserve explicit assignments and the existing one/two-healer behavior.
+        // Three healers reserve one raid healer before assigning the other tanks.
+        if (healers.size() < 3) return duty;
+        Player* raid = nullptr;
+        int rank = 100;
+        bool const explicitRaid = std::any_of(healers.begin(), healers.end(),
+            [](Healer const& h) { return h.role == 2; });
+        for (Healer const& h : healers)
+            if ((explicitRaid ? h.role == 2 : h.role == 0)
+                && (!raid || h.raidRank < rank
+                    || (h.raidRank == rank && h.player->GetGUIDLow() < raid->GetGUIDLow())))
+            { raid = h.player; rank = h.raidRank; }
+        if (!raid) return duty;
+        if (raid == bot) { duty.role = 2; return duty; }
+        healers.erase(std::remove_if(healers.begin(), healers.end(),
+            [&](Healer const& h) { return h.player == raid || h.role == 2; }), healers.end());
+        auto tankRank = [](Player* p) { return p->getClass() == CLASS_PALADIN ? 0 : 1; };
+        std::sort(healers.begin(), healers.end(), [&](Healer const& a, Healer const& b)
+        {
+            int const ar = tankRank(a.player), br = tankRank(b.player);
+            return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
+        });
+        std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b)
+        {
+            bool const al = bot->GetGroup()->IsLeader(a->GetObjectGuid());
+            bool const bl = bot->GetGroup()->IsLeader(b->GetObjectGuid());
+            return al != bl ? al : a->GetGUIDLow() < b->GetGUIDLow();
+        });
+        if (!tanks.empty())
+            for (size_t i = 0; i < healers.size(); ++i)
+                if (healers[i].player == bot) { duty.tank = tanks[i % tanks.size()]; break; }
+        return duty;
+    }
+
     static HealCfg const* RescueHealCfgFor(Player* bot, Spec spec)
     {
         if (HealCfg const* cfg = HealCfgFor(bot->getClass(), spec)) return cfg;
@@ -14065,6 +14208,9 @@ namespace ai
         Group* group = bot->GetGroup();
         if (!group)
             return nullptr;
+        if (!assigned)
+            if (Player* tank = HealDutyFor(bot, Mem(bot->GetGUIDLow())).tank)
+                assigned = tank->GetGUIDLow();
 
         Player* firstTank = nullptr;
         Player* firstEngaged = nullptr;
@@ -14335,6 +14481,12 @@ namespace ai
         Player* bot = s.bot;
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
+        HealDuty const duty = HealDutyFor(bot, m);
+        uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
+        if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
+            sLog.outError("[DPSFSM-HEAL-DUTY] healer=%u role=%d tank=%u", bot->GetGUIDLow(), duty.role, dutyTank);
+        m->healDutyRole = duty.role;
+        m->healDutyTank = dutyTank;
 
         std::set<ObjectGuid> ids;
         uint32 tankGuid = 0;
@@ -14458,6 +14610,9 @@ namespace ai
             if (h.tank && !vexallus::AllowsHealing(bot, u)) continue;
             out.push_back(h);
         }
+        if (duty.tank && !tankGuid)
+            std::stable_sort(out.begin(), out.end(), [&](HealTgt const& a, HealTgt const& b)
+                { return a.u == duty.tank && b.u != duty.tank; });
     }
 
     // 落地结算：[DPSFSM-HEAL] 每次治疗落点一条（节流 1 秒）。
@@ -15313,14 +15468,14 @@ namespace ai
     {
         (void)cfg;
         if (!PlayerbotAI::IsHeal(s.bot)) return;
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);
-        if (role == 2 || role == 3) return;
+        HealDuty const duty = HealDutyFor(s.bot, m);
+        if (duty.role == 2 || duty.role == 3) return;
         double const targetPct = HealWithoutHealthThreshold(ai, s.bot)
             ? 100.0 : TP(m, "heal_tank_target", 85.0);
         for (HealTgt& h : patients)
         {
             if (!h.tank) continue;
-            h.priorityTank = h.hpPct < targetPct;
+            h.priorityTank = (!duty.tank || h.u == duty.tank) && h.hpPct < targetPct;
         }
     }
 
@@ -15338,7 +15493,7 @@ namespace ai
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
         double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
         double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);
+        int const role = HealDutyFor(bot, m).role;
 
         // 最危险的目标（救急用）
         float currentPct;
@@ -15725,6 +15880,21 @@ namespace ai
         if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (!OwnsMaintenance(ai) || !bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        // First Aid can outlive the health deficit after another healer lands.
+        // Do not spend the rest of its eight-second channel at full health.
+        if (bot->IsInCombat() && bot->GetHealth() == bot->GetMaxHealth())
+            if (Spell* bandage = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                bandage && bandage->m_spellInfo && bandage->m_spellInfo->Mechanic == MECHANIC_BANDAGE
+                && bandage->m_targets.getUnitTargetGuid() == bot->GetObjectGuid())
+            {
+                uint32 const spell = bandage->m_spellInfo->Id;
+                uint32 const remaining = bandage->GetCastedTime();
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+                if (sPlayerbotAIConfig.simMode)
+                    sLog.outError("[DPSFSM-BANDAGE-CANCEL] tick=%u guid=%u spell=%u remaining=%u reason=full-health",
+                        WorldTimer::getMSTime(), bot->GetGUIDLow(), spell, remaining);
+                return true;
+            }
         HealCfg const* cfg = RescueHealCfgFor(bot, m->spec);
         if (!cfg) return false;
         Snapshot s;
@@ -15837,7 +16007,7 @@ namespace ai
 
         // Collect once. Emergency healing precedes ordinary dispels and upkeep.
         bool const disc = cfg->disc;
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
+        int const role = HealDutyFor(s.bot, m).role;    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
         HealPrioritizeTanks(ai, m, s, cfg, list);
@@ -16797,7 +16967,7 @@ namespace ai
 
     // [2026-11-17 站长口径] 奉献是**脚下**的地面 AoE：脚边没怪就别放。
     //   意外开怪时坦克还站在原地，旧逻辑照样放 ⇒ 烧空气、白占 GCD，
-    //   观感就是"防骑原地奉献、没有先走上去"。判据：当前目标在奉献半径内，或另有 ≥2 只交战怪在半径内。
+    //   [2026-11-29 替代] 第一只交战怪进入半径就值得施放，不要求当前选中它或等第二只。
     bool PalConsecrationWorth(PlayerbotAI* ai, Player* bot, Unit* target, float radius)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap())
@@ -16805,7 +16975,7 @@ namespace ai
         if (target && target->IsAlive() && target->IsInMap(bot)
             && bot->IsWithinDistInMap(target, radius))
             return true;
-        return CountHostilesNear(ai, bot, radius, nullptr, true) >= 2;
+        return CountHostilesNear(ai, bot, radius, nullptr, true) >= 1;
     }
 
     // Lay on Hands targets tanks. A critically low caster can use it on itself.
@@ -16892,46 +17062,57 @@ namespace ai
         return true;
     }
 
+    // Consecration owns the first available skill window; native casting still
+    // checks GCD, cooldown, mana and the complete damage footprint.
+    bool PalConsecrate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        (void)JanalaiAoeReady(s.bot);
+        if (s.casting) return false;
+        bool const collecting = janalai::CollectingHatchlings(s.bot);
+        if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
+        bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
+        float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
+        auto const hatchlings = collecting ? janalai::Hatchlings(s.bot) : std::vector<Creature*>{};
+        bool const consWorth = collecting
+            ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
+                { return s.bot->IsWithinDistInMap(add, consRadius); })
+            : PalConsecrationWorth(ai, s.bot, s.target, consRadius);
+        // Both hatcher waves use the same add-tanking rotation. Native
+        // spell admission decides whether the actual mana cost is payable.
+        if (consWorth && (collecting || !lowMana))
+        {
+            uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
+            if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
+                return true;
+        }
+        if (consWorth && (collecting || (lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))))
+        {
+            // 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害。
+            double const consRank = TP(m, "consecration_rank", 1.0);
+            uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
+                uint32(consRank < 1.0 ? 1 : int(consRank)), false);
+            if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
+                return true;
+        }
+        return false;
+    }
+
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool damagePickup)
     {
+        // The assigned collector spends mana on adds. Boss white swings and
+        // Wisdom recovery have their own admission before the tank rotation.
+        bool const collectorBoss = janalai::CollectorBossTarget(s.bot, s.target);
+        bool const collecting = janalai::CollectingHatchlings(s.bot);
+        if (collectorBoss && !collecting) return false;
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
 
-        // [2026-11-20 站长口径·防骑奉献] **奉献是防骑仇恨循环的第一手**（与正义之怒/神圣之盾同层：
-        //   低于保命/嘲讽/救场，高于圣印维持、审判、锤子等填充），**不再要求"多目标"**：
-        //   · 病根：原来 `aoe` = `AoeCount10` >= `tank_aoe_pack` || `AoeCount30` >= ...，
-        //     单体 boss / 双目标以外的场合恒为 false ⇒ 防骑整场一次奉献都不放
-        //     （云端同一段：`[DPSFSM-TANK] ... kind=protpal adds=1 onme=0 engaged=1` 配
-        //      `[DPSFSM-DMG] ... spell=0 name=white/melee` = 只有白字、零法术伤害）；
-        //   · 引擎侧的动作（`ProtectionPaladinStrategy` 的 consecration 行）在战斗里够不着：
-        //     状态机独占施法权（`[FSM-CASTLOCK] ... 引擎施法被拒`）⇒ 调那边的权重没有意义，
-        //     必须落在本 FSM 的仇恨循环里；
-        //   · 什么时候不能放：脚边没有怪（`PalConsecrationWorth`：目标不在 `pal_cons_radius` 内
-        //     且身边 <2 只交战怪 ⇒ 先走上去；保留 [2026-11-17] "别空放烧 GCD" 的口径）；
-        //   · 蓝：`prot_mana_low`(25%) 以上放满级；低蓝只放 `consecration_rank` 的省蓝 rank，
-        //     且必须 >= `prot_mana_floor`(10%)；
-        //   · 就绪/公共冷却由 `CastSelfCenteredId` 自己判（`Ready` + `HasGCD`）：这一手放不出就
-        //     落到下面的维持/填充，下一 tick 再来 ⇒ "开战首次可用时立即施放、之后按 CD 保持"。
-        {
-            float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
-            bool const consWorth = PalConsecrationWorth(ai, s.bot, s.target, consRadius);
-            if (consWorth && !lowMana)
-            {
-                uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
-                if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
-                    acted = true;
-            }
-            else if (consWorth && s.power >= float(TP(m, "prot_mana_floor", 10.0)))
-            {
-                // 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害。
-                double const consRank = TP(m, "consecration_rank", 1.0);
-                uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
-                    uint32(consRank < 1.0 ? 1 : int(consRank)), false);
-                if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
-                    acted = true;
-            }
-        }
+        if (PalConsecrate(ai, m, s)) return true;
+
+        // A stale Boss selection may not suppress add AOE, but no ordinary
+        // Boss-targeted rotation follows it. Consecration needs a nearby hatchling.
+        if (collectorBoss) return false;
 
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
@@ -17125,7 +17306,7 @@ namespace ai
     // mana for the next wave; native item/spell admission and cooldowns remain.
     static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!janalai::CollectorRecovering(bot)) return false;
+        if (!janalai::CollectorAwaitingHatchlings(bot)) return false;
         m->holdThisTick = true;
         m->holdIntent = "janalai-collector-recovery";
         m->state = State::Recover;
@@ -21479,6 +21660,22 @@ namespace ai
     //     这一 tick 的技能仍由后面的专精派发按原语义放（单 tick 一发不变）。
     //   · 抢占成功 ⇒ 按新目标重建快照（`BuildSnapshot`），后面的派发直接对新目标出手。
     // ==========================================================================
+    static bool TickJanalaiWarlockRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (janalai::WarlockWork(bot) != janalai::WarlockPhase::Hatcher) return false;
+        // Hatchers belong to their assigned killers. Refill before the pack arrives;
+        // a live hatchling immediately hands control back to the existing seed layer.
+        m->holdThisTick = true;
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        m->wlManaGap = float(bot->GetMaxPower(POWER_MANA)) - float(bot->GetPower(POWER_MANA));
+        if (bot->GetHealthPercent() > float(TP(m, "lifetap_hp", 55.0))
+            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0)))
+            (void)TryCastSelf(ai, m, s, "life tap");
+        return true;
+    }
+
     static bool KeepJanalaiSeedCast(Player* bot)
     {
         if (!bot || bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return false;
@@ -21499,7 +21696,9 @@ namespace ai
         m->encounterFocus.Clear();
         if (!bot->IsInCombat() || !bot->GetGroup() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
             return false;
-        Unit* boss = encounteradds::PolicyBoss(bot);
+        auto* jan = janalai::ActiveInstance(bot);
+        Unit* boss = jan ? jan->GetSingleCreatureFromStorage(NPC_JANALAI, true)
+            : encounteradds::PolicyBoss(bot);
         if (!boss && bot->GetMapId() == 532)
         {
             auto& store = bot->GetMap()->GetObjectsStore();
@@ -21521,9 +21720,22 @@ namespace ai
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
-        bool const dragonhawks = janalai::ActiveInstance(bot) != nullptr;
+        bool const dragonhawks = jan != nullptr;
         bool const packCaster = dragonhawks && janalai::IsPackCaster(bot);
+        bool const packWork = packCaster && !janalai::Hatchlings(bot).empty();
         bool const melee = IsMeleeSpec(m->spec);
+        auto inspect = [&](Unit* add)
+        {
+            if (!dragonhawks) return encounteradds::Inspect(add);
+            encounteradds::Match match;
+            if (!add || !add->IsAlive() || !add->IsInWorld() || !add->IsInMap(bot)
+                || (add->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(add))) return match;
+            match.configured = true;
+            match.anchor = boss;
+            match.distance = std::sqrt(add->GetDistance(boss, true, DIST_CALC_NONE));
+            match.urgent = true;
+            return match;
+        };
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
         for (size_t i=0;i<combatCount;++i)
@@ -21541,8 +21753,13 @@ namespace ai
             {
                 if (packCaster && !janalai::LooseHatchling(bot, add)
                     && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
-                if (melee) return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
             }
+            // Melee must select the released hatcher before its ordinary
+            // approach can chase it. Ground hazards still own movement first.
+            if (dragonhawks && melee && janalai::IsHatcher(add))
+                return bot->IsWithinLOSInMap(add, true);
+            if (inRangeOnly && melee)
+                return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
             if (aran && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
@@ -21558,7 +21775,7 @@ namespace ai
         {
             std::lock_guard<std::mutex> lock(mutex);
             Unit* old=bot->GetMap()->GetUnit(focuses[key]);
-            auto const oldRange=encounteradds::Inspect(old);
+            auto const oldRange=inspect(old);
             if (oldRange.urgent && oldRange.anchor == boss && bot->CanAttack(old)
                 && PossibleAttackTargetsValue::AllowsTarget(old, bot)
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(old, bot)
@@ -21571,7 +21788,8 @@ namespace ai
             {
                 auto rank = [&](Unit* add, float distance)
                 {
-                    unsigned const hatchPriority = !dragonhawks || janalai::IsHatcher(add) ? 0u
+                    unsigned const hatchPriority = !dragonhawks ? 0u
+                        : janalai::IsHatcher(add) ? (packWork ? 4u : 0u)
                         : (janalai::LooseHatchling(bot, add) ? 1u
                             : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
                     return std::make_tuple(!reachable(add), hatchPriority, aran ? add->GetHealth() : 0u,
@@ -21582,7 +21800,7 @@ namespace ai
                 for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
                 {
                     Unit* add=i->second;
-                    auto const range=encounteradds::Inspect(add);
+                    auto const range=inspect(add);
                     if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
@@ -21673,6 +21891,73 @@ namespace ai
         }
     }
 
+    static bool JanalaiHatcherDuty(Player* bot)
+    {
+        return bot && janalai::ActiveInstance(bot) && !PlayerbotAI::IsTank(bot)
+            && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
+    }
+
+    static bool TryJanalaiHatcherControl(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = bot->GetVictim();
+        if (!JanalaiHatcherDuty(bot) || !target || !janalai::IsHatcher(target)
+            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !janalai::AllowsTarget(bot, target) || !bot->CanAttack(target)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || bot->HasGCD(nullptr) || !bot->IsWithinLOSInMap(target, true)) return false;
+        if (IsMeleeSpec(m->spec))
+        {
+            if (!bot->CanReachWithMeleeAttack(target)) return false;
+        }
+        else
+        {
+            float const range = partypos::RangedRotationRange(bot, 0.0f);
+            if (range <= 0.0f || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) > range)
+                return false;
+        }
+        std::vector<char const*> stuns, slows;
+        switch (bot->getClass())
+        {
+            case CLASS_ROGUE: stuns = {"kidney shot"}; break;
+            case CLASS_PALADIN: stuns = {"hammer of justice"}; break;
+            case CLASS_WARRIOR: stuns = {"concussion blow"}; slows = {"hamstring"}; break;
+            case CLASS_DRUID: stuns = {"maim", "bash"}; break;
+            case CLASS_HUNTER: slows = {"concussive shot", "wing clip"}; break;
+            case CLASS_SHAMAN: slows = {"frost shock"}; break;
+            default: return false;
+        }
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        auto cast = [&](char const* name)
+        {
+            // CastChecked retains native range, power, cooldown, immunity and
+            // party-control admission. A refused control leaves damage available.
+            if (!CastChecked(ai, m, s, name, target, nullptr, true)) return false;
+            sLog.outError("[JANALAI-HATCHER-CONTROL] bot=%s target=%u spell=%s",
+                bot->GetName(), target->GetGUIDLow(), name);
+            return true;
+        };
+        if (!target->IsCrowdControlled())
+            for (char const* name : stuns) if (cast(name)) return true;
+        if (!target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
+            for (char const* name : slows) if (cast(name)) return true;
+        return false;
+    }
+
+    bool TickEncounterAddPriority(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!JanalaiHatcherDuty(bot) || PlayerPullMovement(ai)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        // Retargeting alone does not consume the damage opportunity. The
+        // UpdateAI caller releases its own protected cast/reaction sleep.
+        (void)TryEncounterAddFocus(ai, m);
+        return TryJanalaiHatcherControl(ai, m);
+    }
+
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.bot->IsInCombat()) return false;
@@ -21688,6 +21973,7 @@ namespace ai
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         if (dragonhawks)
         {
+            if (!JanalaiAoeReady(s.bot)) return false;
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
                 || s.casting || s.gcd) return false;
             if (s.target && janalai::IsHatcher(s.target)) return false;
@@ -21794,6 +22080,8 @@ namespace ai
         }
         std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
         {
+            if (a.target->GetHealth() != b.target->GetHealth())
+                return a.target->GetHealth() > b.target->GetHealth();
             if (a.aoe30 != b.aoe30) return a.aoe30 > b.aoe30;
             return a.target->GetObjectGuid() < b.target->GetObjectGuid();
         });
@@ -22351,6 +22639,11 @@ namespace ai
         support.selfHp = bot->GetHealthPercent();
         support.power = bot->GetMaxPower(POWER_MANA)
             ? 100.0f * float(bot->GetPower(POWER_MANA)) / float(bot->GetMaxPower(POWER_MANA)) : 0.0f;
+        // Ground escape has already run in TickSurvival. The first nearby
+        // enemy must get Consecration before rescue, taunts, seals or Boss buffs.
+        support.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection
+            && PalConsecrate(ai, m, support)) return true;
         uint32 const now = WorldTimer::getMSTime();
         // Existing tank mitigation also needs to run before cast-time sleeps.
         if (nalorakk::TryProtection(ai, m->nalorakkBop,
@@ -22371,7 +22664,7 @@ namespace ai
             m->state = State::Survival;
             return true;
         }
-        if (Player* warlock = janalai::BombProtectionTarget(bot))
+        if (Player* warlock = janalai::HatchlingProtectionTarget(bot))
             if (EmergencyCast(ai, m, support, "blessing of protection", warlock, true))
             {
                 m->state = State::Survival;
@@ -23789,7 +24082,7 @@ namespace ai
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
                 if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight
-                    && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
+                    && !janalai::ActiveInstance(bot) && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority);
                 else
                     m->priorityFocus.Clear();
@@ -23888,8 +24181,10 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
+            if ((!mechanic.ownsPosition || mechanic.allowsSupport)
+                && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
-                && !janalai::CollectorRecovering(bot) && TryBossMechanicDecision(ai, m))
+                && !janalai::CollectorAwaitingHatchlings(bot) && TryBossMechanicDecision(ai, m))
                 return true;
 
             if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
@@ -24744,7 +25039,7 @@ namespace ai
             return true;
         }
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || janalai::CollectorRecovering(bot)) return false;
+            || janalai::CollectorAwaitingHatchlings(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
         // support movement; tracked hazards and explicit commands remain higher.
@@ -24753,6 +25048,10 @@ namespace ai
         // A due assigned control retains its cast window ahead of common Boss buffs.
         if (TickPriorityControls(ai, m)) return true;
         if (HasPendingEmergencyHeal(ai)) return false;
+        // Unassigned pack DPS must spend this cast opportunity on the released
+        // hatcher. Survival, assigned controls and emergency support ran above.
+        if (JanalaiHatcherDuty(bot) && bot->GetVictim()
+            && janalai::IsHatcher(bot->GetVictim())) return false;
         if (!TickBossStrategyActions(ai)) return false;
         m->holdThisTick = true;
         return true;
@@ -24761,6 +25060,7 @@ namespace ai
     void BeginFrame(PlayerbotAI* ai)
     {
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        ResetJanalaiAoeEntries(ai->GetBot(), m);
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;

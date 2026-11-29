@@ -43,7 +43,7 @@ def main():
                       'bool ReactionEngine::ListenAndExecute(Action* action, Event& event)',
                       'bool ReactionEngine::ListenAndExecute(Action* action, Event& event, bool* realExecuted)',
                       'ai::Action* ReactionEngine::InitializeAction(',
-                      'void ReactionEngine::SetReactionDuration(', 'void ReactionEngine::Reset(',
+                      'void ReactionEngine::SetReactionDuration(', 'bool ReactionEngine::CancelReaction(', 'void ReactionEngine::Reset(',
                       'bool ReactionEngine::CanUpdateAIReaction(', 'const Reaction* ReactionEngine::GetReaction('):
         body = extract(reactions, signature).replace('ai::Action* ReactionEngine::InitializeAction(',
                                                    'Action* ReactionEngine::InitializeAction(')

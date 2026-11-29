@@ -341,6 +341,7 @@ struct ReactionEngine : Engine {
     bool ListenAndExecute(Action*, Event&, bool*);
     Action* InitializeAction(ActionNode*) override;
     void SetReactionDuration(Action const*);
+    bool CancelReaction(char const*);
     void Reset();
     bool CanUpdateAIReaction() const;
     Reaction const* GetReaction() const;
@@ -744,5 +745,26 @@ int main() {
     { Fixture f; f.ai.bot.combat = false;
       expect(!f.reactions.PrepareBossPriority(50)); expect(f.context.updates == 0);
       expect(f.reactions.PrepareAutonomous()); expect(f.context.updates == 1); }
+    for (uint32 remaining : {100u, 2653u, 4734u, 5812u, 8000u}) {
+        Fixture f; auto& bandage = f.action("use bandage", false);
+        f.reactions.ongoingReaction.SetAction(&bandage);
+        f.reactions.ongoingReaction.SetDuration(remaining);
+        f.reactions.aiReactionUpdateDelay = 8000;
+        expect(!f.reactions.PrepareAutonomous());
+        expect(f.reactions.CancelReaction("use bandage"));
+        expect(!f.reactions.IsReacting()); expect(f.reactions.aiReactionUpdateDelay == 0);
+        expect(f.reactions.PrepareAutonomous());
+    }
+    { Fixture f; auto& bandage = f.action("use bandage", false); auto& command = f.action("command", false);
+      f.reactions.ongoingReaction.SetAction(&bandage); f.reactions.incomingReaction.SetAction(&command);
+      expect(f.reactions.CancelReaction("use bandage")); expect(f.reactions.HasIncomingReaction());
+      expect(f.reactions.incomingReaction.GetAction() == &command); }
+    { Fixture f; auto& spell = f.action("heal", false); auto& bandage = f.action("use bandage", false);
+      f.reactions.ongoingReaction.SetAction(&spell); f.reactions.ongoingReaction.SetDuration(3000);
+      f.reactions.incomingReaction.SetAction(&bandage); f.reactions.aiReactionUpdateDelay = 1500;
+      expect(f.reactions.CancelReaction("use bandage")); expect(!f.reactions.HasIncomingReaction());
+      expect(f.reactions.ongoingReaction.GetAction() == &spell);
+      expect(f.reactions.ongoingReaction.GetDuration() == 3000); expect(f.reactions.aiReactionUpdateDelay == 1500);
+      expect(!f.reactions.CancelReaction("use bandage")); }
     std::cout << "checks=" << checks << " failures=0 scope=production FSM strategy/reaction functions; explicit world/action interfaces\n";
 }
