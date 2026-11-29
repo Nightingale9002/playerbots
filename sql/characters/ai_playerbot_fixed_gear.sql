@@ -7464,4 +7464,10 @@ WHERE phase = 2 AND class = 11 AND tab = 0 AND slot = 14 AND item_entry = 32590;
 -- and provides 121 spell damage, 30 stamina and 11 block rating.
 UPDATE ai_playerbot_fixed_gear SET item_entry = 32660, item_name = 'Crystalforged Sword'
 WHERE phase = 0 AND class = 2 AND tab = 1 AND slot = 15 AND item_entry = 28522;
+-- 2026-11-29: repair the level-128 bear template's caster helm and low-armor staff.
+-- These established bear items retain the existing two-piece Malorne set.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 32088, item_name = 'Cowl of Beastly Rage'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry = 33972;
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29171, item_name = 'Earthwarden'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 15 AND item_entry = 27757;
 COMMIT;
