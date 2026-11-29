@@ -71,15 +71,28 @@ bool MoveToPartySlotAction::Execute(Event& event)
     bool const storm = stormTarget || (akilzon && fight.instance->HasAkilzonRain());
     bool const murmur = bot->GetMapId() == 555 && MurmurActive(bot);
     static bool const traceStorm = std::getenv("BOT_AKILZON_STORM_TRACE") != nullptr;
+    static bool const traceSlots = std::getenv("BOT_KARA_AUDIT") != nullptr;
+    static thread_local std::map<uint32, uint32> slotTraceAt;
+    uint32 const tick = WorldTimer::getMSTime();
+    bool const sampleSlot = traceSlots && (!slotTraceAt[bot->GetGUIDLow()]
+        || WorldTimer::getMSTimeDiff(slotTraceAt[bot->GetGUIDLow()], tick) >= 2000);
+    partypos::Slot slot{};
     auto trace = [&](char const* reason)
     {
+        if (sampleSlot)
+        {
+            slotTraceAt[bot->GetGUIDLow()] = tick ? tick : 1;
+            sLog.outError("[PARTY-SLOT-MOVE] map=%u inst=%u tick=%u guid=%u result=%s from=%.3f,%.3f,%.3f goal=%.3f,%.3f,%.3f moving=%u casting=%u",
+                bot->GetMapId(), bot->GetInstanceId(), tick, bot->GetGUIDLow(), reason,
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), slot.x, slot.y, slot.z,
+                uint32(bot->IsMoving()), uint32(bot->IsNonMeleeSpellCasted(false, false, true)));
+        }
         if (murmur) TraceMurmurMove(bot, reason);
         if (storm && traceStorm)
             sLog.outError("[AKILZON-STACK] inst=%u tick=%u bot=%u target=%u result=%s x=%.3f y=%.3f",
                 bot->GetInstanceId(), WorldTimer::getMSTime(), bot->GetGUIDLow(),
                 stormTarget ? stormTarget->GetGUIDLow() : 0, reason, bot->GetPositionX(), bot->GetPositionY());
     };
-    partypos::Slot slot;
     char const* reason = nullptr;
     if (storm && !ZulAmanSlot(bot, fight, slot, traceStorm ? &reason : nullptr))
     {
@@ -223,7 +236,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         Unit* prince = storm ? nullptr : PrinceTankWallTarget(bot);
         char const* result = nullptr;
         bool const moved = MoveToPoint(bot, goal, prince, tolerance, prince != nullptr,
-            (murmur || (storm && traceStorm)) ? &result : nullptr,
+            (murmur || (storm && traceStorm) || sampleSlot) ? &result : nullptr,
             storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
         if (!result || std::strcmp(result, "continuing") != 0)
             trace(result ? result : moved ? "launched" : "route");
