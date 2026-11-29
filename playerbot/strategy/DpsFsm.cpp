@@ -20234,8 +20234,8 @@ namespace ai
                 if (ref->getSource() != driver)
                     request(ref->getSource());
         // Keep refreshing every member's normal preparation above. Missing raid
-        // buffs, control owners and their live range/LOS never use the soft ack
-        // timeout, and must not freeze the members' own preparation work.
+        // buffs and control assignments never use the soft ack timeout, and
+        // must not freeze the members' own preparation work.
         if (target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss
             && !malacrass::PreparationReady(driver))
             waitFor(driver, "malacrass-preparation");
@@ -23486,11 +23486,7 @@ namespace ai
 
         if (!bot->IsInCombat() && !PartyInCombat(bot, false) && malacrass::Current(bot).active)
         {
-            // Preparation uses the encounter mechanic slot provider, just as
-            // combat does; native instant buffs may accompany that movement.
-            bool const moving = TickPosition(ai, m, PositionPhase::Mechanic).consumesTick;
-            bool const preparing = TryMalacrassPreparation(ai, m);
-            if (moving || preparing)
+            if (TryMalacrassPreparation(ai, m))
             {
                 m->holdThisTick = m->openingHoldThisTick = true;
                 return true;

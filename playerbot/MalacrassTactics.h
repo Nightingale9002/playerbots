@@ -277,61 +277,16 @@ namespace ai::malacrass
     {
         Plan const plan = Current(bot);
         if (!plan.active) return true;
-        if (plan.controls.size() != 4) return false;
-        if (!BuffsReady(bot)) return false;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (!delrissa::Member(member, bot)) continue;
-            Creature* boss = bot->GetMap()->GetCreature(plan.boss);
-            if (!member->IsWithinDistInMap(boss, 40.0f) || !member->IsWithinLOSInMap(boss, true)) return false;
-        }
-        for (auto const& task : plan.controls)
-        {
-            Player* owner = bot->GetMap()->GetPlayer(task.owner);
-            Unit* target = bot->GetMap()->GetUnit(task.target);
-            auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(task.spell);
-            if (!owner || !target || !spell || !owner->IsWithinDistInMap(target, 27.0f)
-                || !owner->IsWithinLOSInMap(target, true)) return false;
-        }
-        return true;
+        return plan.controls.size() == 4 && BuffsReady(bot);
     }
-    inline bool Position(Player* bot, float& x, float& y, float& z)
+
+    inline bool OpeningControlOwner(Player* bot, Unit* target)
     {
+        if (!bot || !target || target->GetMapId() != MapId || target->GetEntry() != Boss) return false;
         Plan const plan = Current(bot);
-        Creature* boss = plan.active ? bot->GetMap()->GetCreature(plan.boss) : nullptr;
-        if (!boss) return false;
-        if (!boss->IsInCombat() && !BuffsReady(bot))
-        { x = bot->GetPositionX(); y = bot->GetPositionY(); z = bot->GetPositionZ(); return true; }
-        float cx, cy;
-        boss->GetRespawnCoord(cx, cy, z);
-        if (PlayerbotAI::IsTank(bot)) { x = cx; y = cy + 18.0f; return true; }
-        if (bot->GetPlayerbotAI()->IsMelee(bot))
-        {
-            x = boss->GetPositionX();
-            y = boss->GetPositionY() - boss->GetCombinedCombatReach(bot, true) * 0.75f;
-            return true;
-        }
-        std::vector<Player*> members;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); delrissa::Member(member, bot)
-                && !PlayerbotAI::IsTank(member)
-                && !(member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member))) members.push_back(member);
-        std::sort(members.begin(), members.end(), [](Player* a, Player* b) { return a->GetGUIDLow() < b->GetGUIDLow(); });
-        auto const it = std::find(members.begin(), members.end(), bot);
-        unsigned const index = unsigned(it - members.begin());
-        float const side = bot->GetGroup()->GetMemberGroup(bot->GetObjectGuid()) % 2 ? 1.0f : -1.0f;
-    x = cx + side * (5.0f + float(index % 3));
-        y = cy + 10.0f + float(index / 3) * 2.0f;
+        if (!plan.active || plan.boss != target->GetObjectGuid()) return false;
         for (auto const& task : plan.controls)
-            if (task.owner == bot->GetObjectGuid())
-                if (Unit* target = bot->GetMap()->GetUnit(task.target))
-                {
-                    float const dx = x - target->GetPositionX(), dy = y - target->GetPositionY();
-                    float const distance = std::hypot(dx, dy);
-                    if (distance > 26.0f)
-                    { x = target->GetPositionX() + dx * 26.0f / distance; y = target->GetPositionY() + dy * 26.0f / distance; }
-                }
-        return true;
+            if (task.owner == bot->GetObjectGuid()) return true;
+        return false;
     }
 }

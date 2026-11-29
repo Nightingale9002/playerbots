@@ -1562,12 +1562,7 @@ namespace ai
                 char const** failure = nullptr)
             {
                 Creature* boss = fight.boss;
-                if (boss->GetEntry() == NPC_MALACRASS)
-                {
-                    float x, y, z;
-                    if (!malacrass::Position(bot, x, y, z)) return false;
-                    return ZulAmanGround(bot, boss, x, y, z, out);
-                }
+                if (boss->GetEntry() == NPC_MALACRASS) return false;
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
@@ -1729,7 +1724,7 @@ namespace ai
                     return AkilzonStormSeat(bot, zulaman, slot);
                 }
                 if (zulaman.boss)
-                    return zulaman.boss->GetEntry() == NPC_NALORAKK || zulaman.boss->GetEntry() == NPC_MALACRASS;
+                    return zulaman.boss->GetEntry() == NPC_NALORAKK;
                 partypos::Slot slot;
                 return DoorBacklineSlot(bot, slot, true) || MeleeGroundSlot(bot, slot)
                     || MurmurActive(bot) || DoorBacklineSlot(bot, slot);

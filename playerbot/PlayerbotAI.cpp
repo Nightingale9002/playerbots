@@ -3,6 +3,7 @@
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/JanalaiTactics.h"
+#include "playerbot/MalacrassTactics.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
@@ -2305,6 +2306,7 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
 {
     Player* tank = nullptr;
     uint64 commandId = 0;
+    bool closeFollow = false;
     if (Group* group = bot->GetGroup(); group && bot->IsAlive() && !IsRealPlayer())
     {
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -2320,6 +2322,7 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
             {
                 tank = member;
                 commandId = pull->GetPlayerPullCommandId();
+                closeFollow = malacrass::OpeningControlOwner(bot, pull->GetTarget());
                 if (bot->IsInCombat() || IsTankCombatPickup(memberAI))
                     cancel = true;
                 break;
@@ -2343,7 +2346,7 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
         tank = nullptr;
         tankGuid.Clear();
     }
-    constexpr float followDistance = 25.0f;
+    float const followDistance = closeFollow ? GetRange("follow") : 25.0f;
     bool const tooFar = tank && bot->GetDistance(tank) > followDistance;
     if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
         motion.StopOwnedBotMovement(MovementOwner::Follow);
