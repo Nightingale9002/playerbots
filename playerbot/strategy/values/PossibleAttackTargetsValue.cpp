@@ -1471,6 +1471,14 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
     if (!partypos::EngagedByParty(bot, target)) return true;
     return ControlKillTarget(bot, nullptr) != target;
 }
+
+bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Player* bot)
+{
+    if (!target || !bot || !ShouldProtectCrowdControl(target, bot)) return false;
+    // Keep assigned targets separated while control is pending or has broken.
+    return partycontrol::HasLongControl(target) || IsCcTarget(target, bot)
+        || delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target);
+}
 namespace
 {
     std::vector<uint32> StarControlSpells(Player* player)

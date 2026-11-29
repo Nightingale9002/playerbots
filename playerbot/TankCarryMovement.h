@@ -21,7 +21,8 @@ namespace ai::tankcarry
     inline Unit* ThreatEnemy(Player* bot, ThreatSample const& sample)
     {
         Unit* enemy = bot->GetMap()->GetUnit(ObjectGuid(sample.enemy));
-        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot) ? enemy : nullptr;
+        return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+            && !PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(enemy, bot) ? enemy : nullptr;
     }
 
     // A remote destination is not a carried enemy yet. Previously carried
@@ -31,6 +32,7 @@ namespace ai::tankcarry
         std::vector<ThreatSample> result;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->GetVictim() == bot
+                && !PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(enemy, bot)
                 && (enemy != approaching || bot->CanReachWithMeleeAttack(enemy)))
                 result.push_back({enemy->GetObjectGuid().GetRawValue()});
         return result;

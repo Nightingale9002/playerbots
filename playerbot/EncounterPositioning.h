@@ -233,8 +233,7 @@ namespace ai
             {
                 Creature* c = it->second;
                 if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot) || bot->IsFriend(c)) continue;
-                if (ai::partycontrol::HasLongControl(c)
-                    && PossibleAttackTargetsValue::ShouldProtectCrowdControl(c, bot))
+                if (PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(c, bot))
                 {
                     // Sap and other controls applied before the pull need not
                     // put their target in combat. Include our party's auras.
@@ -282,18 +281,18 @@ namespace ai
             }
             auto const here = ai::spread::At(target);
             bool const separated = clear(target, here, 0.0f);
-            if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
-                && clear(target, previous->second.center, tolerance))
-            {
-                out = {target, previous->second.center, previous->second.seat, tolerance};
-                return true; // Keep the safe seat while control remains active.
-            }
             if (separated)
             {
                 if (previous == pulls.end()) return false;
                 Pull const pull{target->GetObjectGuid(), here, ai::spread::At(bot)};
                 pulls[bot->GetObjectGuid()] = pull;
                 out = {target, pull.center, pull.seat, tolerance};
+                return true;
+            }
+            if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
+                && clear(target, previous->second.center, tolerance))
+            {
+                out = {target, previous->second.center, previous->second.seat, tolerance};
                 return true;
             }
             struct Candidate { ai::spread::Point center, seat; float cost; };

@@ -18,10 +18,18 @@ from FsmDispatchTest import extract_function
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--baseline', help='PlayerBots Git revision for a negative control')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    source = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
+    if args.baseline:
+        source = subprocess.check_output(['git', '-C', str(root), 'show',
+            args.baseline + ':playerbot/EncounterPositioning.h'], text=True)
+    else:
+        source = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
     planner = extract_function(source, '        inline bool TankCrowdControlPoint(')
+    protection_source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8-sig')
+    protection = extract_function(protection_source,
+        'bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(')
     fixture = r'''
 #include <algorithm>
 #include <cmath>
@@ -53,14 +61,17 @@ struct Unit {
  ObjectGuid GetObjectGuid(){return guid;} uint32 GetGUIDLow(){return uint32(guid);}
  void UpdateGroundPositionZ(float,float,float& zz){zz=0;}
 };
-struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,protect=true,friendly=false;
+struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,reserved=false,protect=true,friendly=false;
  std::vector<std::pair<int,Aura*>> auras;auto const& GetSpellAuraHolderMap(){return auras;}
  Unit* GetVictim(){return victim;}};
 struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
  Unit* GetVictim(){return victim;} Group* GetGroup(){return group?&party:nullptr;}Unit* GetPet(){return pet;}
  bool IsFriend(Creature* c){return c->friendly;}};
 struct PlayerbotAI {static bool IsTank(Player* p){return p->tank;}};
-struct PossibleAttackTargetsValue {static bool ShouldProtectCrowdControl(Creature* c,Player*){return c->protect;}};
+struct PossibleAttackTargetsValue {
+ static bool ShouldProtectCrowdControl(Unit* c,Player*){return static_cast<Creature*>(c)->protect;}
+ static bool IsCcTarget(Unit*,Player*){return false;}
+ static bool ShouldKeepCrowdControlDistance(Unit*,Player*);};
 namespace Movement {struct Point {float x,y,z;};using PointsArray=std::vector<Point>;}
 namespace ai::spread {
 struct Point {float x=0,y=0,z=0;};
@@ -70,7 +81,11 @@ bool blocked=false;int routes=0;
 bool Route(Player*,Point p,Movement::PointsArray& path,float&,float){++routes;if(blocked)return false;
  path={{0,0,0},{p.x,p.y,p.z}};return true;}
 }
-namespace ai::partycontrol {bool HasLongControl(Creature* c){return c->controlled;}bool IsLongControl(int p){return p==1;}}
+namespace ai::partycontrol {bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}bool IsLongControl(int p){return p==1;}}
+namespace ai::delrissa {bool Reserved(Player*,Unit*){return false;}}
+namespace ai::malacrass {bool Reserved(Player*,Unit* c){return static_cast<Creature*>(c)->reserved;}}
+using namespace ai;
+@PROTECTION@
 namespace partypos {bool EngagedByParty(Player*,Creature* c){return c->engaged;}}
 struct Log {template<class... T> void outError(char const*,T...){}} sLog;
 namespace ai::encounterposition {
@@ -108,6 +123,24 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"moving controlled mob invalidates the old safe seat");
  check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f,
    "replanned goal clears moved control");
+ // Reach a safe actual distance before the old destination, then let the
+ // assigned control repeatedly break and walk back toward the boss.
+ float dx=cc.x-point.center.x,dy=cc.y-point.center.y,len=std::hypot(dx,dy);
+ boss.x=point.center.x+.1f*dx/len;boss.y=point.center.y+.1f*dy/len;
+ tank.x=point.seat.x;tank.y=point.seat.y;
+ check(TankCrowdControlPoint(&tank,point),"safe actual pack retains the distance task");
+ check(ai::spread::Distance(point.center,ai::spread::At(&boss))<.001f,
+   "actual clearance ends retreat before an older farther destination");
+ cc.controlled=false;cc.reserved=true;cc.victim=&tank;
+ for(int approach=0;approach<8;++approach){
+   cc.x=boss.x+2;cc.y=boss.y;
+   check(TankCrowdControlPoint(&tank,point),"assigned target walking back after broken control triggers another retreat");
+   check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f,
+     "each renewed destination restores ten yards from the approaching control target");
+   boss.x=point.center.x;boss.y=point.center.y;tank.x=point.seat.x;tank.y=point.seat.y;
+   check(TankCrowdControlPoint(&tank,point),"repeated actual arrival keeps continuous clearance ownership");
+ }
+ cc.reserved=false;cc.victim=nullptr;
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
  boss.x=0;boss.y=0;tank.x=2;tank.y=0;cc.x=4;cc.y=0;
  second.guid=12;second.x=-8;second.victim=&tank;
@@ -142,7 +175,7 @@ int main(){
  check(!TankCrowdControlPoint(&tank,point),"already separated pack does not acquire a needless pull");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
 }
-'''.replace('@PLANNER@', planner)
+'''.replace('@PLANNER@', planner).replace('@PROTECTION@', protection)
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-cc-separation-'))
     out.mkdir(parents=True, exist_ok=True)
     cpp, binary = out / 'fixture.cpp', out / 'fixture'

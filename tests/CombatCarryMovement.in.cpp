@@ -51,7 +51,7 @@ class Unit
 public:
     ObjectGuid guid; Map* map=nullptr; Unit* victim=nullptr;
     ThreatManager threat;
-    float x=0,y=0,z=0; bool alive=true,world=true,attackable=true,admitted=true,attackAdmitted=true,engaged=false,melee=true;
+    float x=0,y=0,z=0; bool alive=true,world=true,attackable=true,admitted=true,attackAdmitted=true,engaged=false,melee=true,protectedControl=false;
     bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}bool IsInMap(Unit const* b)const{return b&&map&&b->map==map;}
     Unit* GetVictim()const{return victim;}ObjectGuid GetObjectGuid()const{return guid;}
     ThreatManager& getThreatManager(){return threat;}ThreatManager const& getThreatManager()const{return threat;}
@@ -110,7 +110,8 @@ public:
 }
 namespace ai {
 struct PossibleAttackTargetsValue
-{ static bool AllowsTarget(Unit*u,Player*){return u&&u->admitted;}static bool IsMeleeAttacker(Unit*u){return u->melee;} };
+{ static bool AllowsTarget(Unit*u,Player*){return u&&u->admitted;}static bool IsMeleeAttacker(Unit*u){return u->melee;}
+  static bool ShouldKeepCrowdControlDistance(Unit*u,Player*){return u&&u->protectedControl;} };
 namespace targetadmission{bool AllowsAttack(Unit*,Unit*u){return u&&u->admitted&&u->attackAdmitted;}}
 namespace partypos{bool EngagedByParty(Player*,Unit*u){return u->engaged;}}
 namespace tanksplit {
@@ -265,6 +266,21 @@ int main()
         ai::tankcarry::State carry;
         check(ai::tankcarry::Launch(&bot,projected,nullptr,MovementOwner::ManualPull,carry,0),
             "replacing the projected start may extend a five-yard prefix without rejecting movement");
+    }
+    {
+        reset();target.victim=&bot;target.threat.own=1;target.protectedControl=true;bot.attackers.insert(&target);
+        ai::tankcarry::ThreatSample const protectedMob{target.guid.GetRawValue()};
+        check(ai::tankcarry::ThreatEnemy(&bot,protectedMob)==nullptr,
+            "reserved control target is excluded from an existing carried baseline");
+        check(ai::tankcarry::CollectThreat(&bot).size()==1,
+            "an approaching reserved control target cannot become a carried threat requirement");
+        ai::tankcarry::State carry;carry.threatBaseline.push_back(protectedMob);
+        check(ai::tankcarry::Launch(&bot,{{0,0,0},{0,5,0}},&old,MovementOwner::ManualPull,carry,0),
+            "tank can keep pulling its boss clear of a low-threat reserved control target");
+        reset();target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);
+        ai::tankcarry::State normal;
+        check(!ai::tankcarry::Launch(&bot,{{0,0,0},{0,5,0}},&old,MovementOwner::ManualPull,normal,0),
+            "releasing the control task restores the ordinary carried-enemy threat requirement");
     }
     reset();check(start()&&bot.victim==&old&&ai::dungeonroute::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
