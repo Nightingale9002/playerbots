@@ -78,6 +78,7 @@ using uint32 = uint32_t;
 using uint8 = uint8_t;
 enum CurrentSpellTypes { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
 enum State { Emergency, Survival, Tank, Raid };
+struct Spec { enum { Protection=1 }; };
 namespace ai { namespace dpsfsm { enum class TickResult { Decline, Acted }; } }
 enum { POWER_MANA, SPELL_AURA_PERIODIC_HEAL, DOT,
     CLASS_WARRIOR, CLASS_DRUID, CLASS_MAGE, CLASS_HUNTER, CLASS_PALADIN, CLASS_PRIEST, CLASS_SHAMAN };
@@ -87,6 +88,8 @@ struct Modifier { uint32 periodictime = 1000; int m_amount = 0; };
 struct Aura;
 struct Unit {
     uint32 id=0, hp=10000, maxHp=10000; bool player=true;
+    bool alive=true,combat=true,sameMap=true;float distance=3;
+    bool IsAlive(){return alive;}bool IsInMap(Unit*){return sameMap;}
     std::vector<Aura*> auras;
     Unit(uint32 id=0, uint32 hp=10000, bool player=true):id(id),hp(hp),player(player){}
     uint32 GetGUIDLow() const { return id; }
@@ -96,6 +99,7 @@ struct Unit {
     std::vector<Aura*> const& GetAurasByType(int) const { return auras; }
     uint32 SpellHealingBonusTaken(Unit*, SpellEntry const*, int, uint32 n, int, int) { return n; }
 };
+using Creature=Unit;
 struct Aura {
     Unit* caster=nullptr; Modifier mod; int duration=-1; SpellEntry info;
     Unit* GetCaster(){return caster;} Modifier const* GetModifier(){return &mod;}
@@ -123,6 +127,9 @@ struct Player:Unit {
     bool IsInCombat(){return combat;} Unit* GetVictim(){return nullptr;}
     float GetHealthPercent(){return 100.0f*hp/maxHp;}
     uint32 GetMaxPower(int){return maxMana;} uint32 GetPower(int){return mana;}
+    bool IsInWorld(){return true;}void* GetMap(){return this;}
+    bool IsWithinDistInMap(Unit* u,float radius){return u&&u->sameMap&&u->distance<=radius;}
+    bool IsNonMeleeSpellCasted(bool,bool,bool){return slots[0]||slots[1];}
     int getClass(){return cls;}
     PlayerbotAI* GetPlayerbotAI(){return nullptr;} uint32 GetInstanceId(){return 1;}
 };
@@ -157,7 +164,7 @@ uint32 HealSafeNow(){return 10000;}
 struct Log { template<class...T> void outError(char const*,T... ){} } sLog;
 std::map<uint32,SpellEntry> gSpells={{1,{1,0,true}},{2,{2,2500,true}},{3,{3,1500,true}}};
 struct Facade { SpellEntry const* LookupSpellInfo(uint32 id){auto it=gSpells.find(id);return it==gSpells.end()?nullptr:&it->second;} } sServerFacade;
-uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* n,bool){return std::string(n)=="shield"?1:std::string(n)=="big"?2:std::string(n)=="flash"?3:0;}
+uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* n,bool){return std::string(n)=="shield"?1:std::string(n)=="big"?2:std::string(n)=="flash"?3:std::string(n)=="consecration"?4:0;}
 bool EmergencySpellReady(PlayerbotAI*,Player*,uint32 id,Unit*,bool instantOnly){auto e=sServerFacade.LookupSpellInfo(id);return e&&e->ready&&(!instantOnly||e->castMs==0);}
 uint32 GetSpellCastTime(SpellEntry const* e,Player*,Spell*){return e->castMs;}
 // Coverage is an explicit test seam: supply the actual intended native recipients.
@@ -178,9 +185,25 @@ bool TankIsBearForm(Player*){return false;}
 namespace vexallus { bool OverloadBoss(Player*){return false;} }
 // Other encounter protection uses an explicit inactive-world fixture here.
 namespace nalorakk { template<class... Args> bool TryProtection(Args&&...){return false;} }
-namespace janalai { Player* HatchlingProtectionTarget(Player*){return nullptr;} }
+namespace janalai {
+Player* HatchlingProtectionTarget(Player*){return nullptr;}
+bool CollectingHatchlings(Player*){return false;}
+bool CollectorBossTarget(Player*,Unit*){return false;}
+std::vector<Creature*> Hatchlings(Player*){return {};}
+}
 bool PalBeginBossRecovery(PlayerbotAI*,BotMem*,Snapshot&,Unit*){return false;}
-bool TickEmergencySkills(PlayerbotAI*,BotMem*,Player*,bool){return false;}
+bool gConsecration=false, gEmergency=false;uint32 gEmergencyCalls=0;
+std::vector<Unit*> gNearby;bool gConsecGcd=false,gConsecReady=true;
+int CountHostilesNear(PlayerbotAI*,Player*,float radius,void*,bool){
+    return std::count_if(gNearby.begin(),gNearby.end(),[=](Unit* u){
+        return u&&u->alive&&u->combat&&u->sameMap&&u->distance<=radius;});
+}
+uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,uint32,bool){return 4;}
+bool CastSelfCenteredId(PlayerbotAI* ai,BotMem*,Snapshot& s,uint32,char const*){
+    if(!gConsecration||gConsecGcd||!gConsecReady||ai->issued||s.bot->mana<100)return false;
+    ai->issued=true;s.bot->mana-=100;gLastSpell="consecration";++gCasts;return true;
+}
+bool TickEmergencySkills(PlayerbotAI*,BotMem*,Player*,bool){++gEmergencyCalls;return gEmergency;}
 HealCfg gCfg;
 HealCfg const* RescueHealCfgFor(Player*,uint32){return &gCfg;}
 void HealCollectTargets(PlayerbotAI*,BotMem*,Snapshot&,std::vector<HealTgt>& out,bool){out=gPatients;}
@@ -202,7 +225,7 @@ void check(std::string const& name,bool actual,bool expected=true){
 HealTgt ht(Unit& u,bool tank=false,float historicalRate=0){(void)historicalRate;return {&u,100.0f*u.hp/u.maxHp,u.hp,u.maxHp,tank};}
 struct Context {
     Player bot;PlayerbotAI ai;BotMem m;Snapshot s;SpellEntry entry{42,2500,true};Spell cast;
-    Context(){s.bot=&bot;s.casting=true;cast.m_spellInfo=&entry;bot.slots[0]=&cast;gLastPatient=nullptr;gLastSpell.clear();gCasts=0;gCastSuccess=true;gNoThreshold=false;gPause=false;gHazardSafe=true;gSpells[1].ready=true;gSpells[2].ready=true;gSpells[3].ready=true;gCfg=HealCfg{};}
+    Context(){s.bot=&bot;s.casting=true;cast.m_spellInfo=&entry;bot.slots[0]=&cast;gLastPatient=nullptr;gLastSpell.clear();gCasts=0;gCastSuccess=true;gNoThreshold=false;gPause=false;gHazardSafe=true;gSpells[1].ready=true;gSpells[2].ready=true;gSpells[3].ready=true;gCfg=HealCfg{};gConsecration=gEmergency=false;gEmergencyCalls=0;gNearby.clear();gConsecGcd=false;gConsecReady=true;}
     void cover(Unit& u,uint32 remain=1500){cast.covered={&u};cast.m_targets.target=&u;cast.remain=remain;}
 };
 int main(){
@@ -376,6 +399,47 @@ int main(){
         check("channel_slot_respects_same_preemption_policy",HealInstantMayPreempt(&c.ai,&c.m,&c.bot,gPatients[1],gPatients));
         check("rescue_other_interrupts_channel_slot",HealRescueOther(&c.ai,&c.m,c.s,&gCfg,gPatients)&&!c.bot.slots[1]&&c.bot.interrupts==1);
     }
+    {
+        Context c;c.bot.cls=CLASS_PALADIN;c.m.spec=Spec::Protection;
+        c.bot.slots[0]=nullptr;c.bot.hp=1000;gConsecration=gEmergency=true;
+        Unit first;gNearby={&first};
+        check("prot_consecration_owns_before_emergency_protection",TickSurvivalInstants(&c.ai,&c.m,&c.bot)
+            &&gLastSpell=="consecration"&&gCasts==1&&gEmergencyCalls==0);
+        check("prot_consecration_restores_fsm_scope",!c.m.insideFsm);
+    }
+    {
+        Context c;c.bot.cls=CLASS_PALADIN;c.m.spec=Spec::Protection;
+        c.bot.slots[0]=nullptr;c.bot.hp=1000;
+        check("unready_consecration_preserves_emergency_fallback",TickSurvivalInstants(&c.ai,&c.m,&c.bot)
+            &&gLastSpell=="lay on hands");
+    }
+    {
+        Context c;Unit far,first;far.distance=30;first.distance=8;
+        c.s.target=&far;c.s.casting=false;gConsecration=true;gNearby={&first};
+        check("first_nearby_enemy_casts_with_far_selected_target",PalConsecrate(&c.ai,&c.m,c.s)&&gCasts==1);
+    }
+    {
+        Context c;Unit first;first.distance=8;c.s.casting=false;gConsecration=true;gNearby={&first};
+        check("first_nearby_enemy_casts_without_selected_target",PalConsecrate(&c.ai,&c.m,c.s)&&gCasts==1);
+    }
+    for(int invalid=0;invalid<5;++invalid){
+        Context c;Unit first;c.s.casting=false;gConsecration=true;gNearby={&first};
+        if(invalid==0)first.distance=8.01f;
+        if(invalid==1)first.combat=false;
+        if(invalid==2)first.alive=false;
+        if(invalid==3)first.sameMap=false;
+        if(invalid==4)gNearby.clear();
+        check("invalid_nearby_enemy_"+std::to_string(invalid),!PalConsecrate(&c.ai,&c.m,c.s)&&gCasts==0);
+    }
+    for(int gate=0;gate<5;++gate){
+        Context c;Unit first;c.s.casting=false;gConsecration=true;gNearby={&first};
+        if(gate==0)c.s.casting=true;
+        if(gate==1)gConsecGcd=true;
+        if(gate==2)gConsecReady=false;
+        if(gate==3)c.ai.issued=true;
+        if(gate==4)c.bot.mana=0;
+        check("consecration_native_boundary_"+std::to_string(gate),!PalConsecrate(&c.ai,&c.m,c.s)&&gCasts==0);
+    }
     return failures?1:0;
 }
 '''
@@ -399,7 +463,8 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         get('RescueInput', policy, True), get('ShouldRescueOther', policy), '}',
         get('DiscHurtCount'), get('DiscMostLethal'), get('TickHealDiscLead'),
         get('HealPrioritizeTanks'), get('HealRescueOther'), get('HealInstantMayPreempt'),
-        get('HealLowestCurrent'), get('TickSurvivalInstants'), TESTS,
+        get('HealLowestCurrent'), get('PalConsecrationWorth'), get('PalConsecrate'),
+        get('TickSurvivalInstants'), TESTS,
     ]
     fixture = output_dir / 'HealerTargetPriorityFixture.cpp'
     binary = output_dir / 'healer_target_priority_fixture'
@@ -420,7 +485,7 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         'limitations': [
             'Native collection, spell coverage recipients, readiness and cast execution are controlled seams.',
             'Current-health triage and ShouldRescueOther policy are executed.',
-            'Full TickHealDiscLead and TickSurvivalInstants execute; unrelated mitigation actions return false.',
+            'Full TickHealDiscLead, TickSurvivalInstants, PalConsecrationWorth and PalConsecrate execute; hostile scanning and native cast admission are explicit doubles.',
             'Full TickHealFsm and HealCollectTargets routing are checked statically, not executed.',
             'This does not validate native channel tick timing, server builds, real spell hits or gameplay.',
         ],
@@ -462,8 +527,8 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         report.update(test_exit=result.returncode, tests=tests, static_checks=static_checks,
                       passed=sum(item['passed'] for item in tests + static_checks),
                       total=len(tests) + len(static_checks))
-        if len(tests) != 59 or len(static_checks) != 5:
-            report['error'] = 'Expected all 59 dynamic and 5 static checks to run.'
+        if len(tests) != 74 or len(static_checks) != 5:
+            report['error'] = 'Expected all 74 dynamic and 5 static checks to run.'
     report['source_unchanged_during_run'] = (
         source_path.read_bytes() == source_bytes and policy_path.read_bytes() == policy_bytes)
     if not report['source_unchanged_during_run']:
@@ -530,7 +595,7 @@ def main() -> int:
         if report.get('diagnostic'):
             print(report['diagnostic'], file=sys.stderr)
         return 0 if (report['build_exit'] == 0 and report['test_exit'] == 0
-                     and report['passed'] == report['total'] == 64
+                     and report['passed'] == report['total'] == 79
                      and not report.get('error')) else 1
 
     try:

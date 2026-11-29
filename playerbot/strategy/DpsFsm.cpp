@@ -16920,7 +16920,7 @@ namespace ai
 
     // [2026-11-17 站长口径] 奉献是**脚下**的地面 AoE：脚边没怪就别放。
     //   意外开怪时坦克还站在原地，旧逻辑照样放 ⇒ 烧空气、白占 GCD，
-    //   观感就是"防骑原地奉献、没有先走上去"。判据：当前目标在奉献半径内，或另有 ≥2 只交战怪在半径内。
+    //   [2026-11-29 替代] 第一只交战怪进入半径就值得施放，不要求当前选中它或等第二只。
     bool PalConsecrationWorth(PlayerbotAI* ai, Player* bot, Unit* target, float radius)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap())
@@ -16928,7 +16928,7 @@ namespace ai
         if (target && target->IsAlive() && target->IsInMap(bot)
             && bot->IsWithinDistInMap(target, radius))
             return true;
-        return CountHostilesNear(ai, bot, radius, nullptr, true) >= 2;
+        return CountHostilesNear(ai, bot, radius, nullptr, true) >= 1;
     }
 
     // Lay on Hands targets tanks. A critically low caster can use it on itself.
@@ -17015,6 +17015,40 @@ namespace ai
         return true;
     }
 
+    // Consecration owns the first available skill window; native casting still
+    // checks GCD, cooldown, mana and the complete damage footprint.
+    bool PalConsecrate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (s.casting) return false;
+        bool const collecting = janalai::CollectingHatchlings(s.bot);
+        if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
+        bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
+        float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
+        auto const hatchlings = collecting ? janalai::Hatchlings(s.bot) : std::vector<Creature*>{};
+        bool const consWorth = collecting
+            ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
+                { return s.bot->IsWithinDistInMap(add, consRadius); })
+            : PalConsecrationWorth(ai, s.bot, s.target, consRadius);
+        // Both hatcher waves use the same add-tanking rotation. Native
+        // spell admission decides whether the actual mana cost is payable.
+        if (consWorth && (collecting || !lowMana))
+        {
+            uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
+            if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
+                return true;
+        }
+        if (consWorth && (collecting || (lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))))
+        {
+            // 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害。
+            double const consRank = TP(m, "consecration_rank", 1.0);
+            uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
+                uint32(consRank < 1.0 ? 1 : int(consRank)), false);
+            if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
+                return true;
+        }
+        return false;
+    }
+
     bool PalMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool damagePickup)
     {
         // The assigned collector spends mana on adds. Boss white swings and
@@ -17026,50 +17060,11 @@ namespace ai
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
 
-        // [2026-11-20 站长口径·防骑奉献] **奉献是防骑仇恨循环的第一手**（与正义之怒/神圣之盾同层：
-        //   低于保命/嘲讽/救场，高于圣印维持、审判、锤子等填充），**不再要求"多目标"**：
-        //   · 病根：原来 `aoe` = `AoeCount10` >= `tank_aoe_pack` || `AoeCount30` >= ...，
-        //     单体 boss / 双目标以外的场合恒为 false ⇒ 防骑整场一次奉献都不放
-        //     （云端同一段：`[DPSFSM-TANK] ... kind=protpal adds=1 onme=0 engaged=1` 配
-        //      `[DPSFSM-DMG] ... spell=0 name=white/melee` = 只有白字、零法术伤害）；
-        //   · 引擎侧的动作（`ProtectionPaladinStrategy` 的 consecration 行）在战斗里够不着：
-        //     状态机独占施法权（`[FSM-CASTLOCK] ... 引擎施法被拒`）⇒ 调那边的权重没有意义，
-        //     必须落在本 FSM 的仇恨循环里；
-        //   · 什么时候不能放：脚边没有怪（`PalConsecrationWorth`：目标不在 `pal_cons_radius` 内
-        //     且身边 <2 只交战怪 ⇒ 先走上去；保留 [2026-11-17] "别空放烧 GCD" 的口径）；
-        //   · 蓝：`prot_mana_low`(25%) 以上放满级；低蓝只放 `consecration_rank` 的省蓝 rank，
-        //     且必须 >= `prot_mana_floor`(10%)；
-        //   · 就绪/公共冷却由 `CastSelfCenteredId` 自己判（`Ready` + `HasGCD`）：这一手放不出就
-        //     落到下面的维持/填充，下一 tick 再来 ⇒ "开战首次可用时立即施放、之后按 CD 保持"。
-        {
-            float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
-            auto const hatchlings = collecting ? janalai::Hatchlings(s.bot) : std::vector<Creature*>{};
-            bool const consWorth = collecting
-                ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
-                    { return s.bot->IsWithinDistInMap(add, consRadius); })
-                : PalConsecrationWorth(ai, s.bot, s.target, consRadius);
-            // Both hatcher waves use the same add-tanking rotation. Native
-            // spell admission decides whether the actual mana cost is payable.
-            if (consWorth && (collecting || !lowMana))
-            {
-                uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
-                if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
-                    acted = true;
-            }
-            if (!acted && consWorth && (collecting || (lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))))
-            {
-                // 蓝紧时的 1 级奉献：只为了"每只怪都吃到仇恨"，不为了伤害。
-                double const consRank = TP(m, "consecration_rank", 1.0);
-                uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
-                    uint32(consRank < 1.0 ? 1 : int(consRank)), false);
-                if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
-                    acted = true;
-            }
-        }
+        if (PalConsecrate(ai, m, s)) return true;
 
         // A stale Boss selection may not suppress add AOE, but no ordinary
         // Boss-targeted rotation follows it. Consecration needs a nearby hatchling.
-        if (collectorBoss) return acted;
+        if (collectorBoss) return false;
 
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
@@ -22590,6 +22585,11 @@ namespace ai
         support.selfHp = bot->GetHealthPercent();
         support.power = bot->GetMaxPower(POWER_MANA)
             ? 100.0f * float(bot->GetPower(POWER_MANA)) / float(bot->GetMaxPower(POWER_MANA)) : 0.0f;
+        // Ground escape has already run in TickSurvival. The first nearby
+        // enemy must get Consecration before rescue, taunts, seals or Boss buffs.
+        support.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection
+            && PalConsecrate(ai, m, support)) return true;
         uint32 const now = WorldTimer::getMSTime();
         // Existing tank mitigation also needs to run before cast-time sleeps.
         if (nalorakk::TryProtection(ai, m->nalorakkBop,
