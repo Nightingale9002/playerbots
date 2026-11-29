@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Exercise the production global CC pull planner with explicit world/path doubles.
+
+Checks pack clearance, continued ownership after arrival, moving control,
+aggro ownership and world/dungeon/raid applicability. This is not a live fight
+or a native navmesh test.
+"""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+import sys
+
+sys.dont_write_bytecode = True
+from FsmDispatchTest import extract_function
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    source = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
+    planner = extract_function(source, '        inline bool TankCrowdControlPoint(')
+    fixture = r'''
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <iostream>
+#include <map>
+#include <vector>
+using uint32=std::uint32_t; using ObjectGuid=std::uint64_t;
+struct Creature; struct Player;
+struct GroupReference {Player* member=nullptr;Player* getSource(){return member;}GroupReference* next(){return nullptr;}} reference;
+struct Group {GroupReference* GetFirstMember(){return &reference;}} party;
+struct Aura {ObjectGuid caster=0;bool IsDeleted()const{return false;}int GetSpellProto()const{return 1;}
+ ObjectGuid GetCasterGuid()const{return caster;}};
+struct Store {
+ std::map<int,Creature*> objects;
+ template<class T> auto begin(){return objects.begin();}
+ template<class T> auto end(){return objects.end();}
+};
+struct Map {uint32 id=1; Store store; Store& GetObjectsStore(){return store;}} map;
+struct Unit {
+ ObjectGuid guid=0; float x=0,y=0,z=0,reach=1.5f; bool alive=true,world=true;
+ float GetPositionX()const{return x;} float GetPositionY()const{return y;} float GetPositionZ()const{return z;}
+ float GetCombatReach()const{return reach;} float GetCombinedCombatReach(Unit* u){return reach+u->reach;}
+ float GetAngle(Unit* u){return std::atan2(u->y-y,u->x-x);}
+ bool IsAlive(){return alive;} bool IsInWorld(){return world;}
+ bool IsInMap(Unit*){return true;} bool IsInCombat(){return true;}
+ Map* GetMap(){return &map;} uint32 GetMapId(){return map.id;} uint32 GetInstanceId(){return 1;}
+ ObjectGuid GetObjectGuid(){return guid;} uint32 GetGUIDLow(){return uint32(guid);}
+ void UpdateGroundPositionZ(float,float,float& zz){zz=0;}
+};
+struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,protect=true,friendly=false;
+ std::vector<std::pair<int,Aura*>> auras;auto const& GetSpellAuraHolderMap(){return auras;}
+ Unit* GetVictim(){return victim;}};
+struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
+ Unit* GetVictim(){return victim;} Group* GetGroup(){return group?&party:nullptr;}Unit* GetPet(){return pet;}
+ bool IsFriend(Creature* c){return c->friendly;}};
+struct PlayerbotAI {static bool IsTank(Player* p){return p->tank;}};
+struct PossibleAttackTargetsValue {static bool ShouldProtectCrowdControl(Creature* c,Player*){return c->protect;}};
+namespace Movement {struct Point {float x,y,z;};using PointsArray=std::vector<Point>;}
+namespace ai::spread {
+struct Point {float x=0,y=0,z=0;};
+Point At(Unit* u){return {u->x,u->y,u->z};}
+float Distance(Point a,Point b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}
+bool blocked=false;int routes=0;
+bool Route(Player*,Point p,Movement::PointsArray& path,float&,float){++routes;if(blocked)return false;
+ path={{0,0,0},{p.x,p.y,p.z}};return true;}
+}
+namespace ai::partycontrol {bool HasLongControl(Creature* c){return c->controlled;}bool IsLongControl(int p){return p==1;}}
+namespace partypos {bool EngagedByParty(Player*,Creature* c){return c->engaged;}}
+struct Log {template<class... T> void outError(char const*,T...){}} sLog;
+namespace ai::encounterposition {
+struct FixedBossPoint {Unit* boss=nullptr;ai::spread::Point center,seat;float tolerance=.5f;};
+@PLANNER@
+}
+int main(){
+ using namespace ai::encounterposition;
+ int checks=0,failures=0;
+ auto check=[&](bool ok,char const* what){++checks;if(!ok){++failures;std::cerr<<what<<"\n";}};
+ Player tank,other;tank.guid=1;tank.x=2;other.guid=2;
+ reference.member=&tank;
+ Creature boss,cc,second,otherPack;boss.guid=10;boss.victim=&tank;tank.victim=&boss;
+ cc.guid=11;cc.x=4;cc.controlled=true;
+ map.store.objects={{10,&boss},{11,&cc}};
+ FixedBossPoint point;
+ for(uint32 id:{1u,568u,532u}){
+   map.id=id;
+   check(TankCrowdControlPoint(&tank,point),"CC pull applies in world, dungeon and raid maps");
+   check(point.boss==&boss,"only a mob held by this tank is driven");
+   check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f+point.tolerance,
+     "mob bodies, not tank position, clear ten yards plus arrival tolerance");
+   check(ai::spread::Distance(point.center,point.seat)>=boss.GetCombinedCombatReach(&tank)-.001f,
+     "seat accounts for native melee chase stopping distance");
+   cc.controlled=false;check(!TankCrowdControlPoint(&tank,point),"control expiration releases the slot");cc.controlled=true;
+ }
+ // A tank already outside the control does not prove its boss is outside.
+ tank.x=30;
+ check(TankCrowdControlPoint(&tank,point),"tank outside CC still pulls the nearby boss out");
+ auto saved=point;
+ boss.x=point.center.x;boss.y=point.center.y;tank.x=point.seat.x;tank.y=point.seat.y;
+ check(TankCrowdControlPoint(&tank,point),"arrival keeps ownership while CC remains active");
+ check(ai::spread::Distance(point.center,saved.center)<.001f,"arrival retains the safe destination");
+ cc.x=point.center.x;cc.y=point.center.y;
+ check(TankCrowdControlPoint(&tank,point),"moving controlled mob invalidates the old safe seat");
+ check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f,
+   "replanned goal clears moved control");
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ boss.x=0;boss.y=0;tank.x=2;tank.y=0;cc.x=4;cc.y=0;
+ second.guid=12;second.x=-8;second.victim=&tank;
+ otherPack.guid=13;otherPack.x=4;otherPack.y=3;otherPack.victim=&other;
+ map.store.objects[12]=&second;map.store.objects[13]=&otherPack;
+ check(TankCrowdControlPoint(&tank,point),"held pack receives a common pull destination");
+ for(Creature* mob:{&boss,&second})
+   check(std::hypot(point.center.x+mob->x-boss.x-cc.x,point.center.y+mob->y-boss.y-cc.y)
+     -mob->reach-cc.reach>=10.0f,"every mob held by this tank clears CC");
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ map.store.objects.erase(12);boss.victim=&other;
+ check(!TankCrowdControlPoint(&tank,point),"lost aggro never retreats while the mob attacks someone else");
+ boss.victim=&tank;
+ for(int mode=0;mode<6;++mode){
+   if(mode==0)tank.tank=false;if(mode==1)tank.group=false;if(mode==2)cc.engaged=false;
+   if(mode==3)cc.protect=false;if(mode==4)cc.alive=false;if(mode==5)cc.friendly=true;
+   check(!TankCrowdControlPoint(&tank,point),"irrelevant or released control never owns movement");
+   tank.tank=true;tank.group=true;cc.engaged=true;cc.protect=true;cc.alive=true;cc.friendly=false;
+ }
+ Aura aura;aura.caster=tank.guid;cc.auras={{1,&aura}};cc.engaged=false;
+ check(TankCrowdControlPoint(&tank,point),"party control before combat, including sap, also receives clearance");
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ Unit pet;pet.guid=90;tank.pet=&pet;aura.caster=pet.guid;
+ check(TankCrowdControlPoint(&tank,point),"party pet control before combat also receives clearance");
+ cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
+ aura.caster=999;
+ check(!TankCrowdControlPoint(&tank,point),"another party's idle control does not own this tank's movement");
+ cc.auras.clear();cc.engaged=true;tank.pet=nullptr;
+ ai::spread::blocked=true;
+ check(!TankCrowdControlPoint(&tank,point),"no native route never fabricates a movement destination");
+ ai::spread::blocked=false;boss.x=-40;
+ check(!TankCrowdControlPoint(&tank,point),"already separated pack does not acquire a needless pull");
+ std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
+}
+'''.replace('@PLANNER@', planner)
+    out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-cc-separation-'))
+    out.mkdir(parents=True, exist_ok=True)
+    cpp, binary = out / 'fixture.cpp', out / 'fixture'
+    cpp.write_text(fixture, encoding='utf-8')
+    build = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra',
+        '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp), '-o', str(binary)], capture_output=True, text=True)
+    (out / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+    if build.returncode:
+        print(build.stderr)
+        return build.returncode
+    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+    (out / 'result.log').write_text(run.stdout + run.stderr, encoding='utf-8')
+    print(run.stdout + run.stderr, end='')
+    return run.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

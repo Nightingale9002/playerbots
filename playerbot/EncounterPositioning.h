@@ -40,6 +40,8 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/TankCarryMovement.h"
+#include "playerbot/PartyControl.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
@@ -209,6 +211,125 @@ namespace ai
             profile.bossTolerance = point.tolerance;
             profile.geometry.arrivalTolerance = 0.25f;
             return DriveBossToPoint(ai, bot, point.boss, point.seat, profile, owner, moveAt, logAt);
+        }
+
+        // Global tank rule: move the held pack, not merely the tank's feet,
+        // at least ten yards clear of protected long crowd control.
+        inline bool TankCrowdControlPoint(Player* bot, FixedBossPoint& out)
+        {
+            struct Pull
+            {
+                ObjectGuid target;
+                ai::spread::Point center, seat;
+            };
+            static thread_local std::map<ObjectGuid, Pull> pulls;
+            if (!bot) return false;
+            auto release = [&]() { pulls.erase(bot->GetObjectGuid()); return false; };
+            if (!bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
+                || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->GetGroup()) return release();
+            std::vector<Creature*> controlled, held;
+            auto& store = bot->GetMap()->GetObjectsStore();
+            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            {
+                Creature* c = it->second;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot) || bot->IsFriend(c)) continue;
+                if (ai::partycontrol::HasLongControl(c)
+                    && PossibleAttackTargetsValue::ShouldProtectCrowdControl(c, bot))
+                {
+                    // Sap and other controls applied before the pull need not
+                    // put their target in combat. Include our party's auras.
+                    bool ours = partypos::EngagedByParty(bot, c);
+                    if (!ours)
+                        for (auto const& application : c->GetSpellAuraHolderMap())
+                            if (auto const* aura = application.second; aura && !aura->IsDeleted()
+                                && ai::partycontrol::IsLongControl(aura->GetSpellProto()))
+                                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                                    if (Player* member = ref->getSource())
+                                        if (aura->GetCasterGuid() == member->GetObjectGuid()
+                                            || (member->GetPet() && aura->GetCasterGuid() == member->GetPet()->GetObjectGuid()))
+                                            ours = true;
+                    if (ours) controlled.push_back(c);
+                }
+                else if (c->GetVictim() == bot) held.push_back(c);
+            }
+            if (controlled.empty() || held.empty()) return release();
+            constexpr float clearance = 10.0f;
+            constexpr float tolerance = 0.25f;
+            auto clear = [&](Creature* target, ai::spread::Point const& center, float margin)
+            {
+                // A common translation checks every mob currently held by this
+                // tank; a second tank's independently held pack is not moved.
+                for (Creature* mob : held)
+                    for (Creature* cc : controlled)
+                    {
+                        float const x = center.x + mob->GetPositionX() - target->GetPositionX();
+                        float const y = center.y + mob->GetPositionY() - target->GetPositionY();
+                        float const minimum = clearance + margin + mob->GetCombatReach() + cc->GetCombatReach();
+                        if (std::hypot(x - cc->GetPositionX(), y - cc->GetPositionY()) < minimum) return false;
+                    }
+                return true;
+            };
+            auto previous = pulls.find(bot->GetObjectGuid());
+            Creature* target = nullptr;
+            if (previous != pulls.end())
+                for (Creature* mob : held)
+                    if (mob->GetObjectGuid() == previous->second.target) target = mob;
+            if (!target)
+            {
+                for (Creature* mob : held)
+                    if (mob == bot->GetVictim()) target = mob;
+                if (!target) target = held.front();
+            }
+            auto const here = ai::spread::At(target);
+            bool const separated = clear(target, here, 0.0f);
+            if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
+                && clear(target, previous->second.center, tolerance))
+            {
+                out = {target, previous->second.center, previous->second.seat, tolerance};
+                return true; // Keep the safe seat while control remains active.
+            }
+            if (separated)
+            {
+                if (previous == pulls.end()) return false;
+                Pull const pull{target->GetObjectGuid(), here, ai::spread::At(bot)};
+                pulls[bot->GetObjectGuid()] = pull;
+                out = {target, pull.center, pull.seat, tolerance};
+                return true;
+            }
+            struct Candidate { ai::spread::Point center, seat; float cost; };
+            std::vector<Candidate> candidates;
+            float const bearing = target->GetAngle(bot);
+            float const reach = target->GetCombinedCombatReach(bot);
+            for (float radius : {5.0f, 10.0f, 15.0f, 20.0f, 30.0f})
+                for (uint32 i = 0; i < 16; ++i)
+                {
+                    float const angle = bearing + float(i) * float(M_PI) / 8.0f;
+                    ai::spread::Point center{here.x + radius * std::cos(angle),
+                        here.y + radius * std::sin(angle), here.z};
+                    if (!clear(target, center, tolerance)) continue;
+                    ai::spread::Point seat{center.x + reach * std::cos(angle),
+                        center.y + reach * std::sin(angle), center.z};
+                    bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
+                    candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
+                }
+            std::stable_sort(candidates.begin(), candidates.end(),
+                [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; });
+            for (Candidate const& candidate : candidates)
+            {
+                Movement::PointsArray path;
+                float cost = 0.0f;
+                if (!ai::spread::Route(bot, candidate.seat, path, cost, tolerance)) continue;
+                auto center = candidate.center;
+                target->UpdateGroundPositionZ(center.x, center.y, center.z);
+                Pull const pull{target->GetObjectGuid(), center, candidate.seat};
+                pulls[bot->GetObjectGuid()] = pull;
+                out = {target, pull.center, pull.seat, tolerance};
+                sLog.outError("[TANK-CC-PULL] tank=%u map=%u inst=%u target=%u held=%u controlled=%u clearance=%.1f center=(%.3f,%.3f,%.3f)",
+                    bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), target->GetGUIDLow(),
+                    uint32(held.size()), uint32(controlled.size()), clearance, center.x, center.y, center.z);
+                return true;
+            }
+            return release();
         }
 
         // ===================================================================
@@ -1588,6 +1709,8 @@ namespace ai
 
             inline bool MechanicActive(Player* bot)
             {
+                FixedBossPoint cc;
+                if (TankCrowdControlPoint(bot, cc)) return true;
                 if (akilzon::GauntletPositionActive(bot)) return true;
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) return true;
@@ -1614,6 +1737,14 @@ namespace ai
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
+                FixedBossPoint cc;
+                if (TankCrowdControlPoint(bot, cc))
+                {
+                    out.guid = bot->GetGUIDLow();
+                    out.role = partypos::ROLE_TANK;
+                    out.x = cc.seat.x; out.y = cc.seat.y; out.z = cc.seat.z;
+                    return true;
+                }
                 if (akilzon::GauntletSlot(bot, out)) return true;
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) { out = shared.slot; return true; }
@@ -1646,6 +1777,15 @@ namespace ai
         // Escape owners and immediate hazards retain priority over boss carry.
         inline bool MechanicFixedBossPoint(Player* bot, partypos::Slot const& seat, FixedBossPoint& out)
         {
+            FixedBossPoint cc;
+            if (TankCrowdControlPoint(bot, cc)
+                && std::abs(seat.x - cc.seat.x) < 0.01f && std::abs(seat.y - cc.seat.y) < 0.01f
+                && std::abs(seat.z - cc.seat.z) < 0.01f
+                && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+            {
+                out = cc;
+                return true;
+            }
             auto const fight = mechanics::FindZulAmanFight(bot);
             if (!fight.boss || fight.boss->GetEntry() != NPC_JANALAI
                 || janalai::AssignTanks(bot).main != bot || !janalai::OnPlatform(bot)
@@ -2230,6 +2370,14 @@ namespace ai
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
+            FixedBossPoint cc;
+            if (TankCrowdControlPoint(bot, cc))
+            {
+                result.ownsPosition = true;
+                result.allowsSupport = true;
+                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
+                return result;
+            }
             ai::shareddamage::Choice shared;
             if (ai::shareddamage::Maintain(bot, shared))
             {

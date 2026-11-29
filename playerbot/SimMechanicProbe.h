@@ -593,7 +593,17 @@ namespace simmechanic
                 if (!group->BindToInstance(savedState, false)) return "raid stage saved instance binding failed";
             }
             Map* instance = sMapMgr.CreateMap(map, leader);
-            if (!instance || !instance->IsDungeon() || instance->HavePlayers() || instance->GetDifficulty() != difficulty
+            // Re-summon this same idle roster inside its own current instance.
+            // Leaving/disbanding an unstarted raid first resets its native save.
+            bool ownInstance = reuse && instance && leader->GetMap() == instance;
+            if (ownInstance)
+            {
+                for (Player* member : members)
+                    if (!member->IsInMap(leader)) ownInstance = false;
+                for (auto const& ref : instance->GetPlayers())
+                    if (ref.getSource() && !unique.count(ref.getSource()->GetGUIDLow())) ownInstance = false;
+            }
+            if (!instance || !instance->IsDungeon() || (instance->HavePlayers() && !ownInstance) || instance->GetDifficulty() != difficulty
                 || (savedInstance && instance->GetInstanceId() != savedInstance))
                 return "raid stage refuses missing/shared/mismatched instance";
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(), false))
