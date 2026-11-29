@@ -7470,4 +7470,10 @@ UPDATE ai_playerbot_fixed_gear SET item_entry = 32088, item_name = 'Cowl of Beas
 WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry = 33972;
 UPDATE ai_playerbot_fixed_gear SET item_entry = 29171, item_name = 'Earthwarden'
 WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 15 AND item_entry = 27757;
+-- 2026-11-29: prescribed four-piece Malorne bear loadout (head/shoulders/hands/legs).
+-- Supersedes the two-piece configuration above; retain the high-armor chest.
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29098, item_name = 'Stag-Helm of Malorne'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry IN (33972, 32088);
+UPDATE ai_playerbot_fixed_gear SET item_entry = 29100, item_name = 'Mantle of Malorne'
+WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 2 AND item_entry = 33300;
 COMMIT;
