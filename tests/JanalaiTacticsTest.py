@@ -448,8 +448,8 @@ def main():
     tick = extract(fsm, '    static bool TickInner(')
     actions = extract(tick, 'if (janalai::ActiveInstance(bot))')
     ordered = [tick.index(marker) for marker in (
-        'if (TickEmergencySkills(ai, m, bot))', actions,
-        'TickPosition(ai, m, PositionPhase::Mechanic', 'if (waitingForThreat)', 'TickTankFsm(ai, m, ts)')]
+        'if (TickPriorityProtection(ai, m, bot))', actions,
+        'MechanicPosition(ai, m, playerPullMovement)', 'if (waitingForThreat)', 'TickTankFsm(ai, m, ts)')]
     if ordered != sorted(ordered) or tick.count('janalai::TryPickup(') != 0 or tick.count('janalai::TryAreaSlow(') != 1:
         raise AssertionError('Janalai slow must run once after emergency skills; pickup belongs to the outer survival update')
     if 'TickSurvival(ai)' in tick:

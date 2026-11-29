@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -10,11 +11,18 @@ using uint32 = uint32_t;
 using uint64 = uint64_t;
 enum CurrentSpellTypes { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL };
 enum { SPELL_STATE_CASTING = 1, REACT_ACTIVITY = 1, NPC_JANALAI = 23578 };
-enum class MovementOwner { Stay };
+enum class MovementOwner { Native, Ordinary, Stay, Combat, Reaction };
+enum { CLASS_SHAMAN = 7 };
+enum class Spec { Unknown, Known };
+namespace ai { namespace encounterposition { struct Result { bool ownsPosition = false, consumesTick = false, allowsSupport = false; }; } }
 enum class BotState { BOT_STATE_NON_COMBAT, BOT_STATE_COMBAT, BOT_STATE_DEAD };
 enum class DecisionMode { Fsm };
 struct Guid { bool empty = true; bool IsEmpty() const { return empty; } };
 struct BotMem {
+    bool priorityControlsChecked = false, priorityProtectionChecked = false, mechanicPositionChecked = false;
+    ai::encounterposition::Result mechanicPosition;
+    Spec spec = Spec::Unknown;
+    time_t specCheckedAt = 0;
     bool positionSlotAttempted = false, positionSlotOwned = false, positionSlotConsumed = false;
     bool castThisTick = false, holdThisTick = false, openingHoldThisTick = false, decisionThisTick = false;
     void const* holdIntent = nullptr;
@@ -42,6 +50,11 @@ namespace env {
     bool maintenance = false, pullback = false, pickup = false, janalai = false, combatFollow = false;
     bool reaction = false, enterArena = false, allow = true, allowReaction = true;
     bool autonomousReaction = false, finishOwned = false;
+    bool bossAction = false, bossEventGate = true, playerPull = false, collector = false, rescue = false;
+    bool protection = false, fearProtection = false, groundingProtection = false, bossInside = false;
+    bool bossMovement = false;
+    bool malacrassActive = false, assignedControl = false, malacrassDefense = false, delrissaControl = false;
+    ai::encounterposition::Result mechanic;
     bool prepared = true, preparationCast = false, autoAttack = false, recoverBoss = false;
     bool kargath = false, akilzon = false, handled = false, partyCombat = false;
     bool cleanAtFirstFast = false, holdAtTick = false, castAtTick = false, lastYieldMinimal = false;
@@ -67,10 +80,16 @@ struct Spell {
     uint32 GetCastedTime() const { return time; }
 };
 struct Unit { char const* GetName() const { return "target"; } } enemy;
-struct MotionMaster { void HoldBotPosition(MovementOwner) { note("stay"); } } motion;
+struct MotionMaster {
+    MovementOwner m_requestedOwner = MovementOwner::Combat;
+@MOVEMENT_SCOPE@
+    void HoldBotPosition(MovementOwner) { note("stay"); }
+} motion;
 struct Player : Unit {
     bool world = true, alive = true, combat = false, teleport = false, taxi = false;
     uint32 map = 1;
+    int playerClass = 1;
+    int getClass() const { return playerClass; }
     Unit* victim = nullptr;
     Spell* spells[3] = {};
     bool IsInWorld() const { return world; }
@@ -88,7 +107,11 @@ struct Player : Unit {
 };
 struct Creature : Unit { int GetEntry() const { return NPC_JANALAI; } } boss;
 struct instance_zulaman {} instance;
+struct ReactionEngine {
+    bool PrepareBossPriority(uint32 elapsed) { note("event-clock"); return env::bossEventGate; }
+} reactionEngine;
 struct PlayerbotAI {
+    ReactionEngine* reactionEngine = &::reactionEngine;
     Player bot;
     bool inCombat = false, stay = false, following = false, realMaster = false;
     int meleeEscapeMovement = 0;
@@ -103,10 +126,11 @@ struct PlayerbotAI {
     bool IsFollowingPlayerPull() const { return following; }
     void UpdatePlayerPullFollow() { note("follow-pull"); }
     Unit* GetUnit(uint32) const { return &enemy; }
+    void ObservePacketEvents() { note("packet-events"); }
     bool UpdateCombatFollow() { note("combat-follow"); return env::combatFollow; }
     void UpdateFaceTarget(uint32, bool) { note("face"); }
     bool AllowActivity(int kind = 0) const { return kind == REACT_ACTIVITY ? env::allowReaction : env::allow; }
-    bool UpdateAIReaction(uint32, bool, bool) { note("reaction"); return env::reaction; }
+    bool UpdateAIReaction(uint32 elapsed, bool, bool) { note("reaction"); if (elapsed) note("double-event-clock"); return env::reaction; }
     bool PrepareDecision(uint32, bool) {
         note("prepare");
         if (env::preparationCast) memory.castThisTick = true;
@@ -158,6 +182,7 @@ Fight FindZulAmanFight(Player*) { return {env::janalai ? &::boss : nullptr}; }
 namespace meleeescape { bool Tick(PlayerbotAI*, int&) { note("escape"); return env::escape; } }
 namespace pullback { bool Tick(PlayerbotAI*) { note("pullback"); return env::pullback; } }
 namespace janalai {
+bool CollectorRecovering(Player*) { return env::collector; }
 instance_zulaman* ActiveInstance(Player*) { return env::janalai ? &instance : nullptr; }
 int Hatchlings(Player*) { return 0; }
 bool TryPickup(PlayerbotAI*, instance_zulaman*, int) { note("pickup"); return env::pickup; }
@@ -201,6 +226,24 @@ bool DidCastThisTick(uint32) { return memory.castThisTick; }
 bool SkipEngine(uint32) { return env::skipEngine; }
 void NoteOwnCastTick(PlayerbotAI*, BotMem*, bool, bool, bool) { note("own-telemetry"); }
 DecisionMode ResolveMode(BotMem*, bool&) { return DecisionMode::Fsm; }
+enum class PositionPhase { Mechanic };
+struct Snapshot { Player* bot; Unit* target; };
+Spec DetectSpec(PlayerbotAI*) { return Spec::Known; }
+bool PlayerPullMovement(PlayerbotAI*) { return env::playerPull; }
+bool HasPendingEmergencyHeal(PlayerbotAI*) { return env::rescue; }
+bool TickEmergencySkills(PlayerbotAI*, BotMem*, Player*) { note("priority-protection"); return env::protection; }
+bool ShTickFearProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("fear-protection"); return env::fearProtection; }
+bool ShTickGroundingProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("grounding-protection"); return env::groundingProtection; }
+encounterposition::Result TickPosition(PlayerbotAI*, BotMem*, PositionPhase, bool) { note("mechanic-position"); return env::mechanic; }
+namespace malacrass {
+struct Plan { bool active; int controls = 0; };
+Plan Current(Player*) { return {env::malacrassActive}; }
+}
+bool TryMalacrassDefense(PlayerbotAI*, BotMem*) { note("boss-defense"); return env::malacrassDefense; }
+bool TryAssignedControls(PlayerbotAI*, BotMem*, int, bool) { note("assigned-control"); return env::assignedControl; }
+bool TryDelrissaControls(PlayerbotAI*, BotMem*) { note("delrissa-control"); return env::delrissaControl; }
+bool TickBossStrategyActions(PlayerbotAI*) { note("boss-action"); env::bossInside = memory.insideFsm; env::bossMovement = motion.m_requestedOwner == MovementOwner::Reaction; return env::bossAction; }
+@BOSS@
 @BEGIN_FRAME@
 // TickInner is an explicit outcome double; the complete production Tick wrapper below is real.
 bool TickInner(PlayerbotAI* ai) {
@@ -230,6 +273,10 @@ void reset(PlayerbotAI& ai, char const* title) {
     env::maintenance = env::pullback = env::pickup = env::janalai = env::combatFollow = false;
     env::reaction = env::enterArena = env::preparationCast = env::autoAttack = false;
     env::autonomousReaction = env::finishOwned = false;
+    env::bossAction = env::playerPull = env::collector = env::rescue = false;
+    env::protection = env::fearProtection = env::groundingProtection = env::bossInside = false;
+    env::bossEventGate = true; env::mechanic = {}; env::bossMovement = false;
+    env::malacrassActive = env::assignedControl = env::malacrassDefense = env::delrissaControl = false;
     env::recoverBoss = env::kargath = env::akilzon = env::handled = env::partyCombat = false;
     env::cleanAtFirstFast = env::holdAtTick = env::castAtTick = env::lastYieldMinimal = false;
     env::sharedMap = env::skipEngine = env::globalCooldown = false;
@@ -322,6 +369,47 @@ int main() {
     check(count("prepare") == 1 && !count("tick") && !count("services") && count("yield") == 1, "prepare early return does not execute a second decision");
     reset(ai, "autoattack target change"); env::autoAttack = true; update(ai);
     check(index("prepare") < index("autoattack") && !count("tick"), "successful autoattack target change stops further normal action");
+
+    reset(ai, "Boss before ordinary work and sleep"); ai.bot.combat = true; ai.delay = 5000;
+    env::bossAction = env::autonomousReaction = env::reaction = true; update(ai);
+    check(count("boss-action") == 1 && !count("autonomous-reaction") && !count("reaction"), "Boss owns before ordinary reactions");
+    check(!count("combat-follow") && !count("face") && !count("sleep-check"), "Boss owns before ordinary movement and sleep");
+    check(ai.delay == 0 && memory.holdThisTick && env::bossInside && !memory.insideFsm, "Boss receipt and FSM origin preserved");
+    check(env::bossMovement && motion.m_requestedOwner == MovementOwner::Combat, "Boss reach uses reaction priority and restores the movement scope");
+    check(index("survival") < index("boss-action") && index("priority-protection") < index("boss-action"), "rescue precedes Boss");
+    check(index("bossstrategy") < index("boss-action") && count("event-clock") == 1, "Boss rules refreshed and timers advanced once"); noNormalDecision();
+    reset(ai, "Boss rejected fallback"); ai.bot.combat = true; env::autonomousReaction = true; update(ai);
+    check(count("boss-action") == 1 && count("autonomous-reaction") == 1, "rejected Boss continues ordinary decision");
+    reset(ai, "Boss bypasses cast sleep"); ai.bot.combat = true; Spell bossCast; bossCast.time = 1000;
+    ai.bot.spells[0] = &bossCast; env::bossAction = true; update(ai);
+    check(count("boss-action") == 1 && !count("cast-sleep"), "Boss evaluated before native cast-time sleep");
+    reset(ai, "Boss respects events"); ai.bot.combat = true; env::bossAction = true; env::bossEventGate = false; update(ai);
+    check(!count("boss-action") && count("reaction") == 1 && !count("double-event-clock"), "event facility retains ownership and elapsed is not doubled");
+    for (int gate = 0; gate != 4; ++gate) {
+        reset(ai, "Boss exclusive gates"); ai.bot.combat = true; env::bossAction = true;
+        env::playerPull = gate == 0; env::collector = gate == 1; env::rescue = gate == 2;
+        if (gate == 3) env::mechanic.ownsPosition = true;
+        update(ai); check(!count("boss-action"), "manual pull, collector, rescue and exclusive mechanic block Boss");
+    }
+    reset(ai, "Boss mechanic moving hold"); ai.bot.combat = true; env::bossAction = true; env::mechanic.consumesTick = true; update(ai);
+    check(!count("boss-action") && memory.holdThisTick && !count("autonomous-reaction"), "mechanic movement consumes once before Boss");
+    reset(ai, "Boss stationary mechanic support"); ai.bot.combat = true; env::bossAction = true;
+    env::mechanic.ownsPosition = env::mechanic.allowsSupport = true; update(ai);
+    check(count("boss-action") == 1 && !env::bossMovement, "mechanic support permits Boss spells while retaining movement ownership");
+    reset(ai, "Boss before protection"); ai.bot.combat = true; env::bossAction = env::protection = true; update(ai);
+    check(!count("boss-action") && count("priority-protection") == 1, "protection keeps priority over Boss");
+    reset(ai, "Boss cache shared"); ai.bot.combat = true; update(ai);
+    ai::dpsfsm::MechanicPosition(&ai, &memory, false); ai::dpsfsm::TickPriorityProtection(&ai, &memory, ai.GetBot());
+    check(count("mechanic-position") == 1 && count("priority-protection") == 1, "late FSM reuses mechanic and emergency observations");
+    update(ai); check(count("mechanic-position") == 2, "next frame reevaluates cached Boss gates");
+
+    for (bool malacrass : {false, true}) {
+        reset(ai, "assigned control before Boss buffs"); ai.bot.combat = true; env::bossAction = true;
+        env::malacrassActive = env::assignedControl = malacrass; env::delrissaControl = !malacrass; update(ai);
+        check(!count("boss-action") && !count("autonomous-reaction"), "due assigned control owns before common Boss buff");
+    }
+    reset(ai, "packet observation before Boss"); ai.bot.combat = true; env::bossAction = true; update(ai);
+    check(count("packet-events") == 1 && index("packet-events") < index("event-clock"), "raw packet events observed before Boss eligibility");
 
     std::cout << "checks=" << checks << " failures=" << failures
               << "; complete production Update, BeginFrame and Tick; explicit World/AI/executor doubles\n";

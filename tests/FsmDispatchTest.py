@@ -29,15 +29,22 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     ai_file = root / 'playerbot/PlayerbotAI.cpp'
     dps_file = root / 'playerbot/strategy/DpsFsm.cpp'
+    motion_text = (root.parents[1] / 'game/MotionGenerators/MotionMaster.h').read_text(encoding='utf-8-sig')
+    movement_scope = extract_function(motion_text, '        class MovementScope') + ';'
     ai_text = ai_file.read_text(encoding='utf-8-sig')
     dps_text = dps_file.read_text(encoding='utf-8-sig')
     update = extract_function(ai_text, 'void ai::dpsfsm::Update(')
     begin = extract_function(dps_text, '    void BeginFrame(PlayerbotAI* ai)')
     tick = extract_function(dps_text, '    bool Tick(PlayerbotAI* ai)')
+    boss = '\n'.join(extract_function(dps_text, signature) for signature in (
+        '    static bool TickPriorityControls(PlayerbotAI* ai',
+        '    static ai::encounterposition::Result MechanicPosition(PlayerbotAI* ai',
+        '    static bool TickPriorityProtection(PlayerbotAI* ai',
+        '    bool TickBossStrategy(PlayerbotAI* ai)'))
     template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     cpp = output / 'FsmDispatchTest.generated.cpp'
     cpp.write_text(template.replace('@BEGIN_FRAME@', begin)
-                   .replace('@UPDATE@', update).replace('@TICK@', tick), encoding='utf-8')
+                   .replace('@UPDATE@', update).replace('@TICK@', tick).replace('@BOSS@', boss).replace('@MOVEMENT_SCOPE@', movement_scope), encoding='utf-8')
     binary = output / 'FsmDispatchTest'
     command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                '-O0', '-g', '-fno-omit-frame-pointer', '-no-pie']
@@ -49,7 +56,7 @@ def main():
     scope = {
         'sources': {str(ai_file): hashlib.sha256(ai_text.encode()).hexdigest(),
                     str(dps_file): hashlib.sha256(dps_text.encode()).hexdigest()},
-        'compiled_production': ['complete ai::dpsfsm::Update', 'complete BeginFrame', 'complete Tick'],
+        'compiled_production': ['complete ai::dpsfsm::Update', 'complete BeginFrame', 'complete Tick', 'complete TickBossStrategy/priority protection/mechanic cache', 'complete native MotionMaster::MovementScope'],
         'doubles': ['World/Player/AI interfaces', 'all executor bodies',
                     'TickInner outcome supplied as handled, or false for a simulated GCD; native Tick wrapper and ownership are real',
                     'DoNextAction records requested engine; engine bodies are not executed'],

@@ -47,6 +47,8 @@ struct Unit {
     uint32 GetMapId() const { return 1; }
 };
 struct Player : Unit {
+    bool combat = true;
+    bool IsInCombat() const { return combat; }
     bool world = true, alive = true, casting = false, collecting = false, taxi = false, teleport = false;
     unsigned interrupts = 0;
     Unit* victim = nullptr;
@@ -320,11 +322,15 @@ struct Reaction {
 struct ReactionEngine : Engine {
     Reaction incomingReaction, ongoingReaction;
     uint32 aiReactionUpdateDelay = 0;
+    bool eventsObserved = false;
     bool IsReacting() const { return ongoingReaction.IsValid(); }
     bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
     static bool IsEventTrigger(Trigger const*);
     bool FindReaction(bool);
     void ProcessEventTriggers();
+    void ObserveEvents();
+    void Advance(uint32);
+    bool PrepareBossPriority(uint32);
     bool PrepareAutonomous();
     bool ExecuteAutonomous(Action*, Event&, bool*);
     bool CanPreemptMaintainedControl(Action*, float);
@@ -372,9 +378,11 @@ namespace dpsfsm {
     Unit* CuratorFocusTarget(Player*) { return curator; }
     bool HasPendingEmergencyHeal(PlayerbotAI*) { return emergency; }
     bool CanStartDamageArea(Player*, SpellEntry const*, Unit*) { return true; }
+    enum class StrategyActionPhase { Boss, Support, Autonomous };
+    bool TickBossStrategyActions(PlayerbotAI*);
     bool TickStrategyActions(PlayerbotAI*);
     bool TickAutonomousReactions(PlayerbotAI*);
-    namespace detail { bool TickRegisteredActions(PlayerbotAI*, bool); }
+    namespace detail { bool TickRegisteredActions(PlayerbotAI*, StrategyActionPhase); }
 }
 namespace spread { std::map<std::pair<uint32, uint32>, int> Profiles() { return {}; } }
 }
@@ -425,7 +433,9 @@ struct Fixture {
         engine.triggers.push_back(new TriggerNode(name, source, result, action, relevance));
         return *result;
     }
-    bool tick() { return dpsfsm::TickStrategyActions(&ai); }
+    bool boss() { return dpsfsm::TickBossStrategyActions(&ai); }
+    bool support() { return dpsfsm::TickStrategyActions(&ai); }
+    bool tick() { return boss() || support(); }
     template<class T = Trigger>
     T& reactionRule(std::string name, std::string action, float relevance = 100, bool combat = false,
                    std::string source = "reaction") {
@@ -686,5 +696,53 @@ int main() {
       f.reactionRule("often", "security check", 1000, true, "default");
       f.action("reply", false); auto& packet = f.reactionRule("packet", "reply", 1, true); packet.external = true;
       expect(!f.automatic()); expect(maintenance.executed == 0); expect(f.reactions.FindReaction(false)); }
+    // Boss priority is independent of the ordinary support relevance band.
+    { Fixture f; auto& boss = f.action("boss", false); auto& upkeep = f.action("upkeep");
+      auto& trigger = f.rule("boss", "boss", 1, "custom::boss_test");
+      auto& ordinary = f.rule("upkeep", "upkeep", 10000);
+      expect(f.tick()); expect(boss.executed == 1); expect(upkeep.executed == 0);
+      expect(trigger.checked == 1); expect(ordinary.checked == 0); }
+    { Fixture f; auto& boss = f.action("boss", false); boss.possible = false;
+      auto& trigger = f.rule("boss", "boss", 1, "custom::boss_test");
+      auto& support = f.action("support"); f.rule("support", "support", 10000);
+      expect(!f.boss()); expect(f.support()); expect(trigger.checked == 1);
+      expect(boss.executed == 0); expect(support.executed == 1); }
+    { Fixture f; auto& boss = f.action("boss", false); boss.result = false;
+      f.rule("boss", "boss", 1, "custom::boss_test");
+      auto& support = f.action("support"); f.rule("support", "support", 10000);
+      expect(f.tick()); expect(boss.executed == 1); expect(support.executed == 1); }
+    { Fixture f; auto& boss = f.action<CastSpellAction>("boss", false);
+      f.rule("boss", "boss", 1, "custom::boss_test"); f.ai.bot.casting = true;
+      expect(!f.boss()); expect(boss.executed == 0); expect(f.ai.bot.interrupts == 0); }
+    { Fixture f; auto& boss = f.action<CastSpellAction>("boss", false);
+      f.rule("boss", "boss", 1, "custom::boss_test"); targetadmission::maintaining = true;
+      expect(!f.boss()); expect(boss.executed == 0); }
+    { Fixture f; auto& action = f.action("auto", false); f.reactionRule("auto", "auto");
+      expect(f.automatic()); auto duration = f.reactions.ongoingReaction.GetDuration();
+      expect(f.reactions.PrepareBossPriority(50));
+      expect(f.reactions.ongoingReaction.GetDuration() == duration - 50);
+      bool found; expect(f.reactions.Update(0, false, false, found));
+      expect(f.reactions.ongoingReaction.GetDuration() == duration - 50);
+      expect(action.executed == 1); }
+    { Fixture f; f.reactions.aiReactionUpdateDelay = 10000;
+      expect(f.reactions.PrepareBossPriority(50)); expect(f.reactions.aiReactionUpdateDelay == 9950); }
+    { Fixture f; auto& action = f.action("command", false);
+      f.reactionRule<ChatCommandTrigger>("command", "command");
+      expect(!f.reactions.PrepareBossPriority(50)); expect(f.reactions.queue.Peek());
+      expect(action.executed == 0); }
+    { Fixture f; auto& action = f.action("command", false);
+      f.reactionRule<ChatCommandTrigger>("command", "command");
+      f.reactions.ongoingReaction.SetAction(&action);
+      f.reactions.ongoingReaction.SetEvent(Event(true, "command"));
+      expect(!f.reactions.PrepareBossPriority(50)); }
+    { Fixture f; f.action("command", false);
+      f.reactionRule<ChatCommandTrigger>("command", "command");
+      expect(!f.reactions.PrepareBossPriority(50)); expect(!f.reactions.PrepareAutonomous() || f.reactions.queue.Size() == 1);
+      bool found = false; f.reactions.Update(0, false, false, found);
+      expect(f.context.updates == 1); expect(f.ai.commands == 1);
+      expect(f.reactions.queue.Size() == 0); expect(f.reactions.HasIncomingReaction()); }
+    { Fixture f; f.ai.bot.combat = false;
+      expect(!f.reactions.PrepareBossPriority(50)); expect(f.context.updates == 0);
+      expect(f.reactions.PrepareAutonomous()); expect(f.context.updates == 1); }
     std::cout << "checks=" << checks << " failures=0 scope=production FSM strategy/reaction functions; explicit world/action interfaces\n";
 }

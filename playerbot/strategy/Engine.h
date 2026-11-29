@@ -66,7 +66,7 @@ namespace ai
 
     class Engine : public PlayerbotAIAware
     {
-        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions);
+        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, dpsfsm::StrategyActionPhase phase);
         friend class ReactionEngine;
 
     public:

@@ -74,12 +74,7 @@ bool ReactionEngine::FindReaction(bool isStunned)
     // Don't find a new reaction if the previous reaction is still running
     if(!IsReacting())
     {
-        aiObjectContext->Update();
-
-        ai->HandleCommands();
-
-        // This will populate the queue to be processed with the reactions that can be triggered
-        ProcessEventTriggers();
+        ObserveEvents();
 
         ActionBasket* reactionItem = NULL;
 
@@ -242,13 +237,41 @@ void ReactionEngine::ProcessEventTriggers()
             trigger->Reset();
 }
 
+void ReactionEngine::ObserveEvents()
+{
+    if (eventsObserved) return;
+    eventsObserved = true;
+    aiObjectContext->Update();
+    ai->HandleCommands();
+    ProcessEventTriggers();
+}
+
+void ReactionEngine::Advance(uint32 elapsed)
+{
+    aiReactionUpdateDelay = aiReactionUpdateDelay > elapsed ? aiReactionUpdateDelay - elapsed : 0U;
+    if (CanUpdateAIReaction() && IsReacting() && ongoingReaction.Update(elapsed))
+        StopReaction();
+}
+
+bool ReactionEngine::PrepareBossPriority(uint32 elapsed)
+{
+    eventsObserved = false;
+    Advance(elapsed);
+    Player* bot = ai->GetBot();
+    if (!bot->IsInWorld() || !bot->IsAlive() || !bot->IsInCombat()
+        || bot->IsBeingTeleported() || HasIncomingReaction())
+        return false;
+    if (IsReacting() && IsEventTrigger(aiObjectContext->GetTrigger(ongoingReaction.GetEvent().getSource())))
+        return false;
+    ObserveEvents();
+    return queue.Peek() == nullptr;
+}
+
 bool ReactionEngine::PrepareAutonomous()
 {
     if (!CanUpdateAIReaction() || IsReacting() || HasIncomingReaction())
         return false;
-    aiObjectContext->Update();
-    ai->HandleCommands();
-    ProcessEventTriggers();
+    ObserveEvents();
     return true;
 }
 
@@ -323,26 +346,14 @@ void ReactionEngine::StopReaction()
 
 bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool isStunned, bool& reactionFound)
 {
-    aiReactionUpdateDelay = aiReactionUpdateDelay > elapsed ? aiReactionUpdateDelay - elapsed : 0U;
+    Advance(elapsed);
 
     reactionFound = false;
-    bool reactionFinished = false;
 
     // Can update reaction?
     if (CanUpdateAIReaction())
     {
-        if (IsReacting())
-        {
-            if (ongoingReaction.Update(elapsed))
-            {
-                StopReaction();
-                reactionFinished = true;
-            }
-        }
-        else
-            reactionFinished = true;
-
-        if(reactionFinished)
+        if (!IsReacting())
         {
             if (HasIncomingReaction())
             {
@@ -367,7 +378,8 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool isStunned, bool& 
         }
     }
 
-    // Return true if a reaction is pending or currently running
+    // The next standalone event update starts a fresh observation window.
+    eventsObserved = false;
     return HasIncomingReaction() || IsReacting();
 }
 
@@ -462,6 +474,7 @@ void ReactionEngine::Reset()
     ongoingReaction.Reset();
     incomingReaction.Reset();
     aiReactionUpdateDelay = 0U;
+    eventsObserved = false;
 }
 
 bool ReactionEngine::CanUpdateAIReaction() const

@@ -31,13 +31,15 @@ namespace ai
 
     class ReactionEngine : public Engine
     {
-        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions);
+        friend bool dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, dpsfsm::StrategyActionPhase phase);
 
     public:
         ReactionEngine(PlayerbotAI* ai, AiObjectContext* factory, BotState engineState);
 
         void Reset();
         bool Update(uint32 elapsed, bool minimal, bool isStunned, bool& reactionFound);
+        // Age the event protocol before Boss work; commands and active actions retain ownership.
+        bool PrepareBossPriority(uint32 elapsed);
         bool IsReacting() const { return ongoingReaction.IsValid(); }
         bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
         void SetReactionDuration(const Action* action);
@@ -47,6 +49,8 @@ namespace ai
     private:
         bool FindReaction(bool isStunned);
         void ProcessEventTriggers();
+        void Advance(uint32 elapsed);
+        void ObserveEvents();
         bool PrepareAutonomous();
         bool ExecuteAutonomous(Action* action, Event& event, bool* realExecuted);
         bool CanPreemptMaintainedControl(Action* action, float relevance);
@@ -65,5 +69,6 @@ namespace ai
 
     private:
         uint32 aiReactionUpdateDelay;
+        bool eventsObserved = false;
     };
 }

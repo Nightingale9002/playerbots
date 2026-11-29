@@ -2360,6 +2360,15 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
     motion.MoveFollow(tank, followDistance, M_PI_F, true, sPlayerbotAIConfig.boostFollow);
 }
 
+void PlayerbotAI::ObservePacketEvents()
+{
+    if (!bot->IsInWorld() || bot->IsBeingTeleported()) return;
+    ExternalEventHelper helper(aiObjectContext);
+    botOutgoingPacketHandlers.Handle(helper);
+    masterIncomingPacketHandlers.Handle(helper);
+    masterOutgoingPacketHandlers.Handle(helper);
+}
+
 bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
@@ -2371,8 +2380,6 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 
     std::string mapString = WorldPosition(bot).isInstance() ? "I" : std::to_string(bot->GetMapId());
     auto pmo = sPerformanceMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::PrepareDecision " + mapString, nullptr, bot->GetMapId(), bot->GetInstanceId());
-
-    ExternalEventHelper helper(aiObjectContext);
 
     // chat replies
     std::list<ChatQueuedReply> delayedResponses;
@@ -2433,10 +2440,6 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         SetAIInternalUpdateDelay(sPlayerbotAIConfig.reactDelay);
         return false;
     }
-
-    botOutgoingPacketHandlers.Handle(helper);
-    masterIncomingPacketHandlers.Handle(helper);
-    masterOutgoingPacketHandlers.Handle(helper);
 
     if (partysupply::TickRitual(this))
     {
@@ -2681,13 +2684,23 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
             return;
         }
 
+    bossstrategy::Update(ai);
+    // Advance event timers even when a Boss action owns this frame. Explicit
+    // commands keep their event protocol; ordinary reaction duration is no Boss gate.
+    ai->ObservePacketEvents();
+    bool const bossReady = ai->reactionEngine->PrepareBossPriority(elapsed);
+    if (bossReady && TickBossStrategy(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
     // One-time combat arrival owns movement only. Healing, target discovery and FSM
     // preparation must continue; their combat casts may stop this lower intent.
     if (ai->UpdateCombatFollow()) ai->ResetAIInternalUpdateDelay();
 
     // Update facing
     ai->UpdateFaceTarget(elapsed, minimal);
-    bossstrategy::Update(ai);
     if (TickAutonomousReactions(ai))
     {
         ai->ResetAIInternalUpdateDelay();
@@ -2703,7 +2716,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 #endif
 
     // Only update the internal ai when no reaction is running and the internal ai can be updated
-    if (!ai->UpdateAIReaction(elapsed, doMinimalReaction, bot->IsTaxiFlying())
+    if (!ai->UpdateAIReaction(0, doMinimalReaction, bot->IsTaxiFlying())
         && !EnterKargathArena(ai) && ai->CanUpdateAIInternal())
     {
         // Update the delay with the spell cast time

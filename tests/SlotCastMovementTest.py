@@ -137,6 +137,8 @@ struct PlayerbotAI {
     void EntryWindow();
 };
 struct BotMem {
+    bool priorityControlsChecked=false,priorityProtectionChecked=false,mechanicPositionChecked=false;
+    struct { bool ownsPosition=false,consumesTick=false,allowsSupport=false; } mechanicPosition;
     bool positionSlotAttempted=false,positionSlotOwned=false,positionSlotConsumed=false;
     bool castThisTick=false,holdThisTick=false,openingHoldThisTick=false,decisionThisTick=false;
     char const* holdIntent=nullptr;uint32 spreadAdjustAt=0,spreadLogAt=0;

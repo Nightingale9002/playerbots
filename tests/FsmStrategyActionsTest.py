@@ -26,6 +26,7 @@ def main():
     for signature in ('static bool IsBossRuleSource(', 'static bool IsStunAction(',
                       'static bool TankCollectionDispelDeferred(',
                       'static bool IsCombatMaintenanceRoot(',
+                      'bool ai::dpsfsm::TickBossStrategyActions(',
                       'bool ai::dpsfsm::TickStrategyActions(',
                       'bool ai::dpsfsm::TickAutonomousReactions(',
                       'bool ai::dpsfsm::detail::TickRegisteredActions('):
@@ -34,6 +35,7 @@ def main():
     reactions = (root / 'playerbot/strategy/ReactionEngine.cpp').read_text(encoding='utf-8-sig')
     for signature in ('void Reaction::SetAction(', 'bool Reaction::Update(',
                       'bool ReactionEngine::IsEventTrigger(', 'void ReactionEngine::ProcessEventTriggers(',
+                      'void ReactionEngine::ObserveEvents(', 'void ReactionEngine::Advance(', 'bool ReactionEngine::PrepareBossPriority(',
                       'bool ReactionEngine::PrepareAutonomous(', 'bool ReactionEngine::ExecuteAutonomous(',
                       'bool ReactionEngine::FindReaction(', 'bool ReactionEngine::CanPreemptMaintainedControl(',
                       'bool ReactionEngine::StartReaction(', 'void ReactionEngine::StopReaction(',

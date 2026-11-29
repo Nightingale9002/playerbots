@@ -561,6 +561,10 @@ namespace
         ObjectGuid bossPullAdmitted;
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
+        bool priorityControlsChecked = false;
+        bool priorityProtectionChecked = false;
+        bool mechanicPositionChecked = false;
+        ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
         bool positionSlotConsumed = false;
@@ -20982,6 +20986,8 @@ namespace ai
     static ai::encounterposition::Result TickPosition(PlayerbotAI*, BotMem*, PositionPhase,
         bool playerPull = false, bool skipSpread = false);
 
+    static ai::encounterposition::Result MechanicPosition(PlayerbotAI*, BotMem*, bool playerPull);
+    static bool TickPriorityProtection(PlayerbotAI*, BotMem*, Player*);
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
 
     static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
@@ -21383,6 +21389,21 @@ namespace ai
         return false;
     }
 
+    static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
+    {
+        if (m->priorityControlsChecked) return false;
+        m->priorityControlsChecked = true;
+        Player* bot = ai->GetBot();
+        auto const plan = malacrass::Current(bot);
+        if (plan.active)
+        {
+            if (TryMalacrassDefense(ai, m)) return true;
+            if (HasPendingEmergencyHeal(ai)) return false;
+            if (TryAssignedControls(ai, m, plan.controls, true)) return true;
+        }
+        return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -21397,19 +21418,17 @@ namespace ai
         if (!bot->IsInCombat())
             return false;
 
+        if (TickPriorityControls(ai, m)) return true;
         auto const malacrassPlan = malacrass::Current(bot);
         if (malacrassPlan.active)
         {
-            if (TryMalacrassDefense(ai, m)) return true;
             // A reachable rescue can preempt assigned CC. Ordinary damage and
             // maintenance buffs cannot consume a due control's cast opportunity.
             if (HasPendingEmergencyHeal(ai)) return false;
-            if (TryAssignedControls(ai, m, malacrassPlan.controls, true)
-                || TryMalacrassPreparation(ai, m)) return true;
+            if (TryMalacrassPreparation(ai, m)) return true;
         }
 
-        if (TryVexallusEnergy(ai, m)
-            || TryDelrissaControls(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
+        if (TryVexallusEnergy(ai, m) || TryWizardOfOzSpells(ai, m)) return true;
 
         // [2026-11-07 站长口径·机制预通道] 控制状态**不在这层一刀切**。
         //   上一版在这里 `STUNNED|FLEEING|CONFUSED|ROOT` 直接 return false，等于把"被恐惧时用
@@ -23852,20 +23871,9 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
-            // After immediate escape, reserve a ready protection totem before
-            // ordinary mechanism prerequisites can consume every update.
-            if (bot->getClass() == CLASS_SHAMAN && bot->IsInCombat())
-            {
-                Snapshot support;
-                support.bot = bot;
-                support.target = bot->GetVictim();
-                uint32 const totemNow = WorldTimer::getMSTime();
-                if (ShTickFearProtection(ai, m, support, totemNow ? totemNow : 1)
-                    || ShTickGroundingProtection(ai, m, support, totemNow ? totemNow : 1)) return true;
-            }
-
-            if (TickEmergencySkills(ai, m, bot))
-                return true;
+            // Reuse the early priority branch when it ran; event-owned frames
+            // retain the same fallback without evaluating emergency skills twice.
+            if (TickPriorityProtection(ai, m, bot)) return true;
 
             // Encounter actions share this FSM decision and skill budget.
             if (janalai::ActiveInstance(bot))
@@ -23874,7 +23882,7 @@ namespace ai
                 if (janalai::TryAreaSlow(ai, adds)) return true;
             }
 
-            auto const mechanic = TickPosition(ai, m, PositionPhase::Mechanic, playerPullMovement);
+            auto const mechanic = MechanicPosition(ai, m, playerPullMovement);
             if (mechanic.consumesTick)
             {
                 m->holdThisTick = true;
@@ -24680,9 +24688,83 @@ namespace ai
         return TickPosition(ai, Mem(ai->GetBot()->GetGUIDLow()), PositionPhase::Urgent).consumesTick;
     }
 
+    static ai::encounterposition::Result MechanicPosition(PlayerbotAI* ai, BotMem* m, bool playerPull)
+    {
+        if (!m->mechanicPositionChecked)
+        {
+            m->mechanicPositionChecked = true;
+            m->mechanicPosition = TickPosition(ai, m, PositionPhase::Mechanic, playerPull);
+        }
+        return m->mechanicPosition;
+    }
+
+    static bool TickPriorityProtection(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (m->priorityProtectionChecked) return false;
+        m->priorityProtectionChecked = true;
+        if (m->spec == Spec::Unknown)
+        {
+            m->spec = DetectSpec(ai);
+            m->specCheckedAt = time(nullptr);
+        }
+        // Keep existing protection and rescue opportunities above Boss upkeep.
+        if (bot->getClass() == CLASS_SHAMAN && bot->IsInCombat())
+        {
+            Snapshot support;
+            support.bot = bot;
+            support.target = bot->GetVictim();
+            uint32 const now = WorldTimer::getMSTime();
+            if (ShTickFearProtection(ai, m, support, now ? now : 1)
+                || ShTickGroundingProtection(ai, m, support, now ? now : 1)) return true;
+        }
+        return TickEmergencySkills(ai, m, bot);
+    }
+
+    bool TickBossStrategy(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap()
+            || bot->IsBeingTeleported() || !bot->IsInCombat() || PlayerPullMovement(ai))
+            return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore
+        {
+            BotMem* mem; bool previous;
+            ~Restore() { mem->insideFsm = previous; }
+        } restore{m, previous};
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
+        if (m->emergencyVanished || m->emergencyFeignSpell) return false;
+        if (TickPriorityProtection(ai, m, bot)) return true;
+        auto const mechanic = MechanicPosition(ai, m, false);
+        if (mechanic.consumesTick)
+        {
+            m->holdThisTick = true;
+            return true;
+        }
+        if ((mechanic.ownsPosition && !mechanic.allowsSupport)
+            || janalai::CollectorRecovering(bot)) return false;
+        // Reuse the reaction movement priority for Boss reaches so a prior ordinary
+        // reaction/formation cannot pin them. An owned mechanic slot still constrains
+        // support movement; tracked hazards and explicit commands remain higher.
+        MotionMaster::MovementScope bossMovement(*bot->GetMotionMaster(),
+            mechanic.ownsPosition ? MovementOwner::Combat : MovementOwner::Reaction);
+        // A due assigned control retains its cast window ahead of common Boss buffs.
+        if (TickPriorityControls(ai, m)) return true;
+        if (HasPendingEmergencyHeal(ai)) return false;
+        if (!TickBossStrategyActions(ai)) return false;
+        m->holdThisTick = true;
+        return true;
+    }
+
     void BeginFrame(PlayerbotAI* ai)
     {
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        m->priorityControlsChecked = false;
+        m->priorityProtectionChecked = false;
+        m->mechanicPositionChecked = false;
+        m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;
         m->positionSlotConsumed = false;

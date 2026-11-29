@@ -6,7 +6,12 @@ namespace ai
 {
     namespace dpsfsm
     {
-        // FSM priority branch over registered encounter rules and restricted support.
+        enum class StrategyActionPhase { Boss, Support, Autonomous };
+
+        // Boss roots have their own priority within the same FSM executor.
+        bool TickBossStrategyActions(PlayerbotAI* ai);
+
+        // Restricted ordinary support follows the Boss priority branch.
         // One real Execute success, including an approved reach prerequisite, consumes
         // the tick. Defaults, ordinary queue entries and continuers are never scheduled.
         bool TickStrategyActions(PlayerbotAI* ai);
@@ -17,7 +22,7 @@ namespace ai
 
         namespace detail
         {
-            bool TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions);
+            bool TickRegisteredActions(PlayerbotAI* ai, StrategyActionPhase phase);
         }
     }
 }

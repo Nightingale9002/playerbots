@@ -78,8 +78,8 @@ def main():
     inner = take('    static bool TickInner(')
     recovery = inner.index('TickJanalaiCollectorRecovery(ai, m, bot)')
     assert 'TickSurvival(ai)' not in inner   # survival runs once in PlayerbotAI::UpdateAI
-    assert inner.index('TickEmergencySkills(ai, m, bot)') < recovery
-    assert inner.index('TickPosition(ai, m, PositionPhase::Mechanic') < recovery
+    assert inner.index('TickPriorityProtection(ai, m, bot)') < recovery
+    assert inner.index('MechanicPosition(ai, m, playerPullMovement)') < recovery
     assert recovery < inner.index('TickTankFsm(ai, m, ts)')
     focus = take('    static bool TryEncounterAddFocus(')
     assert focus.index('KeepJanalaiSeedCast(bot)') < focus.index('m->encounterFocus.Clear()')

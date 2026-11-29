@@ -464,8 +464,9 @@ private:
     std::atomic<uint64> m_admissionEventSeq{0};
 
     friend void ai::dpsfsm::Update(PlayerbotAI*, uint32, bool);
-    friend bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI*, bool);
+    friend bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI*, ai::dpsfsm::StrategyActionPhase);
     friend class ai::ReactionEngine;
+    void ObservePacketEvents();
     bool PrepareDecision(uint32 elapsed, bool minimal);
     void FinishDecision(bool fsmOwned);
 public:    

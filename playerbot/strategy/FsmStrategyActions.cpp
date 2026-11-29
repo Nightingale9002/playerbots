@@ -72,18 +72,24 @@ namespace
     }
 }
 
+bool ai::dpsfsm::TickBossStrategyActions(PlayerbotAI* ai)
+{
+    return detail::TickRegisteredActions(ai, StrategyActionPhase::Boss);
+}
+
 bool ai::dpsfsm::TickStrategyActions(PlayerbotAI* ai)
 {
-    return detail::TickRegisteredActions(ai, false);
+    return detail::TickRegisteredActions(ai, StrategyActionPhase::Support);
 }
 
 bool ai::dpsfsm::TickAutonomousReactions(PlayerbotAI* ai)
 {
-    return detail::TickRegisteredActions(ai, true);
+    return detail::TickRegisteredActions(ai, StrategyActionPhase::Autonomous);
 }
 
-bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousReactions)
+bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPhase phase)
 {
+    bool const autonomousReactions = phase == StrategyActionPhase::Autonomous;
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInWorld() || (!autonomousReactions && !bot->IsAlive()))
         return false;
@@ -126,6 +132,10 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousR
             if (!handlers || !handlers[0])
                 continue;
             const bool bossRule = IsBossRuleSource(node->getStrategySource());
+            // Phase priority is structural, independent of ordinary numeric relevance.
+            // A Boss root is evaluated only here, never retried in the support phase.
+            if (!autonomousReactions && bossRule != (phase == StrategyActionPhase::Boss))
+                continue;
             std::vector<NextAction*> admitted;
             for (int j = 0; handlers[j]; ++j)
             {
@@ -316,6 +326,9 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, bool autonomousR
                 }
             }
             if (!(relevance > 0.0f))
+                return false;
+            if (phase == StrategyActionPhase::Boss && ai->reactionEngine
+                && !ai->reactionEngine->CanPreemptMaintainedControl(action, relevance))
                 return false;
             if (reactions && !candidate.maintenance && !reactions->CanPreemptMaintainedControl(action, relevance))
                 return false;
