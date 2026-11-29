@@ -47,17 +47,18 @@ TESTS = r'''
 int checks=0;
 void check(bool v){++checks;if(!v){std::cerr<<"failed check "<<checks<<"\n";std::exit(1);}}
 struct Fixture {
-    Group group; Player bear,pal,disc,druid,ot;
+    Group group; Player bear,pal,disc,druid,ot; Player dps[5];
     Fixture(){memories.clear();s_healTargets.clear();bear.id=185;bear.tank=true;
         pal.id=1078;pal.cls=CLASS_PALADIN;pal.heal=true;
         disc.id=1036;disc.heal=true;Mem(disc.id)->spec=Spec::Discipline;
         druid.id=844;druid.cls=CLASS_DRUID;druid.heal=true;Mem(druid.id)->spec=Spec::Restoration;
         ot.id=2138;ot.cls=CLASS_PALADIN;ot.tank=true;
-        group.set({&bear,&druid,&disc,&pal,&ot});}
+        for(size_t i=0;i<5;++i)dps[i].id=3000+i;
+        group.set({&bear,&druid,&disc,&pal,&ot,&dps[0],&dps[1],&dps[2],&dps[3],&dps[4]});}
     HealDuty duty(Player&p){return HealDutyFor(&p,Mem(p.id));}
 };
 int main(){
-    {Fixture f;check(f.duty(f.druid).role==2);check(!f.duty(f.druid).tank);
+    {Fixture f;check(f.group.refs.size()==10);check(f.duty(f.druid).role==2);check(!f.duty(f.druid).tank);
       check(f.duty(f.pal).role==0);check(f.duty(f.pal).tank==&f.bear);check(f.duty(f.disc).tank==&f.ot);
       f.group.set({&f.ot,&f.pal,&f.disc,&f.druid,&f.bear});
       check(f.duty(f.druid).role==2);check(f.duty(f.pal).tank==&f.bear);check(f.duty(f.disc).tank==&f.ot);}

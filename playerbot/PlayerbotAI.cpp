@@ -2650,6 +2650,10 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 ai->ResetAIInternalUpdateDelay();
                 return;
             }
+            Unit* previous = bot->GetVictim();
+            bool const addAction = dpsfsm::TickEncounterAddPriority(ai);
+            if (addAction || bot->GetVictim() != previous) ai->ResetAIInternalUpdateDelay();
+            if (addAction) return;
         }
         if (TickUrgentPosition(ai))
         {

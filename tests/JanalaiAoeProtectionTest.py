@@ -167,8 +167,9 @@ def main():
     require('janalai_focus_enforces_current_reachability',
             'if (dragonhawks) { inRangeOnly = true; priorityAdd = 0; }' in focus and
             'if (dragonhawks && !reachable(add)) continue;' in focus)
-    require('janalai_focus_keeps_hatcher_before_loose_then_unslowed',
-            re.search(r'unsigned const hatchPriority = !dragonhawks \|\| janalai::IsHatcher\(add\) \? 0u\s*'
+    require('janalai_focus_hatcher_priority_respects_pack_work',
+            re.search(r'unsigned const hatchPriority = !dragonhawks \? 0u\s*'
+                      r': janalai::IsHatcher\(add\) \? \(packWork \? 4u : 0u\)\s*'
                       r': \(janalai::LooseHatchling\(bot, add\) \? 1u\s*'
                       r': \(!packCaster && janalai::UnslowedHatchling\(add\) \? 2u : 3u\)\);', focus))
     flee_danger = definition(flee_path.read_text(encoding='utf-8'), '    inline bool HasDanger(')

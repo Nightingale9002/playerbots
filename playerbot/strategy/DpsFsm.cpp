@@ -21676,6 +21676,7 @@ namespace ai
         bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
         bool const dragonhawks = jan != nullptr;
         bool const packCaster = dragonhawks && janalai::IsPackCaster(bot);
+        bool const packWork = packCaster && !janalai::Hatchlings(bot).empty();
         bool const melee = IsMeleeSpec(m->spec);
         auto inspect = [&](Unit* add)
         {
@@ -21707,6 +21708,10 @@ namespace ai
                 if (packCaster && !janalai::LooseHatchling(bot, add)
                     && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
             }
+            // Melee must select the released hatcher before its ordinary
+            // approach can chase it. Ground hazards still own movement first.
+            if (dragonhawks && melee && janalai::IsHatcher(add))
+                return bot->IsWithinLOSInMap(add, true);
             if (inRangeOnly && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
             if (aran && melee)
@@ -21737,7 +21742,8 @@ namespace ai
             {
                 auto rank = [&](Unit* add, float distance)
                 {
-                    unsigned const hatchPriority = !dragonhawks || janalai::IsHatcher(add) ? 0u
+                    unsigned const hatchPriority = !dragonhawks ? 0u
+                        : janalai::IsHatcher(add) ? (packWork ? 4u : 0u)
                         : (janalai::LooseHatchling(bot, add) ? 1u
                             : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
                     return std::make_tuple(!reachable(add), hatchPriority, aran ? add->GetHealth() : 0u,
@@ -21837,6 +21843,73 @@ namespace ai
             case CLASS_DRUID: return ground("hurricane");
             default: return false;
         }
+    }
+
+    static bool JanalaiHatcherDuty(Player* bot)
+    {
+        return bot && janalai::ActiveInstance(bot) && !PlayerbotAI::IsTank(bot)
+            && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
+    }
+
+    static bool TryJanalaiHatcherControl(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = bot->GetVictim();
+        if (!JanalaiHatcherDuty(bot) || !janalai::IsHatcher(target)
+            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !janalai::AllowsTarget(bot, target) || !bot->CanAttack(target)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || bot->HasGCD(nullptr) || !bot->IsWithinLOSInMap(target, true)) return false;
+        if (IsMeleeSpec(m->spec))
+        {
+            if (!bot->CanReachWithMeleeAttack(target)) return false;
+        }
+        else
+        {
+            float const range = partypos::RangedRotationRange(bot, 0.0f);
+            if (range <= 0.0f || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) > range)
+                return false;
+        }
+        std::vector<char const*> stuns, slows;
+        switch (bot->getClass())
+        {
+            case CLASS_ROGUE: stuns = {"kidney shot"}; break;
+            case CLASS_PALADIN: stuns = {"hammer of justice"}; break;
+            case CLASS_WARRIOR: stuns = {"concussion blow"}; slows = {"hamstring"}; break;
+            case CLASS_DRUID: stuns = {"maim", "bash"}; break;
+            case CLASS_HUNTER: slows = {"concussive shot", "wing clip"}; break;
+            case CLASS_SHAMAN: slows = {"frost shock"}; break;
+            default: return false;
+        }
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        auto cast = [&](char const* name)
+        {
+            // CastChecked retains native range, power, cooldown, immunity and
+            // party-control admission. A refused control leaves damage available.
+            if (!CastChecked(ai, m, s, name, target, nullptr, true)) return false;
+            sLog.outError("[JANALAI-HATCHER-CONTROL] bot=%s target=%u spell=%s",
+                bot->GetName(), target->GetGUIDLow(), name);
+            return true;
+        };
+        if (!target->IsCrowdControlled())
+            for (char const* name : stuns) if (cast(name)) return true;
+        if (!target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
+            for (char const* name : slows) if (cast(name)) return true;
+        return false;
+    }
+
+    bool TickEncounterAddPriority(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!JanalaiHatcherDuty(bot) || PlayerPullMovement(ai)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        // Retargeting alone does not consume the damage opportunity. The
+        // UpdateAI caller releases its own protected cast/reaction sleep.
+        (void)TryEncounterAddFocus(ai, m);
+        return TryJanalaiHatcherControl(ai, m);
     }
 
     static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -24921,6 +24994,9 @@ namespace ai
         // A due assigned control retains its cast window ahead of common Boss buffs.
         if (TickPriorityControls(ai, m)) return true;
         if (HasPendingEmergencyHeal(ai)) return false;
+        // Unassigned pack DPS must spend this cast opportunity on the released
+        // hatcher. Survival, assigned controls and emergency support ran above.
+        if (JanalaiHatcherDuty(bot) && janalai::IsHatcher(bot->GetVictim())) return false;
         if (!TickBossStrategyActions(ai)) return false;
         m->holdThisTick = true;
         return true;
