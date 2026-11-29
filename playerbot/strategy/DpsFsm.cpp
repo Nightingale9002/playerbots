@@ -731,6 +731,8 @@ namespace
         // [2026-11-01 站长口径] 坦克常驻 HoT/护盾（大地之盾）上一次**真的挂上去**的时刻：
         //   只用来做"最多每 tank_hot_recast_ms 挂一次"的节流，防止读取口径出岔子时把 GCD 全烧在重挂上。
         uint32 healTankHotAt = 0;
+        int healDutyRole = -1;
+        uint32 healDutyTank = 0;
         // The exact form intentionally left for Spirit Bolts Barkskin. Restore
         // it after that cast's native GCD, including an early end of the channel.
         uint32 malacrassBearReturn = 0;
@@ -9820,9 +9822,20 @@ namespace ai
             return TickResult::Acted;
         }
 
+        // Between packs, spend the damage window on the boss. Combat pet setup
+        // and proactive refills wait for the hatchers; an unaffordable filler still
+        // uses the single-target table's health-safe Life Tap.
+        if (janalai::WarlockWork(s.bot) == janalai::WarlockPhase::Boss
+            && s.target && s.target->GetEntry() == NPC_JANALAI)
+        {
+            m->state = State::Maintain;
+            return dotSpec ? TickWarlockDotsMaintain(ai, m, s) : TickWarlockMaintain(ai, m, s);
+        }
+
         // Refill during the rotation instead of waiting until the next filler is
         // unaffordable. Keep both a health reserve and a meaningful mana deficit.
-        if (s.power < float(TP(m, "lifetap_power", 60.0))
+        if (janalai::WarlockWork(s.bot) != janalai::WarlockPhase::Boss
+            && s.power < float(TP(m, "lifetap_power", 60.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
             && TryCastSelf(ai, m, s, "life tap"))
@@ -13711,6 +13724,79 @@ namespace ai
         return nullptr;
     }
 
+    struct HealDuty
+    {
+        int role = 0; // Existing roles: auto, tank, raid, dispel.
+        Player* tank = nullptr;
+    };
+
+    static HealDuty HealDutyFor(Player* bot, BotMem* m)
+    {
+        HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
+        if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup() || duty.role == 2 || duty.role == 3) return duty;
+        {
+            std::lock_guard<std::mutex> lock(s_disabledMutex);
+            if (s_healTargets.count(bot->GetGUIDLow())) return duty;
+        }
+        struct Healer { Player* player; int role; int raidRank; };
+        std::vector<Healer> healers;
+        std::vector<Player*> tanks;
+        auto raidRank = [](Player* p, BotMem* mem)
+        {
+            if (p->getClass() == CLASS_SHAMAN) return 0;
+            if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Holy) return 1;
+            if (p->getClass() == CLASS_DRUID) return 2;
+            if (p->getClass() == CLASS_PRIEST) return 3;
+            return 4;
+        };
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot) || p->HasCharmer()) continue;
+            if (PlayerbotAI::IsTank(p)) tanks.push_back(p);
+            if (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
+            {
+                std::lock_guard<std::mutex> lock(s_disabledMutex);
+                if (s_healTargets.count(p->GetGUIDLow())) return duty;
+            }
+            BotMem* mem = p == bot ? m : Mem(p->GetGUIDLow());
+            int const role = int(TP(mem, "heal_role", 0.0) + 0.5);
+            if (role != 3) healers.push_back({p, role, raidRank(p, mem)});
+        }
+        // Preserve explicit assignments and the existing one/two-healer behavior.
+        // Three healers reserve one raid healer before assigning the other tanks.
+        if (healers.size() < 3) return duty;
+        Player* raid = nullptr;
+        int rank = 100;
+        bool const explicitRaid = std::any_of(healers.begin(), healers.end(),
+            [](Healer const& h) { return h.role == 2; });
+        for (Healer const& h : healers)
+            if ((explicitRaid ? h.role == 2 : h.role == 0)
+                && (!raid || h.raidRank < rank
+                    || (h.raidRank == rank && h.player->GetGUIDLow() < raid->GetGUIDLow())))
+            { raid = h.player; rank = h.raidRank; }
+        if (!raid) return duty;
+        if (raid == bot) { duty.role = 2; return duty; }
+        healers.erase(std::remove_if(healers.begin(), healers.end(),
+            [&](Healer const& h) { return h.player == raid || h.role == 2; }), healers.end());
+        auto tankRank = [](Player* p) { return p->getClass() == CLASS_PALADIN ? 0 : 1; };
+        std::sort(healers.begin(), healers.end(), [&](Healer const& a, Healer const& b)
+        {
+            int const ar = tankRank(a.player), br = tankRank(b.player);
+            return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
+        });
+        std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b)
+        {
+            bool const al = bot->GetGroup()->IsLeader(a->GetObjectGuid());
+            bool const bl = bot->GetGroup()->IsLeader(b->GetObjectGuid());
+            return al != bl ? al : a->GetGUIDLow() < b->GetGUIDLow();
+        });
+        if (!tanks.empty())
+            for (size_t i = 0; i < healers.size(); ++i)
+                if (healers[i].player == bot) { duty.tank = tanks[i % tanks.size()]; break; }
+        return duty;
+    }
+
     static HealCfg const* RescueHealCfgFor(Player* bot, Spec spec)
     {
         if (HealCfg const* cfg = HealCfgFor(bot->getClass(), spec)) return cfg;
@@ -14075,6 +14161,9 @@ namespace ai
         Group* group = bot->GetGroup();
         if (!group)
             return nullptr;
+        if (!assigned)
+            if (Player* tank = HealDutyFor(bot, Mem(bot->GetGUIDLow())).tank)
+                assigned = tank->GetGUIDLow();
 
         Player* firstTank = nullptr;
         Player* firstEngaged = nullptr;
@@ -14345,6 +14434,12 @@ namespace ai
         Player* bot = s.bot;
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
+        HealDuty const duty = HealDutyFor(bot, m);
+        uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
+        if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
+            sLog.outError("[DPSFSM-HEAL-DUTY] healer=%u role=%d tank=%u", bot->GetGUIDLow(), duty.role, dutyTank);
+        m->healDutyRole = duty.role;
+        m->healDutyTank = dutyTank;
 
         std::set<ObjectGuid> ids;
         uint32 tankGuid = 0;
@@ -14468,6 +14563,9 @@ namespace ai
             if (h.tank && !vexallus::AllowsHealing(bot, u)) continue;
             out.push_back(h);
         }
+        if (duty.tank && !tankGuid)
+            std::stable_sort(out.begin(), out.end(), [&](HealTgt const& a, HealTgt const& b)
+                { return a.u == duty.tank && b.u != duty.tank; });
     }
 
     // 落地结算：[DPSFSM-HEAL] 每次治疗落点一条（节流 1 秒）。
@@ -15323,14 +15421,14 @@ namespace ai
     {
         (void)cfg;
         if (!PlayerbotAI::IsHeal(s.bot)) return;
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);
-        if (role == 2 || role == 3) return;
+        HealDuty const duty = HealDutyFor(s.bot, m);
+        if (duty.role == 2 || duty.role == 3) return;
         double const targetPct = HealWithoutHealthThreshold(ai, s.bot)
             ? 100.0 : TP(m, "heal_tank_target", 85.0);
         for (HealTgt& h : patients)
         {
             if (!h.tank) continue;
-            h.priorityTank = h.hpPct < targetPct;
+            h.priorityTank = (!duty.tank || h.u == duty.tank) && h.hpPct < targetPct;
         }
     }
 
@@ -15348,7 +15446,7 @@ namespace ai
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
         double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
         double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);
+        int const role = HealDutyFor(bot, m).role;
 
         // 最危险的目标（救急用）
         float currentPct;
@@ -15862,7 +15960,7 @@ namespace ai
 
         // Collect once. Emergency healing precedes ordinary dispels and upkeep.
         bool const disc = cfg->disc;
-        int const role = int(TP(m, "heal_role", 0.0) + 0.5);    // 0=auto 1=tank 2=raid 3=dispel
+        int const role = HealDutyFor(s.bot, m).role;    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
         HealPrioritizeTanks(ai, m, s, cfg, list);
@@ -21516,6 +21614,22 @@ namespace ai
     //     这一 tick 的技能仍由后面的专精派发按原语义放（单 tick 一发不变）。
     //   · 抢占成功 ⇒ 按新目标重建快照（`BuildSnapshot`），后面的派发直接对新目标出手。
     // ==========================================================================
+    static bool TickJanalaiWarlockRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (janalai::WarlockWork(bot) != janalai::WarlockPhase::Hatcher) return false;
+        // Hatchers belong to their assigned killers. Refill before the pack arrives;
+        // a live hatchling immediately hands control back to the existing seed layer.
+        m->holdThisTick = true;
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        m->wlManaGap = float(bot->GetMaxPower(POWER_MANA)) - float(bot->GetPower(POWER_MANA));
+        if (bot->GetHealthPercent() > float(TP(m, "lifetap_hp", 55.0))
+            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0)))
+            (void)TryCastSelf(ai, m, s, "life tap");
+        return true;
+    }
+
     static bool KeepJanalaiSeedCast(Player* bot)
     {
         if (!bot || bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return false;
@@ -22423,7 +22537,7 @@ namespace ai
             m->state = State::Survival;
             return true;
         }
-        if (Player* warlock = janalai::BombProtectionTarget(bot))
+        if (Player* warlock = janalai::HatchlingProtectionTarget(bot))
             if (EmergencyCast(ai, m, support, "blessing of protection", warlock, true))
             {
                 m->state = State::Survival;
@@ -23940,6 +24054,8 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
+            if ((!mechanic.ownsPosition || mechanic.allowsSupport)
+                && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !janalai::CollectorAwaitingHatchlings(bot) && TryBossMechanicDecision(ai, m))
                 return true;

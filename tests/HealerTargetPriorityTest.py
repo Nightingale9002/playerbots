@@ -111,6 +111,7 @@ struct Spell {
     Spell(Player*, SpellEntry const* e, bool):m_spellInfo(e){}
     bool CanBeInterrupted(){return interruptible;} uint32 GetCastedTime(){return remain;}
 };
+struct PlayerbotAI;
 struct Player:Unit {
     bool healer=true, tank=false, combat=true; int cls=CLASS_PRIEST;
     uint32 mana=10000, maxMana=10000; Spell* slots[2]={nullptr,nullptr}; int interrupts=0;
@@ -123,6 +124,7 @@ struct Player:Unit {
     float GetHealthPercent(){return 100.0f*hp/maxHp;}
     uint32 GetMaxPower(int){return maxMana;} uint32 GetPower(int){return mana;}
     int getClass(){return cls;}
+    PlayerbotAI* GetPlayerbotAI(){return nullptr;} uint32 GetInstanceId(){return 1;}
 };
 struct PlayerbotAI {
     bool issued=false;
@@ -132,7 +134,7 @@ struct PlayerbotAI {
 struct BotMem {
     std::map<std::string,double> params;
     struct Pending { bool active=true, opening=true; } healPending;
-    uint32 healPreemptNoteAt=0, lastCastId=0, spec=0; bool insideFsm=false;
+    uint32 healPreemptNoteAt=0, lastCastId=0, spec=0, nalorakkBop=0; bool insideFsm=false;
     double tankDmgRate=0; State state=Emergency; uint32 castMs=2500;
 };
 struct Snapshot { Player* bot=nullptr; Unit* target=nullptr; bool casting=false; float selfHp=100,power=100; };
@@ -143,6 +145,8 @@ struct HealCfg {
     bool disc=true;
 };
 double TP(BotMem* m,char const* key,double fallback){auto it=m->params.find(key);return it==m->params.end()?fallback:it->second;}
+struct HealDuty {int role=0; Player* tank=nullptr;};
+HealDuty HealDutyFor(Player*, BotMem* m){return {int(TP(m,"heal_role",0.0)+0.5),nullptr};}
 bool gNoThreshold=false, gPause=false, gHazardSafe=true, gCastSuccess=true;
 bool HealWithoutHealthThreshold(PlayerbotAI*,Player*){return gNoThreshold;}
 uint32 CastMsWithMod(PlayerbotAI*,BotMem* m,Snapshot&,char const*,uint32){return m->castMs;}
@@ -172,6 +176,10 @@ void DiscNote(Player*,BotMem*,char const*,HealTgt const*,char const*){}
 void TankSampleTaken(BotMem*,Player*,uint32){}
 bool TankIsBearForm(Player*){return false;}
 namespace vexallus { bool OverloadBoss(Player*){return false;} }
+// Other encounter protection uses an explicit inactive-world fixture here.
+namespace nalorakk { template<class... Args> bool TryProtection(Args&&...){return false;} }
+namespace janalai { Player* HatchlingProtectionTarget(Player*){return nullptr;} }
+bool PalBeginBossRecovery(PlayerbotAI*,BotMem*,Snapshot&,Unit*){return false;}
 bool TickEmergencySkills(PlayerbotAI*,BotMem*,Player*,bool){return false;}
 HealCfg gCfg;
 HealCfg const* RescueHealCfgFor(Player*,uint32){return &gCfg;}

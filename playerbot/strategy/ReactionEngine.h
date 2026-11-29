@@ -43,6 +43,7 @@ namespace ai
         bool IsReacting() const { return ongoingReaction.IsValid(); }
         bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
         void SetReactionDuration(const Action* action);
+        bool CancelReaction(char const* actionName);
         const Reaction* GetReaction() const;
         static bool IsEventTrigger(const Trigger* trigger);
 

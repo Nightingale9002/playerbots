@@ -44,15 +44,18 @@ def main():
         definitions[marker.strip()] = {'sha256': sha256(body), 'bytes': len(body.encode())}
         return body
 
-    tactic_code = '\n\n'.join(definition(tactics, marker) for marker in (
+    phase_enum = re.search(r'    enum class WarlockPhase \{[^\n]+', tactics).group(0)
+    tactic_code = 'constexpr uint32 HatcherRight = 23818, HatcherLeft = 24504;\n' + phase_enum + '\n' + '\n\n'.join(definition(tactics, marker) for marker in (
+        '    inline bool IsHatcher(',
         '    inline instance_zulaman* ActiveInstance(',
         '    inline bool Center(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
+        '    inline WarlockPhase WarlockWork(',
         '    inline bool PickupPoint(',
         '    inline bool UnslowedHatchling(',
         '    inline bool HeldBy(',
         '    inline bool DamageTargetCollected(',
-        '    inline Player* BombProtectionTarget(',
+        '    inline Player* HatchlingProtectionTarget(',
     ))
     damage_code = '\n\n'.join(definition(dps, marker) for marker in (
         '    static bool JanalaiDamageReady(',
@@ -145,7 +148,7 @@ def main():
             selector.index('best = center;'))
     survival = definition(dps, '    static bool TickSurvivalInstants(')
     require('protection_uses_survival_emergency_cast', re.search(
-        r'if\s*\(Player\* warlock = janalai::BombProtectionTarget\(bot\)\)\s*'
+        r'if\s*\(Player\* warlock = janalai::HatchlingProtectionTarget\(bot\)\)\s*'
         r'if\s*\(EmergencyCast\(ai, m, support, "blessing of protection", warlock, true\)\)', survival))
     require('protection_has_survival_state_and_log', 'm->state = State::Survival;' in survival and
             '[JANALAI-PROTECTION]' in survival)

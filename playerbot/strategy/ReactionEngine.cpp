@@ -469,6 +469,22 @@ void ReactionEngine::SetReactionDuration(const Action* action)
     }
 }
 
+bool ReactionEngine::CancelReaction(char const* actionName)
+{
+    bool cancelled = false;
+    if (Action* action = ongoingReaction.GetAction(); action && action->getName() == actionName)
+    {
+        StopReaction();
+        cancelled = true;
+    }
+    if (Action* action = incomingReaction.GetAction(); action && action->getName() == actionName)
+    {
+        incomingReaction.Reset();
+        cancelled = true;
+    }
+    return cancelled;
+}
+
 void ReactionEngine::Reset()
 {
     ongoingReaction.Reset();

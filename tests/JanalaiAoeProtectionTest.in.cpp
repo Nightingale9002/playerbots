@@ -233,6 +233,8 @@ struct Fixture
         sSpellTemplate.present=true; sSpellTemplate.spell.Id=10;
         sSpellRadiusStore.radius=8; PlayerbotAI::records=0;
         sSpellMgr.present=true;
+        for (Creature* c : {&boss,&add,&add2,&bomb})
+        { c->x=sSpellMgr.point.target_X; c->y=sSpellMgr.point.target_Y; c->z=sSpellMgr.point.target_Z; }
     }
     void waitingBomb()
     { boss.auras.clear(); map.store.creatures.emplace(bomb.guid,&bomb); }
@@ -257,14 +259,14 @@ template<class Change>
 void reject(std::string const& name, Change change)
 {
     Fixture f; change(f);
-    check(name, ai::janalai::BombProtectionTarget(&f.caster) == nullptr);
+    check(name, ai::janalai::HatchlingProtectionTarget(&f.caster) == nullptr);
 }
 
 int main()
 {
     using ai::dpsfsm::JanalaiDamageReady;
     using ai::dpsfsm::JanalaiSeedPreferred;
-    using ai::janalai::BombProtectionTarget;
+    using ai::janalai::HatchlingProtectionTarget;
     namespace policy=ai::targetpolicy;
     for (unsigned storage=0; storage<=31; ++storage)
     {
@@ -332,11 +334,28 @@ int main()
     }
     {
         Fixture f;
-        check("channel_aura_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("channel_aura_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.waitingBomb();
-        check("post_channel_live_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("post_channel_live_bomb_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.bomb.combat=false;
-        check("post_throw_waiting_bomb_protection",BombProtectionTarget(&f.caster)==&f.low);
+        check("post_throw_waiting_bomb_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+    }
+    {
+        using ai::janalai::WarlockWork; using ai::janalai::WarlockPhase;
+        Fixture f;
+        check("warlock_phase_other_class",WarlockWork(&f.caster)==WarlockPhase::None);
+        f.caster.classId=CLASS_WARLOCK; f.add.alive=false;
+        check("warlock_boss_window_without_adds",WarlockWork(&f.caster)==WarlockPhase::Boss);
+        f.add.alive=true; f.add.entry=23818;
+        check("warlock_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
+        f.add.entry=24504;
+        check("warlock_left_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
+        f.add.entry=23598;
+        check("warlock_hatchlings_override_refill",WarlockWork(&f.caster)==WarlockPhase::Hatchlings);
+        f.add2.entry=23818; f.map.store.creatures.emplace(f.add2.guid,&f.add2);
+        check("warlock_mixed_wave_keeps_aoe",WarlockWork(&f.caster)==WarlockPhase::Hatchlings);
+        f.instance.state=0;
+        check("warlock_no_encounter_no_phase",WarlockWork(&f.caster)==WarlockPhase::None);
     }
     reject("reject_non_paladin",[](Fixture& f){f.caster.classId=CLASS_MAGE;});
     reject("reject_wrong_map",[](Fixture& f){f.map.id=1;});
@@ -349,18 +368,24 @@ int main()
     reject("reject_missing_boss",[](Fixture& f){f.instance.boss=nullptr;});
     reject("reject_dead_boss",[](Fixture& f){f.boss.alive=false;});
     reject("reject_boss_out_of_combat",[](Fixture& f){f.boss.combat=false;});
-    reject("reject_no_bomb_phase",[](Fixture& f){f.boss.auras.clear();});
-    reject("reject_old_unlit_bomb",[](Fixture& f){f.waitingBomb();f.bomb.auras.clear();});
-    reject("reject_dead_bomb",[](Fixture& f){f.waitingBomb();f.bomb.alive=false;});
-    reject("reject_wrong_bomb_entry",[](Fixture& f){f.waitingBomb();f.bomb.entry=23921;});
+    {
+        Fixture f; f.boss.auras.clear();
+        check("protect_without_bomb_phase",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.waitingBomb(); f.bomb.auras.clear();
+        check("unlit_bomb_does_not_block_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.bomb.alive=false;
+        check("dead_bomb_does_not_block_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+        f.bomb.entry=23921;
+        check("bomb_entry_does_not_gate_protection",HatchlingProtectionTarget(&f.caster)==&f.low);
+    }
     reject("reject_no_adds",[](Fixture& f){f.map.store.creatures.erase(f.add.guid);});
     reject("reject_null_store_entry",[](Fixture& f){f.map.store.creatures[f.add.guid]=nullptr;});
     reject("reject_non_hatchling",[](Fixture& f){f.add.entry=999;});
     reject("reject_dead_hatchling",[](Fixture& f){f.add.alive=false;});
     reject("reject_idle_hatchling",[](Fixture& f){f.add.combat=false;});
     reject("reject_friendly_hatchling",[](Fixture& f){f.add.hostile=false;});
-    reject("reject_hatchling_at_range_boundary",[](Fixture& f){f.add.distance=55;});
-    reject("reject_hatchling_beyond_range",[](Fixture& f){f.add.distance=60;});
+    reject("reject_hatchling_at_range_boundary",[](Fixture& f){f.add.x=sSpellMgr.point.target_X+60;});
+    reject("reject_hatchling_beyond_range",[](Fixture& f){f.add.x=sSpellMgr.point.target_X+60.01f;});
     reject("reject_no_actual_victim",[](Fixture& f){f.add.victim=nullptr;});
     reject("reject_creature_victim",[](Fixture& f){f.add.victim=&f.boss;});
     reject("reject_non_warlock_victim",[](Fixture& f){f.low.classId=CLASS_MAGE;});
@@ -373,16 +398,16 @@ int main()
     reject("reject_physical_immunity",[](Fixture& f){f.low.physicalImmune=true;});
     {
         Fixture f;
-        f.add.distance=54.99f;
-        check("inside_hatchling_range",BombProtectionTarget(&f.caster)==&f.low);
+        f.add.x=sSpellMgr.point.target_X+59.99f;
+        check("inside_hatchling_range",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.map.store.creatures.emplace(f.add2.guid,&f.add2);
-        check("two_warlocks_choose_lower_guid",BombProtectionTarget(&f.caster)==&f.low);
+        check("two_warlocks_choose_lower_guid",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.map.store.creatures[2]=&f.add2; f.map.store.creatures[3]=&f.add;
-        check("two_warlocks_independent_of_scan_order",BombProtectionTarget(&f.caster)==&f.low);
+        check("two_warlocks_independent_of_scan_order",HatchlingProtectionTarget(&f.caster)==&f.low);
         f.low.auras.insert(25771);
-        check("skip_ineligible_lower_guid",BombProtectionTarget(&f.caster)==&f.high);
+        check("skip_ineligible_lower_guid",HatchlingProtectionTarget(&f.caster)==&f.high);
         f.low.auras.clear(); f.add.victim=&f.high;
-        check("uses_actual_victim_not_group_membership",BombProtectionTarget(&f.caster)==&f.high);
+        check("uses_actual_victim_not_group_membership",HatchlingProtectionTarget(&f.caster)==&f.high);
     }
     {
         Fixture f; f.mage();

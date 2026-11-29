@@ -255,6 +255,19 @@ namespace ai::janalai
             && ActiveInstance(bot) && AssignTanks(bot).adds == bot;
     }
 
+    enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
+
+    inline WarlockPhase WarlockWork(Player* bot)
+    {
+        if (bot->getClass() != CLASS_WARLOCK || !ActiveInstance(bot)) return WarlockPhase::None;
+        if (!Hatchlings(bot).empty()) return WarlockPhase::Hatchlings;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            if (Creature* hatcher = it->second; hatcher && IsHatcher(hatcher)
+                && hatcher->IsInWorld() && hatcher->IsAlive()) return WarlockPhase::Hatcher;
+        return WarlockPhase::Boss;
+    }
+
     inline bool CollectorRecovering(Player* bot)
     {
         if (!CollectorAwaitingHatchlings(bot)) return false;
@@ -327,25 +340,14 @@ namespace ai::janalai
         return collector && static_cast<Creature*>(target)->getThreatManager().getThreat(collector) > 0.0f;
     }
 
-    inline Player* BombProtectionTarget(Player* bot)
+    inline Player* HatchlingProtectionTarget(Player* bot)
     {
         if (bot->getClass() != CLASS_PALADIN) return nullptr;
         auto* instance = ActiveInstance(bot);
         if (!instance) return nullptr;
         Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
         if (!boss || !boss->IsAlive() || !boss->IsInCombat()) return nullptr;
-        bool bombs = boss->HasAura(42621);
-        if (!bombs)
-        {
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            {
-                Creature* bomb = it->second;
-                if (bomb && bomb->GetEntry() == 23920 && bomb->IsAlive() && bomb->HasAura(42629))
-                { bombs = true; break; }
-            }
-        }
-        if (!bombs) return nullptr;
+        // An actual hatchling victim needs protection in every encounter phase.
         Player* target = nullptr;
         for (Creature* add : Hatchlings(bot))
         {
