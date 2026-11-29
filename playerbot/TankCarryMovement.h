@@ -131,16 +131,10 @@ namespace ai::tankcarry
         // target this tank. Automatic positioning keeps the full threat lead.
         if (!ThreatSecured(bot, carried, requireThreatLead)) return false;
 
-        float const length = PathLength(checkedPath);
-        if (!std::isfinite(length) || length <= 0.01f || length > MaxStep + 0.001f) return false;
-        // Launch replaces spline point zero by its real position; reject a stale checked prefix.
+        // The core replaces spline point zero with the mover's actual position.
+        // A navmesh height projection is not a reason to reject the move; callers
+        // already shorten the route and the core handles its collision.
         if (!bot->movespline->Finalized()) bot->UpdateSplinePosition();
-        Point const origin{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-        Point const checkedOrigin{checkedPath.front().x, checkedPath.front().y, checkedPath.front().z};
-        if (Distance(origin, checkedOrigin) > 0.1f) return false;
-        Point const firstEnd{checkedPath[1].x, checkedPath[1].y, checkedPath[1].z};
-        float const actualLength = length - Distance(checkedPath[0], checkedPath[1]) + Distance(origin, firstEnd);
-        if (actualLength > MaxStep + 0.001f) return false;
 
         Movement::PointsArray route;
         std::vector<Point> path, threats;

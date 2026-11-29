@@ -247,6 +247,25 @@ int main()
             "ordinary carry keeps its selected facing and run mode");
         check(Movement::velocity==bot.GetSpeed(MOVE_RUN_BACK),"a backward carry leg retains the selected backpedal speed");
     }
+    {
+        reset();old.x=100;
+        bot.x=118.073f;bot.y=974.776f;bot.z=29.756f;
+        std::vector<ai::pullback::Point> const projected{
+            {118.07299805f,974.77600098f,29.87170029f},
+            {119.5f,978.5f,30.0f}};
+        ai::tankcarry::State carry;
+        check(ai::tankcarry::Launch(&bot,projected,nullptr,MovementOwner::ManualPull,carry,0),
+            "navmesh start 0.116 yards above the mover is handed to the core");
+        check(Movement::launches==1&&Movement::route.size()==projected.size(),
+            "projected start does not silently prevent spline dispatch");
+    }
+    {
+        reset();old.x=100;bot.z=-0.099f;
+        std::vector<ai::pullback::Point> const projected{{0,0,0},{3,0,4}};
+        ai::tankcarry::State carry;
+        check(ai::tankcarry::Launch(&bot,projected,nullptr,MovementOwner::ManualPull,carry,0),
+            "replacing the projected start may extend a five-yard prefix without rejecting movement");
+    }
     reset();check(start()&&bot.victim==&old&&ai::dungeonroute::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
     check(!Movement::playerMovement,"combat carry keeps the complete monster spline protocol");
