@@ -7,6 +7,8 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path)
+parser.add_argument('--stale-target-negative-control', action='store_true',
+                    help='Restore the cached target access to verify the lifetime regression fails.')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='interrupt-control-'))
@@ -68,7 +70,8 @@ struct SpellEntry {uint32 Id=0,Mechanic=0;int Effect[3]={},EffectMechanic[3]={},
  uint32 castTime=0,RecoveryTime=0,CategoryRecoveryTime=0,Category=0,StartRecoveryCategory=133,StartRecoveryTime=1500;float range=30;};
 struct Spell {Unit* actor=nullptr;SpellEntry const* m_spellInfo=nullptr;uint32 remaining=500;int state=SPELL_STATE_CASTING;
  bool m_ignoreGCD=false,m_IsTriggeredSpell=false;
- struct Targets {Unit* target=nullptr;void setUnitTarget(Unit* u){target=u;}ObjectGuid getUnitTargetGuid();Unit* getUnitTarget(){return target;}}m_targets;
+ struct Targets {Unit* target=nullptr;ObjectGuid guid;void setUnitTarget(Unit* u);
+  ObjectGuid getUnitTargetGuid(){return guid;}Unit* getUnitTarget(){return target;}}m_targets;
  Spell(SpellEntry const* info,uint32 ms):m_spellInfo(info),remaining(ms){}
  Spell(Unit* actor,SpellEntry const* info,bool):actor(actor),m_spellInfo(info){}
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}
@@ -103,7 +106,7 @@ struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  bool IsImmuneToSpell(SpellEntry const* info,bool,uint8 mask,Unit*){return immuneSpells.count(info->Id)||(immuneMask&mask)==mask;}
  bool IsImmuneToSpellEffect(SpellEntry const* info,int i,bool){return immuneSpells.count(info->Id)||(immuneMask&(1<<i))!=0;}
 };
-ObjectGuid Spell::Targets::getUnitTargetGuid(){return target?target->GetObjectGuid():ObjectGuid{};}
+void Spell::Targets::setUnitTarget(Unit* u){target=u;guid=u?u->GetObjectGuid():ObjectGuid{};}
 struct Pet:Unit {};
 struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;Player* getSource(){return player;}GroupReference* next(){return following;}};
 struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
@@ -209,7 +212,7 @@ production += '\nnamespace encountertactics {\n' + '\n'.join(
 # substitute for timing. This catches preparation being blocked after CheckCast.
 admission = read('playerbot/TargetCastAdmission.h')
 timing_start = admission.index('        bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;')
-timing_end = admission.index('        if (direct && partycontrol::Pending(', timing_start)
+timing_end = admission.index('        if (direct)\n', timing_start)
 boss_timing_start = admission.index('            bool const allowed = encountertactics::InterruptAllowed(target)')
 boss_timing_end = admission.index(';', boss_timing_start) + 1
 production += '\nnamespace ai { namespace targetadmission {\n' + r'''
@@ -227,6 +230,10 @@ production += '\n' + block(read('playerbot/PlayerbotAI.cpp'),
     'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)')
 target = read('playerbot/strategy/values/TargetValue.cpp')
 start = target.index('namespace ai { namespace interrupts {')
+if args.stale_target_negative_control:
+    lookup = 'Unit* target = caster->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());'
+    assert target.count(lookup) == 1, 'The negative control must replace exactly one target lookup.'
+    target = target.replace(lookup, 'Unit* target = cast->m_targets.getUnitTarget();', 1)
 production += '\n' + target[start:]
 production += '\nnamespace interrupts=ai::interrupts;\nnamespace partycontrol=ai::partycontrol;\n' + block(
     read('playerbot/strategy/DpsFsm.cpp'), '    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m)\n    {')
@@ -556,6 +563,26 @@ int main(){
  using ai::interrupts::AllowsSpellUse;
  SpellEntry damageInfo;damageInfo.Id=9100;damageInfo.Effect[0]=SPELL_EFFECT_DAMAGE;
  Spell damageCast{&damageInfo,1800};damageCast.m_targets.setUnitTarget(&low);
+ reset();mage.casts[0]=&damageCast;
+ worldMap.units.erase(low.guid);
+ check(!CanYieldDamageCast(&mage),"removed target is rejected even while the cached object remains alive");
+ worldMap.units[low.guid]=&low;
+ damageCast.m_targets.target=nullptr;
+ check(CanYieldDamageCast(&mage),"current map target remains usable when the spell cache has no pointer");
+ {
+  auto removed=std::make_unique<Unit>();removed->guid=777;
+  worldMap.units[removed->guid]=removed.get();damageCast.m_targets.setUnitTarget(removed.get());
+  worldMap.units.erase(removed->guid);removed.reset();
+  check(!CanYieldDamageCast(&mage),"destroyed cached damage target is rejected without reading freed memory");
+  mage.casts[0]=nullptr;mage.casts[1]=&damageCast;damageCast.state=SPELL_STATE_CHANNELING;
+  check(!CanYieldDamageCast(&mage),"destroyed cached channel target is rejected without reading freed memory");
+  Unit replacement;replacement.guid=777;replacement.hostile=false;worldMap.units[777]=&replacement;
+  check(!CanYieldDamageCast(&mage),"current target hostility takes precedence over a destroyed cached target");
+  replacement.hostile=true;
+  check(CanYieldDamageCast(&mage),"current map replacement is resolved without touching the destroyed cache");
+  worldMap.units.erase(777);
+ }
+ damageCast.state=SPELL_STATE_CASTING;damageCast.m_targets.setUnitTarget(&low);
  reset();nearby={&healer};healer.healing=true;mage.casts[0]=&damageCast;
  auto const beforeProbeCasts=bottrace::casts;auto const beforeProbeRecords=PlayerbotAI::recorded;
  auto yielding=Select(&ma);

@@ -486,7 +486,8 @@ namespace ai { namespace interrupts {
             Spell* cast = caster->GetCurrentSpell(type);
             if (!cast || cast->getState() == SPELL_STATE_FINISHED || cast->getState() == SPELL_STATE_TRAVELING) continue;
             SpellEntry const* info = cast->m_spellInfo;
-            Unit* target = cast->m_targets.getUnitTarget();
+            // The spell's cached pointer can outlive a removed target between updates.
+            Unit* target = caster->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());
             if (!info || !target || !caster->CanAttack(target) || cast->m_IsTriggeredSpell
                 || GetAllSpellMechanicMask(info) || !IsSpellEffectsDamage(*info)) return false;
             bool damage = false;
