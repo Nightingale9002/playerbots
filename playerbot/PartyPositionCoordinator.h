@@ -218,64 +218,31 @@ namespace partypos
         return sqrtf(dx * dx + dy * dy);
     }
 
-    // ---- 场地几何（站位决策层直接用，不靠动作层猜）-------------------------------
-    //   ① 站位默认限定与 BOSS 同层；接近目标不以端点总高差代替路径可达性。
-    //   ② 不在实心几何里：同一高度四面 2 码短射线全被挡 ⇒ 判定在墙/模型内部，拒绝；
-    //   ③ 墙边检测：某方向 3 码内被挡 ⇒ 该方向有墙（贴墙防击飞用）。
-    inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ, bool requireSameLevel = true)
+    // Resolve candidate ground height; core navmesh and collision decide walking.
+    // WallAt below remains a tactical query for standing against a wall.
+    inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ, bool = true)
     {
         if (!map || !MaNGOS::IsValidMapCoord(x, y, bz))
             return false;
 
         float ground = map->GetHeight(x, y, bz, true);
-        if (!std::isfinite(ground) || ground <= INVALID_HEIGHT
-            || (requireSameLevel && fabsf(ground - bz) > 3.0f))
-            return false;
-
-        float zProbe = ground + 0.5f;
-        int blocked = 0;
-        static float const dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-        for (int i = 0; i < 4; ++i)
-            if (!map->IsInLineOfSight(x, y, zProbe, x + dirs[i][0] * 2.0f, y + dirs[i][1] * 2.0f, zProbe, false))
-                ++blocked;
-        if (blocked >= 4)
+        if (!std::isfinite(ground) || ground <= INVALID_HEIGHT)
             return false;
 
         outZ = ground;
         return true;
     }
 
-    // 行走可达性近似：沿直线每 2 码采样，逐段检查"地形高度连续 + vmap 无遮挡"
-    //   （全用服务端地形/vmap 数据；直线不可走 ⇒ 不把这个槽位下发，避免穿墙/跳崖）
+    // Candidate reachability uses the core navmesh, including routes around
+    // walls and stairs. Physical collision is handled when the spline runs.
     inline bool PathLooksWalkable(Map* map, float x1, float y1, float z1, float x2, float y2, float z2,
-        bool requireSameLevel = true)
+        bool = true)
     {
-        if (!map || (requireSameLevel && fabsf(z2 - z1) > 3.0f)) return false;
-        float dist = Dist2d(x1, y1, x2, y2);
-        if (dist < 1.0f)
-            return fabsf(map->GetHeight(x2, y2, z1, true) - z2) <= 0.75f;
-
-        int steps = (int)(dist / 2.0f) + 1;
-        if (steps > 24)
-            steps = 24;
-
-        float prevX = x1, prevY = y1, prevZ = z1;
-        for (int i = 1; i <= steps; ++i)
-        {
-            float t = float(i) / float(steps);
-            float x = x1 + (x2 - x1) * t;
-            float y = y1 + (y2 - y1) * t;
-
-            float ground = map->GetHeight(x, y, prevZ, true);
-            if (fabsf(ground - prevZ) > 1.5f)
-                return false;                                   // 台阶/悬崖
-
-            if (!map->IsInLineOfSight(prevX, prevY, prevZ + 1.0f, x, y, ground + 1.0f, false))
-                return false;                                   // 中间有墙/模型挡住
-
-            prevX = x; prevY = y; prevZ = ground;
-        }
-        return true;
+        if (!map) return false;
+        PathFinder finder(map->GetId(), map->GetInstanceId());
+        return finder.calculate(G3D::Vector3(x1, y1, z1), G3D::Vector3(x2, y2, z2))
+            && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT))
+            && finder.getPath().size() >= 2;
     }
 
     inline bool WallAt(Map* map, float x, float y, float z, float dx, float dy)

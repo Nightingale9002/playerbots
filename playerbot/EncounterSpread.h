@@ -110,48 +110,24 @@ namespace ai { namespace spread {
         Unit* enemy=bot->GetMap()->GetCreature(boss);
         return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy);
     }
-    inline bool ClearBody(Map* map,Point const& p)
-    {
-        float const radius=p.footprint+0.3f;
-        for (int i=0;i<16;++i)
-        {
-            float const a=2*Pi*i/16;
-            float const x=p.x+radius*std::cos(a),y=p.y+radius*std::sin(a);
-            float const ground=map->GetHeight(x,y,p.z+1,true);
-            if (std::fabs(ground-p.z)>0.75f) return false;
-            for(float height:{0.3f,1.2f})
-                if (!map->IsInLineOfSight(p.x,p.y,p.z+height,x,y,p.z+height,false)) return false;
-        }
-        return true;
-    }
     enum class RouteEnd { Exact, Advance };
 
     inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,
-        char const** failure=nullptr, RouteEnd end=RouteEnd::Exact)
+        char const** failure=nullptr, RouteEnd = RouteEnd::Exact)
     {
-        bool const advance = end == RouteEnd::Advance;
         PathFinder finder(member);
-        if (!finder.calculate(p.x,p.y,p.z) || (finder.getPathType() & PATHFIND_NOPATH)
-            || (!advance && (finder.getPathType() & PATHFIND_INCOMPLETE)))
+        // Let the core supply the reachable endpoint, including partial paths.
+        // Failed-path shortcuts are not navmesh routes.
+        if (!finder.calculate(p.x,p.y,p.z)
+            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)))
         {
-            if (failure) *failure = "nav-incomplete";
+            if (failure) *failure = "navmesh";
             return false;
         }
         path=finder.getPath();
         if(path.size()<2){if(failure)*failure="nav-short";return false;}
         auto const delta=path.back()-G3D::Vector3(p.x,p.y,p.z);
         float const errorSq=delta.squaredLength();
-        if (advance)
-        {
-            float const before = std::hypot(member->GetPositionX() - p.x, member->GetPositionY() - p.y);
-            float const after = std::hypot(delta.x, delta.y);
-            if (before - after < 0.25f)
-            {
-                if (failure) *failure = "nav-no-progress";
-                return false;
-            }
-        }
-        else if(errorSq>tolerance*tolerance){if(failure)*failure="nav-projection";return false;}
         if(errorSq>0.0625f && std::getenv("BOT_KARA_AUDIT"))
         {
             static std::map<uint32,unsigned> samples;
@@ -159,6 +135,8 @@ namespace ai { namespace spread {
                 member->GetGUIDLow(),delta.x,delta.y,delta.z,std::sqrt(errorSq),tolerance);
         }
         if(!castavoid::RemainingPathSafe(member,path,failure)) return false;
+        if(!partypos::SafeFromHazards(member,path.back().x,path.back().y))
+        {if(failure)*failure="hazard-endpoint";return false;}
         cost=0;
         for(std::size_t i=1;i<path.size();++i)cost+=(path[i]-path[i-1]).length();
         return true;
@@ -187,9 +165,8 @@ namespace ai { namespace spread {
     // Endpoint geometry, personal spell reach, and healer coverage are hard filters.
     // Returns 0 when accepted, otherwise the index of the filter that rejected the
     // point so candidate generation can be diagnosed instead of guessed at.
-    // worldValidated skips the map checks a shared ground-packing pool already
-    // proved for this exact point (terrain height, body clearance, centre LOS and
-    // hazards); role radial/shape, spell reach and healer coverage always run.
+    // worldValidated skips ground-height and hazard checks already performed by
+    // the shared packing pool; role, spell reach and healer coverage still run.
     inline unsigned Endpoint(Player* member,Unit* boss,Point& p,Profile const& profile,std::vector<Player*> const& patients,bool worldValidated=false)
     {
         Map* map=member->GetMap();
@@ -199,8 +176,6 @@ namespace ai { namespace spread {
         {
             float const referenceZ=profile.layout.liveMelee?profile.center.z:member->GetPositionZ();
             if(!partypos::TerrainOK(map,referenceZ,p.x,p.y,p.z)) return 1;
-            if(!ClearBody(map,p)) return 3;
-            if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,profile.center.x,profile.center.y,profile.center.z+1.5f,false)) return 4;
             if(!partypos::SafeFromHazards(member,p.x,p.y)) return 5;
         }
         uint8 const role=partypos::RoleOf(member,boss);
@@ -370,8 +345,7 @@ namespace ai { namespace spread {
         Map* map=bot->GetMap();
         Point const center=profile.center;
         Rule const& rule=profile.geometry;
-        // Body clearance is proved once with the largest movable footprint, so a
-        // smaller member disk at the same slot is already covered.
+        // Use the largest movable footprint when packing the shared slots.
         float footprint=0;
         for(Player* member:movable)footprint=std::max(footprint,member->GetObjectBoundingRadius());
         LatticeConfig cfg;
@@ -394,7 +368,6 @@ namespace ai { namespace spread {
             if(!partypos::TerrainOK(map,center.z,p.x,p.y,ground)){++audit.terrain;return false;}
             p.z=ground;
             if(!InRange(p,center,rule)){++audit.radius;return false;}
-            if(!ClearBody(map,p)){++audit.body;return false;}
             // Ranged slots must see the boss where it actually stands: the tank
             // pulls it onto the fight point, so the live position is the target.
             if(!map->IsInLineOfSight(p.x,p.y,p.z+1.5f,boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()+1.5f,false))
@@ -952,7 +925,6 @@ namespace ai { namespace spread {
                 if(!partypos::TerrainOK(bot->GetMap(),plan.anchor.z,p.x,p.y,ground))return false;
                 p.z=ground;
                 p.footprint=bot->GetObjectBoundingRadius();
-                if(!ClearBody(bot->GetMap(),p))return false;
                 if(!partypos::SafeFromHazards(bot,p.x,p.y))return false;
                 if(mustSeeBoss && !bot->GetMap()->IsInLineOfSight(p.x,p.y,p.z+1.5f,
                     boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()+1.5f,false))return false;
@@ -1414,7 +1386,7 @@ namespace ai { namespace spread {
             if(admitted)
             {
                 destination.z=ground;
-                admitted=ClearBody(bot->GetMap(),destination) && partypos::SafeFromHazards(bot,destination.x,destination.y);
+                admitted=partypos::SafeFromHazards(bot,destination.x,destination.y);
             }
             {
                 std::lock_guard<std::mutex> lock(team->mutex);

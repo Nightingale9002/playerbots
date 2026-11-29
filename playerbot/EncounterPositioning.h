@@ -346,9 +346,10 @@ namespace ai
                 else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end)) return false;
                 if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
                 if (!janalai::FirewallPathSafe(bot, path)) return reject("janalai-firewall-route");
-                G3D::Vector3 const destination = end == ai::spread::RouteEnd::Advance
-                    ? path.back() : G3D::Vector3(goal.x, goal.y, goal.z);
-                if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
+                G3D::Vector3 const destination = path.back();
+                std::vector<ai::pullback::Point> checkedPath;
+                for (auto const& point : path) checkedPath.push_back({point.x, point.y, point.z});
+                if (!ai::pullback::PathAllowed(bot, checkedPath))
                     return reject("pullback");
                 if (!bot->GetMotionMaster()->CanChangeMovement()) return reject("movement-owner");
                 if (end == ai::spread::RouteEnd::Advance && !bot->movespline->Finalized()
@@ -1256,18 +1257,14 @@ namespace ai
                     && WorldTimer::getMSTimeDiff(charge.started, WorldTimer::getMSTime()) <= charge.duration + 1000;
             }
 
-            inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out,
-                bool requireLos = true)
+            inline bool ZulAmanGround(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out)
             {
                 if ((boss->GetEntry() == NPC_AKILZON && x < 336.259f)
                     || (boss->GetEntry() == NPC_NALORAKK && y > 1378.009f)
                     || (boss->GetEntry() == NPC_JANALAI && !janalai::FirewallPointSafe(bot, x, y))
                     || (boss->GetEntry() == NPC_HALAZZI && (x < 307.0f || y < 1055.0f)))
                     return false;
-                float const floor = z;
                 bot->UpdateGroundPositionZ(x, y, z);
-                if (std::abs(z - floor) > 3.0f || (requireLos && !bot->IsWithinLOS(x, y, z)))
-                    return false;
                 out.guid = bot->GetGUIDLow();
                 out.role = partypos::RoleOf(bot, boss);
                 out.x = x;
@@ -1448,11 +1445,7 @@ namespace ai
                 {
                     float x, y, z;
                     if (!malacrass::Position(bot, x, y, z)) return false;
-                    // Preparation can reach the room around a wall. Resolve the
-                    // destination floor independently of the boss spawn height;
-                    // native movement still validates the complete route.
-                    bot->UpdateGroundPositionZ(x, y, z);
-                    return ZulAmanGround(bot, boss, x, y, z, out, boss->IsInCombat());
+                    return ZulAmanGround(bot, boss, x, y, z, out);
                 }
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
@@ -1462,7 +1455,7 @@ namespace ai
                 {
                     float sx, sy, sz;
                     return janalai::EntryPoint(bot, sx, sy, sz) && partypos::SafeFromHazards(bot, sx, sy)
-                        && ZulAmanGround(bot, boss, sx, sy, sz, out, false);
+                        && ZulAmanGround(bot, boss, sx, sy, sz, out);
                 }
                 if (dragonhawk && !JanalaiRingActive(bot, boss)) return false;
                 bool const tank = PlayerbotAI::IsTank(bot);

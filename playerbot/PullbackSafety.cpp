@@ -528,8 +528,8 @@ namespace ai { namespace pullback
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         PathFinder finder(bot);
-        if (!finder.calculate(x, y, z) || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            || ((gauntletAdvance || gauntletRanged || ignoreIdleAdds || permittedIdleTarget || approachTarget) && (finder.getPathType() & PATHFIND_SHORTCUT)))
+        if (!finder.calculate(x, y, z)
+            || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT)))
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");

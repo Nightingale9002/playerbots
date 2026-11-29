@@ -321,7 +321,7 @@ namespace ai::malacrass
         auto const it = std::find(members.begin(), members.end(), bot);
         unsigned const index = unsigned(it - members.begin());
         float const side = bot->GetGroup()->GetMemberGroup(bot->GetObjectGuid()) % 2 ? 1.0f : -1.0f;
-        x = cx + side * (16.0f + float(index % 3) * 1.5f);
+    x = cx + side * (5.0f + float(index % 3));
         y = cy + 10.0f + float(index / 3) * 2.0f;
         for (auto const& task : plan.controls)
             if (task.owner == bot->GetObjectGuid())

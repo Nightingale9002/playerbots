@@ -185,31 +185,7 @@ namespace castavoid
             }
         if (!partypos::PathSafeFromHazards(bot, a.x, a.y, a.z, b.x, b.y, b.z))
         { if (failure) *failure = "hazard"; return false; }
-        float const bodyHeight = bot->GetCollisionHeight();
-        if (!bot->GetMap()->IsInLineOfSight(a.x, a.y, a.z + bodyHeight, b.x, b.y, b.z + bodyHeight, false))
-        { if (failure) *failure = "segment-los"; return false; }
-        float const length = (b - a).length();
-        uint32 const n = std::max(1u, uint32(std::ceil(length)));
-        for (uint32 i = 1; i <= n; ++i)
-        {
-            float const f = float(i) / n;
-            float ground;
-            if (!partypos::TerrainOK(bot->GetMap(), a.z + (b.z - a.z) * f,
-                a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, ground))
-            {
-                if (failure)
-                {
-                    *failure = "terrain";
-                    float const px = a.x + (b.x - a.x) * f;
-                    float const py = a.y + (b.y - a.y) * f;
-                    float const pz = a.z + (b.z - a.z) * f;
-                    sLog.outError("[CAST-AVOID-TERRAIN] bot=%s probe=%.3f,%.3f,%.3f ground=%.3f jumping=%u falling=%u",
-                        bot->GetName(), px, py, pz, bot->GetMap()->GetHeight(px, py, pz, true),
-                        uint32(bot->GetPlayerbotAI()->IsJumping()), uint32(bot->IsFalling()));
-                }
-                return false;
-            }
-        }
+        // Walkability and physical collision belong to PathFinder/MoveSpline.
         return true;
     }
 
@@ -262,10 +238,10 @@ namespace castavoid
                     || !SafeAt(bot, threats, x, y, z) || !partypos::SafeFromHazards(bot, x, y)
                     || (idle && !partypos::SafeFromIdleHostiles(bot, x, y, *idle))) continue;
                 PathFinder pf(bot);
-                if (!pf.calculate(x, y, z) || (pf.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) continue;
+                if (!pf.calculate(x, y, z) || (pf.getPathType()
+                    & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT))) continue;
                 Movement::PointsArray const& path = pf.getPath();
-                if (path.size() < 2 || (path.back() - G3D::Vector3(x, y, z)).squaredLength() > 1.0f
-                    || !RemainingPathSafe(bot, path, nullptr, idle)) continue;
+                if (path.size() < 2 || !RemainingPathSafe(bot, path, nullptr, idle)) continue;
                 G3D::Vector3 const& endpoint = path.back();
                 if (!SafeAt(bot, threats, endpoint.x, endpoint.y, endpoint.z)
                     || !partypos::SafeFromHazards(bot, endpoint.x, endpoint.y)

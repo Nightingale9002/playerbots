@@ -105,9 +105,9 @@ Preparation(&ai,&mem);check(env::attempts==1,"a second phase in the same frame c
 check(env::buffs==2,"instant preparation remains available beside slot movement");
 mem={};check(!Preparation(&ai,&mem),"arrived preparation does not hold ordinary work forever");
 partypos::Slot slot;bossActor.combat=true;
-check(!ai::encounterposition::mechanics::Slot(&bot,slot),"combat still requires direct slot LOS");
+check(ai::encounterposition::mechanics::Slot(&bot,slot),"combat movement can route around a wall");
 bot.los=true;check(ai::encounterposition::mechanics::Slot(&bot,slot),"visible combat slot remains admitted");
-bot.los=false;check(!ai::encounterposition::mechanics::ZulAmanGround(&bot,&bossActor,117,941,33.97257f,slot,false),"generic ground validator retains its floor-difference bound");
+bot.los=false;check(ai::encounterposition::mechanics::ZulAmanGround(&bot,&bossActor,117,941,40.0f,slot),"stairs do not impose an extra floor-difference bound");
 env::pathClear=false;bossActor.combat=false;bot.x=75;bot.y=885;mem={};int before=env::moves;
 Preparation(&ai,&mem);check(env::moves==before,"movement executor can reject an unavailable route");
 env::active=false;mem={};before=env::attempts;Preparation(&ai,&mem);check(env::attempts==before,"unrelated encounters do not enter Malacrass preparation");
