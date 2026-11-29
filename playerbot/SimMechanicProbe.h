@@ -495,6 +495,13 @@ namespace simmechanic
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
         if (!creature) return false;
+        if (creature->GetMapId() == 568 && boss == 24239)
+        {
+            Creature* owner = creature->GetMap()->GetCreature(creature->GetSpawnerGuid());
+            CreatureData const* data = owner ? sObjectMgr.GetCreatureData(owner->GetDbGuid()) : nullptr;
+            return creature->GetEntry() >= 24240 && creature->GetEntry() <= 24247
+                && owner && owner->GetEntry() == boss && data && data->id == boss && data->mapid == 568;
+        }
         if (creature->GetMapId() == 585 && boss == 24560)
         {
             auto isCompanion = [](Creature* actor)
@@ -1206,24 +1213,51 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             // Teleporting players loads grids, which re-creates creature spawns that
             // were removed before the teleport. Purge everything except the boss and
             // report the residual so the caller can repeat until the room is clean.
-            if (args.size() != 4 || bot->GetMapId() != 532 || !bot->GetMap()->IsDungeon())
-                return "roomclear requires an instanced map532 actor and the boss entry to keep";
+            if (args.size() != 4 || !bot->GetMap()->IsDungeon())
+                return "roomclear requires an instanced actor and the boss entry to keep";
             uint32 const keep = uint32(atoi(args[3].c_str()));
             if (!keep) return "roomclear requires a positive boss entry";
+            bool const malacrass = bot->GetMapId() == 568 && keep == 24239;
+            if (bot->GetMapId() != 532 && !malacrass)
+                return "roomclear requires map532 or the native Malacrass test scene";
             if (bot->IsInCombat()) return "roomclear refuses an active fight";
+            for (auto const& ref : bot->GetMap()->GetPlayers())
+                if (ref.getSource() && !ref.getSource()->GetPlayerbotAI())
+                    return "roomclear refuses an instance with a human";
             if (Group* group = bot->GetGroup())
                 for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                     if (Player* member = ref->getSource())
                         if (member->IsInMap(bot) && member->IsInCombat()) return "roomclear refuses an active party fight";
             Map* map = bot->GetMap();
+            if (malacrass)
+            {
+                // Load the native population before removing it, so approach
+                // movement cannot introduce untouched trash from another grid.
+                auto spawns = WorldDatabase.PQuery("SELECT position_x,position_y FROM creature WHERE map=568");
+                if (!spawns) return "roomclear has no native spawn inventory";
+                do
+                {
+                    Field* f = spawns->Fetch();
+                    map->ForceLoadGrid(f[0].GetFloat(), f[1].GetFloat());
+                } while (spawns->NextRow());
+            }
             uint32 removed = 0, residual = 0, kept = 0, helpers = 0;
             auto& store = map->GetObjectsStore();
+            std::vector<Creature*> unrelated;
             for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             {
                 Creature* c = it->second;
                 if (!c || !c->IsAlive()) continue;
                 if (c->GetEntry() == keep) { ++kept; continue; }
                 if (NativeEncounterHelper(c, keep)) { ++helpers; continue; }
+                unrelated.push_back(c);
+            }
+            if (malacrass && (kept != 1 || helpers != 4))
+                return "roomclear is waiting for the original boss and four helpers";
+            // Despawn callbacks may change the creature store. Finish collecting
+            // before removing anything, as in the pre-entry cleanup above.
+            for (Creature* c : unrelated)
+            {
                 c->ForcedDespawn();
                 ++removed;
             }
@@ -1234,7 +1268,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             }
             sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u helpers=%u",
                 bot->GetInstanceId(), keep, kept, removed, residual, helpers);
-            return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss";
+            return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss and native helpers";
         }
         if (mode == "scriptspawn")
             return args.size() == 4 ? ScriptSlice(bot, uint32(atoi(args[3].c_str()))) : "scriptspawn requires a supported original script entry";
