@@ -21468,6 +21468,15 @@ namespace ai
 
     static bool TryMalacrassDefense(PlayerbotAI* ai, BotMem* m, bool continuationOnly = false)
     {
+        // Survival runs before the normal FSM entry. Its form recovery must
+        // retain FSM ownership through the native self-cast preparation gate.
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore
+        {
+            BotMem* mem; bool previous;
+            ~Restore() { mem->insideFsm = previous; }
+        } restore{m, previous};
         Player* bot = ai->GetBot();
         auto const plan = malacrass::Current(bot);
         Snapshot support;
