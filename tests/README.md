@@ -105,6 +105,10 @@ python3 tests/PushOpeningTest.py
 
 两套测试用 UBSan 编译生产函数或条件片段；队伍、DBC、法术结果和路径环境是接口桩，不是完整命令链、真实导航或游戏内战斗验收。
 
+## 妖术领主失控目标与优先击杀
+
+运行 `python3 tests/MalacrassControlLossTest.py`。夹具以ASan/UBSan执行真实控制匹配、存活成员筛选、遭遇规划、保留控制/伤害保护和焦点分派：有补位者先补控（包括备用法师变羊接替野兽休眠），无补位者进入稳定击杀队列；仍在放逐免疫的怪等原生免疫到期后进入焦点。小鬼的ignore规则使坦克继续看Boss，DPS仍击杀小鬼。prio5目标在遭遇焦点刷新时保留，死亡后回到遭遇队列。世界、技能知识、控制可用性与攻击执行采用接口桩，不证明真实仇恨接管或战斗通过。`NeutralOrderedFocusTest.py`另覆盖图腾prio5/ignore29的候选准入、坦克排除与遭遇期间只接受明确优先目标的抢占筛选。
+
 ## 远程与治疗被近战追击
 
 从 PlayerBots 模块根目录运行 `python3 tests/MeleeTargetEscapeTest.py`。

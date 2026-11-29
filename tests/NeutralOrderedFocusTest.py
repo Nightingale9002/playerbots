@@ -221,6 +221,14 @@ int main(){
     {Fixture f;f.skull();f.current.priority=5;check(f.pick()==nullptr,"lower tier skull ordering unchanged");}
     {Fixture f;f.skull();f.prio();f.current.priority=5;check(f.pick()==&f.target,"equal tier skull wins");}
     {Fixture f;f.prio();f.current.priority=5;check(f.pick()==nullptr,"equal tier automatic target stays stable");}
+    {Fixture f;f.prio();f.target.ignore=29;f.target.ai.react=1;
+     check(SelectCandidate(&f.bot.playerAI,&f.bot,true)==&f.target,"totem prio5 and ignore29 selected during encounter focus");
+     check(targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(&f.target)),"totem mask suppresses automatic flee");
+     check(targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(&f.target)),"totem mask suppresses threat waiting");
+     f.bot.tank=true;check(SelectCandidate(&f.bot.playerAI,&f.bot,true)==nullptr,"totem mask excludes tank pickup");}
+    {Fixture f;f.target.hostile=true;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;
+     check(SelectCandidate(&f.bot.playerAI,&f.bot,true)==nullptr,"encounter preempt leaves ordinary helper queue in charge");
+     check(f.pick()==&f.target,"ordinary combat preemption retains nonordered priority");}
     {Fixture f;f.skull();check(f.count(true,true)==0,"engagedOnly filter still applies");
      f.target.combat=true;check(f.count(true,true)==1,"engaged ordered neutral admitted when requested");}
     {Player bot,enemy;bot.arena=enemy.arena=true;enemy.friendly=true;enemy.bgTeam=1;
@@ -272,7 +280,7 @@ def generate(module):
         Unit* victim=bot->GetVictim();
         if(victim&&!victim->IsAlive())victim=nullptr;
     '''
-    selection = ('Unit* SelectCandidate(PlayerbotAI* ai,Player* bot){\n' + prefix
+    selection = ('Unit* SelectCandidate(PlayerbotAI* ai,Player* bot,bool orderedOnly=false){\n' + prefix
                  + candidate_body + '\nreturn pick;\n}\n')
     old_selection_scan = selection.replace('SelectCandidate(', 'SelectOldDiscovery(', 1).replace(
         'CountHostilesNear(', 'CountHostilesNearOld(')

@@ -1467,6 +1467,7 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
 {
     if (!target || !bot) return false;
     if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
+    if (malacrass::IsActor(target)) return malacrass::Reserved(bot, target);
     if (MechanicControlActor(target)) return true;
     if (!partypos::EngagedByParty(bot, target)) return true;
     return ControlKillTarget(bot, nullptr) != target;

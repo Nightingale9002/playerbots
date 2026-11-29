@@ -80,7 +80,7 @@ namespace ai::malacrass
     {
         bool active = false, bolts = false;
         ObjectGuid boss, focus;
-        std::vector<ObjectGuid> actors;
+        std::vector<ObjectGuid> actors, uncontrolled;
         std::vector<delrissa::Task> controls;
         uint32 nextBolts = 0, boltsEnd = 0, lastBoltsEnd = 0;
     };
@@ -192,9 +192,11 @@ namespace ai::malacrass
         for (unsigned t = 0; t < helpers.size(); ++t)
             if (helpers[t])
                 for (unsigned s = 0; s < slots.size(); ++s)
-                    if (std::string(slots[s].name) == names[t] && ControlEligible(slots[s], helpers[t]))
+                    if (ControlEligible(slots[s], helpers[t]))
                     {
-                        int quality = 100;
+                        // Prefer the opening assignment, while allowing another
+                        // compatible control (e.g. Polymorph on a beast) to fill in.
+                        int quality = std::string(slots[s].name) == names[t] ? 200 : 100;
                         for (auto const& previous : state.plan.controls)
                             if (previous.owner == slots[s].owner->GetObjectGuid()
                                 && previous.target == helpers[t]->GetObjectGuid()) quality += 1000;
@@ -206,7 +208,7 @@ namespace ai::malacrass
             {
                 auto const& slot = slots[assignment[t]];
                 uint32 id = slot.spell;
-                if (t == 2)
+                if (sSpellMgr.GetFirstSpellInChain(id) == 710)
                 {
                     auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
                     int const until = plan.nextBolts ? int32(plan.nextBolts - now) : 30000;
@@ -215,6 +217,23 @@ namespace ai::malacrass
                 }
                 if (id) plan.controls.push_back({slot.owner->GetObjectGuid(), helpers[t]->GetObjectGuid(), id, slot.name});
             }
+        // Rebuild from living controllers first. A helper with no replacement
+        // leaves the reserved-CC set and takes priority over the boss/summons.
+        Creature* uncontrolled = nullptr;
+        for (Creature* helper : helpers)
+        {
+            if (!helper || std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
+                { return task.target == helper->GetObjectGuid(); })) continue;
+            plan.uncontrolled.push_back(helper->GetObjectGuid());
+            // A dead banisher's remaining aura still makes the add invulnerable.
+            if (PossibleAttackTargetsValue::IsImmuneToDamage(helper, bot)) continue;
+            if (!uncontrolled || helper->GetObjectGuid() == state.plan.focus
+                || (uncontrolled->GetObjectGuid() != state.plan.focus
+                    && std::make_pair(helper->GetHealth(), helper->GetGUIDLow())
+                        < std::make_pair(uncontrolled->GetHealth(), uncontrolled->GetGUIDLow())))
+                uncontrolled = helper;
+        }
+        if (uncontrolled) plan.focus = uncontrolled->GetObjectGuid();
         state.plan = plan; state.at = now ? now : 1;
         if (std::getenv("BOT_KARA_AUDIT") && boss->IsInCombat()
             && (!state.logged || WorldTimer::getMSTimeDiff(state.logged, now) >= 1000))
@@ -236,7 +255,8 @@ namespace ai::malacrass
     {
         if (!target || GroupOf(target->GetEntry()) < 0 || !IsActor(target)) return false;
         Plan const plan = Current(bot);
-        return plan.active && target->GetSpawnerGuid() == plan.boss;
+        return plan.active && target->GetSpawnerGuid() == plan.boss
+            && std::find(plan.uncontrolled.begin(), plan.uncontrolled.end(), target->GetObjectGuid()) == plan.uncontrolled.end();
     }
     inline bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
     inline bool BuffsReady(Player* bot)

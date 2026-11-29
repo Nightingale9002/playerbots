@@ -21022,8 +21022,15 @@ namespace ai
         auto const plan = malacrass::Current(bot);
         if (!plan.active) return false;
         if (!bot->IsInCombat() && !PartyInCombat(bot, false)) return true;
-        // The plan selects a native venomous snake before returning to the boss.
+        // Unassigned helpers take priority, then native summons, then the boss.
         Unit* target = bot->GetMap()->GetUnit(plan.focus);
+        // The shared ignore rule keeps casting-only helpers out of tank duties.
+        if (target && PlayerbotAI::IsTank(bot)
+            && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true))
+            target = bot->GetMap()->GetUnit(plan.boss);
+        Unit* ordered = bot->GetVictim();
+        if (!PlayerbotAI::IsTank(bot) && ordered && PossibleAttackTargetsValue::IsOrderedFocus(ordered, bot)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(ordered, bot)) target = ordered;
         if (!target || PlayerbotAI::IsHeal(bot)
             || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
         Unit* previous = bot->GetVictim();
@@ -22170,7 +22177,7 @@ namespace ai
         return true;
     }
 
-    static bool TryPriorityPreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    static bool TryPriorityPreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool orderedOnly = false)
     {
         if (!ai || !m)
             return false;
@@ -22184,9 +22191,9 @@ namespace ai
         if (m->mode != int(DecisionMode::Fsm))
             return false;
 
-        // 只对**真实副本/团本战斗**开：假人仿真场景（SimScenario 登记 ⇒ SkipEngine）不是副本战斗。
-        if (!bot->GetMap() || (!bot->GetMap()->IsDungeon() && !bot->GetMap()->IsRaid()))
-            return false;
+        // Shared target rules apply on every map; explicit simulation ownership
+        // remains separate from ordinary combat selection.
+        if (!bot->GetMap()) return false;
         if (SkipEngine(bot->GetGUIDLow()))
             return false;
 
@@ -22222,6 +22229,8 @@ namespace ai
             if (!sServerFacade.IsHostileTo(bot, u) && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot))
                 continue;
             if (!PossibleAttackTargetsValue::IsFocusEligible(u, bot))
+                continue;
+            if (orderedOnly && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot))
                 continue;
 
             ObjectGuid const guid = u->GetObjectGuid();
@@ -22267,7 +22276,8 @@ namespace ai
         {
             uint32 const nowFocus = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             Unit* const focus = GetGroupFocus(bot->GetMap(), nowFocus, 3000);
-            if (!pick && focus && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
+            if (!pick && focus && (!orderedOnly || PossibleAttackTargetsValue::IsOrderedFocus(focus, bot))
+                && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::IsFocusEligible(focus, bot)
                 && focus != bot->GetVictim()
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
@@ -24087,9 +24097,9 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight
+                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
                     && !janalai::ActiveInstance(bot) && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
-                    (void)TryPriorityPreempt(ai, m, priority);
+                    (void)TryPriorityPreempt(ai, m, priority, malacrassFight);
                 else
                     m->priorityFocus.Clear();
             }
