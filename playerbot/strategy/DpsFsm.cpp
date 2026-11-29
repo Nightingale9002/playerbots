@@ -23130,17 +23130,14 @@ namespace ai
             escape.StopObsoleteAuraEscape();
             if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             {
+                bot->InterruptNonMeleeSpells(false);
                 escape.SetReaction(true);
                 Event escapeEvent;
-                if (escape.isPossible() && escape.Execute(escapeEvent))
-                {
-                    bot->InterruptNonMeleeSpells(false);
-                    TickSurvivalInstants(ai, m, bot);
-                    m->holdThisTick = true;
-                    return true;
-                }
-                // If rooted or no safe route exists, retain defensive/healing
-                // decisions. Approach/get-behind independently reject hazards.
+                if (escape.isPossible()) escape.Execute(escapeEvent);
+                TickSurvivalInstants(ai, m, bot);
+                // Unsafe feet keep survival ownership while a route is unavailable.
+                m->holdThisTick = true;
+                return true;
             }
         }
 
