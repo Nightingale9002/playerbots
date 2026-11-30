@@ -159,6 +159,7 @@ namespace ai { namespace bossburst {
         // Native cooldown, power, range, LOS and target validity still run after
         // this gate. Explicit pull commands do not inherit rotation restrictions.
         if (!itemCast && targetadmission::IsManualOpening(bot, caster, spell, target)) return true;
+        if (!chaincc::Allows(caster, spell, target)) return false;
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,

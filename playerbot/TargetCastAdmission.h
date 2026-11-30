@@ -16,6 +16,7 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/MalacrassTactics.h"
+#include "playerbot/ChainCrowdControl.h"
 
 namespace ai { namespace targetadmission {
     inline bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
@@ -170,6 +171,7 @@ namespace ai { namespace targetadmission {
         Unit* const openingTarget = direct ? target : primary;
         if ((direct || chain) && IsManualOpening(bot, caster, spell, openingTarget)
             && IsReservedOpening(bot, caster, spell, openingTarget)) return true;
+        if (!chaincc::Allows(caster, spell, openingTarget)) return false;
         if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         if (spell->Id == 31789 && bot->IsFriend(target))
             if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
