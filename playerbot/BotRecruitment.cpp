@@ -16,6 +16,7 @@
 #include <map>
 #include <sstream>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace playerbot
@@ -27,13 +28,20 @@ constexpr std::array<char const*, 10> raid10p = {
     "bear", "combat", "bm", "rsham", "hpal",
     "frost", "destro", "elemental", "discipline", "protpal"
 };
+constexpr std::array<char const*, 25> raid25p = {
+    "prot", "protpal", "hpal", "rdruid", "rsham",
+    "arms", "combat", "fury", "enhance", "holy",
+    "bear", "bm", "bm", "surv", "rsham",
+    "destro", "destro", "destro", "balance", "elemental",
+    "arcane", "fire", "shadow", "rsham", "holy"
+};
 struct Pending
 {
     RecruitmentState::Ptr request;
     WorldSession* session;
     std::string spec;
     Clock::time_point deadline;
-    bool preset;
+    uint8 presetSize;
     uint32 memberCount;
 };
 RecruitmentState state;
@@ -68,7 +76,7 @@ Player* CurrentMaster(Pending const& p)
     Group* group = master->GetGroup();
     if ((group ? group->GetId() : 0) != p.request->group) return nullptr;
     if (group && group->IsFull()) return nullptr;
-    if (p.preset && (master->GetSession()->GetSecurity() < SEC_GAMEMASTER ||
+    if (p.presetSize && (master->GetSession()->GetSecurity() < SEC_GAMEMASTER ||
         (group ? group->GetMembersCount() : 1) != p.memberCount)) return nullptr;
     return master;
 }
@@ -83,7 +91,7 @@ void Drop(uint32 masterGuid, std::string const& reason)
     state.Release(request);
     pending.erase(it);
 }
-std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool preset)
+std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize)
 {
     // Ensure logout/destruction cancels this player's request even when autologin is disabled.
     if (!master->GetPlayerbotMgr()) master->CreatePlayerbotMgr();
@@ -106,7 +114,7 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
     // `ai_playerbot_random_bots ... event='add'` is the exact pool `RandomPlayerbotMgr::GetBots()`
     // exposes (that accessor is private); folding it into the same query keeps this one SQL and
     // still excludes bots that are in the current rotation pool.
-    std::string const levelFilter = preset ? " AND c.level=" + std::to_string(master->GetLevel()) : "";
+    std::string const levelFilter = presetSize ? " AND c.level=" + std::to_string(master->GetLevel()) : "";
     auto result = CharacterDatabase.PQuery(
         "SELECT c.guid,c.race,c.level FROM characters c WHERE c.class='%u'%s AND c.online=0 AND c.account IN (%s) "
         "AND NOT EXISTS (SELECT 1 FROM group_member gm WHERE gm.memberGuid=c.guid) "
@@ -158,7 +166,7 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
         }
         candidates.push_back(guid);
     } while (result->NextRow());
-    std::string const noCandidate = preset ? "没有空闲、同阵营、同等级的该职业离线机器人。" :
+    std::string const noCandidate = presetSize ? "没有空闲、同阵营、同等级的该职业离线机器人。" :
                                              "没有空闲、同阵营的该职业离线机器人。";
     if (candidates.empty())
         return missingPreparation ? "没有能准备该专精的空闲同阵营机器人，现有候选等级过低或缺少对应等级的装备。" : noCandidate;
@@ -182,16 +190,20 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, bool
     if (!request) return "候选已被其他招募占用，请重试。";
     Group* group = master->GetGroup();
     pending.emplace(master->GetGUIDLow(), Pending{request, master->GetSession(), spec->key,
-        Clock::now() + std::chrono::seconds(90), preset, group ? group->GetMembersCount() : 1});
+        Clock::now() + std::chrono::seconds(90), presetSize, group ? group->GetMembersCount() : 1});
     sRandomPlayerbotMgr.AddPlayerBot(guid, master->GetSession()->GetAccountId(), request->owner);
     if (!sRandomPlayerbotMgr.HasPendingBotLogin(guid))
     { Drop(master->GetGUIDLow(), ""); return "登录请求未能提交，请稍后重试。"; }
     return std::string("已随机选中离线机器人，正在上线并准备") + spec->name + "；准备完成后加入你的队伍。";
 }
 
-std::string Continue10p(Player* master)
+template<std::size_t N>
+std::string ContinueRaid(Player* master, std::array<char const*, N> const& roster)
 {
-    std::array<ObjectGuid, raid10p.size()> members{};
+    static_assert(N % MAX_GROUP_SIZE == 0 && N / MAX_GROUP_SIZE + 1 < MAX_RAID_SUBGROUPS);
+    constexpr uint8 leaderGroup = N / MAX_GROUP_SIZE;
+    std::string const preset = std::to_string(N) + "p";
+    std::array<ObjectGuid, N> members{};
     Group* group = master->GetGroup();
     if (group)
     {
@@ -203,51 +215,74 @@ std::string Continue10p(Player* master)
                 && !member->GetPlayerbotAI()->IsRealPlayer() && member->GetLevel() == master->GetLevel()
                 && sPlayerbotAIConfig.IsInRandomAccountList(member->GetSession()->GetAccountId())
                 ? GearSpecialization(member) : nullptr;
-            if (!spec) return "10p 要求现有团员为在线、存活、脱战的同等级公共机器人，真人队长除外。";
-            auto entry = std::find_if(raid10p.begin(), raid10p.end(),
+            if (!spec) return preset + " 要求现有团员为在线、存活、脱战的同等级公共机器人，真人队长除外。";
+            auto entry = std::find_if(roster.begin(), roster.end(),
                 [&](char const* key) { return std::string_view(key) == spec->key; });
-            if (entry == raid10p.end()) return std::string("现有机器人不在 10p 阵容中：") + member->GetName();
-            ObjectGuid& target = members[entry - raid10p.begin()];
-            if (!target.IsEmpty()) return std::string("10p 阵容中专精重复：") + spec->name;
-            target = slot.guid;
+            if (entry == roster.end()) return "现有机器人不在 " + preset + " 阵容中：" + member->GetName();
+            std::size_t target = N;
+            for (std::size_t index = 0; index < N; ++index)
+            {
+                if (!members[index].IsEmpty() || std::string_view(roster[index]) != spec->key) continue;
+                if (target == N) target = index;
+                // Keep identical profiles in their existing subgroup when possible.
+                if (index / MAX_GROUP_SIZE == slot.group) { target = index; break; }
+            }
+            if (target == N) return preset + " 阵容中专精人数超额：" + spec->name;
+            members[target] = slot.guid;
         }
         if (!group->IsRaidGroup())
         {
             WorldPacket convert;
             master->GetSession()->HandleGroupRaidConvertOpcode(convert);
-            if (!group->IsRaidGroup()) return "核心拒绝转换团队，10p 招募已停止。";
+            if (!group->IsRaidGroup()) return "核心拒绝转换团队，" + preset + " 招募已停止。";
         }
-        group->ChangeMembersGroup(master, 2, false);
-        // Free the two roster subgroups before placing members. Subgroup 3 has
-        // the leader, so use the remaining raid subgroups as temporary space.
-        for (std::size_t slot = 0; slot < members.size(); ++slot)
-        {
-            ObjectGuid const guid = members[slot];
-            if (guid.IsEmpty()) continue;
-            uint8 const desired = slot / MAX_GROUP_SIZE;
-            uint8 const current = group->GetMemberGroup(guid);
-            if (current >= 2 || current == desired) continue;
-            for (uint8 temporary = 3; temporary < MAX_RAID_SUBGROUPS; ++temporary)
-                if (group->HasFreeSlotSubGroup(temporary))
-                {
-                    group->ChangeMembersGroup(guid, temporary, false);
-                    break;
-                }
-        }
+        std::vector<std::pair<ObjectGuid, uint8>> placements{{master->GetObjectGuid(), leaderGroup}};
         for (std::size_t slot = 0; slot < members.size(); ++slot)
             if (!members[slot].IsEmpty())
-                group->ChangeMembersGroup(members[slot], uint8(slot / MAX_GROUP_SIZE), false);
-        group->ChangeMembersGroup(master, 2, false);
+                placements.emplace_back(members[slot], uint8(slot / MAX_GROUP_SIZE));
+        auto move = [&](ObjectGuid guid, uint8 subgroup)
+        {
+            group->ChangeMembersGroup(guid, subgroup, false);
+            return group->GetMemberGroup(guid) == subgroup;
+        };
+        for (;;)
+        {
+            bool misplaced = false, moved = false;
+            for (auto const& placement : placements)
+            {
+                if (group->GetMemberGroup(placement.first) == placement.second) continue;
+                misplaced = true;
+                if (!group->HasFreeSlotSubGroup(placement.second)) continue;
+                if (!move(placement.first, placement.second))
+                { group->SendUpdate(); return "核心未完成 " + preset + " 小队分配，招募已停止。"; }
+                moved = true;
+            }
+            if (!misplaced) break;
+            if (moved) continue;
+            // Break a cycle of full subgroups with one spare slot; never overfill a subgroup.
+            auto blocked = std::find_if(placements.begin(), placements.end(), [&](auto const& placement)
+                { return group->GetMemberGroup(placement.first) != placement.second; });
+            bool staged = false;
+            for (uint8 temporary = leaderGroup + 1; temporary < MAX_RAID_SUBGROUPS; ++temporary)
+                if (group->HasFreeSlotSubGroup(temporary))
+                {
+                    staged = move(blocked->first, temporary);
+                    break;
+                }
+            if (!staged)
+            { group->SendUpdate(); return "无法腾出 " + preset + " 小队调整位置，招募已停止。"; }
+        }
         group->SendUpdate();
-        if (group->GetMemberGroup(master->GetObjectGuid()) != 2)
-            return "无法将真人队长放入第 3 小队，10p 招募已停止。";
-        for (std::size_t slot = 0; slot < members.size(); ++slot)
-            if (!members[slot].IsEmpty() && group->GetMemberGroup(members[slot]) != slot / MAX_GROUP_SIZE)
-                return "核心未完成 10p 小队分配，招募已停止。";
     }
     auto vacant = std::find_if(members.begin(), members.end(), [](ObjectGuid const& guid) { return guid.IsEmpty(); });
-    if (vacant == members.end()) return "10p 阵容已就绪。第 1、2 小队各有 5 个机器人，真人队长在第 3 小队。";
-    return StartRecruitment(master, FindBotSpecialization(raid10p[vacant - members.begin()]), true);
+    if (vacant == members.end()) return preset + " 阵容已就绪。前 " + std::to_string(leaderGroup) +
+        " 个小队各有 5 个机器人，真人队长在第 " + std::to_string(leaderGroup + 1) + " 小队。";
+    return StartRecruitment(master, FindBotSpecialization(roster[vacant - members.begin()]), uint8(N));
+}
+
+std::string ContinuePreset(Player* master, uint8 presetSize)
+{
+    return presetSize == raid25p.size() ? ContinueRaid(master, raid25p) : ContinueRaid(master, raid10p);
 }
 }
 
@@ -255,11 +290,12 @@ std::string RecruitBot(Player* master, std::string const& argument)
 {
     if (!master || !master->GetSession() || !sPlayerbotAIConfig.enabled) return "机器人系统未开启，或玩家已离线。";
     std::string const arg = Trim(argument);
-    if (arg.empty()) return "用法：.添加 <专精>；.添加 10p（GM）；.添加 状态；.添加 取消。可选专精：" + BotSpecializationHelp();
+    if (arg.empty()) return "用法：.添加 <专精>；.添加 10p / 25p（GM）；.添加 状态；.添加 取消。可选专精：" + BotSpecializationHelp();
     auto request = pending.find(master->GetGUIDLow());
     if (arg == "状态")
         return request == pending.end() ? "当前没有等待中的招募。" :
-            std::string(request->second.preset ? "10p 正在准备：" : "正在等待机器人上线并完整准备专精：") + request->second.spec + "。";
+            (request->second.presetSize ? std::to_string(request->second.presetSize) + "p 正在准备：" :
+                "正在等待机器人上线并完整准备专精：") + request->second.spec + "。";
     if (arg == "取消")
     {
         if (request == pending.end()) return "当前没有等待中的招募。";
@@ -267,16 +303,16 @@ std::string RecruitBot(Player* master, std::string const& argument)
         return "已取消招募，迟到的登录结果不会再入队。";
     }
     AccountTypes const security = master->GetSession()->GetSecurity();
-    if (arg == "10p" && security < SEC_GAMEMASTER) return ".添加 10p 需要 GM 权限。";
+    if ((arg == "10p" || arg == "25p") && security < SEC_GAMEMASTER) return ".添加 " + arg + " 需要 GM 权限。";
     if (!PlayerbotHolder::CheckPlayerBotCommand(master, security, "添加", "", ObjectGuid())) return "未获准使用招募命令。";
     if (!PartyReady(master)) return "请由脱战、存活且未传送的真人队长招募。";
     if (request != pending.end()) return "已有招募等待中，请使用 .添加 状态 或 .添加 取消。";
-    if (arg == "10p") return Continue10p(master);
+    if (arg == "10p" || arg == "25p") return ContinuePreset(master, arg == "25p" ? raid25p.size() : raid10p.size());
     auto spec = FindBotSpecialization(arg);
     if (!spec) return "未知或含糊的专精。可选专精：" + BotSpecializationHelp();
     if (Group* group = master->GetGroup(); group && group->IsFull())
         return group->IsRaidGroup() ? "团队已满。" : "五人小队已满，请先转换为团队再继续招募。";
-    return StartRecruitment(master, spec, false);
+    return StartRecruitment(master, spec, 0);
 }
 
 int FinishBotRecruitment(Player* bot)
@@ -312,7 +348,7 @@ int FinishBotRecruitment(Player* bot)
     };
     if (!bot->GetSession() || !master || !spec || !bot->GetPlayerbotAI() || !Ready(bot) || bot->getClass() != spec->classId ||
         bot->GetGroup() || bot->GetGroupInvite() ||
-        bot->GetTeam() != master->GetTeam() || (task.preset && bot->GetLevel() != master->GetLevel()) ||
+        bot->GetTeam() != master->GetTeam() || (task.presetSize && bot->GetLevel() != master->GetLevel()) ||
         !sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()) ||
         bot->GetSession()->GetAccountId() == master->GetSession()->GetAccountId()) return fail("玩家、队伍或候选状态已变化。");
     // Re-check quarantine on the selected bot only: a restore failure writes it on the world
@@ -344,7 +380,7 @@ int FinishBotRecruitment(Player* bot)
     recruitedGroups[bot->GetGUIDLow()] = offeredId;
     state.Release(request); pending.erase(request->master);
     Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
-    if (task.preset) Tell(master, Continue10p(master));
+    if (task.presetSize) Tell(master, ContinuePreset(master, task.presetSize));
     return 1;
 }
 
