@@ -8178,6 +8178,12 @@ namespace ai
                     return TickResult::Acted;
         }
 
+        if (UseManaPotion(m, s))
+        {
+            HunterEnsureAutoShot(ai, m, s);
+            return TickResult::Acted;
+        }
+
         // [2026-10-31 站长口径] **宠物生命周期守卫放在状态机之前**：宠物在不在，直接决定
         //   兽王的杀戮命令能不能出现（`[DUMMY] ... pet=0` 就是这条链断了）。
         //   守卫放了技能（mend/revive/call）时它已经占掉本 tick 的 GCD ⇒ 直接 Acted，不抢第二手；
@@ -8196,6 +8202,13 @@ namespace ai
             m->burstUntil = m->lastBurst + time_t(TP(m, "burst_window", 6.0));
         }
         m->state = st;
+
+        if (st != State::Recover && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) > 0
+            && TryCastSelf(ai, m, s, m->spec == Spec::Survival ? "aspect of the monkey" : "aspect of the hawk"))
+        {
+            HunterEnsureAutoShot(ai, m, s);
+            return TickResult::Acted;
+        }
 
         TickResult result = TickResult::Decline;
         switch (st)
@@ -24158,17 +24171,13 @@ namespace ai
         return true;
     }
 
-    enum class DamageLayerResult { Deferred, Acted, Single, NoTarget };
-
-    static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    static bool TryZuljinEagleDamage(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = ai->GetBot();
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
-            || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
+            || ai->SkillIssuedThisTick() || m->castThisTick) return false;
         if (zuljin::Eagle(bot) && !ai->IsMelee(bot) && bot->getClass() != CLASS_HUNTER)
         {
-            Snapshot s;
-            BuildSnapshot(ai, m, s, zuljin::ActiveBoss(bot));
             struct Candidate { SpellEntry const* spell; int priority; float score; };
             std::vector<Candidate> candidates;
             for (SpellEntry const* spell : zuljin::EagleDamageSpells(bot, s.target))
@@ -24201,13 +24210,22 @@ namespace ai
             }
             if (m->castThisTick)
             {
-                m->holdThisTick = true;
-                return DamageLayerResult::Acted;
+                return true;
             }
             // A failed cast (including out of range after a vortex escape) must
             // leave ordinary target selection and approach movement available.
             // The native cast gate still rejects unsafe Eagle-phase spells.
         }
+        return false;
+    }
+
+    enum class DamageLayerResult { Deferred, Acted, Single, NoTarget };
+
+    static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
         if (encounterFocus)
         {
@@ -25195,6 +25213,11 @@ namespace ai
                 else
                     fsmResult = (m->spec == Spec::Destruction)
                         ? TickWarlockFsm(ai, m, s) : TickWarlockDotsFsm(ai, m, s);
+                // The ordinary class rotation owns recovery, buffs and utility.
+                // Only replace an unavailable offensive cast with Eagle-safe
+                // damage, so a wand/channel cannot starve Life Tap or Evocation.
+                if (fsmResult != ai::dpsfsm::TickResult::Acted && TryZuljinEagleDamage(ai, m, s))
+                    fsmResult = ai::dpsfsm::TickResult::Acted;
                 // [2026-10-31 站长口径] 状态机本 tick 结束时结一次耗蓝账（10 秒节流，不每 tick 刷屏）
                 ManaLogTick(m, bot);
                 // [2026-11-01 站长口径] **Hold 的通用兜底（在派发层统一做，不再指望每个专精自己判）**：

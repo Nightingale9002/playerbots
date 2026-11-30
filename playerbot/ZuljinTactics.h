@@ -273,24 +273,16 @@ namespace ai { namespace zuljin {
         // harmful spell proc flags. This includes weapon shots and abilities.
         if (spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED)
             return true;
-        bool periodic = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             // Mixed direct-hit + DoT spells still trigger Zap on the direct hit.
             if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE || spell->Effect[i] == SPELL_EFFECT_HEALTH_LEECH
                 || spell->Effect[i] == SPELL_EFFECT_POWER_BURN) return false;
-            switch (spell->EffectApplyAuraName[i])
-            {
-                case SPELL_AURA_PERIODIC_DAMAGE:
-                case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
-                case SPELL_AURA_PERIODIC_LEECH:
-                case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
-                    periodic = true;
-                    break;
-                default: break;
-            }
         }
-        return periodic;
+        // Restrict direct spell damage, not the rest of the ordinary rotation.
+        // Recovery, buffs and utility (Life Tap, Evocation, aspects, etc.) must
+        // remain available; healing retains its separate policy above.
+        return true;
     }
 
     inline std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool missingOnly = true)

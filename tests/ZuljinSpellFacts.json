@@ -220,6 +220,39 @@
       "EffectApplyAuraName1": 4,
       "EffectApplyAuraName2": 23,
       "EffectApplyAuraName3": 0
+    },
+    {
+      "Id": 12051,
+      "SpellName": "Evocation",
+      "DmgClass": 0,
+      "Effect1": 6,
+      "Effect2": 0,
+      "Effect3": 0,
+      "EffectApplyAuraName1": 21,
+      "EffectApplyAuraName2": 0,
+      "EffectApplyAuraName3": 0
+    },
+    {
+      "Id": 27222,
+      "SpellName": "Life Tap",
+      "DmgClass": 1,
+      "Effect1": 3,
+      "Effect2": 0,
+      "Effect3": 0,
+      "EffectApplyAuraName1": 0,
+      "EffectApplyAuraName2": 0,
+      "EffectApplyAuraName3": 0
+    },
+    {
+      "Id": 34074,
+      "SpellName": "Aspect of the Viper",
+      "DmgClass": 1,
+      "Effect1": 6,
+      "Effect2": 3,
+      "Effect3": 0,
+      "EffectApplyAuraName1": 226,
+      "EffectApplyAuraName2": 0,
+      "EffectApplyAuraName3": 0
     }
   ]
 }

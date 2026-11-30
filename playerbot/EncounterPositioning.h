@@ -1475,6 +1475,19 @@ namespace ai
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
                 if (!form) { plans.erase(key); return false; }
+                if (PlayerbotAI::IsTank(bot))
+                {
+                    // Eagle does not melee or chase. Tanks still contribute
+                    // physical attacks instead of keeping their previous seat.
+                    auto tanks = ZulAmanMembers(bot);
+                    tanks.erase(std::remove_if(tanks.begin(), tanks.end(), [](Player* member)
+                        { return !PlayerbotAI::IsTank(member); }), tanks.end());
+                    auto const seat = std::find(tanks.begin(), tanks.end(), bot);
+                    float const angle = 2.0f * float(M_PI) * float(seat - tanks.begin()) / float(tanks.size());
+                    float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                    return ZulAmanGround(bot, boss, boss->GetPositionX() + radius * std::cos(angle),
+                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out);
+                }
                 if (!zuljin::EagleSoaks(bot) && !PlayerbotAI::IsHeal(bot)) return false;
                 auto& plan = plans[key];
                 uint32 const wave = form->GetAuraApplyTime();
@@ -1511,8 +1524,14 @@ namespace ai
                                     std::hypot(slot.x - member->GetPositionX(), slot.y - member->GetPositionY())});
                             }
                         }
-                        std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+                        float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
+                        std::stable_sort(candidates.begin(), candidates.end(), [spread](Candidate const& a, Candidate const& b)
                         {
+                            // Once there is room between seats, preserve damage
+                            // range rather than gaining separation in midfield.
+                            bool const aSpread = a.separation >= spread, bSpread = b.separation >= spread;
+                            if (aSpread != bSpread) return aSpread;
+                            if (aSpread && a.radius != b.radius) return a.radius > b.radius;
                             if (a.separation != b.separation) return a.separation > b.separation;
                             return a.radius != b.radius ? a.radius > b.radius : a.travel < b.travel;
                         });

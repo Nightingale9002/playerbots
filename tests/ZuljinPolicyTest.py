@@ -69,7 +69,7 @@ for row in facts['spells']:
  healing=any(row.get('Effect'+str(i)) in (10,67,75) or row.get('EffectApplyAuraName'+str(i))==8 for i in range(1,4))
  pure=row['SpellName'] in ['Rejuvenation','Renew','Lifebloom']
  roots={'Greater Heal':2060,'Healing Touch':5185,'Holy Light':635,'Healing Wave':331}
- allowed=pure or row['SpellName'] in roots or row['DmgClass'] in (2,3) or row['SpellName'].lower() in ['corruption','curse of agony','arcane missiles','mind flay','vampiric touch','shadow word: pain','drain life','shoot']
+ allowed=pure or row['SpellName'] in roots or row['DmgClass'] in (2,3) or row['SpellName'].lower() in ['corruption','curse of agony','arcane missiles','mind flay','vampiric touch','shadow word: pain','drain life','shoot','life tap','evocation','aspect of the viper','mass dispel']
  main.append('{ SpellEntry s; s.Id=%d;s.DmgClass=%d;'%(row['Id'],row['DmgClass']))
  if row['SpellName'] in roots:main.append('sSpellMgr.first[s.Id]=%d;'%roots[row['SpellName']])
  for i in range(3):main.append('s.Effect[%d]=%d;s.EffectApplyAuraName[%d]=%d;'%(i,row['Effect'+str(i+1)],i,row['EffectApplyAuraName'+str(i+1)]))
@@ -119,9 +119,9 @@ healed=nullptr;std::vector<HealTgt> full{{&marked,100,100},{&ordinary,60,0}};
 check(!HealPriorityTarget(&ai,&mem,snap,&cfg,full)&&!healed,"full target stops");
 std::vector<HealTgt> emergency{{&marked,99,100},{&ordinary,20,0}};
 check(!HealPriorityTarget(&ai,&mem,snap,&cfg,emergency),"critical patient rescue retained");
-std::cout<<"failures="<<failures<<" actual_spell_rows=20 priority_health_cases=7 soak_role_cases=7 emergency_cases=3\n";return failures?1:0;}
+std::cout<<"failures="<<failures<<" actual_spell_rows=@SPELL_ROWS@ priority_health_cases=7 soak_role_cases=7 emergency_cases=3\n";return failures?1:0;}
 ''')
-(B/'offline.cpp').write_text(prefix+functions+'\n'+'\n'.join(main))
+(B/'offline.cpp').write_text((prefix+functions+'\n'+'\n'.join(main)).replace('@SPELL_ROWS@',str(len(facts['spells']))))
 subprocess.run(['g++','-std=c++17','-O0',str(B/'offline.cpp'),'-o',str(B/'offline')],check=True)
 r=subprocess.run([str(B/'offline')],capture_output=True,text=True)
 (B/'offline_receipt.json').write_text(json.dumps({'exit_code':r.returncode,'stdout':r.stdout,'stderr':r.stderr,'native_spell_rows':len(facts['spells']),'source_functions':['AllowsEagleSpell','HealingSpell','PureHot','EagleSoakRole','EagleNeedsDirectHeal','Goal','HealPriorityTarget']},indent=2))
