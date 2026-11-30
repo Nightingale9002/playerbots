@@ -39,6 +39,7 @@
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/MalacrassTactics.h"
+#include "playerbot/ZuljinTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
@@ -277,6 +278,7 @@ namespace
         std::map<uint32, time_t> failUntil;   // 技能 id → 这个时间点之前别再试（施法被拒的退避）
         std::map<uint32, time_t> lastOk;       // 技能 id → 上次成功时间
         uint32 hbLast = 0;                     // 这只 bot 上次打心跳的时间
+        time_t zuljinMassDispelAt = 0;
         bool insideFsm = false; // Scoped origin: native self-cast API is also used by this FSM.
         bool castThisTick = false;
         // [2026-10-31 站长口径] 本 tick 状态机**有意空着**（TickResult::Hold）：引擎这一手也不许动。
@@ -13950,6 +13952,7 @@ namespace ai
         uint32 maxHp = 0;
         bool tank = false;      // 是不是"分配的主坦"
         bool priorityTank = false;
+        float priorityHealGoal = 0.0f;
     };
 
     static uint32 HealSafeNow()
@@ -14051,7 +14054,7 @@ namespace ai
         Player* bot = ai->GetBot();
         uint32 const top = SpellId(ai, bot, m, name, false);
         if (!top || dpsfsm::IsForbiddenRankOneHeal(top) || deficit <= 0) return 0;
-        uint32 const low = HealEfficientRank(ai, m, name);
+        uint32 const low = ai::zuljin::Eagle(bot) ? top : HealEfficientRank(ai, m, name);
         uint32 const topRank = std::max(1u, uint32(sSpellMgr.GetSpellRank(top)));
         uint32 const lowRank = low == top ? topRank : uint32(sSpellMgr.GetSpellRank(low));
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
@@ -14501,6 +14504,7 @@ namespace ai
         HealPullContext const pull = HealPullAssignment(bot);
         HealDuty const duty = HealDutyFor(bot, m);
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
+        auto const priorityHealRules = ai::bosshealpriority::Rules();
         if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
             sLog.outError("[DPSFSM-HEAL-DUTY] healer=%u role=%d tank=%u", bot->GetGUIDLow(), duty.role, dutyTank);
         m->healDutyRole = duty.role;
@@ -14597,6 +14601,7 @@ namespace ai
             h.hp = u->GetHealth();
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
+            h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
                 h.tank = mp && ((tankGuid && mp->GetGUIDLow() == tankGuid)
@@ -14727,16 +14732,54 @@ namespace ai
 
     // 有没有"该我驱散"的负面效果：分配给谁就驱散谁（神圣牧 = 团队 + 驱散）。
     //   `heal_role` 3 = 只做驱散；0/1/2 都允许驱散（站长口径：神圣牧 = 团队 + 驱散，驱散优先级最高）。
+    static Player* ZuljinMassDispeller(Player* bot, std::vector<Player*> const& affected)
+    {
+        if (affected.size() < 2) return nullptr;
+        time_t wave = time(nullptr);
+        for (Player* member : affected)
+            if (auto* aura = member->GetSpellAuraHolder(zuljin::Paralysis))
+                wave = std::min(wave, time_t(aura->GetAuraApplyTime()));
+        Player* selected = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* priest = ref->getSource();
+            if (!priest || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
+                || priest->getClass() != CLASS_PRIEST || !priest->GetPlayerbotAI()) continue;
+            if (Mem(priest->GetGUIDLow())->zuljinMassDispelAt >= wave) return nullptr;
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+            if (spell && priest->HasSpell(spell->Id) && Ready(priest, spell->Id)
+                && !priest->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED)
+                && !priest->HasAuraType(SPELL_AURA_MOD_SILENCE)
+                && priest->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(spell, priest)
+                && (!selected || priest->GetGUIDLow() < selected->GetGUIDLow())) selected = priest;
+        }
+        return selected;
+    }
+
+    static bool ZuljinMassCasting(Player* bot)
+    {
+        if (!bot->GetGroup()) return false;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
+                if (Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                    cast && cast->m_spellInfo->Id == zuljin::MassDispel) return true;
+        return false;
+    }
+
     static bool HealTryDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                               std::vector<HealTgt> const& list)
     {
         if (!cfg->dispelMagic && !cfg->cureDisease && !cfg->curePoison)
             return false;
+        auto const paralysis = zuljin::ParalysisTargets(s.bot);
+        bool const massFirst = !paralysis.empty()
+            && (ZuljinMassCasting(s.bot) || ZuljinMassDispeller(s.bot, paralysis));
         for (HealTgt const& h : list)
         {
             if (!h.u)
                 continue;
-            if (cfg->dispelMagic && ai->HasAuraToDispel(h.u, DISPEL_MAGIC))
+            if (cfg->dispelMagic && !(massFirst && h.u->HasAura(zuljin::Paralysis))
+                && ai->HasAuraToDispel(h.u, DISPEL_MAGIC))
             {
                 if (CastChecked(ai, m, s, cfg->dispelMagic, h.u))
                 {
@@ -15795,6 +15838,9 @@ namespace ai
         if (!cur || !cur->m_spellInfo || !PlayerbotAI::IsHealSpell(cur->m_spellInfo)
             || cur->getState() != SPELL_STATE_CASTING) return false;
         if (cur->GetCastTime() <= 0 || !cur->GetCastedTime() || cur->GetCastedTime() > 500) return false;
+        // A listed mechanic is explicitly healed to full. A small remaining
+        // deficit must not make the ordinary overheal cancel leave it active.
+        if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())) return false;
         (void)patients;
         auto const estimate = ai::healcast::Estimate(s.bot, cur);
         ai::dpsfsm::policy::DirectHealCancelInput in;
@@ -16068,6 +16114,78 @@ namespace ai
         return HealOneTarget(ai,m,s,cfg,*patient,rule.healFloor,TP(m,"heal_cap",90.0),false,State::Raid);
     }
 
+    static ai::dpsfsm::TickResult HealZuljinEagle(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        HealCfg const* cfg, std::vector<HealTgt> patients)
+    {
+        using ai::dpsfsm::TickResult;
+        if (s.casting) return HoldWait(m, "eagle healing");
+        float hp;
+        HealTgt const* lowest = HealLowestCurrent(patients, hp);
+        if (lowest && zuljin::EagleNeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+        {
+            if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)
+                || HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency)
+                || HealOneTarget(ai, m, s, cfg, *lowest, 90.0, 90.0, false, State::Emergency))
+                return TickResult::Acted;
+        }
+        std::stable_sort(patients.begin(), patients.end(), [](HealTgt const& a, HealTgt const& b)
+        {
+            bool const ap = a.hpPct < a.priorityHealGoal, bp = b.hpPct < b.priorityHealGoal;
+            return ap != bp ? ap : a.hpPct < b.hpPct;
+        });
+        // Cover injured players before filling Lifebloom stacks. Direct heals
+        // remain an emergency exception, including for paladins and shamans.
+        for (char const* name : {"rejuvenation", "renew", "lifebloom"})
+        {
+            uint32 const id = SpellId(ai, s.bot, m, name, false);
+            SpellEntry const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (!spell || !zuljin::PureHot(spell)) continue;
+            for (HealTgt const& patient : patients)
+            {
+                if (!patient.u || patient.hpPct >= 100.0f) continue;
+                SpellAuraHolder* own = nullptr;
+                for (auto const& entry : patient.u->GetSpellAuraHolderMap())
+                    if (entry.second->GetCasterGuid() == s.bot->GetObjectGuid()
+                        && (entry.second->GetId() == id || sSpellMgr.IsSpellAnotherRankOfSpell(id, entry.second->GetId())))
+                    { own = entry.second; break; }
+                if (own && own->GetAuraDuration() > 1500
+                    && (std::string(name) != "lifebloom" || own->GetStackAmount() >= 3)) continue;
+                if (HealCastNamed(ai, m, s, name, patient, State::Raid))
+                {
+                    if (std::getenv("BOT_KARA_AUDIT"))
+                        sLog.outError("[ZULJIN-HOT] healer=%u target=%u spell=%u hp=%.1f",
+                            s.bot->GetGUIDLow(), patient.u->GetGUIDLow(), id, patient.hpPct);
+                    return TickResult::Acted;
+                }
+            }
+        }
+        return HoldWait(m, "eagle hot");
+    }
+
+    static bool HealPriorityTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt> const& list)
+    {
+        if (s.casting) return false;
+        HealTgt const* selected = nullptr;
+        for (HealTgt const& patient : list)
+        {
+            // Immediate rescue retains priority over topping up a marked player.
+            if (patient.hpPct < TP(m, "emergency_hp", 35.0)) return false;
+            if (patient.hpPct >= patient.priorityHealGoal) continue;
+            if (!selected || patient.hpPct < selected->hpPct) selected = &patient;
+        }
+        if (!selected) return false;
+        char const* fast = cfg->hotModel ? cfg->hotFill : cfg->flashHeal;
+        bool const cast = (fast && HealCastNamed(ai, m, s, fast, *selected, State::Raid))
+            || HealOneTarget(ai, m, s, cfg, *selected,
+                selected->priorityHealGoal, selected->priorityHealGoal, false, State::Raid);
+        if (cast && std::getenv("BOT_KARA_AUDIT"))
+            sLog.outError("[PRIORITY-HEAL] healer=%u target=%u hp=%.1f goal=%.0f spell=%u",
+                s.bot->GetGUIDLow(), selected->u->GetGUIDLow(), selected->hpPct,
+                selected->priorityHealGoal, m->lastCastId);
+        return cast;
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -16099,6 +16217,8 @@ namespace ai
             HealLogHot(ai, m, s, cfg, list, now);
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
 
+        if (role != 3 && zuljin::Eagle(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
+
         if (role != 3)
             if (Creature* boss = ai::akilzon::ActiveBoss(s.bot))
                 for (HealTgt const& patient : list)
@@ -16121,6 +16241,8 @@ namespace ai
                         return TickResult::Acted;
                     break;
                 }
+
+        if (role != 3 && HealPriorityTarget(ai, m, s, cfg, list)) return TickResult::Acted;
 
         if (s.bot->getClass() == CLASS_PRIEST && !s.casting && s.power <= 40.0f)
         {
@@ -20580,6 +20702,8 @@ namespace ai
         float currentPct;
         encountertactics::Rule rule;
         float const floor = encountertactics::Enemy(bot,&rule) ? rule.healFloor : 0.0f;
+        for (HealTgt const& patient : list)
+            if (patient.hpPct < patient.priorityHealGoal) return true;
         return HealLowestCurrent(list, currentPct)
             && currentPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
     }
@@ -20782,6 +20906,73 @@ namespace ai
     static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot, bool instantOnly = false)
     {
         using namespace ai::dpsfsm::policy;
+        if (bot->getClass() == CLASS_PALADIN && !ai->SkillIssuedThisTick())
+            if (Player* target = zuljin::ProtectionTarget(bot))
+            {
+                Snapshot support;
+                support.bot = bot; support.target = target; support.selfHp = bot->GetHealthPercent();
+                bool const cast = (target == bot && EmergencyCast(ai, m, support, "divine shield", bot, instantOnly))
+                    || EmergencyCast(ai, m, support, "blessing of protection", target, instantOnly);
+                if (cast)
+                {
+                    sLog.outError("[ZULJIN-PROTECTION] caster=%u target=%u spell=%u claw=%u rush=%u",
+                        bot->GetGUIDLow(), target->GetGUIDLow(), m->lastCastId,
+                        uint32(target->HasAura(zuljin::ClawRage)), uint32(target->HasAura(zuljin::LynxRush)));
+                    return true;
+                }
+            }
+        if ((bot->getClass() == CLASS_PRIEST || bot->getClass() == CLASS_PALADIN) && !ai->SkillIssuedThisTick())
+            if (Creature* boss = zuljin::ActiveBoss(bot); boss && boss->HasAura(zuljin::BearForm))
+            {
+                auto affected = zuljin::ParalysisTargets(bot);
+                Player* mass = ZuljinMassDispeller(bot, affected);
+                Snapshot support; support.bot = bot; support.target = boss;
+                if (!instantOnly && mass == bot && !ZuljinMassCasting(bot))
+                {
+                    SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+                    float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0]));
+                    bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+                    std::vector<G3D::Vector3> points;
+                    for (Player* member : affected) points.emplace_back(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
+                    G3D::Vector3 best;
+                    uint32 covered = 0;
+                    for (auto const& point : zuljin::DispelCenters(points, std::max(0.0f, radius - 0.25f)))
+                    {
+                        uint32 count = 0;
+                        for (auto const& patient : points)
+                            if ((patient - point).squaredLength() < radius * radius) ++count;
+                        SpellCastResult result = SPELL_CAST_OK;
+                        if (count <= covered || (!ai->CanCastSpell(spell->Id, point.x, point.y, point.z,
+                            0, true, nullptr, false, false, false, &result) && result != SPELL_FAILED_SPELL_IN_PROGRESS)) continue;
+                        covered = count; best = point;
+                    }
+                    if (covered >= 2)
+                    {
+                        // Dispel before ordinary damage; preserve useful healing.
+                        for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                            if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->CanBeInterrupted()
+                                && !PlayerbotAI::IsHealSpell(cast->m_spellInfo)) bot->InterruptSpell(slot, false);
+                    }
+                    if (covered >= 2 && TryCastAt(ai, m, support, "mass dispel", best.x, best.y, best.z))
+                    {
+                        m->zuljinMassDispelAt = time(nullptr);
+                        sLog.outError("[ZULJIN-MASS-DISPEL] caster=%u affected=%u covered=%u xyz=%.2f,%.2f,%.2f",
+                            bot->GetGUIDLow(), uint32(affected.size()), covered, best.x, best.y, best.z);
+                        return true;
+                    }
+                }
+                if (!mass && !ZuljinMassCasting(bot) && !bot->IsNonMeleeSpellCasted(false, false, true))
+                {
+                    std::sort(affected.begin(), affected.end(), [](Player* a, Player* b)
+                    { return a->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration() < b->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration(); });
+                    for (Player* member : affected)
+                        if (TryCast(ai, m, support, bot->getClass() == CLASS_PRIEST ? "dispel magic" : "cleanse", member))
+                        {
+                            sLog.outError("[ZULJIN-SINGLE-DISPEL] caster=%u target=%u remaining=%u", bot->GetGUIDLow(), member->GetGUIDLow(), uint32(affected.size()));
+                            return true;
+                        }
+                }
+            }
         if (bot->getClass() == CLASS_PALADIN && bot->IsInCombat() && !ai->SkillIssuedThisTick()
             && akilzon::GauntletActive(bot))
         {
@@ -23975,6 +24166,49 @@ namespace ai
         Player* bot = ai->GetBot();
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
+        if (zuljin::Eagle(bot) && !ai->IsMelee(bot) && bot->getClass() != CLASS_HUNTER)
+        {
+            Snapshot s;
+            BuildSnapshot(ai, m, s, zuljin::ActiveBoss(bot));
+            struct Candidate { SpellEntry const* spell; int priority; float score; };
+            std::vector<Candidate> candidates;
+            for (SpellEntry const* spell : zuljin::EagleDamageSpells(bot, s.target))
+            {
+                bool const channel = IsChanneledSpell(spell);
+                Spell probe(bot, spell, false);
+                uint32 const occupied = channel ? uint32(std::max(1000, GetSpellDuration(spell)))
+                    : std::max(1500u, GetSpellCastTime(spell, bot, &probe));
+                int const priority = zuljin::PeriodicOffense(spell) ? (channel ? 1 : 2) : 0;
+                candidates.push_back({spell, priority, FillExpectedDamage(s, spell) / float(occupied)});
+            }
+            std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+            { return a.priority != b.priority ? a.priority > b.priority : a.score > b.score; });
+            for (auto const& candidate : candidates)
+                if (CastChecked(ai, m, s, candidate.spell->SpellName[0], s.target, nullptr, true, candidate.spell->Id))
+                {
+                    if (std::getenv("BOT_KARA_AUDIT"))
+                        sLog.outError("[ZULJIN-DAMAGE] caster=%u spell=%u periodic=%u channel=%u", bot->GetGUIDLow(),
+                            candidate.spell->Id, uint32(zuljin::PeriodicOffense(candidate.spell)), uint32(IsChanneledSpell(candidate.spell)));
+                    break;
+                }
+            if (!m->castThisTick && bot->getClass() == CLASS_SHAMAN)
+            {
+                std::vector<HealTgt> patients;
+                HealCollectTargets(ai, m, s, patients, true);
+                float hp;
+                HealTgt const* patient = HealLowestCurrent(patients, hp);
+                if (patient && zuljin::EagleNeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+                    (void)HealCastNamed(ai, m, s, "healing wave", *patient, State::Raid);
+            }
+            if (m->castThisTick)
+            {
+                m->holdThisTick = true;
+                return DamageLayerResult::Acted;
+            }
+            // A failed cast (including out of range after a vortex escape) must
+            // leave ordinary target selection and approach movement available.
+            // The native cast gate still rejects unsafe Eagle-phase spells.
+        }
         m->scanCacheValid = false;
         if (encounterFocus)
         {

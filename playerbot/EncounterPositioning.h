@@ -6,6 +6,7 @@
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/MalacrassTactics.h"
+#include "playerbot/ZuljinTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
@@ -1352,6 +1353,7 @@ namespace ai
                 constexpr std::pair<uint32, uint32> encounters[] = {
                     { NPC_AKILZON, TYPE_AKILZON }, { NPC_NALORAKK, TYPE_NALORAKK },
                     { NPC_JANALAI, TYPE_JANALAI }, { NPC_HALAZZI, TYPE_HALAZZI },
+                    { NPC_ZULJIN, TYPE_ZULJIN },
                 };
                 for (auto const& [entry, type] : encounters)
                 {
@@ -1405,6 +1407,102 @@ namespace ai
                 out.x = x;
                 out.y = y;
                 out.z = z;
+                return true;
+            }
+
+            struct ZuljinEaglePlan
+            {
+                ObjectGuid boss;
+                uint32 wave = 0;
+                std::map<uint32, partypos::Slot> slots;
+            };
+
+            inline float ZuljinEagleRange(Player* member, Creature* boss)
+            {
+                PlayerbotAI* ai = member->GetPlayerbotAI();
+                if (!ai) return 0;
+                float maximum = 0, dotRange = 0;
+                for (SpellEntry const* spell : zuljin::EagleDamageSpells(member, boss, false))
+                {
+                    float range = 0;
+                    if (!ai->GetSpellRange(spell->SpellName[0], &range, nullptr, boss) || range <= 0) continue;
+                    maximum = std::max(maximum, range);
+                    // Keep the complete learned DoT set in range. A longer
+                    // wand shot must not park the caster beyond every DoT.
+                    if (zuljin::PeriodicOffense(spell) && !IsChanneledSpell(spell))
+                        dotRange = dotRange ? std::min(dotRange, range) : range;
+                }
+                if (!maximum && member->getClass() == CLASS_SHAMAN)
+                {
+                    ai->GetSpellRange("healing wave", &maximum);
+                    maximum *= 0.6f;
+                }
+                return std::max(0.0f, (dotRange ? dotRange : maximum) - 0.75f);
+            }
+
+            inline bool ZuljinEagleSlot(Player* bot, Creature* boss, partypos::Slot& out)
+            {
+                // Map updates may run on different workers. A phase has one
+                // shared assignment, rather than a plan per worker thread.
+                static std::mutex mutex;
+                static std::map<std::pair<uint32, uint32>, ZuljinEaglePlan> plans;
+                std::lock_guard<std::mutex> lock(mutex);
+                auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
+                SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
+                if (!form) { plans.erase(key); return false; }
+                if (!zuljin::EagleSoaks(bot)) return false;
+                auto& plan = plans[key];
+                uint32 const wave = form->GetAuraApplyTime();
+                if (plan.boss != boss->GetObjectGuid() || plan.wave != wave)
+                {
+                    plan = {};
+                    plan.boss = boss->GetObjectGuid(); plan.wave = wave;
+                    auto members = ZulAmanMembers(bot);
+                    for (Player* member : members)
+                    {
+                        if (!zuljin::EagleSoaks(member)) continue;
+                        PlayerbotAI* ai = member->GetPlayerbotAI();
+                        float maximum = 0;
+                        if (PlayerbotAI::IsHeal(member))
+                        {
+                            ai->GetSpellRange(member->getClass() == CLASS_PALADIN ? "flash of light" : "healing wave", &maximum);
+                            maximum *= 0.6f;
+                        }
+                        else maximum = ZuljinEagleRange(member, boss);
+                        bool assigned = false;
+                        for (float radius = maximum; radius >= 12 && !assigned; radius -= 2)
+                        {
+                            struct Candidate { partypos::Slot slot; float separation, travel; };
+                            std::vector<Candidate> candidates;
+                            for (uint32 i = 0; i < 64; ++i)
+                            {
+                                float const angle = float(i) * float(M_PI) / 32;
+                                float const x = boss->GetPositionX() + radius * std::cos(angle);
+                                float const y = boss->GetPositionY() + radius * std::sin(angle);
+                                partypos::Slot slot;
+                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)) continue;
+                                float separation = 100;
+                                for (auto const& other : plan.slots)
+                                    separation = std::min(separation, std::hypot(slot.x - other.second.x, slot.y - other.second.y));
+                                candidates.push_back({slot, separation,
+                                    std::hypot(slot.x - member->GetPositionX(), slot.y - member->GetPositionY())});
+                            }
+                            std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+                            { return a.separation != b.separation ? a.separation > b.separation : a.travel < b.travel; });
+                            for (auto const& candidate : candidates)
+                            {
+                                PathFinder path(member);
+                                if (!path.calculate(candidate.slot.x, candidate.slot.y, candidate.slot.z) || !path.IsPathComplete()) continue;
+                                plan.slots[member->GetGUIDLow()] = candidate.slot; assigned = true; break;
+                            }
+                        }
+                    }
+                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=spread-soak assigned=%u",
+                        bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(plan.slots.size()));
+                }
+                auto const seat = plan.slots.find(bot->GetGUIDLow());
+                if (seat == plan.slots.end()) return false;
+                out = seat->second;
                 return true;
             }
 
@@ -1576,6 +1674,7 @@ namespace ai
                 char const** failure = nullptr)
             {
                 Creature* boss = fight.boss;
+                if (boss->GetEntry() == NPC_ZULJIN) return ZuljinEagleSlot(bot, boss, out);
                 if (boss->GetEntry() == NPC_MALACRASS) return false;
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
@@ -1690,6 +1789,7 @@ namespace ai
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
+                if (fight.boss->GetEntry() == NPC_ZULJIN) return false;
                 if (fight.boss->GetEntry() == NPC_MALACRASS) return false;
                 if (fight.boss->GetEntry() == NPC_JANALAI)
                 {
@@ -1724,6 +1824,11 @@ namespace ai
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) return true;
                 auto const zulaman = FindZulAmanFight(bot);
+                if (zulaman.boss && zulaman.boss->GetEntry() == NPC_ZULJIN)
+                {
+                    partypos::Slot slot;
+                    return ZuljinEagleSlot(bot, zulaman.boss, slot);
+                }
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
                     return JanalaiRingActive(bot, zulaman.boss);
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_HALAZZI)

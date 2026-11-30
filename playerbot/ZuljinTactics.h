@@ -1,0 +1,260 @@
+#pragma once
+
+#include "playerbot/playerbot.h"
+#include "Groups/Group.h"
+#include "Spells/SpellMgr.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellAuras.h"
+#include "Spells/SpellStacking.h"
+#include <cmath>
+#include <limits>
+#include <vector>
+
+namespace ai { namespace zuljin {
+    constexpr uint32 Boss = 23863;
+    constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607;
+    constexpr uint32 Paralysis = 43095, ClawRage = 42583, LynxRush = 43153;
+    constexpr uint32 Vortex = 24136, VortexAura = 43120, VortexDamage = 43121, MassDispel = 32375;
+
+    inline Creature* ActiveBoss(Player* bot)
+    {
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
+        auto accept = [&](Unit* enemy) -> Creature*
+        {
+            return enemy && enemy->GetEntry() == Boss && enemy->IsCreature()
+                && enemy->IsAlive() && enemy->IsInCombat() && enemy->IsInMap(bot)
+                ? static_cast<Creature*>(enemy) : nullptr;
+        };
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+            if (Creature* boss = accept(member->GetVictim())) return boss;
+            for (Unit* enemy : member->getAttackers())
+                if (Creature* boss = accept(enemy)) return boss;
+        }
+        return nullptr;
+    }
+
+    inline bool Eagle(Player* bot)
+    {
+        Creature* boss = ActiveBoss(bot);
+        return boss && boss->HasAura(EagleForm);
+    }
+
+    inline std::vector<Creature*> Vortexes(Player* bot)
+    {
+        std::vector<Creature*> result;
+        if (!bot || !bot->IsInWorld()) return result;
+        auto& store = bot->GetMap()->GetObjectsStore();
+        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            if (Creature* c = it->second; c && c->GetEntry() == Vortex && c->IsAlive()
+                && c->IsInWorld() && c->HasAura(VortexAura)) result.push_back(c);
+        return result;
+    }
+
+    inline bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs)
+    {
+        return speed > 0 && distance > radius + speed * (float(castMs) + float(marginMs)) / 1000.0f;
+    }
+
+    inline bool EagleSoakRole(bool healer, bool melee, uint8 classId)
+    {
+        return healer ? classId == CLASS_PALADIN || classId == CLASS_SHAMAN : !melee;
+    }
+
+    inline bool EagleSoaks(Player* bot)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        return ai && !PlayerbotAI::IsTank(bot)
+            && EagleSoakRole(PlayerbotAI::IsHeal(bot), ai->IsMelee(bot), bot->getClass());
+    }
+
+    inline float VortexRadius()
+    {
+        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(VortexDamage);
+        return spell ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0])) : 0.0f;
+    }
+
+    inline bool CastWindow(Player* bot, uint32 castMs)
+    {
+        if (EagleSoaks(bot)) return true;
+        float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
+        uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
+        for (Creature* vortex : Vortexes(bot))
+        {
+            float const distance = std::sqrt(bot->GetDistance(vortex, true, DIST_CALC_NONE));
+            if (distance <= radius) return false;
+            if (vortex->GetVictim() == bot
+                && !CastFits(distance, radius, vortex->GetSpeed(MOVE_RUN), castMs, margin)) return false;
+        }
+        return true;
+    }
+
+    inline std::vector<Player*> ParalysisTargets(Player* bot)
+    {
+        std::vector<Player*> result;
+        if (!bot || !bot->GetGroup()) return result;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInWorld()
+                && member->IsInMap(bot) && member->HasAura(Paralysis)) result.push_back(member);
+        return result;
+    }
+
+    // A maximum-coverage circle has a patient on its boundary or two patients
+    // on the boundary. Include both circle centers for each pair, plus the mean.
+    inline std::vector<G3D::Vector3> DispelCenters(std::vector<G3D::Vector3> const& points, float radius)
+    {
+        std::vector<G3D::Vector3> result = points;
+        if (points.empty() || radius <= 0) return result;
+        G3D::Vector3 mean(0, 0, 0);
+        for (auto const& point : points) mean += point;
+        mean /= float(points.size());
+        result.push_back(mean);
+        for (size_t i = 0; i < points.size(); ++i)
+            for (size_t j = i + 1; j < points.size(); ++j)
+            {
+                float const dx = points[j].x - points[i].x, dy = points[j].y - points[i].y;
+                float const d = std::hypot(dx, dy);
+                if (d < 0.01f || d > 2 * radius) continue;
+                float const h = std::sqrt(std::max(0.0f, radius * radius - d * d / 4));
+                for (float sign : {-1.0f, 1.0f})
+                    result.emplace_back((points[i].x + points[j].x) / 2 - sign * h * dy / d,
+                        (points[i].y + points[j].y) / 2 + sign * h * dx / d, mean.z);
+            }
+        return result;
+    }
+
+    inline bool HealingSpell(SpellEntry const* spell)
+    {
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (spell->Effect[i] == SPELL_EFFECT_HEAL || spell->Effect[i] == SPELL_EFFECT_HEAL_PCT
+                || spell->Effect[i] == SPELL_EFFECT_HEAL_MAX_HEALTH
+                || spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL) return true;
+        return false;
+    }
+
+    inline bool PureHot(SpellEntry const* spell)
+    {
+        bool hot = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (spell->Effect[i] == SPELL_EFFECT_HEAL || spell->Effect[i] == SPELL_EFFECT_HEAL_PCT
+                || spell->Effect[i] == SPELL_EFFECT_HEAL_MAX_HEALTH) return false;
+            if (spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL) hot = true;
+        }
+        return hot;
+    }
+
+    inline bool EagleNeedsDirectHeal(float hpPct, float emergencyHp)
+    {
+        return hpPct < emergencyHp;
+    }
+
+    inline bool PeriodicOffense(SpellEntry const* spell)
+    {
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            switch (spell->EffectApplyAuraName[i])
+            {
+                case SPELL_AURA_PERIODIC_DAMAGE:
+                case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
+                case SPELL_AURA_PERIODIC_LEECH:
+                case SPELL_AURA_PERIODIC_TRIGGER_SPELL: return true;
+                default: break;
+            }
+        return false;
+    }
+
+    inline bool AllowsEagleSpell(Player* bot, SpellEntry const* spell)
+    {
+        if (!spell || !Eagle(bot)) return true;
+        if (HealingSpell(spell))
+        {
+            // Every direct heal and HoT keeps its highest learned rank.
+            for (uint32 next = sSpellMgr.GetNextSpellInChain(spell->Id); next;
+                next = sSpellMgr.GetNextSpellInChain(next))
+                if (bot->HasSpell(next)) return false;
+            if (PlayerbotAI::IsHeal(bot))
+            {
+                Spell probe(bot, spell, false);
+                uint32 const castMs = IsChanneledSpell(spell) ? std::max(0, GetSpellDuration(spell))
+                    : GetSpellCastTime(spell, bot, &probe);
+                if (castMs && !CastWindow(bot, castMs)) return false;
+            }
+            return true;
+        }
+        // Native melee/ranged attacks do not raise Energy Storm's helpful or
+        // harmful spell proc flags. This includes weapon shots and abilities.
+        if (spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED)
+            return true;
+        bool periodic = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            // Mixed direct-hit + DoT spells still trigger Zap on the direct hit.
+            if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE || spell->Effect[i] == SPELL_EFFECT_HEALTH_LEECH
+                || spell->Effect[i] == SPELL_EFFECT_POWER_BURN) return false;
+            switch (spell->EffectApplyAuraName[i])
+            {
+                case SPELL_AURA_PERIODIC_DAMAGE:
+                case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
+                case SPELL_AURA_PERIODIC_LEECH:
+                case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
+                    periodic = true;
+                    break;
+                default: break;
+            }
+        }
+        return periodic;
+    }
+
+    inline std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool missingOnly = true)
+    {
+        std::vector<SpellEntry const*> result;
+        if (!bot || !target) return result;
+        for (auto const& learned : bot->GetSpellMap())
+        {
+            if (learned.second.state == PLAYERSPELL_REMOVED || learned.second.disabled) continue;
+            SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(learned.first);
+            if (!spell || IsPassiveSpell(spell) || IsPositiveSpell(spell, bot, target)
+                || !AllowsEagleSpell(bot, spell) || (!PeriodicOffense(spell)
+                    && spell->DmgClass != SPELL_DAMAGE_CLASS_RANGED && spell->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) continue;
+            bool skip = false;
+            for (uint32 next = sSpellMgr.GetNextSpellInChain(spell->Id); next; next = sSpellMgr.GetNextSpellInChain(next))
+                if (bot->HasSpell(next)) { skip = true; break; }
+            if (skip) continue;
+            if (missingOnly && !IsChanneledSpell(spell) && PeriodicOffense(spell))
+                for (auto const& item : target->GetSpellAuraHolderMap())
+                {
+                    SpellAuraHolder* existing = item.second;
+                    if (existing->GetCasterGuid() != bot->GetObjectGuid()) continue;
+                    // Preserve an active damage DoT, including mutually
+                    // exclusive damage curses. A utility curse can yield to
+                    // the Eagle phase's available periodic damage instead.
+                    if (existing->GetId() == spell->Id || sSpellMgr.IsSpellAnotherRankOfSpell(spell->Id, existing->GetId())
+                        || (PeriodicOffense(existing->GetSpellProto())
+                            && !sSpellStacker.IsSpellStackableWithSpell(spell, existing->GetSpellProto(), target)))
+                    { skip = true; break; }
+                }
+            if (!skip) result.push_back(spell);
+        }
+        return result;
+    }
+
+    inline Player* ProtectionTarget(Player* bot)
+    {
+        Creature* boss = ActiveBoss(bot);
+        if (!boss || !boss->HasAura(LynxForm)) return nullptr;
+        Player* selected = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                || (!member->HasAura(ClawRage) && !member->HasAura(LynxRush))
+                || member->HasAura(25771) || member->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) continue;
+            if (!selected || (member->HasAura(ClawRage) && !selected->HasAura(ClawRage))
+                || (member->HasAura(ClawRage) == selected->HasAura(ClawRage)
+                    && member->GetHealthPercent() < selected->GetHealthPercent())) selected = member;
+        }
+        return selected;
+    }
+} }

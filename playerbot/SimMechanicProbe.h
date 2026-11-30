@@ -131,6 +131,13 @@ namespace simmechanic
         else { p.started = WorldTimer::getMSTime(); p.x = bot->GetPositionX(); p.y = bot->GetPositionY(); p.taken = bot->botDamageTaken; }
         Creature* boss = bot->GetMap()->GetCreature(p.boss);
         JanalaiSnapshot(bot, boss, p.nativeSpawn);
+        if (boss && boss->GetEntry() == 23863 && bot->GetGroup()
+            && bot->GetGroup()->GetLeaderGuid() == bot->GetObjectGuid())
+            sLog.outError("[ZULJIN-SCENE] tick=%u leader=%u inst=%u dbguid=%u alive=%u combat=%u hp=%.2f bear=%u eagle=%u lynx=%u dragonhawk=%u victim=%u",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetInstanceId(), boss->GetDbGuid(),
+                uint32(boss->IsAlive()), uint32(boss->IsInCombat()), boss->GetHealthPercent(),
+                uint32(boss->HasAura(42594)), uint32(boss->HasAura(42606)), uint32(boss->HasAura(42607)),
+                uint32(boss->HasAura(42608)), boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0);
         auto hazards = ai->GetAiObjectContext()->GetValue<std::list<ai::HazardPosition>>("hazards")->Get();
         bool unsafe = false;
         for (auto const& h : hazards)
@@ -495,6 +502,12 @@ namespace simmechanic
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
         if (!creature) return false;
+        if (creature->GetMapId() == 568 && boss == 23863)
+        {
+            CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
+            return creature->GetEntry() >= 23877 && creature->GetEntry() <= 23880
+                && data && data->id == creature->GetEntry() && data->mapid == 568;
+        }
         if (creature->GetMapId() == 568 && boss == 24239)
         {
             Creature* owner = creature->GetMap()->GetCreature(creature->GetSpawnerGuid());
@@ -1228,8 +1241,9 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             uint32 const keep = uint32(atoi(args[3].c_str()));
             if (!keep) return "roomclear requires a positive boss entry";
             bool const malacrass = bot->GetMapId() == 568 && keep == 24239;
-            if (bot->GetMapId() != 532 && !malacrass)
-                return "roomclear requires map532 or the native Malacrass test scene";
+            bool const zuljin = bot->GetMapId() == 568 && keep == 23863;
+            if (bot->GetMapId() != 532 && !malacrass && !zuljin)
+                return "roomclear requires map532 or a supported native Zul'Aman test scene";
             if (bot->IsInCombat()) return "roomclear refuses an active fight";
             for (auto const& ref : bot->GetMap()->GetPlayers())
                 if (ref.getSource() && !ref.getSource()->GetPlayerbotAI())
@@ -1239,7 +1253,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                     if (Player* member = ref->getSource())
                         if (member->IsInMap(bot) && member->IsInCombat()) return "roomclear refuses an active party fight";
             Map* map = bot->GetMap();
-            if (malacrass)
+            if (malacrass || zuljin)
             {
                 // Load the native population before removing it, so approach
                 // movement cannot introduce untouched trash from another grid.
@@ -1262,7 +1276,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 if (NativeEncounterHelper(c, keep)) { ++helpers; continue; }
                 unrelated.push_back(c);
             }
-            if (malacrass && (kept != 1 || helpers != 4))
+            if ((malacrass || zuljin) && (kept != 1 || helpers != 4))
                 return "roomclear is waiting for the original boss and four helpers";
             // Despawn callbacks may change the creature store. Finish collecting
             // before removing anything, as in the pre-entry cleanup above.

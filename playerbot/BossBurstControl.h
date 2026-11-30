@@ -4,6 +4,7 @@
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/ZuljinTactics.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "Spells/Spell.h"
@@ -151,6 +152,7 @@ namespace ai { namespace bossburst {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
+        if (!item && !zuljin::AllowsEagleSpell(bot, spell)) return false;
         if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return false;
         if (!dispelpolicy::AllowsCast(bot, spell, target)) return false;
         // Native cooldown, power, range, LOS and target validity still run after

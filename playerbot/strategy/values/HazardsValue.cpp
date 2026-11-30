@@ -9,6 +9,7 @@
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/SharedDamagePolicy.h"
+#include "playerbot/ZuljinTactics.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
@@ -332,6 +333,11 @@ namespace hazard
         if (!source || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(bot)
             || !source->HasAura(value.spell))
             return 0;
+
+        // Ranged DPS and healers without HoTs spread and soak. HoT healers
+        // and melee use the ordinary temporary escape from each vortex.
+        if (source->GetEntry() == 24136 && value.spell == 43120)
+            return ai::zuljin::EagleSoaks(bot) ? 0 : roles;
 
         // Only the tank holds Phoenix Burn. All damage dealers and healers
         // leave its area; melee may wait safely for the egg instead of chasing.
