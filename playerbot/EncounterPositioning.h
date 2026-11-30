@@ -48,6 +48,7 @@
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MovementCollision.h"
+#include "Movement/BotKnockbackCollision.h"
 #include "Maps/Map.h"
 #include <algorithm>
 #include <cmath>
@@ -1440,6 +1441,29 @@ namespace ai
                 return std::max(0.0f, (dotRange ? dotRange : maximum) - 0.75f);
             }
 
+            inline bool ZuljinEagleRoom(Player* member, partypos::Slot const& slot)
+            {
+                Map* map = member->GetMap();
+                auto const body = Movement::GetMovementBodySize(*member);
+                float const radius = 0.5f * std::min(body.width, body.height);
+                auto const floor = Movement::FindKnockbackSupport({slot.x, slot.y, slot.z, false}, slot.z, body.height,
+                    [map](float x, float y, float z, float& endX, float& endY, float& endZ)
+                    { return map->GetHitPosition(x, y, z, endX, endY, endZ, 0.0f); });
+                if (!floor) return false;
+                // A reachable seat at a wall or a concave corner can trap a
+                // knocked-back player inside the next cyclone pulse.
+                float constexpr room = 8.0f;
+                for (uint32 i = 0; i < 32; ++i)
+                {
+                    float const angle = float(i) * float(M_PI) / 16;
+                    if (map->SweepCapsule({{slot.x, slot.y, *floor + radius + 0.05f},
+                        {slot.x, slot.y, *floor + body.height - radius + 0.05f},
+                        {room * std::cos(angle), room * std::sin(angle), 0}, radius}) < 1.0f)
+                        return false;
+                }
+                return true;
+            }
+
             inline bool ZuljinEagleSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
                 // Map updates may run on different workers. A phase has one
@@ -1469,32 +1493,35 @@ namespace ai
                             maximum *= 0.6f;
                         }
                         else maximum = ZuljinEagleRange(member, boss);
-                        bool assigned = false;
-                        for (float radius = maximum; radius >= 12 && !assigned; radius -= 2)
+                        struct Candidate { partypos::Slot slot; float separation, radius, travel; };
+                        std::vector<Candidate> candidates;
+                        for (float radius = maximum; radius >= 12; radius -= 2)
                         {
-                            struct Candidate { partypos::Slot slot; float separation, travel; };
-                            std::vector<Candidate> candidates;
                             for (uint32 i = 0; i < 64; ++i)
                             {
                                 float const angle = float(i) * float(M_PI) / 32;
                                 float const x = boss->GetPositionX() + radius * std::cos(angle);
                                 float const y = boss->GetPositionY() + radius * std::sin(angle);
                                 partypos::Slot slot;
-                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)) continue;
+                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)
+                                    || !ZuljinEagleRoom(member, slot)) continue;
                                 float separation = 100;
                                 for (auto const& other : plan.slots)
                                     separation = std::min(separation, std::hypot(slot.x - other.second.x, slot.y - other.second.y));
-                                candidates.push_back({slot, separation,
+                                candidates.push_back({slot, separation, radius,
                                     std::hypot(slot.x - member->GetPositionX(), slot.y - member->GetPositionY())});
                             }
-                            std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
-                            { return a.separation != b.separation ? a.separation > b.separation : a.travel < b.travel; });
-                            for (auto const& candidate : candidates)
-                            {
-                                PathFinder path(member);
-                                if (!path.calculate(candidate.slot.x, candidate.slot.y, candidate.slot.z) || !path.IsPathComplete()) continue;
-                                plan.slots[member->GetGUIDLow()] = candidate.slot; assigned = true; break;
-                            }
+                        }
+                        std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+                        {
+                            if (a.separation != b.separation) return a.separation > b.separation;
+                            return a.radius != b.radius ? a.radius > b.radius : a.travel < b.travel;
+                        });
+                        for (auto const& candidate : candidates)
+                        {
+                            PathFinder path(member);
+                            if (!path.calculate(candidate.slot.x, candidate.slot.y, candidate.slot.z) || !path.IsPathComplete()) continue;
+                            plan.slots[member->GetGUIDLow()] = candidate.slot; break;
                         }
                     }
                     sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=spread-soak assigned=%u",
