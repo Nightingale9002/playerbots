@@ -2603,9 +2603,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
 
-    // Observe active heals before reactions, survival and cast-time AI sleeps.
+    // Observe active heals and Shadow DoT deadlines before cast-time AI sleeps.
     // A successful cancellation owns this tick; reconsider healing on the next one.
-    if (!bot->IsBeingTeleported() && dpsfsm::CheckHealCast(ai))
+    if (!bot->IsBeingTeleported() && (dpsfsm::CheckHealCast(ai) || dpsfsm::CheckShadowChannelCast(ai)))
     {
         // Interrupting the channel must also release its eight-second action wait.
         // Preserve unrelated reactions and pending events.
@@ -6221,9 +6221,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
-    if (healingpause::RestoresHealth(spellInfo) && ((dpsfsm::IsNonCombatRecovery(this)
-            && Spell::CalculatePowerCost(spellInfo, bot) > 0)
-        || healingpause::Active(this)
+    if (healingpause::RestoresHealth(spellInfo) && (healingpause::Active(this)
         || (target && bot->IsFriend(target)
             && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7))))
     {

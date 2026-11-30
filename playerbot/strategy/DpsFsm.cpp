@@ -479,6 +479,7 @@ namespace
         int    spBeat = 0;
         uint32 spBeatAt = 0;
         uint32 spMbReadyAt = 0;
+        uint32 spFlayTicks = 0;
         int    spWheelBeat = -1;
         int    spDots = 0;
         char const* spBeatAct = "-";
@@ -1408,7 +1409,7 @@ namespace
     //   会让 DoT 断档：到期的那一刻才想补，读条时间 + 反应延迟里目标身上是空的。
     //   0 = 没挂（或没学会该法术）；999999 = 永久 debuff。
     //   按法术链遍历的理由与 AuraStacks() 相同：bot 身上的 rank 与目标身上挂着的 rank 未必一致。
-    int TargetAuraRemain(PlayerbotAI* ai, Player* bot, BotMem* m, char const* name, Unit* u)
+    int TargetAuraRemain(PlayerbotAI* ai, Player* bot, BotMem* m, char const* name, Unit* u, bool ownOnly = false)
     {
         if (!u)
             return 0;
@@ -1419,7 +1420,8 @@ namespace
         uint32 first = sSpellMgr.GetFirstSpellInChain(id);
         for (uint32 cur = first ? first : id; cur; cur = sSpellMgr.GetNextSpellInChain(cur))
         {
-            SpellAuraHolder* holder = u->GetSpellAuraHolder(cur);
+            SpellAuraHolder* holder = ownOnly ? u->GetSpellAuraHolder(cur, bot->GetObjectGuid())
+                : u->GetSpellAuraHolder(cur);
             if (!holder)
                 continue;
             int const dur = holder->GetAuraDuration();
@@ -1869,7 +1871,7 @@ namespace
                 if (!dotNames[i] || !SpellId(ai, s.bot, m, dotNames[i], false))
                     continue;                   // 没学会（天赋没点）⇒ 这个 DoT 不参与"满没满"
                 ++learned;
-                int const remain = TargetAuraRemain(ai, s.bot, m, dotNames[i], u);
+                int const remain = TargetAuraRemain(ai, s.bot, m, dotNames[i], u, m->spec == Spec::Shadow);
                 e.dotRemain[i] = remain > 0 ? remain : 0;
                 if (remain > 0)
                     ++present;
@@ -3281,6 +3283,8 @@ namespace
             && ai::bossburst::ForEncounter(s.bot) == ai::bossburst::Decision::Hold;
     }
 
+    static bool PrepareHealingChannel(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, bool& acted);
+
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target,
         Unit* selfTarget = nullptr, bool retryNextDecision = false, uint32 knownSpell = 0)
     {
@@ -3318,6 +3322,8 @@ namespace
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info || !TankMovingSpellAllowed(s.bot, info)
             || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
+        bool channelPrepared = false;
+        if (!PrepareHealingChannel(ai, m, s, id, channelPrepared)) return channelPrepared;
         if (s.bot->getClass() == CLASS_MAGE
             && !MageAreaSafe(ai, s.bot, id, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))
             return false;
@@ -3430,6 +3436,17 @@ namespace
     bool TryCastSelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
         return CastChecked(ai, m, s, name, nullptr, s.bot);
+    }
+
+    static bool PrepareHealingChannel(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, bool& acted)
+    {
+        acted = false;
+        if (s.bot->getClass() != CLASS_DRUID || m->spec != Spec::Restoration
+            || sSpellMgr.GetFirstSpellInChain(id) != 740 || ai->HasAura("barkskin", s.bot)) return true;
+        // Spend protection only when Tranquility itself is ready. The next
+        // decision starts the channel after Barkskin's aura is actually present.
+        acted = Ready(s.bot, id) && TryCastSelf(ai, m, s, "barkskin");
+        return false;
     }
 
     // Preflight the replacement BEFORE cancelling a useful cast. CheckCast does
@@ -4267,7 +4284,7 @@ namespace
     // 法力药水（实现见下方 UseManaPotion）：法师的 Recover 也要用，先声明。
     //   `pctOverride` >= 0 = 按**这个蓝量百分比**喝（猫德 `mana_potion_pct` 用），
     //   不传 = 沿用旧口径（按 `potion_mana_deficit` 的蓝缺口）。
-    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride = -1.0);
+    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride = -1.0, int32 deficitOverride = -1);
 
     // ============================ 法师 ============================
     bool TickMage(PlayerbotAI* ai, BotMem* m)
@@ -4497,7 +4514,7 @@ namespace
 
     // Fixed Super Mana Potion; share native admission/item-cheat execution with reactions.
     // Bypass isUseful's combat trigger so the existing dummy/FSM entry remains usable.
-    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride)
+    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride, int32 deficitOverride)
     {
         // [2026-10-31 站长口径] 改成按**蓝缺口**判断：缺得超过 `potion_mana_deficit`（默认 3000）就喝。
         //   比按百分比准——不同职业/装备的蓝上限差很多，35% 对 8000 蓝的号是缺 5200、对 14000 蓝的号是缺 9100。
@@ -4512,7 +4529,8 @@ namespace
             byPct = (maxMana > 0 && s.power <= float(pctOverride));
         else
         {
-            byDeficit = maxMana > 0 && deficit > int32(TP(m, "potion_mana_deficit", 3000.0));
+            byDeficit = maxMana > 0 && deficit > (deficitOverride >= 0 ? deficitOverride
+                : int32(TP(m, "potion_mana_deficit", 3000.0)));
             byPct = maxMana == 0 && s.power <= float(TP(m, "potion_mana", 35.0));
         }
         if (!byDeficit && !byPct)
@@ -4528,6 +4546,27 @@ namespace
         sLog.outError("[DPSFSM] %s 法力药水生效（item=%u, mana=%u->%u）",
             s.bot->GetName(), potions::Mana, manaBefore, s.bot->GetPower(POWER_MANA));
         return true;
+    }
+
+    static bool UseBossManaPotion(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!(PlayerbotAI::IsHeal(bot) || bot->getClass() == CLASS_HUNTER
+            || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection))
+            || !bot->GetMaxPower(POWER_MANA)
+            || bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA) <= 3000
+            || bot->IsNonMeleeSpellCasted(false, false, true)
+            || ai->SkillIssuedThisTick() || m->castThisTick) return false;
+        auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
+        bool const bossFight = std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
+        {
+            Creature* enemy = ai->GetCreature(guid);
+            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy);
+        });
+        if (!bossFight) return false;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        return UseManaPotion(m, s, -1.0, 3000);
     }
 
     // [2026-10-31 站长口径] **没有蓝的职业（战士/盗贼）用加速药水当爆发消耗品**：
@@ -12233,8 +12272,8 @@ namespace ai
         uint32 const mbId = SpellId(ai, s.bot, m, "mind blast", false);
 
         // ① 两个 DoT：读**目标身上**的实测剩余（任意 rank，见 TargetAuraRemain）
-        w.swpRemain = swpId ? TargetAuraRemain(ai, s.bot, m, "shadow word: pain", s.target) : 0;
-        w.vtRemain = vtId ? TargetAuraRemain(ai, s.bot, m, "vampiric touch", s.target) : 0;
+        w.swpRemain = swpId ? TargetAuraRemain(ai, s.bot, m, "shadow word: pain", s.target, true) : 0;
+        w.vtRemain = vtId ? TargetAuraRemain(ai, s.bot, m, "vampiric touch", s.target, true) : 0;
 
         // ② 心爆：我方记账。记账说"该好了"但核心说不行（真实 CD 更长 / 天赋没点）⇒
         //    至少再等一拍，避免每 tick 都白试一次。
@@ -12290,8 +12329,32 @@ namespace ai
         if (mbFirst && mbId && sameBeat(mbBeat, vtBeat))
             w.deferVt = true;
         // 两个 DoT 自己撞车：触先（有读条前置，拖一发就断档），痛让一拍（瞬发，晚一拍只少一跳）
-        if (sameBeat(vtBeat, swpBeat))
+        if (vtId && swpId && sameBeat(vtBeat, swpBeat))
             w.deferSwp = true;
+    }
+
+    // Re-evaluate at an actual Mind Flay damage tick, before the generic channel
+    // throttle. Do not wait for a full three-second filler while a DoT expires.
+    bool ShadowChannelDotDue(PlayerbotAI* ai, BotMem* m, Player* bot, Spell* ch)
+    {
+        if (m->spec != Spec::Shadow || !ch || !ch->m_spellInfo
+            || sSpellMgr.GetFirstSpellInChain(ch->m_spellInfo->Id) != 15407) return false;
+        Unit* target = ch->m_targets.getUnitTarget();
+        if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)) return false;
+        SpellAuraHolder* holder = target->GetSpellAuraHolder(ch->m_spellInfo->Id, bot->GetObjectGuid());
+        if (!holder) return false;
+        uint32 ticks = 0;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (Aura* aura = holder->GetAuraByEffectIndex(SpellEffectIndex(i)); aura
+                && aura->GetModifier()->m_auraname == SPELL_AURA_PERIODIC_DAMAGE)
+                ticks = std::max(ticks, aura->GetAuraTicks());
+        if (ticks <= m->spFlayTicks) return false;
+        m->spFlayTicks = ticks;
+        Snapshot s;
+        BuildSnapshot(ai, m, s, target);
+        ShadowWheel w;
+        ShadowPlanBeat(ai, m, s, w);
+        return w.swpDue || w.vtDue;
     }
 
     // 目标身上"暗牧这一套"DoT 已挂几个（只给 `[DPSFSM-PRIEST]` 的 dots= 用，不参与决策）。
@@ -12302,7 +12365,7 @@ namespace ai
         static char const* kDots[] = { "shadow word: pain", "vampiric touch", "devouring plague" };
         int n = 0;
         for (char const* d : kDots)
-            if (SpellId(ai, bot, m, d, false) && AuraStacks(ai, bot, m, d, u) > 0)
+            if (SpellId(ai, bot, m, d, false) && TargetAuraRemain(ai, bot, m, d, u, true) > 0)
                 ++n;
         return n;
     }
@@ -12319,7 +12382,7 @@ namespace ai
             uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
             for (uint32 cur = first ? first : id; cur; cur = sSpellMgr.GetNextSpellInChain(cur))
             {
-                SpellAuraHolder* holder = u->GetSpellAuraHolder(cur);
+                SpellAuraHolder* holder = u->GetSpellAuraHolder(cur, s.bot->GetObjectGuid());
                 if (!holder)
                     continue;
                 for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
@@ -12333,7 +12396,7 @@ namespace ai
                 break;
             }
         }
-        int remain = TargetAuraRemain(ai, s.bot, m, name, u);
+        int remain = TargetAuraRemain(ai, s.bot, m, name, u, true);
         if (remain <= 0)
         {
             SpellEntry const* e = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
@@ -12370,6 +12433,15 @@ namespace ai
         if (s.nearby.empty())           // 没有列表（非多目标专精/视野里没敌人）⇒ 不做
             return false;
 
+        // AOE probes use temporary centers. Keep the real current target's DoT
+        // deadlines ahead of off-target spreading on every entry path.
+        Snapshot current = s;
+        if (Unit* victim = s.bot->GetVictim(); victim && victim->IsAlive()
+            && victim->IsInWorld() && victim->IsInMap(s.bot)) current.target = victim;
+        ShadowWheel due;
+        ShadowPlanBeat(ai, m, current, due);
+        if (due.swpDue || due.vtDue) return false;
+
         int placed = 0;
         for (Snapshot::NearbyEnemy const& e : s.nearby)
         {
@@ -12390,7 +12462,7 @@ namespace ai
                 char const* name = kind ? "vampiric touch" : "shadow word: pain";
                 if (!SpellId(ai, s.bot, m, name, false))
                     continue;           // 没学会（天赋没点）：跳过，不刷"没有可用技能"
-                if (TargetAuraRemain(ai, s.bot, m, name, u) > 0)
+                if (TargetAuraRemain(ai, s.bot, m, name, u, true) > 0)
                     continue;           // 已经挂着 ⇒ 不重铺（重复铺会顶掉，白读一个 GCD）
                 int const ticks = ShadowDotTicksLeft(ai, m, s, name, u);
                 if (float(ticks) <= fillTicks)
@@ -12488,6 +12560,7 @@ namespace ai
         }
         if (SpellId(ai, s.bot, m, "mind flay", false) && TryCast(ai, m, s, "mind flay", nullptr))
         {
+            m->spFlayTicks = 0;
             // 引导 3 秒 = 占 2 拍：把下一拍推后一个 GCD（否则轮会把引导中间当成空拍）
             m->spBeatAt += uint32(w.gcdMs);
             m->spBeatAct = "flay";
@@ -14960,6 +15033,8 @@ namespace ai
         uint32 id = SpellId(ai, s.bot, m, name, false);
         if (!id)
             return false;
+        bool channelPrepared = false;
+        if (!PrepareHealingChannel(ai, m, s, id, channelPrepared)) return channelPrepared;
         int32 theory = HealTheory(s.bot, h.u, id);
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
         if (entry && st != State::Emergency && !IsChanneledSpell(entry) && !IsAreaOfEffectSpell(entry)
@@ -15780,12 +15855,25 @@ namespace ai
                 [](HealTgt const& a, HealTgt const& b) { return a.hpPct < b.hpPct; });
 
             // 宁静：当前受伤人数达到配置门槛时引导。
-            if (cfg->groupChannel)
+            if (cfg->groupChannel && PartyInCombat(bot, false))
             {
                 int const need = int(TP(m, "tranq_count", 4.0));
                 int hurt = 0;
+                UnitList recipients;
+                uint32 const id = SpellId(ai, bot, m, cfg->groupChannel, false);
+                SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+                if (entry)
+                    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    {
+                        if (entry->Effect[i] != SPELL_EFFECT_APPLY_AREA_AURA_PARTY) continue;
+                        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(entry->EffectRadiusIndex[i]));
+                        bot->ApplySpellMod(id, SPELLMOD_RADIUS, radius, false);
+                        ai::healcast::PartyTargets(bot, entry, radius, recipients);
+                        break;
+                    }
                 for (HealTgt const& h : sorted)
-                    if (h.hpPct < raidPct - 5.0)
+                    if (h.hpPct < raidPct - 5.0
+                        && std::find(recipients.begin(), recipients.end(), h.u) != recipients.end())
                         ++hurt;
                 if (hurt >= need
                     && s.bot->GetShapeshiftForm() == cfg->formId
@@ -20217,6 +20305,9 @@ namespace ai
         return ManaNeedsRecovery(bot, Mem(bot->GetGUIDLow()));
     }
 
+    static bool HealAnyPatientHurt(PlayerbotAI* ai, BotMem* m, Player* bot);
+    static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot);
+
     // Own the entire safe recovery tick, including native approach/form actions.
     // Returning to the ordinary engine here would stand up to heal/buff/follow.
     bool TickNonCombatRecovery(PlayerbotAI* ai)
@@ -20280,6 +20371,15 @@ namespace ai
             }
         }
 
+        // Resurrection stays first; give living patients the ordinary HealCore
+        // before self food/drink. A failed heal must still allow mana recovery.
+        if (PlayerbotAI::IsHeal(bot) && HealAnyPatientHurt(ai, m, bot))
+        {
+            if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+            (void)DispatchHealFsm(ai, m, bot);
+            if (m->castThisTick || ai->SkillIssuedThisTick()
+                || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+        }
         if (!NeedsNonCombatRecovery(ai)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
             return true;
@@ -21632,6 +21732,10 @@ namespace ai
         {
             SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
             if (!entry || !bot->HasSpell(id) || !bot->IsSpellReady(*entry)) return false;
+            bool channelPrepared = false;
+            Snapshot preparation;
+            preparation.bot = bot;
+            if (!PrepareHealingChannel(ai, m, preparation, id, channelPrepared)) return channelPrepared;
             Spell probe(bot, entry, TRIGGERED_NONE);
             uint32 const cost = Spell::CalculatePowerCost(entry, bot, &probe, nullptr, false);
             SpellCastResult result = bot->GetPower(POWER_MANA) < cost ? SPELL_FAILED_NO_POWER : SPELL_CAST_OK;
@@ -22797,7 +22901,7 @@ namespace ai
 
     static bool HealNeedsDispatch(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!ai || !m || !bot || !PartyInCombat(bot, false))
+        if (!ai || !m || !bot)
             return false;
         if (m->healPending.active)
             return true;
@@ -22888,7 +22992,7 @@ namespace ai
 
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!ai || !m || !bot || !PartyInCombat(bot, false))
+        if (!ai || !m || !bot)
             return false;
         bool derived = false;
         DecisionMode const healMode = ResolveMode(m, derived);
@@ -24082,7 +24186,8 @@ namespace ai
             return false;
         uint32 const now = WorldTimer::getMSTime();
         uint32 const safeNow = now ? now : 1;
-        if (m->channelCheckAt && WorldTimer::getMSTimeDiff(m->channelCheckAt, safeNow) < 1000)
+        bool const shadowDotDue = ShadowChannelDotDue(ai, m, bot, ch);
+        if (!shadowDotDue && m->channelCheckAt && WorldTimer::getMSTimeDiff(m->channelCheckAt, safeNow) < 1000)
             return false;
         m->channelCheckAt = safeNow;
 
@@ -24095,12 +24200,15 @@ namespace ai
         // Healing channels use the ready-replacement check in CheckHealCast().
         // A low-health recipient alone must not cancel a heal already covering it.
         else if (PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsHealSpell(ch->m_spellInfo)
+            && !HealCastCovers(bot, ch, bot)
             && HasPendingEmergencyHeal(ai))
             why = "emergency-heal";
         else if (AttackAction::IsDamageArea(ch->m_spellInfo) ? !AdmittedAreaCast(bot, ch, tgt)
             : (tgt && tgt != bot && bot->CanAttack(tgt)
                 && AttackAction::WaitingForTankThreat(ai, bot, tgt, ch->m_spellInfo)))
             why = "threat-gate";
+        else if (shadowDotDue)
+            why = "shadow-dot-due";
         if (!why)
             return false;
 
@@ -24111,6 +24219,15 @@ namespace ai
         sLog.outError("[DPSFSM-CHANNEL] %s break reason=%s spell=%u target=%s",
             bot->GetName(), why, spellId, targetName);
         return true;
+    }
+
+    bool CheckShadowChannelCast(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()
+            || bot->IsBeingTeleported() || !OwnsMaintenance(ai)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        return m->spec == Spec::Shadow && TickChannelReeval(ai, m);
     }
 
     static bool ShTickCombatTotems(PlayerbotAI* ai, BotMem* m, Player* bot)
@@ -24524,6 +24641,10 @@ namespace ai
             // Reuse the early priority branch when it ran; event-owned frames
             // retain the same fallback without evaluating emergency skills twice.
             if (TickPriorityProtection(ai, m, bot)) return true;
+
+            // Boss sustain is independent of Recover state and healing demand.
+            // Native potion admission keeps shared cooldowns and active casts.
+            if (UseBossManaPotion(ai, m, bot)) return true;
 
             // Encounter actions share this FSM decision and skill budget.
             if (janalai::ActiveInstance(bot))
@@ -25394,6 +25515,7 @@ namespace ai
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
         if (TickPriorityProtection(ai, m, bot)) return true;
+        if (UseBossManaPotion(ai, m, bot)) return true;
         auto const mechanic = MechanicPosition(ai, m, false);
         if (mechanic.consumesTick)
         {

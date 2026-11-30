@@ -45,6 +45,7 @@ int index(char const* value) {
 }
 namespace env {
     bool directPull = false, wolf = false, healCancel = false, recovery = false, reflection = false;
+    bool shadowChannelCancel = false;
     bool kargathProtection = false, emergencyProtection = false, urgent = false, instant = false;
     bool survival = false, survivalHold = false, interrupt = false, escape = false;
     bool maintenance = false, pullback = false, pickup = false, janalai = false, combatFollow = false;
@@ -206,6 +207,7 @@ bool TickTankMovingInstants(PlayerbotAI*) {
     note("tank-instants"); if (env::instant) memory.castThisTick = true; return env::instant;
 }
 bool CheckHealCast(PlayerbotAI*) { note("check-heal"); return env::healCancel; }
+bool CheckShadowChannelCast(PlayerbotAI*) { note("check-shadow-channel"); return env::shadowChannelCancel; }
 bool NeedsNonCombatRecovery(PlayerbotAI*) { return env::recovery; }
 bool TickUrgentPosition(PlayerbotAI*) {
     note("urgent"); if (env::urgent) memory.holdThisTick = true; return env::urgent;
@@ -238,6 +240,8 @@ struct Snapshot { Player* bot; Unit* target; };
 Spec DetectSpec(PlayerbotAI*) { return Spec::Known; }
 bool PlayerPullMovement(PlayerbotAI*) { return env::playerPull; }
 bool HasPendingEmergencyHeal(PlayerbotAI*) { return env::rescue; }
+// The selector/admission behavior is exercised by BossManaPotionTest.
+bool UseBossManaPotion(PlayerbotAI*, BotMem*, Player*) { return false; }
 bool TickEmergencySkills(PlayerbotAI*, BotMem*, Player*) { note("priority-protection"); return env::protection; }
 bool ShTickFearProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("fear-protection"); return env::fearProtection; }
 bool ShTickGroundingProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("grounding-protection"); return env::groundingProtection; }
@@ -275,6 +279,7 @@ void reset(PlayerbotAI& ai, char const* title) {
     memory = BotMem{};
     events.clear(); scenario = title;
     env::directPull = env::wolf = env::healCancel = env::recovery = env::reflection = false;
+    env::shadowChannelCancel = false;
     env::kargathProtection = env::emergencyProtection = env::urgent = env::instant = false;
     env::survival = env::survivalHold = env::interrupt = env::escape = false;
     env::maintenance = env::pullback = env::pickup = env::janalai = env::combatFollow = false;
@@ -308,6 +313,25 @@ int main() {
     check(count("survival") == 1 && index("survival") < index("sleep-check"), "survival attempted before sleeping");
     check(count("interrupt") == 1 && index("interrupt") < index("sleep-check"), "interrupt readiness attempted before sleeping");
     check(ai.delay == 5000, "unsuccessful fast executors do not cancel sleep"); noNormalDecision();
+
+    reset(ai, "sleeping Shadow channel deadline"); ai.delay = 5000; env::shadowChannelCancel = true;
+    Spell shadowChannel; shadowChannel.time = 3000;
+    ai.bot.spells[CURRENT_CHANNELED_SPELL] = &shadowChannel; update(ai);
+    check(count("check-shadow-channel") == 1 && index("check-heal") < index("check-shadow-channel"),
+          "Shadow deadline observer runs after heal observer despite an outstanding cast wait");
+    check(ai.delay == 0 && count("reset-delay") == 1,
+          "successful Shadow channel cancellation clears the existing internal cast wait");
+    check(!count("sleep-check") && !count("survival") && !count("reaction"),
+          "Shadow cancellation owns the update before sleep and later ordinary executors"); noNormalDecision();
+
+    reset(ai, "sleeping Shadow channel retained"); ai.delay = 5000;
+    ai.bot.spells[CURRENT_CHANNELED_SPELL] = &shadowChannel; update(ai);
+    check(count("check-shadow-channel") == 1 && index("check-shadow-channel") < index("sleep-check"),
+          "a retained Shadow channel is still observed before the internal sleep gate");
+    check(ai.delay == 5000 && !count("reset-delay") && count("sleep-check") == 1,
+          "a declined Shadow cancellation retains the old internal cast wait");
+    check(ai.bot.spells[CURRENT_CHANNELED_SPELL] == &shadowChannel,
+          "a declined Shadow observer leaves the active channel unchanged"); noNormalDecision();
 
     reset(ai, "Janalai survival precedes urgent"); ai.bot.map = 568; env::janalai = env::survival = true; update(ai);
     check(count("survival") == 1 && !count("urgent") && !count("pickup"), "Janalai survival success owns turn before standing slot and pickup"); noNormalDecision();

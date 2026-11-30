@@ -58,6 +58,8 @@ def main():
                     str(dps_file): hashlib.sha256(dps_text.encode()).hexdigest()},
         'compiled_production': ['complete ai::dpsfsm::Update', 'complete BeginFrame', 'complete Tick', 'complete TickBossStrategy/priority protection/mechanic cache', 'complete native MotionMaster::MovementScope'],
         'doubles': ['World/Player/AI interfaces', 'all executor bodies',
+                    'CheckShadowChannelCast returns a controlled cancellation result; complete Update must observe it before cast waits',
+                    'UseBossManaPotion declines; its selector/native admission have a separate BossManaPotionTest fixture',
                     'TickInner outcome supplied as handled, or false for a simulated GCD; native Tick wrapper and ownership are real',
                     'DoNextAction records requested engine; engine bodies are not executed'],
         'limits': ['No full server build, native spells, navmesh or game encounter simulation',

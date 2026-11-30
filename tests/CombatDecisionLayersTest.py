@@ -183,6 +183,11 @@ struct PossibleAttackTargetsValue {
  static bool IsOrderedFocus(Unit* u,Player*){return u->orderedFocus;}
  static int ThreatTier(Unit* u,Player*){return u->rank;}static bool IsMeleeAttacker(Unit* u){return u->melee;}
  static bool IsSkullMarked(Unit* u,Player*){return u->skull;}
+ // Shared focus order is a perception fact here; no encounter-order fixtures are used.
+ static int CompareFocusPriority(Unit* a,Unit* b,Player*){
+  if(!a)return b?-1:0;if(!b)return 1;
+  if(a->skull!=b->skull)return a->skull?1:-1;
+  return a->rank==b->rank?0:a->rank>b->rank?1:-1;}
  static bool CanStartCrowdControl(Unit* u,Player*){return u->star||u->rank==3||u->rank==4;}
 };
 struct CcTargetValue {static Unit* target;static Unit* SelectTarget(PlayerbotAI*,std::vector<uint32>const&,void*,std::vector<Unit*>*){
@@ -205,8 +210,14 @@ void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s,Unit* selectedTarget){
  s.dist=s.target?s.target->distance:0;s.aoe10=s.aoe30=s.pack30=s.target?s.target->areaCount:0;
  for(Unit* u:world)s.nearby.push_back({u->guid,true,false});event("snapshot",s.target);}
 bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}
-int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
+int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*,bool=false){return 0;}
 int ShadowDotTicksLeft(PlayerbotAI*,BotMem*,Snapshot&,char const*,Unit*){return 10;}
+// This fixture supplies healthy maintenance deadlines to isolate layer admission.
+// ShadowDotTimingTest compiles the real planner and its ownership/deadline logic.
+struct ShadowWheel {bool swpDue=false,vtDue=false;};
+void ShadowPlanBeat(PlayerbotAI*,BotMem*,Snapshot&,ShadowWheel&){}
+// These fixtures execute damage casts, so no healing-channel preparation is needed.
+bool PrepareHealingChannel(PlayerbotAI*,BotMem*,Snapshot&,uint32,bool&){return true;}
 // ACTUAL_CASTS_AND_GUARDS
 TickResult TickFireAoe(PlayerbotAI*,BotMem*,Snapshot&,int,bool){return TickResult::Decline;}int EvalThreat(BotMem*,Snapshot&){return 0;}
 bool AoeWantBlizzard(PlayerbotAI*,BotMem*,Snapshot&){return true;}bool FrostNeedsAoeSlow(BotMem*,Snapshot&){return false;}

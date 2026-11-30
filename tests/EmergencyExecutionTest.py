@@ -4,12 +4,21 @@
 This checks native admission wiring and preemption, not real spell hits or maps.
 """
 from pathlib import Path
+import argparse
+import hashlib
+import json
 import subprocess
 import tempfile
 
 module = Path(__file__).resolve().parents[1]
-fsm = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8')
-ai_source = (module / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--source', type=Path, default=module / 'playerbot/strategy/DpsFsm.cpp')
+parser.add_argument('--ai-source', type=Path, default=module / 'playerbot/PlayerbotAI.cpp')
+parser.add_argument('--output-dir', type=Path)
+parser.add_argument('--negative-controls', action='store_true')
+args = parser.parse_args()
+fsm = args.source.read_text(encoding='utf-8-sig')
+ai_source = args.ai_source.read_text(encoding='utf-8-sig')
 
 
 def extract(source, marker):
@@ -45,14 +54,17 @@ constexpr int MAX_EFFECT_INDEX=3, TYPEID_PLAYER=1, TYPEID_UNIT=2,
     SPELL_AURA_MOD_ROOT=1, SPELL_AURA_MOD_FEAR=2, SPELL_AURA_MOD_STUN=3,
     SPELL_AURA_MOD_CONFUSE=4, SPELL_AURA_MOD_SILENCE=5,
     SPELL_AURA_PERIODIC_DAMAGE=6, SPELL_AURA_PERIODIC_DAMAGE_PERCENT=7,
-    SPELL_AURA_PERIODIC_LEECH=8, SPELL_EFFECT_APPLY_AURA=1,
+    SPELL_AURA_PERIODIC_LEECH=8, SPELL_EFFECT_APPLY_AURA=6,
     SPELL_EFFECT_INTERRUPT_CAST=2, EFFECT_INDEX_0=0, EFFECT_INDEX_2=2,
     UNIT_STAT_MELEE_ATTACKING=1, SPELLMOD_RADIUS=1, EFFECT_MASK_ALL=7, CHASE_MOTION_TYPE=1,
     CURRENT_GENERIC_SPELL=0, CURRENT_CHANNELED_SPELL=1, TRIGGERED_NONE=0,
-    SPELL_EFFECT_HEAL=3, SPELL_AURA_PERIODIC_HEAL=9, SPELL_EFFECT_APPLY_AREA_AURA_PARTY=9,
+    SPELL_EFFECT_HEAL=10, SPELL_AURA_PERIODIC_HEAL=8, SPELL_EFFECT_APPLY_AREA_AURA_PARTY=35,
+    SPELL_EFFECT_HEAL_MAX_HEALTH=67, SPELL_EFFECT_HEAL_MECHANICAL=75, SPELL_EFFECT_HEAL_PCT=136,
+    SPELL_EFFECT_APPLY_AREA_AURA_FRIEND=128, SPELL_EFFECT_APPLY_AREA_AURA_PET=119,
+    SPELLFAMILY_PALADIN=10,
     SPELL_EFFECT_SCHOOL_DAMAGE=4, SPELL_EFFECT_WEAPON_DAMAGE=5,
     SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL=6, SPELL_EFFECT_NORMALIZED_WEAPON_DMG=7,
-    SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=8, DIST_CALC_NONE=0, CLASS_PALADIN=2,
+    SPELL_EFFECT_WEAPON_PERCENT_DAMAGE=8, DIST_CALC_NONE=0, CLASS_PALADIN=2,CLASS_DRUID=11,
     TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE=1, TARGET_UNIT_FRIEND_CHAIN_HEAL=2,
     TARGET_UNIT_CASTER=3, TARGET_UNIT_FRIEND=4,
     SPELL_CAST_OK=0, SPELL_FAILED_SPELL_IN_PROGRESS=1, SPELL_FAILED_NOT_READY=2,
@@ -62,7 +74,7 @@ struct SpellEntry {
         EffectApplyAuraName[3]={SPELL_AURA_MOD_ROOT,0,0};
     uint32 EffectImplicitTargetA[3]={TARGET_UNIT_FRIEND,0,0};
     bool channel=false, heal=false, forbidden=false,area=false;
-    uint32 castMs=0,rangeIndex=1,cost=0; int check=SPELL_CAST_OK;
+    uint32 castMs=0,rangeIndex=1,cost=0,SpellFamilyName=0,SpellIconID=0; int check=SPELL_CAST_OK;
 };
 struct Unit; struct Player; struct Spell; struct PlayerbotAI;
 struct Targets {
@@ -149,7 +161,7 @@ struct PlayerbotAI {
     bool IsInterruptableSpellCasting(Unit*,std::string);
     bool IsInterruptableSpellCasting(Unit*,uint32,uint8=EFFECT_MASK_ALL);
     static PlayerbotAI* active;static void RecordSpellCast(int,uint32){active->issued=true;}
-    static bool IsHealSpell(SpellEntry const* s){return s->heal;}
+    static bool IsHealSpell(SpellEntry const*);
     static bool IsTank(Player*){return false;}
     static bool IsHeal(Player*){return true;}
     bool HasAura(char const*,Player* target){return target->aura;}
@@ -157,9 +169,12 @@ struct PlayerbotAI {
 PlayerbotAI* PlayerbotAI::active=nullptr;
 PlayerbotAI* Player::GetPlayerbotAI(){return PlayerbotAI::active;}
 struct Snapshot {Player* bot;bool casting=false;};
-enum class State {Emergency};
+enum class State {Emergency,Raid};
+enum class TickResult {Acted,Decline};
+enum class Spec {Unknown,Restoration,Holy};
 struct BotMem {int castCount=0;uint32 lastCastId=0;std::map<uint32,time_t> lastOk;
     bool castThisTick=false;uint32 channelCheckAt=0,hotNsUsed=0,hotTgt=0;
+    Spec spec=Spec::Unknown;
     State state=State::Emergency;
     struct Pending {bool active=true,opening=true;}healPending;};
 struct WorldTimer {static uint32 getMSTime(){return 5000;}
@@ -173,6 +188,13 @@ float GetSpellRadius(float radius){return radius;}
 uint32 GetSpellCastTime(SpellEntry const* entry,Player*,Spell*){return entry->castMs;}
 bool IsChanneledSpell(SpellEntry const* entry){return entry->channel;}
 bool Ready(Player* bot,uint32 id){return id && bot->ready;}
+bool selfCastResult=true;
+std::vector<std::string> selfCastAttempts;
+bool TryCastSelf(PlayerbotAI* ai,BotMem* memory,Snapshot&,char const* name){
+    selfCastAttempts.push_back(name);
+    if(selfCastResult){ai->issued=true;memory->castThisTick=true;}
+    return selfCastResult;
+}
 uint32 SpellId(PlayerbotAI* ai,Player*,BotMem*,char const* name,bool){
     if(std::string(name)=="shield")return 3;
     if(std::string(name)=="flash")return 4;
@@ -207,12 +229,17 @@ namespace janalai=ai::janalai;
 using ai::dpsfsm::IsForbiddenRankOneHeal;
 namespace healingpause {bool RestoresHealth(SpellEntry const* s){return s->heal;}bool Active(PlayerbotAI*){return healingPaused;}}
 namespace kaelthas {bool MovingForCast(Player* bot){return bot->moving;}}
+bool hazardActive=false,castCoverActive=false;
 namespace partypos {bool EngagedByParty(Player*,Unit* unit){return unit->engaged;}
 bool SafeFromHazards(Player*,float,float){return true;}
-bool CastCoverActive(Player*){return false;}}
-namespace aurahazard {bool Active(Player*){return false;}}
+bool CastCoverActive(Player*){return castCoverActive;}}
+namespace aurahazard {bool Active(Player*){return hazardActive;}}
 bool pendingEmergency=true;
 bool HasPendingEmergencyHeal(PlayerbotAI*){return pendingEmergency;}
+bool partyCombat=true;
+bool PartyInCombat(Player*,bool){return partyCombat;}
+// Shadow periodic-damage timing is covered by ShadowDotTimingTest.py.
+bool ShadowChannelDotDue(PlayerbotAI*,BotMem*,Player*,Spell*){return false;}
 // Encounter readiness and threat classification remain explicit fixture seams.
 constexpr uint32 NPC_HATCHLING=23598;
 bool JanalaiAoeReady(Player*){return true;}
@@ -228,7 +255,9 @@ namespace targetpolicy {bool IgnoresAoe(int mode){return mode!=0;}}
 struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return true;}static int IgnoreModeOf(Unit*){return 0;}};
 bool AdmittedAreaCast(Player*,Spell*,Unit*){return areaAllowed;}
 struct SpellTargetMgr {static float GetJumpRadius(uint32){return 10;}};
-struct SpellManager {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
+struct SpellManager {uint32 GetFirstSpellInChain(uint32 id){
+    return id==8918||id==9862||id==9863||id==26983?740:id;
+}}sSpellMgr;
 bool IsPositiveSpell(uint32){return false;}
 bool IsAreaOfEffectSpell(SpellEntry const* s){return s->area;}
 bool HasPersistentAuraEffect(SpellEntry const*){return false;}
@@ -237,8 +266,9 @@ namespace ai::targetadmission {bool IsReservedOpening(Player*,Player*,SpellEntry
 using UnitList=std::list<Unit*>;
 namespace ai::healcast {
 std::list<Unit*> party;
+float lastRadius=0;
 float PartyRadius(Player*,SpellEntry const*,int){return 30;}
-void PartyTargets(Player*,SpellEntry const*,float,UnitList& out){out=party;}
+void PartyTargets(Player*,SpellEntry const*,float radius,UnitList& out){lastRadius=radius;out=party;}
 void ChainTargets(Player*,SpellEntry const*,int,Unit* first,UnitList& out){out.push_back(first);}
 }
 struct HealTgt {Unit* u=nullptr;float hpPct=100;uint32 hp=1000;float rate=0;
@@ -246,11 +276,13 @@ struct HealTgt {Unit* u=nullptr;float hpPct=100;uint32 hp=1000;float rate=0;
 struct HealCfg {char const* shield="shield";char const* flashHeal="flash";
     char const* instantHeal=nullptr;char const* finisher=nullptr;char const* bigCdHeal=nullptr;
     char const* filler=nullptr;char const* hotFill=nullptr;char const* bigHeal=nullptr;
-    char const* bigCdInstant=nullptr;int formId=0;bool hotModel=false;};
+    char const* bigCdInstant=nullptr;char const* groupChannel=nullptr;int formId=0;bool hotModel=false;};
 double TP(BotMem*,char const*,double value){return value;}
 Unit* rescued=nullptr;std::string rescueSpell;
 bool HealCastNamed(PlayerbotAI* ai,BotMem*,Snapshot&,char const* name,HealTgt const& patient,State){
     rescued=patient.u;rescueSpell=name;ai->issued=true;return true;}
+int channelAuraLeft=0;
+int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Player*){return channelAuraLeft;}
 namespace MaNGOS {
 struct AnyUnitInObjectRangeCheck{AnyUnitInObjectRangeCheck(Player*,float){}};
 template<class T>struct UnitListSearcher {std::list<Unit*>& units;UnitListSearcher(std::list<Unit*>& u,T&):units(u){}};
@@ -266,9 +298,17 @@ functions = ''.join(extract(fsm, marker) for marker in (
     '    static bool EmergencySpellReady(', '    static bool EmergencyCast(',
     '    static bool HealEmergencyCooldown(',
     '    static bool EmergencyFearSafe(', '    static bool HealCastCovers(',
-    '    static bool HealRescueOther(', '    static bool TickChannelReeval('))
+    '    static bool HealRescueOther(', '    static bool TickChannelReeval(',
+    '    static bool PrepareHealingChannel(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, bool& acted)\n'))
 interrupt = extract(ai_source, 'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string')
 interrupt += extract(ai_source, 'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32')
+classification = extract(ai_source, 'bool PlayerbotAI::IsHealSpell(const SpellEntry* spell)')
+candidate = extract(fsm, '            if (cfg->groupChannel && PartyInCombat(bot, false))')
+candidate = '''TickResult TranquilityCandidate(PlayerbotAI* ai,BotMem* m,Snapshot& s,HealCfg const* cfg,
+    std::vector<HealTgt> const& sorted,double raidPct){
+    Player* bot=s.bot;
+    HealTgt const* lowest=sorted.empty()?nullptr:&sorted.front();
+''' + candidate + '\nreturn TickResult::Decline;\n}\n'
 driver = r'''
 int main(){
     Player bot,ally;Unit enemy,pet;PlayerbotAI ai;ai.bot=&bot;PlayerbotAI::active=&ai;
@@ -360,10 +400,83 @@ int main(){
     assert(!HealRescueOther(&ai,&memory,snapshot,&config,patients)); // Group cast already covers the ally.
     bot.casts[0]=nullptr;bot.casts[1]=&slow;bot.casting=true;memory.channelCheckAt=0;
     assert(!TickChannelReeval(&ai,&memory)); // A low recipient cannot cancel an existing healing channel.
-    direct.heal=false;memory.channelCheckAt=0;
+    direct.heal=false;direct.Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;memory.channelCheckAt=0;
     assert(TickChannelReeval(&ai,&memory)); // Offensive channel still yields to an emergency heal.
     bot.casts[1]=&slow;memory.channelCheckAt=0;pendingEmergency=false;
     assert(!TickChannelReeval(&ai,&memory));
+    // Real Tranquility parent effects: party aura plus periodic trigger, not a direct heal.
+    int tranquilityChecks=0;
+    auto resetChannel=[&](Spell& channel){bot.casts[0]=nullptr;bot.casts[1]=&channel;bot.casting=true;
+        memory.channelCheckAt=0;pendingEmergency=true;hazardActive=castCoverActive=false;ai.issued=false;};
+    for(uint32 id:{740u,8918u,9862u,9863u,26983u}){
+        SpellEntry tranquility;tranquility.Id=id;tranquility.channel=true;tranquility.SpellFamilyName=7;
+        tranquility.Effect[0]=SPELL_EFFECT_APPLY_AREA_AURA_PARTY;
+        tranquility.Effect[1]=SPELL_EFFECT_APPLY_AURA;
+        tranquility.EffectApplyAuraName[0]=4;tranquility.EffectApplyAuraName[1]=23;
+        tranquility.EffectRadiusIndex[0]=30;
+        Spell channel(&bot,&tranquility,false);channel.m_targets.setUnitTarget(&bot);
+        ai::healcast::party={&bot,&ally};resetChannel(channel);
+        assert(!PlayerbotAI::IsHealSpell(&tranquility));++tranquilityChecks;
+        assert(HealCastCovers(&bot,&channel,&bot)&&HealCastCovers(&bot,&channel,&ally));++tranquilityChecks;
+        assert(!TickChannelReeval(&ai,&memory)&&bot.casts[1]==&channel);++tranquilityChecks;
+        assert(!HealRescueOther(&ai,&memory,snapshot,&config,patients));++tranquilityChecks;
+        resetChannel(channel);hazardActive=true;
+        assert(TickChannelReeval(&ai,&memory)&&!bot.casts[1]);++tranquilityChecks;
+        resetChannel(channel);castCoverActive=true;
+        assert(TickChannelReeval(&ai,&memory)&&!bot.casts[1]);++tranquilityChecks;
+        resetChannel(channel);bot.alive=false;
+        assert(TickChannelReeval(&ai,&memory)&&!bot.casts[1]);++tranquilityChecks;bot.alive=true;
+        resetChannel(channel);ai::healcast::party={&bot};bot.ready=false;
+        assert(!HealRescueOther(&ai,&memory,snapshot,&config,patients));++tranquilityChecks;
+        bot.ready=true;rescued=nullptr;
+        assert(HealRescueOther(&ai,&memory,snapshot,&config,patients)&&rescued==&ally);++tranquilityChecks;
+    }
+    std::cout<<"Tranquility real classification/channel coverage: checks="<<tranquilityChecks<<" failures=0\n";
+    int protectionChecks=0;
+    bot.classId=CLASS_DRUID;memory.spec=Spec::Restoration;bot.aura=false;bot.ready=true;
+    for(uint32 id:{740u,8918u,9862u,9863u,26983u}){
+        bool acted=true;selfCastAttempts.clear();selfCastResult=true;ai.issued=false;memory.castThisTick=false;
+        assert(!PrepareHealingChannel(&ai,&memory,snapshot,id,acted));++protectionChecks;
+        assert(acted&&ai.issued&&memory.castThisTick&&selfCastAttempts==std::vector<std::string>{"barkskin"});++protectionChecks;
+        // The native aura acknowledgement, rather than an attempted cast, unlocks the channel.
+        bot.aura=true;acted=true;selfCastAttempts.clear();
+        assert(PrepareHealingChannel(&ai,&memory,snapshot,id,acted)&&!acted&&selfCastAttempts.empty());++protectionChecks;
+        bot.aura=false;selfCastResult=false;acted=true;ai.issued=false;memory.castThisTick=false;
+        assert(!PrepareHealingChannel(&ai,&memory,snapshot,id,acted)&&!acted&&!ai.issued&&!memory.castThisTick);++protectionChecks;
+        bot.ready=false;acted=true;selfCastAttempts.clear();selfCastResult=true;
+        assert(!PrepareHealingChannel(&ai,&memory,snapshot,id,acted)&&!acted&&selfCastAttempts.empty());++protectionChecks;
+        bot.ready=true;
+    }
+    bool acted=true;selfCastAttempts.clear();
+    assert(PrepareHealingChannel(&ai,&memory,snapshot,4,acted)&&!acted&&selfCastAttempts.empty());++protectionChecks;
+    memory.spec=Spec::Holy;acted=true;
+    assert(PrepareHealingChannel(&ai,&memory,snapshot,740,acted)&&!acted&&selfCastAttempts.empty());++protectionChecks;
+    memory.spec=Spec::Restoration;bot.classId=8;acted=true;
+    assert(PrepareHealingChannel(&ai,&memory,snapshot,740,acted)&&!acted&&selfCastAttempts.empty());++protectionChecks;
+    std::cout<<"Tranquility Barkskin prerequisite: checks="<<protectionChecks<<" failures=0\n";
+    int candidateChecks=0;
+    Player extraA,extraB,extraC;
+    std::vector<HealTgt> candidates={{&bot,50},{&ally,50},{&extraA,50},{&extraB,50},{&extraC,50}};
+    HealCfg candidateCfg;candidateCfg.groupChannel="tranquility";candidateCfg.formId=2;
+    SpellEntry learned;learned.Id=740;learned.Effect[0]=SPELL_EFFECT_APPLY_AREA_AURA_PARTY;
+    learned.EffectRadiusIndex[0]=30;sServerFacade.entries[740]=learned;ai.context.value.id=740;
+    bot.form=2;partyCombat=false;ai::healcast::party={&bot,&ally,&extraA,&extraB,&extraC};rescued=nullptr;
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    partyCombat=true;ai::healcast::party={&bot,&ally,&extraA};
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    ai::healcast::party={&bot,&ally,&extraA,&extraB};
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Acted&&rescued);++candidateChecks;
+    assert(ai::healcast::lastRadius==30);++candidateChecks;
+    rescued=nullptr;candidates[3].hpPct=75;
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    candidates[3].hpPct=50;bot.form=0;
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    bot.form=2;channelAuraLeft=1;
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    channelAuraLeft=0;ai.context.value.id=999;
+    assert(TranquilityCandidate(&ai,&memory,snapshot,&candidateCfg,candidates,80)==TickResult::Decline&&!rescued);++candidateChecks;
+    ai.context.value.id=1;
+    std::cout<<"Tranquility production candidate block: checks="<<candidateChecks<<" failures=0\n";
     bot.casts[0]=bot.casts[1]=nullptr;bot.casting=false;ai.issued=false;bot.moving=true;
     config.bigCdInstant="ns";config.bigCdHeal="flash";config.formId=2;bot.form=2;
     assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true)); // Unlearned NS preserves tree form.
@@ -391,10 +504,80 @@ int main(){
     std::cout<<"Emergency native-source fixture: pursuit, immunity, ally/pet rescue, fear interrupts, preemption, movement and cross-target healing passed\n";
 }
 '''
-with tempfile.TemporaryDirectory(prefix='emergency-execution-') as temp:
-    source = Path(temp) / 'fixture.cpp'
-    source.write_text(mock + interrupt + functions + driver, encoding='utf-8')
-    exe = Path(temp) / 'fixture'
-    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1',
-                    '-fsanitize=address,undefined', '-fno-pie', '-no-pie', f'-I{module}', str(source), '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True, timeout=20)
+def run_fixture(output, production, channel_candidate=candidate):
+    output.mkdir(parents=True, exist_ok=True)
+    source = output / 'fixture.cpp'
+    source.write_text(mock + classification + interrupt + production + channel_candidate + driver, encoding='utf-8')
+    exe = output / 'fixture'
+    command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1',
+               '-fsanitize=address,undefined', '-fno-pie', '-no-pie', f'-I{module}', str(source), '-o', str(exe)]
+    built = subprocess.run(command, text=True, capture_output=True, timeout=90)
+    (output / 'compile.log').write_text(built.stdout + built.stderr, encoding='utf-8')
+    if built.returncode:
+        return {'compiled': False, 'returncode': built.returncode, 'output': built.stdout + built.stderr}
+    ran = subprocess.run([str(exe)], text=True, capture_output=True, timeout=20)
+    (output / 'result.log').write_text(ran.stdout + ran.stderr, encoding='utf-8')
+    return {'compiled': True, 'returncode': ran.returncode, 'output': ran.stdout + ran.stderr}
+
+
+def run(output):
+    report = {'source': str(args.source), 'source_sha256': hashlib.sha256(fsm.encode()).hexdigest(),
+              'ai_source': str(args.ai_source), 'ai_source_sha256': hashlib.sha256(ai_source.encode()).hexdigest(),
+              'baseline': run_fixture(output / 'baseline', functions), 'negative_controls': {},
+              'limits': ['Complete production IsHealSpell, HealCastCovers, HealRescueOther, TickChannelReeval and PrepareHealingChannel execute.',
+                         'The production Tranquility candidate conditional block executes inside an explicit thin wrapper; the rest of TickHealHot is outside that wrapper.',
+                         'Party membership/coverage list, native world/spell readiness and emergency-patient state are explicit seams.',
+                         'ShadowChannelDotDue is explicitly false here; ShadowDotTimingTest covers its production behavior.',
+                         'No game server, native spell hits, first tick or navigation simulation.']}
+    if args.negative_controls and report['baseline']['returncode'] == 0:
+        old = '            && !HealCastCovers(bot, ch, bot)\n'
+        assert functions.count(old) == 1
+        result = run_fixture(output / 'old_tranquility_channel_break', functions.replace(old, '', 1))
+        result['rejected'] = result['compiled'] and result['returncode'] != 0
+        report['negative_controls']['old_tranquility_channel_break'] = result
+        old = 'if (IsChanneledSpell(entry) && sSpellMgr.GetFirstSpellInChain(entry->Id) == 740)'
+        assert functions.count(old) == 1
+        result = run_fixture(output / 'missing_tranquility_coverage', functions.replace(old, 'if (false)', 1))
+        result['rejected'] = result['compiled'] and result['returncode'] != 0
+        report['negative_controls']['missing_tranquility_coverage'] = result
+        helper = extract(functions, '    static bool PrepareHealingChannel(')
+        old = '        return false;'
+        assert helper.count(old) == 1
+        changed = functions.replace(helper, helper.replace(old, '        return true;', 1), 1)
+        result = run_fixture(output / 'channel_without_barkskin_acknowledgement', changed)
+        result['rejected'] = result['compiled'] and result['returncode'] != 0
+        report['negative_controls']['channel_without_barkskin_acknowledgement'] = result
+        old = 'cfg->groupChannel && PartyInCombat(bot, false)'
+        assert candidate.count(old) == 1
+        result = run_fixture(output / 'old_noncombat_tranquility_candidate', functions,
+                             candidate.replace(old, 'cfg->groupChannel', 1))
+        result['rejected'] = result['compiled'] and result['returncode'] != 0
+        report['negative_controls']['old_noncombat_tranquility_candidate'] = result
+        old = '&& std::find(recipients.begin(), recipients.end(), h.u) != recipients.end()'
+        assert candidate.count(old) == 1
+        result = run_fixture(output / 'old_whole_raid_tranquility_count', functions, candidate.replace(old, '', 1))
+        result['rejected'] = result['compiled'] and result['returncode'] != 0
+        report['negative_controls']['old_whole_raid_tranquility_count'] = result
+    checked = extract(fsm, '    bool CastChecked(') if '    bool CastChecked(' in fsm else extract(fsm, '    static bool CastChecked(')
+    named = extract(fsm, '    static bool HealCastNamed(')
+    support = extract(fsm, '    static bool TryVexallusOverloadSupport(')
+    report['static_checks'] = {
+        'ordinary_cast_uses_protection': 'PrepareHealingChannel(ai, m, s, id,' in checked,
+        'named_heal_protects_before_pending': named.index('PrepareHealingChannel(') < named.index('HealPending& p'),
+        'vexallus_support_uses_protection': 'PrepareHealingChannel(ai, m, preparation, id,' in support,
+    }
+    report['sources_unchanged'] = (fsm == args.source.read_text(encoding='utf-8-sig')
+                                  and ai_source == args.ai_source.read_text(encoding='utf-8-sig'))
+    report['passed'] = (report['baseline']['returncode'] == 0 and report['sources_unchanged'] and all(report['static_checks'].values())
+                        and all(item['rejected'] for item in report['negative_controls'].values()))
+    (output / 'results.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps({'passed': report['passed'], 'baseline': report['baseline']['output'].strip(),
+                      'negative_controls': {name: item['rejected'] for name,item in report['negative_controls'].items()},
+                      'report': str(output / 'results.json')}, indent=2))
+    return 0 if report['passed'] else 1
+
+
+if args.output_dir:
+    raise SystemExit(run(args.output_dir))
+with tempfile.TemporaryDirectory(prefix='emergency-execution-') as temporary:
+    raise SystemExit(run(Path(temporary)))

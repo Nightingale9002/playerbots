@@ -362,6 +362,8 @@ namespace ai
         bool IsOpeningHealCast(Player* bot);
         // Runs before AI cast waits; cancels waste or switches to a dying patient.
         bool CheckHealCast(PlayerbotAI* ai);
+        // Mind Flay tick/deadline checks also run before the cast-time AI wait.
+        bool CheckShadowChannelCast(PlayerbotAI* ai);
         // Rank one of a spell with higher ranks; single-rank heals remain usable.
         bool IsForbiddenRankOneHeal(uint32 spellId);
 
