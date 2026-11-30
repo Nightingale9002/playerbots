@@ -18483,8 +18483,6 @@ namespace ai
             else if (aoe && lowThreat && rage >= SpellCost(ai, m, "thunder clap")
                 && CastSelfCentered(ai, m, s, "thunder clap"))
                 acted = true;
-            else if (aoe && rage >= SpellCost(ai, m, "cleave") && TrySwing(ai, m, s, "cleave"))
-                acted = true;
             // 单体仇恨：盾猛(6s) → 复仇(5s) → 盾牌格挡(提高格挡/复仇触发) → 破甲/毁灭打击
             else if (CastFirst(ai, m, s, { "shield slam" }))
                 acted = true;
@@ -18504,6 +18502,20 @@ namespace ai
                         acted = true;
                 }
                 else if (CastFirst(ai, m, s, { "devastate", "sunder armor" }))
+                    acted = true;
+            }
+
+            // Queue rage dumps only after the main rotation has had its turn.
+            // Both costs and s.rage use native stored rage (ten per rage point).
+            if (!acted)
+            {
+                int const reserve = std::max({ SpellCost(ai, m, "shield slam"), SpellCost(ai, m, "revenge"),
+                    SpellCost(ai, m, "shield block"), SpellCost(ai, m, "devastate"), SpellCost(ai, m, "sunder armor") });
+                auto queueSwing = [&](char const* name)
+                {
+                    return rage >= reserve + SpellCost(ai, m, name) && TrySwing(ai, m, s, name);
+                };
+                if ((aoe && queueSwing("cleave")) || queueSwing("heroic strike"))
                     acted = true;
             }
         }
