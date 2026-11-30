@@ -7,6 +7,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <set>
 #include <string>
@@ -655,6 +656,28 @@ int main() {
       f.reactionRule<CombatStartTrigger>("combat start", "set state", 1010);
       expect(!f.automatic()); expect(f.reactions.FindReaction(false));
       expect(f.reactions.StartReaction()); expect(action.executed == 1); }
+    // A shared event is checked once, and both handlers retain their event after
+    // the observation pass has released its temporary storage.
+    { Fixture f; f.action("reply one", false); f.action("reply two", false);
+      auto& trigger = f.reactionRule("shared packet", "reply one"); trigger.external = true;
+      f.engine.triggers.push_back(new TriggerNode(trigger.name, "default", &trigger, "reply two", 100));
+      f.reactions.ProcessEventTriggers();
+      expect(trigger.checked == 1); expect(trigger.reset == 0); expect(trigger.armed);
+      expect(f.reactions.unhandledExternalEvents.size() == 1); expect(f.reactions.queue.Size() == 2);
+      expect(f.reactions.queue.Peek()->getEvent().getSource() == "shared packet"); }
+    // More registrations than the stack arena can hold must still check and
+    // reset every unique trigger once across the two source engines.
+    { Fixture f;
+      for (unsigned i = 0; i < 128; ++i) {
+          auto& trigger = f.reactionRule<ChatCommandTrigger>("inactive " + std::to_string(i), "unused");
+          trigger.active = false;
+          f.engine.triggers.push_back(new TriggerNode(trigger.name, "default", &trigger, "unused", 100));
+      }
+      f.reactions.ProcessEventTriggers(); f.reactions.ProcessEventTriggers();
+      expect(f.reactions.queue.Size() == 0); expect(f.reactions.unhandledExternalEvents.empty());
+      for (auto const& pair : f.context.triggers) {
+          expect(pair.second->checked == 2); expect(pair.second->reset == 2); expect(!pair.second->armed);
+      } }
     { Fixture f; auto& packet = f.action("reply", false); auto& autoAction = f.action("auto", false);
       auto& trigger = f.reactionRule("combat packet", "reply", 1000, true); trigger.external = true;
       f.reactionRule("auto", "auto", 90);

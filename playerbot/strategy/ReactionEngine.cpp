@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <map>
+#include <memory_resource>
 #include <set>
 #include <vector>
 
@@ -193,17 +194,22 @@ bool ReactionEngine::IsEventTrigger(const Trigger* trigger)
 
 void ReactionEngine::ProcessEventTriggers()
 {
-    std::vector<Engine*> sources{this};
+    Engine* sources[] = {this, nullptr};
     // Combat no longer runs its ordinary queue. Its registered packet handlers
     // (the default strategy, for example) still owe their external replies.
     if (ai->currentState == BotState::BOT_STATE_COMBAT)
         if (Engine* combat = ai->engines[(uint8)BotState::BOT_STATE_COMBAT])
-            sources.push_back(combat);
+            sources[1] = combat;
 
-    std::map<Trigger*, Event> checked;
-    std::set<Trigger*> observed;
+    // These tree nodes all expire at the end of this observation pass. Share a
+    // scoped arena instead of allocating and freeing each node on the heap.
+    char triggerStorage[8192];
+    std::pmr::monotonic_buffer_resource triggerMemory(triggerStorage, sizeof(triggerStorage));
+    std::pmr::map<Trigger*, Event> checked(&triggerMemory);
+    std::pmr::set<Trigger*> observed(&triggerMemory);
     for (Engine* source : sources)
     {
+        if (!source) continue;
         std::lock_guard<std::recursive_mutex> strategiesLock(source->strategiesMutex);
         for (TriggerNode* node : source->triggers)
         {
