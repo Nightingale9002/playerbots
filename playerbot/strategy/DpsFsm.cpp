@@ -22570,7 +22570,12 @@ namespace ai
         Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus);
         if (!target) return false;
         Unit* previous = bot->GetVictim();
-        if (previous != target)
+        // Suspension preserves the victim. Once the single-target layer admits
+        // it again, restore melee swings without bypassing the threat gate.
+        bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
+            && !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+            && !AttackAction::WaitingForTankThreat(ai, bot, target);
+        if (previous != target || resumeMelee)
         {
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
             if (!bot->Attack(target, IsMeleeSpec(m->spec)))
