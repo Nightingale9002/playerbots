@@ -1475,7 +1475,7 @@ namespace ai
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
                 if (!form) { plans.erase(key); return false; }
-                if (!zuljin::EagleSoaks(bot)) return false;
+                if (!zuljin::EagleSoaks(bot) && !PlayerbotAI::IsHeal(bot)) return false;
                 auto& plan = plans[key];
                 uint32 const wave = form->GetAuraApplyTime();
                 if (plan.boss != boss->GetObjectGuid() || plan.wave != wave)
@@ -1483,20 +1483,18 @@ namespace ai
                     plan = {};
                     plan.boss = boss->GetObjectGuid(); plan.wave = wave;
                     auto members = ZulAmanMembers(bot);
+                    // Place damage dealers first, then keep all healers inside
+                    // their formation instead of maximizing healer separation.
+                    std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+                    { return PlayerbotAI::IsHeal(a) < PlayerbotAI::IsHeal(b); });
                     for (Player* member : members)
                     {
-                        if (!zuljin::EagleSoaks(member)) continue;
-                        PlayerbotAI* ai = member->GetPlayerbotAI();
-                        float maximum = 0;
-                        if (PlayerbotAI::IsHeal(member))
-                        {
-                            ai->GetSpellRange(member->getClass() == CLASS_PALADIN ? "flash of light" : "healing wave", &maximum);
-                            maximum *= 0.6f;
-                        }
-                        else maximum = ZuljinEagleRange(member, boss);
+                        bool const healer = PlayerbotAI::IsHeal(member);
+                        if (!zuljin::EagleSoaks(member) && !healer) continue;
+                        float const maximum = healer ? 12.0f : ZuljinEagleRange(member, boss);
                         struct Candidate { partypos::Slot slot; float separation, radius, travel; };
                         std::vector<Candidate> candidates;
-                        for (float radius = maximum; radius >= 12; radius -= 2)
+                        for (float radius = maximum; radius >= (healer ? 8.0f : 12.0f); radius -= 2)
                         {
                             for (uint32 i = 0; i < 64; ++i)
                             {

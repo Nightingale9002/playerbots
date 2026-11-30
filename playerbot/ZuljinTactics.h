@@ -213,6 +213,28 @@ namespace ai { namespace zuljin {
         return hpPct < emergencyHp;
     }
 
+    inline char const* EagleBigHealName(uint8 playerClass)
+    {
+        switch (playerClass)
+        {
+            case CLASS_PRIEST: return "greater heal";
+            case CLASS_DRUID: return "healing touch";
+            case CLASS_PALADIN: return "holy light";
+            case CLASS_SHAMAN: return "healing wave";
+            default: return nullptr;
+        }
+    }
+
+    inline bool EagleBigHeal(SpellEntry const* spell)
+    {
+        // Native spell chains: Greater Heal, Healing Touch, Holy Light, Healing Wave.
+        switch (sSpellMgr.GetFirstSpellInChain(spell->Id))
+        {
+            case 2060: case 5185: case 635: case 331: return true;
+            default: return false;
+        }
+    }
+
     inline bool PeriodicOffense(SpellEntry const* spell)
     {
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
@@ -232,11 +254,13 @@ namespace ai { namespace zuljin {
         if (!spell || !Eagle(bot)) return true;
         if (HealingSpell(spell))
         {
-            // Every direct heal and HoT keeps its highest learned rank.
+            // One large heal amortizes Energy Storm's Zap; fast direct heals do not.
+            if (!PureHot(spell) && !EagleBigHeal(spell)) return false;
+            // Only the highest learned rank of the admitted big heal or HoT.
             for (uint32 next = sSpellMgr.GetNextSpellInChain(spell->Id); next;
                 next = sSpellMgr.GetNextSpellInChain(next))
                 if (bot->HasSpell(next)) return false;
-            if (PlayerbotAI::IsHeal(bot))
+            if (!PureHot(spell))
             {
                 Spell probe(bot, spell, false);
                 uint32 const castMs = IsChanneledSpell(spell) ? std::max(0, GetSpellDuration(spell))

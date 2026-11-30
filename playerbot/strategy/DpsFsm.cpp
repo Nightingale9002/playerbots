@@ -16124,8 +16124,7 @@ namespace ai
         if (lowest && zuljin::EagleNeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
         {
             if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)
-                || HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency)
-                || HealOneTarget(ai, m, s, cfg, *lowest, 90.0, 90.0, false, State::Emergency))
+                || HealCastNamed(ai, m, s, zuljin::EagleBigHealName(s.bot->getClass()), *lowest, State::Emergency))
                 return TickResult::Acted;
         }
         std::stable_sort(patients.begin(), patients.end(), [](HealTgt const& a, HealTgt const& b)

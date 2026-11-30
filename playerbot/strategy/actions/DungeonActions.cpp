@@ -148,9 +148,10 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
     if (closestHazard)
     {
-        // Check if the bot is inside the closest hazard
+        // HazardBlocks already includes predicted moving hazards. A current
+        // circle-distance check here would suppress their advance warning.
         const float hazardRadius = hazard::Reach(closestHazard->info);
-        if (closestHazardDistance <= hazardRadius)
+        if (hazard::HazardBlocks(bot, closestHazard->info, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
         {
             // [BOT-METRICS 2026-10-17] 记一次"被地面技覆盖"（= 需要躲），用于量化躲地板能力。
             sPlayerbotAIConfig.logEvent(ai, "bm_dodge", std::to_string((int)closestHazardDistance));
