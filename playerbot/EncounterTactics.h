@@ -38,6 +38,10 @@ namespace encountertactics
         if (ai::kaelthas::PhaseTwo(target)) return true;
         if (ai::delrissa::RandomThreat(target)) return true;
         if (ai::vexallus::EnergyThreatIrrelevant(target)) return true;
+        // Zuljin resets threat on entering eagle form, then stays stunned at
+        // the center while the vortices attack independently of boss threat.
+        if (target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == 23863
+            && target->IsAlive() && target->IsInCombat() && target->HasAura(42606)) return true;
         size_t count = 0;
         auto const* rules = ai::spread::CombatRules(count);
         for (size_t i = 0; i < count; ++i)

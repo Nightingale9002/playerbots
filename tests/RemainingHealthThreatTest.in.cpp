@@ -126,6 +126,7 @@ struct Unit {
     CombatManager& GetCombatManager(){combat.evade=evade;return combat;}
     bool IsImmuneToSpellEffect(SpellEntry const*,SpellEffectIndex,bool){return immuneEffect;}
     std::multimap<uint32,SpellAuraHolder*> const& GetSpellAuraHolderMap()const{return holders;}
+    bool HasAura(uint32 spell)const{return holders.count(spell)!=0;}
     uint32 GetObjectGuid()const{return guid;}
     float GetPositionX()const{return x;}float GetPositionY()const{return y;}float GetPositionZ()const{return z;}
     float GetDistance(float a,float b,float c,uint32)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}
@@ -654,7 +655,7 @@ int main(){
 
     // Real classifier and admission functions, with explicit world/group stubs.
     // Height changes represent flight/landed inputs, not a live encounter. The
-    // fixture has no player HasAura API: P2 admission cannot require that aura.
+    // Player aura holders stay empty: P2 admission cannot require a gravity aura.
     Player kaelBot,kaelTank;PlayerbotAI kaelAI;Creature kael;
     kael.map=kaelBot.map=kaelTank.map=585;kael.entry=24664;kael.elite=true;
     kael.maxHealth=100000;kael.health=100000;kaelTank.tankRole=true;
@@ -730,5 +731,26 @@ int main(){
     kaelImpostor.unitState=UNIT_STAT_NO_COMBAT_MOVEMENT;
     check(!kaelthas::PhaseTwo(&kaelImpostor)&&!encountertactics::IgnoresThreat(&kaelImpostor),
         "player carrying Kael map and entry values cannot receive P2 exemption");
+    Creature zuljin;zuljin.entry=23863;zuljin.map=kaelBot.map=kaelTank.map=568;
+    zuljin.health=990327;zuljin.maxHealth=1707300;zuljin.elite=true;
+    sPlayerbotAIConfig.waitForAttackThreatLead=3000;
+    zuljin.tank=1435.5f;zuljin.manager.mine=0;
+    SpellEntry eagleForm;eagleForm.Id=42606;
+    SpellAuraHolder eagleAura{&eagleForm,0};
+    auto zuljinHolds=[&]{return AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&zuljin);};
+    check(!encountertactics::IgnoresThreat(&zuljin)&&zuljinHolds(),
+        "Zuljin ordinary phases retain threat control below the opening lead");
+    zuljin.holders.emplace(42606,&eagleAura);
+    check(encountertactics::IgnoresThreat(&zuljin)&&!zuljinHolds(),
+        "Zuljin eagle form releases actual low-threat deadlock");
+    check(!AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&zuljin,kaelArea),
+        "Zuljin eagle exemption also reaches resolved spell admission");
+    zuljin.holders.clear();
+    check(!encountertactics::IgnoresThreat(&zuljin)&&zuljinHolds(),
+        "leaving eagle form immediately restores threat control");
+    zuljin.holders.emplace(42606,&eagleAura);zuljin.inCombat=false;
+    check(!encountertactics::IgnoresThreat(&zuljin),"reset cannot retain eagle threat exemption");
+    zuljin.inCombat=true;zuljin.entry=23878;
+    check(!encountertactics::IgnoresThreat(&zuljin),"another actor cannot borrow eagle exemption");
     std::cout<<"checks="<<checks<<" failures="<<failed<<"\n";return failed?1:0;
 }
