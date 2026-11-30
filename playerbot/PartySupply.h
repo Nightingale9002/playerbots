@@ -393,7 +393,8 @@ namespace ai { namespace partysupply
 
     inline bool TryEmergencyConsumable(PlayerbotAI* ai)
     {
-        EmergencyConsumable const selected = SelectEmergencyConsumable(ai);
+        // Native item admission now precedes cast replacement, including in reactions.
+        EmergencyConsumable const selected = SelectEmergencyConsumable(ai, true);
         if (!selected.proto) return false;
         Player* bot = ai->GetBot();
         static std::mutex mutex;

@@ -23,6 +23,12 @@ def main():
     root = Path(__file__).resolve().parents[1]
     source = (root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
     fixture = (root / 'tests/FsmStrategyActionsTest.in.cpp').read_text(encoding='utf-8')
+    action_header = (root / 'playerbot/strategy/Action.h').read_text(encoding='utf-8-sig')
+    timing = extract(action_header, 'virtual bool ShouldReactionInterruptCastBeforeExecute(')
+    fixture = fixture.replace('// PRODUCTION_INTERRUPT_TIMING', timing)
+    item_header = (root / 'playerbot/strategy/actions/UseItemAction.h').read_text(encoding='utf-8-sig')
+    timing = extract(item_header, 'bool ShouldReactionInterruptCastBeforeExecute(')
+    fixture = fixture.replace('// PRODUCTION_ITEM_INTERRUPT_TIMING', timing)
     for signature in ('static bool IsBossRuleSource(', 'static bool IsStunAction(',
                       'static bool TankCollectionDispelDeferred(',
                       'static bool IsCombatMaintenanceRoot(',

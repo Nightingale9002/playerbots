@@ -817,6 +817,7 @@ bool CastItemTargetAction::Execute(Event& event)
             targets.m_targetMask = TARGET_FLAG_DEST_LOCATION;
 
         BotUseItemSpell* spell = new BotUseItemSpell(bot, spellInfo, (count > 0) ? TRIGGERED_OLD_TRIGGERED : TRIGGERED_NONE);
+        spell->m_botItemId = itemId;
 
         Item* tItem = nullptr;
 

@@ -524,7 +524,7 @@ void PullStrategy::ReportManualPullSpellFailure(std::string const& name, Unit* t
     bool permanent = false;
     if (spell) bot->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);
     bool const gate = spell && (!Spell::BotCastGateProvider()
-        || Spell::BotCastGateProvider()(bot, spell, nullptr, target));
+        || Spell::BotCastGateProvider()(bot, spell, nullptr, target, 0));
     bool const targetAllowed = PossibleAttackTargetsValue::AllowsTarget(target, bot);
     bool const affects = spelladmission::CanAffect(bot, spell, target);
     sLog.outError("[PULLSTATUS] %s opener=%s id=%u target=%u entry=%u res=%d area=%d nativeReady=%u nativeBotGate=%u targetAllowed=%u spellAffects=%u targetFlags=0x%x spellCD=%u category=%u categoryCD=%u gcdCategory=%u gcdCD=%u permanent=%u wait=%s",

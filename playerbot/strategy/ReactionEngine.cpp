@@ -287,7 +287,7 @@ bool ReactionEngine::ExecuteAutonomous(Action* action, Event& event, bool* realE
     incomingReaction.SetEvent(executionEvent);
     TraceReaction(ai, action, executionEvent, "selected-fsm", -1);
     MotionMaster::MovementScope movementOwner(*ai->GetBot()->GetMotionMaster(), MovementOwner::Reaction);
-    if (action->ShouldReactionInterruptCast())
+    if (action->ShouldReactionInterruptCastBeforeExecute())
         ai->InterruptSpell(true, /*keepUsefulHeals=*/true);
     if (action->ShouldReactionInterruptMovement())
         ai->StopMoving();

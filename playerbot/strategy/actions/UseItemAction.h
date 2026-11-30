@@ -46,6 +46,8 @@ namespace ai
     public:
         // Used when this action is executed as a reaction
         virtual bool ShouldReactionInterruptCast() const override { return true; }
+        // ForceSpellStart checks admission before native Prepare replaces a cast.
+        bool ShouldReactionInterruptCastBeforeExecute() const override { return false; }
 
     protected:
         virtual bool Execute(Event& event) override;
@@ -164,6 +166,7 @@ namespace ai
         bool isUseful() override;
         bool Execute(Event& event) override;
         bool ShouldReactionInterruptCast() const override { return true; }
+        bool ShouldReactionInterruptCastBeforeExecute() const override { return false; }
     };
 
     class UseHealingPotionAction : public UseEmergencyConsumableAction

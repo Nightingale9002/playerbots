@@ -104,6 +104,7 @@ struct Action {
     bool isPossible() const { return possible; }
     bool isUsefulWhenStunned() const { return usefulStunned; }
     bool ShouldReactionInterruptCast() const { return interruptCast; }
+    // PRODUCTION_INTERRUPT_TIMING
     bool ShouldReactionInterruptMovement() const { return interruptMove; }
     void SetReaction(bool value) { reaction = value; }
     uint32 GetDuration() const { return duration; }
@@ -113,6 +114,10 @@ struct CastSpellAction : Action {
     using Action::Action;
     uint32 id = 1;
     uint32 GetSpellID() const { return id; }
+};
+struct UseAction : Action {
+    using Action::Action;
+    // PRODUCTION_ITEM_INTERRUPT_TIMING
 };
 struct ReachTargetAction : Action { using Action::Action; };
 struct MoveAwayFromHazard : Action { using Action::Action; };
@@ -566,6 +571,21 @@ int main() {
       action.callback = [&] { action.result = !f.ai.bot.casting; }; action.overrideTrue = true;
       expect(!f.automatic()); expect(f.ai.bot.casting); expect(action.executed == 1);
       expect(!f.reactions.IsReacting()); }
+    { Fixture f; auto& action = f.action<UseAction>("dark rune", false); action.result = false;
+      f.reactionRule("low mana", "dark rune"); f.ai.bot.casting = true;
+      for (unsigned retry = 0; retry < 300; ++retry) {
+          Event event(true, "low mana"); bool executed = true;
+          expect(!f.reactions.ExecuteAutonomous(&action, event, &executed)); expect(!executed);
+          expect(f.ai.bot.casting); expect(f.ai.bot.interrupts == 0); expect(!f.reactions.IsReacting());
+      }
+      expect(action.executed == 300); }
+    { Fixture f; auto& action = f.action<UseAction>("dark rune", false);
+      action.interruptMove = false; f.reactionRule("low mana", "dark rune", 20);
+      targetadmission::maintaining = true; expect(!f.automatic()); expect(action.executed == 0); }
+    { Fixture f; auto& action = f.action<UseAction>("item", false);
+      f.reactionRule("item", "item"); f.ai.bot.casting = true;
+      action.callback = [&] { expect(f.ai.bot.casting); f.ai.bot.casting = false; };
+      expect(f.automatic()); expect(!f.ai.bot.casting); expect(f.ai.bot.interrupts == 0); }
     { Fixture f; auto& action = f.action("auto", false); action.allowed = false;
       f.reactionRule("auto", "auto"); expect(!f.automatic()); expect(action.executed == 0);
       expect(!f.reactions.IsReacting()); }

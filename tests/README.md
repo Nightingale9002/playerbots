@@ -50,6 +50,8 @@ g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc/modules/PlayerBots dev/tests/cura
 
 三项分别编译真实控制头/提取的实际FSM免疫与估算函数（明确mock单位/DBC/地图，含UBSan），直接测试生产伤害评分公式、直接测试生产Boss三态策略。覆盖单体免疫阻止原生施法、AOE全免疫/混合目标、模板和实时伤害免疫、唤醒读条/引导/光环、治疗与回蓝不误封及输出物品保留冷却。它们不是实际装备DPS测量，不模拟完整职业循环或真实Boss战；游戏验收仍需单独运行。
 
+无限物品施法另运行 `python3 tests/ItemUseAdmissionTest.py` 和 `python3 tests/FsmStrategyActionsTest.py`。两者以 ASan/UBSan 执行提取的核心物品准入、实际使用与反应分派函数，检查真实物品/无限物品的策略一致性、普通法术继续受山鹰限制、物品仍遵守目标与爆发限制，以及连续失败不抢断读条、控制维护不被普通补给抢占。世界、原生冷却/距离结果和施法槽切换是显式接口桩；不替代 DBC 或游戏内验收。
+
 ## 爆炸移动与烈焰花环
 
 从 PlayerBots 模块根目录运行：

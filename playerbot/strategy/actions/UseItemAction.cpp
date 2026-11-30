@@ -257,6 +257,7 @@ bool ai::potions::CanUse(PlayerbotAI* ai, uint32 itemId)
         // Item cheat removes possession/consumption, not native item/category cooldowns.
         if (!bot->IsSpellReady(use.SpellId, proto)) return false;
         BotUseItemSpell probe(bot, info, TRIGGERED_NONE);
+        probe.m_botItemId = itemId;
         probe.m_clientCast = true;
         probe.m_targets.setUnitTarget(bot);
         probe.m_targets.m_targetMask = TARGET_FLAG_SELF;
@@ -710,6 +711,7 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
 
             // Use triggered flag only for items with many spell casts and for not first cast
             BotUseItemSpell* spell = new BotUseItemSpell(bot, spellInfo, (successCasts > 0) ? TRIGGERED_OLD_TRIGGERED : TRIGGERED_NONE);
+            spell->m_botItemId = itemId;
             spell->m_clientCast = true;
             
 #ifdef MANGOSBOT_ONE

@@ -46,7 +46,7 @@ def main():
     playerbot = (module / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
     native = (core / 'src/game/Spells/Spell.cpp').read_text(encoding='utf-8-sig')
     assert 'Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;' in playerbot
-    assert '!BotCastGateProvider()(m_caster, m_spellInfo, m_CastItem, m_targets.getUnitTarget())' in native
+    assert '!BotCastGateProvider()(m_caster, m_spellInfo, m_CastItem, m_targets.getUnitTarget(), m_botItemId)' in native
 
     sql_path = core / 'sql/base/dbc/original_data/Spell.sql'
     sql = sql_path.read_text(encoding='utf-8-sig')

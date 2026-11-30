@@ -87,6 +87,8 @@ namespace ai
 
         // Used when this action is executed as a reaction
         virtual bool ShouldReactionInterruptCast() const { return false; }
+        // Some actions admit a native replacement cast before cancelling the old one.
+        virtual bool ShouldReactionInterruptCastBeforeExecute() const { return ShouldReactionInterruptCast(); }
         virtual bool ShouldReactionInterruptMovement() const { return false; }
 
 #ifdef GenerateBotHelp

@@ -157,7 +157,7 @@ struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;
  static bool PullAdmissionTraceEnabled(){return false;}
 };
 namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
-struct Spell {using Gate=bool(*)(Player*,SpellEntry const*,void*,Unit*);static Gate& BotCastGateProvider(){static Gate gate=nullptr;return gate;}
+struct Spell {using Gate=bool(*)(Player*,SpellEntry const*,void*,Unit*,uint32);static Gate& BotCastGateProvider(){static Gate gate=nullptr;return gate;}
  static int CalculatePowerCost(SpellEntry const* s,Player*){return s->cost;}};
 struct Facade {SpellEntry const* LookupSpellInfo(uint32 id){auto i=spells.find(id);return i==spells.end()?nullptr:&i->second;}
  Unit* GetChaseTarget(Player* p){return p->motion.target;}}sServerFacade;

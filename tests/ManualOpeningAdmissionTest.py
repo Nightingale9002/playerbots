@@ -80,7 +80,7 @@ using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int3
 constexpr int MAX_EFFECT_INDEX=3,EFFECT_MASK_ALL=7,TYPEID_UNIT=3,TYPEID_PLAYER=4;
 constexpr int CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_MAGE=8,CLASS_WARLOCK=9;
 constexpr int CURRENT_GENERIC_SPELL=0,CURRENT_CHANNELED_SPELL=1,SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2;
-constexpr int NPC_AKILZON=23574,NPC_JANALAI=23578,DIST_CALC_NONE=0,SPELLMOD_RADIUS=0;
+constexpr int NPC_AKILZON=23574,NPC_JANALAI=23578,NPC_HATCHLING=23598,DIST_CALC_NONE=0,SPELLMOD_RADIUS=0;
 constexpr int PUSH_DEST_CENTER=0,SPELL_TARGETS_AOE_ATTACKABLE=0;
 using CurrentSpellTypes=int;using SpellEffectIndex=int;
 struct Unit;struct Player;struct PlayerbotAI;struct Spell;struct Item;
@@ -162,11 +162,14 @@ struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*
  static bool IsEliteThreatTarget(Unit* u){return u->elite;}static bool UsesRankedTankCeiling(Unit*,Player*){return false;}};
 struct WaitForAttackStrategy {static bool ShouldWait(PlayerbotAI*,SpellEntry const*,Unit*,bool){return false;}};
 bool JanalaiDamageReady(Player*,Unit*){return true;}
+bool JanalaiAoeReady(Player*){return true;}
 struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit* u,Player*){return u->policy&&!u->cc;}
  static bool ProtectBreakableCC(Unit* u,Player*){return u->cc;}static bool ProtectStar(Unit*,Player*){return false;}
  static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return ai::targetpolicy::IgnoreMode::None;}};
 namespace ai {
+namespace zuljin {bool AllowsEagleSpell(Player*,SpellEntry const*){return true;}}
+namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}}
 namespace dpsfsm {bool prepared=true;int preparedCalls=0;bool CanExecutePreparedPull(PlayerbotAI*,Unit*){++preparedCalls;return prepared;}
  bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}bool SkipEngine(uint32){return false;}}
 namespace partycontrol {bool Pending(Player*,Unit*,Unit*,int){return false;}
@@ -213,13 +216,13 @@ struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;};int* Mem(uint32){ret
 uint32 SpellId(PlayerbotAI*,Player*,int*,char const*,bool){return 0;}bool EmergencyNovaPressure(Player*,SpellEntry const*){return false;}
 bool WarlockSeedThreatSafe(PlayerbotAI*,int*,Snapshot&){return false;}
 using namespace ai;
-struct Spell {Unit* m_caster;Unit* m_trueCaster;SpellEntry const* m_spellInfo;Item* m_CastItem=nullptr;
+struct Spell {Unit* m_caster;Unit* m_trueCaster;SpellEntry const* m_spellInfo;Item* m_CastItem=nullptr;uint32 m_botItemId=0;
  bool m_IsTriggeredSpell=false,m_botNewTriggeredAction=false,m_ignoreHitResult=false,m_ignoreAIImmunity=false;
  bool m_ignoreCooldowns=false,m_ignoreGCD=false,m_ignoreCosts=false;uint32 m_param1=0;
  SpellEntry const* m_triggeredByAuraSpell=nullptr;SpellEntry const* m_triggeredBySpellInfo=nullptr;
  struct Targets {Unit* primary=nullptr;Unit* getUnitTarget(){return primary;}ObjectGuid getUnitTargetGuid(){return primary?primary->GetObjectGuid():ObjectGuid{};}}m_targets;
  struct Hit {ObjectGuid targetGUID;uint8 effectMask;};std::vector<Hit> m_UniqueTargetInfo;
- using BotCastGate=bool(*)(Unit*,SpellEntry const*,Item*,Unit*);
+ using BotCastGate=bool(*)(Unit*,SpellEntry const*,Item*,Unit*,uint32);
  using BotTargetGate=bool(*)(Unit*,SpellEntry const*,Unit*,uint8,bool,Unit*);
  static BotCastGate& BotCastGateProvider(){static BotCastGate g=nullptr;return g;}
  static BotTargetGate& BotTargetGateProvider(){static BotTargetGate g=nullptr;return g;}

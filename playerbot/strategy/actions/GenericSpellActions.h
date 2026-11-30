@@ -174,6 +174,7 @@ namespace ai
         CastItemTargetAction(PlayerbotAI* ai, std::string targetsValue, bool aliveCheck = false, bool auraCheck = false) : CastSpellTargetAction(ai, "item target", targetsValue, aliveCheck, false), itemAuraCheck(auraCheck) {}
         virtual bool IsTargetValid(Unit* target) override;
         virtual uint32 GetItemId() = 0;
+        bool ShouldReactionInterruptCastBeforeExecute() const override { return false; }
 
     protected:
         virtual bool isUseful() override;

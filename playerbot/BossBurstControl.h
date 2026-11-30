@@ -147,17 +147,18 @@ namespace ai { namespace bossburst {
         }
         return false;
     }
-    inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target)
+    inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId = 0)
     {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
-        if (!item && !zuljin::AllowsEagleSpell(bot, spell)) return false;
+        bool const itemCast = item || itemId != 0;
+        if (!itemCast && !zuljin::AllowsEagleSpell(bot, spell)) return false;
         if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return false;
         if (!dispelpolicy::AllowsCast(bot, spell, target)) return false;
         // Native cooldown, power, range, LOS and target validity still run after
         // this gate. Explicit pull commands do not inherit rotation restrictions.
-        if (!item && targetadmission::IsManualOpening(bot, caster, spell, target)) return true;
+        if (!itemCast && targetadmission::IsManualOpening(bot, caster, spell, target)) return true;
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
@@ -167,7 +168,7 @@ namespace ai { namespace bossburst {
             && !targetadmission::AssignedControl(bot, caster, spell, target)) return false;
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
-        if (!OffensiveSpell(spell, item != nullptr)) return true;
+        if (!OffensiveSpell(spell, itemCast)) return true;
         return Allows(ForEncounter(bot), true);
     }
 } }
