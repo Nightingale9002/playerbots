@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "Groups/Group.h"
 #include "Spells/SpellMgr.h"
 #include "Spells/Spell.h"
@@ -41,6 +42,11 @@ namespace ai { namespace zuljin {
     {
         Creature* boss = ActiveBoss(bot);
         return boss && boss->HasAura(EagleForm);
+    }
+
+    inline bool EagleCurseTarget(Player* bot, Unit* target)
+    {
+        return bot && target && target->GetEntry() == Boss && target->IsInMap(bot) && Eagle(bot);
     }
 
     inline std::vector<Creature*> Vortexes(Player* bot)
@@ -296,6 +302,8 @@ namespace ai { namespace zuljin {
             if (!spell || IsPassiveSpell(spell) || IsPositiveSpell(spell, bot, target)
                 || !AllowsEagleSpell(bot, spell) || (!PeriodicOffense(spell)
                     && spell->DmgClass != SPELL_DAMAGE_CLASS_RANGED && spell->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) continue;
+            if (spell->Dispel == DISPEL_CURSE
+                && !raiddebuff::AllowsAutomaticCurse(bot, target, spell->SpellName[0])) continue;
             bool skip = false;
             for (uint32 next = sSpellMgr.GetNextSpellInChain(spell->Id); next; next = sSpellMgr.GetNextSpellInChain(next))
                 if (bot->HasSpell(next)) { skip = true; break; }

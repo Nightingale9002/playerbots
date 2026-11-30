@@ -9,21 +9,22 @@ MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[2]
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path)
+parser.add_argument('--negative-control', action='store_true')
 args = parser.parse_args()
 source = (MODULE / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8')
 
-def function(signature):
-    start = source.index(signature)
-    brace = source.index('{', start)
-    while ';' in source[start:brace]:
-        start = source.index(signature, start + len(signature))
-        brace = source.index('{', start)
+def function(signature, text=source):
+    start = text.index(signature)
+    brace = text.index('{', start)
+    while ';' in text[start:brace]:
+        start = text.index(signature, start + len(signature))
+        brace = text.index('{', start)
     depth = 1
     pos = brace + 1
     while depth:
-        depth += (source[pos] == '{') - (source[pos] == '}')
+        depth += (text[pos] == '{') - (text[pos] == '}')
         pos += 1
-    return source[start:pos]
+    return text[start:pos]
 
 production = '\n'.join(function(signature) for signature in [
     '    bool RaidDebuffTarget(Player*',
@@ -36,10 +37,19 @@ production = '\n'.join(function(signature) for signature in [
     '    bool WarlockCurseTick(',
 ])
 gate = function('    bool AllowsAutomaticCurse(')
+zuljin = (MODULE / 'playerbot/ZuljinTactics.h').read_text(encoding='utf-8')
+eagle_curse = function('    inline bool EagleCurseTarget(', zuljin)
+assert 'spell->Dispel == DISPEL_CURSE\n                && !raiddebuff::AllowsAutomaticCurse' in zuljin
+if args.negative_control:
+    old_choice = ('        if (zuljin::EagleCurseTarget(ai->GetBot(), target))\n'
+                  '            return SpellId(ai, ai->GetBot(), m, CurseName(Agony), false) ? Agony : -1;\n')
+    assert production.count(old_choice) == 1
+    production = production.replace(old_choice, '')
 stub = r'''
 #include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/CuratorActions.h"
 #include <cassert>
+#include <cctype>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -145,6 +155,8 @@ int TargetAuraRemain(PlayerbotAI* ai,Player* bot,BotMem* m,char const* name,Unit
 namespace ai { namespace bossburst {bool Evocation(Unit* target){return target->evocation;}} }
 namespace partypos {bool EngagedByParty(Player*,Unit*){return true;}}
 '''
+stub += '\nnamespace ai { namespace zuljin {\nconstexpr uint32 Boss=23863;\n' \
+        'bool eagle=false; bool Eagle(Player*){return eagle;}\n' + eagle_curse + '\n} }\n'
 cases = r'''
 int checks=0;
 void check(bool result,char const* name){++checks;if(!result){std::cerr<<name<<"\n";std::abort();}}
@@ -214,6 +226,34 @@ int main(){
   ownAgony.duration=0;boss.auras.erase(104);currentTime+=23000;
  }
  boss.auras.clear();
+ // The phase-specific damage scheduler and ordinary/legacy rotations must
+ // agree across repeated ticks, including multiple independently cursed bots.
+ boss.entry=23863;map.id=568;map.raid=true;ai::zuljin::eagle=true;
+ r1.following=&r2;r2.following=nullptr;
+ check(RaidWarlockCurse(&a,&memory,&boss)==Agony&&RaidWarlockCurse(&b,Mem(2),&boss)==Agony,
+  "every Eagle warlock uses agony rather than utility assignment");
+ elements.duration=10000;boss.auras.emplace(101,&elements);
+ check(WarlockCurseTick(&a,&memory,snap)&&cast=="curse of agony","Eagle ordinary rotation replaces utility once");
+ check(!AllowsAutomaticCurse(&one,&boss,"curse of the elements"),"legacy rotation cannot restore elements during Eagle");
+ check(AllowsAutomaticCurse(&two,&boss,"curse of agony"),"second Eagle warlock can apply its own agony");
+ check(AllowsAutomaticCurse(&two,&boss,"Curse of Agony"),"DBC spell names share the ordinary lowercase curse assignment");
+ check(!AllowsAutomaticCurse(&two,&boss,"Curse of the Elements"),"DBC utility curse cannot overwrite Eagle agony");
+ boss.auras.clear();ownAgony.duration=24000;boss.auras.emplace(104,&ownAgony);
+ for(int tick=0;tick<4;++tick){
+  check(!WarlockCurseTick(&a,&memory,snap),"Eagle repeated ticks preserve own agony");
+  check(!AllowsAutomaticCurse(&one,&boss,"curse of the elements"),"Eagle repeated ticks never switch back to elements");
+ }
+ check(RaidCurseDue(&b,Mem(2),&boss,Agony),"another warlock agony does not reserve our Eagle curse");
+ check(!RaidCurseDue(&a,&memory,&boss,Agony),"own Eagle agony never clipped");
+ ownAgony.duration=0;
+ check(WarlockCurseTick(&a,&memory,snap)&&cast=="curse of agony","expired own Eagle agony renews");
+ one.known &= ~(1u<<Agony);
+ check(RaidWarlockCurse(&a,&memory,&boss)<0,"unlearned Eagle agony does not fall back to elements");
+ one.known=31;ai::zuljin::eagle=false;boss.auras.clear();
+ check(RaidWarlockCurse(&a,&memory,&boss)==Elements,"Eagle end restores ordinary assignment");
+ ai::zuljin::eagle=true;boss.entry=15691;
+ check(RaidWarlockCurse(&a,&memory,&boss)==Elements,"Eagle override restricted to Zuljin target");
+ ai::zuljin::eagle=false;
  map.id=532;map.raid=true;boss.entry=15691;map.store.objects.emplace(100,&boss);
  for(uint32 id:{30236u,30239u,30240u,30241u})sServerFacade.spells[id]={id,0,10};
  sServerFacade.spells[30254]={30254,20000,0};sServerFacade.spells[103]={103,60000,0};

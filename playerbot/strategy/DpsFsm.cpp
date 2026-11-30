@@ -1,4 +1,5 @@
 #include "playerbot/BossOpening.h"
+#include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
@@ -9583,6 +9584,9 @@ namespace ai
     int RaidWarlockCurse(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         using namespace ai::raiddebuff;
+        // Eagle damage and the ordinary rotation share one curse choice.
+        if (zuljin::EagleCurseTarget(ai->GetBot(), target))
+            return SpellId(ai, ai->GetBot(), m, CurseName(Agony), false) ? Agony : -1;
         auto curses = RaidCurseAuras(ai, m, target);
         auto members = RaidWarlocks(ai, m, target);
         bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
@@ -9616,8 +9620,10 @@ namespace ai
 
     bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
     {
+        bool const ownOnly = zuljin::EagleCurseTarget(ai->GetBot(), target);
         for (ai::raiddebuff::Curse const& curse : RaidCurseAuras(ai, m, target))
-            if (curse.slot == slot && curse.remaining >
+            if (curse.slot == slot && (!ownOnly || curse.caster == ai->GetBot()->GetObjectGuid().GetRawValue())
+                && curse.remaining >
                 ((slot == ai::raiddebuff::Doom || slot == ai::raiddebuff::Agony) ? 0 : 1500))
                 return false;
         return true;
@@ -25556,6 +25562,9 @@ namespace ai { namespace raiddebuff {
         if (!ai) return true;
         BotMem* memory = Mem(bot->GetGUIDLow());
         int const slot = dpsfsm::RaidWarlockCurse(ai, memory, target);
-        return slot >= 0 && std::string(name) == CurseName(slot) && dpsfsm::RaidCurseDue(ai, memory, target, slot);
+        std::string requested(name);
+        std::transform(requested.begin(), requested.end(), requested.begin(),
+            [](unsigned char c) { return char(std::tolower(c)); });
+        return slot >= 0 && requested == CurseName(slot) && dpsfsm::RaidCurseDue(ai, memory, target, slot);
     }
 } }
