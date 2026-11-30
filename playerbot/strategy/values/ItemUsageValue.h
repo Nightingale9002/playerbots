@@ -152,12 +152,6 @@ namespace ai
         static bool IsItemUsedBySkill(ItemPrototype const* proto, SkillType skillType);
         static bool IsItemUsedToCraftAnything(ItemPrototype const* proto);
 
-        /*
-        * Median buyout price for current listings of the item on AH
-        */
-        static uint32 GetAHMedianBuyoutPricePerItem(ItemPrototype const* proto);
-        static uint32 GetAHListingLowestBuyoutPricePerItem(ItemPrototype const* proto);
-        static bool AreCurrentAHListingsTooCheap(ItemPrototype const* proto);
         static bool IsMoreProfitableToSellToAHThanToVendor(ItemPrototype const* proto, Player* bot);
         static bool IsWorthBuyingFromVendorToResellAtAH(ItemPrototype const* proto, bool isLimitedSupply);
         static bool IsWorthBuyingFromAhToResellAtAH(ItemPrototype const* proto, uint32 totalCost, uint32 itemCount);
@@ -176,7 +170,6 @@ namespace ai
         static uint32 GetBotAHSellMaxPrice(ItemPrototype const* proto);
         static uint32 GetCraftingFee(ItemPrototype const* proto);
 
-        static uint32 DesiredPricePerItem(Player* bot, const ItemPrototype* proto, uint32 count, uint32 priceModifier);
     };
 
     class ForceItemUsageValue : public ManualSetValue<ForceItemUsage>, public Qualified

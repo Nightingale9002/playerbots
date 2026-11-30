@@ -182,10 +182,6 @@ public:
 
         std::mutex m_ahActionMutex;
 
-        const std::vector<AuctionEntry>& GetAhPrices(uint32 itemId) {
-            static const std::vector<AuctionEntry> emptyVector; // Avoid returning dangling refs
-            auto it = ahMirror.find(itemId);
-            return (it != ahMirror.end()) ? it->second : emptyVector;}
         uint32 GetPlayersLevel() { return playersLevel; }
     protected:
         virtual void OnBotLoginInternal(Player * const bot) override;
@@ -282,7 +278,6 @@ public:
         std::list<std::string> HandleChangeStrategy(Player* bot);
         std::list<std::string> HandleRemove(Player* bot);
 
-        void MirrorAh();
     private:
         PlayerBotMap players;
         int processTicks;
@@ -312,8 +307,6 @@ public:
         bool showLoginWarning;
         std::unordered_map<uint32, std::unordered_map<uint32, std::vector<std::pair<ObjectGuid, time_t>>>> facingFix;
 
-        //                   itemId,             buyout, count
-        std::unordered_map < uint32, std::vector<AuctionEntry>> ahMirror;
 };
 
 #define sRandomPlayerbotMgr RandomPlayerbotMgr::instance()

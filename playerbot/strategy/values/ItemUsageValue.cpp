@@ -1576,93 +1576,9 @@ bool ItemUsageValue::IsItemUsedToCraftAnything(ItemPrototype const* proto)
     return m_allReagentItemIdsForCraftingSkills.count(proto->ItemId) > 0;
 }
 
-uint32 ItemUsageValue::GetAHMedianBuyoutPricePerItem(ItemPrototype const* proto)
-{
-    if (sPlayerbotAIConfig.shouldQueryAHListingsOutsideOfAH)
-    {
-        std::vector<float> prices;
-
-        for (auto& auction : sRandomPlayerbotMgr.GetAhPrices(proto->ItemId))
-        {
-            prices.push_back((float)auction.buyout / (float)auction.itemCount);
-        }
-
-        if (prices.empty())
-            return 0;
-
-        size_t n = prices.size() / 2;
-        std::nth_element(prices.begin(), prices.begin() + n, prices.end());
-        return prices[n];
-    }
-
-    return 0;
-}
-
-uint32 ItemUsageValue::GetAHListingLowestBuyoutPricePerItem(ItemPrototype const* proto)
-{
-    if (sPlayerbotAIConfig.shouldQueryAHListingsOutsideOfAH)
-    {
-        float minPrice = 0;
-        uint32 minBuyout = 0;
-
-        for (auto& auction : sRandomPlayerbotMgr.GetAhPrices(proto->ItemId))
-        {            
-            if (!minBuyout || minBuyout > auction.buyout)
-            {
-                minBuyout = auction.buyout;
-                minPrice = (float)auction.buyout / (float)auction.itemCount;
-            }
-        }
-       
-        return minBuyout;
-        /*
-        auto query = CharacterDatabase.PQuery(
-            "SELECT buyoutprice / item_count"
-            " FROM auction"
-            " WHERE item_template = '%u'"
-            " ORDER BY buyoutprice ASC"
-            " LIMIT 1",
-            proto->ItemId
-        );
-        if (query)
-        {
-            do
-            {
-                Field* fields = query->Fetch();
-
-                uint32 lowestBuyoutPrice = (fields[0].GetUInt32());
-
-                return lowestBuyoutPrice;
-            } while (query->NextRow());
-        }
-        */
-    }
-
-    return 0;
-}
-
-bool ItemUsageValue::AreCurrentAHListingsTooCheap(ItemPrototype const* proto)
-{
-    uint32 lowestAhItemListingBuyoutPrice = GetAHListingLowestBuyoutPricePerItem(proto);
-    uint32 lowestAcceptapleAhBuyoutPrice = GetBotAHSellMinPrice(proto);
-
-    //check if AH listings are already at the bottom price (with a 1% margin for possible calculation errors and is generally better)
-    if (lowestAhItemListingBuyoutPrice > 0 && lowestAhItemListingBuyoutPrice <= lowestAcceptapleAhBuyoutPrice + (lowestAcceptapleAhBuyoutPrice * 0.01f))
-    {
-        return true;
-    }
-
-    return false;
-}
-
 bool ItemUsageValue::IsMoreProfitableToSellToAHThanToVendor(ItemPrototype const* proto, Player* bot)
 {
     if (proto->Bonding == ItemBondingType::BIND_WHEN_PICKED_UP)
-    {
-        return false;
-    }
-
-    if (AreCurrentAHListingsTooCheap(proto))
     {
         return false;
     }
@@ -1783,11 +1699,6 @@ bool ItemUsageValue::IsWorthBuyingFromVendorToResellAtAH(ItemPrototype const* pr
         return false;
     }
 
-    if (AreCurrentAHListingsTooCheap(proto))
-    {
-        return false;
-    }
-
     for (auto itemId : sPlayerbotAIConfig.vendorOverAHItemIds)
     {
         if (itemId == proto->ItemId)
@@ -1815,11 +1726,6 @@ bool ItemUsageValue::IsWorthBuyingFromVendorToResellAtAH(ItemPrototype const* pr
     if (proto->RequiredHonorRank > 0)
     {
         return false;
-    }
-
-    if (GetAHMedianBuyoutPricePerItem(proto) > static_cast<uint32>(proto->BuyPrice * 1.1f))
-    {
-        return true;
     }
 
     if (isLimitedSupply && !(proto->Class == ItemClass::ITEM_CLASS_CONSUMABLE && proto->SubClass == ItemSubclassConsumable::ITEM_SUBCLASS_SCROLL))
@@ -1954,59 +1860,6 @@ uint32 ItemUsageValue::GetCraftingFee(ItemPrototype const* proto)
     uint32 fixedMinCraftingFee = 100;
     uint32 level = std::max(proto->ItemLevel, proto->RequiredLevel);
     return fixedMinCraftingFee * level * level / 40;
-}
-
-uint32 ItemUsageValue::DesiredPricePerItem(Player* bot, const ItemPrototype* proto, uint32 count, uint32 priceModifier)
-{
-    AuctionEntry lowestPrice;
-
-    lowestPrice.Id = 0;
-
-    std::vector<AuctionEntry> auctions;
-
-    for (auto& auction : sRandomPlayerbotMgr.GetAhPrices(proto->ItemId))
-    {
-        float pricePerItem = float(auction.buyout) / float(auction.itemCount);
-
-        if (auction.itemCount != count)
-            continue;
-
-        if (lowestPrice.Id == 0 || pricePerItem < float(lowestPrice.buyout) / float(lowestPrice.itemCount))
-            lowestPrice = auction;
-    }
-
-    uint32 lowestBuyoutItemPricePerItem = float(lowestPrice.buyout) / float(lowestPrice.itemCount);
-
-    uint32 maxAhPrice = GetBotAHSellMaxPrice(proto);
-    uint32 minAhPrice = GetBotAHSellMinPrice(proto);
-
-    if (!maxAhPrice)
-    {
-        minAhPrice = lowestBuyoutItemPricePerItem;
-        maxAhPrice = GetAHMedianBuyoutPricePerItem(proto) * 1.5f;
-        if (!maxAhPrice)
-            maxAhPrice = minAhPrice * 1.5f;
-    }
-
-    uint32 desiredPricePerItem = minAhPrice + static_cast<uint32>((maxAhPrice - minAhPrice) * priceModifier / 100);
-
-    if (lowestBuyoutItemPricePerItem > 0 && lowestPrice.owner != bot->GetDbGuid())
-    {
-        uint32 undercutByMoney = std::max(static_cast<uint32>(1), static_cast<uint32>(lowestBuyoutItemPricePerItem * frand(0.0f, 0.1f)));
-
-        if (undercutByMoney < lowestBuyoutItemPricePerItem)
-        {
-            desiredPricePerItem = lowestBuyoutItemPricePerItem - undercutByMoney;
-        }
-        else
-        {
-            desiredPricePerItem = lowestBuyoutItemPricePerItem - 1;
-        }
-    }
-
-    desiredPricePerItem = std::max(minAhPrice, desiredPricePerItem);
-
-    return desiredPricePerItem;
 }
 
 bool ItemUsageValue::IsItemUsefulForFutureEquip(ItemPrototype const* proto)

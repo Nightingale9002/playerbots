@@ -206,7 +206,6 @@ public:
     // Fish location loading (world-wide fish points); off by default for this server.
     bool enableFishLocations;
     //Auction house settings
-    bool shouldQueryAHListingsOutsideOfAH;
     std::list<uint32> ahOverVendorItemIds;
     std::list<uint32> vendorOverAHItemIds;
     bool botCheckAllAuctionListings;
