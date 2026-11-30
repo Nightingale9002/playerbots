@@ -69,18 +69,22 @@ namespace ai::janalai
         if (!instance || !Center(bot, x, y, z)) return false;
         // The native second hatcher summon opens the northern receiving side.
         // Hatched-egg totals and living adds cannot advance the summon wave.
-        // Separate the collector and hunter by 36 degrees as seen from the
-        // intended boss centre, while keeping both beside the receiving pack.
-        x -= 2.781153f;
-        y += instance->GetJanalaiHatcherWaves() < 2 ? -8.559509f : 8.559509f;
+        // Receive at the egg-side chokepoint, 21 yards from the boss centre on
+        // the existing 252/108-degree ray. This leaves about 5-6.5 yards between
+        // the collector's reach and the native firewall's damage edge, while
+        // keeping the entrance inside Consecration's 8-yard radius.
+        x -= 6.489357f;
+        y += instance->GetJanalaiHatcherWaves() < 2 ? -19.972187f : 19.972187f;
         return true;
     }
 
     inline bool HunterPoint(Player* bot, float& x, float& y, float& z)
     {
         if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return false;
-        x += 2.781153f;
-        y += SecondFormation(bot) ? 8.559509f : -8.559509f;
+        // Keep 30.5 degrees clear of the collector's breath ray, while placing
+        // the native front-spawned trap within trigger range of the entrance.
+        x += 3.916304f;
+        y += SecondFormation(bot) ? 17.665307f : -17.665307f;
         return true;
     }
 

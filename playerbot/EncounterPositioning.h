@@ -1597,8 +1597,8 @@ namespace ai
                 for (Player* member : members)
                     if (member->getClass() == CLASS_HUNTER && member != tanks.main && member != tanks.adds)
                     { hunter = member; break; }
-                // Ten independent rays, 36 degrees apart, around the intended
-                // boss landing. The native breath is a 30-degree cone.
+                // Reserve the tank/hunter lanes, then fill the remaining rays
+                // on a 36-degree grid. The native breath is a 30-degree cone.
                 bool used[10] = {};
                 if (tanks.main) used[5] = true;
                 if (tanks.adds)

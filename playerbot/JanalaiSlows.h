@@ -112,7 +112,8 @@ namespace ai::janalai
                 return false;
             // Face the planned receiving side even while the native hatcher
             // counter still belongs to the cleared first wave.
-            pickupX -= 5.562306f;
+            pickupX -= 10.405661f;
+            pickupY += SecondFormation(bot) ? 2.306880f : -2.306880f;
             bot->SetFacingTo(bot->GetAngle(pickupX, pickupY));
         }
         float x, y, z;

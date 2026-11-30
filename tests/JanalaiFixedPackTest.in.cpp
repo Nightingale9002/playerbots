@@ -232,7 +232,7 @@ struct Fixture
         for (Creature* creature : {&boss,&add,&add2,&stray,&stray2}) creature->map=&map;
         for (Creature* creature : {&add,&add2,&stray,&stray2})
         { creature->entry=NPC_HATCHLING; creature->threat.values[&collector]=1; }
-        add.x=-38.781153f; add2.x=-32.781153f; add.y=add2.y=91.440491f; stray.y=stray2.y=50;
+        add.x=-42.489357f; add2.x=-36.489357f; add.y=add2.y=80.027813f; stray.y=stray2.y=50;
         map.store.creatures={{add.guid,&add},{add2.guid,&add2},{stray.guid,&stray},{stray2.guid,&stray2}};
         ai::janalai::fixtureTanks={&mainTank,&collector};
         ai::dpsfsm::areaAllowed=true; ai::dpsfsm::areaCalls=0;
@@ -255,7 +255,7 @@ std::vector<std::string> failures;
 void check(std::string const& name, bool value)
 { ++checks; if (!value) { failures.push_back(name); std::cerr << "FAIL: " << name << '\n'; } }
 bool near(float lhs, float rhs) { return std::abs(lhs-rhs)<0.001f; }
-constexpr float pickupX=-35.781153f,pickupSouthY=91.440491f,pickupNorthY=108.559509f;
+constexpr float pickupX=-39.489357f,pickupSouthY=80.027813f,pickupNorthY=119.972187f;
 bool onRay(partypos::Slot const& slot,float degrees)
 {
     float const angle=std::atan2(slot.y-100.0f,slot.x+33.0f)*180.0f/float(M_PI);

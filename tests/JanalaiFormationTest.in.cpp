@@ -15,7 +15,7 @@ constexpr float Pi=3.14159265358979323846f;
 enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
     CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,
     NPC_AKILZON=23574,NPC_NALORAKK=23576,NPC_JANALAI=23578,NPC_HALAZZI=23577,NPC_MALACRASS=24239,
-    NPC_HATCHLING=23598,TYPE_JANALAI=2,IN_PROGRESS=1,DIST_CALC_NONE=0,
+    NPC_ZULJIN=23863,NPC_HATCHLING=23598,TYPE_JANALAI=2,IN_PROGRESS=1,DIST_CALC_NONE=0,
     MAX_EFFECT_INDEX=3,SPELL_EFFECT_SCHOOL_DAMAGE=2,SPELL_EFFECT_APPLY_AURA=6,SPELL_AURA_PERIODIC_DAMAGE=3 };
 struct Player;struct Creature;struct Group;struct PlayerbotAI;
 namespace G3D {struct Vector3 {float x=0,y=0,z=0;};}
@@ -91,6 +91,7 @@ namespace ai::malacrass {bool Position(Player*,float&,float&,float&){return fals
 namespace ai::encounterposition::mechanics {
 // @FIGHT@
 bool HalazziLashSlot(Player*,Creature*,partypos::Slot&){return false;}
+bool ZuljinEagleSlot(Player*,Creature*,partypos::Slot&){return false;}
 Player* AkilzonStormTarget(Creature*){return nullptr;}
 bool AkilzonStormSeat(Player*,ZulAmanFight const&,partypos::Slot&,char const** =nullptr){return false;}
 bool ActiveBearCharge(instance_zulaman::BearCharge const&){return false;}
@@ -180,10 +181,21 @@ int main(){
          std::to_string(member.guid),j::SecondFormation(&member));
      check("shared clearance cannot increment native hatcher waves",f.instance.waves==1);}
     {Fixture f;partypos::Slot hunter,collector;check("hunter slot independent trap cooldown",f.slot(2,hunter));f.slot(1,collector);
-     check("collector hunter keep distinct south rays",near(angle(collector),252)&&near(angle(hunter),288));
-     check("hunter near pack slow radius",std::hypot(hunter.x-collector.x,hunter.y-collector.y)<10);
-     check("native trigger needs front placed trap",std::hypot(hunter.x-collector.x,hunter.y-collector.y)>5);
-     f.firstClear();check("hunter moves before native second wave",f.slot(2,hunter)&&near(angle(hunter),72));}
+     check("collector hunter keep distinct south rays",near(angle(collector),252)&&near(angle(hunter),282.5f));
+     f.firstClear();check("hunter moves before native second wave",f.slot(2,hunter)&&near(angle(hunter),77.5f));}
+    for(bool north:{false,true}){Fixture f;f.instance.waves=north?2:1;partypos::Slot collector;
+     check("collector receives at active entrance",f.slot(1,collector));
+     Creature const& wall=f.walls[north?2:0];
+     float const clearance=std::hypot(collector.x-wall.x,collector.y-wall.y)
+         -sSpellRadiusStore.row.radius-f.players[1].reach;
+     check("collector about five yards clear of firewall",clearance>=4.5f&&clearance<=6.75f);
+     check("collector stays on inner side of firewall",north?collector.y<wall.y:collector.y>wall.y);
+     // Native hatcher waypoints identify the egg-side entrance's travel lane.
+     float const laneX=north?-35.6575f:-35.2489f;
+     check("entrance lane crosses consecration",std::abs(collector.x-laneX)<8.0f);
+     partypos::Slot hunter;check("hunter receives at active entrance",f.slot(2,hunter));
+     check("hunter stays beside the active entrance",std::abs(hunter.y-collector.y)<3.0f);
+     check("entrance lane inside trap slow radius",std::abs(hunter.x-laneX)<10.0f);}
     {Fixture f;auto& caster=f.players[3];partypos::Slot seat;f.slot(3,seat);caster.casting=true;
      check("unarrived caster may interrupt",p::ZulAmanMayInterrupt(&caster,f.fight()));
      caster.x=seat.x;caster.y=seat.y;caster.z=seat.z;
