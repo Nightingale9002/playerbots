@@ -3370,7 +3370,12 @@ namespace
             //   "蓝/怒/能量不够"是**等一下就够**，只退 0.4 秒；射程/视线/其它条件才退 2 秒。
             // A reserved Arcane Blast tail cannot survive a whole-second retry cache.
             // Recheck live conditions next decision; all native cast gates still apply.
-            if (retryNextDecision || res == SPELL_FAILED_IMMUNE)
+            // These native conditions may change on the next decision. A
+            // whole-second failure cache must not outlive the real GCD/proc.
+            bool const waitingGcd = res == SPELL_FAILED_NOT_READY && s.bot->HasGCD(info);
+            bool const waitingRevenge = res == SPELL_FAILED_CASTER_AURASTATE
+                && s.bot->getClass() == CLASS_WARRIOR && sSpellMgr.GetFirstSpellInChain(id) == 6572;
+            if (retryNextDecision || res == SPELL_FAILED_IMMUNE || waitingGcd || waitingRevenge)
             {
                 m->failUntil.erase(id);
                 return false;

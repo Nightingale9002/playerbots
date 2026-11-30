@@ -68,7 +68,8 @@ enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=
  UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0};
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET_FRIENDLY,
  SPELL_FAILED_TARGET_ENEMY,SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,
- SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS};
+ SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS,
+ SPELL_FAILED_CASTER_AURASTATE};
 enum class Spec {Other,Fire,Frost,Affliction,Shadow,Feral,Balance};
 enum class TickResult {Decline,Acted};
 namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
@@ -103,7 +104,7 @@ struct Player:Unit {
  Unit* victim=nullptr;ObjectGuid selected=0;bool combat=true,busy=false,gcd=false,tank=false,heal=false;
  int cls=CLASS_SHAMAN;bool attackOkay=true;Motion motion;
  Unit* GetVictim(){return victim;}bool IsInCombat(){return combat;}
- bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return busy;}bool HasGCD(void*){return gcd;}
+ bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return busy;}bool HasGCD(SpellEntry const*){return gcd;}
  bool CanAttack(Unit* u){return u->attackable;}int getClass(){return cls;}int GetShapeshiftForm(){return FORM_CAT;}
  bool CanReachWithMeleeAttack(Unit*){return true;}bool IsWithinLOSInMap(Unit*,bool){return true;}
  void InterruptSpell(int){event("interrupt-repeat");}bool Attack(Unit* u,bool){event("attack",u);if(attackOkay)victim=u;return attackOkay;}
