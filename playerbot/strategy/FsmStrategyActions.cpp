@@ -62,13 +62,15 @@ namespace
     static bool IsCombatMaintenanceRoot(Engine* engine, const std::string& source,
         const std::string& trigger, const std::string& action)
     {
-        Strategy* strategy = engine->GetStrategy(source);
-        if (source == "default" && dynamic_cast<WorldPacketHandlerStrategy*>(strategy))
-            return (trigger == "often" && (action == "security check" || action == "check mail"))
+        if (source == "default")
+        {
+            bool const registered = (trigger == "often" && (action == "security check" || action == "check mail"))
                 || (trigger == "lfg proposal active" && action == "lfg accept")
                 || (trigger == "within area trigger" && action == "area trigger");
-        return source == "ready check" && dynamic_cast<ReadyCheckStrategy*>(strategy)
-            && trigger == "timer" && action == "ready check";
+            return registered && dynamic_cast<WorldPacketHandlerStrategy*>(engine->GetStrategy(source));
+        }
+        return source == "ready check" && trigger == "timer" && action == "ready check"
+            && dynamic_cast<ReadyCheckStrategy*>(engine->GetStrategy(source));
     }
 }
 
@@ -113,6 +115,9 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
     std::vector<MechanicCandidate> candidates;
     std::list<std::pair<Trigger*, time_t> > consumedCheckWindows;
     std::map<Trigger*, Event> checkedTriggers;
+    // Admission is rebuilt for every node. Reuse only its storage, without
+    // caching target-dependent eligibility or delaying trigger observations.
+    std::vector<NextAction*> admitted;
 
     // Copy provenance, never keep TriggerNode/Strategy pointers across Execute callbacks.
     // Action/Trigger objects are owned by AiObjectContext, not by Engine::Reset().
@@ -136,15 +141,15 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
             // A Boss root is evaluated only here, never retried in the support phase.
             if (!autonomousReactions && bossRule != (phase == StrategyActionPhase::Boss))
                 continue;
-            std::vector<NextAction*> admitted;
+            admitted.clear();
             for (int j = 0; handlers[j]; ++j)
             {
                 // This executor admits only explicit encounter mechanics and
                 // restricted support. Inactivity must not suppress interrupts.
-                Action* action = engine->aiObjectContext->GetAction(handlers[j]->getName());
                 if (maintenance && !IsCombatMaintenanceRoot(engine, node->getStrategySource(),
                     node->getName(), handlers[j]->getName()))
                     continue;
+                Action* action = engine->aiObjectContext->GetAction(handlers[j]->getName());
                 // A stun trigger may discover a caster while current target is idle/friendly.
                 // This grants trigger evaluation only; recheck support admission below.
                 if (action && (autonomousReactions || bossRule || IsStunAction(action)

@@ -19,10 +19,14 @@ def extract(source, signature):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--source-file', type=Path, help='Compare a saved version of the production scanner.')
+    parser.add_argument('--benchmark', action='store_true', help='Measure the real scanner with controlled inactive registrations.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    source = (root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
+    source = (args.source_file or root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
     fixture = (root / 'tests/FsmStrategyActionsTest.in.cpp').read_text(encoding='utf-8')
+    if args.benchmark:
+        fixture = fixture[:fixture.index('int main() {')] + (root / 'tests/FsmStrategyScanBenchmark.in.cpp').read_text(encoding='utf-8')
     action_header = (root / 'playerbot/strategy/Action.h').read_text(encoding='utf-8-sig')
     timing = extract(action_header, 'virtual bool ShouldReactionInterruptCastBeforeExecute(')
     fixture = fixture.replace('// PRODUCTION_INTERRUPT_TIMING', timing)
@@ -59,8 +63,9 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         cpp, binary = output / 'actual.cpp', output / 'FsmStrategyActionsTest'
         cpp.write_text(fixture, encoding='utf-8')
-        built = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-g1',
-                                '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp),
+        optimization = ['-O2'] if args.benchmark else ['-O0', '-g1', '-fsanitize=address,undefined']
+        built = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', *optimization,
+                                '-fno-pie', '-no-pie', str(cpp),
                                 '-o', str(binary)], text=True, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=180)
         (output / 'compile.log').write_text(built.stdout, encoding='utf-8')
@@ -68,7 +73,7 @@ def main():
             print(built.stdout, end='')
             return built.returncode
         result = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=20)
+                                stderr=subprocess.STDOUT, timeout=60 if args.benchmark else 20)
         (output / 'results.txt').write_text(result.stdout, encoding='utf-8')
         print(result.stdout, end='')
         return result.returncode

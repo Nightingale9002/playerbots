@@ -196,10 +196,12 @@ struct ActionNode {
 struct Multiplier { float value = 1; float GetValue(Action*) const { return value; } };
 struct Context {
     unsigned updates = 0;
+    mutable unsigned actionLookups = 0;
     void Update() { ++updates; }
     std::map<std::string, std::unique_ptr<Action>> actions;
     std::map<std::string, std::unique_ptr<Trigger>> triggers;
     Action* GetAction(std::string const& name) const {
+        ++actionLookups;
         auto found = actions.find(name); return found == actions.end() ? nullptr : found->second.get();
     }
     Trigger* GetTrigger(std::string const& name) const {
@@ -266,10 +268,12 @@ struct Engine {
     unsigned initialized = 0;
     std::map<std::string, ActionNode> definitions;
     std::map<std::string, std::unique_ptr<Strategy>> strategies;
+    mutable unsigned strategyLookups = 0;
     virtual ~Engine() { for (auto* node : triggers) delete node; }
     bool IsRestrictedSupportAction(Action* action, float) const { return action->support; }
     bool IsMechanicCastAction(Action* action) const { return dynamic_cast<CastSpellAction*>(action); }
     Strategy* GetStrategy(std::string const& name) const {
+        ++strategyLookups;
         auto found = strategies.find(name); return found == strategies.end() ? nullptr : found->second.get();
     }
     ActionNode* CreateActionNode(std::string const& name) {
@@ -459,6 +463,33 @@ struct Fixture {
 unsigned checks = 0;
 void expect(bool condition) { ++checks; assert(condition); }
 int main() {
+    // Irrelevant combat registrations must be rejected before looking up an
+    // action or consuming its trigger window in the autonomous reaction pass.
+    { Fixture f; f.action("ordinary damage", false);
+      auto& trigger = f.rule("damage", "ordinary damage");
+      expect(!f.automatic()); expect(f.context.actionLookups == 0);
+      expect(f.engine.strategyLookups == 0); expect(trigger.checked == 0); }
+    { Fixture f; f.engine.strategies["default"] = std::make_unique<WorldPacketHandlerStrategy>();
+      f.action("packet action", false); auto& trigger = f.rule("packet", "packet action", 50, "default");
+      expect(!f.automatic()); expect(f.context.actionLookups == 0);
+      expect(f.engine.strategyLookups == 0); expect(trigger.checked == 0); }
+    { Fixture f; f.engine.strategies["default"] = std::make_unique<Strategy>();
+      f.action("security check", false); auto& trigger = f.rule("often", "security check", 50, "default");
+      expect(!f.automatic()); expect(f.context.actionLookups == 0);
+      expect(trigger.checked == 0); }
+    { Fixture f; f.engine.strategies["ready check"] = std::make_unique<Strategy>();
+      f.action("ready check", false); auto& trigger = f.rule("timer", "ready check", 50, "ready check");
+      expect(!f.automatic()); expect(f.context.actionLookups == 0);
+      expect(trigger.checked == 0); }
+    // Clearing reused scratch storage must not carry the first node's handler
+    // into a later active node, and all eligibility remains live on every pass.
+    { Fixture f; auto& first = f.action("first support");
+      auto& firstTrigger = f.rule("first", "first support"); firstTrigger.active = false;
+      auto& second = f.action("second support"); f.rule("second", "second support");
+      expect(f.support()); expect(first.executed == 0); expect(second.executed == 1);
+      firstTrigger.active = true; first.support = false; second.possible = false;
+      expect(!f.support()); expect(first.executed == 0); expect(second.executed == 1);
+      first.support = true; expect(f.support()); expect(first.executed == 1); }
     for (bool tank : {false, true}) {
         Fixture f;f.ai.tank=tank;auto& slot=f.action("move to party slot",false);
         f.rule("position","move to party slot",200,"custom::boss_test");
