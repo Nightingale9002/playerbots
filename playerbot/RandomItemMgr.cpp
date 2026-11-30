@@ -141,13 +141,13 @@ RandomItemMgr::RandomItemMgr()
 
 void RandomItemMgr::Init()
 {
-    BuildItemInfoCache();
-    PlayerbotLogRss("  item: BuildItemInfoCache");
+    // Fixed loadouts do not use per-item scores or legacy equipment candidates.
+    // Enchants, gems and specialization IDs still need the small scale definitions.
+    LoadWeightScales();
+    PlayerbotLogRss("  item: LoadWeightScales");
     // [cap 2026-10-16] 上限表要在权重使用之前加载（达标降权，方案B）
     LoadWeightCaps();
     PlayerbotLogRss("  item: LoadWeightCaps");
-    BuildEquipCache();
-    PlayerbotLogRss("  item: BuildEquipCache");
     BuildAmmoCache();
     PlayerbotLogRss("  item: BuildAmmoCache");
     BuildPotionCache();
@@ -857,21 +857,8 @@ bool RandomItemMgr::CanEquipWeapon(uint8 clazz, ItemPrototype const* proto)
     return true;
 }
 
-void RandomItemMgr::BuildItemInfoCache()
+void RandomItemMgr::LoadWeightScales()
 {
-    struct CachedConditionEntry
-    {
-        uint32 type;
-        uint32 value1;
-        uint32 value2;
-    };
-
-    for (auto& [key, itemInfo] : itemInfoCache)
-        if (itemInfo)
-            delete itemInfo;
-
-    uint32 maxLevel = sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL);
-
     for (uint32 i = 0; i <= MAX_STAT_SCALES; ++i)
     {
         WeightScale scale;
@@ -931,6 +918,24 @@ void RandomItemMgr::BuildItemInfoCache()
 
         sLog.outString("Loaded %d weightscale stat weights", statcount);
     }
+}
+
+void RandomItemMgr::BuildItemInfoCache()
+{
+    struct CachedConditionEntry
+    {
+        uint32 type;
+        uint32 value1;
+        uint32 value2;
+    };
+
+    for (auto& [key, itemInfo] : itemInfoCache)
+        if (itemInfo)
+            delete itemInfo;
+
+    uint32 maxLevel = sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL);
+
+    LoadWeightScales();
 
     if (m_weightScales[1].stats.empty())
     {
@@ -3035,9 +3040,9 @@ uint32 RandomItemMgr::GetUpgrade(Player* player, std::string spec, uint8 slot, u
     if (!specId)
         return 0;
 
-    if (itemId && itemInfoCache[itemId])
+    if (itemId && FindItemInfo(itemId))
     {
-        oldStatWeight = itemInfoCache[itemId]->weights[specId];
+        oldStatWeight = FindItemInfo(itemId)->weights[specId];
 
         if (oldStatWeight)
             sLog.outString("Old Item: %d, weight: %d", itemId, oldStatWeight);
@@ -3152,9 +3157,9 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
     uint32 closestUpgradeWeight = 0;
     std::vector<uint32> classspecs;
 
-    if (itemId && itemInfoCache[itemId])
+    if (itemId && FindItemInfo(itemId))
     {
-        oldStatWeight = itemInfoCache[itemId]->weights[specId];
+        oldStatWeight = FindItemInfo(itemId)->weights[specId];
 
         if (oldStatWeight)
             sLog.outString("Old Item: %d, weight: %d", itemId, oldStatWeight);
@@ -3272,9 +3277,15 @@ std::vector<uint32> RandomItemMgr::GetUpgradeList(Player* player, uint32 specId,
     return listItems;
 }
 
+ItemInfoEntry* RandomItemMgr::FindItemInfo(uint32 itemId) const
+{
+    auto const itr = itemInfoCache.find(itemId);
+    return itr != itemInfoCache.end() ? itr->second : nullptr;
+}
+
 bool RandomItemMgr::HasStatWeight(uint32 itemId)
 {
-    return itemInfoCache[itemId] != nullptr;
+    return FindItemInfo(itemId) != nullptr;
 }
 
 bool RandomItemMgr::CanBuyFromVendor(Player *player, uint32 itemId, uint32 creatureId)
@@ -3320,7 +3331,7 @@ bool RandomItemMgr::CanBuyFromVendor(Player *player, uint32 itemId, uint32 creat
 
 bool RandomItemMgr::HasSameQuestRewards(Player *player, uint32 itemId)
 {
-    ItemInfoEntry* info = itemInfoCache[itemId];
+    ItemInfoEntry* info = FindItemInfo(itemId);
     if (!info)
         return false;
     if (info->source != ITEM_SOURCE_QUEST)
@@ -3357,7 +3368,7 @@ bool RandomItemMgr::HasSameQuestRewards(Player *player, uint32 itemId)
 
 uint32 RandomItemMgr::GetMinLevelFromCache(uint32 itemId)
 {
-    ItemInfoEntry* info = itemInfoCache[itemId];
+    ItemInfoEntry* info = FindItemInfo(itemId);
     if (!info)
         return 0;
 
@@ -3369,7 +3380,7 @@ uint32 RandomItemMgr::GetStatWeight(Player* player, uint32 itemId)
     if (!player || !itemId)
         return 0;
 
-    if (!itemInfoCache[itemId])
+    if (!FindItemInfo(itemId))
         return 0;
 
     uint32 statWeight = 0;
@@ -3396,7 +3407,7 @@ uint32 RandomItemMgr::GetStatWeight(uint32 itemId, uint32 specId)
     if (!specId || !itemId)
         return 0;
 
-    if (!itemInfoCache[itemId])
+    if (!FindItemInfo(itemId))
         return 0;
 
     uint32 statWeight = 0;
@@ -3419,7 +3430,7 @@ uint32 RandomItemMgr::GetBestRandomEnchantStatWeight(uint32 itemId, uint32 specI
     if (!specId || !itemId)
         return 0;
 
-    if (!itemInfoCache[itemId])
+    if (!FindItemInfo(itemId))
         return 0;
 
     if (!m_weightScales[specId].info.id)
@@ -3455,7 +3466,7 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
     if (!player || !itemId)
         return 0;
 
-    if (!itemInfoCache[itemId])
+    if (!FindItemInfo(itemId))
         return 0;
 
     WeightPlayerScope const scope(player);      // [cap 2026-10-16] 达标降权上下文
@@ -3468,7 +3479,7 @@ uint32 RandomItemMgr::GetLiveStatWeight(Player* player, uint32 itemId, uint32 sp
     if (!m_weightScales[specId].info.id)
         return 0;
 
-    ItemInfoEntry* info = itemInfoCache[itemId];
+    ItemInfoEntry* info = FindItemInfo(itemId);
     if (!info)
         return 0;
 
@@ -3812,7 +3823,8 @@ RandomItemList RandomItemMgr::Query(uint32 level, uint8 clazz, uint8 spec, uint8
     std::scoped_lock lock(s_equipCacheMutex);
 
     BotEquipKey key(level, clazz, spec, slot, quality);
-    RandomItemList items = equipCache[key];
+    auto const itr = equipCache.find(key);
+    RandomItemList items = itr != equipCache.end() ? itr->second : RandomItemList();
 
     // [按阶段生成 2026-10-15 / 站长口径] 满级机器人"随机生成"装备时的取件规则：
     //   ① 物品的**要求等级 ≥ 68**（否则会出现 ilvl 52-63 的旧世界装混入）

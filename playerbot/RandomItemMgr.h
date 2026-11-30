@@ -246,6 +246,8 @@ class RandomItemMgr
     private:
         void BuildRandomItemCache();
         void BuildEquipCache();
+        void LoadWeightScales();
+        ItemInfoEntry* FindItemInfo(uint32 itemId) const;
         void BuildItemInfoCache();
         void BuildAmmoCache();
         void BuildFoodCache();
