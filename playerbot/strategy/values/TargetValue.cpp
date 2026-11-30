@@ -678,6 +678,9 @@ namespace ai { namespace interrupts {
         for (Player* actor : actors)
             if (auto* other = dynamic_cast<EnemyCastingTargetValue*>(actor->GetPlayerbotAI()->GetAiObjectContext()
                 ->GetValue<ObjectGuid>("enemy casting interruptible target"))) other->InterruptMemory() = memory;
+        // Observation cleanup still runs, but an empty enemy set cannot produce
+        // an assignment and does not need the party's spell/cooldown inventory.
+        if (enemies.empty()) return {};
         std::sort(enemies.begin(), enemies.end(), [&](Unit* a, Unit* b)
         {
             int32 const pa = PossibleAttackTargetsValue::PriorityRankOf(a), pb = PossibleAttackTargetsValue::PriorityRankOf(b);
