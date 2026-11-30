@@ -483,6 +483,7 @@ namespace ai
                 else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete)) return false;
                 if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
                 if (!janalai::FirewallPathSafe(bot, path)) return reject("janalai-firewall-route");
+                if (!zuljin::EagleReturnSafe(bot, path)) return reject("zuljin-vortex-route");
                 G3D::Vector3 const destination = path.back();
                 std::vector<ai::pullback::Point> checkedPath;
                 for (auto const& point : path) checkedPath.push_back({point.x, point.y, point.z});

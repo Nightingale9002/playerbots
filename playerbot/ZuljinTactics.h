@@ -6,6 +6,7 @@
 #include "Spells/Spell.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellStacking.h"
+#include "Movement/MoveSpline.h"
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -76,13 +77,74 @@ namespace ai { namespace zuljin {
         return spell ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0])) : 0.0f;
     }
 
+    inline bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs)
+    {
+        G3D::Vector3 from(vortex->GetPositionX(), vortex->GetPositionY(), vortex->GetPositionZ());
+        auto near = [&](G3D::Vector3 const& to)
+        {
+            float const dx = to.x - from.x, dy = to.y - from.y;
+            float const lengthSq = dx * dx + dy * dy;
+            float const t = lengthSq > 0 ? std::max(0.0f, std::min(1.0f,
+                ((x - from.x) * dx + (y - from.y) * dy) / lengthSq)) : 0.0f;
+            return std::hypot(x - from.x - t * dx, y - from.y - t * dy) <= radius;
+        };
+        if (near(from)) return true;
+        Movement::MoveSpline const& movement = *vortex->movespline;
+        if (movement.Finalized() || !horizonMs) return false;
+        int32 elapsed = 0;
+        // Follow the native chase's corners and timing, rather than extending
+        // the facing vector or drawing a line through arena walls.
+        for (int32 i = movement._currentSplineIdx() + 1; i <= movement._Spline().last(); ++i)
+        {
+            G3D::Vector3 to = movement._Spline().getPoint(i);
+            int32 const arrives = movement.ComputeTimeToIndex(i);
+            if (arrives > int32(horizonMs))
+                to = from + (to - from) * (float(int32(horizonMs) - elapsed) / float(arrives - elapsed));
+            if (near(to)) return true;
+            if (arrives >= int32(horizonMs)) break;
+            from = to;
+            elapsed = arrives;
+        }
+        return false;
+    }
+
+    inline bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path)
+    {
+        if (!Eagle(bot)) return true;
+        if (path.size() < 2) return false;
+        auto const vortexes = Vortexes(bot);
+        float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
+        float const speed = bot->GetSpeed(MOVE_RUN);
+        if (speed <= 0) return false;
+        float elapsed = 0;
+        uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            auto const step = path[i] - path[i - 1];
+            uint32 const samples = std::max(1u, uint32(std::ceil(step.length() / 0.5f)));
+            for (uint32 j = 0; j <= samples; ++j)
+            {
+                float const t = float(j) / float(samples);
+                auto const point = path[i - 1] + step * t;
+                uint32 const horizon = uint32((elapsed + step.length() * t / speed) * 1000) + margin;
+                for (Creature* vortex : vortexes)
+                    // Returning is voluntary: even our own chasing vortex
+                    // must not be crossed to reach the assigned seat.
+                    if (VortexPathNear(vortex, point.x, point.y, radius, horizon)) return false;
+            }
+            elapsed += step.length() / speed;
+        }
+        return true;
+    }
+
     inline bool CastWindow(Player* bot, uint32 castMs)
     {
-        if (EagleSoaks(bot)) return true;
         float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
         uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
         for (Creature* vortex : Vortexes(bot))
         {
+            if (EagleSoaks(bot) && vortex->GetVictim() == bot) continue;
+            if (VortexPathNear(vortex, bot->GetPositionX(), bot->GetPositionY(), radius, castMs + margin)) return false;
             float const distance = std::sqrt(bot->GetDistance(vortex, true, DIST_CALC_NONE));
             if (distance <= radius) return false;
             if (vortex->GetVictim() == bot

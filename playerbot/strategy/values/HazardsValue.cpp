@@ -334,10 +334,10 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Ranged DPS and healers without HoTs spread and soak. HoT healers
-        // and melee use the ordinary temporary escape from each vortex.
+        // Ranged DPS and healers without HoTs soak their own chase, but leave
+        // another vortex's route. HoT healers and melee dodge every vortex.
         if (source->GetEntry() == 24136 && value.spell == 43120)
-            return ai::zuljin::EagleSoaks(bot) ? 0 : roles;
+            return ai::zuljin::EagleSoaks(bot) && source->GetVictim() == bot ? 0 : roles;
 
         // Only the tank holds Phoenix Burn. All damage dealers and healers
         // leave its area; melee may wait safely for the egg instead of chasing.
@@ -432,8 +432,13 @@ namespace hazard
                 return dx * dx + dy * dy < reach * reach;
             case HazardKind::FrontCone:
                 return FrontConeBlocks(bot, value, SourceUnit(bot, value), x, y);
-            case HazardKind::GroundAoe:
             case HazardKind::SelfAuraAoe:
+                if (value.spell == 43120)
+                    if (Unit* source = SourceUnit(bot, value); source && source->GetEntry() == 24136)
+                        return ai::zuljin::VortexPathNear(source, x, y, reach,
+                            1500 + bot->GetMap()->GetCurrentUpdateDiff());
+                return dx * dx + dy * dy <= reach * reach;
+            case HazardKind::GroundAoe:
             case HazardKind::ScriptPoint:
             default:
                 // 原 partypos::SafeFromHazards：2D 平方距离 <= HazardAvoidanceRadius

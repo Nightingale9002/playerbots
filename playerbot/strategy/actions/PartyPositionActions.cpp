@@ -224,6 +224,16 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (!bot->movespline->Finalized()
             && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance)
         {
+            if (zuljin::Eagle(bot))
+            {
+                Movement::PointsArray remaining{{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}};
+                for (int32 i = bot->movespline->_currentSplineIdx() + 1; i <= bot->movespline->_Spline().last(); ++i)
+                    remaining.push_back(bot->movespline->_Spline().getPoint(i));
+                if (zuljin::EagleReturnSafe(bot, remaining)) return true;
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                trace("zuljin-vortex-route");
+                return false;
+            }
             if (!ai::shareddamage::GetChoice(bot, shared)) return true;
             auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
             if (ai::shareddamage::RouteSafe(bot, hostiles)) return true;

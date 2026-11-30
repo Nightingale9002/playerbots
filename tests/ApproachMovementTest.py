@@ -75,6 +75,7 @@ struct Map {
     bool continent=true;
     SpawnManager spawns;
     bool IsContinent()const{return continent;} bool IsDungeon()const{return !continent;}
+    unsigned GetCurrentUpdateDiff()const{return 0;}
     SpawnManager& GetSpawnManager(){return spawns;}
 } worldMap;
 int nextGuid=1;
@@ -211,9 +212,10 @@ bool CombatPositionDiagnosticDue(Player*,bool){return false;}
         parts.append(extract('playerbot/PullbackSafety.cpp', signature))
     parts.append(r'''
 }}
+namespace ai::zuljin {bool VortexPathNear(Unit*,float,float,float,unsigned){throw std::runtime_error("vortex adapter not covered by approach fixture");}}
 namespace hazard {
 enum class HazardKind{CastAoe,PlayerAura,IdleMobCircle,FrontCone,GroundAoe,SelfAuraAoe,ScriptPoint};
-struct Hazard {HazardKind kind=HazardKind::IdleMobCircle;int source=0;float x=0,y=0,z=0,radius=0;unsigned expiresAt=0;};
+struct Hazard {HazardKind kind=HazardKind::IdleMobCircle;unsigned spell=0;int source=0;float x=0,y=0,z=0,radius=0;unsigned expiresAt=0;};
 bool Dodges(Player*,Hazard const&){return true;}
 Unit* SourceUnit(Player*,Hazard const&){return nullptr;}
 bool FrontConeBlocks(Player*,Hazard const&,Unit*,float,float){return false;}

@@ -10941,6 +10941,7 @@ bool PlayerbotAI::ShouldTankWaitForGroup()
 
 bool PlayerbotAI::CanMove()
 {
+    if (bot->GetMotionMaster()->IsBotKnockback()) return false;
     if (bot && ai::encounterlock::Active(bot)) return false;
     // do not allow if not vehicle driver
     if (IsInVehicle() && !IsInVehicle(true))
@@ -11046,6 +11047,7 @@ bool PlayerbotAI::CanMove()
 
 void PlayerbotAI::StopMoving()
 {
+    if (bot->GetMotionMaster()->IsBotKnockback()) return;
     if (!bot->GetMotionMaster()->CanChangeMovement()) return;
     if (sPlayerbotAIConfig.simMode && std::getenv("PB_COVER_STOP_TRACE") && bot->IsInWorld()
         && !bot->IsBeingTeleported() && !bot->movespline->Finalized() && partypos::CastCoverActive(bot))

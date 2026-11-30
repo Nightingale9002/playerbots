@@ -123,6 +123,7 @@ namespace Movement
     bool IsServerDrivenMover(Unit const& unit) { return !unit.controlled; }
     bool GroundBotMaySettle(Unit const&) { return false; }
     bool GroundBotFloorZ(Unit const&,float,float,float,float,float&) { return false; }
+    bool GroundBotRaisedFloorZ(Unit const&,float,float,float,float&) { return false; }
     bool GroundBotStopZ(Unit const&,float,float,float&) { return false; }
     bool ChecksMovementCollision(Unit const&) { return true; }
     float MovementSegmentFraction(Unit const&, Vector3 const& from, Vector3 const& to, bool = false)
