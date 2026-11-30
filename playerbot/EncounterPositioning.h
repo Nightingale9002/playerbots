@@ -236,21 +236,25 @@ namespace ai
             for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
             {
                 Creature* c = it->second;
-                if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot) || bot->IsFriend(c)) continue;
+                if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot)) continue;
+                // Only our engaged/controlled mobs or this tank's attackers can
+                // enter either list. Reject unrelated map residents before the
+                // faction and control planners, which may scan the party again.
+                // Sap and other controls applied before the pull need not put
+                // their target in combat. Include our party's auras as before.
+                bool ours = partypos::EngagedByParty(bot, c);
+                if (!ours)
+                    for (auto const& application : c->GetSpellAuraHolderMap())
+                        if (auto const* aura = application.second; aura && !aura->IsDeleted()
+                            && ai::partycontrol::IsLongControl(aura->GetSpellProto()))
+                            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                                if (Player* member = ref->getSource())
+                                    if (aura->GetCasterGuid() == member->GetObjectGuid()
+                                        || (member->GetPet() && aura->GetCasterGuid() == member->GetPet()->GetObjectGuid()))
+                                        ours = true;
+                if ((!ours && c->GetVictim() != bot) || bot->IsFriend(c)) continue;
                 if (PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(c, bot))
                 {
-                    // Sap and other controls applied before the pull need not
-                    // put their target in combat. Include our party's auras.
-                    bool ours = partypos::EngagedByParty(bot, c);
-                    if (!ours)
-                        for (auto const& application : c->GetSpellAuraHolderMap())
-                            if (auto const* aura = application.second; aura && !aura->IsDeleted()
-                                && ai::partycontrol::IsLongControl(aura->GetSpellProto()))
-                                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                                    if (Player* member = ref->getSource())
-                                        if (aura->GetCasterGuid() == member->GetObjectGuid()
-                                            || (member->GetPet() && aura->GetCasterGuid() == member->GetPet()->GetObjectGuid()))
-                                            ours = true;
                     if (ours) controlled.push_back(c);
                 }
                 else if (c->GetVictim() == bot) held.push_back(c);

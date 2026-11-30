@@ -43,6 +43,7 @@ def main():
 #include <vector>
 using uint32=std::uint32_t; using ObjectGuid=std::uint64_t;
 struct Creature; struct Player;
+int controlQueries=0,factionQueries=0;
 struct GroupReference {Player* member=nullptr;Player* getSource(){return member;}GroupReference* next(){return nullptr;}} reference;
 struct Group {GroupReference* GetFirstMember(){return &reference;}} party;
 struct Aura {ObjectGuid caster=0;bool IsDeleted()const{return false;}int GetSpellProto()const{return 1;}
@@ -69,10 +70,10 @@ struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,r
  Unit* GetVictim(){return victim;}};
 struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
  Unit* GetVictim(){return victim;} Group* GetGroup(){return group?&party:nullptr;}Unit* GetPet(){return pet;}
- bool IsFriend(Creature* c){return c->friendly;}};
+ bool IsFriend(Creature* c){++factionQueries;return c->friendly;}};
 struct PlayerbotAI {static bool IsTank(Player* p){return p->tank;}};
 struct PossibleAttackTargetsValue {
- static bool ShouldProtectCrowdControl(Unit* c,Player*){return static_cast<Creature*>(c)->protect;}
+ static bool ShouldProtectCrowdControl(Unit* c,Player*){++controlQueries;return static_cast<Creature*>(c)->protect;}
  static bool IsCcTarget(Unit*,Player*){return false;}
  static bool ShouldKeepCrowdControlDistance(Unit*,Player*);};
 namespace G3D {struct Vector3 {float x,y,z;Vector3(float a=0,float b=0,float c=0):x(a),y(b),z(c){}
@@ -258,6 +259,36 @@ int main(){
  check(!TankCrowdControlPoint(&tank,point),"no native route never fabricates a movement destination");
  blocked=false;boss.x=-40;
  check(!TankCrowdControlPoint(&tank,point),"already separated pack does not acquire a needless pull");
+ // Loaded outdoor creatures are not all members of this party's encounter.
+ // Exercise the production planner with a large map and count entry into the
+ // expensive faction/control planners, rather than timing the small mocks.
+ boss.x=0;tank.x=2;cc.x=4;
+ map.store.objects={{10,&boss},{11,&cc}};
+ std::vector<Creature> residents(8000);
+ for(std::size_t i=0;i<residents.size();++i){
+   Creature& c=residents[i];c.guid=1000+i;c.x=1000+i;c.engaged=false;
+   c.controlled=(i%2==0);map.store.objects[int(c.guid)]=&c;
+ }
+ controlQueries=factionQueries=0;
+ check(TankCrowdControlPoint(&tank,point),"unrelated map residents preserve the party's CC destination");
+ check(controlQueries==2,"only the two party encounter mobs enter control planning on an 8002-creature map");
+ check(factionQueries==2,"unrelated map residents also skip faction planning");
+ std::cout<<"large_map_control_queries="<<controlQueries<<" faction_queries="<<factionQueries<<" creatures="<<map.store.objects.size()<<"\n";
+ check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10,
+   "large-map filtering keeps the ten-yard body clearance");
+ cc.controlled=false;controlQueries=factionQueries=0;
+ check(!TankCrowdControlPoint(&tank,point),"other parties' control never creates our pull task");
+ check(controlQueries==2 && factionQueries==2,"no own CC still avoids planning for all 8000 unrelated residents");
+ cc.controlled=true;cc.engaged=false;aura.caster=pet.guid;cc.auras={{1,&aura}};tank.pet=&pet;
+ controlQueries=0;
+ check(TankCrowdControlPoint(&tank,point),"large-map filter retains our pet's pre-pull control");
+ check(controlQueries==2,"pre-pull ownership includes just our controlled creature and held boss");
+ cc.auras.clear();cc.engaged=true;tank.pet=nullptr;cc.x=0;boss.x=60;tank.x=62;
+ check(TankCrowdControlPoint(&tank,point),"large-map filter does not impose a local radius on party control");
+ check(ai::spread::Distance(point.center,ai::spread::At(&cc))<=50,
+   "distant owned control still pulls the boss back inside fifty yards");
+ boss.engaged=false;boss.x=0;tank.x=2;cc.x=4;
+ check(TankCrowdControlPoint(&tank,point),"a held mob remains eligible even without party engagement metadata");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
 }
 '''.replace('@PLANNER@', planner).replace('@PROTECTION@', protection).replace('@ROUTE@', route)
