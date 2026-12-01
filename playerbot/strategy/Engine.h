@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <cstddef>
 
@@ -143,6 +144,8 @@ namespace ai
         bool IsRestrictedSupportAction(Action* action, float relevance);
 
     private:
+        // Caller holds strategiesMutex; publish before strategy callbacks/Init.
+        void UpdateStrategyTypes();
         void LogAction(const char* format, ...);
         void LogValues();
 
@@ -153,8 +156,11 @@ namespace ai
         AiObjectContext* aiObjectContext;
         std::map<std::string, Strategy*> strategies;
         // [2026-10-22 崩溃修] ResetStrategies()（World 线程）与 map 线程的触发器检查并发访问 strategies 表，
-        //   实测 `Engine::ContainsStrategy` 迭代到被 clear 的节点直接 SIGSEGV。递归锁保护读写。
+        //   实测 `Engine::ContainsStrategy` 迭代到被 clear 的节点直接 SIGSEGV。递归锁保护策略表。
         mutable std::recursive_mutex strategiesMutex;
+        // Role queries can run while another bot's engine lock is held. Never acquire
+        // strategiesMutex in ContainsStrategy: cross-bot queries would deadlock ABBA.
+        std::atomic<int> strategyTypes{0};
         float lastRelevance;
         std::string lastAction;
         ActionExecutionListeners actionExecutionListeners;

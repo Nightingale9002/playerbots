@@ -781,6 +781,7 @@ void Engine::addStrategy(const std::string& name)
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
+        UpdateStrategyTypes();
         strategy->OnStrategyAdded(state);
     }
 
@@ -819,6 +820,7 @@ bool Engine::removeStrategy(const std::string& name, bool init)
     LogAction("S:-%s", name.c_str());
     i->second->OnStrategyRemoved(state);
     strategies.erase(i);
+    UpdateStrategyTypes();
 
     if (init)
     {
@@ -832,6 +834,7 @@ void Engine::removeAllStrategies()
 {    std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
 
     strategies.clear();
+    UpdateStrategyTypes();
     Init();
 }
 
@@ -962,16 +965,18 @@ void Engine::PushAgain(ActionNode* actionNode, float relevance, const Event& eve
     delete actionNode;
 }
 
-bool Engine::ContainsStrategy(StrategyType type)
-{    std::lock_guard<std::recursive_mutex> strategiesLock(strategiesMutex);
+void Engine::UpdateStrategyTypes()
+{
+    int types = 0;
+    for (const auto& entry : strategies)
+        types |= entry.second->GetType();
+    strategyTypes.store(types, std::memory_order_relaxed);
+}
 
-	for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
-	{
-		Strategy* strategy = i->second;
-		if (strategy->GetType() & type)
-			return true;
-	}
-	return false;
+bool Engine::ContainsStrategy(StrategyType type)
+{
+    // Only the type bits are shared; no strategy pointers are dereferenced here.
+    return (strategyTypes.load(std::memory_order_relaxed) & type) != 0;
 }
 
 Action* Engine::InitializeAction(ActionNode* actionNode)
