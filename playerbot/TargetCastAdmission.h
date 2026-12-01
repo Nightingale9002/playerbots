@@ -165,6 +165,18 @@ namespace ai { namespace targetadmission {
         // manual opener/control shortcuts. Buffs and resurrection keep their rules.
         if (encountergroup::Active(bot))
         {
+            // Krosh's shield must reach his designated mage; removing it with
+            // Purge, Dispel Magic or another mage's Spellsteal leaves the tank bare.
+            if (target->GetMapId() == 565 && target->GetEntry() == 18832
+                && target->HasAura(33054) && encountergroup::HasAssignedOwner(bot, target))
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    if (mask & (1 << i))
+                    {
+                        if (spell->Effect[i] == SPELL_EFFECT_DISPEL) return false;
+                        if (spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF
+                            && (caster != bot || bot->getClass() != CLASS_MAGE
+                                || encountergroup::Owner(bot, target) != bot)) return false;
+                    }
             bool healing = false, offense = false, groupTaunt = false;
             for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                 if (mask & (1 << i))

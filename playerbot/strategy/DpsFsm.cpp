@@ -24456,6 +24456,39 @@ namespace ai
             ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
     }
 
+    static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->getClass() != CLASS_MAGE || bot->GetMapId() != 565
+            || !bot->HasSpell(30449) || !encountergroup::Active(bot)) return false;
+        Unit* target = encountergroup::Focus(bot);
+        if (!target || target->GetEntry() != 18832 || !target->HasAura(33054)
+            || encountergroup::Owner(bot, target) != bot) return false;
+        for (auto const& application : bot->GetSpellAuraHolderMap())
+            if (application.first == 33054 && !application.second->IsDeleted()
+                && application.second->GetAuraDuration() > 5000) return false;
+        if (bot->HasGCD(nullptr) || !bot->IsSpellReady(30449) || ai->SkillIssuedThisTick()) return false;
+        // Renew the actual stolen shield before another damage cast. Do not
+        // cancel utility casts or cancel damage while Spellsteal is out of range.
+        if (bot->GetDistance(target) > 30.0f || !bot->IsWithinLOSInMap(target)) return false;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+            if (Spell* cast = bot->GetCurrentSpell(type))
+            {
+                bool damage = false;
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    damage |= IsSpellEffectDamage(*cast->m_spellInfo, SpellEffectIndex(i));
+                if (!damage) return false;
+                bot->InterruptSpell(type, false);
+            }
+        Snapshot shield;
+        shield.bot = bot;
+        shield.target = target;
+        if (!CastChecked(ai, m, shield, "spellsteal", target, nullptr, true, 30449)) return false;
+        sLog.outString("[MAULGAR-SHIELD] instance=%u raid=%u mage=%u target=%u spell=30449 phase=cast",
+            bot->GetInstanceId(), bot->GetGroup()->GetId(), bot->GetGUIDLow(), target->GetGUIDLow());
+        return true;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -24591,6 +24624,7 @@ namespace ai
 
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
+            if (TickMaulgarShield(ai, m)) return true;
             if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsDamageTarget(bot->GetVictim(), bot))
             {
                 dpsfsm::SuspendOffense(bot);
