@@ -4,6 +4,7 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/KaelthasTactics.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
@@ -1862,8 +1863,9 @@ namespace
             // 双方仇恨都从**怪的**威胁表读（读 bot 自己那张表恒 0，见 BuildSnapshot 的修正注释）
             e.myThreat = u->getThreatManager().getThreat(s.bot);
             bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
-            e.tankAlive = tankAlive;
-            e.tankThreat = tankAlive ? ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u) : 0.0f;
+            bool const groupOwner = encountergroup::HasAssignedOwner(s.bot, u);
+            e.tankAlive = groupOwner ? encountergroup::Owner(s.bot, u) != nullptr : tankAlive;
+            e.tankThreat = (groupOwner || tankAlive) ? ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u) : 0.0f;
             int learned = 0;
             int present = 0;
             for (int i = 0; i < nNames; ++i)
@@ -1880,7 +1882,9 @@ namespace
             e.dotFull = (learned > 0 && present >= learned);
             e.threatOpen = encountertactics::IgnoresThreat(u)
                 || NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
-            if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
+            if (groupOwner)
+                e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u);
+            else if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
             {
                 if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
                     e.threatOpen = true;
@@ -2500,7 +2504,8 @@ namespace
             // Read both threat values on this target. Share tank selection with the attack gate.
             s.myThreat = 0.0f;
             s.tankThreat = 0.0f;
-            s.tankAlive = s.target && HasGroupTank(bot);
+            s.tankAlive = s.target && (encountergroup::HasAssignedOwner(bot, s.target)
+                ? encountergroup::Owner(bot, s.target) != nullptr : HasGroupTank(bot));
             if (s.target)
             {
                 s.myThreat = s.target->getThreatManager().getThreat(bot);
@@ -13932,6 +13937,9 @@ namespace ai
     static HealDuty HealDutyFor(Player* bot, BotMem* m)
     {
         HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
+        // Group triage already identifies both conventional and ranged owners.
+        // Do not replace it with a tank from another group in the raid allocator.
+        if (encountergroup::Active(bot)) return {0, nullptr};
         if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup() || duty.role == 2 || duty.role == 3) return duty;
         {
             std::lock_guard<std::mutex> lock(s_disabledMutex);
@@ -14724,7 +14732,7 @@ namespace ai
                 continue;
             // Reject encounter-imposed unhealable patients before triage, so a
             // one-health Enfeeble target cannot consume every emergency GCD.
-            if (!encountertactics::AllowsHealingTarget(u))
+            if (!encountertactics::AllowsHealingTarget(u) || !encountergroup::AllowsHealing(bot, u))
                 continue;
             if (bot->GetMap() != u->GetMap())
                 continue;
@@ -14736,7 +14744,8 @@ namespace ai
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
-                h.tank = mp && ((tankGuid && mp->GetGUIDLow() == tankGuid)
+                h.tank = mp && (encountergroup::IsAssignedTank(bot, u)
+                    || (tankGuid && mp->GetGUIDLow() == tankGuid)
                     || (!tankGuid && PlayerbotAI::IsTank(mp))
                     // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
                     //   进表：奶德的三花预铺只对 h.tank 生效。
@@ -17620,6 +17629,7 @@ namespace ai
         if (!bot->IsInWorld() || !bot->GetMap() || bot->GetMap() != tgt->GetMap())
             return false;
         if (tanksplit::PullOwner(bot, tgt) && !tanksplit::Decide(bot, tgt).take) return false;
+        if (!encountergroup::AllowsTarget(bot, tgt)) return false;
         if (!ai::kargath::AllowsTarget(bot, tgt) || ai::kargath::DeferRearPickup(bot, tgt))
             return false;
 
@@ -18633,6 +18643,9 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        if (encountergroup::Active(bot))
+            if (Unit* focus = encountergroup::Focus(bot))
+                if (s.target != focus) TankFocusTarget(ai, m, s, focus);
         auto const pullPlan = tanksplit::GetPullPlan(bot);
         if (s.target && !tanksplit::AllowsPullAttack(bot, s.target))
         {
@@ -22585,6 +22598,11 @@ namespace ai
                 && bot->CanAttack(target) && PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
                 && !AttackAction::WaitingForTankThreat(ai, bot, target);
         };
+        if (encountergroup::Active(bot))
+        {
+            Unit* target = encountergroup::Focus(bot);
+            return admitted(target) ? target : nullptr;
+        }
         if (encounterFocus || SkipEngine(bot->GetGUIDLow()))
             return admitted(bot->GetVictim()) ? bot->GetVictim() : nullptr;
         std::vector<Unit*> candidates;
@@ -24603,6 +24621,7 @@ namespace ai
                 else
                     motion.HoldBotPosition(MovementOwner::Seat);
             }
+            bool const groupFight = encountergroup::Active(bot);
             bool const ozFire = WizardOfOzFireFocus(ai);
             bool const loversFight = RomuloJulianneFocus(ai);
             bool const delrissaFight = DelrissaFocus(ai);
@@ -24614,7 +24633,7 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
+                if (!groupFight && !curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
                     && !janalai::ActiveInstance(bot) && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority, malacrassFight);
                 else
@@ -24627,7 +24646,7 @@ namespace ai
             {
                 PullStrategy* pull = PullStrategy::Get(ai);
                 bool const pendingPull = pull && pull->IsPullPendingToStart();
-                bool const encounterFocus = curatorFight || ozFire || loversFight || delrissaFight
+                bool const encounterFocus = groupFight || curatorFight || ozFire || loversFight || delrissaFight
                     || malacrassFight || vexallusFight || bool(m->encounterFocus);
                 if (!pendingPull && !encounterFocus)
                     (void)SelectSingleDamageLayer(ai, m, false);
@@ -24740,7 +24759,7 @@ namespace ai
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             }
             bool damageTargetReady = true;
-            bool const forcedFocus = curatorFight || ozFire || loversFight || delrissaFight
+            bool const forcedFocus = groupFight || curatorFight || ozFire || loversFight || delrissaFight
                 || malacrassFight || vexallusFight || bool(m->encounterFocus)
                 || (bot->GetVictim() && bot->GetMapId() == 568 && bot->GetVictim()->GetEntry() == 24858);
             // Boss decisions above own their controls and focus. Every ordinary

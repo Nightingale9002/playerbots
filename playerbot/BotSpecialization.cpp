@@ -1,12 +1,14 @@
 #include "playerbot/playerbot.h"
 #include "BotSpecialization.h"
 #include "FixedGearLoadouts.h"
+#include "EncounterGroupPlan.h"
 #include "PlayerbotFactory.h"
 #include "RandomItemMgr.h"
 #include "Talentspec.h"
 #include "strategy/DpsFsm.h"
 #include "Entities/Bag.h"
 #include "Entities/Pet.h"
+#include "Maps/Map.h"
 #include "Quests/QuestDef.h"
 #include <algorithm>
 #include <array>
@@ -255,6 +257,42 @@ void EnforceBotSpecializationStrategies(Player* bot)
     }
 }
 
+// Equipment role is separate from talents. Use the same deterministic council
+// assignment before combat so only Krosh's designated mage gets the stamina set.
+static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
+{
+    if (spec.classId == CLASS_MAGE && bot->IsInWorld() && bot->GetMapId() == 565
+        && FixedBotGearPhase(bot) == 0 && bot->GetGroup())
+    {
+        bool kroshAlive = false;
+        auto& objects = bot->GetMap()->GetObjectsStore();
+        for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
+        {
+            Creature* actor = it->second;
+            if (actor && actor->GetEntry() == 18832 && actor->IsInWorld()
+                && actor->IsAlive() && actor->IsInMap(bot))
+            { kroshAlive = true; break; }
+        }
+        if (!kroshAlive) return spec.talentTab;
+        auto const groups = ai::spread::EncounterGroups(565, 18831);
+        if (!groups.empty())
+        {
+            std::vector<ai::spread::GroupMember> roster;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p->IsInWorld() && p->IsInMap(bot) && p->GetPlayerbotAI()
+                    && !p->isRealPlayer() && !p->IsBeingTeleported())
+                    roster.push_back({p->GetGUIDLow(), p->getClass(), PlayerbotAI::IsHeal(p), PlayerbotAI::IsTank(p)});
+            }
+            auto const plan = ai::encountergroup::Build(groups, roster);
+            auto const owner = plan.owners.find(18832);
+            if (plan.valid && owner != plan.owners.end() && owner->second == bot->GetGUIDLow()) return 3;
+        }
+    }
+    return spec.classId == CLASS_DRUID && spec.role == Tank ? 3 : spec.talentTab;
+}
+
 class SpecializationTransaction
 {
 public:
@@ -364,8 +402,8 @@ public:
                 sRandomPlayerbotMgr.SetValue(bot,"specRetired:" + std::to_string(old.item->GetGUIDLow()),1);
         ClearRetiredGear(bot);
         bot->SaveToDB();
-        sLog.outString("[FIXED-GEAR] guid=%u spec=%s phase=%u ilvl=%u gs=%u",
-            bot->GetGUIDLow(),spec.key,FixedBotGearPhase(bot),
+        sLog.outString("[FIXED-GEAR] guid=%u spec=%s phase=%u tab=%u ilvl=%u gs=%u",
+            bot->GetGUIDLow(),spec.key,FixedBotGearPhase(bot),FixedEquipmentTab(bot, spec),
             ai->GetEquippedAverageItemLevel(bot),ai->GetGearScoreLite(bot));
         return true;
     }
@@ -373,7 +411,7 @@ private:
     bool PlanFixedGear(std::string& error)
     {
         uint8 const phase = FixedBotGearPhase(bot);
-        uint8 const tab = spec.classId == CLASS_DRUID && spec.role == Tank ? 3 : spec.talentTab;
+        uint8 const tab = FixedEquipmentTab(bot, spec);
         auto const loadout = FindFixedGearLoadout(phase,spec.classId,tab);
         if (!loadout) { error = "缺少已审核的固定装备套装"; return false; }
         std::set<uint32> unique;
@@ -1267,7 +1305,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     BotSpecialization const* spec = GearSpecialization(bot);
     if (!spec) { error = "无法确定固定装备专精"; return false; }
     uint8 const phase = FixedBotGearPhase(bot);
-    uint8 const tab = spec->classId == CLASS_DRUID && spec->role == Tank ? 3 : spec->talentTab;
+    uint8 const tab = FixedEquipmentTab(bot, *spec);
     auto const loadout=FindFixedGearLoadout(phase,spec->classId,tab);
     if (!loadout) { error="缺少固定装备套装"; return false; }
     bool matches = true;

@@ -8,12 +8,13 @@
 -- Composition is `class_id:count` pairs, comma separated, and follows the client
 -- class enum: 1 warrior, 2 paladin, 3 hunter, 4 rogue, 5 priest, 7 shaman,
 -- 8 mage, 9 warlock, 11 druid. `healers` is how many of the composed members must
--- be healers; the first `healers` slots of the composition are the healer slots.
+-- be healers; class and healer quotas are solved together, with no DPS fallback.
 --
--- Draft seed for the Maulgar council (map 565, leader 18831). The class
--- composition, healer counts and gather points are a starting point only and must
--- be confirmed by the operator before they are relied on. Nothing reads this
--- table at runtime yet: the loader caches it and no fight consults it.
+-- Maulgar council: 25 bots, 3 tanks / 7 healers / 15 DPS. Combat-only runtime:
+-- target ownership, kill order and primary healing patients are implemented.
+-- Gather points, synchronized pull and boss mechanics are NOT implemented here.
+-- Fresh install only. Existing installations use the guarded migration below
+-- (ai_playerbot_encounter_group_maulgar25.sql) to preserve operator edits.
 CREATE TABLE IF NOT EXISTS `ai_playerbot_encounter_group` (
   `map` smallint unsigned NOT NULL,
   `encounter_entry` int unsigned NOT NULL COMMENT 'leader/primary boss of the encounter, e.g. Maulgar 18831',
@@ -28,20 +29,11 @@ CREATE TABLE IF NOT EXISTS `ai_playerbot_encounter_group` (
   PRIMARY KEY (`map`,`encounter_entry`,`group_index`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
--- Idempotent seed: re-applying the file refreshes these four draft rows instead of
--- failing on the primary key. Operator edits to other encounters are left alone.
-INSERT INTO `ai_playerbot_encounter_group`
+-- Re-running never overwrites operator rows.
+INSERT IGNORE INTO `ai_playerbot_encounter_group`
   (`map`,`encounter_entry`,`group_index`,`name`,`point_x`,`point_y`,`point_z`,`targets`,`composition`,`healers`)
 VALUES
-  (565, 18831, 0, 'maintank',  71.331444, 144.816345,  -7.409648, '18831',         '1:1,5:2',   2),
-  (565, 18831, 1, 'magetank', 123.105133, 156.056229, -14.558911, '18832',         '8:1,5:2',   2),
-  (565, 18831, 2, 'kiggler',  115.574135, 223.623779,  -5.390577, '18835',         '3:1,9:1,5:1', 1),
-  (565, 18831, 3, 'raid',     100.404694, 191.284119, -10.986024, '18836,18834',   '1:1,9:1,5:3', 3)
-ON DUPLICATE KEY UPDATE
-  `name`=VALUES(`name`),
-  `point_x`=VALUES(`point_x`),
-  `point_y`=VALUES(`point_y`),
-  `point_z`=VALUES(`point_z`),
-  `targets`=VALUES(`targets`),
-  `composition`=VALUES(`composition`),
-  `healers`=VALUES(`healers`);
+  (565, 18831, 0, 'maintank',  71.331444, 144.816345,  -7.409648, '18831',         '1:1,2:1,11:1', 2),
+  (565, 18831, 1, 'magetank', 123.105133, 156.056229, -14.558911, '18832',         '8:1,5:1,7:1', 2),
+  (565, 18831, 2, 'kiggler',  115.574135, 223.623779,  -5.390577, '18835',         '3:1,9:1,7:1', 1),
+  (565, 18831, 3, 'raid',     100.404694, 191.284119, -10.986024, '18836,18834',   '1:2,2:1,3:2,4:1,5:2,7:3,8:1,9:3,11:1', 2);

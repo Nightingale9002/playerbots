@@ -1,0 +1,73 @@
+#pragma once
+#include "playerbot/EncounterGroups.h"
+#include <set>
+
+namespace ai::encountergroup
+{
+    // Frozen for one pull. Death changes target progress, never membership.
+    struct Plan
+    {
+        std::vector<spread::EncounterGroupSpec> specs;
+        spread::GroupAssignment assignment;
+        std::map<unsigned,unsigned> membership; // player guid -> spec vector index
+        std::set<unsigned> healers;
+        std::map<uint32,unsigned> owners;        // entry -> designated tank/ranged tank
+        std::set<uint32> dead;
+        bool valid=false;
+    };
+
+    inline Plan Build(std::vector<spread::EncounterGroupSpec> const& specs,
+        std::vector<spread::GroupMember> const& roster)
+    {
+        Plan plan;plan.specs=specs;
+        plan.assignment=spread::AssignByComposition(specs,roster);
+        if(specs.empty() || !plan.assignment.complete || !plan.assignment.unassigned.empty())return plan;
+        for(unsigned g=0;g<specs.size();++g)
+        {
+            std::vector<unsigned> tanks,damage;
+            for(unsigned guid:plan.assignment.membersPerGroup[g])
+            {
+                plan.membership[guid]=g;
+                auto member=std::find_if(roster.begin(),roster.end(),[=](auto const& m){return m.guid==guid;});
+                if(member->healer)plan.healers.insert(guid);
+                else { damage.push_back(guid);if(member->tank)tanks.push_back(guid); }
+            }
+            if(damage.empty())return plan;
+            // A group without a conventional tank uses its first composed DPS.
+            // For multi-tank groups, each tank holds a different target immediately;
+            // the damage dealers still follow the group's kill order.
+            if(tanks.empty())tanks.push_back(damage.front());
+            for(unsigned i=0;i<specs[g].targets.size();++i)
+                if(!plan.owners.emplace(specs[g].targets[i],tanks[i%tanks.size()]).second)return plan;
+        }
+        plan.valid=true;
+        return plan;
+    }
+
+    inline uint32 FirstAlive(Plan const& plan,unsigned group)
+    {
+        for(uint32 entry:plan.specs[group].targets)if(!plan.dead.count(entry))return entry;
+        return 0;
+    }
+    inline uint32 FocusEntry(Plan const& plan,unsigned guid)
+    {
+        auto const found=plan.membership.find(guid);
+        if(!plan.valid || found==plan.membership.end())return 0;
+        // Owners retain their own live target even when it is second in kill order.
+        for(uint32 entry:plan.specs[found->second].targets)
+            if(!plan.dead.count(entry) && plan.owners.at(entry)==guid)return entry;
+        if(uint32 entry=FirstAlive(plan,found->second))return entry;
+        // Released groups assist the last configured group first, preserving each
+        // group's target order, then work back toward the encounter leader.
+        for(auto it=plan.specs.rbegin();it!=plan.specs.rend();++it)
+            for(uint32 entry:it->targets)if(!plan.dead.count(entry))return entry;
+        return 0;
+    }
+    inline bool AllowsHealing(Plan const& plan,unsigned healer,unsigned patient)
+    {
+        auto const h=plan.membership.find(healer),p=plan.membership.find(patient);
+        if(!plan.valid || h==plan.membership.end())return true;
+        if(p==plan.membership.end())return false;
+        return !FirstAlive(plan,h->second) || h->second==p->second;
+    }
+}

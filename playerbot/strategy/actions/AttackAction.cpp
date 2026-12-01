@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/BehaviorAudit.h"
 #include "AttackAction.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -412,6 +413,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
+    if (encountergroup::HasAssignedOwner(bot, target))
+        return encountergroup::Owner(bot, target) != bot && !PlayerbotAI::IsHeal(bot);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
@@ -932,7 +935,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     bool const hasThreatRule = threatRule.Enabled();
 
 
-    if (ai->IsTank(bot))
+    if (ai->IsTank(bot) && !encountergroup::HasAssignedOwner(bot, target))
         return false;
 
     // The production hold-fire gate governs DPS, never healing.
@@ -942,8 +945,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (!group)
         return false;
 
-    Player* tank = nullptr;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    bool const assignedOwner = encountergroup::HasAssignedOwner(bot, target);
+    Player* tank = encountergroup::Owner(bot, target);
+    for (GroupReference* ref = assignedOwner ? nullptr : group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->getSource();
         if (member && member != bot && sServerFacade.IsAlive(member) && ai->IsTank(member))
@@ -954,7 +958,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     }
 
     if (!tank)
-        return false;
+        return assignedOwner;
 
     // [2026-11-23 站长口径] **点名目标的"未接战"豁免**：被点名（真人骷髅 / prio5）的怪
     //   如果根本还没进战斗，坦克仇恨必然是 0 ⇒ 老门会把它永久 hold 住，DPS 永远不转火。

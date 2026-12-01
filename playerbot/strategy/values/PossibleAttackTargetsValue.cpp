@@ -8,6 +8,7 @@
 #include "playerbot/KaelthasTactics.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "PossibleAttackTargetsValue.h"
@@ -1101,6 +1102,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    if (!encountergroup::AllowsTarget(bot, target)) return false;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
     if (!kaelthas::AllowsTarget(bot, target)) return false;

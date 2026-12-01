@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cctype>
 #include <map>
+#include <queue>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -52,6 +53,7 @@ namespace ai { namespace spread {
         unsigned guid=0;
         unsigned classId=0;
         bool healer=false;
+        bool tank=false;
     };
     struct GroupAssignment
     {
@@ -171,22 +173,81 @@ namespace ai { namespace spread {
         }
         return spec.healers<=total;
     }
-    // Deterministic roster auto-assignment by class and count. Never random and
-    // never greedy across groups beyond "first free member in roster order":
-    //   * groups are filled in ascending group index,
-    //   * a group's requirement expands in composition order into one slot per
-    //     member, and the first `healers` slots are the healer slots,
-    //   * a healer slot prefers a healer-flagged member of the required class, the
-    //     other slots prefer a non-healer, and either falls back to any free
-    //     member of the class,
-    //   * one guid is never assigned twice; leftover members are reported.
-    // A group that cannot be filled keeps whatever it did fill and marks the whole
-    // assignment incomplete; the caller decides what to do with that.
+    // Solve healer quotas across ALL groups before choosing individual guids.
+    // Lower-bounded circulation prevents a locally valid choice from consuming
+    // the only healer/non-healer needed by a later group. No role substitution.
+    // Tanks are selected before same-class DPS, then guid order breaks ties.
     inline GroupAssignment AssignByComposition(std::vector<EncounterGroupSpec> const& specs,
         std::vector<GroupMember> const& roster)
     {
         GroupAssignment out;
         out.membersPerGroup.assign(specs.size(),std::vector<unsigned>());
+        auto fail=[&]() {
+            out.complete=false;
+            for(auto const& member:roster)out.unassigned.push_back(member.guid);
+            return out;
+        };
+        if(specs.size()>40 || roster.size()>40)return fail();
+        unsigned heal[12]={},other[12]={},demand[12]={},total=0;
+        std::vector<unsigned> guids;
+        for(auto const& member:roster)
+        {
+            if(!member.guid || !IsPlayerClassId(member.classId)
+                || std::find(guids.begin(),guids.end(),member.guid)!=guids.end())return fail();
+            guids.push_back(member.guid);
+            ++(member.healer?heal[member.classId]:other[member.classId]);
+        }
+        for(auto const& spec:specs)
+        {
+            if(!ValidGroupSpec(spec))return fail();
+            for(auto const& requirement:spec.composition)
+            { demand[requirement.first]+=requirement.second;total+=requirement.second; }
+        }
+        if(total>40)return fail();
+        for(unsigned c=1;c<12;++c)if(demand[c]>heal[c]+other[c])return fail();
+
+        unsigned const source=0,firstGroup=13,sink=firstGroup+specs.size(),superSource=sink+1,
+            superSink=sink+2,nodes=sink+3;
+        std::vector<std::vector<int>> cap(nodes,std::vector<int>(nodes)),initial=cap;
+        std::vector<int> balance(nodes);
+        auto edge=[&](unsigned a,unsigned b,unsigned lower,unsigned upper) {
+            cap[a][b]=int(upper-lower);balance[a]-=int(lower);balance[b]+=int(lower);
+        };
+        for(unsigned c=1;c<12;++c)
+            edge(source,c,demand[c]>other[c]?demand[c]-other[c]:0,std::min(demand[c],heal[c]));
+        for(std::size_t g=0;g<specs.size();++g)
+        {
+            for(auto const& requirement:specs[g].composition)
+                edge(requirement.first,firstGroup+g,0,requirement.second);
+            edge(firstGroup+g,sink,specs[g].healers,specs[g].healers);
+        }
+        edge(sink,source,0,40);
+        int needed=0;
+        for(unsigned i=0;i<=sink;++i)
+            if(balance[i]>0){cap[superSource][i]=balance[i];needed+=balance[i];}
+            else cap[i][superSink]=-balance[i];
+        initial=cap;
+        int flow=0;
+        for(;;)
+        {
+            std::vector<int> parent(nodes,-1);parent[superSource]=int(superSource);
+            std::queue<unsigned> queue;queue.push(superSource);
+            while(!queue.empty() && parent[superSink]<0)
+            {
+                unsigned const a=queue.front();queue.pop();
+                for(unsigned b=0;b<nodes;++b)
+                    if(cap[a][b]>0 && parent[b]<0){parent[b]=int(a);queue.push(b);}
+            }
+            if(parent[superSink]<0)break;
+            int amount=40;
+            for(unsigned b=superSink;b!=superSource;b=unsigned(parent[b]))
+                amount=std::min(amount,cap[parent[b]][b]);
+            for(unsigned b=superSink;b!=superSource;b=unsigned(parent[b]))
+            { cap[parent[b]][b]-=amount;cap[b][parent[b]]+=amount; }
+            flow+=amount;
+        }
+        if(flow!=needed)return fail();
+
         std::vector<std::size_t> order(specs.size());
         for(std::size_t i=0;i<order.size();++i)order[i]=i;
         std::stable_sort(order.begin(),order.end(),[&specs](std::size_t a,std::size_t b)
@@ -196,27 +257,24 @@ namespace ai { namespace spread {
         {
             EncounterGroupSpec const& spec=specs[group];
             std::vector<unsigned>& members=out.membersPerGroup[group];
-            unsigned slot=0;
-            bool filled=true;
             for(auto const& requirement:spec.composition)
             {
-                for(unsigned n=0;n<requirement.second;++n,++slot)
+                unsigned const healerCount=unsigned(initial[requirement.first][firstGroup+group]
+                    -cap[requirement.first][firstGroup+group]);
+                for(unsigned n=0;n<requirement.second;++n)
                 {
-                    bool const wantHealer=slot<spec.healers;
+                    bool const wantHealer=n<healerCount;
                     std::size_t pick=roster.size();
                     for(std::size_t i=0;i<roster.size();++i)
                         if(!used[i] && roster[i].classId==requirement.first
-                            && roster[i].healer==wantHealer){pick=i;break;}
-                    if(pick==roster.size())
-                        for(std::size_t i=0;i<roster.size();++i)
-                            if(!used[i] && roster[i].classId==requirement.first){pick=i;break;}
-                    if(pick==roster.size()){filled=false;break;}
+                            && roster[i].healer==wantHealer
+                            && (pick==roster.size() || roster[i].tank>roster[pick].tank
+                                || (roster[i].tank==roster[pick].tank && roster[i].guid<roster[pick].guid)))pick=i;
+                    if(pick==roster.size())return fail();
                     used[pick]=true;
                     members.push_back(roster[pick].guid);
                 }
-                if(!filled)break;
             }
-            if(!filled)out.complete=false;
         }
         for(std::size_t i=0;i<roster.size();++i)
             if(!used[i])out.unassigned.push_back(roster[i].guid);

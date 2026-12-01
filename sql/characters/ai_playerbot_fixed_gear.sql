@@ -8,8 +8,8 @@
 --          AiPlayerbot.GearProgressionSystem.InstancePhases.
 --   class  chr_classes id (1 warrior, 2 paladin, 3 hunter, 4 rogue, 5 priest, 7 shaman,
 --          8 mage, 9 warlock, 11 druid).
---   tab    talent tab; tab 3 is a role override used by druids only: 3 = feral TANK
---          (tabs 0/1/2 = balance / feral cat dps / restoration).
+--   tab    talent tab; tab 3 is a gear role override: druid feral TANK or mage TANK.
+--          Mage tank phase0 rows live in ai_playerbot_fixed_gear_mage_tank.sql.
 --   slot   EQUIPMENT_SLOT_* order: 0 head, 1 neck, 2 shoulder, 3 shirt, 4 chest, 5 waist,
 --          6 legs, 7 feet, 8 wrists, 9 hands, 10 finger1, 11 finger2, 12 trinket1,
 --          13 trinket2, 14 back, 15 mainhand, 16 offhand, 17 ranged, 18 tabard.
@@ -21,7 +21,7 @@
 CREATE TABLE IF NOT EXISTS `ai_playerbot_fixed_gear` (
   `phase` tinyint unsigned NOT NULL COMMENT '0=pre-raid 1=SSC/TK/ZA 2=Hyjal/BT 3=Sunwell',
   `class` tinyint unsigned NOT NULL COMMENT 'chr_classes id',
-  `tab` tinyint unsigned NOT NULL COMMENT 'talent tab, 3 = druid feral TANK',
+  `tab` tinyint unsigned NOT NULL COMMENT 'talent tab, 3 = druid/mage TANK gear role',
   `slot` tinyint unsigned NOT NULL COMMENT 'EQUIPMENT_SLOT_* (0..18)',
   `item_entry` int unsigned NOT NULL DEFAULT 0 COMMENT '0 = leave the slot empty',
   `item_name` varchar(255) NOT NULL DEFAULT '' COMMENT 'informational only, the code ignores it',

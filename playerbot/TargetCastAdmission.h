@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -160,6 +161,34 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        // Apply to native secondary targets as well as the planning probe, before
+        // manual opener/control shortcuts. Buffs and resurrection keep their rules.
+        if (encountergroup::Active(bot))
+        {
+            bool healing = false, offense = false, groupTaunt = false;
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (mask & (1 << i))
+                {
+                    healing |= spell->Effect[i] == SPELL_EFFECT_HEAL
+                        || spell->Effect[i] == SPELL_EFFECT_HEAL_MECHANICAL
+                        || spell->Effect[i] == SPELL_EFFECT_HEAL_PCT
+                        || spell->Effect[i] == SPELL_EFFECT_HEAL_MAX_HEALTH
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_SCHOOL_ABSORB;
+                    offense |= IsSpellEffectDamage(*spell, SpellEffectIndex(i))
+                        || spell->Effect[i] == SPELL_EFFECT_ATTACK_ME
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
+                    groupTaunt |= spell->Effect[i] == SPELL_EFFECT_ATTACK_ME
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
+                }
+            if (bot->IsFriend(target))
+            {
+                if (healing && !encountergroup::AllowsHealing(bot, target)) return false;
+            }
+            else if (offense && !encountergroup::AllowsTarget(bot, target)) return false;
+            if (groupTaunt && encountergroup::HasAssignedOwner(bot, target)
+                && encountergroup::Owner(bot, target) != bot) return false;
+        }
         if (direct && !AllowsAoePrimary(bot, spell, target)) return false;
         // Also covers native secondary targets, pet casts and planning probes.
         if (!AllowsUtility(bot, spell, target, mask)) return false;

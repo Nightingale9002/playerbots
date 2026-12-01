@@ -1,4 +1,5 @@
 #include "playerbot/EncounterMovementLock.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
@@ -2581,6 +2582,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 {
     Player* bot = ai->GetBot();
     BeginFrame(ai);
+    ai::encountergroup::Update(bot);
     // A direct combat return owns this update before reactions, survival and
     // cast-time sleeps; the executor interrupts casting and starts the full route.
     if (ai::TickCombatPlayerPullback(ai))

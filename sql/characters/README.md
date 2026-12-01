@@ -59,8 +59,10 @@
 | [spread_rule_bindings](<spread_rule_bindings.sql>) | 当前两条启用绑定仍有用途；已存在行完全保留。需先建schema。圣女环形及馆长密铺的实际布局已由代码控制。 |
 | [音爆避让清理](<ai_playerbot_avoid_spell_cleanup_555.sql>) | 当前代码规则接管对应音爆跑位；删除两条castavoid重复来源仍有效，精确删除可复跑。 |
 | [boss_point](<ai_playerbot_boss_point.sql>) | 当前加载器与 `SimScenario.cpp` 的pullhere命令读写；INSERT IGNORE保留已有坐标。 |
-| [encounter_group](<ai_playerbot_encounter_group.sql>) | **仅缓存/草案**。加载器会缓存，尚无战斗逻辑按该表拆组；不能用这份SQL证明莫加尔议会已支持。重跑会覆盖四条草案。 |
-| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 当前固定配装读取，共 2128 行、112 套。四档单件上限为 115、128、141、154。每种套装只穿 2 件或 4 件，熊坦优先护甲、耐力和免爆。防骑四档主手提供法术伤害。补齐缺行，已有行只按旧物品 ID 定向替换。服务端每 60 秒按需刷新。 |
+| [encounter_group](<ai_playerbot_encounter_group.sql>) | 角色库基础表与25人种子，INSERT IGNORE保留人工配置。战中编组、目标顺序与治疗病人接入；集合、同步开怪和专属机制未完成，不能据此宣称实战通过。 |
+| [encounter_group_maulgar25](<ai_playerbot_encounter_group_maulgar25.sql>) | 角色库，前置为上述表；仅旧草案四条职业/治疗配额定向迁移为3/3/3/16人、7治疗，保留坐标及其他人工修改；可复跑。 |
+| [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 原有固定配装2128行、112套。四档单件上限为115、128、141、154。套装奖励按2/4件选择，熊坦优先护甲、耐力和免爆。防骑四档主手提供法术伤害。补齐缺行，已有行只按旧物品ID定向替换。服务端每60秒按需刷新。 |
+| [fixed_gear_mage_tank](<ai_playerbot_fixed_gear_mage_tank.sql>) | 角色库，前置为fixed_gear基础表；新增phase0/class8/tab3高耐、法术命中法师坦19槽，INSERT IGNORE保留已有配置。582耐、150本体命中、含常驻套装553通用法伤；当前火法模板加头附魔14为164装备命中，再加元素精准3%达上限。全套无插槽。仅克罗斯存活且完整25人编组中被指定的法师在脱战时选择，不修改天赋；自定义或奥法模板需另算命中。 |
 
 固定配装按整套做混合整数线性规划。候选需满足来源、单件装等上限、职业和装备栏要求，并遵守主副手、唯一装备与套装件数约束。先最大化装备本体的 GearScoreLite，同 GS 再按专精属性收益取舍。命中、精准等属性按已有阈值分段计分，套装的常驻属性加成计入收益。防骑主手必须有神圣法伤，熊坦按无 Buff 的估算护甲、耐力和免爆约束选装。普通和英雄副本使用同一地图档位。
 
@@ -93,6 +95,6 @@
 
 本轮另外从独立数据包的六张相关基础表开始，在空临时库应用迁移后的24份根目录补丁并完整复跑：逐表内容哈希一致，profile最终为82°/20°/2/1，普通/英雄tactics距离与间距均为20。数据包本身65表离线哈希校验通过。这里只证明本目录涉及的扩展表与补丁链，不是全部65表或整个角色库恢复认证；业务表哈希未变，临时库已清理。
 
-只在明确需要恢复这批静态配置时使用经过核对的顺序：基础数据包 → 数字补丁升序（跳过全部禁用文件）→ spread_rule_schema → spread_rule_bindings → boss_point及其他所需独立脚本。241必须在260/261之前，256必须在257之前；encounter_group 会覆盖种子行。fixed_gear 只覆盖脚本列出的旧物品。
+只在明确需要恢复这批静态配置时使用经过核对的顺序：基础数据包 → 数字补丁升序（跳过全部禁用文件）→ spread_rule_schema → spread_rule_bindings → boss_point及其他所需独立脚本。241必须在260/261之前，256必须在257之前；encounter_group 保留已存在种子行。fixed_gear 只覆盖脚本列出的旧物品。
 
 本目录归属整理不修改线上数据库或线上进程。语法回放不等于战斗验收；当前数据包也不是当前整库的逐行快照，独立导入可能恢复旧公共策略，必须复核差异。长期记录统一见主仓库 `dev/KNOWN_ISSUES.md` 的PlayerBots阶段C“(27) SQL整合”。

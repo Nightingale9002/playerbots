@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "ThreatValues.h"
 
@@ -95,6 +96,12 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
 
     if (target->GetObjectGuid().IsPlayer())
         return 0;
+
+    if (encountergroup::HasAssignedOwner(ai->GetBot(), target))
+    {
+        Player* owner = encountergroup::Owner(ai->GetBot(), target);
+        return owner ? sServerFacade.GetThreatManager(target).getThreat(owner) : 0.0f;
+    }
 
     Group* group = ai->GetBot()->GetGroup();
     if (!group)

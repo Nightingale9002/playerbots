@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/TankPullOrders.h"
 
@@ -250,6 +251,13 @@ namespace tanksplit
             v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
             return v;
         }
+        if (ai::encountergroup::HasAssignedOwner(bot, mob))
+        {
+            v.owner = ai::encountergroup::Owner(bot, mob);
+            v.take = v.owner == bot;
+            v.why = "encounter-group-assigned";
+            return v;
+        }
         if (Player* assigned = ai::akilzon::GauntletAssignedTank(bot, mob))
         {
             v.take = assigned == bot;
@@ -310,6 +318,8 @@ namespace tanksplit
     {
         if (!bot || !PlayerbotAI::IsTank(bot)) return true;
         Player* owner = PullOwner(bot, mob);
+        if (!owner && ai::encountergroup::HasAssignedOwner(bot, mob))
+            return ai::encountergroup::AllowsTarget(bot, mob);
         return !owner || owner == bot;
     }
 
@@ -320,6 +330,7 @@ namespace tanksplit
     {
         if (!bot || !mob)
             return false;
+        if (ai::encountergroup::HasAssignedOwner(bot, mob)) return false;
         if (ai::akilzon::GauntletActive(bot)) return false;
         static thread_local std::map<uint32, uint32> sinceAt;   // bot guid → 第一次让位的时刻
         uint32& since = sinceAt[bot->GetGUIDLow()];

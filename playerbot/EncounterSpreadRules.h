@@ -104,10 +104,9 @@ namespace ai { namespace spread {
             } while(pointRows->NextRow());
         }
         ReplaceBossPoints(bossPoints);
-        // Encounter groups: the pure data layer for multi-target encounters. Rows
-        // are cached per encounter and nothing consults the cache yet, so a missing
-        // table or an invalid row cannot change how any boss fight runs. A missing
-        // table is an empty set (normal fighting), not a configuration failure; an
+        // Encounter groups are cached independently of spread profiles. Combat
+        // runtime validates the complete bot roster before acquiring duties.
+        // A missing table is an empty set (normal fighting); an
         // invalid or duplicated row is skipped with one error each while the valid
         // rows of the same refresh are kept.
         std::map<EncounterGroupKey,std::vector<EncounterGroupSpec>> encounterGroups;
