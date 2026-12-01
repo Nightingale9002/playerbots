@@ -12,7 +12,7 @@
 #include <vector>
 using uint32 = uint32_t;
 using uint8 = uint8_t;
-enum {CLASS_WARRIOR=1, CLASS_MAGE=8, TRIGGERED_NONE=0, UNIT_STAT_CHASE=1,
+enum {CLASS_WARRIOR=1, CLASS_MAGE=8, CLASS_DRUID=11, TRIGGERED_NONE=0, UNIT_STAT_CHASE=1,
     UNIT_STAT_FOLLOW=2, UNIT_STAT_CHASE_MOVE=4, UNIT_STAT_FOLLOW_MOVE=8,
     UNIT_STAND_STATE_STAND=0, CURRENT_MELEE_SPELL=0, MAX_EFFECT_INDEX=3};
 enum SpellCastResult {SPELL_CAST_OK, SPELL_FAILED_DONT_REPORT,
@@ -38,7 +38,7 @@ time_t deterministicTime(time_t* result) {
 #define time deterministicTime
 struct Unit {
     virtual ~Unit()=default;
-    bool alive=true, combat=true;
+    bool alive=true, combat=true, faerieFireDue=false;
     float distance=2.0f;
     int stacks=5, auraRemain=60000;
     bool IsAlive() const {return alive;}
@@ -179,12 +179,24 @@ int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit* target){retu
 int AuraStacks(PlayerbotAI*,Player*,BotMem*,char const*,Unit* target){return target->stacks;}
 void TankFocusTarget(PlayerbotAI*,BotMem*,Snapshot& s,Unit* target){s.target=target;}
 bool PalMaintain(PlayerbotAI*,BotMem*,Snapshot&,bool){return false;}
+static bool MaintainFaerieFire(PlayerbotAI*,BotMem*,Snapshot&,Unit*);
 // INSERT_PRODUCTION
+
+// World/aura upkeep is doubled; any admitted cast still uses the extracted
+// TryCast/CastChecked and the same explicit native admission interfaces.
+static bool MaintainFaerieFire(PlayerbotAI* ai,BotMem* m,Snapshot& s,Unit* target){
+    return target&&target->IsAlive()&&target->IsInCombat()&&target->faerieFireDue
+        &&TryCast(ai,m,s,"faerie fire (feral)",target);
+}
 
 int checks=0, failures=0;
 void check(bool ok,char const* message){++checks;if(!ok){++failures;std::cerr<<"FAIL "<<message<<'\n';}}
 constexpr uint32 HS=29707, CLEAVE=25231, SLAM=30356, REVENGE=30357,
     BLOCK=2565, DEVASTATE=30022, SUNDER=25225, THUNDER=25264, DEMO=25203;
+// Synthetic IDs and metadata exercise branch/admission behavior; they do not
+// identify actual game spells or claim to validate the live DBC.
+constexpr uint32 BEAR_MANGLE=900001, BEAR_SWIPE=900002, BEAR_LACERATE=900003,
+    BEAR_MAUL=900004, BEAR_FF=900005, BEAR_ROAR=900006, GENERIC_MANGLE=900007;
 struct Fixture {
     Player bot; Unit target; PlayerbotAI ai{&bot}; BotMem mem; Snapshot snap{&bot,&target};
     Fixture(){nowMs=100050;spells.clear();ids.clear();events.clear();radii.clear();
@@ -202,9 +214,16 @@ struct Fixture {
         learn("devastate",DEVASTATE,150);learn("sunder armor",SUNDER,150);
     }
     void queuePhase(){rotation();bot.gcdUntil=nowMs+1500;bot.cooldownUntil[BLOCK]=nowMs+5000;}
+    void bearRotation(){
+        bot.cls=CLASS_DRUID;
+        learn("mangle (bear)",BEAR_MANGLE,150);spells[BEAR_MANGLE].cooldownMs=6000;
+        learn("swipe (bear)",BEAR_SWIPE,100);learn("lacerate",BEAR_LACERATE,100);
+        learn("maul",BEAR_MAUL,100,0,true);
+    }
     void rage(int value){snap.rage=bot.rage=value;}
     void aoe(bool value){snap.aoe10=snap.aoe30=value?3:1;}
     bool maintain(Unit* low=nullptr){return TankMaintain(&ai,&mem,snap,TankKind::WarriorProt,{},low,false);}
+    bool maintainBear(Unit* low=nullptr){return TankMaintain(&ai,&mem,snap,TankKind::Bear,{},low,false);}
     unsigned count(char const* phase,uint32 id=0) const {
         unsigned n=0;for(auto const& e:events)if(e.phase==phase&&(!id||e.id==id))++n;return n;
     }
@@ -366,8 +385,83 @@ void nativeRejections(){
         check(!f.bot.queued&&f.mem.castCount==0,"used budget never queues another skill");
     }
 }
-int main(){singleAndBoundaries();priority();existingQueue();nativeRejections();
-    std::cout<<checks<<" heroic maintenance checks, "<<failures
+void bearMangle(){
+    for(bool aoe:{false,true}) {
+        Fixture f;f.bearRotation();f.aoe(aoe);
+        f.learn("faerie fire (feral)",BEAR_FF,0);f.target.faerieFireDue=true;
+        f.learn("demoralizing roar",BEAR_ROAR,100);f.target.auraRemain=0;
+        spells[BEAR_ROAR].EffectRadiusIndex[0]=1;radii[1]={8.0f};
+        check(f.maintainBear(&f.target)&&f.mem.lastCastId==BEAR_MANGLE,
+            "ready bear Mangle precedes simultaneous Faerie Fire roar and low-threat Swipe in single and AoE");
+        check(f.count("emission")==1&&f.count("preflight",BEAR_FF)==0
+            &&f.count("preflight",BEAR_ROAR)==0&&f.count("preflight",BEAR_SWIPE)==0,
+            "ready bear Mangle alone consumes native admission and skill budget");
+    }
+    {
+        Fixture f;f.bearRotation();f.bot.queued=BEAR_MAUL;
+        check(f.maintainBear()&&f.mem.lastCastId==BEAR_MANGLE,
+            "pending bear Maul does not block ready Mangle");
+        check(f.bot.queued==BEAR_MAUL&&!f.bot.queueReplacements,
+            "Mangle preserves pending bear next-swing queue");
+    }
+    for(bool aoe:{false,true}) {
+        Fixture f;f.bearRotation();f.aoe(aoe);f.target.stacks=0;
+        check(f.maintainBear()&&f.mem.lastCastId==BEAR_MANGLE,"bear cycle starts with Mangle");
+        uint32 const readyAt=f.bot.cooldownUntil[BEAR_MANGLE];
+        for(uint32 step=1;step<=3;++step) {
+            nowMs=readyAt-6000+step*1500;f.bot.issued=false;f.mem.castThisTick=false;
+            f.snap.rage=f.bot.rage;
+            check(f.maintainBear(&f.target)&&f.mem.lastCastId==(aoe?BEAR_SWIPE:BEAR_LACERATE),
+                "bear Mangle cooldown permits AoE Swipe or single-target Lacerate filler");
+            check(f.count("emission",BEAR_MANGLE)==1&&!f.mem.failUntil.count(BEAR_MANGLE),
+                "bear cooldown readiness never overcasts Mangle or creates failure backoff");
+        }
+        nowMs=readyAt-1;f.bot.issued=false;f.mem.castThisTick=false;
+        check(!f.maintainBear(&f.target)&&f.count("emission",BEAR_MANGLE)==1,
+            "bear Mangle stays unavailable one millisecond before native cooldown boundary");
+        nowMs=readyAt;f.snap.rage=f.bot.rage;
+        check(f.maintainBear(&f.target)&&f.mem.lastCastId==BEAR_MANGLE,
+            "bear Mangle wins first decision at exact cooldown and GCD expiry");
+        check(f.count("emission",BEAR_MANGLE)==2&&f.bot.cooldownUntil[BEAR_MANGLE]==readyAt+6000,
+            "admitted bear Mangle restarts only its synthetic native cooldown");
+    }
+    for(SpellCastResult rejection:{SPELL_FAILED_NO_POWER,SPELL_FAILED_NOT_READY,
+                                  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_OUT_OF_RANGE}) {
+        Fixture f;f.bearRotation();f.bot.learned={BEAR_MANGLE};
+        if(rejection==SPELL_FAILED_NO_POWER)f.bot.rage=149; // Live resource rejects a stale high snapshot.
+        if(rejection==SPELL_FAILED_NOT_READY)f.bot.gcdUntil=nowMs+1500;
+        if(rejection==SPELL_FAILED_LINE_OF_SIGHT)f.bot.los=false;
+        if(rejection==SPELL_FAILED_OUT_OF_RANGE)f.bot.inRange=false;
+        check(!f.maintainBear()&&f.count("preflight",BEAR_MANGLE)==1&&f.count("emission")==0,
+            "bear Mangle obeys native resource GCD LOS and range rejection before emission");
+        f.noSuccess("rejected bear Mangle never manufactures successful-cast bookkeeping");
+        check(!f.bot.cooldownUntil.count(BEAR_MANGLE),"rejected bear Mangle never starts a cooldown");
+        if(rejection==SPELL_FAILED_NOT_READY) {
+            check(!f.mem.failUntil.count(BEAR_MANGLE),"bear GCD rejection creates no stale failure backoff");
+            nowMs=f.bot.gcdUntil;
+            check(f.maintainBear()&&f.mem.lastCastId==BEAR_MANGLE,
+                "bear Mangle retries on first native GCD expiry decision");
+        }
+    }
+    for(SpellCastResult rejection:{SPELL_FAILED_NO_POWER,SPELL_FAILED_NOT_READY,
+                                  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_OUT_OF_RANGE}) {
+        Fixture f;f.bearRotation();f.bot.learned={BEAR_MANGLE};forcedEmission[BEAR_MANGLE]=rejection;
+        check(!f.maintainBear()&&f.count("preflight",BEAR_MANGLE)==1&&f.count("emission",BEAR_MANGLE)==1,
+            "bear native emission rejection remains distinct from successful preflight");
+        f.noSuccess("bear emission rejection never manufactures successful bookkeeping");
+        check(!f.bot.cooldownUntil.count(BEAR_MANGLE),"bear rejected emission never starts a cooldown");
+    }
+    for(bool aoe:{false,true}) {
+        Fixture f;f.bearRotation();f.aoe(aoe);f.target.stacks=0;f.bot.learned.erase(BEAR_MANGLE);
+        f.learn("mangle",GENERIC_MANGLE,0);spells[GENERIC_MANGLE].category=0;
+        check(f.maintainBear()&&f.mem.lastCastId==(aoe?BEAR_SWIPE:BEAR_LACERATE),
+            "unlearned bear Mangle permits appropriate single or AoE filler");
+        check(f.count("preflight",BEAR_MANGLE)==0&&f.count("preflight",GENERIC_MANGLE)==0,
+            "missing bear Mangle never falls back to learned generic Mangle");
+    }
+}
+int main(){singleAndBoundaries();priority();existingQueue();nativeRejections();bearMangle();
+    std::cout<<checks<<" tank maintenance checks, "<<failures
         <<" failures; explicit native admission doubles, no executed swing/damage/threat/TPS simulation\n";
     return failures?1:0;
 }

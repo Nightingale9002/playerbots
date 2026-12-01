@@ -18603,20 +18603,18 @@ namespace ai
                     consider(enemy);
                 return need;
             }();
-            // Keep Mangle on cooldown on the focus target; Swipe fills the
-            // remaining AoE GCDs instead of starving every single-target hit.
-            if (MaintainFaerieFire(ai, m, s, s.target))
+            // Mangle owns the first available normal threat GCD, in both single
+            // target and AoE. Debuffs and Swipe fill its native cooldown.
+            // Use only the bear spell: the generic "mangle" can resolve to the
+            // invalid no-CD/no-GCD entry 33917 instead of the bear attack.
+            if (CastFirst(ai, m, s, { "mangle (bear)" }))
+                acted = true;
+            else if (MaintainFaerieFire(ai, m, s, s.target))
                 acted = true;
             else if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                 && CastSelfCentered(ai, m, s, "demoralizing roar"))
                 acted = true;
             else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
-                acted = true;
-            // [2026-11-01 实测修] 裂伤**只能用 `mangle (bear)`**：本服还存着一个同名的
-            //   33917 "Mangle"（Category 0 / RecoveryTime 0 / StartRecoveryTime 0 ⇒ 无 CD 无 GCD），
-            //   `SpellId()` 的名字兜底一旦命中它，就变成每 tick 都放得出来
-            //   （实测熊坦 45 秒 mangle 373 次、casts=393）。绝不加 "mangle" 这个名字兜底。
-            else if (CastFirst(ai, m, s, { "mangle (bear)" }))
                 acted = true;
             else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
                 acted = true;

@@ -45,6 +45,8 @@ def block(source, marker):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--fixed-only', action='store_true',
+                        help='Compile and run only the unchanged production extraction once.')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-heroic-strike-'))
@@ -77,18 +79,19 @@ def main():
          'stored rage below metadata reserve boundary does not queue'),
     ]
     variants = [('fixed', generated, None)]
-    for name, before, after, failure in controls:
+    for name, before, after, failure in ([] if args.fixed_only else controls):
         assert production.count(before) == 1, (name, production.count(before))
         variants.append((name, generated.replace(before, after, 1), failure))
     report = {
-        'scope': 'Complete production TankMaintain and eight casting/cost/queue helpers, verbatim extraction.',
+        'scope': 'Complete production TankMaintain for WarriorProt and Bear, plus eight casting/cost/queue helpers, verbatim extraction.',
         'source': {'path': str(source_path), 'sha256': hashlib.sha256(raw).hexdigest()},
         'functions': {name: hashlib.sha256(code.encode()).hexdigest() for name, code in functions.items()},
         'limitations': [
             'Synthetic spell metadata and explicit world/learned-rank/aura/radius interfaces; no database or map is loaded.',
             'Native GCD, cooldown, stored-rage power, proc, queue, preflight and emission are deterministic doubles; core Spell is not linked.',
+            'Bear spell IDs, costs and cooldown metadata are synthetic fixture inputs, not DBC verification; Faerie Fire upkeep is an explicit aura/world double calling the extracted TryCast.',
             'Successful queued admission never spends swing rage, executes a swing, creates damage/threat, or measures game TPS.',
-            'Complete TankMaintain is exercised for WarriorProt; no complete TickTankFsm/server/game encounter execution.',
+            'Complete TankMaintain is exercised for WarriorProt and Bear; no complete TickTankFsm/server/game encounter execution or game-observed cooldown timing.',
         ],
         'compiler': subprocess.check_output(['g++', '--version'], text=True).splitlines()[0],
         'runs': {},
@@ -115,7 +118,8 @@ def main():
             print(log, end='')
             assert run.returncode == 0, log
     (output / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
-    print('PASS complete TankMaintain, native admission doubles, ASan/UBSan, three compiling negative controls')
+    print('PASS complete TankMaintain, native admission doubles, ASan/UBSan, '
+          + ('fixed extraction only' if args.fixed_only else 'three compiling negative controls'))
 
 
 if __name__ == '__main__':
