@@ -7476,4 +7476,15 @@ UPDATE ai_playerbot_fixed_gear SET item_entry = 29098, item_name = 'Stag-Helm of
 WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 0 AND item_entry IN (33972, 32088);
 UPDATE ai_playerbot_fixed_gear SET item_entry = 29100, item_name = 'Mantle of Malorne'
 WHERE phase = 1 AND class = 11 AND tab = 3 AND slot = 2 AND item_entry = 33300;
+-- 2026-12-01: phase-2 Fury retains dual wield instead of the Arms polearm.
+-- Guard the pair together so custom main/offhand choices remain untouched.
+UPDATE ai_playerbot_fixed_gear AS mainhand
+JOIN ai_playerbot_fixed_gear AS offhand
+  ON offhand.phase = mainhand.phase AND offhand.class = mainhand.class
+ AND offhand.tab = mainhand.tab AND offhand.slot = 16
+SET mainhand.item_entry = 32236, mainhand.item_name = 'Rising Tide',
+    offhand.item_entry = 30881, offhand.item_name = 'Blade of Infamy'
+WHERE mainhand.phase = 2 AND mainhand.class = 1 AND mainhand.tab = 1
+  AND mainhand.slot = 15 AND mainhand.item_entry = 32248
+  AND offhand.item_entry = 0;
 COMMIT;
