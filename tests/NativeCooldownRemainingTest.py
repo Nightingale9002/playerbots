@@ -26,6 +26,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     source = (core / 'src/game/Entities/Object.cpp').read_text(encoding='utf-8-sig')
     actual = block(source, 'void WorldObject::GetCooldownRemainingMs(')
+    # Control elapsed time explicitly; the separate core clock test exercises
+    # wall-clock jumps against the production GCD storage and methods.
+    actual = actual.replace('std::chrono::steady_clock::now()', 'TestSteadyClock::now()')
     fixture = r'''
 #include <algorithm>
 #include <chrono>
@@ -36,6 +39,7 @@ def main():
 using uint32=uint32_t;using int64=int64_t;
 using Clock=std::chrono::steady_clock;using TimePoint=Clock::time_point;
 TimePoint now=TimePoint(std::chrono::milliseconds(100000));
+struct TestSteadyClock {static TimePoint now(){return ::now;}};
 struct SpellEntry {uint32 Id,Category,StartRecoveryCategory;};
 struct Cooldown {TimePoint own,category;bool permanent=false;
  bool IsPermanent()const{return permanent;}

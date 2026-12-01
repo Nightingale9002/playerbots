@@ -3437,6 +3437,26 @@ namespace
         return CastChecked(ai, m, s, name, target);
     }
 
+    static bool MaintainFaerieFire(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    {
+        if (!target || !target->IsAlive() || !target->IsInCombat()) return false;
+        // Both druid versions share the native Faerie Fire aura attribute.
+        // Observe allies' ranks too, including improved Faerie Fire.
+        for (auto const& entry : target->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* aura = entry.second;
+            SpellEntry const* spell = aura->GetSpellProto();
+            if (spell->SpellFamilyName == SPELLFAMILY_DRUID
+                && spell->HasAttribute(SPELL_ATTR_SS_PREVENT_INVIS)
+                && (aura->GetAuraDuration() < 0 || aura->GetAuraDuration() > 3000))
+                return false;
+        }
+        ShapeshiftForm const form = s.bot->GetShapeshiftForm();
+        char const* name = form == FORM_CAT || form == FORM_BEAR || form == FORM_DIREBEAR
+            ? "faerie fire (feral)" : "faerie fire";
+        return TryCast(ai, m, s, name, target);
+    }
+
     // 自身增益（圣印/守护/暗影形态/战斗怒吼…）必须打在自己身上：打敌人会被判为负面法术而失败
     bool TryCastSelf(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
@@ -13245,6 +13265,9 @@ namespace ai
             return ok ? TickResult::Acted : TickResult::Decline;
         }
 
+        if (MaintainFaerieFire(ai, m, s, s.target))
+            return TickResult::Acted;
+
         // 第一次确定 furor / 观测到的跳间隔：只打一条诊断（验收要知道"为什么不变身"）
         if (m->drFurorChecked && m->drTickAt && m->drFurorLoggedPeriod != m->drTickPeriod)
         {
@@ -13534,6 +13557,9 @@ namespace ai
             DrLogTick(ai, m, s, State::Prep, p);
             // 不 return：落到下面的正常循环（人形照打）
         }
+
+        if (MaintainFaerieFire(ai, m, s, s.target))
+            return TickResult::Acted;
 
         ThreatLevel const threat = EvalThreat(m, s);
         int const refresh = int(TP(m, "refresh_dot", 1500.0));
@@ -18566,7 +18592,9 @@ namespace ai
             }();
             // Keep Mangle on cooldown on the focus target; Swipe fills the
             // remaining AoE GCDs instead of starving every single-target hit.
-            if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
+            if (MaintainFaerieFire(ai, m, s, s.target))
+                acted = true;
+            else if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                 && CastSelfCentered(ai, m, s, "demoralizing roar"))
                 acted = true;
             else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
