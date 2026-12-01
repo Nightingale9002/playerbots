@@ -12,6 +12,7 @@ namespace ai::encountergroup
         std::map<unsigned,unsigned> membership; // player guid -> spec vector index
         std::set<unsigned> healers;
         std::map<uint32,unsigned> owners;        // entry -> designated tank/ranged tank
+        std::map<uint32,std::set<unsigned>> coOwners; // both Kiggler ranged tanks build threat
         std::set<uint32> dead;
         bool valid=false;
     };
@@ -49,6 +50,16 @@ namespace ai::encountergroup
             }
             for(unsigned i=0;i<specs[g].targets.size();++i)
                 if(!plan.owners.emplace(specs[g].targets[i],tanks[i%tanks.size()]).second)return plan;
+            if(std::find(specs[g].targets.begin(),specs[g].targets.end(),18835u)!=specs[g].targets.end())
+            {
+                for(unsigned guid:damage)
+                {
+                    auto const member=std::find_if(roster.begin(),roster.end(),[=](auto const& m){return m.guid==guid;});
+                    if(member->classId==9)plan.coOwners[18835].insert(guid);
+                }
+                if(plan.coOwners[18835].size()!=2)return plan;
+                plan.owners[18835]=*plan.coOwners[18835].begin();
+            }
         }
         plan.valid=true;
         return plan;

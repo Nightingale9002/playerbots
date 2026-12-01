@@ -6,6 +6,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarMovement.h"
+#include "playerbot/MaulgarOpening.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
@@ -9270,6 +9271,7 @@ namespace ai
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
+        if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (AttackAction::IsDamageArea(spell)
             && WaitForAttackStrategy::ShouldWait(bot->GetPlayerbotAI(), spell, target, false)) return false;
@@ -20835,6 +20837,15 @@ namespace ai
         if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "execute-invalid-input", false);
         BotMem* m = Mem(bot->GetGUIDLow());
+        if(maulgarmovement::PreparationTarget(target))
+        {
+            // Council openings always use the shared clock, including commands
+            // without an autonomous route. Existing trash combat cannot admit it.
+            if(!maulgaropening::Current(bot) && bot->IsAlive() && target->IsAlive()
+                && target->IsInWorld() && target->IsInMap(bot) && !PartyInCombat(bot,false)
+                && PrepareForPull(ai,target,m->prepStage))maulgaropening::Start(bot);
+            return TraceAdmissionDecision(ai,target,"execute-maulgar-timed-opening",false);
+        }
         if (!RouteAdmissionGate(bot, m))
             return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
@@ -24138,6 +24149,7 @@ namespace ai
 
     static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
+        if(maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))return false;
         Group* group = bot->GetGroup();
         if (bot->getClass() != CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()) return false;
 

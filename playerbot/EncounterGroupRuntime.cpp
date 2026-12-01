@@ -40,6 +40,24 @@ namespace ai::encountergroup
         }
         Player* ResolveOwner(Player* bot,Runtime const& state,uint32 entry)
         {
+            auto const shared=state.plan.coOwners.find(entry);
+            if(shared!=state.plan.coOwners.end())
+            {
+                // Prefer the current free holder; polymorph never changes duties.
+                auto const actorGuid=state.actors.find(entry);
+                Creature* actor=actorGuid==state.actors.end()?nullptr:bot->GetMap()->GetCreature(actorGuid->second);
+                Player* first=nullptr;
+                for(unsigned guid:shared->second)
+                    if(Player* member=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+                        Eligible(member) && member->IsAlive() && member->IsInMap(bot)
+                        && member->GetGroup()==bot->GetGroup()
+                        && !member->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
+                    {
+                        if(actor && actor->GetVictim()==member)return member;
+                        if(!first)first=member;
+                    }
+                return first;
+            }
             auto const found=state.plan.owners.find(entry);
             if(found==state.plan.owners.end())return nullptr;
             Player* owner=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,found->second));
@@ -173,6 +191,17 @@ namespace ai::encountergroup
         auto const found=state->actors.find(target->GetEntry());
         return found!=state->actors.end() && found->second==target->GetObjectGuid()?ResolveOwner(bot,*state,target->GetEntry()):nullptr;
     }
+    bool IsOwner(Player* bot,Unit* target)
+    {
+        std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
+        if(!state || !target || !target->IsInMap(bot))return false;
+        auto const actor=state->actors.find(target->GetEntry());
+        if(actor==state->actors.end() || actor->second!=target->GetObjectGuid())return false;
+        auto const shared=state->plan.coOwners.find(target->GetEntry());
+        if(shared!=state->plan.coOwners.end())return shared->second.count(bot->GetGUIDLow());
+        auto const owner=state->plan.owners.find(target->GetEntry());
+        return owner!=state->plan.owners.end() && owner->second==bot->GetGUIDLow();
+    }
     bool AllowsHealing(Player* bot,Unit* target)
     {
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
@@ -186,6 +215,8 @@ namespace ai::encountergroup
         if(!state || !patient || patient->GetTypeId()!=TYPEID_PLAYER)return false;
         for(auto const& owner:state->plan.owners)
             if(!state->plan.dead.count(owner.first) && owner.second==patient->GetGUIDLow())return true;
+        for(auto const& shared:state->plan.coOwners)
+            if(!state->plan.dead.count(shared.first) && shared.second.count(patient->GetGUIDLow()))return true;
         return false;
     }
     Player* PlannedOwner(Player* bot, uint32 entry)
@@ -204,6 +235,29 @@ namespace ai::encountergroup
         auto const owner = plan.owners.find(entry);
         return plan.valid && owner != plan.owners.end()
             ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, owner->second)) : nullptr;
+    }
+
+    bool PlannedTank(Player* bot, Player* patient)
+    {
+        if(!Eligible(bot) || !Eligible(patient) || bot->GetMapId()!=565
+            || !patient->IsInMap(bot) || patient->GetGroup()!=bot->GetGroup())return false;
+        Plan plan;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(Runtime const* state=Current(bot))plan=state->plan;
+        }
+        if(!plan.valid)
+        {
+            std::vector<spread::GroupMember> roster;
+            for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+                if(Player* member=ref->getSource();Eligible(member) && member->IsInMap(bot))
+                    roster.push_back({member->GetGUIDLow(),member->getClass(),PlayerbotAI::IsHeal(member),PlayerbotAI::IsTank(member)});
+            plan=Build(spread::EncounterGroups(565,18831),roster);
+        }
+        if(!plan.valid)return false;
+        for(auto const& owner:plan.owners)if(owner.second==patient->GetGUIDLow())return true;
+        for(auto const& shared:plan.coOwners)if(shared.second.count(patient->GetGUIDLow()))return true;
+        return false;
     }
 
     Player* FullHealthPatient(Player* bot)

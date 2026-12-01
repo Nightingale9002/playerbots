@@ -10,11 +10,12 @@
 -- 8 mage, 9 warlock, 11 druid. `healers` is how many of the composed members must
 -- be healers; class and healer quotas are solved together, with no DPS fallback.
 --
--- Maulgar council: 25 bots, 3 tanks / 7 healers / 15 DPS. Combat-only runtime:
--- target ownership, kill order and primary healing patients are implemented.
--- Gather points, synchronized pull and boss mechanics are NOT implemented here.
+-- Maulgar council: 25 bots, 3 physical tanks / 7 healers / 15 DPS.
+-- One mage and two warlocks have additional ranged tank duties. This table
+-- supplies composition/points; native opening timing remains code-owned.
 -- Fresh install only. Existing installations use the guarded migration below
--- (ai_playerbot_encounter_group_maulgar25.sql) to preserve operator edits.
+-- (ai_playerbot_encounter_group_maulgar25.sql, then _maulgar_dual_ranged.sql)
+-- to preserve operator edits.
 CREATE TABLE IF NOT EXISTS `ai_playerbot_encounter_group` (
   `map` smallint unsigned NOT NULL,
   `encounter_entry` int unsigned NOT NULL COMMENT 'leader/primary boss of the encounter, e.g. Maulgar 18831',
@@ -35,5 +36,5 @@ INSERT IGNORE INTO `ai_playerbot_encounter_group`
 VALUES
   (565, 18831, 0, 'maintank',  71.331444, 144.816345,  -7.409648, '18831',         '1:1,2:1,11:1', 2),
   (565, 18831, 1, 'magetank', 123.105133, 156.056229, -14.558911, '18832',         '8:1,5:1,7:1', 2),
-  (565, 18831, 2, 'kiggler',  115.574135, 223.623779,  -5.390577, '18835',         '3:1,9:1,7:1', 1),
-  (565, 18831, 3, 'raid',     100.404694, 191.284119, -10.986024, '18836,18834',   '1:2,2:1,3:2,4:1,5:2,7:3,8:1,9:3,11:1', 2);
+  (565, 18831, 2, 'kiggler',  115.574135, 223.623779,  -5.390577, '18835',         '9:2,7:1', 1),
+  (565, 18831, 3, 'raid',     100.404694, 191.284119, -10.986024, '18836,18834',   '1:2,2:1,3:3,4:1,5:2,7:3,8:1,9:2,11:1', 2);

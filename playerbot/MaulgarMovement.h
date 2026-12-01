@@ -11,6 +11,7 @@ namespace ai::maulgarmovement
 {
     using Point = G3D::Vector3;
     inline bool Preparing(Player* bot);
+    inline bool Opening(Player* bot);
     struct Hazard
     {
         Point center;
@@ -66,7 +67,7 @@ namespace ai::maulgarmovement
         std::vector<Hazard> hazards;
         if(!bot || !bot->IsAlive() || !bot->GetPlayerbotAI() || bot->isRealPlayer()
             || bot->GetMapId()!=565 || !bot->GetGroup())return hazards;
-        if(Preparing(bot))return IdleHazards(bot);
+        if(Preparing(bot) && !Opening(bot))return IdleHazards(bot);
         Player* tank=encountergroup::PlannedOwner(bot,18831);
         if(!tank && !encountergroup::Active(bot))return hazards;
         if(Creature* boss=Boss(bot,18831); boss && tank!=bot)
@@ -190,7 +191,7 @@ namespace ai::maulgarmovement
         std::map<unsigned,Point> goals;
         ObjectGuid target,driver;
         uint32 refreshed=0;
-        bool solved=false,pendingObserved=false;
+        bool solved=false,pendingObserved=false,opening=false;
     };
     using PreparationKey=std::pair<uint32,uint32>; // instance, raid; map is always 565
     inline std::map<PreparationKey,Preparation>& Preparations()
@@ -211,9 +212,11 @@ namespace ai::maulgarmovement
         if(!state.refreshed || WorldTimer::getMSTimeDiff(state.refreshed,WorldTimer::getMSTime())>=30000)return nullptr;
         Creature* boss=bot->GetMap()->GetCreature(state.target);
         Player* driver=bot->GetMap()->GetPlayer(state.driver);
-        if(!boss || !boss->IsAlive() || boss->IsInCombat() || !driver || !driver->IsInWorld()
-            || driver->GetGroup()!=bot->GetGroup() || driver->IsInCombat())
+        if(!boss || !boss->IsAlive() || !driver || !driver->IsInWorld()
+            || driver->GetGroup()!=bot->GetGroup()
+            || (!state.opening && (boss->IsInCombat() || driver->IsInCombat())))
         {state.refreshed=0;return nullptr;}
+        if(state.opening)return &state;
         PullStrategy* pull=PullStrategy::Get(driver->GetPlayerbotAI());
         bool const pending=pull && pull->IsPullPendingToStart() && pull->GetTarget()==boss;
         if(pending)state.pendingObserved=true;
@@ -221,6 +224,8 @@ namespace ai::maulgarmovement
         return &state;
     }
     inline bool Preparing(Player* bot) { return CurrentPreparation(bot)!=nullptr; }
+    inline bool Opening(Player* bot)
+    { Preparation* state=CurrentPreparation(bot);return state && state->opening; }
     inline bool Prepare(Player* driver,Unit* target)
     {
         if(!PreparationTarget(target))return true;
@@ -235,9 +240,10 @@ namespace ai::maulgarmovement
         encountergroup::Plan plan=encountergroup::Build(specs,roster);
         bool const changed=!state.refreshed || state.target!=target->GetObjectGuid()
             || state.driver!=driver->GetObjectGuid() || state.plan.membership!=plan.membership
-            || state.plan.healers!=plan.healers || state.plan.owners!=plan.owners || state.plan.specs!=plan.specs;
+            || state.plan.healers!=plan.healers || state.plan.owners!=plan.owners
+            || state.plan.coOwners!=plan.coOwners || state.plan.specs!=plan.specs;
         state.refreshed=WorldTimer::getMSTime(); if(!state.refreshed)state.refreshed=1;
-        if(changed){state.plan=std::move(plan);state.goals.clear();state.solved=state.pendingObserved=false;}
+        if(changed){state.plan=std::move(plan);state.goals.clear();state.solved=state.pendingObserved=state.opening=false;}
         state.target=target->GetObjectGuid();state.driver=driver->GetObjectGuid();
         if(!state.plan.valid)return false;
         if(!state.solved)
@@ -330,7 +336,7 @@ namespace ai::maulgarmovement
     inline bool TickPreparation(PlayerbotAI* ai,bool& moving)
     {
         Player* bot=ai->GetBot();Preparation* state=CurrentPreparation(bot);
-        if(!state || bot->IsInCombat() || !bot->IsAlive())return false;
+        if(!state || state->opening || bot->IsInCombat() || !bot->IsAlive())return false;
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
         auto const goal=state->goals.find(bot->GetGUIDLow());

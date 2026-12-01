@@ -43,8 +43,8 @@ namespace
         return {
             Spec(0, "maintank", "1:1,2:1,11:1", 2, {18831}),
             Spec(1, "magetank", "8:1,5:1,7:1", 2, {18832}),
-            Spec(2, "kiggler", "3:1,9:1,7:1", 1, {18835}),
-            Spec(3, "raid", "1:2,2:1,3:2,4:1,5:2,7:3,8:1,9:3,11:1", 2,
+            Spec(2, "kiggler", "9:2,7:1", 1, {18835}),
+            Spec(3, "raid", "1:2,2:1,3:3,4:1,5:2,7:3,8:1,9:2,11:1", 2,
                 {18836, 18834})
         };
     }
@@ -117,13 +117,18 @@ namespace
         Check(Member(roster, plan.owners.at(18831)).tank, "Maulgar must have a conventional tank");
         Check(Member(roster, plan.owners.at(18832)).classId == 8,
             "Krosh must be held by the group's mage");
-        Check(Member(roster, plan.owners.at(18835)).classId == 3,
-            "Kiggler must be held by the first composed ranged damage class");
+        Check(Member(roster, plan.owners.at(18835)).classId == 9
+                && plan.coOwners.at(18835).size()==2,
+            "Kiggler must have two warlocks maintaining threat through polymorph");
+        for(unsigned guid:plan.coOwners.at(18835))
+            Check(Member(roster,guid).classId==9 && ai::encountergroup::FocusEntry(plan,guid)==18835,
+                "both ranged tanks must retain Kiggler while he lives");
 
         auto reversed = roster;
         std::reverse(reversed.begin(), reversed.end());
         auto const again = ai::encountergroup::Build(specs, reversed);
-        Check(again.valid && again.membership == plan.membership && again.owners == plan.owners,
+        Check(again.valid && again.membership == plan.membership && again.owners == plan.owners
+                && again.coOwners==plan.coOwners,
             "input roster iteration order must not alter a deterministic assignment");
     }
 
@@ -153,7 +158,7 @@ namespace
         // paladin-only healing duty impossible. The first group can instead
         // use its priest healer and its damage paladin.
         std::vector<EncounterGroupSpec> const specs = {
-            Spec(0, "flexible", "2:1,5:1", 1, {18836}),
+            Spec(0, "flexible", "2:1,5:1", 1, {18834}),
             Spec(1, "paladin-needed", "2:1,1:1", 1, {18831})
         };
         std::vector<GroupMember> const roster = {
@@ -174,8 +179,8 @@ namespace
         Check(plan.valid, "target-order fixture must be valid");
         unsigned const blindeyeTank = plan.owners.at(18836);
         unsigned const olmTank = plan.owners.at(18834);
-        Check(blindeyeTank == 12 && olmTank == 25,
-            "the raid's protection paladin must hold Blindeye and its bear must hold Olm");
+        Check(blindeyeTank == 25 && olmTank == 12,
+            "the bear must hold Blindeye and the protection paladin must hold Olm");
         Check(blindeyeTank != olmTank, "two raid tanks must hold different live bosses");
         Check(Member(roster, blindeyeTank).tank && Member(roster, olmTank).tank,
             "both raid target owners must be actual tanks");

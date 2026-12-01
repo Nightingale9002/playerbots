@@ -59,8 +59,9 @@
 | [spread_rule_bindings](<spread_rule_bindings.sql>) | 当前两条启用绑定仍有用途；已存在行完全保留。需先建schema。圣女环形及馆长密铺的实际布局已由代码控制。 |
 | [音爆避让清理](<ai_playerbot_avoid_spell_cleanup_555.sql>) | 当前代码规则接管对应音爆跑位；删除两条castavoid重复来源仍有效，精确删除可复跑。 |
 | [boss_point](<ai_playerbot_boss_point.sql>) | 当前加载器与 `SimScenario.cpp` 的pullhere命令读写；INSERT IGNORE保留已有坐标。 |
-| [encounter_group](<ai_playerbot_encounter_group.sql>) | 角色库基础表与25人种子，INSERT IGNORE保留人工配置。战中编组、目标顺序与治疗病人接入；集合、同步开怪和专属机制未完成，不能据此宣称实战通过。 |
+| [encounter_group](<ai_playerbot_encounter_group.sql>) | 角色库基础表与25人种子，INSERT IGNORE保留人工配置。战中编组、目标顺序与治疗病人接入；安全预站位、地图时钟起手、误导与双远程承伤已在源码接入，实战同步指标尚待下一轮验收。 |
 | [encounter_group_maulgar25](<ai_playerbot_encounter_group_maulgar25.sql>) | 角色库，前置为上述表；仅旧草案四条职业/治疗配额定向迁移为3/3/3/16人、7治疗，保留坐标及其他人工修改；可复跑。 |
+| [encounter_group_maulgar_dual_ranged](<ai_playerbot_encounter_group_maulgar_dual_ranged.sql>) | 角色库，前置为25人标准配额；将奇克勒组猎人与输出组一名术士对换，双术士接怪、3猎人误导，总数仍25人7治疗。两行配额在同一条UPDATE原子迁移，可复跑，不改集合坐标与人工配额。 |
 | [fixed_gear](<ai_playerbot_fixed_gear.sql>) | 原有固定配装2128行、112套。四档单件上限为115、128、141、154。套装奖励按2/4件选择，熊坦优先护甲、耐力和免爆。防骑四档主手提供法术伤害。补齐缺行，已有行只按旧物品ID定向替换。服务端每60秒按需刷新。 |
 | [fixed_gear_mage_tank](<ai_playerbot_fixed_gear_mage_tank.sql>) | 角色库，前置为fixed_gear基础表；新增phase0/class8/tab3高耐、法术命中法师坦19槽，INSERT IGNORE保留已有配置。582耐、150本体命中、含常驻套装553通用法伤；当前火法模板加头附魔14为164装备命中，再加元素精准3%达上限。全套无插槽。仅克罗斯存活且完整25人编组中被指定的法师在脱战时选择，不修改天赋；自定义或奥法模板需另算命中。 |
 

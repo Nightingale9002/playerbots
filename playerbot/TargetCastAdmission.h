@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/MaulgarOpening.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -69,6 +70,9 @@ namespace ai { namespace targetadmission {
     inline bool AllowsAttack(Unit* caster, Unit* target)
     {
         Player* bot = Controller(caster);
+        if(bot && caster==bot->GetPet() && bot->getClass()==CLASS_HUNTER
+            && target && target->GetMapId()==565 && target->GetEntry()==18835)return false;
+        if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
@@ -161,6 +165,12 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if(caster==bot->GetPet() && bot->getClass()==CLASS_HUNTER
+            && target->GetMapId()==565 && target->GetEntry()==18835)return false;
+        if(target->IsPlayer() && maulgaropening::Salvation(spell)
+            && encountergroup::PlannedTank(bot,static_cast<Player*>(target)))return false;
+        if(!maulgaropening::AllowsSpell(bot,caster,spell,target))return false;
+        if(maulgaropening::Reserved(bot,caster,spell,target))return true;
         // Apply to native secondary targets as well as the planning probe, before
         // manual opener/control shortcuts. Buffs and resurrection keep their rules.
         if (encountergroup::Active(bot))

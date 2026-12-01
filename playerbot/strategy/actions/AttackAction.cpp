@@ -414,7 +414,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
     if (encountergroup::HasAssignedOwner(bot, target))
-        return encountergroup::Owner(bot, target) != bot && !PlayerbotAI::IsHeal(bot);
+        return !encountergroup::IsOwner(bot, target) && !PlayerbotAI::IsHeal(bot);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;

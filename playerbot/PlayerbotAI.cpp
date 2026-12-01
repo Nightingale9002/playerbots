@@ -1,6 +1,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarMovement.h"
+#include "playerbot/MaulgarOpening.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
@@ -193,6 +194,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
+        Unit::BotCombatStartObserverProvider() = &ai::maulgaropening::NativeCombatStart;
         PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;
         return true;
     }();
@@ -426,6 +428,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot->IsBeingTeleported() && !bot->HasCharmer()) UpdateCombatState();
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
+        return;
+
+    // The map event owns the shared countdown; independent engine delays must
+    // not add several seconds between the assigned ranged openers.
+    if (!bot->IsBeingTeleported() && !bot->HasCharmer() && ai::maulgaropening::OwnsAI(this))
         return;
 
     // Personal bot lockouts must not prevent a later run with another party.

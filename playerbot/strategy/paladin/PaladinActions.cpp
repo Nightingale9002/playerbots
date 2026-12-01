@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PaladinActions.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include <array>
 
 using namespace ai;
@@ -42,7 +43,7 @@ namespace
     std::array<Blessing, 3> BlessingPriorities(PlayerbotAI* ai, Player* member)
     {
         bool const physical = member->getClass() == CLASS_HUNTER || ai->IsMelee(member);
-        if (ai->IsTank(member))
+        if (ai->IsTank(member) || encountergroup::PlannedTank(ai->GetBot(),member))
             return { Sanctuary, Kings, physical ? Might : Wisdom };
         if (ai->IsHeal(member))
             return { Wisdom, Kings, BlessingCount };
