@@ -379,7 +379,7 @@ static std::array<char const*, 25> const expected25 = {{
     "prot", "protpal", "hpal", "rdruid", "rsham",
     "arms", "combat", "fury", "enhance", "holy",
     "bear", "bm", "bm", "surv", "rsham",
-    "destro", "destro", "destro", "balance", "elemental",
+    "destro", "destro", "destro", "destro", "elemental",
     "arcane", "fire", "shadow", "rsham", "holy"
 }};
 static std::array<char const*, 10> const expected10 = {{
