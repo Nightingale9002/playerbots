@@ -263,12 +263,22 @@ namespace ai::maulgarmovement
                 Creature* krosh=mageGroup?Boss(driver,18832):nullptr;
                 if(mageGroup && !krosh)return false;
                 if(krosh)
+                {
+                    float stagingRadius=0.0f;
+                    for(unsigned guid:state.plan.assignment.membersPerGroup[g])
+                    {
+                        Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+                        if(!member)return false;
+                        stagingRadius=std::max(stagingRadius,krosh->GetAttackDistance(member)
+                            +krosh->GetObjectBoundingRadius()+member->GetObjectBoundingRadius()+3.0f);
+                    }
                     for(unsigned i=0;i<32;++i)
                     {
                         float const angle=float(i)*2.0f*M_PI_F/32.0f;
-                        candidates.emplace_back(krosh->GetPositionX()+27.5f*std::cos(angle),
-                            krosh->GetPositionY()+27.5f*std::sin(angle),krosh->GetPositionZ());
+                        candidates.emplace_back(krosh->GetPositionX()+stagingRadius*std::cos(angle),
+                            krosh->GetPositionY()+stagingRadius*std::sin(angle),krosh->GetPositionZ());
                     }
+                }
                 float bestCost=std::numeric_limits<float>::max();Point best;
                 for(Point point:candidates)
                 {
@@ -282,7 +292,9 @@ namespace ai::maulgarmovement
                         if(krosh)
                         {
                             float const distance=std::hypot(point.x-krosh->GetPositionX(),point.y-krosh->GetPositionY());
-                            if(distance<Radius(member,33061)+1.5f || distance>28.0f
+                            // The combat hold range is inside native aggro range;
+                            // preparation only needs a safe point with line of sight.
+                            if(distance<Radius(member,33061)+1.5f
                                 || !driver->GetMap()->IsInLineOfSight(point.x,point.y,point.z+member->GetCollisionHeight(),
                                     krosh->GetPositionX(),krosh->GetPositionY(),krosh->GetPositionZ()+krosh->GetCollisionHeight(),true))
                             {valid=false;break;}
