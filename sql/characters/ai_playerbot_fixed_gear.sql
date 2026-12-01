@@ -7487,4 +7487,9 @@ SET mainhand.item_entry = 32236, mainhand.item_name = 'Rising Tide',
 WHERE mainhand.phase = 2 AND mainhand.class = 1 AND mainhand.tab = 1
   AND mainhand.slot = 15 AND mainhand.item_entry = 32248
   AND offhand.item_entry = 0;
+-- 2026-12-01: Protection warriors cannot equip the shaman relic installed above.
+UPDATE ai_playerbot_fixed_gear
+SET item_entry = 28772, item_name = 'Sunfury Bow of the Phoenix'
+WHERE phase = 1 AND class = 1 AND tab = 2 AND slot = 17
+  AND item_entry = 30023;
 COMMIT;
