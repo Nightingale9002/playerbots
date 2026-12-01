@@ -11243,7 +11243,7 @@ namespace ai
         // [2026-11-01 站长口径] **恢复萨**也走这套图腾子系统（HealCore 调 ShTickTotems）：
         //   不加新记账、不重写 ShTotemNeed，只多一档"按小队类型选图腾"的口径。
         bool resto = false;
-        bool restoMelee = false; // 本小队近战居多 ⇒ 优雅/大地之力；否则 空气之怒/石甲
+        bool restoPhysical = false; // 本小队物理输出（含猎人）足够 ⇒ 优雅/大地之力
         bool restoHealStream = false; // 水槽改用治疗之泉（默认法力之泉）
     };
 
@@ -11491,7 +11491,7 @@ namespace ai
             return nullptr;
         }
         // [2026-11-01 站长口径] **恢复萨的图腾组**（按小队类型，不按伤害类型）：
-        //   空气 法系 wrath of air / 近战 grace of air；火 totem of wrath（没有就 searing）；
+        //   空气 法系 wrath of air / 物理 grace of air；火 totem of wrath（没有就 searing）；
         //   水 mana spring / healing stream；大地 stoneskin / strength。
         //   ⚠ 火焰槽这里**不放火元素新星**：治疗者不该把 GCD 花在召唤物上。
         if (c.resto)
@@ -11499,13 +11499,13 @@ namespace ai
             switch (slot)
             {
                 case TOTEM_SLOT_EARTH:
-                    return c.restoMelee ? "strength of earth totem" : "stoneskin totem";
+                    return c.restoPhysical ? "strength of earth totem" : "stoneskin totem";
                 case TOTEM_SLOT_FIRE:
                     return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : "searing totem";
                 case TOTEM_SLOT_WATER:
                     return c.restoHealStream ? "healing stream totem" : "mana spring totem";
                 case TOTEM_SLOT_AIR:
-                    return c.restoMelee
+                    return c.restoPhysical
                         ? (ShHasTotem(ai, m, s, "grace of air totem") ? "grace of air totem" : "windfury totem")
                         : (ShHasTotem(ai, m, s, "wrath of air totem") ? "wrath of air totem" : "grace of air totem");
             }
@@ -11618,11 +11618,15 @@ namespace ai
     //   ⚠️ `IsMelee` 不是 static 成员（`IsTank`/`IsHeal` 才是），但实现里只读**参数**那个玩家
     //      （`player->GetPlayerbotAI()`），与 this 无关 ⇒ 借这只 bot 的 ai 当接收者即可；
     //      `inGroup=true` 才能走到"按策略判断"那一支（否则萨满会按职业表被当成远程）。
-    int ShMeleeInParty(PlayerbotAI* ai, Player* bot)
+    int ShTotemPartyCount(PlayerbotAI* ai, Player* bot, bool includeHunters)
     {
         if (!ai || !bot)
             return 0;
-        int n = ai->IsMelee(bot, true) ? 1 : 0;
+        auto benefits = [&](Player* member)
+        {
+            return ai->IsMelee(member, true) || (includeHunters && member->getClass() == CLASS_HUNTER);
+        };
+        int n = benefits(bot) ? 1 : 0;
         if (Group* group = bot->GetGroup())
         {
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -11630,11 +11634,16 @@ namespace ai
                 Player* member = ref->getSource();
                 if (!member || member == bot || !sServerFacade.IsAlive(member))
                     continue;
-                if (group->SameSubGroup(bot, member) && ai->IsMelee(member, true))
+                if (group->SameSubGroup(bot, member) && benefits(member))
                     ++n;
             }
         }
         return n;
+    }
+
+    int ShMeleeInParty(PlayerbotAI* ai, Player* bot)
+    {
+        return ShTotemPartyCount(ai, bot, false);
     }
 
     // 图腾舞只供增强萨：0=关 / 1=开 / -1(默认)=自动（Boss战或本小队近战 ≥ twist_melee_min）
@@ -11933,7 +11942,7 @@ namespace ai
         c.elemental = (m->spec == Spec::Elemental);
         c.enhance   = (m->spec == Spec::Enhancement);
         c.resto     = (m->spec == Spec::Restoration);
-        c.restoMelee = c.resto && ShMeleeInParty(ai, s.bot) >= int(TP(m, "totem_melee_min", 2.0));
+        c.restoPhysical = c.resto && ShTotemPartyCount(ai, s.bot, true) >= int(TP(m, "totem_melee_min", 2.0));
         c.restoHealStream = c.resto && TP(m, "totem_water_healing", 0.0) >= 1.0;
         c.preparing = true;
         c.inAoe     = false;
@@ -15554,8 +15563,8 @@ namespace ai
     //   口径来源：站长 2026-11-01 的"图腾必须自己记账"——复用 DPS 侧已经做通的
     //   `ShTotemNeed()` / `ShCastTotem()` / `ShTickTotems()`（`GetTotemGuid(slot)` 不可靠，
     //   见 KNOWN_ISSUES §10.53），这里**只做"按小队类型选哪一组"**这一件事。
-    //   · 空气：近战居多 → 风之优雅；法系居多 → 空气之怒（没学就优雅）；
-    //   · 大地：近战居多 → 大地之力；法系 → 石甲；
+    //   · 空气：物理输出（含猎人）足够 → 风之优雅；否则空气之怒（没学就优雅）；
+    //   · 大地：物理小队 → 大地之力；法系 → 石甲；
     //   · 火焰：愤怒图腾（没有就灼热）；水：法力之泉（`totem_water_healing=1` 才用治疗之泉）。
     // ==========================================================================
     static bool HealTickTotems(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -15566,10 +15575,10 @@ namespace ai
         // healer-only path would bypass the preparation window and spend GCDs early.
         if (!s.bot->IsInCombat() && !s.bot->GetVictim())
             return false;
-        // 近战人数 ≥ `totem_melee_min`(2) 就按"近战小队"配图腾，否则按"法系小队"。
+        // 近战与猎人人数合计 ≥ `totem_melee_min`(2) 就按物理小队配图腾。
         ShTotemCtx c;
         c.resto = true;
-        c.restoMelee = ShMeleeInParty(ai, s.bot) >= int(TP(m, "totem_melee_min", 2.0));
+        c.restoPhysical = ShTotemPartyCount(ai, s.bot, true) >= int(TP(m, "totem_melee_min", 2.0));
         c.restoHealStream = TP(m, "totem_water_healing", 0.0) >= 1.0;
         return ShTickTotems(ai, m, s, c, HealSafeNow());
     }
