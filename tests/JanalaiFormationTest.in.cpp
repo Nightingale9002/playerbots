@@ -10,13 +10,17 @@
 #include <string>
 #include <vector>
 #include "playerbot/EscapePathSafety.h"
+#include "playerbot/TargetRulePolicy.h"
 using uint8=std::uint8_t;using uint32=std::uint32_t;using ObjectGuid=std::uint64_t;
 constexpr float Pi=3.14159265358979323846f;
+constexpr float AOE_LEEWAY=2.0f;
+struct Position {float x=0,y=0,z=0;};
 enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
     CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,
     NPC_AKILZON=23574,NPC_NALORAKK=23576,NPC_JANALAI=23578,NPC_HALAZZI=23577,NPC_MALACRASS=24239,
     NPC_ZULJIN=23863,NPC_HATCHLING=23598,TYPE_JANALAI=2,IN_PROGRESS=1,DIST_CALC_NONE=0,
-    MAX_EFFECT_INDEX=3,SPELL_EFFECT_SCHOOL_DAMAGE=2,SPELL_EFFECT_APPLY_AURA=6,SPELL_AURA_PERIODIC_DAMAGE=3 };
+    MAX_EFFECT_INDEX=3,SPELL_EFFECT_SCHOOL_DAMAGE=2,SPELL_EFFECT_APPLY_AURA=6,SPELL_AURA_PERIODIC_DAMAGE=3,
+    EFFECT_INDEX_0=0,SPELL_AURA_MOD_DECREASE_SPEED=33,SPELLMOD_RADIUS=6,GAMEOBJECT_TYPE_TRAP=6 };
 struct Player;struct Creature;struct Group;struct PlayerbotAI;
 namespace G3D {struct Vector3 {float x=0,y=0,z=0;};}
 struct InstanceData {virtual ~InstanceData()=default;};
@@ -36,21 +40,33 @@ struct Unit {
     ObjectGuid GetObjectGuid()const{return guid;}Unit* GetVictim()const{return victim;}
     float GetPositionX()const{return x;}float GetPositionY()const{return y;}float GetPositionZ()const{return z;}
     float GetOrientation()const{return orientation;}float GetAngle(Unit const* u)const{return std::atan2(u->y-y,u->x-x);}
+    float GetAngle(float a,float b)const{return std::atan2(b-y,a-x);}void SetFacingTo(float a){orientation=a;}
+    int GetMaxNegativeAuraModifier(int)const{return 0;}char const* GetName()const{return "fixture";}
     bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}bool IsInCombat()const{return combat;}
     bool IsInMap(Unit const* u)const{return map==u->map;}Map* GetMap()const{return map;}
     uint32 GetMapId()const{return 568;}float GetCombatReach()const{return reach;}
+    uint32 GetInstanceId()const{return 1;}
     float GetCombinedCombatReach(Unit const* u,bool)const{return reach+u->reach;}
     float GetDistance(float a,float b,float c,int)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}
     float GetDistance(Unit const* u)const{return std::sqrt(GetDistance(u->x,u->y,u->z,0));}
+    bool IsWithinDistInMap(Unit const* u,float radius)const{return GetDistance(u)<=radius;}
 };
 struct Creature:Unit{};
 struct Player:Unit {
     Group* group=nullptr;uint32 cls=CLASS_PRIEST;int role=3;bool tank=false,los=true,casting=false;
     float groundOffset=0;
+    bool knowsTrap=false,trapReady=true,hasTrap=false,moving=false,walking=false;
+    float radiusMod=0;Position trapPosition;
     Group* GetGroup()const{return group;}uint32 getClass()const{return cls;}
     bool CanAttack(Unit*)const{return true;}bool IsWithinLOS(float,float,float)const{return los;}
     void UpdateGroundPositionZ(float,float,float& v)const{v+=groundOffset;}
     bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}
+    bool HasSpell(uint32)const{return knowsTrap;}bool GetGameObject(uint32)const{return hasTrap;}
+    template<class T>bool IsSpellReady(T const&)const{return trapReady;}
+    bool IsMoving()const{return moving;}bool IsWalking()const{return walking;}
+    void ApplySpellMod(uint32,int,float& radius,bool)const{radius+=radiusMod;}
+    void GetFirstCollisionPosition(Position& p,float distance,float angle)const
+    {p={x+distance*std::cos(angle),y+distance*std::sin(angle),z};}
 };
 struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;
     Player* getSource(){return player;}GroupReference* next(){return following;}};
@@ -66,19 +82,42 @@ struct instance_zulaman:InstanceData {
 struct SpellTargetPosition {uint32 target_mapId=568;float target_X=-34.316f,target_Y=1149.64f,target_Z=19.155f;};
 struct SpellMgr {SpellTargetPosition point;bool present=true;
     SpellTargetPosition const* GetSpellTargetPosition(uint32)const{return present?&point:nullptr;}}sSpellMgr;
-struct SpellEntry {uint32 Id=43114,Effect[3]={6,0,0},EffectApplyAuraName[3]={3,0,0},EffectRadiusIndex[3]={15,0,0};};
+struct SpellEntry {uint32 Id=43114,Effect[3]={6,0,0},EffectApplyAuraName[3]={3,0,0},EffectRadiusIndex[3]={15,0,0},EffectMiscValue[3]={1,0,0};};
 struct SpellStore {SpellEntry row;bool present=true;
-    template<class T>SpellEntry const* LookupEntry(uint32 id)const{return present&&id==row.Id?&row:nullptr;}}sSpellTemplate;
+    SpellEntry trap,aura;
+    SpellStore(){trap.Id=13809;trap.EffectRadiusIndex[0]=7;aura.Id=13810;aura.EffectRadiusIndex[0]=13;}
+    template<class T>SpellEntry const* LookupEntry(uint32 id)const
+    {return !present?nullptr:id==row.Id?&row:id==13809?&trap:id==13810?&aura:nullptr;}}sSpellTemplate;
 struct SpellRadiusEntry {float radius=3;};
 struct RadiusStore {SpellRadiusEntry row;bool present=true;
-    SpellRadiusEntry const* LookupEntry(uint32 id)const{return present&&id==15?&row:nullptr;}}sSpellRadiusStore;
+    SpellRadiusEntry front{2},slow{10};
+    SpellRadiusEntry const* LookupEntry(uint32 id)const
+    {return !present?nullptr:id==15?&row:id==7?&front:id==13?&slow:nullptr;}}sSpellRadiusStore;
 float GetSpellRadius(SpellRadiusEntry const* r){return r->radius;}
+struct GameObjectInfo {uint32 type=GAMEOBJECT_TYPE_TRAP;struct {uint32 diameter=10,spellId=13810;}trap;
+    uint32 GetLockId()const{return 0;}}trapInfo;
+struct ObjectMgr {static GameObjectInfo const* GetGameObjectInfo(uint32){return &trapInfo;}};
+struct Log {template<class...T>void outDebug(char const*,T...){}template<class...T>void outError(char const*,T...){} }sLog;
+struct WorldTimer {static uint32 getMSTime(){return 0;}};
 struct PlayerbotAI {Player* bot=nullptr;bool resurrecting=false;
     Player* GetBot()const{return bot;}bool IsResurrectingPartyMember()const{return resurrecting;}
-    static bool IsTank(Player* p){return p->tank;}};
+    static bool IsTank(Player* p){return p->tank;}static bool PullAdmissionTraceEnabled(){return false;}
+    bool CanCastSpell(uint32,Player*,int)const{return true;}
+    bool CastSpell(uint32,Player*){float distance=2+bot->radiusMod+(bot->moving&&!bot->walking?AOE_LEEWAY:0);
+        bot->GetFirstCollisionPosition(bot->trapPosition,distance,bot->orientation);bot->hasTrap=true;bot->trapReady=false;return true;}};
 namespace ai::dpsfsm {bool emergency=false;bool HasPendingEmergencyHeal(PlayerbotAI*){return emergency;}}
+namespace ai {struct PossibleAttackTargetsValue {
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return targetpolicy::IgnoreMode::None;}};}
 namespace ai::janalai {constexpr uint32 HatcherRight=23818,HatcherLeft=24504;
 // @TACTICS@
+constexpr uint32 FrostTrapSpell=13809;constexpr unsigned MinSlowTargets=2;
+// @SLOWS@
+}
+namespace ai::dpsfsm {
+struct BotMem {uint32 janalaiAoeInstance=0,janalaiAoeWave=0;std::set<ObjectGuid> janalaiAoeEntered;};
+std::map<uint32,BotMem> memories;BotMem* Mem(uint32 guid){return &memories[guid];}
+double TP(BotMem*,char const*,double fallback){return fallback;}
+// @DAMAGE@
 }
 namespace partypos {
 enum {ROLE_TANK=1,ROLE_MELEE=2,ROLE_RANGED=3,ROLE_HEALER=4};
@@ -107,6 +146,7 @@ struct Fixture {
     Fixture(std::array<uint32,10> classes={CLASS_WARRIOR,CLASS_PALADIN,CLASS_HUNTER,CLASS_MAGE,CLASS_WARLOCK,
         CLASS_ROGUE,CLASS_PRIEST,CLASS_PRIEST,CLASS_SHAMAN,CLASS_SHAMAN}) {
         sSpellMgr={};sSpellTemplate={};sSpellRadiusStore={};partypos::hazardSafe=true;ai::dpsfsm::emergency=false;
+        ai::dpsfsm::memories.clear();
         map.instance=&instance;group.first=&refs[0];
         for(size_t i=0;i<players.size();++i){auto& p=players[i];p.map=&map;p.group=&group;p.guid=i+1;p.cls=classes[i];
             p.tank=i<2;p.role=p.cls==CLASS_ROGUE?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
@@ -149,14 +189,14 @@ int main(){
         {1,2,3,8,9,4,5,5,7,7},{1,2,3,8,8,9,9,5,5,7},
         {1,2,8,9,4,4,5,5,7,7},{1,2,3,3,8,9,5,5,7,4}};
     for(size_t r=0;r<rosters.size();++r){Fixture f(rosters[r]);auto start=formation(f,"roster"+std::to_string(r)+" south");
-        check("main tank reserves west",near(angle(start[0]),180));
+        check("main tank keeps rotated west seat",near(angle(start[0]),197.52053f));
         auto before=start;f.boss.x+=12;f.boss.y-=7;f.boss.orientation=2;f.boss.victim=&f.players[1];
         auto moved=formation(f,"roster"+std::to_string(r)+" moved boss");
         for(size_t i=0;i<moved.size();++i)check("boss position and victim cannot move slot",near(before[i].x,moved[i].x)&&near(before[i].y,moved[i].y));
         f.boss.x=sSpellMgr.point.target_X;f.boss.y=sSpellMgr.point.target_Y;
         f.firstClear();check("first clear changes formation before native summon",j::SecondFormation(&f.players[0])&&f.instance.waves==1);
         auto clear=formation(f,"roster"+std::to_string(r)+" first clear");
-        check("collector recovery retains north ray",near(angle(clear[1]),108));
+        check("collector recovery retains north ray",near(angle(clear[1]),87.54f,.01f));
         check("collector recovery enters boss melee reach",std::hypot(clear[1].x-sSpellMgr.point.target_X,
             clear[1].y-sSpellMgr.point.target_Y)<f.players[1].GetCombinedCombatReach(&f.boss,true));
         float x=0,y=0,z=0;j::PickupPoint(&f.players[1],x,y,z);
@@ -165,9 +205,9 @@ int main(){
         j::PickupPoint(&f.players[1],x,y,z);check("native second pickup north",y>sSpellMgr.point.target_Y);
     }
     {Fixture f;f.firstClear(true);auto slots=formation(f,"first clear live hatcher");
-     check("living hatcher keeps collector on native receiving ray",near(angle(slots[1]),252));
+     check("living hatcher keeps collector on native receiving ray",near(angle(slots[1]),271.648f,.01f));
      f.hatcher.combat=false;slots=formation(f,"first clear moving noncombat hatcher");
-     check("moving noncombat hatcher still prevents collector recovery",!j::CollectorRecovering(&f.players[1])&&near(angle(slots[1]),252));
+     check("moving noncombat hatcher still prevents collector recovery",!j::CollectorRecovering(&f.players[1])&&near(angle(slots[1]),271.648f,.01f));
      f.hatcher.world=false;check("hatcher absent from world permits recovery",j::CollectorRecovering(&f.players[1]));}
     {Fixture f;f.instance.south=20;f.add.y=sSpellMgr.point.target_Y-40;
      f.players[6].y=sSpellMgr.point.target_Y+20;
@@ -181,21 +221,69 @@ int main(){
          std::to_string(member.guid),j::SecondFormation(&member));
      check("shared clearance cannot increment native hatcher waves",f.instance.waves==1);}
     {Fixture f;partypos::Slot hunter,collector;check("hunter slot independent trap cooldown",f.slot(2,hunter));f.slot(1,collector);
-     check("collector hunter keep distinct south rays",near(angle(collector),252)&&near(angle(hunter),282.5f));
-     f.firstClear();check("hunter moves before native second wave",f.slot(2,hunter)&&near(angle(hunter),77.5f));}
+     check("collector hunter keep distinct south rays",near(angleGap(angle(collector),angle(hunter)),30.5f));
+     f.firstClear();check("hunter moves before native second wave",f.slot(2,hunter)&&near(angle(hunter),57.04f,.01f));}
     for(bool north:{false,true}){Fixture f;f.instance.waves=north?2:1;partypos::Slot collector;
      check("collector receives at active entrance",f.slot(1,collector));
      Creature const& wall=f.walls[north?2:0];
      float const clearance=std::hypot(collector.x-wall.x,collector.y-wall.y)
          -sSpellRadiusStore.row.radius-f.players[1].reach;
-     check("collector about five yards clear of firewall",clearance>=4.5f&&clearance<=6.75f);
+     check("collector five yards clear of firewall",near(clearance,5.0f));
+     auto const& south=f.walls[0];auto const& northWall=f.walls[2];
+     float const cross=(collector.x-south.x)*(northWall.y-south.y)-(collector.y-south.y)*(northWall.x-south.x);
+     check("collector lies on the two firewall sources line",std::abs(cross)/std::hypot(northWall.x-south.x,northWall.y-south.y)<.001f);
      check("collector stays on inner side of firewall",north?collector.y<wall.y:collector.y>wall.y);
      // Native hatcher waypoints identify the egg-side entrance's travel lane.
      float const laneX=north?-35.6575f:-35.2489f;
      check("entrance lane crosses consecration",std::abs(collector.x-laneX)<8.0f);
      partypos::Slot hunter;check("hunter receives at active entrance",f.slot(2,hunter));
-     check("hunter stays beside the active entrance",std::abs(hunter.y-collector.y)<3.0f);
-     check("entrance lane inside trap slow radius",std::abs(hunter.x-laneX)<10.0f);}
+     check("hunter keeps a separate breath ray",near(angleGap(angle(hunter),angle(collector)),30.5f));}
+    // Preplacement deliberately visits the empty receiving lane, then leaves as
+    // soon as the native trap exists. Check the real dispatcher and trap body.
+    for(bool north:{false,true})for(bool moving:{false,true}){
+     Fixture f;f.add.alive=false;f.instance.waves=north?2:1;
+     auto& hunter=f.players[2];hunter.knowsTrap=true;hunter.moving=moving;
+     partypos::Slot seat;check("ready hunter approaches trap lane",f.slot(2,seat));
+     hunter.x=seat.x;hunter.y=seat.y;hunter.z=seat.z;
+     PlayerbotAI control;control.bot=&hunter;
+     check("preplaced frost trap cast",j::TryFrostTrap(&control,&hunter,{}));
+     float px,py,pz;j::ReceivingPoint(&hunter,north,px,py,pz);
+     auto const& trap=hunter.trapPosition;
+     check("preplaced trap triggers at collecting point",std::hypot(trap.x-px,trap.y-py)<5);
+     float const laneX=north?-35.6575f:-35.2489f;
+     check("preplaced trap covers entrance travel lane",std::abs(trap.x-laneX)<5);
+     check("native trap follows actual facing",near(std::hypot(trap.x-hunter.x,trap.y-hunter.y),moving?4:2));
+     partypos::Slot dispersed;check("placed trap sends hunter back to spread seat",f.slot(2,dispersed)
+        && std::hypot(dispersed.x-seat.x,dispersed.y-seat.y)>5);
+     check("placed hunter returns thirty degrees clear",near(angleGap(angle(dispersed),north?87.54f:271.648f),30.5f,.01f));
+    }
+    {
+     Fixture f;auto& hunter=f.players[2];hunter.knowsTrap=true;
+     partypos::Slot seat;f.slot(2,seat);
+     check("live hatchling prevents preplacement journey",!j::NeedsFrostTrapPlacement(&hunter)
+        && near(angle(seat),302.148f,.01f));
+    }
+    {
+     Fixture f;auto& collector=f.players[1];float px,py,pz;j::PickupPoint(&collector,px,py,pz);
+     collector.x=px;collector.y=py;collector.z=pz;f.add.alive=false;
+     std::array<Creature,15> adds;
+     for(unsigned i=0;i<adds.size();++i){adds[i].entry=NPC_HATCHLING;adds[i].guid=400+i;adds[i].map=&f.map;
+        adds[i].x=px;adds[i].y=py;adds[i].z=pz;if(i<10)f.map.store.creatures[400+i]=&adds[i];}
+     auto& mage=f.players[3];auto& warlock=f.players[4];
+     check("mage can area damage at ten entries",ai::dpsfsm::JanalaiAoeReady(&mage));
+     check("mage cannot unlock warlock at ten",!ai::dpsfsm::JanalaiAoeReady(&warlock));
+     check("collector keeps immediate consecration",ai::dpsfsm::JanalaiAoeReady(&collector));
+     for(unsigned i=10;i<14;++i)f.map.store.creatures[400+i]=&adds[i];
+     check("warlock still waits at fourteen",!ai::dpsfsm::JanalaiAoeReady(&warlock));
+     f.map.store.creatures[414]=&adds[14];
+     check("warlock starts at fifteen",ai::dpsfsm::JanalaiAoeReady(&warlock));
+     for(auto& add:adds)add.alive=false;
+     check("deaths cannot reclose an opened warlock wave",ai::dpsfsm::JanalaiAoeReady(&warlock));
+     f.instance.waves=2;
+     check("next wave resets warlock collection",!ai::dpsfsm::JanalaiAoeReady(&warlock));
+     f.instance.state=0;
+     check("other encounters retain aoe timing",ai::dpsfsm::JanalaiAoeReady(&warlock));
+    }
     {Fixture f;auto& caster=f.players[3];partypos::Slot seat;f.slot(3,seat);caster.casting=true;
      check("unarrived caster may interrupt",p::ZulAmanMayInterrupt(&caster,f.fight()));
      caster.x=seat.x;caster.y=seat.y;caster.z=seat.z;

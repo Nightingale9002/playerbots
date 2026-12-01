@@ -23,7 +23,8 @@ def main():
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     source_dir = args.source_dir or module / 'playerbot'
-    paths = {name: source_dir / (name + '.h') for name in ('JanalaiTactics', 'EncounterPositioning')}
+    paths = {name: source_dir / (name + '.h') for name in ('JanalaiTactics', 'JanalaiSlows', 'EncounterPositioning')}
+    paths['DpsFsm'] = source_dir / 'strategy' / 'DpsFsm.cpp'
     sources = {name: path.read_text(encoding='utf-8-sig') for name, path in paths.items()}
     definitions = {}
 
@@ -40,8 +41,11 @@ def main():
         ('    inline bool EntryPoint(', False),
         ('    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {', False),
         ('    inline bool SecondFormation(', False),
+        ('    inline bool ReceivingPoint(', False),
+        ('    inline float FormationAngle(', False),
         ('    inline bool PickupPoint(', False),
         ('    inline bool HunterPoint(', False),
+        ('    inline bool HunterTrapPoint(', False),
         ('    struct ArenaBounds', True),
         ('    inline std::vector<Creature*> Firewalls(', False),
         ('    inline float FirewallRadius(', False),
@@ -65,6 +69,10 @@ def main():
     ))
     replacements = {
         '// @TACTICS@': tactics,
+        '// @SLOWS@': '\n\n'.join(body('JanalaiSlows', marker) for marker in (
+            '    inline bool NeedsFrostTrapPlacement(', '    inline unsigned CountUnslowed(',
+            '    inline bool TryFrostTrap(')),
+        '// @DAMAGE@': body('DpsFsm', '    static bool JanalaiAoeReady('),
         '// @FIGHT@': body('EncounterPositioning', '            struct ZulAmanFight', True),
         '// @POSITIONING@': positioning,
         '// @CAST@': body('EncounterPositioning', '        inline bool SlotMayInterruptCast('),

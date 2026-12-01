@@ -21,9 +21,8 @@ namespace ai::janalai
     constexpr uint32 FrostTrapSpell = 13809;
     constexpr unsigned MinSlowTargets = 2;
 
-    inline bool NeedsFrostTrapPlacement(PlayerbotAI* ai)
+    inline bool NeedsFrostTrapPlacement(Player* bot)
     {
-        Player* bot = ai->GetBot();
         auto* instance = ActiveInstance(bot);
         if (!instance || bot->getClass() != CLASS_HUNTER
             || (instance->GetJanalaiHatchedEggs(false) == 20 && instance->GetJanalaiHatchedEggs(true) == 20))
@@ -103,21 +102,26 @@ namespace ai::janalai
         if (triggerRadius <= 0.0f || slowRadius <= 0.0f)
             return false;
 
-        bool const preplace = hatchlings.empty() && NeedsFrostTrapPlacement(ai);
+        bool const preplace = hatchlings.empty() && NeedsFrostTrapPlacement(bot);
         float pickupX, pickupY, pickupZ;
         if (preplace)
         {
-            if (!HunterPoint(bot, pickupX, pickupY, pickupZ)
+            if (!HunterTrapPoint(bot, pickupX, pickupY, pickupZ)
                 || bot->GetDistance(pickupX, pickupY, pickupZ, DIST_CALC_NONE) > 1.5f * 1.5f)
                 return false;
             // Face the planned receiving side even while the native hatcher
             // counter still belongs to the cleared first wave.
-            pickupX -= 10.405661f;
-            pickupY += SecondFormation(bot) ? 2.306880f : -2.306880f;
+            if (!ReceivingPoint(bot, SecondFormation(bot), pickupX, pickupY, pickupZ)) return false;
             bot->SetFacingTo(bot->GetAngle(pickupX, pickupY));
         }
-        float x, y, z;
-        bot->GetClosePoint(x, y, z, DEFAULT_WORLD_OBJECT_SIZE);
+        // Spell 13809 uses TARGET_LOCATION_CASTER_FRONT, not GetClosePoint's
+        // bounding-radius fallback. Match the native destination and collision.
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
+        bot->ApplySpellMod(FrostTrapSpell, SPELLMOD_RADIUS, radius, false);
+        if (bot->IsMoving() && !bot->IsWalking()) radius += AOE_LEEWAY;
+        Position destination;
+        bot->GetFirstCollisionPosition(destination, radius, bot->GetOrientation());
+        float const x = destination.x, y = destination.y, z = destination.z;
         unsigned const count = CountUnslowed(hatchlings, x, y, z, slowRadius);
         if (!preplace && count < MinSlowTargets)
             return false;

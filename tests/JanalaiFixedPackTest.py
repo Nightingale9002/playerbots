@@ -39,6 +39,8 @@ def main():
         '    inline bool OnPlatform(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline bool SecondFormation(',
+        '    inline bool ReceivingPoint(',
+        '    inline float FormationAngle(',
         '    inline bool PickupPoint(',
         '    inline bool IsPackCaster(',
         '    inline bool AtPickupPoint(',

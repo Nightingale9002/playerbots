@@ -232,7 +232,7 @@ struct Fixture
         for (Creature* creature : {&boss,&add,&add2,&stray,&stray2}) creature->map=&map;
         for (Creature* creature : {&add,&add2,&stray,&stray2})
         { creature->entry=NPC_HATCHLING; creature->threat.values[&collector]=1; }
-        add.x=-42.489357f; add2.x=-36.489357f; add.y=add2.y=80.027813f; stray.y=stray2.y=50;
+        add.x=-35.501402f; add2.x=-29.501402f; add.y=add2.y=82.669667f; stray.y=stray2.y=50;
         map.store.creatures={{add.guid,&add},{add2.guid,&add2},{stray.guid,&stray},{stray2.guid,&stray2}};
         ai::janalai::fixtureTanks={&mainTank,&collector};
         ai::dpsfsm::areaAllowed=true; ai::dpsfsm::areaCalls=0;
@@ -255,7 +255,8 @@ std::vector<std::string> failures;
 void check(std::string const& name, bool value)
 { ++checks; if (!value) { failures.push_back(name); std::cerr << "FAIL: " << name << '\n'; } }
 bool near(float lhs, float rhs) { return std::abs(lhs-rhs)<0.001f; }
-constexpr float pickupX=-39.489357f,pickupSouthY=80.027813f,pickupNorthY=119.972187f;
+constexpr float pickupSouthX=-32.501402f,pickupNorthX=-32.200798f;
+constexpr float pickupSouthY=82.669667f,pickupNorthY=118.590333f;
 bool onRay(partypos::Slot const& slot,float degrees)
 {
     float const angle=std::atan2(slot.y-100.0f,slot.x+33.0f)*180.0f/float(M_PI);
@@ -268,7 +269,7 @@ int main()
     namespace p=ai::encounter::detail;
     {
         Fixture f; float x,y,z;
-        check("first_summon_south",j::PickupPoint(&f.caster,x,y,z) && near(x,pickupX) && near(y,pickupSouthY));
+        check("first_summon_south",j::PickupPoint(&f.caster,x,y,z) && near(x,pickupSouthX) && near(y,pickupSouthY));
         f.instance.southEggs=f.instance.northEggs=20;
         check("egg_count_cannot_advance_native_pickup",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupSouthY) && f.instance.waves==1);
         check("living_first_wave_keeps_first_formation",!j::SecondFormation(&f.caster));
@@ -276,7 +277,7 @@ int main()
         check("first_clear_advances_formation_only",j::SecondFormation(&f.caster) && f.instance.waves==1 &&
             j::PickupPoint(&f.caster,x,y,z) && near(y,pickupSouthY));
         f.instance.waves=2; f.instance.northEggs=19;
-        check("second_summon_north",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupNorthY));
+        check("second_summon_north",j::PickupPoint(&f.caster,x,y,z) && near(x,pickupNorthX) && near(y,pickupNorthY));
         f.instance.northEggs=20;
         check("native_second_wave_keeps_north",j::PickupPoint(&f.caster,x,y,z) && near(y,pickupNorthY));
         f.map.store.creatures.clear();
@@ -289,7 +290,7 @@ int main()
         check("mage_pack_caster",j::IsPackCaster(&f.caster));
         check("warlock_pack_caster",j::IsPackCaster(&f.warlock));
         check("paladin_not_pack_caster",!j::IsPackCaster(&f.collector));
-        f.add.x=pickupX; f.add.y=pickupSouthY+8;
+        f.add.x=pickupSouthX; f.add.y=pickupSouthY+8;
         check("pickup_radius_boundary",j::AtPickupPoint(&f.caster,&f.add,8));
         f.add.y=pickupSouthY+8.1f;
         check("pickup_radius_outside",!j::AtPickupPoint(&f.caster,&f.add,8));
@@ -339,12 +340,12 @@ int main()
     {
         Fixture f;
         check("blizzard_cast_at_fixed_pickup",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
-            near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY) && near(f.ai.castZ,10));
+            near(f.ai.castX,pickupSouthX) && near(f.ai.castY,pickupSouthY) && near(f.ai.castZ,10));
         check("blizzard_native_damage_gate_used",ai::dpsfsm::areaCalls==1);
         check("blizzard_success_recorded",PlayerbotAI::records==1);
         f.collector.x=-25; f.collector.y=80;
         check("moving_collector_does_not_move_blizzard",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
-            near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY));
+            near(f.ai.castX,pickupSouthX) && near(f.ai.castY,pickupSouthY));
         f.add.y=f.add2.y=50;
         unsigned before=f.ai.casts;
         check("dense_detached_pack_not_followed",!j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) && f.ai.casts==before);
@@ -370,7 +371,7 @@ int main()
         Fixture f; f.blizzardRanks(); f.ai.nativeRejected={27085};
         check("native_rejected_high_rank_uses_next_learned_rank",j::TryImprovedBlizzard(&f.ai,&f.caster,f.adds()) &&
             f.ai.castSpell==10187 && f.ai.checkedRanks==std::vector<uint32>({27085,10187}));
-        check("downrank_keeps_fixed_center_and_area_gate",near(f.ai.castX,pickupX) && near(f.ai.castY,pickupSouthY) &&
+        check("downrank_keeps_fixed_center_and_area_gate",near(f.ai.castX,pickupSouthX) && near(f.ai.castY,pickupSouthY) &&
             near(f.ai.castZ,10) && ai::dpsfsm::areaCalls==1 && PlayerbotAI::records==1);
     }
     {
@@ -406,13 +407,13 @@ int main()
     }
     {
         Fixture f; partypos::Slot mage,warlock,moved;
-        check("mage_fixed_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,mage) && onRay(mage,216));
-        check("warlock_fixed_casting_ray",p::JanalaiPickupSlot(&f.warlock,&f.boss,warlock) && onRay(warlock,324));
+        check("mage_fixed_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,mage) && onRay(mage,233.520529f));
+        check("warlock_fixed_casting_ray",p::JanalaiPickupSlot(&f.warlock,&f.boss,warlock) && onRay(warlock,341.520529f));
         f.collector.x=-25; f.collector.y=80; f.add.victim=&f.caster; f.add.x=mage.x; f.add.y=mage.y;
         check("tank_and_pursuer_cannot_move_casting_seat",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) &&
             near(moved.x,mage.x) && near(moved.y,mage.y));
         f.instance.waves=2;
-        check("second_wave_northern_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) && onRay(moved,36));
+        check("second_wave_northern_casting_ray",p::JanalaiPickupSlot(&f.caster,&f.boss,moved) && onRay(moved,17.520529f));
         partypos::hazardSafe=false;
         check("hazard_blocks_fixed_seat",!p::JanalaiPickupSlot(&f.caster,&f.boss,moved));
         partypos::hazardSafe=true; f.caster.los=false;

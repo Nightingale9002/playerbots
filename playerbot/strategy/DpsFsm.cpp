@@ -3112,6 +3112,10 @@ namespace
         // Count each hatchling once on entering the collector's Consecration
         // range. Deaths, later movement and temporary aggro loss cannot reclose it.
         float const radius = float(TP(m, "pal_cons_radius", 8.0));
+        // Seed's burst waits for more of the wave than the other damage AOE.
+        // Compare per caller: another class reaching ten cannot unlock a warlock.
+        uint32 const required = uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count",
+            bot->getClass() == CLASS_WARLOCK ? 15.0 : 10.0)));
         for (Creature* add : janalai::Hatchlings(bot))
             if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
                 && collector->IsWithinDistInMap(add, radius)
@@ -3120,10 +3124,9 @@ namespace
                 sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
                     WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
                     add->GetGUIDLow(), uint32(m->janalaiAoeEntered.size()),
-                    uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0))));
+                    required);
         // The collector keeps casting from the first add; only damage AOE waits.
-        return PlayerbotAI::IsTank(bot) || m->janalaiAoeEntered.size()
-            >= uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count", 10.0)));
+        return PlayerbotAI::IsTank(bot) || m->janalaiAoeEntered.size() >= required;
     }
 
     static bool JanalaiDamageReady(Player* bot, Unit* target)

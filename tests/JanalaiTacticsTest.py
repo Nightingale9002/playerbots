@@ -28,8 +28,9 @@ enum { CLASS_WARRIOR=1, CLASS_PALADIN=2, CLASS_HUNTER=3, CLASS_ROGUE=4,
        CLASS_PRIEST=5, CLASS_SHAMAN=7, CLASS_MAGE=8, CLASS_WARLOCK=9, CLASS_DRUID=11,
        NPC_JANALAI=23578, NPC_HATCHLING=23598, CURRENT_GENERIC_SPELL,
        SPELL_EFFECT_SCHOOL_DAMAGE=2, DIST_CALC_NONE, EFFECT_INDEX_0=0,
-       GAMEOBJECT_TYPE_TRAP=6, SPELL_AURA_MOD_DECREASE_SPEED=33, POWER_MANA=0 };
-constexpr float DEFAULT_WORLD_OBJECT_SIZE=0.388999998569489f;
+       GAMEOBJECT_TYPE_TRAP=6, SPELL_AURA_MOD_DECREASE_SPEED=33, POWER_MANA=0, SPELLMOD_RADIUS=0 };
+constexpr float AOE_LEEWAY=2.0f;
+struct Position { float x=0,y=0,z=0; };
 enum class BotState { BOT_STATE_COMBAT };
 struct PlayerbotAI;
 struct Creature;
@@ -108,11 +109,15 @@ struct Player : Unit
     bool HasSpell(uint32)const{return known;}
     bool IsSpellReady(SpellEntry const&)const{return ready;}
     void* GetGameObject(uint32)const{return gameObject?(void*)this:nullptr;}
-    float facing=0,boundingRadius=0.389f;
+    float facing=0;
+    bool moving=false,walking=false;
     float GetAngle(float px,float py)const{return std::atan2(py-y,px-x);}
+    float GetOrientation()const{return facing;}
     void SetFacingTo(float angle){facing=angle;}
-    void GetClosePoint(float& px,float& py,float& pz,float objectRadius)const
-    {px=x+(boundingRadius+objectRadius)*std::cos(facing);py=y+(boundingRadius+objectRadius)*std::sin(facing);pz=z;}
+    bool IsMoving()const{return moving;} bool IsWalking()const{return walking;}
+    void ApplySpellMod(uint32,uint32,float&,bool)const{}
+    void GetFirstCollisionPosition(Position& out,float distance,float angle)const
+    {out={x+distance*std::cos(angle),y+distance*std::sin(angle),z};}
     uint32 GetPower(int)const{return 100;}
 };
 struct Context
@@ -143,12 +148,12 @@ struct PlayerbotAI
 template<class T> void AiSetValue(Context* context,char const*,T value){context->value=value;}
 struct Logger {template<class... T> void outDebug(char const*,T...)const{}
     template<class... T>void outError(char const*,T...)const{}} sLog;
-struct RadiusStore{float radius=5;float const* LookupEntry(uint32)const{return &radius;}} sSpellRadiusStore;
+struct RadiusStore{float radius=5,trapFront=2;float const* LookupEntry(uint32 index)const{return index==7?&trapFront:&radius;}} sSpellRadiusStore;
 float GetSpellRadius(float const* radius){return radius?*radius:0;}
 struct SpellStore
 {
     SpellEntry seed,trap;
-    SpellStore(){seed.Id=27285;trap.Id=13809;}
+    SpellStore(){seed.Id=27285;trap.Id=13809;trap.EffectRadiusIndex[0]=7;}
     bool missing=false;
     template<class T> T const* LookupEntry(uint32 id)const
     {return missing?nullptr:(id==13809?&trap:&seed);}
@@ -369,7 +374,7 @@ void productionEntryCases()
 {
     {Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();partypos::Slot slot;
      expect(!ProductionFsmActions(&f.control),"remote preplacement leaves FSM free to move");
-     float hx,hy,hz;janalai::HunterPoint(&f.bot,hx,hy,hz);
+     float hx,hy,hz;janalai::HunterTrapPoint(&f.bot,hx,hy,hz);
      expect(ProductionJanalaiSlot(&f.bot,&f.a,slot)&&slot.x==hx&&slot.y==hy&&slot.z==hz,
          "actual positioning branch routes ready trap to receiving point");
      f.bot.x=slot.x;f.bot.y=slot.y;f.bot.z=slot.z;
@@ -400,21 +405,21 @@ int main()
      expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&!f.bot.victim,"remote-only collector stays parked");
      janalai::tauntOk=false;expect(janalai::TryPickup(&f.control,&instance,janalai::hatchlings)&&f.control.lastCast==&f.b,"shield fallback keeps pickup remote");}
     {Fixture f;janalai::hatchlings.clear();float x,y,z;expect(janalai::Center(&f.bot,x,y,z)&&x==-34&&y==1150&&z==19,"center follows native spell position");
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-19.972187f))<0.001f,"first receiving side south");
-     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-19.972187f))<0.001f,"twenty first-wave eggs cannot open northern side");
-     instance.waves=1;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-19.972187f))<0.001f,"first native summon holds southern receiving point");
-     instance.waves=2;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+19.972187f))<0.001f,"second native summon opens northern receiving point");
-     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+19.972187f))<0.001f,"completed wave keeps the northern receiving point");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-17.330333f))<0.001f,"first receiving side south");
+     instance.right=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-17.330333f))<0.001f,"twenty first-wave eggs cannot open northern side");
+     instance.waves=1;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-17.330333f))<0.001f,"first native summon holds southern receiving point");
+     instance.waves=2;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+18.590333f))<0.001f,"second native summon opens northern receiving point");
+     instance.left=20;expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+18.590333f))<0.001f,"completed wave keeps the northern receiving point");
      sSpellMgr.position.target_mapId=532;expect(!janalai::Center(&f.bot,x,y,z),"native center map validation");}
     {Fixture f;float x,y,z;instance.right=20;instance.waves=1;f.a.y=1140;f.b.y=1160;f.c.y=1160;
      janalai::hatchlings={&f.a,&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-19.972187f))<0.001f,"first wave holds south despite more northern live adds");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-17.330333f))<0.001f,"first wave holds south despite more northern live adds");
      janalai::hatchlings={&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-19.972187f))<0.001f,"clearing first wave cannot open north before second summon");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f-17.330333f))<0.001f,"clearing first wave cannot open north before second summon");
      instance.waves=2;instance.left=20;janalai::hatchlings={&f.a,&f.b,&f.c};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+19.972187f))<0.001f,"second wave keeps northern point until living adds clear");
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+18.590333f))<0.001f,"second wave keeps northern point until living adds clear");
      janalai::hatchlings={&f.a,&f.b};
-     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+19.972187f))<0.001f,"living side counts do not change second-wave receiving point");}
+     expect(janalai::PickupPoint(&f.bot,x,y,z)&&std::abs(y-(1150.0f+18.590333f))<0.001f,"living side counts do not change second-wave receiving point");}
     {Fixture f;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"collector-held damage target admitted");
      f.a.victim=&f.main;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"short aggro loss preserves positive collector threat admission");
      f.a.threat=0;expect(!janalai::DamageTargetCollected(&f.bot,&f.a),"main tank cannot stand in for missing collector threat");
@@ -423,23 +428,25 @@ int main()
      f.bot.tank=false;f.a.entry=23818;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"hatcher targeting unchanged");
      f.a.entry=NPC_HATCHLING;f.bot.map=532;expect(janalai::DamageTargetCollected(&f.bot,&f.a),"other encounters unchanged");}
     {Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();
-     expect(janalai::NeedsFrostTrapPlacement(&f.control),"safe preplacement planned with no hatchlings");
+     expect(janalai::NeedsFrostTrapPlacement(&f.bot),"safe preplacement planned with no hatchlings");
      expect(!janalai::TryAreaSlow(&f.control,janalai::hatchlings),"do not preplace at remote seat");
-     janalai::HunterPoint(&f.bot,f.bot.x,f.bot.y,f.bot.z);
+     janalai::HunterTrapPoint(&f.bot,f.bot.x,f.bot.y,f.bot.z);
      expect(janalai::TryAreaSlow(&f.control,janalai::hatchlings)&&f.control.lastSpell==13809,"preplace native trap at receiving point");
-     f.bot.gameObject=true;expect(!janalai::NeedsFrostTrapPlacement(&f.control),"existing own trap avoids duplicate journey");
+     f.bot.gameObject=true;expect(!janalai::NeedsFrostTrapPlacement(&f.bot),"existing own trap avoids duplicate journey");
      f.bot.gameObject=false;janalai::hatchlings={&f.a};
-     expect(!janalai::NeedsFrostTrapPlacement(&f.control),"living hatchling forbids approach for preplacement");
+     expect(!janalai::NeedsFrostTrapPlacement(&f.bot),"living hatchling forbids approach for preplacement");
      f.a.x=f.bot.x;f.a.y=f.bot.y;f.a.z=f.bot.z;f.b=f.a;f.b.guid=20;janalai::hatchlings={&f.a,&f.b};
      expect(janalai::TryAreaSlow(&f.control,janalai::hatchlings),"opportunistic live trap retains two-target trigger test");
      f.a.slow=f.b.slow=true;expect(!janalai::TryAreaSlow(&f.control,janalai::hatchlings),"already slowed live pack does not spend another trap");}
     for(bool north:{false,true}){Fixture f;f.bot.clazz=CLASS_HUNTER;janalai::hatchlings.clear();
      sSpellMgr.position.target_X=-34.316f;sSpellMgr.position.target_Y=1149.64f;
      instance.waves=north?2:1;sSpellRadiusStore.radius=10;trapInfo.trap.diameter=10;
-     janalai::HunterPoint(&f.bot,f.bot.x,f.bot.y,f.bot.z);
+     janalai::HunterTrapPoint(&f.bot,f.bot.x,f.bot.y,f.bot.z);
      expect(janalai::TryAreaSlow(&f.control,janalai::hatchlings),"native preplacement allowed at new entrance seat");
-     float tx,ty,tz,px,py,pz;f.bot.GetClosePoint(tx,ty,tz,DEFAULT_WORLD_OBJECT_SIZE);
+     float px,py,pz;Position destination;f.bot.GetFirstCollisionPosition(destination,2.0f,f.bot.GetOrientation());
+     float const tx=destination.x,ty=destination.y;
      janalai::PickupPoint(&f.bot,px,py,pz);
+     expect(std::abs(std::hypot(tx-px,ty-py)-1.0f)<0.001f,"native two-yard front destination stays one yard behind collector");
      expect(std::hypot(tx-px,ty-py)<10.0f,"front-spawned trap slow circle covers collector");
      float const laneX=north?-35.6575f:-35.2489f;
      expect(std::abs(tx-laneX)<5.0f,"front-spawned trap trigger covers entrance lane");}
@@ -482,8 +489,9 @@ def main():
         raise AssertionError('Do not leave the Janalai actions in the bypassed legacy scheduler')
     position_branch = extract(extract(positioning, '            inline bool ZulAmanSlot('), 'if (dragonhawk)\n')
     generated = STUBS.replace('// TACTICS', '\n'.join(extract(tactics, name) for name in
-        ('    inline bool Center(', '    inline bool SecondFormation(', '    inline bool PickupPoint(',
-         '    inline bool HunterPoint(', '    inline bool AtPickupPoint(',
+        ('    inline bool Center(', '    inline bool SecondFormation(', '    inline bool ReceivingPoint(',
+         '    inline float FormationAngle(', '    inline bool PickupPoint(',
+         '    inline bool HunterPoint(', '    inline bool HunterTrapPoint(', '    inline bool AtPickupPoint(',
          '    inline bool CollectorAwaitingHatchlings(', '    inline bool CollectorRecovering(',
          '    inline bool IsPackCaster(', '    inline bool DamageTargetCollected(', '    inline bool TryPickup(')))
     generated = generated.replace('// SLOWS', '\n'.join(extract(slows, name) for name in

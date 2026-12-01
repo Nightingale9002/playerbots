@@ -51,6 +51,7 @@ def main():
         '    inline bool Center(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline WarlockPhase WarlockWork(',
+        '    inline bool ReceivingPoint(',
         '    inline bool PickupPoint(',
         '    inline bool AtPickupPoint(',
         '    inline bool UnslowedHatchling(',

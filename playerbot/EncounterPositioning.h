@@ -1606,9 +1606,9 @@ namespace ai
                     auto* instance = janalai::ActiveInstance(bot);
                     bool const collectorNorth = janalai::CollectorRecovering(tanks.adds) ? north
                         : instance && instance->GetJanalaiHatcherWaves() >= 2;
-                    used[collectorNorth ? 3 : 7] = true;
+                    used[collectorNorth ? 2 : 7] = true;
                 }
-                if (hunter) used[north ? 2 : 8] = true;
+                if (hunter) used[north ? 1 : 8] = true;
                 members.erase(std::remove_if(members.begin(), members.end(), [&](Player* member)
                 { return member == tanks.main || member == tanks.adds || member == hunter; }), members.end());
                 std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
@@ -1617,7 +1617,7 @@ namespace ai
                 {
                     bool const caster = janalai::IsPackCaster(member);
                     bool const melee = partypos::RoleOf(member, boss) == partypos::ROLE_MELEE;
-                    float const desired = caster ? (north ? 2.5f : 7.5f) : 0.0f;
+                    float const desired = caster ? (north ? 1.5f : 7.5f) : 0.0f;
                     int best = -1;
                     float score = 11.0f;
                     for (int i = 0; i < 10; ++i)
@@ -1629,8 +1629,11 @@ namespace ai
                     if (best < 0) return false;
                     used[best] = true;
                     if (member != bot) continue;
-                    float const angle = float(best) * 2.0f * float(M_PI) / 10.0f;
-                    float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f : 15.0f;
+                    float const angle = janalai::FormationAngle(unsigned(best));
+                    // Rotating seat 4 toward west puts a 15-yard ranged seat
+                    // beyond the west firewall's safe edge; shorten that ray.
+                    float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
+                        : best == 4 ? 13.0f : 15.0f;
                     x += radius * std::cos(angle); y += radius * std::sin(angle);
                     return partypos::SafeFromHazards(bot, x, y) && ZulAmanGround(bot, boss, x, y, z, out);
                 }
@@ -1749,12 +1752,16 @@ namespace ai
                         if (bot == tanks.main)
                         {
                             if (!janalai::Center(bot, sx, sy, sz)) return false;
-                            sx -= bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                            float const angle = janalai::FormationAngle(5);
+                            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+                            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
                         }
                         else if (janalai::CollectorRecovering(bot))
                         {
                             if (!janalai::Center(bot, sx, sy, sz)) return false;
-                            float const angle = (janalai::SecondFormation(bot) ? 108.0f : 252.0f) * float(M_PI) / 180.0f;
+                            float px, py, pz;
+                            if (!janalai::ReceivingPoint(bot, janalai::SecondFormation(bot), px, py, pz)) return false;
+                            float const angle = std::atan2(py - sy, px - sx);
                             float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
                             sx += radius * std::cos(angle); sy += radius * std::sin(angle);
                         }
@@ -1766,7 +1773,11 @@ namespace ai
                         auto const hunter = std::find_if(members.begin(), members.end(), [](Player* member)
                         { return member->getClass() == CLASS_HUNTER; });
                         if (hunter != members.end() && *hunter == bot)
-                            return janalai::HunterPoint(bot, sx, sy, sz) && ZulAmanGround(bot, boss, sx, sy, sz, out);
+                        {
+                            bool const point = janalai::NeedsFrostTrapPlacement(bot)
+                                ? janalai::HunterTrapPoint(bot, sx, sy, sz) : janalai::HunterPoint(bot, sx, sy, sz);
+                            return point && ZulAmanGround(bot, boss, sx, sy, sz, out);
+                        }
                     }
                     return JanalaiPickupSlot(bot, boss, out);
                 }

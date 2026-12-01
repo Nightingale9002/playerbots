@@ -63,29 +63,56 @@ namespace ai::janalai
                 || instance->GetJanalaiHatchedEggs(true) >= 20) && Hatchlings(bot).empty()));
     }
 
+    inline bool ReceivingPoint(Player* bot, bool north, float& x, float& y, float& z,
+        float setback = 9.5f)
+    {
+        if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return false;
+        // Native DoCreateFireWall() south/north sources relative to spell 43098.
+        // Stay on their connecting line: fire 3 + player reach 1.5 + clear 5 yards.
+        float const southX = 0.4191f, southY = -26.83f;
+        float const northX = 0.8787f, northY = 28.09f;
+        float const dx = northX - southX, dy = northY - southY;
+        float const inset = setback / std::hypot(dx, dy);
+        float const fraction = north ? 1.0f - inset : inset;
+        x += southX + fraction * dx;
+        y += southY + fraction * dy;
+        return true;
+    }
+
+    inline float FormationAngle(unsigned index)
+    {
+        // Align north/south seats 2/7 with the receiving line. Rotate the main
+        // tank's seat too, preserving the 36-degree grid around the 30-degree breath.
+        return std::atan2(1177.73f - 1122.81f, -33.4373f + 33.8969f)
+            + (float(index) - 2.0f) * 2.0f * float(M_PI) / 10.0f;
+    }
+
     inline bool PickupPoint(Player* bot, float& x, float& y, float& z)
     {
         auto* instance = ActiveInstance(bot);
-        if (!instance || !Center(bot, x, y, z)) return false;
+        if (!instance) return false;
         // The native second hatcher summon opens the northern receiving side.
         // Hatched-egg totals and living adds cannot advance the summon wave.
-        // Receive at the egg-side chokepoint, 21 yards from the boss centre on
-        // the existing 252/108-degree ray. This leaves about 5-6.5 yards between
-        // the collector's reach and the native firewall's damage edge, while
-        // keeping the entrance inside Consecration's 8-yard radius.
-        x -= 6.489357f;
-        y += instance->GetJanalaiHatcherWaves() < 2 ? -19.972187f : 19.972187f;
-        return true;
+        return ReceivingPoint(bot, instance->GetJanalaiHatcherWaves() >= 2, x, y, z);
     }
 
     inline bool HunterPoint(Player* bot, float& x, float& y, float& z)
     {
-        if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return false;
-        // Keep 30.5 degrees clear of the collector's breath ray, while placing
-        // the native front-spawned trap within trigger range of the entrance.
-        x += 3.916304f;
-        y += SecondFormation(bot) ? 17.665307f : -17.665307f;
+        bool const north = SecondFormation(bot);
+        float px, py, pz;
+        if (!ReceivingPoint(bot, north, px, py, pz) || !Center(bot, x, y, z)) return false;
+        float const angle = std::atan2(py - y, px - x)
+            + (north ? -30.5f : 30.5f) * float(M_PI) / 180.0f;
+        x += 18.094212f * std::cos(angle);
+        y += 18.094212f * std::sin(angle);
         return true;
+    }
+
+    inline bool HunterTrapPoint(Player* bot, float& x, float& y, float& z)
+    {
+        // Preplace on the entrance line, three yards behind the collector.
+        // Once the trap exists, the hunter immediately resumes its separate ray.
+        return ReceivingPoint(bot, SecondFormation(bot), x, y, z, 12.5f);
     }
 
     struct ArenaBounds
