@@ -545,6 +545,8 @@ namespace ai { namespace interrupts {
         for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
             if (Spell* cast = target->GetCurrentSpell(type))
             {
+                if (target->GetMapId() == 565 && target->GetEntry() == 18836
+                    && cast->m_spellInfo->Id == 33152 && !target->HasAura(33147)) return true;
                 if (cast->getState() == SPELL_STATE_CHANNELING) return true;
                 if (cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime() > 0
                     && cast->GetCastedTime() <= window) return true;
@@ -747,7 +749,8 @@ namespace ai { namespace interrupts {
         for (Unit* enemy : enemies)
         {
             bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
-            bool const due = encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
+            bool const shieldedBlindeye = enemy->GetMapId() == 565 && enemy->GetEntry() == 18836 && enemy->HasAura(33147);
+            bool const due = !shieldedBlindeye && encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
                 && (prediction || encountertactics::InterruptAllowed(enemy))
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
             if (!due) continue;

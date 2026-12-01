@@ -1,0 +1,345 @@
+#pragma once
+#include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/EncounterGroupPlan.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "Movement/MoveSplineInit.h"
+#include <cmath>
+#include <limits>
+
+namespace ai::maulgarmovement
+{
+    using Point = G3D::Vector3;
+    inline bool Preparing(Player* bot);
+    struct Hazard
+    {
+        Point center;
+        float radius, fx, fy;
+        bool front;
+        bool Inside(Point const& p) const
+        {
+            float const x=p.x-center.x,y=p.y-center.y;
+            return x*x+y*y<radius*radius && (!front || x*fx+y*fy>0.0f);
+        }
+        bool Intersects(Point const& a,Point const& b) const
+        {
+            float const x=a.x-center.x,y=a.y-center.y,dx=b.x-a.x,dy=b.y-a.y;
+            float const length=dx*dx+dy*dy;
+            if(length<0.000001f)return Inside(a);
+            float const dot=x*dx+y*dy,disc=dot*dot-length*(x*x+y*y-radius*radius);
+            if(disc<=0.0f)return false;
+            float const root=std::sqrt(disc);
+            float const lo=std::max(0.0f,(-dot-root)/length),hi=std::min(1.0f,(-dot+root)/length);
+            return lo<hi && (!front || std::max((x+lo*dx)*fx+(y+lo*dy)*fy,
+                (x+hi*dx)*fx+(y+hi*dy)*fy)>0.0f);
+        }
+    };
+    inline Creature* Boss(Player* bot,uint32 entry)
+    {
+        if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld())return nullptr;
+        auto& objects=bot->GetMap()->GetObjectsStore();
+        for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+            if(Creature* boss=it->second; boss && boss->GetEntry()==entry && boss->IsInWorld()
+                && boss->IsAlive() && boss->IsInMap(bot) && bot->IsWithinDistInMap(boss,120.0f))return boss;
+        return nullptr;
+    }
+    inline float Radius(Player* bot,uint32 spell)
+    {
+        SpellEntry const* entry=sServerFacade.LookupSpellInfo(spell);
+        return entry?GetSpellRadius(sSpellRadiusStore.LookupEntry(entry->EffectRadiusIndex[EFFECT_INDEX_0]))
+            +bot->GetCombatReach()+2.0f:0.0f;
+    }
+    inline std::vector<Hazard> IdleHazards(Player* bot)
+    {
+        std::vector<Hazard> hazards;
+        auto& objects=bot->GetMap()->GetObjectsStore();
+        for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+            if(Creature* actor=it->second; actor && actor->IsInWorld() && actor->IsAlive()
+                && actor->IsInMap(bot) && bot->CanAttack(actor) && actor->CanInitiateAttack()
+                && !actor->IsNoAggroOnSight() && bot->IsWithinDistInMap(actor,120.0f))
+                hazards.push_back({Point(actor->GetPositionX(),actor->GetPositionY(),actor->GetPositionZ()),
+                    actor->GetAttackDistance(bot)+actor->GetObjectBoundingRadius()+bot->GetObjectBoundingRadius()+2.0f,0,0,false});
+        return hazards;
+    }
+    inline std::vector<Hazard> Hazards(Player* bot)
+    {
+        std::vector<Hazard> hazards;
+        if(!bot || !bot->IsAlive() || !bot->GetPlayerbotAI() || bot->isRealPlayer()
+            || bot->GetMapId()!=565 || !bot->GetGroup())return hazards;
+        if(Preparing(bot))return IdleHazards(bot);
+        Player* tank=encountergroup::PlannedOwner(bot,18831);
+        if(!tank && !encountergroup::Active(bot))return hazards;
+        if(Creature* boss=Boss(bot,18831); boss && tank!=bot)
+            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),
+                Radius(bot,39144),std::cos(boss->GetOrientation()),std::sin(boss->GetOrientation()),true});
+        if(Creature* boss=Boss(bot,18832))
+            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),Radius(bot,33061),0,0,false});
+        return hazards;
+    }
+    inline bool Safe(std::vector<Hazard> const& hazards,Movement::PointsArray const& path)
+    {
+        if(path.empty())return false;
+        for(Hazard const& hazard:hazards)
+        {
+            bool outside=!hazard.Inside(path.front());
+            for(size_t i=1;i<path.size();++i)
+            {
+                Point const& a=path[i-1]; Point const& b=path[i];
+                bool const inside=hazard.Inside(b);
+                if(outside && hazard.Intersects(a,b))return false;
+                if(!outside && hazard.Intersects(a,b))
+                {
+                    float const x=a.x-hazard.center.x,y=a.y-hazard.center.y;
+                    float const dx=b.x-a.x,dy=b.y-a.y;
+                    // An actor already caught by a turn may only leave the
+                    // hazard, never travel deeper or reenter it later.
+                    if(x*dx+y*dy<-0.001f && (!hazard.front || dx*hazard.fx+dy*hazard.fy>=0.0f))return false;
+                }
+                outside|=!inside;
+            }
+            if(!outside || hazard.Inside(path.back()))return false;
+        }
+        return true;
+    }
+    inline Movement::PointsArray Remaining(Player* bot)
+    {
+        Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        Movement::PointsArray remaining{current};
+        if(bot->movespline->Finalized())return remaining;
+        auto const& spline=bot->movespline->_Spline();
+        auto const& path=spline.getPoints();
+        int32 const next=bot->movespline->_currentSplineIdx()+1;
+        for(int32 i=next;i<=spline.last();++i)remaining.push_back(path[i]);
+        return remaining;
+    }
+    inline void TraceRoute(Player* bot,char const* phase)
+    {
+        static thread_local std::map<uint32,uint32> last;
+        uint32 const now=WorldTimer::getMSTime();
+        uint32& at=last[bot->GetGUIDLow()];
+        if(at && WorldTimer::getMSTimeDiff(at,now)<1000)return;
+        at=now?now:1;
+        sLog.outError("[MAULGAR-ROUTE] bot=%u phase=%s",bot->GetGUIDLow(),phase);
+    }
+    inline bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
+    {
+        Player* bot=unit.IsPlayer()?static_cast<Player*>(&unit):nullptr;
+        if(!bot || bot->GetMapId()!=565 || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
+            || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
+        auto const hazards=Hazards(bot);
+        if(hazards.empty() || Safe(hazards,args.path))return true;
+        for(Hazard const& hazard:hazards)
+            if(hazard.Inside(args.path.back())){TraceRoute(bot,"reject-endpoint");return false;}
+        // A visibility graph supplies detour waypoints; every selected edge is
+        // then generated by the native navmesh and rechecked as a full polyline.
+        Movement::PointsArray nodes{args.path.front(),args.path.back()};
+        for(Hazard const& hazard:hazards)
+            for(unsigned i=0;i<16;++i)
+            {
+                float const angle=float(i)*2.0f*M_PI_F/16.0f;
+                float const radius=(hazard.radius+0.5f)/std::cos(M_PI_F/16.0f);
+                Point point(hazard.center.x+radius*std::cos(angle),hazard.center.y+radius*std::sin(angle),hazard.center.z);
+                if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z))continue;
+                bool safe=true; for(auto const& other:hazards)if(other.Inside(point))safe=false;
+                if(safe)nodes.push_back(point);
+            }
+        std::set<std::pair<size_t,size_t>> blocked;
+        for(unsigned attempt=0;attempt<3;++attempt)
+        {
+            std::vector<float> costs(nodes.size(),std::numeric_limits<float>::max());
+            std::vector<size_t> previous(nodes.size(),nodes.size()); std::vector<bool> used(nodes.size(),false);
+            costs[0]=0.0f;
+            for(size_t step=0;step<nodes.size();++step)
+            {
+                size_t pick=nodes.size();
+                for(size_t i=0;i<nodes.size();++i)if(!used[i] && (pick==nodes.size() || costs[i]<costs[pick]))pick=i;
+                if(pick==nodes.size() || costs[pick]==std::numeric_limits<float>::max() || pick==1)break;
+                used[pick]=true;
+                for(size_t next=1;next<nodes.size();++next)
+                {
+                    if(used[next] || next==pick || blocked.count({pick,next}) || !Safe(hazards,{nodes[pick],nodes[next]}))continue;
+                    float const cost=costs[pick]+(nodes[next]-nodes[pick]).length();
+                    if(cost<costs[next]){costs[next]=cost;previous[next]=pick;}
+                }
+            }
+            if(previous[1]==nodes.size())break;
+            std::vector<size_t> order{1};
+            while(order.back()!=0)order.push_back(previous[order.back()]);
+            std::reverse(order.begin(),order.end());
+            Movement::PointsArray route{nodes[0]}; bool valid=true;
+            for(size_t i=1;i<order.size();++i)
+            {
+                PathFinder finder(bot,true);
+                bool const calculated=finder.calculate(route.back(),nodes[order[i]],false);
+                if(!calculated || !finder.IsPathExecutable() || !finder.IsPathComplete() || !Safe(hazards,finder.getPath()))
+                {blocked.insert({order[i-1],order[i]});valid=false;break;}
+                auto const& leg=finder.getPath(); route.insert(route.end(),leg.begin()+1,leg.end());
+            }
+            if(!valid || !Safe(hazards,route))continue;
+            args.path=std::move(route); args.pathOrigin=Movement::PathOrigin::Navmesh;
+            args.pathPointIds.clear(); args.pathCycleSize=0; args.cyclicPathStart=1;
+            args.flags.cyclic=false; args.flags.enter_cycle=false;
+            TraceRoute(bot,"detour");return true;
+        }
+        TraceRoute(bot,"reject-route");return false;
+    }
+
+    struct Preparation
+    {
+        encountergroup::Plan plan;
+        std::map<unsigned,Point> goals;
+        ObjectGuid target,driver;
+        uint32 refreshed=0;
+        bool solved=false,pendingObserved=false;
+    };
+    using PreparationKey=std::pair<uint32,uint32>; // instance, raid; map is always 565
+    inline std::map<PreparationKey,Preparation>& Preparations()
+    {
+        static thread_local std::map<PreparationKey,Preparation> states;
+        return states;
+    }
+    inline bool PreparationTarget(Unit* target)
+    {
+        return target && target->GetMapId()==565 && target->GetEntry()==18831;
+    }
+    inline Preparation* CurrentPreparation(Player* bot)
+    {
+        if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld() || !bot->GetGroup())return nullptr;
+        auto const found=Preparations().find({bot->GetInstanceId(),bot->GetGroup()->GetId()});
+        if(found==Preparations().end())return nullptr;
+        Preparation& state=found->second;
+        if(!state.refreshed || WorldTimer::getMSTimeDiff(state.refreshed,WorldTimer::getMSTime())>=30000)return nullptr;
+        Creature* boss=bot->GetMap()->GetCreature(state.target);
+        Player* driver=bot->GetMap()->GetPlayer(state.driver);
+        if(!boss || !boss->IsAlive() || boss->IsInCombat() || !driver || !driver->IsInWorld()
+            || driver->GetGroup()!=bot->GetGroup() || driver->IsInCombat())
+        {state.refreshed=0;return nullptr;}
+        PullStrategy* pull=PullStrategy::Get(driver->GetPlayerbotAI());
+        bool const pending=pull && pull->IsPullPendingToStart() && pull->GetTarget()==boss;
+        if(pending)state.pendingObserved=true;
+        else if(state.pendingObserved){state.refreshed=0;return nullptr;}
+        return &state;
+    }
+    inline bool Preparing(Player* bot) { return CurrentPreparation(bot)!=nullptr; }
+    inline bool Prepare(Player* driver,Unit* target)
+    {
+        if(!PreparationTarget(target))return true;
+        if(!driver->GetGroup() || target->IsInCombat() || driver->IsInCombat())return false;
+        Preparation& state=Preparations()[{driver->GetInstanceId(),driver->GetGroup()->GetId()}];
+        auto const specs=spread::EncounterGroups(565,18831);
+        std::vector<spread::GroupMember> roster;
+        for(GroupReference* ref=driver->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            if(Player* member=ref->getSource(); member && member->IsInWorld() && member->IsInMap(driver)
+                && member->GetPlayerbotAI() && !member->isRealPlayer() && !member->IsBeingTeleported())
+                roster.push_back({member->GetGUIDLow(),member->getClass(),PlayerbotAI::IsHeal(member),PlayerbotAI::IsTank(member)});
+        encountergroup::Plan plan=encountergroup::Build(specs,roster);
+        bool const changed=!state.refreshed || state.target!=target->GetObjectGuid()
+            || state.driver!=driver->GetObjectGuid() || state.plan.membership!=plan.membership
+            || state.plan.healers!=plan.healers || state.plan.owners!=plan.owners || state.plan.specs!=plan.specs;
+        state.refreshed=WorldTimer::getMSTime(); if(!state.refreshed)state.refreshed=1;
+        if(changed){state.plan=std::move(plan);state.goals.clear();state.solved=state.pendingObserved=false;}
+        state.target=target->GetObjectGuid();state.driver=driver->GetObjectGuid();
+        if(!state.plan.valid)return false;
+        if(!state.solved)
+        {
+            std::map<unsigned,std::vector<Hazard>> obstacles;
+            for(auto const& member:roster)
+                if(Player* player=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,member.guid)))
+                    obstacles.emplace(member.guid,IdleHazards(player));
+            // Keep the configured group points as the desired locations. If a
+            // point is inside native aggro range, choose the nearest safe staging
+            // point; never walk into a combat-only destination during preparation.
+            for(unsigned g=0;g<specs.size();++g)
+            {
+                Point const desired(specs[g].point.x,specs[g].point.y,specs[g].point.z);
+                Movement::PointsArray candidates{desired};
+                for(float radius:{4.0f,8.0f,12.0f,18.0f,24.0f,30.0f})
+                    for(unsigned i=0;i<16;++i)
+                    {
+                        float const angle=float(i)*2.0f*M_PI_F/16.0f;
+                        candidates.push_back(desired+Point(radius*std::cos(angle),radius*std::sin(angle),0));
+                    }
+                bool const mageGroup=std::find(specs[g].targets.begin(),specs[g].targets.end(),18832u)!=specs[g].targets.end();
+                Creature* krosh=mageGroup?Boss(driver,18832):nullptr;
+                if(mageGroup && !krosh)return false;
+                if(krosh)
+                    for(unsigned i=0;i<32;++i)
+                    {
+                        float const angle=float(i)*2.0f*M_PI_F/32.0f;
+                        candidates.emplace_back(krosh->GetPositionX()+27.5f*std::cos(angle),
+                            krosh->GetPositionY()+27.5f*std::sin(angle),krosh->GetPositionZ());
+                    }
+                float bestCost=std::numeric_limits<float>::max();Point best;
+                for(Point point:candidates)
+                {
+                    if(!partypos::TerrainOK(driver->GetMap(),point.z,point.x,point.y,point.z))continue;
+                    float const cost=(point-desired).squaredLength(); if(cost>=bestCost)continue;
+                    bool valid=true;
+                    for(unsigned guid:state.plan.assignment.membersPerGroup[g])
+                    {
+                        Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+                        if(!member || !member->IsAlive() || !Safe(obstacles.at(guid),{point})){valid=false;break;}
+                        if(krosh)
+                        {
+                            float const distance=std::hypot(point.x-krosh->GetPositionX(),point.y-krosh->GetPositionY());
+                            if(distance<Radius(member,33061)+1.5f || distance>28.0f
+                                || !driver->GetMap()->IsInLineOfSight(point.x,point.y,point.z+member->GetCollisionHeight(),
+                                    krosh->GetPositionX(),krosh->GetPositionY(),krosh->GetPositionZ()+krosh->GetCollisionHeight(),true))
+                            {valid=false;break;}
+                        }
+                    }
+                    if(valid){best=point;bestCost=cost;}
+                }
+                if(bestCost==std::numeric_limits<float>::max())return false;
+                for(unsigned guid:state.plan.assignment.membersPerGroup[g])state.goals[guid]=best;
+                sLog.outString("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f",
+                    driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z);
+            }
+            state.solved=true;
+            sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu",driver->GetGroup()->GetId(),state.goals.size());
+        }
+        for(auto const& goal:state.goals)
+        {
+            Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
+            if(!member || !member->IsAlive() || member->IsInCombat() || member->IsBeingTeleported()
+                || !member->IsInMap(driver) || !member->movespline->Finalized()
+                || (Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())-goal.second).length()>1.5f
+                || !Safe(IdleHazards(member),{Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())}))return false;
+            if(state.plan.healers.count(goal.first))
+                for(uint32 entry:state.plan.specs[state.plan.membership.at(goal.first)].targets)
+                {
+                    Player* tank=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,state.plan.owners.at(entry)));
+                    if(!tank || member->GetDistance(tank)>std::min(32.0f,partypos::UsableCombatRange(member,tank,partypos::ROLE_HEALER)-3.0f)
+                        || !member->IsWithinLOSInMap(tank,true))return false;
+                }
+        }
+        return true;
+    }
+    inline bool TickPreparation(PlayerbotAI* ai,bool& moving)
+    {
+        Player* bot=ai->GetBot();Preparation* state=CurrentPreparation(bot);
+        if(!state || bot->IsInCombat() || !bot->IsAlive())return false;
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        auto const goal=state->goals.find(bot->GetGUIDLow());
+        if(!state->solved || goal==state->goals.end())
+        {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
+        Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        if((current-goal->second).length()<=1.0f && Safe(IdleHazards(bot),{current}))
+        {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
+        moving=true;
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
+            && (bot->movespline->FinalDestination()-goal->second).length()<=1.0f
+            && Safe(IdleHazards(bot),Remaining(bot)))return true;
+        motion.HoldBotPosition(MovementOwner::TrackedCone);
+        if(!ai->CanMove() || !motion.CanChangeMovement() || bot->IsNonMeleeSpellCasted(false))return true;
+        PathFinder finder(bot,true);
+        if(finder.calculate(current,goal->second,false) && finder.IsPathExecutable() && finder.IsPathComplete())
+        {
+            // Launch runs PlanGroundRoute with every idle enemy's aggro disk.
+            motion.MovePath(finder.getPath(),FORCED_MOVEMENT_RUN,false,false);
+            TraceRoute(bot,"prepare-position");
+        }
+        return true;
+    }
+}

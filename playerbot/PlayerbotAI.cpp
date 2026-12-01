@@ -1,5 +1,6 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/MaulgarMovement.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
@@ -188,6 +189,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     static bool const movementLockRegistered = []()
     {
         MotionMaster::BotMovementLockProvider() = &ai::encounterlock::Active;
+        Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::maulgarmovement::PlanGroundRoute;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
@@ -2638,7 +2640,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     // mandatory movement protocol while retaining a defensive spline.
     bool survivalChecked = false;
     if (bot->IsInWorld() && bot->IsAlive()
-        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 568
+        && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 565 || bot->GetMapId() == 568
             || ai::shareddamage::EnabledMap(bot->GetMapId())))
     {
         ai::encounterposition::mechanics::EnsureProviders();

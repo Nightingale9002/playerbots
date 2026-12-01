@@ -15,4 +15,7 @@ namespace ai::encountergroup
     Player* Owner(Player* bot,Unit* target);
     bool AllowsHealing(Player* bot,Unit* target);
     bool IsAssignedTank(Player* bot,Unit* patient);
+    // The two Krosh healers keep their assigned mage at full health.
+    Player* FullHealthPatient(Player* bot);
+    Player* PlannedOwner(Player* bot, uint32 entry);
 }

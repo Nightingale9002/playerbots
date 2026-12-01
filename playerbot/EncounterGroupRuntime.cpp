@@ -188,4 +188,34 @@ namespace ai::encountergroup
             if(!state->plan.dead.count(owner.first) && owner.second==patient->GetGUIDLow())return true;
         return false;
     }
+    Player* PlannedOwner(Player* bot, uint32 entry)
+    {
+        if (!Eligible(bot) || bot->GetMapId() != 565) return nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (Runtime const* state = Current(bot)) return ResolveOwner(bot, *state, entry);
+        }
+        auto const specs = spread::EncounterGroups(565, 18831);
+        std::vector<spread::GroupMember> roster;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); Eligible(member) && member->IsInMap(bot))
+                roster.push_back({member->GetGUIDLow(), member->getClass(), PlayerbotAI::IsHeal(member), PlayerbotAI::IsTank(member)});
+        Plan const plan = Build(specs, roster);
+        auto const owner = plan.owners.find(entry);
+        return plan.valid && owner != plan.owners.end()
+            ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, owner->second)) : nullptr;
+    }
+
+    Player* FullHealthPatient(Player* bot)
+    {
+        if (!bot || bot->GetMapId() != 565) return nullptr;
+        std::lock_guard<std::mutex> lock(mutex);
+        Runtime const* state = Current(bot);
+        if (!state || !state->plan.healers.count(bot->GetGUIDLow())
+            || state->plan.dead.count(18832)) return nullptr;
+        Player* mage = ResolveOwner(bot, *state, 18832);
+        if (!mage || mage->getClass() != CLASS_MAGE
+            || state->plan.membership.at(bot->GetGUIDLow()) != state->plan.membership.at(mage->GetGUIDLow())) return nullptr;
+        return mage;
+    }
 }

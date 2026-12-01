@@ -37,6 +37,16 @@ namespace ai::encountergroup
             // For multi-tank groups, each tank holds a different target immediately;
             // the damage dealers still follow the group's kill order.
             if(tanks.empty())tanks.push_back(damage.front());
+            auto const blindeye=std::find(specs[g].targets.begin(),specs[g].targets.end(),18836u);
+            if(blindeye!=specs[g].targets.end())
+            {
+                auto const bear=std::find_if(tanks.begin(),tanks.end(),[&](unsigned guid) {
+                    auto const member=std::find_if(roster.begin(),roster.end(),[=](auto const& m){return m.guid==guid;});
+                    return member!=roster.end() && member->tank && member->classId==11; // druid tank
+                });
+                if(bear==tanks.end())return plan;
+                std::iter_swap(tanks.begin()+std::distance(specs[g].targets.begin(),blindeye)%tanks.size(),bear);
+            }
             for(unsigned i=0;i<specs[g].targets.size();++i)
                 if(!plan.owners.emplace(specs[g].targets[i],tanks[i%tanks.size()]).second)return plan;
         }

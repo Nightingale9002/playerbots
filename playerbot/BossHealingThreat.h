@@ -4,6 +4,7 @@
 #include "Spells/SpellMgr.h"
 #include "playerbot/DelrissaTactics.h"
 #include "playerbot/BossHealPriority.h"
+#include "playerbot/EncounterGroupRuntime.h"
 
 namespace ai::bosshealing
 {
@@ -63,6 +64,7 @@ namespace ai::bosshealing
             || target->GetHealth() >= target->GetMaxHealth()
             || (target->IsPlayer() && target->GetHealthPercent() <= 35.0f)
             || bosshealpriority::NeedsHealing(target)
+            || encountergroup::FullHealthPatient(bot) == target
             || !bot->GetGroup() || PlayerbotAI::IsTank(bot)
             || spell->HasAttribute(SPELL_ATTR_EX2_NO_INITIAL_THREAT)
             || spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)
