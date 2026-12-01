@@ -45,13 +45,16 @@ struct Unit {
     float x = 0, y = 0, z = 0, facing = 0, reach = 0;
     bool alive = true, world = true, friendly = false, attackable = true;
     bool fear = false, stun = false, longControl = false, root = false;
-    bool immune = false, ignoreLos = false;
+    bool immune = false, ignoreLos = false, banished = false, executingControl = false;
     Player* owner = nullptr;
     Unit* secondary = nullptr;
     int selectionCalls = 0;
     std::set<int> blockedLos;
     bool IsAlive() const { return alive; }
     bool IsInWorld() const { return world; }
+    uint32 GetMapId() const { return map; }
+    uint32 GetEntry() const { return 0; }
+    bool HasAura(uint32) const { return false; }
     bool IsInMap(Unit const* other) const { return map == other->map && instance == other->instance; }
     bool IsFriend(Unit const* other) const { return other == this || other->friendly; }
     bool CanAttack(Unit const* other) const { return !IsFriend(other) && other->attackable && !other->immune; }
@@ -89,6 +92,7 @@ struct Player : Unit {
     bool hasAi = true;
     Player() { type = TYPEID_PLAYER; owner = this; id = 100; friendly = true; }
     PlayerbotAI* GetPlayerbotAI() { return hasAi ? &ai : nullptr; }
+    uint32 getClass() const { return CLASS_MAGE; }
     void ApplySpellMod(uint32 spell, SpellModOp op, uint32& count, bool finalUse = true) {
         ++modCalls; lastModSpell = spell; lastModOp = op;
         count = uint32(std::max<int32>(0, int32(count)+jumpDelta));
@@ -148,12 +152,21 @@ struct SpellMgr {
 namespace G3D { float toRadians(float degrees) { return degrees*M_PI_F/180.f; } }
 namespace ai { namespace partycontrol {
 bool HasLongControl(Unit* unit) { return unit->longControl; }
+bool HasBanish(Unit* unit) { return unit && unit->banished; }
+bool ObserveLongControl(Player*, Unit* unit) { return unit && unit->executingControl; }
 } }
 // ACTUAL_CHAIN_CC_HEADER
 
 // These wrappers execute the real entry prefixes through their chain-CC guard.
 // Other utility admission stays open; manual authorization remains explicit.
 namespace ai {
+namespace encountergroup {
+bool Active(Player*) { return false; }
+bool HasAssignedOwner(Player*,Unit*) { return false; }
+Player* Owner(Player*,Unit*) { return nullptr; }
+bool AllowsHealing(Player*,Unit*) { return true; }
+bool AllowsTarget(Player*,Unit*) { return true; }
+}
 namespace zuljin { bool AllowsEagleSpell(Player*, SpellEntry const*) { return true; } }
 namespace dispelpolicy { bool AllowsCast(Player*, SpellEntry const*, Unit*) { return true; } }
 namespace targetadmission {
@@ -267,9 +280,16 @@ int main() {
         Fixture f;
         f.held.x = 29;
         f.held.fear = false; f.held.longControl = true; f.held.immune = true; f.held.attackable = false;
-        check(!f.allowed(), "immune banished enemy is found without CanAttack or immunity filtering");
+        check(!f.allowed(), "other immune controlled enemies remain protected");
+        f.held.banished = true;
+        check(f.allowed(), "active banish does not block chain damage");
+        f.held.banished = false;
+        check(!f.allowed(), "banish ending restores protection for remaining control");
         f.held.longControl = false;
         check(f.allowed(), "control disappearing immediately releases chain");
+        f.held.executingControl = true;
+        check(!f.allowed(), "real control cast or recovery window blocks chain damage");
+        f.held.executingControl = false;
         f.held.root = true;
         check(!f.allowed(), "root alone protects collateral enemy");
         f.held.root = false; f.held.stun = true;
@@ -284,6 +304,17 @@ int main() {
         check(f.allowed(), "different instance does not block chain");
         --f.held.instance; ++f.held.map;
         check(f.allowed(), "different map does not block chain");
+    }
+    {
+        Fixture f;
+        SpellEntry flurry;
+        flurry.Id = 13877;
+        f.held.x = 2; f.held.banished = true;
+        check(ai::chaincc::Allows(&f.caster, &flurry, &f.primary),
+            "banish does not block melee extra-target skills");
+        f.held.banished = false;
+        check(!ai::chaincc::Allows(&f.caster, &flurry, &f.primary),
+            "other nearby control still blocks melee extra-target skills");
     }
     {
         Fixture f;

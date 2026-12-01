@@ -62,6 +62,7 @@ def main():
         enums.append(take(core / 'Spells' / path, match.group()) + ';')
     enums.append(take(core / 'Entities/Unit.h', 'enum SpellAuraProcResult') + ';')
     enums.append(take(core / 'Globals/SharedDefines.h', 'enum SpellDmgClass') + ';')
+    enums.append(take(core / 'Globals/SharedDefines.h', 'enum Classes') + ';')
 
     helper = take(args.header or root / 'playerbot/ChainCrowdControl.h')
     helper = re.sub(r'^\s*#(?:include|pragma)[^\n]*\n', '', helper, flags=re.MULTILINE)

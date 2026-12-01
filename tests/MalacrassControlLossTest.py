@@ -62,9 +62,11 @@ struct SpellEntry{uint32 Id=0;};struct Spell{SpellEntry* m_spellInfo=nullptr;
 struct UnitAI{bool HasReactState(uint32)const{return false;}};
 struct Store {std::map<ObjectGuid,Creature*> objects;
  template<class T>auto begin(){return objects.begin();}template<class T>auto end(){return objects.end();}};
-struct Map {Store store;Store& GetObjectsStore(){return store;}Unit* GetUnit(ObjectGuid);};
+struct Map {Store store;std::map<ObjectGuid,Player*> players;Store& GetObjectsStore(){return store;}
+ Unit* GetUnit(ObjectGuid);Player* GetPlayer(ObjectGuid g){auto i=players.find(g);return i==players.end()?nullptr:i->second;}};
 struct Unit {ObjectGuid guid,spawner;Map* map=nullptr;Unit* victim=nullptr;bool alive=true,world=true,combat=true,player=false;
- uint32 health=100;bool ordered=false,immune=false;virtual ~Unit()=default;uint32 GetTypeId(){return player?TYPEID_PLAYER:TYPEID_UNIT;}
+ uint32 health=100;bool ordered=false,immune=false,controlAura=false;ObjectGuid controlOwner;uint32 controlSpell=0;
+ virtual ~Unit()=default;uint32 GetTypeId(){return player?TYPEID_PLAYER:TYPEID_UNIT;}
  uint32 GetMapId(){return 568;}uint32 GetEntry(){return guid.entry;}ObjectGuid GetObjectGuid(){return guid;}
  ObjectGuid GetSpawnerGuid(){return spawner;}uint32 GetGUIDLow(){return guid.counter;}
  uint32 GetHealth(){return health;}bool IsAlive(){return alive;}bool IsInWorld(){return world;}
@@ -96,7 +98,15 @@ struct SpellMgr{uint32 GetFirstSpellInChain(uint32 id){return id==18647?710:id;}
 [[maybe_unused]] SpellMgr sSpellMgr;
 uint32 GetSpellCastTime(SpellEntry const*,Player*){return 1500;}
 @MATCH@
-namespace ai {namespace partycontrol{bool HasLongControl(Unit*){return true;}}
+namespace ai {namespace partycontrol{
+struct ControlExecution{ObjectGuid owner;uint32 spell=0;explicit operator bool()const{return spell!=0;}};
+ControlExecution ObserveLongControl(Player* observer,Unit* target){
+ Player* owner=target->map->GetPlayer(target->controlOwner);
+ if(target->controlSpell && owner && owner->group==observer->group
+   &&(target->controlAura||(owner->alive&&owner->world&&owner->map==observer->map)))
+   return {target->controlOwner,target->controlSpell};
+ return {};}
+bool HasLongControl(Unit* u){return u->controlAura;}}
 struct PossibleAttackTargetsValue{
  static targetpolicy::IgnoreMode IgnoreModeOf(Unit*);
  static bool ShouldProtectCrowdControl(Unit*,Player*);
@@ -143,7 +153,7 @@ int main(){using namespace ai;int checks=0,failures=0;auto check=[&](bool ok,cha
  Map map;Group group;std::array<Player,6>players;std::array<PlayerbotAI,6>ais{{{&players[0]},{&players[1]},{&players[2]},{&players[3]},{&players[4]},{&players[5]}}};
  std::array<GroupReference,6>refs;
  for(unsigned i=0;i<6;++i){players[i].guid={i+1,0};players[i].map=&map;players[i].group=&group;players[i].ai=&ais[i];
- refs[i]={&players[i],i<5?&refs[i+1]:nullptr};}group.first=&refs[0];players[0].tank=true;
+ refs[i]={&players[i],i<5?&refs[i+1]:nullptr};map.players[players[i].guid]=&players[i];}group.first=&refs[0];players[0].tank=true;
  players[1].known["polymorph"]=12826;players[2].known["hibernate"]=18658;
  players[3].known["banish"]=18647;players[4].known["shackle undead"]=10955;
  players[5].known["banish"]=18647;players[5].alive=false;
@@ -151,41 +161,67 @@ int main(){using namespace ai;int checks=0,failures=0;auto check=[&](bool ok,cha
  std::array<Creature,4>helpers;uint32 entries[]={24240,24242,24245,24246};
  for(unsigned i=0;i<4;++i){helpers[i].guid={100+i,entries[i]};helpers[i].spawner=boss.guid;helpers[i].map=&map;map.store.objects[helpers[i].guid]=&helpers[i];}
  auto advance=[&](){WorldTimer::now+=250;return malacrass::Current(&players[0]);};
- auto plan=advance();check(plan.controls.size()==4&&plan.focus==boss.guid,"healthy controllers keep four assignments and boss focus");
- check(malacrass::Reserved(&players[0],&helpers[2]),"assigned helper stays reserved");
+ auto plan=advance();
+ check(plan.controls.size()==4,"bot assignments remain available before the first cast");
+ check(plan.uncontrolled.size()==4&&plan.focus==helpers[0].guid,"unexecuted assignments stay in the kill queue");
+ check(!malacrass::Reserved(&players[0],&helpers[2]),"assignment alone never grants damage protection");
+ for(unsigned t=0;t<4;++t){helpers[t].controlOwner=players[t+1].guid;helpers[t].controlSpell=players[t+1].known.begin()->second;}
+ plan=advance();check(plan.focus==boss.guid,"real executions remove helpers from the kill queue");
+ players[1].ai=nullptr;helpers[0].controlSpell=0;plan=advance();
+ check(plan.controls.size()==3&&plan.focus==helpers[0].guid,"human mage who has not cast does not reserve a helper");
+ check(!malacrass::Reserved(&players[0],&helpers[0]),"human ability alone never grants protection");
+ helpers[0].controlSpell=12826;
+ check(malacrass::Reserved(&players[0],&helpers[0]),"human real cast protects immediately despite cached plan");
+ plan=advance();
+ check(plan.focus==boss.guid&&plan.uncontrolled.empty(),"human execution participates alongside bot controls");
+ check(std::none_of(plan.controls.begin(),plan.controls.end(),[&](auto const& task){return task.target==helpers[0].guid;}),
+   "bots do not steal a living human's executing control");
+ players[1].alive=false;helpers[0].controlAura=true;plan=advance();
+ check(malacrass::Reserved(&players[0],&helpers[0])&&plan.focus==boss.guid,"human death does not release an existing aura");
+ helpers[0].controlAura=false;plan=advance();
+ check(!malacrass::Reserved(&players[0],&helpers[0])&&plan.focus==helpers[0].guid,"dead human without aura or replacement releases target");
+ players[1].alive=true;plan=advance();
+ check(plan.focus==boss.guid,"human renewed execution restores shared boss focus");
  players[3].alive=false;plan=advance();
- check(plan.controls.size()==3&&plan.focus==helpers[2].guid,"controller death without replacement focuses orphan");
+ check(plan.controls.size()==2&&plan.focus==helpers[2].guid,"controller death without replacement focuses orphan");
  check(!malacrass::Reserved(&players[0],&helpers[2])&&malacrass::AllowsDamage(&players[1],&helpers[2]),"orphan leaves damage reservation");
  check(!PossibleAttackTargetsValue::ShouldProtectCrowdControl(&helpers[2],&players[0]),"orphan no longer blocked by generic CC protection");
- check(PossibleAttackTargetsValue::ShouldProtectCrowdControl(&helpers[0],&players[0]),"remaining assignments keep CC protection");
- dpsfsm::MalacrassFocus(&ais[1]);dpsfsm::MalacrassFocus(&ais[0]);
- check(players[1].victim==&helpers[2]&&players[0].victim==&helpers[2],"DPS and tank pick up orphaned melee helper");
+ check(PossibleAttackTargetsValue::ShouldProtectCrowdControl(&helpers[0],&players[0]),"remaining executions keep CC protection");
+ dpsfsm::MalacrassFocus(&ais[2]);dpsfsm::MalacrassFocus(&ais[0]);
+ check(players[2].victim==&helpers[2]&&players[0].victim==&helpers[2],"DPS and tank pick up orphaned melee helper");
  helpers[2].immune=true;plan=advance();check(plan.focus==boss.guid,"lingering banish immunity does not stall boss damage");
  helpers[2].immune=false;plan=advance();check(plan.focus==helpers[2].guid,"orphan enters focus when native immunity expires");
  players[5].alive=true;plan=advance();
- check(plan.controls.size()==4&&plan.focus==boss.guid&&malacrass::Reserved(&players[0],&helpers[2]),"living replacement preserves control before damage release");
+ check(plan.controls.size()==3&&plan.focus==helpers[2].guid&&!malacrass::Reserved(&players[0],&helpers[2]),
+   "replacement ability remains unexecuted until its first cast");
  check(std::any_of(plan.controls.begin(),plan.controls.end(),[&](auto const& t){return t.owner==players[5].guid&&t.target==helpers[2].guid;}),"replacement receives missing assignment");
- players[3].alive=true;players[2].alive=false;players[5].known.clear();players[5].known["polymorph"]=12826;plan=advance();
- check(plan.controls.size()==4&&plan.focus==boss.guid,"compatible cross-class replacement prevents unnecessary release");
+ helpers[2].controlOwner=players[5].guid;plan=advance();
+ check(plan.focus==boss.guid&&malacrass::Reserved(&players[0],&helpers[2]),"replacement real cast restores protection");
+ players[3].alive=true;helpers[2].controlOwner=players[3].guid;
+ players[2].alive=false;players[5].known.clear();players[5].known["polymorph"]=12826;plan=advance();
+ check(plan.controls.size()==3&&plan.focus==helpers[1].guid,"compatible replacement is planned without inventing execution");
  check(std::any_of(plan.controls.begin(),plan.controls.end(),[&](auto const& t){return t.owner==players[5].guid&&t.target==helpers[1].guid&&std::string(t.name)=="polymorph";}),"spare mage covers beast after hibernate owner dies");
- players[2].alive=true;players[3].alive=false;players[5].known.clear();players[5].known["banish"]=18647;
+ helpers[1].controlOwner=players[5].guid;helpers[1].controlSpell=12826;plan=advance();
+ check(plan.focus==boss.guid,"cross-class replacement protects after its real cast");
+ players[2].alive=true;helpers[1].controlOwner=players[2].guid;helpers[1].controlSpell=18658;
+ players[3].alive=false;players[5].known.clear();players[5].known["banish"]=18647;
  players[5].alive=false;map.store.objects.erase(helpers[2].guid);helpers[2].guid.entry=NPC_GAZAKROTH;map.store.objects[helpers[2].guid]=&helpers[2];
  // Characters DB ignore5 = tank exclusion plus independent threat exemption.
  ignoreByEntry[NPC_GAZAKROTH]=targetpolicy::FromStorage(5);plan=advance();
  check(plan.focus==helpers[2].guid&&!malacrass::Reserved(&players[1],&helpers[2]),"orphaned imp also enters kill queue");
  check(!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(&helpers[2]),true),"imp excluded from ordinary tank pickup");
- dpsfsm::MalacrassFocus(&ais[1]);dpsfsm::MalacrassFocus(&ais[0]);
- check(players[1].victim==&helpers[2]&&players[0].victim==&boss,"DPS kills imp while tank keeps boss");
+ dpsfsm::MalacrassFocus(&ais[2]);dpsfsm::MalacrassFocus(&ais[0]);
+ check(players[2].victim==&helpers[2]&&players[0].victim==&boss,"DPS kills imp while tank keeps boss");
  players[2].alive=false;plan=advance();
  check(plan.focus==helpers[2].guid,"focus remains stable when another helper loses control");
  check(malacrass::AllowsDamage(&players[0],&helpers[1]),"tank can pick up other orphan while DPS finishes imp");
  helpers[2].alive=false;plan=advance();check(plan.focus==helpers[1].guid,"dead focus advances to remaining orphan");
  helpers[1].alive=false;plan=advance();check(plan.focus==boss.guid,"boss focus resumes after unmanaged helpers die");
  Creature totem;totem.guid={200,24320};totem.map=&map;totem.ordered=true;map.store.objects[totem.guid]=&totem;
- players[1].victim=&totem;dpsfsm::MalacrassFocus(&ais[1]);
- check(players[1].victim==&totem,"live ordered priority target survives encounter focus refresh");
- totem.alive=false;dpsfsm::MalacrassFocus(&ais[1]);
- check(players[1].victim==&boss,"dead ordered target releases DPS back to encounter queue");
+ players[4].victim=&totem;dpsfsm::MalacrassFocus(&ais[4]);
+ check(players[4].victim==&totem,"live ordered priority target survives encounter focus refresh");
+ totem.alive=false;dpsfsm::MalacrassFocus(&ais[4]);
+ check(players[4].victim==&boss,"dead ordered target releases DPS back to encounter queue");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
 '''
     for marker, code in pieces.items():

@@ -3,6 +3,10 @@
 #include "Entities/Pet.h"
 #include "Groups/Group.h"
 #include "Spells/Spell.h"
+#include "Util/Timer.h"
+#include <map>
+#include <mutex>
+#include <tuple>
 
 namespace ai { namespace partycontrol {
     enum Kind : uint32 { None = 0, StopsCast = 1, Root = 2 };
@@ -66,6 +70,126 @@ namespace ai { namespace partycontrol {
         for (auto const& application : target->GetSpellAuraHolderMap())
             if (auto const* holder = application.second)
                 if (!holder->IsDeleted() && IsLongControl(holder->GetSpellProto())) return true;
+        return false;
+    }
+
+    struct ControlExecution
+    {
+        ObjectGuid owner;
+        uint32 spell = 0;
+        explicit operator bool() const { return owner && spell; }
+    };
+
+    namespace executiondetail
+    {
+        using Key = std::tuple<uint32, uint32, uint32, ObjectGuid>;
+        struct State { ControlExecution execution; uint32 observed = 0; };
+        inline std::map<Key, State>& Records()
+        {
+            static std::map<Key, State> records;
+            return records;
+        }
+        inline std::mutex& Mutex()
+        {
+            static std::mutex mutex;
+            return mutex;
+        }
+        inline Key Scope(Player* owner, Unit* target)
+        {
+            return {owner->GetMapId(), owner->GetInstanceId(), owner->GetGroup()->GetId(), target->GetObjectGuid()};
+        }
+        inline bool Member(Player* member, Player* observer, Unit* target)
+        {
+            return member && member->GetGroup() == observer->GetGroup() && member->IsInWorld()
+                && member->IsInMap(target) && !member->IsBeingTeleported();
+        }
+        inline void Prune(uint32 now)
+        {
+            static uint32 lastPrune = 0;
+            if (WorldTimer::getMSTimeDiff(lastPrune, now) < 1000) return;
+            lastPrune = now;
+            for (auto it = Records().begin(); it != Records().end();)
+                if (WorldTimer::getMSTimeDiff(it->second.observed, now) > 120000) it = Records().erase(it);
+                else ++it;
+        }
+    }
+
+    // Called only after the native spell start passed its strict cast check.
+    // Planning and CanCastSpell probes never create an execution record.
+    inline void RecordLongControlStart(Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        if (!caster || !spell || !target || !IsLongControl(spell) || !caster->IsAlive()
+            || !caster->IsInWorld() || !target->IsAlive() || !target->IsInWorld() || !caster->IsInMap(target)) return;
+        Unit* ownerUnit = caster->GetTypeId() == TYPEID_PLAYER ? caster : caster->GetOwner();
+        Player* owner = ownerUnit && ownerUnit->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(ownerUnit) : nullptr;
+        if (!owner || !owner->GetGroup() || !owner->IsAlive() || !executiondetail::Member(owner, owner, target)) return;
+        uint32 const now = WorldTimer::getMSTime();
+        std::lock_guard<std::mutex> lock(executiondetail::Mutex());
+        executiondetail::Prune(now);
+        executiondetail::Records()[executiondetail::Scope(owner, target)] = {{owner->GetObjectGuid(), spell->Id}, now};
+    }
+
+    inline ControlExecution ObserveLongControl(Player* observer, Unit* target)
+    {
+        if (!observer || !target || !observer->GetGroup() || !observer->IsInWorld()
+            || !target->IsAlive() || !target->IsInWorld() || !observer->IsInMap(target)) return {};
+        ControlExecution live;
+        for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref && !live; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!executiondetail::Member(member, observer, target) || !member->IsAlive()) continue;
+            for (Unit* actor : {static_cast<Unit*>(member), static_cast<Unit*>(member->GetPet())})
+                if (actor && actor->IsAlive() && actor->IsInWorld() && actor->IsInMap(target))
+                    if (Spell* cast = ActiveCast(actor))
+                        if (IsLongControl(cast->m_spellInfo)
+                            && cast->m_targets.getUnitTargetGuid() == target->GetObjectGuid())
+                        { live = {member->GetObjectGuid(), cast->m_spellInfo->Id}; break; }
+        }
+        // An applied aura stays effective when its controller dies. Prefer a
+        // real replacement cast above so its living owner can take over.
+        if (!live)
+            for (auto const& application : target->GetSpellAuraHolderMap())
+            {
+                SpellAuraHolder const* holder = application.second;
+                if (!holder || holder->IsDeleted() || holder->GetAuraDuration() == 0
+                    || !IsLongControl(holder->GetSpellProto())) continue;
+                // Member slots retain offline players; the applied aura remains
+                // real even after its caster leaves the live reference list.
+                if (observer->GetGroup()->IsMember(holder->GetCasterGuid()))
+                { live = {holder->GetCasterGuid(), holder->GetId()}; break; }
+                for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* member = ref->getSource(); executiondetail::Member(member, observer, target))
+                        if (holder->GetCasterGuid() == member->GetObjectGuid()
+                            || (member->GetPet() && holder->GetCasterGuid() == member->GetPet()->GetObjectGuid()))
+                        { live = {member->GetObjectGuid(), holder->GetId()}; break; }
+                if (live) break;
+            }
+        uint32 const now = WorldTimer::getMSTime();
+        std::lock_guard<std::mutex> lock(executiondetail::Mutex());
+        executiondetail::Prune(now);
+        auto const key = executiondetail::Scope(observer, target);
+        if (live)
+        {
+            executiondetail::Records()[key] = {live, now};
+            return live;
+        }
+        auto const found = executiondetail::Records().find(key);
+        if (found == executiondetail::Records().end()) return {};
+        if (WorldTimer::getMSTimeDiff(found->second.observed, now) < 3000)
+            for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource(); executiondetail::Member(member, observer, target)
+                    && member->IsAlive() && member->GetObjectGuid() == found->second.execution.owner)
+                    return found->second.execution;
+        executiondetail::Records().erase(found);
+        return {};
+    }
+
+    inline bool HasBanish(Unit* target)
+    {
+        if (!target) return false;
+        for (auto const& application : target->GetSpellAuraHolderMap())
+            if (SpellAuraHolder const* holder = application.second)
+                if (!holder->IsDeleted() && holder->GetAuraDuration() != 0 && holder->HasMechanic(MECHANIC_BANISH)) return true;
         return false;
     }
 

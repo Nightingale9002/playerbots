@@ -11,10 +11,12 @@
 #include <vector>
 
 namespace ai { namespace chaincc {
-    inline bool Controlled(Unit* unit)
+    inline bool Controlled(Unit* unit, Unit* caster)
     {
-        return unit->IsCrowdControlled() || partycontrol::HasLongControl(unit)
-            || unit->HasAuraType(SPELL_AURA_MOD_ROOT);
+        bool const executing = bool(partycontrol::ObserveLongControl(caster->GetSpellModOwner(), unit));
+        return !partycontrol::HasBanish(unit)
+            && (unit->IsCrowdControlled() || partycontrol::HasLongControl(unit)
+                || unit->HasAuraType(SPELL_AURA_MOD_ROOT) || executing);
     }
 
     inline bool MeleeExtraTargets(uint32 spellId)
@@ -42,7 +44,7 @@ namespace ai { namespace chaincc {
             Cell::VisitAllObjects(caster, searcher, ATTACK_DISTANCE);
             for (Unit* unit : units)
                 if (unit && unit != caster && unit->IsAlive() && unit->IsInWorld()
-                    && unit->IsInMap(caster) && !caster->IsFriend(unit) && Controlled(unit)
+                    && unit->IsInMap(caster) && !caster->IsFriend(unit) && Controlled(unit, caster)
                     && caster->IsWithinDistInMap(unit, ATTACK_DISTANCE)
                     && caster->IsWithinLOSInMap(unit, true)) return false;
             return true;
@@ -59,7 +61,7 @@ namespace ai { namespace chaincc {
             if (Player* owner = caster->GetSpellModOwner())
                 owner->ApplySpellMod(spell->Id, SPELLMOD_JUMP_TARGETS, count, false);
             if (count <= 1) continue;
-            if (!caster->IsFriend(primary) && Controlled(primary)) return false;
+            if (!caster->IsFriend(primary) && Controlled(primary, caster)) return false;
 
             float const jump = SpellTargetMgr::GetJumpRadius(spell->Id);
             float minimum = 0.f, searchRange = 0.f;
@@ -100,9 +102,9 @@ namespace ai { namespace chaincc {
                             && (unit->IgnoreLosWhenCastingOnMe() || from->IsWithinLOSInMap(unit, true));
                     });
                     if (!reachable) { ++it; continue; }
-                    // Do not filter controlled units through spell immunity or
-                    // CanAttack: banished enemies still prohibit a chain cast.
-                    if (Controlled(unit)) return false;
+                    // Other immunities must not hide a protected control.
+                    // Active Banish is explicitly exempt from this guard.
+                    if (Controlled(unit, caster)) return false;
                     if (caster->CanAttack(unit)) next.push_back(unit);
                     it = units.erase(it);
                 }

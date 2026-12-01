@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Compile the production control execution tracker against native-state fixtures."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+def function_body(source, signature, start=0):
+    begin = source.index(signature, start)
+    masked = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+                    lambda match: ' ' * len(match.group()), source, flags=re.DOTALL)
+    opening = masked.index('{', begin)
+    depth = 1
+    cursor = opening + 1
+    while depth:
+        depth += (masked[cursor] == '{') - (masked[cursor] == '}')
+        cursor += 1
+    return source[opening:cursor], cursor
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    core = root.parents[2]
+    header = (root / 'playerbot/PartyControl.h').read_text(encoding='utf-8')
+    spell_source = (core / 'src/game/Spells/Spell.cpp').read_text(encoding='utf-8')
+    ai_source = (root / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8')
+    target_source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8')
+    protections = []
+    for name in ['ShouldProtectCrowdControl', 'ProtectBreakableCC', 'ProtectStar']:
+        signature = 'bool PossibleAttackTargetsValue::' + name + '(Unit* target, Player* bot)'
+        body, _ = function_body(target_source, signature)
+        protections.append(signature + '\n' + body)
+
+    # Verify the real start owns the write, and both overloads of the planning
+    # probe stay read-only. The C++ cases below execute the production tracker.
+    start, _ = function_body(spell_source, 'void Spell::SendSpellStart() const')
+    assert start.count('partycontrol::RecordLongControlStart(') == 1
+    assert start.index('if (!IsNeedSendToClient())') < start.index('RecordLongControlStart(')
+    assert '#ifdef ENABLE_PLAYERBOTS' in start
+    prepare, _ = function_body(spell_source, 'void Spell::Prepare()')
+    assert 'SendSpellStart();' in prepare
+    native_start, _ = function_body(spell_source, 'SpellCastResult Spell::SpellStart(')
+    assert native_start.index('PreCastCheck()') < native_start.index('Prepare();')
+    probes = list(re.finditer(r'bool PlayerbotAI::CanCastSpell\(', ai_source))
+    assert probes
+    for probe in probes:
+        body, _ = function_body(ai_source, 'bool PlayerbotAI::CanCastSpell(', probe.start())
+        assert 'RecordLongControlStart' not in body
+
+    production = re.sub(r'^\s*#(?:include|pragma)\b[^\n]*\n', '', header, flags=re.MULTILINE)
+    fixture = r'''
+#include <cassert>
+#include <algorithm>
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <vector>
+using uint32 = std::uint32_t;
+using uint8 = std::uint8_t;
+using SpellEffectIndex = uint32;
+struct ObjectGuid {
+    uint32 value = 0;
+    ObjectGuid() = default;
+    ObjectGuid(uint32 guid) : value(guid) {}
+    explicit operator bool() const { return value != 0; }
+    bool operator==(ObjectGuid other) const { return value == other.value; }
+    bool operator!=(ObjectGuid other) const { return value != other.value; }
+    bool operator<(ObjectGuid other) const { return value < other.value; }
+};
+constexpr uint32 MAX_EFFECT_INDEX = 3;
+constexpr uint8 EFFECT_MASK_ALL = 7;
+enum Mechanics { MECHANIC_POLYMORPH=1, MECHANIC_SAPPED, MECHANIC_SLEEP,
+    MECHANIC_FREEZE, MECHANIC_BANISH, MECHANIC_SHACKLE };
+enum Effects { SPELL_EFFECT_INTERRUPT_CAST=1, SPELL_EFFECT_APPLY_AURA };
+enum Auras { SPELL_AURA_MOD_CONFUSE=1, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN,
+    SPELL_AURA_MOD_CHARM, SPELL_AURA_MOD_POSSESS, SPELL_AURA_MOD_SILENCE,
+    SPELL_AURA_MOD_PACIFY_SILENCE, SPELL_AURA_MOD_ROOT };
+enum Types { TYPEID_UNIT=3, TYPEID_PLAYER=4 };
+enum CurrentSpellTypes { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
+enum SpellStates { SPELL_STATE_CASTING, SPELL_STATE_CHANNELING, SPELL_STATE_FINISHED };
+struct SpellEntry {
+    uint32 Id=0, Mechanic=0;
+    uint32 Effect[3]{}, EffectMechanic[3]{}, EffectApplyAuraName[3]{};
+};
+bool IsAuraApplyEffect(SpellEntry const* spell, uint32 effect) {
+    return spell->Effect[effect] == SPELL_EFFECT_APPLY_AURA;
+}
+uint32 GetSpellMechanicMask(SpellEntry const* spell, uint8) {
+    uint32 result = spell->Mechanic ? 1u << (spell->Mechanic-1) : 0;
+    for (uint32 mechanic : spell->EffectMechanic) if (mechanic) result |= 1u << (mechanic-1);
+    return result;
+}
+struct SpellTargets {
+    ObjectGuid target;
+    ObjectGuid getUnitTargetGuid() const { return target; }
+};
+struct Spell {
+    SpellEntry const* m_spellInfo = nullptr;
+    SpellTargets m_targets;
+    SpellStates state = SPELL_STATE_CASTING;
+    SpellStates getState() const { return state; }
+    uint32 GetCastedTime() const { return 1500; }
+};
+struct SpellAuraHolder {
+    SpellEntry const* spell = nullptr;
+    ObjectGuid caster;
+    int duration = 20000;
+    bool deleted = false;
+    bool IsDeleted() const { return deleted; }
+    SpellEntry const* GetSpellProto() const { return spell; }
+    int GetAuraDuration() const { return duration; }
+    ObjectGuid GetCasterGuid() const { return caster; }
+    uint32 GetId() const { return spell->Id; }
+    bool HasMechanic(uint32 mechanic) const {
+        if (spell->Mechanic == mechanic) return true;
+        for (uint32 effect : spell->EffectMechanic) if (effect == mechanic) return true;
+        return false;
+    }
+};
+struct Unit {
+    ObjectGuid guid;
+    uint32 map=568, instance=7, type=TYPEID_UNIT;
+    bool alive=true, world=true;
+    Unit* owner=nullptr;
+    Spell* casts[2]{};
+    std::map<uint32, SpellAuraHolder*> auras;
+    bool IsAlive() const { return alive; }
+    bool IsInWorld() const { return world; }
+    bool IsInMap(Unit const* other) const { return map==other->map && instance==other->instance; }
+    ObjectGuid GetObjectGuid() const { return guid; }
+    uint32 GetMapId() const { return map; }
+    uint32 GetInstanceId() const { return instance; }
+    uint32 GetTypeId() const { return type; }
+    bool IsPlayer() const { return type==TYPEID_PLAYER; }
+    bool HasCharmer() const { return false; }
+    Unit* GetOwner() const { return owner; }
+    Spell* GetCurrentSpell(CurrentSpellTypes slot) const { return casts[slot]; }
+    auto const& GetSpellAuraHolderMap() const { return auras; }
+    bool IsCrowdControlled() const { return false; }
+    bool HasAuraType(uint32) const { return false; }
+};
+struct Player;
+struct Pet : Unit {};
+struct GroupReference {
+    Player* player=nullptr;
+    GroupReference* following=nullptr;
+    GroupReference* next() const { return following; }
+    Player* getSource() const { return player; }
+};
+struct Group {
+    uint32 id=41;
+    GroupReference* first=nullptr;
+    std::vector<ObjectGuid> members;
+    uint32 GetId() const { return id; }
+    GroupReference* GetFirstMember() const { return first; }
+    bool IsMember(ObjectGuid guid) const {
+        return std::find(members.begin(),members.end(),guid)!=members.end();
+    }
+};
+struct Player : Unit {
+    Group* group=nullptr;
+    Pet* pet=nullptr;
+    bool teleport=false;
+    Player() { type=TYPEID_PLAYER; }
+    Group* GetGroup() const { return group; }
+    Pet* GetPet() const { return pet; }
+    bool IsBeingTeleported() const { return teleport; }
+    bool IsInGroup(Player* member) const { return group==member->group; }
+    void* GetPlayerbotAI() const { return nullptr; }
+};
+namespace WorldTimer {
+    uint32 now=1000;
+    uint32 getMSTime() { return now; }
+    uint32 getMSTimeDiff(uint32 before, uint32 after) { return after-before; }
+}
+// PRODUCTION
+namespace ai {
+struct PossibleAttackTargetsValue {
+    static bool ShouldProtectCrowdControl(Unit*,Player*);
+    static bool ProtectBreakableCC(Unit*,Player*);
+    static bool ProtectStar(Unit*,Player*);
+    static bool HasIgnoreCCRti(Unit*,Player*) { return false; }
+    static bool HasBreakableCC(Unit* target,Player*) {
+        return partycontrol::HasLongControl(target) && !partycontrol::HasBanish(target);
+    }
+    static bool IsControlEligible(Unit*,Player*) { return true; }
+    static bool IsCcMarked(Unit*,Player*) { return true; }
+};
+namespace malacrass { bool IsActor(Unit*) { return false; } bool Reserved(Player*,Unit*) { return false; } }
+namespace delrissa { bool ReleasedFocus(Player*,Unit*) { return false; } }
+namespace partypos { bool EngagedByParty(Player*,Unit*) { return true; } }
+bool MechanicControlActor(Unit*) { return false; }
+Unit* genericKill=nullptr;
+Unit* ControlKillTarget(Player*,Unit*) { return genericKill; }
+bool StarControlled(Unit* target) { return partycontrol::HasLongControl(target); }
+struct PullStrategy {
+    static PullStrategy* Get(void*) { return nullptr; }
+    bool IsManualPullTarget(Unit*) { return false; }
+};
+// PROTECTIONS
+}
+int main() {
+    using namespace ai::partycontrol;
+    SpellEntry sheep, banish, damage;
+    sheep.Id=118; sheep.Mechanic=MECHANIC_POLYMORPH;
+    banish.Id=710; banish.Mechanic=MECHANIC_BANISH;
+    damage.Id=133;
+    Player observer, human, other;
+    observer.guid=1; human.guid=2; other.guid=3;
+    Group group;
+    GroupReference second{&human,nullptr}, first{&observer,&second};
+    group.first=&first; group.members={observer.guid,human.guid}; observer.group=human.group=&group;
+    Unit target; target.guid=101;
+    assert(!ObserveLongControl(&observer,&target)); // Knowing a CC spell does not execute it.
+    RecordLongControlStart(&human,&damage,&target);
+    assert(!ObserveLongControl(&observer,&target));
+
+    // The native start hook closes the gap before the first polling observation.
+    RecordLongControlStart(&human,&sheep,&target);
+    auto result=ObserveLongControl(&observer,&target);
+    assert(result && result.owner==human.guid && result.spell==118);
+    WorldTimer::now=3999; assert(ObserveLongControl(&observer,&target));
+    WorldTimer::now=4000; assert(!ObserveLongControl(&observer,&target));
+
+    // A genuine ongoing cast refreshes the observation even after three seconds.
+    Spell cast{&sheep,{target.guid},SPELL_STATE_CASTING};
+    human.casts[CURRENT_GENERIC_SPELL]=&cast;
+    WorldTimer::now=10000; assert(ObserveLongControl(&observer,&target));
+    WorldTimer::now=14000; assert(ObserveLongControl(&observer,&target));
+    human.casts[CURRENT_GENERIC_SPELL]=nullptr;
+    WorldTimer::now=16999; assert(ObserveLongControl(&observer,&target));
+    WorldTimer::now=17000; assert(!ObserveLongControl(&observer,&target));
+    human.casts[CURRENT_GENERIC_SPELL]=&cast; cast.state=SPELL_STATE_FINISHED;
+    assert(!ObserveLongControl(&observer,&target));
+    human.casts[CURRENT_GENERIC_SPELL]=nullptr;
+
+    // Real auras work without PlayerbotAI, including instant controls.
+    SpellAuraHolder aura{&sheep,human.guid,20000,false};
+    target.auras[118]=&aura;
+    WorldTimer::now=20000; assert(ObserveLongControl(&observer,&target));
+    human.world=false; second.player=nullptr;
+    WorldTimer::now=24000; assert(ObserveLongControl(&observer,&target).owner==human.guid);
+    target.auras.clear(); assert(!ObserveLongControl(&observer,&target));
+    human.world=true; second.player=&human; target.auras[118]=&aura;
+    human.alive=false;
+    WorldTimer::now=25000; assert(ObserveLongControl(&observer,&target));
+    target.auras.clear(); assert(!ObserveLongControl(&observer,&target));
+    human.alive=true;
+    WorldTimer::now=26000; target.auras[118]=&aura;
+    assert(ObserveLongControl(&observer,&target));
+    target.auras.clear();
+    WorldTimer::now=28999; assert(ObserveLongControl(&observer,&target));
+    WorldTimer::now=29000; assert(!ObserveLongControl(&observer,&target));
+
+    // Invalid/deleted auras cannot create execution or masquerade as Banish.
+    aura.duration=0; target.auras[118]=&aura;
+    assert(!ObserveLongControl(&observer,&target));
+    aura.duration=20000; aura.deleted=true;
+    assert(!ObserveLongControl(&observer,&target));
+    aura.deleted=false; target.auras.clear();
+    SpellAuraHolder banished{&banish,human.guid,30000,false};
+    assert(!HasBanish(&target)); target.auras[118]=&aura;
+    assert(!HasBanish(&target)); target.auras[710]=&banished;
+    assert(HasBanish(&target)); banished.duration=0; assert(!HasBanish(&target));
+    banished.duration=30000; banished.deleted=true; assert(!HasBanish(&target));
+    banished.deleted=false; banished.duration=-1; assert(HasBanish(&target));
+    target.auras.clear();
+
+    // A disappeared effect cannot borrow a dead, departed or remote controller.
+    WorldTimer::now=30000; RecordLongControlStart(&human,&sheep,&target);
+    human.alive=false; assert(!ObserveLongControl(&observer,&target)); human.alive=true;
+    RecordLongControlStart(&human,&sheep,&target);
+    Group separate; separate.id=42; human.group=&separate;
+    assert(!ObserveLongControl(&observer,&target)); human.group=&group;
+    RecordLongControlStart(&human,&sheep,&target);
+    human.instance=8; assert(!ObserveLongControl(&observer,&target)); human.instance=7;
+    RecordLongControlStart(&human,&sheep,&target);
+    human.teleport=true; assert(!ObserveLongControl(&observer,&target)); human.teleport=false;
+
+    // The same target GUID is isolated by group, map and instance.
+    RecordLongControlStart(&human,&sheep,&target);
+    GroupReference outsider{&other,nullptr}; separate.first=&outsider; other.group=&separate;
+    assert(!ObserveLongControl(&other,&target));
+    observer.map=target.map=1; assert(!ObserveLongControl(&observer,&target));
+    observer.map=target.map=568;
+    observer.instance=target.instance=8; assert(!ObserveLongControl(&observer,&target));
+    observer.instance=target.instance=7;
+    Unit another; another.guid=102; assert(!ObserveLongControl(&observer,&another));
+
+    // Pet casts resolve to the party member, and another live cast takes over.
+    Pet pet; pet.guid=201; pet.owner=&human; human.pet=&pet;
+    Spell petCast{&sheep,{another.guid},SPELL_STATE_CHANNELING};
+    pet.casts[CURRENT_CHANNELED_SPELL]=&petCast;
+    auto petResult=ObserveLongControl(&observer,&another);
+    assert(petResult && petResult.owner==human.guid);
+    pet.casts[CURRENT_CHANNELED_SPELL]=nullptr;
+    RecordLongControlStart(&pet,&sheep,&another);
+    assert(ObserveLongControl(&observer,&another));
+    human.pet=nullptr;
+    human.alive=false;
+    cast.state=SPELL_STATE_CASTING;
+    observer.casts[CURRENT_GENERIC_SPELL]=&cast;
+    assert(ObserveLongControl(&observer,&target).owner==observer.guid);
+    observer.casts[CURRENT_GENERIC_SPELL]=nullptr;
+
+    // Stale records are pruned on subsequent control observations.
+    WorldTimer::now=200000; assert(!ObserveLongControl(&observer,&target));
+    assert(executiondetail::Records().empty());
+    human.alive=true;
+    ai::genericKill=&target;
+    assert(!ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
+    assert(!ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
+    assert(!ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+    RecordLongControlStart(&human,&sheep,&target);
+    assert(ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
+    assert(ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
+    assert(ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+    target.auras[118]=&aura;
+    WorldTimer::now=220000;
+    assert(ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+    target.auras.clear();
+    WorldTimer::now=222999;
+    assert(ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
+    assert(ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
+    assert(ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+    WorldTimer::now=223000;
+    assert(!ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
+    assert(!ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
+    assert(!ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+    std::cout << "ControlExecutionTest: production tracker cases passed\n";
+}
+'''
+    fixture = fixture.replace('// PRODUCTION', production)
+    fixture = fixture.replace('// PROTECTIONS', '\n'.join(protections))
+    output = args.output_dir or Path(tempfile.mkdtemp(prefix='control-execution-'))
+    output.mkdir(parents=True, exist_ok=True)
+    source = output / 'test.cpp'
+    binary = output / 'test'
+    source.write_text(fixture, encoding='utf-8')
+    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1',
+                    str(source), '-o', str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=20)
+
+
+if __name__ == '__main__':
+    main()

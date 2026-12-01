@@ -42,6 +42,7 @@ def main():
 #include <map>
 #include <vector>
 using uint32=std::uint32_t; using ObjectGuid=std::uint64_t;
+enum { SPELL_AURA_MOD_ROOT=1 };
 struct Creature; struct Player;
 int controlQueries=0,factionQueries=0;
 struct GroupReference {Player* member=nullptr;Player* getSource(){return member;}GroupReference* next(){return nullptr;}} reference;
@@ -55,17 +56,19 @@ struct Store {
 };
 struct Map {uint32 id=1; Store store; Store& GetObjectsStore(){return store;}} map;
 struct Unit {
- ObjectGuid guid=0; float x=0,y=0,z=0,reach=1.5f; bool alive=true,world=true;
+ ObjectGuid guid=0; float x=0,y=0,z=0,reach=1.5f; bool alive=true,world=true,rooted=false;
  float GetPositionX()const{return x;} float GetPositionY()const{return y;} float GetPositionZ()const{return z;}
  float GetCombatReach()const{return reach;} float GetCombinedCombatReach(Unit* u){return reach+u->reach;}
  float GetAngle(Unit* u){return std::atan2(u->y-y,u->x-x);}
  bool IsAlive(){return alive;} bool IsInWorld(){return world;}
+ bool IsCrowdControlled(){return false;} bool HasAuraType(int aura){return aura==SPELL_AURA_MOD_ROOT&&rooted;}
  bool IsInMap(Unit*){return true;} bool IsInCombat(){return true;}
  Map* GetMap(){return &map;} uint32 GetMapId(){return map.id;} uint32 GetInstanceId(){return 1;}
  ObjectGuid GetObjectGuid(){return guid;} uint32 GetGUIDLow(){return uint32(guid);}
  void UpdateGroundPositionZ(float,float,float& zz){zz=0;}
 };
 struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,reserved=false,protect=true,friendly=false;
+ bool banished=false,executingControl=false;
  std::vector<std::pair<int,Aura*>> auras;auto const& GetSpellAuraHolderMap(){return auras;}
  Unit* GetVictim(){return victim;}};
 struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
@@ -107,7 +110,11 @@ float Distance(Point a,Point b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(
 enum class RouteEnd {Exact,Advance};
 @ROUTE@
 }
-namespace ai::partycontrol {bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}bool IsLongControl(int p){return p==1;}}
+namespace ai::partycontrol {
+bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}
+bool IsLongControl(int p){return p==1;}
+bool HasBanish(Unit* c){return static_cast<Creature*>(c)->banished;}
+bool ObserveLongControl(Player*,Unit* c){return static_cast<Creature*>(c)->executingControl;}}
 namespace ai::delrissa {bool Reserved(Player*,Unit*){return false;}}
 namespace ai::malacrass {bool Reserved(Player*,Unit* c){return static_cast<Creature*>(c)->reserved;}}
 using namespace ai;
@@ -127,6 +134,17 @@ int main(){
  cc.guid=11;cc.x=4;cc.controlled=true;
  map.store.objects={{10,&boss},{11,&cc}};
  FixedBossPoint point;
+ cc.banished=true;
+ check(!TankCrowdControlPoint(&tank,point),"active banish never owns a CC separation movement");
+ cc.banished=false;cc.controlled=false;cc.reserved=true;
+ check(!TankCrowdControlPoint(&tank,point),"assignment without a real cast never owns CC separation");
+ cc.executingControl=true;
+ check(TankCrowdControlPoint(&tank,point),"real cast or brief recovery owns CC separation");
+ cc.executingControl=false;cc.reserved=false;
+ cc.rooted=true;
+ check(TankCrowdControlPoint(&tank,point),"existing root control keeps global separation");
+ cc.rooted=false;
+ TankCrowdControlPoint(&tank,point);cc.controlled=true;
  for(uint32 id:{1u,568u,532u}){
    map.id=id;
    check(TankCrowdControlPoint(&tank,point),"CC pull applies in world, dungeon and raid maps");
@@ -156,7 +174,7 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"safe actual pack retains the distance task");
  check(ai::spread::Distance(point.center,ai::spread::At(&boss))<.001f,
    "actual clearance ends retreat before an older farther destination");
- cc.controlled=false;cc.reserved=true;cc.victim=&tank;
+ cc.controlled=false;cc.reserved=true;cc.executingControl=true;cc.victim=&tank;
  for(int approach=0;approach<8;++approach){
    cc.x=boss.x+2;cc.y=boss.y;
    check(TankCrowdControlPoint(&tank,point),"assigned target walking back after broken control triggers another retreat");
@@ -165,7 +183,7 @@ int main(){
    boss.x=point.center.x;boss.y=point.center.y;tank.x=point.seat.x;tank.y=point.seat.y;
    check(TankCrowdControlPoint(&tank,point),"repeated actual arrival keeps continuous clearance ownership");
  }
- cc.reserved=false;cc.victim=nullptr;
+ cc.reserved=false;cc.executingControl=false;cc.victim=nullptr;
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
  boss.x=0;boss.y=0;tank.x=2;tank.y=0;cc.x=4;cc.y=0;
  second.guid=12;second.x=-8;second.victim=&tank;

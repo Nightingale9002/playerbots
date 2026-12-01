@@ -1149,9 +1149,11 @@ bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot)
 
 bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
 {
-    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT
-        || HasIgnoreCCRti(target, bot) || delrissa::ReleasedFocus(bot, target)
-        || !HasBreakableCC(target, bot) || !ShouldProtectCrowdControl(target, bot)) return false;
+    if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return false;
+    bool const executing = bool(partycontrol::ObserveLongControl(bot, target));
+    if (HasIgnoreCCRti(target, bot) || delrissa::ReleasedFocus(bot, target)
+        || (!HasBreakableCC(target, bot) && !executing)
+        || !ShouldProtectCrowdControl(target, bot)) return false;
     PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
     return !(pull && pull->IsManualPullTarget(target));
 }
@@ -1468,6 +1470,7 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
     if (!target || !bot) return false;
     if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
     if (malacrass::IsActor(target)) return malacrass::Reserved(bot, target);
+    if (partycontrol::ObserveLongControl(bot, target)) return true;
     if (MechanicControlActor(target)) return true;
     if (!partypos::EngagedByParty(bot, target)) return true;
     return ControlKillTarget(bot, nullptr) != target;
@@ -1475,10 +1478,14 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
 
 bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Player* bot)
 {
-    if (!target || !bot || !ShouldProtectCrowdControl(target, bot)) return false;
-    // Keep assigned targets separated while control is pending or has broken.
-    return partycontrol::HasLongControl(target) || IsCcTarget(target, bot)
-        || delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target);
+    if (!target || !bot) return false;
+    bool const executing = bool(partycontrol::ObserveLongControl(bot, target));
+    if (partycontrol::HasBanish(target)
+        || !ShouldProtectCrowdControl(target, bot)) return false;
+    // Separate real control, including its cast and brief recovery window.
+    // A mark or planned assignment alone does not mean control was executed.
+    return partycontrol::HasLongControl(target) || target->IsCrowdControlled()
+        || target->HasAuraType(SPELL_AURA_MOD_ROOT) || executing;
 }
 namespace
 {
@@ -1566,17 +1573,8 @@ bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
 {
     if (!IsControlEligible(target, bot) || !IsCcMarked(target, bot)) return false;
     if (!ShouldProtectCrowdControl(target, bot)) return false;
-    if (StarControlled(target)) return true;
-    if (!MechanicControlActor(target) && !CanStartCrowdControl(target, bot)) return false;
-    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->getSource();
-        if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(target)
-            || !member->GetPlayerbotAI()) continue;
-        for (uint32 id : StarControlSpells(member))
-            if (CanControlStarWith(member, target, id)) return true;
-    }
-    return false;
+    // The mark authorizes an attempt; only a real cast/control protects it.
+    return StarControlled(target) || bool(partycontrol::ObserveLongControl(bot, target));
 }
 
 bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovement)

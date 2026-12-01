@@ -177,6 +177,10 @@ namespace ai::malacrass
         if (small) plan.focus = small->GetObjectGuid();
         for (Creature* helper : helpers) if (helper) plan.actors.push_back(helper->GetObjectGuid());
 
+        std::array<partycontrol::ControlExecution, 4> executions{};
+        for (unsigned t = 0; t < helpers.size(); ++t)
+            if (helpers[t]) executions[t] = partycontrol::ObserveLongControl(bot, helpers[t]);
+
         static char const* names[] = {"polymorph", "hibernate", "banish", "shackle undead"};
         std::vector<delrissa::Slot> slots;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -194,6 +198,14 @@ namespace ai::malacrass
                 for (unsigned s = 0; s < slots.size(); ++s)
                     if (ControlEligible(slots[s], helpers[t]))
                     {
+                        // A real player's cast/aura owns its target just like a
+                        // bot's. Ability or assignment alone is not execution.
+                        if (executions[t])
+                            if (Player* owner = bot->GetMap()->GetPlayer(executions[t].owner);
+                                delrissa::Member(owner, bot)
+                                && (executions[t].owner != slots[s].owner->GetObjectGuid()
+                                    || sSpellMgr.GetFirstSpellInChain(executions[t].spell)
+                                        != sSpellMgr.GetFirstSpellInChain(slots[s].spell))) continue;
                         // Prefer the opening assignment, while allowing another
                         // compatible control (e.g. Polymorph on a beast) to fill in.
                         int quality = std::string(slots[s].name) == names[t] ? 200 : 100;
@@ -217,13 +229,13 @@ namespace ai::malacrass
                 }
                 if (id) plan.controls.push_back({slot.owner->GetObjectGuid(), helpers[t]->GetObjectGuid(), id, slot.name});
             }
-        // Rebuild from living controllers first. A helper with no replacement
-        // leaves the reserved-CC set and takes priority over the boss/summons.
+        // Bot assignments remain available for a first cast or replacement,
+        // but only real execution removes a helper from the kill queue.
         Creature* uncontrolled = nullptr;
-        for (Creature* helper : helpers)
+        for (unsigned t = 0; t < helpers.size(); ++t)
         {
-            if (!helper || std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
-                { return task.target == helper->GetObjectGuid(); })) continue;
+            Creature* helper = helpers[t];
+            if (!helper || executions[t]) continue;
             plan.uncontrolled.push_back(helper->GetObjectGuid());
             // A dead banisher's remaining aura still makes the add invulnerable.
             if (PossibleAttackTargetsValue::IsImmuneToDamage(helper, bot)) continue;
@@ -256,7 +268,7 @@ namespace ai::malacrass
         if (!target || GroupOf(target->GetEntry()) < 0 || !IsActor(target)) return false;
         Plan const plan = Current(bot);
         return plan.active && target->GetSpawnerGuid() == plan.boss
-            && std::find(plan.uncontrolled.begin(), plan.uncontrolled.end(), target->GetObjectGuid()) == plan.uncontrolled.end();
+            && bool(partycontrol::ObserveLongControl(bot, target));
     }
     inline bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
     inline bool BuffsReady(Player* bot)
@@ -297,7 +309,8 @@ namespace ai::malacrass
     {
         Plan const plan = Current(bot);
         if (!plan.active) return true;
-        return plan.controls.size() == 4 && BuffsReady(bot);
+        // Missing, unexecuted controls are kill targets, not an endless ready check.
+        return BuffsReady(bot);
     }
 
     inline bool OpeningControlOwner(Player* bot, Unit* target)
