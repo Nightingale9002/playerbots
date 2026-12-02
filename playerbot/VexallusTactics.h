@@ -32,6 +32,7 @@ namespace ai::vexallus
     {
         ObjectGuid boss, collector;
         std::vector<Task> tasks;
+        std::vector<ObjectGuid> energyPair;
         bool active = false, overload = false;
     };
 
@@ -50,7 +51,7 @@ namespace ai::vexallus
     {
         Creature* boss = Leader(energy);
         // Native sparks begin with a million threat on a random player, not on the tank.
-        return boss && boss->GetMap()->IsRegularDifficulty() && boss->IsAlive()
+        return boss && boss->IsAlive()
             && boss->IsInCombat() && LiveEnergy(energy);
     }
     inline unsigned Stacks(Player* member)
@@ -70,7 +71,7 @@ namespace ai::vexallus
     inline Creature* ActiveBoss(Player* bot)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId() != MapId
-            || !bot->GetMap()->IsRegularDifficulty() || !bot->GetGroup()) return nullptr;
+            || !bot->GetGroup()) return nullptr;
         Creature* boss = nullptr;
         auto& objects = bot->GetMap()->GetObjectsStore();
         for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
@@ -111,6 +112,62 @@ namespace ai::vexallus
         }
         std::sort(energies.begin(), energies.end(), [](Creature* a, Creature* b)
             { return a->GetGUIDLow() < b->GetGUIDLow(); });
+        if (!boss->GetMap()->IsRegularDifficulty())
+        {
+            Player* collector = nullptr;
+            if (previous.boss == plan.boss && previous.collector && !previous.energyPair.empty())
+            {
+                Player* member = bot->GetMap()->GetPlayer(previous.collector);
+                bool pending = previous.energyPair.size() < 2;
+                for (Creature* energy : energies)
+                    if (std::find(previous.energyPair.begin(), previous.energyPair.end(), energy->GetObjectGuid())
+                        != previous.energyPair.end()) pending = true;
+                // Once the pair starts, health and cleanse cooldown changes do
+                // not hand its second spark to another DPS.
+                if (pending && Collector(member, bot, boss))
+                {
+                    collector = member;
+                    plan.energyPair = previous.energyPair;
+                }
+            }
+            auto score = [](Player* member)
+            {
+                uint8 const cls = member->getClass();
+                bool const instant = cls == CLASS_MAGE || cls == CLASS_HUNTER;
+                return std::make_tuple(Stacks(member), !instant,
+                    cls != CLASS_MAGE, -member->GetHealthPercent(), member->GetGUIDLow());
+            };
+            if (!collector && !energies.empty())
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (Collector(member, bot, boss) && member->GetHealthPercent() > 35.0f
+                        && Stacks(member) == 0 && debuff_recovery::ReadyFeedbackCleanse(member)
+                        && (!collector || score(member) < score(collector))) collector = member;
+                }
+            if (collector)
+            {
+                plan.collector = collector->GetObjectGuid();
+                // Keep both GUIDs, including a consumed spark. A second summon may
+                // become visible later; never refill a completed pair from a new wave.
+                for (Creature* energy : energies)
+                    if (plan.energyPair.size() < 2
+                        && std::find(plan.energyPair.begin(), plan.energyPair.end(), energy->GetObjectGuid())
+                            == plan.energyPair.end()) plan.energyPair.push_back(energy->GetObjectGuid());
+                // Only one live target is admitted at a time, so focus selection and
+                // instant/wand actions agree on which spark this collector takes next.
+                for (ObjectGuid const& guid : plan.energyPair)
+                {
+                    auto const it = std::find_if(energies.begin(), energies.end(),
+                        [&](Creature* energy) { return energy->GetObjectGuid() == guid; });
+                    if (it == energies.end()) continue;
+                    plan.tasks.push_back({plan.collector, guid});
+                    break;
+                }
+                return plan;
+            }
+            // Without an available native cleanser, retain the original allocation.
+        }
         // Reserve consecutive sparks for one native self-cleanser. Keep the
         // reservation between waves, including the short delay before Feedback
         // lands after a spark's prevented death. Two stacks release it to cleanse.
@@ -190,7 +247,7 @@ namespace ai::vexallus
     inline Plan Current(Player* bot)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId() != MapId
-            || !bot->GetMap()->IsRegularDifficulty() || !bot->GetGroup()) return {};
+            || !bot->GetGroup()) return {};
         struct State { uint32 at = 0, logged = 0; Plan plan; };
         static std::mutex mutex;
         static std::map<std::pair<uint32, uint32>, State> states;
@@ -258,10 +315,8 @@ namespace ai::vexallus
         if (!LiveEnergy(target) || boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f) return false;
         Plan const plan = Current(bot);
         if (!plan.active) return true;
-        // The assigned DPS is responsible for an unattended spark, not its only
-        // legal killer. A tank may clear it immediately with ordinary threat
-        // damage; native Feedback then belongs to that tank.
-        if (PlayerbotAI::IsTank(bot)) return true;
+        // Tank cleanup stays legal outside a reserved heroic pair.
+        if (PlayerbotAI::IsTank(bot) && plan.energyPair.empty()) return true;
         for (Task const& task : plan.tasks)
             if (task.target == target->GetObjectGuid()) return task.owner == bot->GetObjectGuid();
         return false;

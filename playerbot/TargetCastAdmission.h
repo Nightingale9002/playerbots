@@ -281,7 +281,7 @@ namespace ai { namespace targetadmission {
         // A native Pure Energy has only a few hit points. Keep its collector on
         // instant direct hits or ranged weapon fire even when the quick action
         // is on cooldown; ordinary rotations must not spend this GCD on a curse
-        // or start another cast-time spell. Tank collateral remains admitted.
+        // or start another cast-time spell. Ordinary-mode tank collateral remains admitted.
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
@@ -309,7 +309,9 @@ namespace ai { namespace targetadmission {
                     { upkeep = true; break; }
             if (!upkeep) return false;
         }
-        if (damage && (direct || !PlayerbotAI::IsTank(bot)) && !vexallus::AllowsTarget(target, bot)) return false;
+        if (damage && (direct || !PlayerbotAI::IsTank(bot)
+            || (target->GetMapId() == vexallus::MapId && !target->GetMap()->IsRegularDifficulty()))
+            && !vexallus::AllowsTarget(target, bot)) return false;
         if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
             && (akilzon::OpeningHeld(bot, target)
                 || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))
