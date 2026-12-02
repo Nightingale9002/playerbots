@@ -2596,6 +2596,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     Player* bot = ai->GetBot();
     BeginFrame(ai);
     ai::encountergroup::Update(bot);
+    ai::pullback::HoldDpsPosition(ai);
     // A direct combat return owns this update before reactions, survival and
     // cast-time sleeps; the executor interrupts casting and starts the full route.
     if (ai::TickCombatPlayerPullback(ai))

@@ -458,6 +458,33 @@ namespace ai { namespace pullback
         Player* owner = Owner(bot);
         return owner && OwnState(owner).returning;
     }
+    void HoldDpsPosition(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
+            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return;
+        bool hold = Active(bot);
+        uint32 const now = WorldTimer::getMSTime();
+        for (GroupReference* ref = hold ? nullptr : bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!tank || !tank->IsInWorld() || !tank->IsAlive() || tank->IsBeingTeleported()
+                || !tank->IsInMap(bot) || !tank->GetPlayerbotAI() || !PlayerbotAI::IsTank(tank)) continue;
+            auto const& state = dungeonroute::StateOf(tank);
+            if (state.manualPullbackSet && state.manualPullbackUntil
+                && tank->GetMapId() == state.manualPullbackMap
+                && tank->GetInstanceId() == state.manualPullbackInstance
+                && int32(now - state.manualPullbackUntil) < 0)
+            {
+                hold = true;
+                break;
+            }
+        }
+        // Independent of threat exemptions: never chase/reposition to start DPS
+        // during pullback. This reservation leaves in-place attacks available,
+        // and yields to the actual return, encounter positioning and escape.
+        if (hold) bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
+    }
     State const* Inspect(Player* bot)
     {
         Player* owner = Owner(bot);
