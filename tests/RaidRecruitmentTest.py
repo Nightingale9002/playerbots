@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--source', type=Path, help='alternate recruitment source for negative controls')
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--compile-only', action='store_true', help='prepare the fixture without executing a test')
     args = parser.parse_args()
     root = args.source_root.resolve()
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='raid-recruitment-'))
@@ -63,11 +64,15 @@ def main():
             'ObjectGuid Guid(', 'void Tell(', 'std::string Trim(', 'bool Ready(',
             'bool PartyReady(', 'Player* CurrentMaster(', 'void Drop(',
         ]),
-        'RAID': '\n'.join(take(source, marker) for marker in [
+        'RAID': '\n'.join(take(source, marker) + (';' if marker == 'struct FillMember' else '') for marker in [
             'template<std::size_t N>', 'std::string ContinuePreset(',
+            'struct FillMember', 'bool FixedFillSeat(', 'bool FitsFillSeat(',
+            'template<std::size_t N>\nstd::vector<int> PlanFillSeats(',
+            'void AnnounceFill(', 'template<std::size_t N>\nstd::string ContinueFillRaid(',
+            'std::string ContinueFill(',
         ]),
         'PUBLIC': '\n'.join(take(source, marker) for marker in [
-            'std::string RecruitBot(', 'int FinishBotRecruitment(', 'void UpdateBotRecruitment(',
+            'bool HandleRaidFillCommand(', 'std::string RecruitBot(', 'int FinishBotRecruitment(', 'void UpdateBotRecruitment(',
             'void CancelBotRecruitmentForMaster(', 'bool IsBotRecruitmentReserved(',
         ]),
     }
@@ -87,6 +92,9 @@ def main():
     if build.returncode:
         print(build.stdout)
         return build.returncode
+    if args.compile_only:
+        print('Compiled fixture: ' + str(binary))
+        return 0
     result = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=60)
     (out / 'results.txt').write_text(result.stdout, encoding='utf-8')

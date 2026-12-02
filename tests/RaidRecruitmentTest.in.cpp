@@ -42,10 +42,13 @@ struct WorldPacket
     WorldPacket& operator<<(char const* value) { name = value; return *this; }
     WorldPacket& operator<<(uint32) { return *this; }
 };
+constexpr int CHAT_MSG_RAID = 1, LANG_UNIVERSAL = 0, CHAT_TAG_NONE = 0;
+constexpr int CLASS_DRUID = 11, CLASS_HUNTER = 3, CLASS_WARLOCK = 9, CLASS_MAGE = 8;
 static std::map<uint32, Player*> world;
 static std::vector<std::unique_ptr<Player>> players;
 static std::vector<std::unique_ptr<Group>> groups;
 static std::vector<std::string> messages;
+static std::vector<std::string> teamMessages;
 static bool commandAllowed = true, inviteAllowed = true, acceptAllowed = true;
 static bool prepareAllowed = true, convertAllowed = true, permissionAllowed = true;
 static bool changeGroupDuringPrepare = false, fillDuringInvite = false;
@@ -176,6 +179,7 @@ struct Group
     void ChangeMembersGroup(Player* player, uint8 subgroup, bool send)
     { ChangeMembersGroup(player->GetObjectGuid(), subgroup, send); }
     void SendUpdate() { ++updates; }
+    void BroadcastPacket(WorldPacket const& packet, bool) { teamMessages.push_back(packet.name); }
     uint32 RemoveMember(ObjectGuid guid, uint8)
     {
         members.erase(std::remove_if(members.begin(), members.end(),
@@ -206,6 +210,13 @@ struct ChatHandler
 {
     explicit ChatHandler(WorldSession*) {}
     void PSendSysMessage(char const*, char const* text) { messages.emplace_back(text); }
+    static void BuildChatPacket(WorldPacket& packet, int, char const* text, int, int, ObjectGuid, char const*)
+    { packet.name = text; }
+};
+struct PlayerbotAI
+{
+    static bool IsHeal(Player* player);
+    static bool IsTank(Player* player);
 };
 namespace simscenario
 {
@@ -227,6 +238,10 @@ BotSpecialization const* GearSpecialization(Player* player)
 bool ApplyBotSpecialization(Player* player, BotSpecialization const& spec, std::string& error);
 int FinishBotRecruitment(Player*);
 }
+bool PlayerbotAI::IsHeal(Player* player)
+{ auto spec = playerbot::FindBotSpecialization(player->key); return spec && spec->role == playerbot::Healer; }
+bool PlayerbotAI::IsTank(Player* player)
+{ auto spec = playerbot::FindBotSpecialization(player->key); return spec && spec->role == playerbot::Tank; }
 struct RandomManager
 {
     struct Queued
@@ -248,7 +263,7 @@ struct RandomManager
     void AddPlayerBot(uint32 guid, uint32, uint64 owner);
     int FireOne();
 } sRandomPlayerbotMgr;
-struct Started { std::string spec; uint8 presetSize; };
+struct Started { std::string spec; uint8 presetSize; uint8 fillSize; };
 static std::vector<Started> started;
 namespace playerbot
 {
@@ -257,7 +272,7 @@ namespace
 // INSERT_GLOBALS
 // INSERT_HELPERS
 // Candidate selection/database work is deliberately outside this fixture.
-std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize)
+std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize, uint8 fillSize = 0)
 {
     assert(master && spec);
     auto request = state.Begin(master->guid, nextBot++, master->session.account,
@@ -265,8 +280,8 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
     assert(request);
     pending.emplace(master->guid, Pending{request, master->GetSession(), spec->key,
         Clock::now() + std::chrono::seconds(90), presetSize,
-        master->group ? master->group->GetMembersCount() : 1});
-    started.push_back({spec->key, presetSize});
+        master->group ? master->group->GetMembersCount() : 1, fillSize});
+    started.push_back({spec->key, presetSize, fillSize});
     sRandomPlayerbotMgr.AddPlayerBot(request->bot, request->account, request->owner);
     return "fixture login queued";
 }
@@ -392,7 +407,7 @@ static void Reset()
     playerbot::recruitedGroups.clear();
     playerbot::state = playerbot::RecruitmentState{};
     sRandomPlayerbotMgr = RandomManager{};
-    players.clear(); groups.clear(); world.clear(); messages.clear(); started.clear();
+    players.clear(); groups.clear(); world.clear(); messages.clear(); teamMessages.clear(); started.clear();
     simscenario::reserved.clear();
     commandAllowed = inviteAllowed = acceptAllowed = prepareAllowed = true;
     convertAllowed = permissionAllowed = true;
@@ -445,6 +460,165 @@ template<class F> static void Case(char const* name, F test)
 int main()
 {
     std::cout << std::unitbuf;
+    Case("fill25 counts the human leader and stops at exactly 25", []
+    {
+        auto* master = Master(); master->session.security = SEC_PLAYER;
+        assert(playerbot::HandleRaidFillCommand(master, "补位25"));
+        assert(playerbot::pending.at(1).fillSize == 25 && !playerbot::pending.at(1).presetSize);
+        Drain();
+        assert(master->group && master->group->GetMembersCount() == 25 && successCount == 24);
+        for (uint8 subgroup = 0; subgroup < 5; ++subgroup) assert(master->group->Count(subgroup) == 5);
+        for (uint8 subgroup = 5; subgroup < 8; ++subgroup) assert(master->group->Count(subgroup) == 0);
+        assert(master->group->GetMemberGroup(master->GetObjectGuid()) < 5);
+        assert(!teamMessages.empty() && teamMessages.front().find("25") != std::string::npos);
+        for (auto const& login : started) assert(login.fillSize == 25 && !login.presetSize);
+    });
+    Case("five distributed humans remain members and require only 20 bots", []
+    {
+        auto* master = Master(); auto* group = MakeGroup(master, 7);
+        std::vector<uint32> humans{master->guid};
+        for (uint8 i = 0; i < 4; ++i)
+        {
+            auto* player = MakePlayer(20 + i, true, 5 + i);
+            group->Add(player, i + 1); humans.push_back(player->guid);
+        }
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        assert(group->GetMembersCount() == 25 && successCount == 20);
+        for (uint32 guid : humans) assert(world.at(guid)->group == group && world.at(guid)->human);
+        std::size_t reports = 0;
+        for (auto const& line : teamMessages) for (uint32 guid : humans)
+            if (line.find(world.at(guid)->name + "（真人/输出）") != std::string::npos) ++reports;
+        assert(reports == 5);
+    });
+    Case("fill accepts 1 through 25 humans with varying existing bots and roles", []
+    {
+        for (std::size_t humanCount = 1; humanCount <= 25; ++humanCount)
+            for (std::size_t rotation : {0u, 7u, 16u})
+            {
+                Reset();
+                auto* master = Master(); master->session.security = SEC_PLAYER;
+                auto* group = MakeGroup(master, 7);
+                std::map<uint32, std::pair<bool, std::string>> original;
+                auto profile = [&](Player* player, std::size_t index)
+                {
+                    auto spec = playerbot::FindBotSpecialization(expected25[(index + rotation) % 25]);
+                    player->key = spec->key; player->cls = spec->classId;
+                    original[player->guid] = {player->human, player->key};
+                };
+                profile(master, 0);
+                for (std::size_t i = 1; i < humanCount; ++i)
+                {
+                    auto* player = MakePlayer(uint32(10 + i), true, uint32(5 + i));
+                    profile(player, i); assert(group->AddFirstFree(player));
+                }
+                std::size_t const existingBots = (25 - humanCount) / 2;
+                for (std::size_t i = 0; i < existingBots; ++i)
+                {
+                    auto* player = AddBot(group, expected25[(humanCount + i + rotation) % 25],
+                        uint8((humanCount + i) / 5));
+                    original[player->guid] = {false, player->key};
+                }
+                std::size_t const missing = 25 - humanCount - existingBots;
+                playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+                assert(group->GetMembersCount() == 25 && successCount == missing && prepareCount == missing);
+                assert(playerbot::pending.empty() && !teamMessages.empty());
+                for (auto const& member : original)
+                {
+                    auto* player = world.at(member.first);
+                    assert(player->group == group && player->human == member.second.first && player->key == member.second.second);
+                }
+                for (uint8 subgroup = 0; subgroup < 5; ++subgroup) assert(group->Count(subgroup) == 5);
+                for (uint8 subgroup = 5; subgroup < 8; ++subgroup) assert(group->Count(subgroup) == 0);
+            }
+    });
+    Case("repeat fill is bounded, full roster is stable, fill10 remains unavailable", []
+    {
+        auto* master = Master();
+        assert(!playerbot::HandleRaidFillCommand(master, "补位10"));
+        assert(!playerbot::HandleRaidFillCommand(master, "请补位25"));
+        assert(!playerbot::HandleRaidFillCommand(master, "补位250"));
+        assert(playerbot::HandleRaidFillCommand(master, "  .补位25 \t"));
+        playerbot::HandleRaidFillCommand(master, "!补位25"); assert(started.size() == 1);
+        Drain(); auto placements = Placements(master->group);
+        playerbot::HandleRaidFillCommand(master, "补位25");
+        assert(started.size() == 24 && Placements(master->group) == placements);
+    });
+    Case("fill preserves supported special profiles and prefers bot fixed duties", []
+    {
+        auto* master = Master(); master->key = "frost"; master->cls = 8;
+        auto* group = MakeGroup(master, 7); auto* mage = AddBot(group, "arcane", 6);
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        std::vector<playerbot::FillMember> members;
+        for (auto const& slot : group->GetMemberSlots())
+        {
+            auto* player = world.at(slot.guid.value);
+            auto spec = playerbot::GearSpecialization(player);
+            members.push_back({player, spec, spec ? spec->role : playerbot::Damage, player->human});
+        }
+        auto seats = playerbot::PlanFillSeats(playerbot::raid25p, members);
+        assert(members[seats[20]].player == mage);
+        assert(members[seats[10]].player->cls == 11);
+        for (int seat : {11, 12, 13}) assert(members[seats[seat]].player->cls == 3);
+        for (int seat : {15, 16}) assert(members[seats[seat]].player->cls == 9);
+    });
+    Case("human tank and healer are classified without changing their profiles", []
+    {
+        auto* master = Master(); master->key = "hpal"; master->cls = 2;
+        auto* group = MakeGroup(master, 6);
+        auto* tank = MakePlayer(22, true, 6); tank->key = "prot"; group->Add(tank, 4);
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        assert(successCount == 23 && master->key == "hpal" && tank->key == "prot");
+        std::string all; for (auto const& line : teamMessages) all += line;
+        assert(all.find(master->name + "（真人/治疗）") != std::string::npos);
+        assert(all.find(tank->name + "（真人/坦克）") != std::string::npos);
+    });
+    Case("full all-human supported roster matches constrained duties", []
+    {
+        auto* master = Master(); auto* group = MakeGroup(master, 0);
+        master->key = expected25[0]; master->cls = 1;
+        for (std::size_t i = 1; i < expected25.size(); ++i)
+        {
+            auto* player = MakePlayer(nextBot++, true, 5);
+            player->key = expected25[i]; player->cls = playerbot::FindBotSpecialization(player->key)->classId;
+            group->Add(player, uint8(i / 5));
+        }
+        playerbot::HandleRaidFillCommand(master, "补位25");
+        assert(started.empty() && !teamMessages.empty());
+    });
+    Case("full incompatible roster reports the actual role gaps", []
+    {
+        auto* master = Master(); auto* group = MakeGroup(master, 0);
+        for (int i = 0; i < 24; ++i) assert(group->AddFirstFree(MakePlayer(nextBot++, true, 5)));
+        playerbot::HandleRaidFillCommand(master, "补位25");
+        assert(started.empty() && teamMessages.empty() && group->GetMembersCount() == 25);
+        assert(messages.back().find("治疗7/0") != std::string::npos);
+        assert(messages.back().find("熊坦1/0") != std::string::npos);
+    });
+    Case("fill rejects excessive size, unsafe members, nonleader and permission denial", []
+    {
+        for (int reason = 0; reason < 4; ++reason)
+        {
+            Reset(); auto* master = Master(); auto* group = MakeGroup(master, 0);
+            if (reason == 0) for (int i = 0; i < 25; ++i) assert(group->AddFirstFree(MakePlayer(nextBot++)));
+            if (reason == 1) AddBot(group, "frost", 0)->combat = true;
+            if (reason == 2) group->leader = ObjectGuid(HIGHGUID_PLAYER, 20);
+            if (reason == 3) commandAllowed = false;
+            playerbot::HandleRaidFillCommand(master, "补位25");
+            assert(started.empty() && teamMessages.empty());
+        }
+    });
+    Case("fill cancellation and roster mutation fence late async login", []
+    {
+        for (bool cancel : {false, true})
+        {
+            Reset(); auto* master = Master(); auto* group = MakeGroup(master);
+            playerbot::HandleRaidFillCommand(master, "补位25");
+            if (cancel) playerbot::RecruitBot(master, "取消");
+            else group->Add(MakePlayer(20, true, 6), 0);
+            assert(sRandomPlayerbotMgr.FireOne() <= 0 && !prepareCount && !successCount);
+            assert(playerbot::pending.empty());
+        }
+    });
     Case("25p production roster equals requested five parties", []
     {
         for (std::size_t i = 0; i < expected25.size(); ++i)

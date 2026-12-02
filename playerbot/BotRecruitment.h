@@ -4,6 +4,8 @@ class Player;
 namespace playerbot
 {
 std::string RecruitBot(Player* master, std::string const& argument);
+// Explicit chat command, handled once on the world thread, including when no bot is online yet.
+bool HandleRaidFillCommand(Player* master, std::string const& text);
 std::string RespecializeGroupBot(Player* master, std::string const& argument);
 // True while an asynchronous recruitment owns this bot guid (world thread only).
 // Kept here so SimScenario can exclude reserved candidates without including its state.
