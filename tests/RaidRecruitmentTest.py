@@ -39,6 +39,7 @@ def main():
     profiles = (root / 'playerbot/BotSpecialization.cpp').read_text(encoding='utf-8-sig')
     profile_types = (root / 'playerbot/BotSpecialization.h').read_text(encoding='utf-8-sig')
     group = (root.parents[1] / 'game/Groups/Group.h').read_text(encoding='utf-8-sig')
+    role_types = (root / 'playerbot/ChatHelper.h').read_text(encoding='utf-8-sig')
     manifest = []
 
     def take(text, marker, path=source_path):
@@ -51,6 +52,8 @@ def main():
         'CONSTANTS': '\n'.join(re.findall(r'^#define MAX_(?:GROUP_SIZE|RAID_SIZE|RAID_SUBGROUPS) .+$', group, re.M)),
         'PROFILE_TYPES': take(profile_types, 'enum BotRole', root / 'playerbot/BotSpecialization.h') + ';\n'
                          + take(profile_types, 'struct BotSpecialization', root / 'playerbot/BotSpecialization.h') + ';',
+        'ROLE_TYPES': take(role_types, 'enum BotRoles', root / 'playerbot/ChatHelper.h') + ';',
+        'PROFILE_INFERENCE': take(profiles, 'BotSpecialization const* PlayerSpecialization(', root / 'playerbot/BotSpecialization.cpp'),
         'PROFILE_DATA': '\n'.join([
             take(profiles, 'BotSpecialization const specs[] =', root / 'playerbot/BotSpecialization.cpp') + ';',
             take(profiles, 'struct Alias', root / 'playerbot/BotSpecialization.cpp') + ';',
@@ -66,7 +69,7 @@ def main():
         ]),
         'RAID': '\n'.join(take(source, marker) + (';' if marker == 'struct FillMember' else '') for marker in [
             'template<std::size_t N>', 'std::string ContinuePreset(',
-            'struct FillMember', 'bool FixedFillSeat(', 'bool FitsFillSeat(',
+            'struct FillMember', 'FillMember DescribeFillMember(', 'bool FixedFillSeat(', 'bool FitsFillSeat(',
             'template<std::size_t N>\nstd::vector<int> PlanFillSeats(',
             'void AnnounceFill(', 'template<std::size_t N>\nstd::string ContinueFillRaid(',
             'std::string ContinueFill(',

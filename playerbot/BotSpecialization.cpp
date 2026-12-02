@@ -1203,12 +1203,20 @@ BotSpecialization const* GearSpecialization(Player* bot)
 {
     if (!bot || !bot->GetPlayerbotAI()) return nullptr;
     if (BotSpecialization const* explicitSpec = ExplicitProfile(bot)) return explicitSpec;
-    uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
+    return PlayerSpecialization(bot);
+}
+
+BotSpecialization const* PlayerSpecialization(Player* player)
+{
+    if (!player) return nullptr;
+    uint8 const tab = AiFactory::GetPlayerSpecTab(player);
+    bool const human = !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer();
+    bool const tank = human ? (AiFactory::GetPlayerRoles(player) & BOT_ROLE_TANK) != 0 : PlayerbotAI::IsTank(player);
     for (auto const& profile : specs)
     {
-        if (profile.classId != bot->getClass() || profile.talentTab != tab) continue;
+        if (profile.classId != player->getClass() || profile.talentTab != tab) continue;
         if (profile.classId == CLASS_DRUID && tab == 1 &&
-            ((profile.role == Tank) != PlayerbotAI::IsTank(bot))) continue;
+            ((profile.role == Tank) != tank)) continue;
         return &profile;
     }
     return nullptr;

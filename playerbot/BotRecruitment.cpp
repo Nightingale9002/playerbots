@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "BotRecruitment.h"
 #include "BotSpecialization.h"
+#include "AiFactory.h"
 #include "RecruitmentState.h"
 #include "PlayerbotMgr.h"
 #include "RandomPlayerbotMgr.h"
@@ -295,6 +296,19 @@ struct FillMember
     bool human;
 };
 
+FillMember DescribeFillMember(Player* player)
+{
+    bool const human = !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer();
+    BotRole role;
+    if (human)
+    {
+        BotRoles const roles = AiFactory::GetPlayerRoles(player);
+        role = (roles & BOT_ROLE_HEALER) ? Healer : ((roles & BOT_ROLE_TANK) ? Tank : Damage);
+    }
+    else role = PlayerbotAI::IsHeal(player) ? Healer : (PlayerbotAI::IsTank(player) ? Tank : Damage);
+    return {player, human ? PlayerSpecialization(player) : GearSpecialization(player), role, human};
+}
+
 bool FixedFillSeat(std::size_t size, std::size_t seat, BotSpecialization const& spec)
 {
     // Keep the supported 25-player ranged-tank and misdirection profiles available.
@@ -317,62 +331,78 @@ bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::
 template<std::size_t N>
 std::vector<int> PlanFillSeats(std::array<char const*, N> const& roster, std::vector<FillMember> const& members)
 {
-    // Minimum-cost matching includes vacant seats, so a flexible player cannot consume
-    // the only mage/bear/warlock needed by another duty. Dummy rows represent future bots.
-    constexpr int forbidden = 1000000;
-    auto cost = [&](std::size_t row, std::size_t seat)
+    // First reserve human class/role quotas. Existing and future bots only use the
+    // remaining seats. Boss duty selection is separate from roster composition.
+    constexpr int forbidden = 10000000;
+    std::vector<int> humanSeats(N, -1);
+    std::vector<std::size_t> order;
+    for (bool human : {true, false})
+        for (std::size_t member = 0; member < members.size(); ++member)
+            if (members[member].human == human) order.push_back(member);
+    for (bool humanPass : {true, false})
     {
-        auto spec = FindBotSpecialization(roster[seat]);
-        bool const fixed = FixedFillSeat(N, seat, *spec);
-        if (row >= members.size()) return fixed ? 0 : 1000;
-        auto const& member = members[row];
-        if (!FitsFillSeat(member, *spec, N, seat)) return forbidden;
-        int const profile = member.spec && std::string_view(member.spec->key) == spec->key ? 0 :
-            (member.player->getClass() == spec->classId ? 10 : 20);
-        return profile + (member.role == spec->role ? 0 : 20000) +
-            (member.human ? (fixed ? 5000 : 0) : (fixed ? 0 : 3000));
-    };
-    std::vector<int> u(N + 1), v(N + 1), matched(N + 1), previous(N + 1);
-    for (std::size_t row = 1; row <= N; ++row)
-    {
-        matched[0] = int(row);
-        std::size_t column = 0;
-        std::vector<int> minimum(N + 1, forbidden * 2);
-        std::vector<bool> visited(N + 1, false);
-        do
+        auto cost = [&](std::size_t row, std::size_t seat)
         {
-            visited[column] = true;
-            int const current = matched[column];
-            int delta = forbidden * 2;
-            std::size_t next = 0;
-            for (std::size_t candidate = 1; candidate <= N; ++candidate)
+            std::size_t const index = row < order.size() ? order[row] : members.size();
+            if (!humanPass && humanSeats[seat] >= 0)
+                return index == std::size_t(humanSeats[seat]) ? 0 : forbidden;
+            if (!humanPass && index < members.size() && members[index].human) return forbidden;
+            auto spec = FindBotSpecialization(roster[seat]);
+            bool const fixed = FixedFillSeat(N, seat, *spec);
+            if (index >= members.size() || (humanPass && !members[index].human))
+                return humanPass || fixed ? 0 : 1000;
+            auto const& member = members[index];
+            if (!FitsFillSeat(member, *spec, N, seat)) return forbidden;
+            int const profile = member.spec && std::string_view(member.spec->key) == spec->key ? 0 :
+                (member.player->getClass() == spec->classId ? 100 : 10000);
+            return profile + (member.role == spec->role ? 0 : 100000) +
+                (member.human ? (fixed ? 20 : 0) : (fixed ? 0 : 300));
+        };
+        std::vector<int> u(N + 1), v(N + 1), matched(N + 1), previous(N + 1);
+        for (std::size_t row = 1; row <= N; ++row)
+        {
+            matched[0] = int(row);
+            std::size_t column = 0;
+            std::vector<int> minimum(N + 1, forbidden * 2);
+            std::vector<bool> visited(N + 1, false);
+            do
             {
-                if (visited[candidate]) continue;
-                int const reduced = cost(current - 1, candidate - 1) - u[current] - v[candidate];
-                if (reduced < minimum[candidate]) { minimum[candidate] = reduced; previous[candidate] = int(column); }
-                if (minimum[candidate] < delta) { delta = minimum[candidate]; next = candidate; }
-            }
-            for (std::size_t candidate = 0; candidate <= N; ++candidate)
-                if (visited[candidate]) { u[matched[candidate]] += delta; v[candidate] -= delta; }
-                else minimum[candidate] -= delta;
-            column = next;
-        } while (matched[column]);
-        do
-        {
-            std::size_t const next = previous[column];
-            matched[column] = matched[next];
-            column = next;
-        } while (column);
-    }
-    std::vector<int> seats(N, -1);
-    for (std::size_t seat = 0; seat < N; ++seat)
-        if (std::size_t(matched[seat + 1]) <= members.size())
-        {
-            int const row = matched[seat + 1] - 1;
-            if (cost(row, seat) >= forbidden) return {};
-            seats[seat] = row;
+                visited[column] = true;
+                int const current = matched[column];
+                int delta = forbidden * 2;
+                std::size_t next = 0;
+                for (std::size_t candidate = 1; candidate <= N; ++candidate)
+                {
+                    if (visited[candidate]) continue;
+                    int const reduced = cost(current - 1, candidate - 1) - u[current] - v[candidate];
+                    if (reduced < minimum[candidate]) { minimum[candidate] = reduced; previous[candidate] = int(column); }
+                    if (minimum[candidate] < delta) { delta = minimum[candidate]; next = candidate; }
+                }
+                for (std::size_t candidate = 0; candidate <= N; ++candidate)
+                    if (visited[candidate]) { u[matched[candidate]] += delta; v[candidate] -= delta; }
+                    else minimum[candidate] -= delta;
+                column = next;
+            } while (matched[column]);
+            do
+            {
+                std::size_t const next = previous[column];
+                matched[column] = matched[next];
+                column = next;
+            } while (column);
         }
-    return seats;
+        std::vector<int> seats(N, -1);
+        for (std::size_t seat = 0; seat < N; ++seat)
+            if (std::size_t(matched[seat + 1]) <= members.size() &&
+                (!humanPass || members[order[matched[seat + 1] - 1]].human))
+            {
+                int const row = matched[seat + 1] - 1;
+                if (cost(row, seat) >= forbidden) return {};
+                seats[seat] = int(order[row]);
+            }
+        if (humanPass) humanSeats = seats;
+        else return seats;
+    }
+    return {};
 }
 
 void AnnounceFill(Player* master, std::vector<FillMember> const& members)
@@ -389,7 +419,7 @@ void AnnounceFill(Player* master, std::vector<FillMember> const& members)
             speaker->GetObjectGuid(), speaker->GetName());
         group->BroadcastPacket(packet, true);
     };
-    say("补位完成：全团共 " + std::to_string(members.size()) + " 人，已分配小队。bot优先固定岗位，真人按当前职责补位。以下为常规职责；开怪另行下令。");
+    say("补位完成：全团共 " + std::to_string(members.size()) + " 人，已分配小队。先识别真人职业和职责，bot补足空缺。以下为常规职责；开怪另行下令。");
     for (uint8 subgroup = 0; subgroup < members.size() / MAX_GROUP_SIZE; ++subgroup)
     {
         std::string const prefix = "第" + std::to_string(subgroup + 1) + "队：";
@@ -399,7 +429,8 @@ void AnnounceFill(Player* master, std::vector<FillMember> const& members)
             if (group->GetMemberGroup(member.player->GetObjectGuid()) != subgroup) continue;
             std::string const item = std::string(member.player->GetName()) + "（" +
                 (member.human ? "真人/" : "bot/") +
-                (member.role == Tank ? "坦克" : (member.role == Healer ? "治疗" : "输出")) + "） ";
+                (member.role == Tank ? "坦克" : (member.role == Healer ? "治疗" : "输出")) + "）" +
+                (member.spec ? member.spec->name : "") + " ";
             if (line.size() + item.size() > 230 && line != prefix) { say(line); line = prefix; }
             line += item;
         }
@@ -417,10 +448,7 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
     auto collect = [&](Player* player)
     {
         if (!Ready(player)) return false;
-        bool const human = !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer();
-        auto spec = human ? nullptr : GearSpecialization(player);
-        BotRole const role = PlayerbotAI::IsHeal(player) ? Healer : (PlayerbotAI::IsTank(player) ? Tank : Damage);
-        members.push_back({player, spec, role, human});
+        members.push_back(DescribeFillMember(player));
         return true;
     };
     if (group)

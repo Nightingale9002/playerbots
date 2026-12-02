@@ -116,7 +116,7 @@ struct Player
     Group* GetOriginalGroup() const { return nullptr; }
     Group* GetGroupInvite() const { return invite; }
     WorldSession* GetSession() { return hasSession ? &session : nullptr; }
-    AI* GetPlayerbotAI() { return human ? nullptr : &ai; }
+    AI* GetPlayerbotAI() { return human && !ai.real ? nullptr : &ai; }
     void UninviteFromGroup() { invite = nullptr; }
 };
 struct Group
@@ -218,6 +218,12 @@ struct PlayerbotAI
     static bool IsHeal(Player* player);
     static bool IsTank(Player* player);
 };
+// INSERT_ROLE_TYPES
+struct AiFactory
+{
+    static int GetPlayerSpecTab(Player const* player);
+    static BotRoles GetPlayerRoles(Player const* player);
+};
 namespace simscenario
 {
     static std::set<uint32> reserved;
@@ -229,19 +235,30 @@ namespace playerbot
 namespace fixtureProfiles
 {
 // INSERT_PROFILE_DATA
+// INSERT_PROFILE_INFERENCE
 }
 BotSpecialization const* FindBotSpecialization(std::string const& text)
 { return fixtureProfiles::FindBotSpecialization(text); }
 std::string BotSpecializationHelp() { return fixtureProfiles::BotSpecializationHelp(); }
 BotSpecialization const* GearSpecialization(Player* player)
 { return player ? FindBotSpecialization(player->key) : nullptr; }
+BotSpecialization const* PlayerSpecialization(Player* player)
+{ return fixtureProfiles::PlayerSpecialization(player); }
 bool ApplyBotSpecialization(Player* player, BotSpecialization const& spec, std::string& error);
 int FinishBotRecruitment(Player*);
 }
 bool PlayerbotAI::IsHeal(Player* player)
-{ auto spec = playerbot::FindBotSpecialization(player->key); return spec && spec->role == playerbot::Healer; }
+{ auto spec = playerbot::FindBotSpecialization(player->key); return !player->human && spec && spec->role == playerbot::Healer; }
 bool PlayerbotAI::IsTank(Player* player)
-{ auto spec = playerbot::FindBotSpecialization(player->key); return spec && spec->role == playerbot::Tank; }
+{ auto spec = playerbot::FindBotSpecialization(player->key); return !player->human && spec && spec->role == playerbot::Tank; }
+int AiFactory::GetPlayerSpecTab(Player const* player)
+{ auto spec = playerbot::FindBotSpecialization(player->key); return spec ? spec->talentTab : 0; }
+BotRoles AiFactory::GetPlayerRoles(Player const* player)
+{
+    auto spec = playerbot::FindBotSpecialization(player->key);
+    return spec && spec->role == playerbot::Tank ? BOT_ROLE_TANK :
+        (spec && spec->role == playerbot::Healer ? BOT_ROLE_HEALER : BOT_ROLE_DPS);
+}
 struct RandomManager
 {
     struct Queued
@@ -449,6 +466,19 @@ static std::map<uint32, uint8> Placements(Group const* group)
     for (auto const& member : group->members) result.emplace(member.guid.value, member.group);
     return result;
 }
+static std::map<uint32, std::size_t> FillSeats(Group* group)
+{
+    std::vector<playerbot::FillMember> members;
+    for (auto const& slot : group->GetMemberSlots()) members.push_back(playerbot::DescribeFillMember(world.at(slot.guid.value)));
+    std::sort(members.begin(), members.end(), [](auto const& a, auto const& b)
+        { return a.player->guid < b.player->guid; });
+    auto seats = playerbot::PlanFillSeats(playerbot::raid25p, members);
+    assert(!seats.empty());
+    std::map<uint32, std::size_t> result;
+    for (std::size_t seat = 0; seat < seats.size(); ++seat)
+        if (seats[seat] >= 0) result[members[seats[seat]].player->guid] = seat;
+    return result;
+}
 static uint32 cases = 0;
 template<class F> static void Case(char const* name, F test)
 {
@@ -460,6 +490,64 @@ template<class F> static void Case(char const* name, F test)
 int main()
 {
     std::cout << std::unitbuf;
+    Case("human inference reads actual class talents and role including assisted humans", []
+    {
+        assert(!playerbot::PlayerSpecialization(nullptr));
+        for (auto const& profile : playerbot::fixtureProfiles::specs)
+            for (bool assisted : {false, true})
+            {
+                auto* player = MakePlayer(nextBot++, true, 5);
+                player->key = profile.key; player->cls = profile.classId; player->ai.real = assisted;
+                auto member = playerbot::DescribeFillMember(player);
+                assert(member.human && member.spec && std::string_view(member.spec->key) == profile.key);
+                assert(member.role == profile.role && player->key == profile.key);
+            }
+        assert(!prepareCount && started.empty());
+    });
+    Case("human hunter consumes a hunter quota before existing and future bots", []
+    {
+        auto* master = Master(); master->key = "bm"; master->cls = 3;
+        auto* group = MakeGroup(master, 7); AddBot(group, "bm", 6);
+        auto humanSeat = FillSeats(group).at(master->guid);
+        assert(humanSeat == 11 || humanSeat == 12);
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        unsigned hunters = 0, recruitedHunters = 0;
+        for (auto const& slot : group->GetMemberSlots()) hunters += world.at(slot.guid.value)->cls == 3;
+        for (auto const& login : started) recruitedHunters += playerbot::FindBotSpecialization(login.spec)->classId == 3;
+        assert(hunters == 3 && recruitedHunters == 1 && FillSeats(group).at(master->guid) == humanSeat);
+    });
+    Case("four human warlocks consume all four warlock quotas", []
+    {
+        auto* master = Master(); master->key = "destro"; master->cls = 9;
+        auto* group = MakeGroup(master, 7);
+        for (int i = 0; i < 3; ++i)
+        {
+            auto* player = MakePlayer(20 + i, true, 6 + i); player->key = "destro"; player->cls = 9;
+            group->Add(player, uint8(i));
+        }
+        auto before = FillSeats(group);
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        unsigned warlocks = 0;
+        for (auto const& slot : group->GetMemberSlots()) warlocks += world.at(slot.guid.value)->cls == 9;
+        for (auto const& login : started) assert(playerbot::FindBotSpecialization(login.spec)->classId != 9);
+        assert(warlocks == 4 && successCount == 21);
+        auto after = FillSeats(group);
+        for (auto const& member : before) assert(after.at(member.first) == member.second);
+    });
+    Case("human healer keeps their exact quota when a same-profile bot already exists", []
+    {
+        auto* master = Master(); master->key = "hpal"; master->cls = 2; master->ai.real = true;
+        auto* group = MakeGroup(master, 7); AddBot(group, "hpal", 6);
+        assert(FillSeats(group).at(master->guid) == 2);
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        assert(FillSeats(group).at(master->guid) == 2 && master->key == "hpal");
+        unsigned healers = 0;
+        for (auto const& slot : group->GetMemberSlots())
+            healers += playerbot::DescribeFillMember(world.at(slot.guid.value)).role == playerbot::Healer;
+        assert(healers == 7);
+        std::string all; for (auto const& line : teamMessages) all += line;
+        assert(all.find(master->name + "（真人/治疗）奶骑") != std::string::npos);
+    });
     Case("fill25 counts the human leader and stops at exactly 25", []
     {
         auto* master = Master(); master->session.security = SEC_PLAYER;
