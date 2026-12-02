@@ -59,7 +59,7 @@ def main():
         'inline int GauntletDamagePriority(', 'inline int GauntletDamageOrder(',
         'inline bool GauntletDamageHeld(',
         'inline bool GauntletTankAdvance(', 'inline bool GauntletBurstTarget(',
-        'inline bool GauntletRunIn(', 'inline bool GauntletMountedAdvance(',
+        'inline bool GauntletRunIn(',
         'inline void GauntletGroundPoint(',
         'inline bool InsideConsecration(Unit* unit, DynamicObject* ground)\n',
         'inline bool GauntletFourthDelivered(',

@@ -26,9 +26,8 @@ bool CheckMountStateAction::Execute(Event& event)
     }
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
-    // Finish the eagle-road mounted approach before ordinary range-based
-    // dismount logic. Mount casting itself still follows native combat rules.
-    if (bot->IsMounted() && akilzon::GauntletMountedAdvance(bot)) return false;
+    // Fight the opening pairs here, then continue uphill on foot.
+    if (akilzon::GauntletActive(bot)) return bot->IsMounted() ? UnMount() : false;
     bool hasEnemy = AI_VALUE(bool, "has enemy player targets") || ai->GetUnit(AI_VALUE(ObjectGuid, "dps target"));
 
     bool canFly = CanFly();

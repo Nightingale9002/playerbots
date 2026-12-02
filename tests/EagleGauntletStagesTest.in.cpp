@@ -19,6 +19,7 @@
 using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
+using int32 = std::int32_t;
 constexpr uint32 CLASS_PALADIN = 2;
 constexpr uint32 CLASS_MAGE = 8, CLASS_WARLOCK = 9;
 constexpr uint32 TYPEID_UNIT = 3;
@@ -86,6 +87,10 @@ struct Spline
     bool Finalized() const { return finalized; }
     bool IsFalling() const { return falling; }
     G3D::Vector3 FinalDestination() const { return destination; }
+    int _currentSplineIdx() const { return 0; }
+    Spline const& _Spline() const { return *this; }
+    int last() const { return 0; }
+    G3D::Vector3 getPoint(int) const { return destination; }
 };
 struct MotionMaster
 {
@@ -465,6 +470,12 @@ namespace akilzon
     // INSERT_GAUNTLET
 }
 
+// Zuljin policy is outside this gauntlet fixture.
+namespace zuljin
+{
+    bool Eagle(Player*) { return false; }
+    bool EagleReturnSafe(Player*, Movement::PointsArray const&) { return false; }
+}
 namespace tankcarry
 {
     // INSERT_TANKCARRY
@@ -576,7 +587,7 @@ struct World
         creature.guid = guid; creature.entry = entry; creature.map = &map; creature.threat.owner = &creature;
         map.loaded[guid] = &creature;
     }
-    void FirstTwoDead() { walkers[0].alive = walkers[1].alive = false; }
+    void FirstTwoDead() { walkers[0].alive = walkers[1].alive = protectors[0].alive = protectors[1].alive = false; }
     void ThirdDead() { FirstTwoDead(); walkers[2].alive = protectors[2].alive = false; }
     void DeliverFourth()
     {
@@ -604,8 +615,8 @@ static void OpeningAndAssignment()
     Expect(GauntletProtectors == std::array<uint32, 4>{{5680404, 5680403, 5680402, 5680405}}, "protector stages retain native pair association");
     Expect(GauntletTank(&w.puller) == &w.collector && GauntletPullTank(&w.collector) == &w.puller,
         "paladin receives and second tank pulls");
-    Expect(GauntletStage(&w.collector) == 1 && w.Slot(&w.collector,225,1380,45.38220f),
-        "opening collector goal is fixed N rather than a native spawn");
+    Expect(GauntletStage(&w.collector) == 1 && !GauntletTankAdvance(&w.collector),
+        "opening collector fights in place without an uphill goal");
     Expect(GauntletDamagePriority(&w.ranged,&w.walkers[0])==5
         && GauntletDamagePriority(&w.ranged,&w.walkers[1])==5,
         "opening walkers share priority five without extra tiers");
@@ -617,9 +628,9 @@ static void OpeningAndAssignment()
     Expect(GauntletDamageOrder(&w.collector,&w.walkers[0])==0,
         "tank duties do not inherit damage walker order");
     w.collector.x=220; w.collector.y=1390; w.collector.z=43;
-    Expect(w.Slot(&w.puller,220,1394,43), "puller follows four yards behind collector before the wall");
+    Expect(!w.Slot(&w.puller,220,1394,43), "opening puller does not follow an uphill collector goal");
     w.collector.y=1383;
-    Expect(w.Slot(&w.puller,225,1380,45.38220f), "puller joins fixed N once collector passes the wall");
+    Expect(!w.Slot(&w.puller,225,1380,45.38220f), "crossing the wall cannot bypass opening kills");
     for (size_t i=0; i<3; ++i)
     {
         Expect(GauntletAssignedTank(&w.puller,&w.walkers[i])==&w.collector
@@ -632,16 +643,31 @@ static void OpeningAndAssignment()
     {
         w.walkers[i].combat=true; w.protectors[i].combat=true;
     }
-    Expect(w.Slot(&w.collector,225,1380,45.38220f), "opening combat does not chase spawn anchors toward pair three");
+    Expect(!w.Slot(&w.collector,225,1380,45.38220f), "opening combat alone cannot start the uphill route");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[2])
         && !GauntletPermitsPull(&w.puller,&w.protectors[2]), "opening stage cannot admit third pair");
     w.walkers[0].alive=false;
     Expect(GauntletStage(&w.collector)==1, "one opening walker death cannot open third pair");
     w.walkers[0].alive=true; w.walkers[1].alive=false;
     Expect(GauntletStage(&w.puller)==1, "other opening walker death alone cannot open third pair");
+    for (unsigned mask = 0; mask < 16; ++mask)
+    {
+        w.walkers[0].alive = !(mask & 1); w.protectors[0].alive = !(mask & 2);
+        w.walkers[1].alive = !(mask & 4); w.protectors[1].alive = !(mask & 8);
+        Expect(GauntletStage(&w.collector) == (mask == 15 ? 2u : 1u),
+            "all four opening kills, including both protectors, are required");
+        if (mask != 15)
+            for (Player* member : {&w.collector, &w.puller, &w.ranged, &w.healer})
+            {
+                partypos::Slot pending;
+                Expect(!GauntletRunIn(member) && !GauntletTankAdvance(member)
+                    && !GauntletPositionActive(member) && !GauntletSlot(member, pending),
+                    "every opening role waits without an uphill mechanic slot");
+            }
+    }
     w.FirstTwoDead();
     Expect(GauntletStage(&w.collector)==2 && w.Slot(&w.collector,236.619034f,1383.934814f,45.590046f),
-        "both opening walkers dead move collector to fixed T");
+        "both complete opening pairs dead move collector to fixed T");
     Expect(GauntletDamagePriority(&w.ranged,&w.walkers[2])==5
         && GauntletDamageOrder(&w.ranged,&w.walkers[2])==3
         && GauntletDamageOrder(&w.ranged,&w.walkers[3])==0,
@@ -792,7 +818,7 @@ static bool HasObstacle(std::vector<pullback::Obstacle> const& obstacles, uint32
 
 static void ScheduledIdleObstacles()
 {
-    World w;
+    World w; w.FirstTwoDead();
     using namespace akilzon;
     Creature lowPatrol, malacrassTempest;
     w.Setup(lowPatrol, 9100, NPC_PROTECTOR); w.Setup(malacrassTempest, 9101, NPC_TEMPEST);
@@ -803,22 +829,22 @@ static void ScheduledIdleObstacles()
     auto obstacles = pullback::LiveObstacles(&w.collector);
     for (size_t i = 0; i < w.walkers.size(); ++i)
     {
-        Expect(HasObstacle(obstacles, w.walkers[i].guid) == (i >= 2), "stage one permits only first two native walkers");
-        Expect(HasObstacle(obstacles, w.protectors[i].guid) == (i >= 2), "stage one permits only first two native protectors");
+        Expect(HasObstacle(obstacles, w.walkers[i].guid) == (i >= 3), "walking stage permits only the next native walker");
+        Expect(HasObstacle(obstacles, w.protectors[i].guid) == (i >= 3), "walking stage permits only the next native protector");
     }
-    Expect(HasObstacle(obstacles, w.tempest.guid), "stage one tempest remains idle obstacle");
+    Expect(HasObstacle(obstacles, w.tempest.guid), "walking stage keeps tempest as an idle obstacle");
     Expect(HasObstacle(obstacles, lowPatrol.guid), "lower patrol with protector template remains obstacle");
     Expect(HasObstacle(obstacles, malacrassTempest.guid), "Malacrass tempest template remains obstacle");
-    Expect(!GauntletPermitsPull(&w.healer, &w.walkers[0]), "non-tank never gets pull exception");
-    w.walkers[0].cc = true;
-    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[0].guid), "scheduled controlled spawn remains obstacle");
-    w.walkers[0].cc = false; w.walkers[0].breakable = true;
-    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[0].guid), "scheduled breakable control remains obstacle");
-    w.walkers[0].breakable = false; w.walkers[0].root = true;
-    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[0].guid), "scheduled rooted spawn remains obstacle");
-    w.walkers[0].root = false; w.walkers[0].admitted = false;
-    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[0].guid), "scheduled spawn still requires attack admission");
-    w.walkers[0].admitted = true; w.FirstTwoDead();
+    Expect(!GauntletPermitsPull(&w.healer, &w.walkers[2]), "non-tank never gets pull exception");
+    w.walkers[2].cc = true;
+    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[2].guid), "scheduled controlled spawn remains obstacle");
+    w.walkers[2].cc = false; w.walkers[2].breakable = true;
+    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[2].guid), "scheduled breakable control remains obstacle");
+    w.walkers[2].breakable = false; w.walkers[2].root = true;
+    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[2].guid), "scheduled rooted spawn remains obstacle");
+    w.walkers[2].root = false; w.walkers[2].admitted = false;
+    Expect(HasObstacle(pullback::LiveObstacles(&w.puller), w.walkers[2].guid), "scheduled spawn still requires attack admission");
+    w.walkers[2].admitted = true; w.FirstTwoDead();
     obstacles = pullback::LiveObstacles(&w.puller);
     Expect(!HasObstacle(obstacles, w.walkers[2].guid) && !HasObstacle(obstacles, w.protectors[2].guid), "stage two permits third native pair");
     Expect(HasObstacle(obstacles, w.walkers[3].guid) && HasObstacle(obstacles, w.protectors[3].guid), "stage two keeps fourth pair blocked");
@@ -838,7 +864,7 @@ static void ScheduledIdleObstacles()
 static void CasterSidePosition()
 {
     using namespace akilzon;
-    World w;
+    World w; w.FirstTwoDead();
     w.ranged.y=1400;
     partypos::Slot slot, healerSlot;
     Expect(GauntletCasterSlot(&w.ranged,&w.collector,slot) && slot.x==219 && slot.y==1382
@@ -875,11 +901,10 @@ static void CasterSidePosition()
 static void RunInAndMemory()
 {
     using namespace akilzon;
-    World w;
+    World w; w.FirstTwoDead();
     partypos::Slot slot;
     w.ranged.role=partypos::ROLE_MELEE; w.ranged.y=1400;
-    Expect(GauntletRunIn(&w.ranged) && GauntletRangedPosition(&w.ranged)
-        && GauntletMountedAdvance(&w.ranged), "opening melee owns mounted initial run-in");
+    Expect(GauntletRunIn(&w.ranged) && GauntletRangedPosition(&w.ranged), "melee starts walking only after both pairs die");
     Expect(!GauntletRunIn(&w.collector) && !GauntletRangedPosition(&w.collector), "tank never owns non-tank run-in");
     Creature pursuer; w.Setup(pursuer,9200,GauntletWarrior);
     pursuer.victim=&w.ranged; w.ranged.attackers.insert(&pursuer);
@@ -888,30 +913,24 @@ static void RunInAndMemory()
     w.ranged.x=223; w.ranged.y=1357; w.ranged.z=49.19143f+3.01f;
     Expect(GauntletRunIn(&w.ranged), "three-dimensional height outside three yards cannot finish run-in");
     w.ranged.z=49.19143f+3.0f;
-    Expect(!GauntletRunIn(&w.ranged) && !GauntletMountedAdvance(&w.ranged), "three-dimensional three-yard boundary latches arrival");
+    Expect(!GauntletRunIn(&w.ranged), "three-dimensional three-yard boundary latches arrival");
     w.ranged.x=300; w.ranged.y=1400; w.ranged.z=10;
     Expect(!GauntletRunIn(&w.ranged) && !GauntletRangedPosition(&w.ranged), "arrived melee stays entered after moving away");
     Expect(GauntletSlot(&w.ranged,slot) && slot.x==w.collector.x && slot.y==w.collector.y,
         "after run-in the pursued melee resumes receiver return");
     w.healer.y=1383; Expect(GauntletCasterSlot(&w.healer,&w.collector,slot), "support records wall passage");
     w.healer.y=1400;
-    for (unsigned i=0;i<3;++i) Expect(GauntletStage(&w.collector)==1
+    for (unsigned i=0;i<3;++i) Expect(GauntletStage(&w.collector)==2
         && !GauntletRunIn(&w.ranged) && GauntletCasterSlot(&w.healer,&w.collector,slot) && slot.y<1360,
-        "repeated stage-one queries preserve entered and wall-passed memory");
+        "repeated uphill stage queries preserve entered and wall-passed memory");
     w.FirstTwoDead();
     for (unsigned i=0;i<3;++i) Expect(GauntletStage(&w.collector)==2
         && !GauntletRunIn(&w.ranged) && GauntletCasterSlot(&w.healer,&w.collector,slot) && slot.y<1360,
         "third walker still alive preserves per-member route memory");
-    Expect(!GauntletMountedAdvance(&w.healer), "mount exception closes after opening stage");
     w.collector.ai.route=false; Expect(GauntletStage(&w.collector)==0, "route off ends fixed-position episode");
     w.collector.ai.route=true;
     Expect(GauntletRunIn(&w.ranged) && GauntletCasterSlot(&w.healer,&w.collector,slot) && slot.y==1382,
         "a new enabled episode clears old entered and wall passage latches");
-    World mounted;
-    mounted.collector.x=225; mounted.collector.y=1380; mounted.collector.z=45.38220f+3.01f;
-    Expect(GauntletMountedAdvance(&mounted.collector), "tank keeps mount beyond three-dimensional N arrival");
-    mounted.collector.z=45.38220f+3.0f;
-    Expect(!GauntletMountedAdvance(&mounted.collector), "tank dismount exception ends within three yards of N");
 }
 
 static void OpeningBurstOnly()
@@ -1025,14 +1044,14 @@ static void HumanLeaderAutomaticEntry()
     partypos::Slot slot;
     Expect(GauntletHumanLeader(&w.ranged)==&w.healer && GauntletStage(&w.ranged)==0
         && !GauntletFollowLeader(&w.ranged), "human leader alone cannot activate an event that has not started");
-    Expect(!GauntletMountedAdvance(&w.ranged) && !GauntletRangedPosition(&w.ranged)
+    Expect(!GauntletRangedPosition(&w.ranged)
         && !GauntletPositionActive(&w.ranged) && !GauntletSlot(&w.ranged,slot),
         "pre-event human group receives no automatic mount or mechanic positioning");
     w.map.instance.phase=IN_PROGRESS;
     Expect(GauntletStage(&w.ranged)==1 && !GauntletFollowLeader(&w.ranged),
         "event enables human-led group even with bot paladin route strategy off");
-    Expect(GauntletSlot(&w.ranged,slot) && std::abs(std::hypot(slot.x-223,slot.y-1357)-2)<0.001f,
-        "available bot paladin lets human-led support proceed directly to fixed R");
+    Expect(!GauntletSlot(&w.ranged,slot),
+        "human-led support also waits for both complete opening pairs");
     w.map.players.erase(w.healer.guid);
     w.healer.guid=50; w.healer.tank=true; w.healer.classId=CLASS_PALADIN;
     w.map.players[w.healer.guid]=&w.healer; w.group.leaderGuid=w.healer.GetObjectGuid();
@@ -1052,56 +1071,23 @@ static void HumanLeaderFollowAndRelease()
     World w;
     w.healer.botControlled=false; w.group.leaderGuid=w.healer.GetObjectGuid();
     w.collector.classId=1; w.collector.ai.route=false;
-    w.walkers[0].combat=w.protectors[0].combat=w.walkers[1].combat=true;
-    Expect(GauntletFollowLeader(&w.ranged)==&w.healer && !GauntletMemory(&w.ranged).firstPairsEngaged,
-        "three of four opening actors in combat keep no-paladin group following human leader");
-    Expect(!GauntletTankAdvance(&w.collector) && GauntletMountedAdvance(&w.collector)
-        && GauntletRangedPosition(&w.collector) && GauntletPositionActive(&w.collector),
-        "human follow owns tank positioning and mount policy before autonomous pulling");
-    w.healer.x=230; w.healer.y=1390; w.healer.z=45;
     partypos::Slot slot;
-    unsigned const before=pullback::admissionCalls;
-    Expect(GauntletSlot(&w.collector,slot) && slot.guid==w.collector.guid
-        && slot.x==226 && slot.y==1390 && slot.z==45 && pullback::admissionCalls==before+1,
-        "follow slot stays four yards behind human facing and requests complete native route");
-    w.healer.x=250; w.healer.y=1385; w.healer.orientation=1.57079632679f;
-    Expect(GauntletSlot(&w.ranged,slot) && std::abs(slot.x-250)<0.001f
-        && std::abs(slot.y-1381)<0.001f && slot.z==45,
-        "moving and turning human leader changes the follow goal");
-    partypos::terrainSafe=false;
-    unsigned const beforeTerrain=pullback::admissionCalls;
-    Expect(!GauntletSlot(&w.ranged,slot) && pullback::admissionCalls==beforeTerrain,
-        "invalid follow terrain blocks before native route request");
-    partypos::terrainSafe=true; pullback::admittedRoute=false;
-    Expect(!GauntletSlot(&w.ranged,slot) && pullback::admissionCalls==beforeTerrain+1,
-        "failed native follow navigation cannot fall back to an unchecked goal");
-    pullback::admittedRoute=true;
-    w.protectors[1].combat=true;
-    Expect(!GauntletFollowLeader(&w.ranged) && GauntletMemory(&w.ranged).firstPairsEngaged,
-        "four of four opening actors in combat release human follow");
-    w.walkers[0].combat=w.protectors[0].combat=w.walkers[1].combat=w.protectors[1].combat=false;
-    Expect(!GauntletFollowLeader(&w.ranged) && !GauntletFollowLeader(&w.collector),
-        "release latch prevents temporary combat-flag gaps from resuming follow");
-    Expect(GauntletTankAdvance(&w.collector) && w.Slot(&w.collector,225,1380,45.38220f),
-        "released human-led tank returns to fixed N advancement");
-    Expect(GauntletSlot(&w.ranged,slot) && std::abs(std::hypot(slot.x-223,slot.y-1357)-2)<0.001f,
-        "released human-led support returns to fixed R");
-
-    World dead;
-    dead.collector.classId=1; dead.healer.botControlled=false;
-    dead.group.leaderGuid=dead.healer.GetObjectGuid();
-    dead.FirstTwoDead(); dead.protectors[0].alive=dead.protectors[1].alive=false;
-    Expect(!GauntletFollowLeader(&dead.ranged) && GauntletMemory(&dead.ranged).firstPairsEngaged,
-        "four proven opening corpses release follow without combat flags");
-
-    World idle;
-    idle.collector.classId=1; idle.healer.botControlled=false;
-    idle.group.leaderGuid=idle.healer.GetObjectGuid();
-    idle.healer.x=60;
-    Creature obstacle; idle.Setup(obstacle,9600,NPC_PROTECTOR); obstacle.x=28;
-    idle.map.nearby.push_back(&obstacle);
-    Expect(!GauntletSlot(&idle.ranged,slot) && pullback::requestedGoal.x==56,
-        "safe follow endpoint cannot bypass an idle hostile on the full native route");
+    w.healer.x=230; w.healer.y=1390; w.healer.z=45;
+    for (size_t i=0; i<2; ++i)
+    { w.walkers[i].combat=true; w.protectors[i].combat=true; }
+    Expect(GauntletStage(&w.collector)==1 && !GauntletTankAdvance(&w.collector)
+        && !GauntletSlot(&w.collector,slot) && !GauntletSlot(&w.ranged,slot),
+        "engaging all opening actors cannot trigger human-follow or uphill movement");
+    w.FirstTwoDead();
+    w.map.loaded.erase(w.protectors[1].guid);
+    Expect(GauntletStage(&w.collector)==1 && !GauntletSlot(&w.collector,slot),
+        "unloaded opening protector without a death marker still prevents advance");
+    w.map.loaded[w.protectors[1].guid]=&w.protectors[1];
+    Expect(GauntletStage(&w.collector)==2 && GauntletTankAdvance(&w.collector)
+        && w.Slot(&w.collector,236.619034f,1383.934814f,45.590046f),
+        "all four confirmed opening deaths release human-led tank to walk uphill");
+    Expect(GauntletSlot(&w.ranged,slot) && GauntletRangedPosition(&w.ranged),
+        "support starts the walking route after the same kill gate");
 }
 
 static void HumanLeaderUnknownSpawnAndValidity()
@@ -1215,23 +1201,23 @@ static void BlizzardGroundPoint()
 static void DefaultMarginKeepsNativeAggro()
 {
     using namespace akilzon;
-    World w;
-    Creature& third = w.walkers[2];
-    third.x=30; third.attackDistance=19;
-    w.map.nearby.push_back(&third);
+    World w; w.FirstTwoDead();
+    Creature& fourth = w.walkers[3];
+    fourth.x=30; fourth.attackDistance=19;
+    w.map.nearby.push_back(&fourth);
     sPlayerbotAIConfig.combatMoveSafetyMargin=5;
     pullback::FailureDetails failure;
     std::vector<pullback::Point> checked;
     for (Player* bot : {&w.collector,&w.ranged})
     {
         auto obstacles=pullback::LiveObstacles(bot);
-        Expect(obstacles.size()==1 && obstacles[0].sourceGuid==third.guid && obstacles[0].radius==20,
+        Expect(obstacles.size()==1 && obstacles[0].sourceGuid==fourth.guid && obstacles[0].radius==20,
             "default five-yard setting keeps native nineteen plus one for both gauntlet movement roles");
         partypos::Slot slot{bot->guid,bot->role,60,0,0};
         pullback::checkedRoute.clear();
         Expect(!GauntletRouteAllowed(bot,slot,&checked,&failure) && checked.empty()
-            && failure.reason && std::strcmp(failure.reason,"idle-route")==0 && failure.sourceGuid==third.guid,
-            "reduced tactical padding still rejects crossing unopened third pair's twenty-yard obstacle");
+            && failure.reason && std::strcmp(failure.reason,"idle-route")==0 && failure.sourceGuid==fourth.guid,
+            "reduced tactical padding still rejects crossing unopened fourth pair's twenty-yard obstacle");
         pullback::checkedRoute={{0,0,0},{0,21.78f,0},{60,21.78f,0},{60,0,0}};
         Expect(GauntletRouteAllowed(bot,slot,&checked) && checked.size()==4,
             "native-safe twenty-one-point-seven-eight-yard detour survives default configuration");
@@ -1249,7 +1235,7 @@ static void DefaultMarginKeepsNativeAggro()
 static void NoncombatIdleRouteSafety()
 {
     using namespace akilzon;
-    World w;
+    World w; w.FirstTwoDead();
     w.collector.x=30; w.ranged.x=30; w.ranged.y=20;
     Creature idle; w.Setup(idle,9300,NPC_PROTECTOR); idle.x=55; idle.y=20; idle.attackDistance=7.25f;
     w.map.nearby.push_back(&idle); sPlayerbotAIConfig.combatMoveSafetyMargin=1.75f;
@@ -1315,7 +1301,7 @@ static void TempestFixedPositions()
 
 static void RangedExecutorUsesCheckedPath()
 {
-    World w; w.collector.x=30; w.ranged.x=30; w.ranged.y=20;
+    World w; w.FirstTwoDead(); w.collector.x=30; w.ranged.x=30; w.ranged.y=20;
     partypos::Slot slot{w.ranged.guid,w.ranged.role,60,20,0};
     pullback::checkedRoute={{30,20,0},{40,30,0},{60,20,0}};
     pullback::admissionCalls=0; encounterposition::mechanics::launches=0;
@@ -1353,7 +1339,7 @@ static void RangedExecutorUsesCheckedPath()
 static void MovementDoesNotConsumeThreatTick()
 {
     using namespace encounterposition::mechanics;
-    World w;
+    World w; w.FirstTwoDead();
     partypos::Slot slot;
     Expect(akilzon::GauntletAdvanceSlot(&w.collector, slot), "obtain real gauntlet slot for executor branch");
     launches = 0;

@@ -6418,7 +6418,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         case SPELL_FAILED_AFFECTING_COMBAT:
             return ignoreInCombat;
         case SPELL_FAILED_NOT_MOUNTED:
-            return ignoreMount;
+            // The actual cast dismounts; a capability probe must not mutate movement.
+            return ignoreMount || (!IsRealPlayer() && !bot->IsTaxiFlying());
         default:
             return false;
     }
@@ -6551,7 +6552,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, uint8 effec
         case SPELL_FAILED_AFFECTING_COMBAT:
             return ignoreInCombat;
         case SPELL_FAILED_NOT_MOUNTED:
-            return ignoreMount;
+            // The actual cast dismounts; a capability probe must not mutate movement.
+            return ignoreMount || (!IsRealPlayer() && !bot->IsTaxiFlying());
         default:
             return false;
     }
@@ -6666,7 +6668,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, uint8 
         case SPELL_FAILED_AFFECTING_COMBAT:
             return ignoreInCombat;
         case SPELL_FAILED_NOT_MOUNTED:
-            return ignoreMount;
+            // The actual cast dismounts; a capability probe must not mutate movement.
+            return ignoreMount || (!IsRealPlayer() && !bot->IsTaxiFlying());
         default:
             return false;
     }

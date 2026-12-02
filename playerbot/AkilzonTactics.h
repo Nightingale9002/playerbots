@@ -161,8 +161,10 @@ namespace ai::akilzon
         if (!collector || (!GauntletHumanLeader(bot) && (!collector->GetPlayerbotAI()
             || !collector->GetPlayerbotAI()->HasStrategy("dungeon route", ::BotState::BOT_STATE_COMBAT))))
         { progress = {}; return 0; }
-        if (!GauntletSpawnDead(bot, GauntletWalkers[0]) || !GauntletSpawnDead(bot, GauntletWalkers[1]))
-        { return 1; }
+        // Clear both complete opening pairs in place before any uphill move.
+        for (size_t i = 0; i < 2; ++i)
+            if (!GauntletSpawnDead(bot, GauntletWalkers[i]) || !GauntletSpawnDead(bot, GauntletProtectors[i]))
+                return 1;
         if (!GauntletSpawnDead(bot, GauntletWalkers[2]))
         { return 2; }
         if (!progress.captured)
@@ -248,7 +250,7 @@ namespace ai::akilzon
 
     inline bool GauntletTankAdvance(Player* bot)
     {
-        return bot && PlayerbotAI::IsTank(bot) && GauntletStage(bot) != 0 && !GauntletFollowLeader(bot)
+        return bot && PlayerbotAI::IsTank(bot) && GauntletStage(bot) >= 2 && !GauntletFollowLeader(bot)
             && !GauntletSpawnDead(bot, GauntletTempest);
     }
 
@@ -262,19 +264,11 @@ namespace ai::akilzon
 
     inline bool GauntletRunIn(Player* bot)
     {
-        if (!GauntletStage(bot) || PlayerbotAI::IsTank(bot)) return false;
+        if (GauntletStage(bot) < 2 || PlayerbotAI::IsTank(bot)) return false;
         auto& entered = GauntletMemory(bot).entered;
         if (bot->GetDistance(223.0f, 1357.0f, 49.19143f, DIST_CALC_NONE) <= 9.0f)
             entered.insert(bot->GetGUIDLow());
         return !entered.count(bot->GetGUIDLow());
-    }
-
-    inline bool GauntletMountedAdvance(Player* bot)
-    {
-        if (GauntletFollowLeader(bot)) return true;
-        if (GauntletStage(bot) != 1) return false;
-        if (!PlayerbotAI::IsTank(bot)) return GauntletRunIn(bot);
-        return bot->GetDistance(225.0f, 1380.0f, 45.38220f, DIST_CALC_NONE) > 9.0f;
     }
 
     inline DynamicObject* GauntletConsecration(Player* bot, Player* tank);
@@ -339,10 +333,7 @@ namespace ai::akilzon
         bool const collector = bot == GauntletTank(bot);
         uint32 guid = 0, phase = 0;
         out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
-        // The early point stays outside the third pair's native detection range.
-        out.x = stage == 1 ? 225.0f : 236.619034f;
-        out.y = stage == 1 ? 1380.0f : 1383.934814f;
-        out.z = stage == 1 ? 45.38220f : 45.590046f;
+        out.x = 236.619034f; out.y = 1383.934814f; out.z = 45.590046f;
         auto pulled = [&](size_t i)
         {
             Creature* walker = bot->GetMap()->GetCreature(GauntletWalkers[i]);
@@ -350,13 +341,6 @@ namespace ai::akilzon
             return (walker && walker->IsAlive() && walker->IsInCombat())
                 || (protector && protector->IsAlive() && protector->IsInCombat());
         };
-        if (!collector && stage == 1)
-        {
-            // Let the paladin body-pull first; the second tank follows behind.
-            Player* lead = GauntletTank(bot);
-            if (lead->GetPositionY() > 1383.0f)
-            { out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 4.0f; out.z = lead->GetPositionZ(); }
-        }
         if (!collector && stage == 2 && !pulled(2))
         { guid = GauntletWalkers[2]; phase = 1; }
         if (!collector && stage >= 4)
@@ -488,8 +472,7 @@ namespace ai::akilzon
 
     inline bool GauntletRangedPosition(Player* bot)
     {
-        if (GauntletFollowLeader(bot)) return true;
-        if (!GauntletStage(bot)) return false;
+        if (GauntletStage(bot) < 2) return false;
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
             || role == partypos::ROLE_HEALER || GauntletRunIn(bot);
@@ -497,7 +480,7 @@ namespace ai::akilzon
 
     inline bool GauntletPositionActive(Player* bot)
     {
-        if (GauntletFollowLeader(bot)) return true;
+        if (GauntletStage(bot) < 2) return false;
         if (GauntletTankAdvance(bot)) return true;
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
@@ -607,15 +590,7 @@ namespace ai::akilzon
     // effect instead of starting an independent radial flee controller.
     inline bool GauntletSlot(Player* bot, partypos::Slot& out)
     {
-        if (Player* leader = GauntletFollowLeader(bot))
-        {
-            out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, leader);
-            out.x = leader->GetPositionX() - 4.0f * std::cos(leader->GetOrientation());
-            out.y = leader->GetPositionY() - 4.0f * std::sin(leader->GetOrientation());
-            out.z = leader->GetPositionZ();
-            return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)
-                && GauntletRouteAllowed(bot, out);
-        }
+        if (GauntletStage(bot) < 2) return false;
         if (GauntletAdvanceSlot(bot, out)) return GauntletRouteAllowed(bot, out);
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);

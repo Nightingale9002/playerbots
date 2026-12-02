@@ -28,9 +28,20 @@ namespace bottrace
         sLog.outError("[BOT-SPELL] tick=%u id=%llu phase=%s guid=%u inst=%u source=%s spell=%u target=%u result=%u moving=%u stack=%s",
             WorldTimer::getMSTime(),static_cast<unsigned long long>(id),phase,bot->GetGUIDLow(),bot->GetInstanceId(),source,spell,target?target->GetGUIDLow():0,result,uint32(bot->IsMoving()),MaNGOS::FormatBacktrace().c_str());
     }
+    // Every actual bot cast drops the mount aura before native admission.
+    // Probes remain side-effect free; pets, vehicles and taxi flights keep
+    // their own native casting policy.
+    inline void DismountForCast(Unit* caster)
+    {
+        if (!caster || !caster->IsPlayer()) return;
+        Player* player = static_cast<Player*>(caster);
+        if (!player->isRealPlayer() && player->IsMounted() && !player->IsTaxiFlying())
+            if (PlayerbotAI* ai = player->GetPlayerbotAI()) ai->Unmount();
+    }
     template<class... Args>
     inline SpellCastResult Cast(Unit* bot, char const* source, Unit* target, uint32 spell, Args&&... args)
     {
+        DismountForCast(bot);
         uint64 const id=Enabled(bot)?Next():0;
         CastLog(bot,id,"request",source,spell,target,0);
         SpellCastResult const result=bot->CastSpell(target,spell,std::forward<Args>(args)...);
@@ -40,6 +51,7 @@ namespace bottrace
     inline SpellCastResult Start(Spell* spell, SpellCastTargets const* targets)
     {
         Unit* bot=spell->GetCaster();
+        DismountForCast(bot);
         uint64 const id=Enabled(bot)?Next():0;
         uint32 const spellId=spell->m_spellInfo->Id;
         Unit* target=targets->getUnitTarget();

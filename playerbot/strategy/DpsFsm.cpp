@@ -22788,7 +22788,6 @@ namespace ai
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             return false;
-        if (bot->IsMounted() && akilzon::GauntletMountedAdvance(bot)) return false;
 
         // 只在 mode=5（Fsm）生效：Legacy / Value / Table 一个字节都不改。
         if (m->mode != int(DecisionMode::Fsm))
