@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <set>
 #include <utility>
 #include <vector>
@@ -113,8 +114,12 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
         bool maintenance;
     };
     std::vector<MechanicCandidate> candidates;
-    std::list<std::pair<Trigger*, time_t> > consumedCheckWindows;
-    std::map<Trigger*, Event> checkedTriggers;
+    // Check-window bookkeeping expires with this scan. Use a scoped arena,
+    // retaining the upstream allocator for registrations larger than its buffer.
+    char checkStorage[8192];
+    std::pmr::monotonic_buffer_resource checkMemory(checkStorage, sizeof(checkStorage));
+    std::pmr::list<std::pair<Trigger*, time_t> > consumedCheckWindows(&checkMemory);
+    std::pmr::map<Trigger*, Event> checkedTriggers(&checkMemory);
     // Admission is rebuilt for every node. Reuse only its storage, without
     // caching target-dependent eligibility or delaying trigger observations.
     std::vector<NextAction*> admitted;

@@ -170,3 +170,17 @@ python3 tests/PushOpeningTest.py
 从模块根运行`python3 tests/CrowdControlOrderTest.py`、`python3 tests/EmergencyExecutionTest.py`、`python3 tests/ControlExecutionTest.py`和`python3 tests/ItemUseAdmissionTest.py`。控制策略225项检查覆盖救急恐惧的等级链、当前击杀目标、未接战敌人和已控保护，以及普通长控保留选人规则、已获准的放逐不受输出仇恨门阻挡。救急执行测试验证最终目标准入/打断预约拒绝前保留原读条，并在原生返回失败时不记成功行动；控制执行状态测试继续执行原生记录器。物品入口3048项含Prepare阶段最终拒绝的回传。
 
 从核心仓库运行`python3 dev/tests/bot_spell_start_result.py`。该测试提取生产`Spell::SpellStart()/Prepare()`，执行170项ASan/UBSan检查；`--source`可传修复前的Spell.cpp作为负对照，旧版把79次配置的最终拒绝均返回成功。读条、触发施法、引导、下一次近战、自动射击及原生并发/起手拒绝分别覆盖。世界、事件、DBC和cast最终解析是显式接口桩，不模拟实际目标选择、命中、递减或副本走位。
+
+
+## FSM 策略扫描性能
+
+运行 `python3 tests/FsmStrategyActionsTest.py` 检查生产策略/反应分派语义，运行 `python3 tests/FsmStrategyActionsTest.py --benchmark` 测量同一生产扫描器的固定注册表。`--source-file` 可指定修复前源码作对照；基准输出每 tick 动作查找、策略查找和堆分配次数，以及五轮计时中位数。分配只在扫描期间计数，包含显式接口桩自身的分配，不包含夹具构造/析构。
+
+扫描内的检查窗口列表和触发器去重树共用 8KB 临时内存区，超出后继续使用标准上游分配器；不缓存目标准入、不跳过触发器、不调整反应优先级或刷新频率。离线计时受运行环境和计数器影响，不能将临时分配下降或单次计时变化换算为游戏帧率提升。
+
+
+## 地面预警扫描复用
+
+运行 `python3 tests/GroundWarningScanTest.py`，以 ASan/UBSan 执行生产 40 码网格筛选、烈焰风暴/加亚莱炸弹登记和通用脚本预警片段。检查两类地图的相同单位范围扫描由两次合并为一次，保留普通/英雄技能、半径读取、登记顺序、预警时钟、Boss归属及失效来源过滤；其他地图仍只扫一次。`--source-file` 可指定修复前 AoeValues.cpp 作负对照。
+
+世界、法术表、脚本接口与 Hazard 容器为显式桩，测试不覆盖整个危险检测函数或真实扫描耗时；真实 Hazard 生命周期另运行 `python3 tests/JanalaiBombHazardTest.py`。

@@ -489,14 +489,17 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     if (!summonBot || !summonBot->IsInWorld())
         return registered;
 
+    // Map-specific and scripted warnings use the same unit range predicate.
+    // Hazard registration only updates stored hazards, so share this observation.
+    std::list<Unit*> warningSources;
+    MaNGOS::AnyUnitInObjectRangeCheck warningCheck(summonBot, summonScanRange);
+    MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> warningSearch(warningSources, warningCheck);
+    Cell::VisitAllObjects(summonBot, warningSearch, summonScanRange);
+
     // Flamestrike has a warning creature before its damage spell creates the fire.
     if (summonBot->GetMapId() == 585)
     {
-        std::list<Unit*> triggers;
-        MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(triggers, check);
-        Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
-        for (Unit* trigger : triggers)
+        for (Unit* trigger : warningSources)
         {
             if (trigger->GetEntry() != 24666 || !trigger->IsAlive() || !trigger->IsInWorld())
                 continue;
@@ -533,11 +536,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             }
             if (radius > 0.0f)
             {
-                std::list<Unit*> bombs;
-                MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
-                MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(bombs, check);
-                Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
-                for (Unit* bomb : bombs)
+                for (Unit* bomb : warningSources)
                 {
                     if (bomb->GetEntry() != 23920 || !bomb->IsAlive() || !bomb->IsInWorld()
                         || !bomb->HasAura(42629)) continue;
@@ -557,11 +556,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     // Sources expose their initial harmless phase and native damage metadata.
     // Active ground and later periodic gaps never opt in to this warning clock.
     {
-        std::list<Unit*> warnings;
-        MaNGOS::AnyUnitInObjectRangeCheck check(summonBot, summonScanRange);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(warnings, check);
-        Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
-        for (Unit* source : warnings)
+        for (Unit* source : warningSources)
         {
             CreatureAI* script = source->IsCreature() ? dynamic_cast<CreatureAI*>(source->AI()) : nullptr;
             uint32 spell = 0, remaining = 0;
