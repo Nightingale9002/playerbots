@@ -139,37 +139,61 @@ namespace bossstrategy
     }
 
     // 只认"名单里有的"生物 entry
-    inline uint32 EntryOfUnit(Unit* unit)
+    inline uint32 EntryOfUnit(Player* bot, Unit* unit)
     {
-        if (!unit || unit->GetTypeId() != TYPEID_UNIT || !unit->IsAlive())
+        if (!unit || unit->GetTypeId() != TYPEID_UNIT || !unit->IsAlive()
+            || !unit->IsInWorld() || !unit->IsInMap(bot))
             return 0;
 
         uint32 entry = unit->GetEntry();
         return byEntry.find(entry) != byEntry.end() ? entry : 0;
     }
 
-    // 队伍（含真人玩家）正在打的 BOSS entry；没有就返回 0
+    // 实际交战先于预选；真人的目标先于 bot 可能遗留的选中目标。
+    // 这里只识别并挂载战斗策略，不设置 current target、Attack 或拉怪预约。
     inline uint32 FightTargetEntry(Player* bot)
     {
-        if (uint32 entry = EntryOfUnit(bot->GetVictim()))
-            return entry;
-        if (uint32 entry = EntryOfUnit(bot->GetMap()->GetCreature(bot->GetSelectionGuid())))
-            return entry;
-
-        Group* group = bot->GetGroup();
-        if (!group)
+        if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
             return 0;
-
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        Group* group = bot->GetGroup();
+        auto eligible = [&](Player* member)
         {
-            Player* member = ref->getSource();
-            if (!member || member == bot || !member->IsInWorld())
-                continue;
-
-            if (uint32 entry = EntryOfUnit(member->GetVictim()))
-                return entry;
-            if (uint32 entry = EntryOfUnit(member->GetMap()->GetCreature(member->GetSelectionGuid())))
-                return entry;
+            return member && member->IsAlive() && member->IsInWorld()
+                && !member->IsBeingTeleported() && member->IsInMap(bot);
+        };
+        auto targetEntry = [&](Player* member, bool engaged) -> uint32
+        {
+            if (!eligible(member)) return 0;
+            if (!engaged)
+                return EntryOfUnit(bot, bot->GetMap()->GetCreature(member->GetSelectionGuid()));
+            Unit* victim = member->GetVictim();
+            if (victim && victim->IsInCombat())
+                if (uint32 entry = EntryOfUnit(bot, victim)) return entry;
+            // A player tank can body-pull or stop attacking while the Boss keeps
+            // attacking them. Their own GetVictim() is then empty or an add.
+            for (Unit* attacker : member->getAttackers())
+                if (attacker && attacker->IsInCombat())
+                    if (uint32 entry = EntryOfUnit(bot, attacker)) return entry;
+            return 0;
+        };
+        for (bool engaged : {true, false})
+        {
+            // The human tank need not be this bot's master or the group leader.
+            if (group)
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (eligible(member) && member->isRealPlayer())
+                        if (uint32 entry = targetEntry(member, engaged)) return entry;
+                }
+            if (uint32 entry = targetEntry(bot, engaged)) return entry;
+            if (group)
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (eligible(member) && member != bot && !member->isRealPlayer())
+                        if (uint32 entry = targetEntry(member, engaged)) return entry;
+                }
         }
 
         return 0;

@@ -1068,14 +1068,6 @@ TravelState TravelTarget::GetTravelState() {
 
 void TravelMgr::Clear()
 {
-#ifndef MANGOSBOT_ZERO
-    sObjectAccessor.ExecuteOnAllPlayers([this](Player* plr) { TravelMgr::SetNullTravelTarget(plr); });
-#else
-    HashMapHolder<Player>::ReadGuard g(HashMapHolder<Player>::GetLock());
-    HashMapHolder<Player>::MapType& m = sObjectAccessor.GetPlayers();
-    for (HashMapHolder<Player>::MapType::iterator itr = m.begin(); itr != m.end(); ++itr)
-        TravelMgr::SetNullTravelTarget(itr->second);
-#endif
     for (auto& [purpose, entries] : destinationMap)
         for (auto& [id, dests] : entries)
             for (auto& dest : dests)
@@ -1305,8 +1297,19 @@ void TravelMgr::LoadQuestTravelTable()
     if (!sTravelMgr.destinationMap.empty())
         return;
 
-    // Clearing store (for reloading case)
-    Clear();
+    // Revoke live targets before freeing destinations. Clear() also runs during
+    // singleton destruction, when ObjectAccessor may already have been destroyed.
+    {
+#ifndef MANGOSBOT_ZERO
+        sObjectAccessor.ExecuteOnAllPlayers([this](Player* plr) { TravelMgr::SetNullTravelTarget(plr); });
+#else
+        HashMapHolder<Player>::ReadGuard g(HashMapHolder<Player>::GetLock());
+        HashMapHolder<Player>::MapType& m = sObjectAccessor.GetPlayers();
+        for (HashMapHolder<Player>::MapType::iterator itr = m.begin(); itr != m.end(); ++itr)
+            TravelMgr::SetNullTravelTarget(itr->second);
+#endif
+        Clear();
+    }
 
     sLog.outString("Loading trainable spells.");
     GAI_VALUE(trainableSpellMap*, "trainable spell map");
