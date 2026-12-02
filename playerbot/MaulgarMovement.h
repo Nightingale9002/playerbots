@@ -214,6 +214,27 @@ namespace ai::maulgarmovement
         return RouteAroundHazards(bot,hazards,route) && (route.back()-goal).length()<=1.0f;
     }
 
+    // Only complete native paths (including navmesh-generated detours) reach
+    // this helper. MovePath's waypoint generator drops that provenance and
+    // navigates every segment again, which can truncate an admitted route.
+    inline bool LaunchStagingRoute(Player* bot,Movement::PointsArray const& route)
+    {
+        if(route.size()<2)return false;
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        if(!motion.CanChangeMovement())return false;
+        motion.Clear(false,true);
+        motion.MoveIdle();
+        bot->clearUnitState(UNIT_STAT_CHASE|UNIT_STAT_FOLLOW|UNIT_STAT_CHASE_MOVE|UNIT_STAT_FOLLOW_MOVE);
+        Movement::MoveSplineInit movement(*bot);
+        movement.MovebyPath(route,Movement::PathOrigin::Navmesh,true);
+        movement.SetWalk(false);
+        // Launch still validates the full route against current hazards.
+        if(!movement.Launch())return false;
+        motion.AdoptBotSpline();
+        return motion.OwnsBotMovement(MovementOwner::TrackedCone);
+    }
+
     struct Preparation
     {
         encountergroup::Plan plan;
@@ -466,9 +487,7 @@ namespace ai::maulgarmovement
         Movement::PointsArray route;
         if(PreparationRoute(bot,goal->second,IdleHazards(bot),route))
         {
-            // Launch rechecks the same full route against current hazards.
-            motion.MovePath(route,FORCED_MOVEMENT_RUN,false,false);
-            TraceRoute(bot,"prepare-position");
+            TraceRoute(bot,LaunchStagingRoute(bot,route)?"prepare-position":"prepare-move-rejected");
         }
         else
         {

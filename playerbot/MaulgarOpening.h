@@ -407,8 +407,7 @@ namespace ai::maulgaropening
                     {state->failed=true;Finish(driver,*state,"unsafe-ranged-staging-route");return;}
                     if(!motion.HoldBotPosition(MovementOwner::TrackedCone)){step.wait="hold-rejected";continue;}
                     step.wait="move-not-accepted";
-                    motion.MovePath(route,FORCED_MOVEMENT_RUN,false,false);
-                    if(!member->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+                    if(maulgarmovement::LaunchStagingRoute(member,route))
                     {
                         sLog.outString("[MAULGAR-OPEN] phase=staging-%s bot=%u entry=%u spline=%u from=%.3f,%.3f,%.3f point=%.3f,%.3f,%.3f",
                             step.moved?"resume":"move",item.first,step.entry,member->movespline->GetId(),
