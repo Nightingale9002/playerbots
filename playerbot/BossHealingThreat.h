@@ -90,8 +90,10 @@ namespace ai::bosshealing
             for (GroupReference* member = bot->GetGroup()->GetFirstMember(); member; member = member->next())
             {
                 Player* tank = member->getSource();
+                // Encounter holders include mage/warlock tanks and shared duties
+                // whose ordinary class role is damage, not tank.
                 if (!tank || !tank->IsInWorld() || !tank->IsAlive() || !tank->IsInMap(boss)
-                    || !PlayerbotAI::IsTank(tank))
+                    || (!PlayerbotAI::IsTank(tank) && !encountergroup::IsOwner(tank, boss)))
                     continue;
                 hasTank = true;
                 tankThreat = std::max(tankThreat, boss->getThreatManager().getThreat(tank));
