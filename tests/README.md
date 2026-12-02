@@ -184,3 +184,5 @@ python3 tests/PushOpeningTest.py
 运行 `python3 tests/GroundWarningScanTest.py`，以 ASan/UBSan 执行生产 40 码网格筛选、烈焰风暴/加亚莱炸弹登记和通用脚本预警片段。检查两类地图的相同单位范围扫描由两次合并为一次，保留普通/英雄技能、半径读取、登记顺序、预警时钟、Boss归属及失效来源过滤；其他地图仍只扫一次。`--source-file` 可指定修复前 AoeValues.cpp 作负对照。
 
 世界、法术表、脚本接口与 Hazard 容器为显式桩，测试不覆盖整个危险检测函数或真实扫描耗时；真实 Hazard 生命周期另运行 `python3 tests/JanalaiBombHazardTest.py`。
+
+危险源存储更新另运行 `python3 tests/HazardStorageUpdateTest.py`。202项ASan/UBSan检查抽取生产Value/ManualSetValue、注册活性门、读写分派与StoredHazardsValue/AddHazardValue，检查读值快照隔离、更新顺序、重复来源刷新、追加、重置以及缺失/失效值拒写。64条存量连续256次刷新的载荷复制由65536次降为0；世界查找与载荷身份为显式桩，不是游戏耗时测量。`--source-file`/`--source-header`支持修复前负对照。真实Hazard身份与生命周期继续由`JanalaiBombHazardTest.py`的47项检查覆盖，其值接口为桩；两套覆盖范围不混用。

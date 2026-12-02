@@ -172,23 +172,21 @@ const WorldObject* Hazard::GetObject(PlayerbotAI* ai) const
     return nullptr;
 }
 
+void StoredHazardsValue::Add(Hazard hazard)
+{
+    auto it = std::find(value.begin(), value.end(), hazard);
+    if (it == value.end())
+        value.emplace_back(std::move(hazard));
+    else
+        *it = std::move(hazard);
+}
+
 void AddHazardValue::Set(Hazard hazard)
 {
-    AiObjectContext* context = ai->GetAiObjectContext();
-    std::list<Hazard> storedHazards = AI_VALUE(std::list<Hazard>, "stored hazards");
-
-    // Check if the hazard already exists
-    auto it = std::find(storedHazards.begin(), storedHazards.end(), hazard);
-    if (it == storedHazards.end())
-    {
-        storedHazards.emplace_back(std::move(hazard));
-        SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
-    }
-    else
-    {
-        *it = std::move(hazard);
-        SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
-    }
+    auto* stored = dynamic_cast<StoredHazardsValue*>(
+        AiAliveValue<std::list<Hazard>>(ai->GetAiObjectContext(), "stored hazards"));
+    if (stored)
+        stored->Add(std::move(hazard));
 }
 
 std::list<HazardPosition> HazardsValue::Calculate()

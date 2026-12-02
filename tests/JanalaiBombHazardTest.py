@@ -124,10 +124,18 @@ namespace ai {
 // HAZARD_CLASS
 // HAZARD_POSITION
 }
-struct AiObjectContext {std::list<ai::Hazard> stored;};
+namespace ai {
+// Storage interface only: the native value/liveness dispatch is tested separately.
+struct StoredHazardsValue {
+    std::list<Hazard>& value;
+    explicit StoredHazardsValue(std::list<Hazard>& list):value(list){}
+    void Add(Hazard);
+};
+}
+struct AiObjectContext {std::list<ai::Hazard> stored;ai::StoredHazardsValue value{stored};};
 struct PlayerbotAI {
-    Player* bot=nullptr; AiObjectContext context;
-    Player* GetBot() const{return bot;} AiObjectContext* GetAiObjectContext(){return &context;}
+    Player* bot=nullptr; AiObjectContext context; AiObjectContext* attachedContext=nullptr;
+    Player* GetBot() const{return bot;} AiObjectContext* GetAiObjectContext(){return attachedContext?attachedContext:&context;}
     Unit* GetUnit(ObjectGuid guid) const {
         auto it=bot->map->units.find(guid);
         return it==bot->map->units.end()?nullptr:it->second;
@@ -141,14 +149,16 @@ namespace shareddamage {bool IsExclusionAura(uint32,uint32,uint32){return false;
 struct AddHazardValue {PlayerbotAI* ai; void Set(Hazard);};
 struct HazardsValue {PlayerbotAI* ai; Player* bot; std::list<HazardPosition> Calculate();};
 }
+template<class T> ai::StoredHazardsValue* AiAliveValue(AiObjectContext* context,std::string const&) {
+    return context?&context->value:nullptr;
+}
 #define AI_VALUE(type,name) context->stored
 #define SET_AI_VALUE(type,name,value) (context->stored=(value))
 // HAZARD_METHODS
 template<class T> void AiSetValue(AiObjectContext* context,char const* name,T value) {
     if(std::string(name)!="add hazard") throw std::string("unexpected value");
-    PlayerbotAI adapter; adapter.context=*context;
+    PlayerbotAI adapter; adapter.attachedContext=context;
     ai::AddHazardValue{&adapter}.Set(std::move(value));
-    *context=std::move(adapter.context);
 }
 constexpr uint8 MAX_EFFECT_INDEX=3;
 constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2;
@@ -327,7 +337,7 @@ def main():
         'Hazard::Hazard(const ObjectGuid&', 'bool Hazard::operator==(',
         'float Hazard::GetCenterRadius(', 'bool Hazard::GetPosition(',
         'bool Hazard::IsExpired(', 'bool Hazard::IsValid(',
-        'const WorldObject* Hazard::GetObject(', 'void AddHazardValue::Set(',
+        'const WorldObject* Hazard::GetObject(', 'void StoredHazardsValue::Add(', 'void AddHazardValue::Set(',
         'std::list<HazardPosition> HazardsValue::Calculate(',
     ))
     extracted['HAZARD_METHODS'] = 'namespace ai {\n' + extracted['HAZARD_METHODS'] + '\n}'

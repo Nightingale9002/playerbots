@@ -71,6 +71,11 @@ namespace ai
 	{
 	public:
         StoredHazardsValue(PlayerbotAI* ai, std::string name = "stored hazards") : ManualSetValue<std::list<Hazard>>(ai, {}, name) {}
+
+    private:
+        // Keep external reads as snapshots; mutation stays inside the live value.
+        friend class AddHazardValue;
+        void Add(Hazard hazard);
     };
 
     // Value to add hazards which the bot must avoid when moving around
