@@ -160,3 +160,9 @@ python3 tests/PushOpeningTest.py
 夹具以 ASan/UBSan 编译真实防骑起手选择、召唤准备、跟随发送者分支、手动移动预占函数及核心移动仲裁。检查驱邪术仅用于亡灵/恶魔，冷却、缺蓝、未学会时回退，技能发出后保留同一技能准入；手动 pull/push/pullback 优先于自动移动且不逐 tick 重启路线。summon 取消当前战斗与施法、重置待执行动作并清除萨满图腾，发送者优先于队长成为跟随目标，普通 follow/reset 可解除覆盖；真人角色不被重置。
 
 世界对象、完整 AI Reset 和 Follow 动作采用接口桩；不证明实际传送、导航或游戏内战斗效果。`CombatCarryMovementTest.py` 继续检查五码小步、仇恨节奏与指令取消，`CombatPullbackMovementTest.py` 检查完整返程。
+
+## 救急控制准入与瞬发最终失败
+
+从模块根运行`python3 tests/CrowdControlOrderTest.py`、`python3 tests/EmergencyExecutionTest.py`、`python3 tests/ControlExecutionTest.py`和`python3 tests/ItemUseAdmissionTest.py`。控制策略225项检查覆盖救急恐惧的等级链、当前击杀目标、未接战敌人和已控保护，以及普通长控保留选人规则、已获准的放逐不受输出仇恨门阻挡。救急执行测试验证最终目标准入/打断预约拒绝前保留原读条，并在原生返回失败时不记成功行动；控制执行状态测试继续执行原生记录器。物品入口3048项含Prepare阶段最终拒绝的回传。
+
+从核心仓库运行`python3 dev/tests/bot_spell_start_result.py`。该测试提取生产`Spell::SpellStart()/Prepare()`，执行170项ASan/UBSan检查；`--source`可传修复前的Spell.cpp作为负对照，旧版把79次配置的最终拒绝均返回成功。读条、触发施法、引导、下一次近战、自动射击及原生并发/起手拒绝分别覆盖。世界、事件、DBC和cast最终解析是显式接口桩，不模拟实际目标选择、命中、递减或副本走位。

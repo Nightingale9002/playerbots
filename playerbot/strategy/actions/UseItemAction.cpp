@@ -71,8 +71,7 @@ SpellCastResult BotUseItemSpell::ForceSpellStart(SpellCastTargets const* targets
     }
     else
     {
-        Prepare();
-        return SPELL_CAST_OK;
+        return Prepare();
     }
 }
 

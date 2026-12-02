@@ -166,6 +166,21 @@ namespace ai { namespace targetadmission {
         // not prohibit hitting it or choosing it as the area spell's center.
         return true;
     }
+    // These fears disrupt an engaged enemy to interrupt or rescue a party member.
+    // Keep IsLongControl's aura protection, but do not require a spare kill target.
+    inline bool IsEmergencyFear(SpellEntry const* spell)
+    {
+        if (!spell) return false;
+        switch (sSpellMgr.GetFirstSpellInChain(spell->Id))
+        {
+            case 6789: // Death Coil
+            case 5484: // Howl of Terror
+            case 8122: // Psychic Scream
+            case 5246: // Intimidating Shout
+                return true;
+            default: return false;
+        }
+    }
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct, Unit* primary = nullptr)
     {
         Player* bot = Controller(caster);
@@ -298,7 +313,11 @@ namespace ai { namespace targetadmission {
         if (damage && !direct && bot->getClass() == CLASS_HUNTER
             && !partypos::EngagedByParty(bot, target)) return false;
         bool const assignedControl = AssignedControl(bot, caster, spell, target);
-        if (partycontrol::IsLongControl(spell) && !assignedControl
+        bool const longControl = partycontrol::IsLongControl(spell);
+        bool const emergencyFear = IsEmergencyFear(spell);
+        if (emergencyFear && (target->HasBreakableByDamageCrowdControlAura()
+            || !partypos::EngagedByParty(bot, target))) return false;
+        if (longControl && !emergencyFear && !assignedControl
             && !wizardofoz::AssignedFear(bot, caster, spell, target)
             && !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster)) return false;
         if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
@@ -374,7 +393,9 @@ namespace ai { namespace targetadmission {
         // before the interrupt/control shortcuts and ordinary AOE allowance.
         if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)
             && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
-        if (star || assignedControl || (interrupt
+        // Admitted control is not a damage filler. It must still pass every
+        // target, encounter, ignore and protected-control gate above.
+        if (star || assignedControl || emergencyFear || (longControl && !damage) || (interrupt
             && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
         // The cast entry admitted the full footprint using its 50% budget.
         // Ordinary collateral may OT; elites passed the strict gate above.

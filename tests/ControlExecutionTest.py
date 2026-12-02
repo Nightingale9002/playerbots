@@ -43,7 +43,7 @@ def main():
     assert start.count('partycontrol::RecordLongControlStart(') == 1
     assert start.index('if (!IsNeedSendToClient())') < start.index('RecordLongControlStart(')
     assert '#ifdef ENABLE_PLAYERBOTS' in start
-    prepare, _ = function_body(spell_source, 'void Spell::Prepare()')
+    prepare, _ = function_body(spell_source, 'SpellCastResult Spell::Prepare()')
     assert 'SendSpellStart();' in prepare
     native_start, _ = function_body(spell_source, 'SpellCastResult Spell::SpellStart(')
     assert native_start.index('PreCastCheck()') < native_start.index('Prepare();')

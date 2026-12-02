@@ -16,6 +16,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--admission-source', type=Path)
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='cc-order-'))
@@ -23,7 +24,8 @@ def main():
     manifest = []
 
     def read(relative):
-        return (module / relative).read_text(encoding='utf-8-sig')
+        path = args.admission_source if relative == 'playerbot/TargetCastAdmission.h' and args.admission_source else module / relative
+        return path.read_text(encoding='utf-8-sig')
 
     def block(relative, marker):
         source = read(relative)
@@ -68,6 +70,8 @@ def main():
 #include <set>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <tuple>
 #include "playerbot/TargetRulePolicy.h"
 namespace targetpolicy=ai::targetpolicy;
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
@@ -96,6 +100,9 @@ enum {SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3};
 struct SpellEntry {
     uint32 Id=0,Mechanic=0,Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={};
 };
+struct {uint32 GetFirstSpellInChain(uint32 id){
+    switch(id){case 27223:return 6789;case 17928:return 5484;case 10890:return 8122;default:return id;}
+}}sSpellMgr;
 ''')
     parts.append('template<class T>\n' + block(core + 'Globals/FlagConvertibleEnum.h',
         'constexpr uint32 const convertEnumToFlag(T item)'))
@@ -112,7 +119,10 @@ struct Spell {
 };
 struct SpellAuraHolder {SpellEntry const* info;bool positive=false,deleted=false;
     SpellEntry const* GetSpellProto()const{return info;}bool IsPositive()const{return positive;}
-    bool IsDeleted()const{return deleted;}};
+    bool IsDeleted()const{return deleted;}
+    int32 GetAuraDuration()const{return 1000;}ObjectGuid GetCasterGuid()const{return {};}
+    uint32 GetId()const{return info->Id;}
+    bool HasMechanic(uint32 mechanic)const{return GetAllSpellMechanicMask(info)&(1u<<(mechanic-1));}};
 struct Player;struct PlayerbotAI;
 struct CombatManager {bool evade=false;bool IsInEvadeMode(){return evade;}};
 struct Unit {
@@ -129,6 +139,7 @@ struct Unit {
     bool IsInTeam(Player*,bool){return team;}bool HasCharmer(){return hasCharmer;}
     int GetTypeId(){return type;}ObjectGuid GetObjectGuid(){return guid;}
     uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
+    uint32 GetInstanceId(){return instance;}Unit* GetOwner(){return nullptr;}
     ObjectGuid GetGuidValue(int){return {};}
     bool IsInCombat(){return engaged;}bool IsStunned(){return stunned;}
     float GetHealthPercent(){return health;}bool IsCrowdControlled(){return cc;}
@@ -151,11 +162,13 @@ struct Group {
     struct MemberSlot {ObjectGuid guid;};using MemberSlotList=std::vector<MemberSlot>;
     using member_citerator=MemberSlotList::const_iterator;MemberSlotList slots;
     GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}
+    uint32 GetId(){return 1;}bool IsMember(ObjectGuid guid){return std::any_of(slots.begin(),slots.end(),[&](MemberSlot const& member){return member.guid==guid;});}
     MemberSlotList const& GetMemberSlots(){return slots;}uint64 GetTargetIcon(int){return 0;}
 };
 struct Player:Unit {
     Group* group=nullptr;Pet* pet=nullptr;Unit* victim=nullptr;PlayerbotAI* ai=nullptr;
     Player(){type=TYPEID_PLAYER;}
+    bool IsBeingTeleported(){return false;}
     Group* GetGroup(){return group;}Pet* GetPet(){return pet;}
     Unit* GetVictim(){return victim;}PlayerbotAI* GetPlayerbotAI(){return ai;}
     bool CanAttack(Unit* target){return target->attackable;}
@@ -168,6 +181,8 @@ struct PlayerbotAI {
     std::map<ObjectGuid,Unit*> units;
     Unit* GetUnit(ObjectGuid guid){return units.count(guid)?units[guid]:nullptr;}
     bool HasActivePlayerMaster(){return false;}
+    bool IsMelee(Player*){return false;}
+    bool IsInterruptableSpellCasting(Unit*,uint32,uint8){return false;}
     Player* GetBot(){return bot;}bool IsSafe(Unit* unit){return unit&&unit->world;}
 };
 #define PAI_VALUE(type, name) type{}
@@ -182,6 +197,8 @@ struct {
     SpellEntry const* LookupSpellInfo(uint32 id){return spellBook.count(id)?spellBook.at(id):nullptr;}
 }sServerFacade;
 struct {Player* GetPlayer(ObjectGuid){return nullptr;}}sObjectMgr;
+struct WorldTimer {static uint32 getMSTime(){return 10000;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
+namespace maulgartarget {bool Allows(uint32,uint32,bool,bool){return true;}}
 struct RtiTargetValue {static int GetRtiIndex(std::string){return 0;}};
 struct AttackersValue {static bool IsValid(Unit* target,Player*){return target&&target->alive&&target->world;}};
 namespace encounteradds {struct Range {bool urgent=false;Unit* anchor=nullptr;};Range Inspect(Unit*){return {};}}
@@ -266,8 +283,16 @@ struct PossibleAttackTargetsValue {
                    'void PossibleAttackTargetsValue::RemoveNonThreating(']:
         parts.append(block(possible, marker))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AssignedControl('))
+    parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool IsEmergencyFear('))
     parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
                  + native_gate + '\nreturn true;\n}')
+    exemption_start = admission.index('        if (star || assignedControl ||')
+    exemption_end = admission.index('return true;', exemption_start) + len('return true;')
+    parts.append('bool NativeControlThreatExemption(Player* bot,Unit* target,SpellEntry const* spell,'
+                 'bool star,bool assignedControl,bool emergencyFear,bool longControl,bool damage,bool interrupt){'
+                 'uint8 mask=EFFECT_MASK_ALL;\n' + admission[exemption_start:exemption_end] + '\nreturn false;\n}')
+    assert admission.index('if (!targetpolicy::Allows(ignore,') < exemption_start
+    assert admission.index('if (damage && PossibleAttackTargetsValue::ProtectBreakableCC') < exemption_start
     parts.append(r'''
 int main(){
     int checks=0,failures=0;
@@ -296,12 +321,12 @@ int main(){
     a.marked=true;a.rank=0;nearby={&kill,&a};bot.known={sheep.Id};spellBook[sheep.Id]=&sheep;
     check(ControlKillTarget(&bot,nullptr)==&kill,"rank-zero star leaves rank-five enemy as kill target");
     check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"rank-zero star enters real CanStart control gate");
-    check(PossibleAttackTargetsValue::ProtectStar(&a,&bot),"rank-zero star is protected using a real learned compatible control");
+    check(!PossibleAttackTargetsValue::ProtectStar(&a,&bot),"rank-zero star planning alone is not executed control");
     check(NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-zero star passes extracted final long-control gate");
     a.rank=5;a.health=100;kill.health=75;
     check(kill.guid<a.guid&&ControlKillTarget(&bot,nullptr)==&kill,"two rank-five enemies keep lower-health kill target with deterministic lower GUID");
-    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&PossibleAttackTargetsValue::ProtectStar(&a,&bot)
-        &&NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-five star off kill target passes start protection and final control gates");
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-five star permits control without fabricating executed protection");
     a.marked=false;
     check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
         &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"removing rank-five star revokes all general control authorization");
@@ -448,6 +473,22 @@ int main(){
     check(NativeLongControlGate(&bot,&bot,&counter,&a),"native long-control gate leaves Counterspell to interrupt rules");
     delrissa::assigned=true;check(NativeLongControlGate(&bot,&bot,&sheep,&a),"Delrissa assigned control retains script authority");delrissa::assigned=false;
     wizardofoz::assigned=true;check(NativeLongControlGate(&bot,&bot,&sheep,&a),"Oz assigned fear retains script authority");wizardofoz::assigned=false;
+    a.health=100;a.rank=2;a.skull=true;bot.victim=&a;mage.victim=&a;nearby={&a};
+    SpellEntry fear=sheep;fear.Id=5782;fear.EffectApplyAuraName[0]=SPELL_AURA_MOD_FEAR;fear.Mechanic=0;
+    check(!IsEmergencyFear(&fear)&&!NativeLongControlGate(&bot,&bot,&fear,&a),"ordinary Fear still requires a spare kill target");
+    for(uint32 id:{6789u,27223u,5484u,17928u,8122u,10890u,5246u}){
+        SpellEntry rescue=fear;rescue.Id=id;
+        check(IsEmergencyFear(&rescue),"emergency fear ranks use their native chain root");
+        check(partycontrol::IsLongControl(&rescue),"emergency fear retains applied-aura protection");
+        check(NativeLongControlGate(&bot,&bot,&rescue,&a),"rescue fear may stop the engaged focus target");
+        a.engaged=false;check(!NativeLongControlGate(&bot,&bot,&rescue,&a),"rescue fear must not pull an idle enemy");a.engaged=true;
+        a.breakable=true;check(!NativeLongControlGate(&bot,&bot,&rescue,&a),"rescue fear preserves existing breakable control");a.breakable=false;
+        check(NativeControlThreatExemption(&bot,&a,&rescue,false,false,true,true,true,false),"admitted rescue is not held behind damage threat");
+    }
+    a.skull=false;bot.victim=mage.victim=nullptr;a.rank=4;nearby={&kill,&a};
+    check(NativeLongControlGate(&bot,&bot,&banish,&a),"ordinary Banish keeps prio4 spare-target admission");
+    check(NativeControlThreatExemption(&bot,&a,&banish,false,false,false,true,false,false),"admitted Banish is not a damage filler");
+    check(!NativeControlThreatExemption(&bot,&a,&stun,false,false,false,false,true,false),"ordinary damage retains the threat gate");
     std::cout<<checks<<" crowd-control policy checks, "<<failures<<" failures; extracted production; controlled world, not gameplay\n";
     return failures?1:0;
 }

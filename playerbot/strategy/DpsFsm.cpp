@@ -3293,6 +3293,9 @@ namespace
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
+        if (partycontrol::Effects(spell) && target
+            && !ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
+            return traceResult(SPELL_FAILED_NOT_READY, "control-target-admission");
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
             return traceResult(SPELL_FAILED_IMMUNE, "effect-or-area-admission");
@@ -3525,6 +3528,9 @@ namespace
         if (healingpause::RestoresHealth(entry) && (healingpause::Active(ai)
             || !ai::bosshealing::Allows(bot, bot, target, entry, EFFECT_MASK_ALL))) return false;
         if (!ai::dpsfsm::CanStartDamageArea(bot, entry, target)) return false;
+        // Match emission admission before EmergencyCast cancels a useful spell.
+        if (!ai::targetadmission::Allows(bot, entry, target, EFFECT_MASK_ALL, true)
+            || !ai::interrupts::AllowsSpellUse(ai, id, target)) return false;
         if (!selfArea)
         {
             SpellCastResult result = SPELL_CAST_OK;
@@ -21185,6 +21191,8 @@ namespace ai
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)
                 || !bot->IsWithinDistInMap(enemy, radius) || !bot->IsWithinLOSInMap(enemy, true)
                 || !EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_FEAR)) continue;
+            // Self-centered fears also need the final gate for every enemy.
+            if (!ai::targetadmission::Allows(bot, spell, enemy, EFFECT_MASK_ALL, false, bot)) return false;
             bool const interrupt = ai->IsInterruptableSpellCasting(enemy, name);
             if (enemy->HasBreakableByDamageCrowdControlAura()
                 || !partypos::EngagedByParty(bot, enemy)) return false;

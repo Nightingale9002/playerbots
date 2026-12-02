@@ -97,7 +97,7 @@ struct Unit {
     int type=TYPEID_UNIT, map=1; bool alive=true, world=true, friendly=false,
         melee=true, casting=false, evade=false, immune=false, effectImmune=false,
         rooted=false, cc=false, dots=false, engaged=true, los=true, interruptible=true,threatHold=false,chasing=true,
-        elite=false,rankedCeiling=false;
+        elite=false,rankedCeiling=false,admitted=true;
     float distance=1; Unit* victim=nullptr; std::set<Unit*> attackers;
     struct Combat {bool evade; bool IsInEvadeMode(){return evade;}};
     int GetTypeId(){return type;} bool IsAlive(){return alive;} bool IsInWorld(){return world;}
@@ -201,12 +201,15 @@ uint32 SpellId(PlayerbotAI* ai,Player*,BotMem*,char const* name,bool){
     if(std::string(name)=="ns")return sServerFacade.entries.count(5)?5:0;
     if(std::string(name)=="divine favor")return 6;
     return ai->context.value.id;}
-bool areaAllowed=true,healAllowed=true,healingPaused=false,interruptAllowed=true;
+bool areaAllowed=true,healAllowed=true,healingPaused=false,interruptAllowed=true,reservationAllowed=true;
 int nativeResult=SPELL_CAST_OK,nativeCasts=0;
 struct Config {bool simMode=false;}sPlayerbotAIConfig;
 SpellCastResult FsmCast(Player*,char const*,Unit*,uint32,uint32){++nativeCasts;return nativeResult;}
 struct Log {template<class... T>void outError(const char*,T...){}}sLog;
 namespace ai {
+namespace targetadmission {
+bool Allows(Unit*,SpellEntry const*,Unit* target,uint8,bool,Unit* =nullptr){return target->admitted;}}
+namespace interrupts {bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return reservationAllowed;}}
 namespace janalai {bool DamageTargetCollected(Player*,Unit*){return true;}}
 namespace akilzon {bool ProtectedGauntletAoe(Player*,Unit*){return false;}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
@@ -347,7 +350,9 @@ int main(){
     assert(ai.IsInterruptableSpellCasting(&enemy,"psychic scream"));
     enemy.effectImmune=true;assert(!ai.IsInterruptableSpellCasting(&enemy,"psychic scream"));enemy.effectImmune=false;
     interruptAllowed=false;assert(!ai.IsInterruptableSpellCasting(&enemy,"psychic scream"));interruptAllowed=true;
-    nearby={&enemy};enemy.dots=true;
+    nearby={&enemy};enemy.admitted=false;
+    assert(!EmergencyFearSafe(&ai,&bot,&fear,"psychic scream"));enemy.admitted=true;
+    enemy.dots=true;
     assert(EmergencyFearSafe(&ai,&bot,&fear,"psychic scream")); // DoT does not hide an interrupt.
     enemy.casting=false;assert(!EmergencyFearSafe(&ai,&bot,&fear,"psychic scream"));enemy.dots=false;
     assert(EmergencyFearSafe(&ai,&bot,&fear,"psychic scream"));
@@ -364,7 +369,11 @@ int main(){
     assert(!EmergencyCast(&ai,&memory,snapshot,"frost nova",&bot,true,true));assert(bot.cancels==0);
     nova.check=SPELL_CAST_OK;current.interruptible=false;
     assert(!EmergencyCast(&ai,&memory,snapshot,"frost nova",&bot,true,true));assert(bot.cancels==0);
-    current.interruptible=true;
+    current.interruptible=true;bot.admitted=false;
+    assert(!EmergencyCast(&ai,&memory,snapshot,"frost nova",&bot,true,true));assert(bot.cancels==0);
+    bot.admitted=true;reservationAllowed=false;
+    assert(!EmergencyCast(&ai,&memory,snapshot,"frost nova",&bot,true,true));assert(bot.cancels==0);
+    reservationAllowed=true;
     assert(EmergencyCast(&ai,&memory,snapshot,"frost nova",&bot,true,true));
     assert(bot.cancels==1 && bot.moving && bot.spline==77 && nativeCasts==1);
     assert(ai.issued && memory.castThisTick && !memory.healPending.active);
@@ -501,6 +510,11 @@ int main(){
     bot.aura=true;ai.issued=false;rescued=nullptr;
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
     assert(rescued==&ally && rescueSpell=="shield");
+    ai.issued=false;bot.casts[0]=bot.casts[1]=nullptr;bot.casting=false;bot.moving=false;
+    nativeResult=SPELL_FAILED_NOT_READY;BotMem rejectedMemory;Snapshot rejectedSnapshot{&bot};ai.context.value.id=1;
+    assert(!EmergencyCast(&ai,&rejectedMemory,rejectedSnapshot,"frost nova",&bot,true,true));
+    assert(!ai.issued&&!rejectedMemory.castThisTick&&rejectedMemory.castCount==0&&rejectedMemory.lastOk.empty());
+    nativeResult=SPELL_CAST_OK;
     std::cout<<"Emergency native-source fixture: pursuit, immunity, ally/pet rescue, fear interrupts, preemption, movement and cross-target healing passed\n";
 }
 '''

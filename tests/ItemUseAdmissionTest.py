@@ -80,6 +80,8 @@ bool eagleAllows=false,targetsAllow=true,dispelAllows=true,burstAllows=true,last
 bool IsPositiveSpell(SpellEntry const*,Player*,Unit*){return true;}
 struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return targetsAllow;}};
 namespace ai {
+namespace maulgaropening {bool Reserved(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
+namespace chaincc {bool Allows(Unit*,SpellEntry const*,Unit*){return true;}}
 namespace zuljin {bool AllowsEagleSpell(Player*,SpellEntry const*){return eagleAllows;}}
 namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return dispelAllows;}}
 namespace targetadmission {
@@ -104,7 +106,7 @@ struct BotUseItemSpell {
     /* ORIGIN */
     bool m_ignoreCastTime=false,itemCheats=true,prepared=false,finished=false;
     int m_spellState=0;SpellEntry const* m_triggeredByAuraSpell=nullptr;
-    SpellCastResult nativeResult=SPELL_CAST_OK;
+    SpellCastResult nativeResult=SPELL_CAST_OK,prepareResult=SPELL_CAST_OK;
     BotUseItemSpell(Player* bot,SpellEntry const* info):m_caster(bot),m_spellInfo(info){}
     WorldObject* GetTrueCaster(){return m_caster;}
     SpellCastResult CheckCast(){
@@ -116,7 +118,7 @@ struct BotUseItemSpell {
     void SendCastResult(SpellCastResult){}
     void finish(bool){finished=true;}
     // Native Prepare's cast-slot replacement is a controlled interface here.
-    void Prepare(){prepared=true;m_caster->casting=false;++m_caster->replacements;}
+    SpellCastResult Prepare(){prepared=true;m_caster->casting=false;++m_caster->replacements;return prepareResult;}
     SpellCastResult ForceSpellStart(SpellCastTargets const*,Aura* = nullptr);
 };
 /* FORCE */
@@ -132,6 +134,10 @@ int main(){
             expect(spell.prepared);expect(!bot.casting);expect(lastOffensiveItem);
         }
     }
+    bot.casting=true;BotUseItemSpell rejectedAtEmission(&bot,&resource);
+    rejectedAtEmission.m_botItemId=20520;rejectedAtEmission.prepareResult=SPELL_FAILED_NOT_READY;
+    expect(rejectedAtEmission.ForceSpellStart(&targets)==SPELL_FAILED_NOT_READY);
+    expect(rejectedAtEmission.prepared);
     bot.casting=true;BotUseItemSpell ordinary(&bot,&offensive);
     expect(ordinary.m_botItemId==0);
     expect(ordinary.ForceSpellStart(&targets)==SPELL_FAILED_NOT_READY);
