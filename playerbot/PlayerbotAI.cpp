@@ -2703,7 +2703,10 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     if (!dpsfsm::OwnsMaintenance(ai) && ai::pullback::Tick(ai))
+    {
+        dpsfsm::TickControl(ai);
         return;
+    }
 
     // Add collection must not wait behind a permanent pickup/standing slot.
     // A real taunt or shield cast owns this turn; bomb escape already ran above.

@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/SimScenario.h"
@@ -695,6 +696,18 @@ namespace ai { namespace pullback
         return true;
     }
 
+    static bool HoldControlCast(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+        Spell* cast = partycontrol::ActiveCast(bot);
+        if (!cast || !partycontrol::IsLongControl(cast->m_spellInfo)) return false;
+        Unit* target = cast->m_targets.getUnitTarget();
+        return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            && bot->CanAttack(target)
+            && bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Pullback);
+    }
+
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -773,6 +786,9 @@ namespace ai { namespace pullback
             return false;
         }
         if (bot != owner && safeHere && !state.returning) return false;
+        // A native-started long control may finish along the return route.
+        // Damage casts and the tank never suspend the retreat this way.
+        if (bot != owner && HoldControlCast(ai)) return true;
         if (!ai->CanMove() || bot->IsStunned()) return false;
         // Keep an owned, still-safe spline. Never restart it every AI update.
         if (own.spline && !bot->movespline->Finalized() && own.spline == bot->movespline->GetId())

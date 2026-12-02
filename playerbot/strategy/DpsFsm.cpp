@@ -297,6 +297,7 @@ namespace
         // [2026-11-23 站长口径] 打断/控制/引导三个切片的节流（毫秒，WorldTimer）
         uint32 kickAt = 0;          // 上次成功打断
         uint32 ccCastAt = 0;        // 上次成功交控制
+        std::set<ObjectGuid> ccTargets; // Native-success targets remain eligible for renewal as the pack shrinks.
         uint32 channelCheckAt = 0;  // 引导重判的 1 秒窗口
         uint32 closeDiagAt = 0;     // [DPSFSM-MELEE-CLOSE] 诊断节流
         uint32 rescueDiagAt = 0;    // [TANK-RESCUE] 诊断节流
@@ -3443,6 +3444,10 @@ namespace
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
                 if (kaelthas::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()) return false;
+                // Earlier facing probes intentionally ignore moving bots. A
+                // route control must face after stopping, before native start.
+                if (ai::partycontrol::IsLongControl(castEntry))
+                    ai::dpsfsm::FaceForCombat(s.bot, tgt);
             }
             SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
@@ -22723,12 +22728,14 @@ namespace ai
     }
 
 
-    static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
+        std::vector<Unit*> const* refused = nullptr)
     {
         Player* bot = ai->GetBot();
         auto const admitted = [&](Unit* target)
         {
-            return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
+            return target && (!refused || std::find(refused->begin(), refused->end(), target) == refused->end())
+                && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
                 && bot->CanAttack(target) && PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
                 && !AttackAction::WaitingForTankThreat(ai, bot, target);
         };
@@ -22756,36 +22763,43 @@ namespace ai
     static bool SelectSingleDamageLayer(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
     {
         Player* bot = ai->GetBot();
-        Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus);
-        if (!target) return false;
+        std::vector<Unit*> refused;
         Unit* previous = bot->GetVictim();
-        // Suspension preserves the victim. Once the single-target layer admits
-        // it again, restore melee swings without bypassing the threat gate.
-        bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
-            && !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
-            && !AttackAction::WaitingForTankThreat(ai, bot, target);
-        if (previous != target || resumeMelee)
+        while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused))
         {
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-            if (!bot->Attack(target, IsMeleeSpec(m->spec)))
+            // Suspension preserves the victim. Once the single-target layer admits
+            // it again, restore melee swings without bypassing the threat gate.
+            bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
+                && !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+                && !AttackAction::WaitingForTankThreat(ai, bot, target);
+            if (previous != target || resumeMelee)
             {
-                bot->AttackStop();
-                if (!bot->Attack(target, IsMeleeSpec(m->spec))) return false;
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                if (!bot->Attack(target, IsMeleeSpec(m->spec)))
+                {
+                    bot->AttackStop();
+                    if (!bot->Attack(target, IsMeleeSpec(m->spec)))
+                    {
+                        refused.push_back(target);
+                        continue;
+                    }
+                }
+                ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target",
+                    previous ? previous->GetObjectGuid() : ObjectGuid());
+                m->scanCacheValid = false;
             }
-            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target",
-                previous ? previous->GetObjectGuid() : ObjectGuid());
-            m->scanCacheValid = false;
+            bot->SetSelectionGuid(target->GetObjectGuid());
+            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
+            ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "attack target", target->GetObjectGuid());
+            auto* context = ai->GetAiObjectContext();
+            context->GetValue<float>("my threat", "current target")->Reset();
+            context->GetValue<float>("tank threat", "current target")->Reset();
+            context->GetValue<float>("predicted threat", "current target")->Reset();
+            context->GetValue<uint8>("threat", "current target")->Reset();
+            context->GetValue<bool>("will overaggro", "current target")->Reset();
+            return true;
         }
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
-        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "attack target", target->GetObjectGuid());
-        auto* context = ai->GetAiObjectContext();
-        context->GetValue<float>("my threat", "current target")->Reset();
-        context->GetValue<float>("tank threat", "current target")->Reset();
-        context->GetValue<float>("predicted threat", "current target")->Reset();
-        context->GetValue<uint8>("threat", "current target")->Reset();
-        context->GetValue<bool>("will overaggro", "current target")->Reset();
-        return true;
+        return false;
     }
 
     static bool TryPriorityPreempt(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool orderedOnly = false)
@@ -23997,6 +24011,8 @@ namespace ai
         return true;
     }
 
+    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m);
+
     bool TickSurvival(PlayerbotAI* ai)
     {
         if (ai && ai->GetBot())
@@ -24166,7 +24182,7 @@ namespace ai
         if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)
             && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
         {
-            if (!TickSurvivalInstants(ai, m, bot))
+            if (!TickSurvivalInstants(ai, m, bot) && !TickControlLayer(ai, m))
                 (void)TickTankMovingInstants(ai, m, bot, false);
             m->holdThisTick = true;
             return true;
@@ -24331,60 +24347,107 @@ namespace ai
     static bool TickCrowdControl(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
-            return false;
-        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
-            return false;
+        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+            || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick()) return false;
         uint32 const now = WorldTimer::getMSTime();
         uint32 const safeNow = now ? now : 1;
-        if (m->ccCastAt && WorldTimer::getMSTimeDiff(m->ccCastAt, safeNow) < 500)
-            return false;
+        if (m->ccCastAt && WorldTimer::getMSTimeDiff(m->ccCastAt, safeNow) < 500) return false;
 
-        std::vector<uint32> spells;
+        std::vector<uint32> learned;
         for (char const* name : HardCcSpellNames(bot))
-            if (uint32 id = SpellId(ai, bot, m, name, false)) spells.push_back(id);
-        if (spells.empty()) return false;
-        std::vector<Unit*> candidates;
-        for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
-            if (Unit* enemy = ai->GetUnit(guid))
-                if (!enemy->IsCrowdControlled() && !enemy->HasBreakableByDamageCrowdControlAura())
-                    candidates.push_back(enemy);
-        Unit* target = CcTargetValue::SelectTarget(ai, spells, nullptr, &candidates);
-        if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
-            || !bot->CanAttack(target))
-            return false;
-        if (target->IsCrowdControlled() || target->HasBreakableByDamageCrowdControlAura())
-            return false;
-        // Keep the active kill target and push long control down the queue.
-        Unit* kill = bot->GetVictim();
-        if (!kill)
-            kill = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
-        if (target == kill || !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot))
-            return false;
-        Snapshot s;
-        s.bot = bot;
-        s.target = target;
-        for (char const* name : HardCcSpellNames(bot))
+            if (uint32 id = SpellId(ai, bot, m, name, false)) learned.push_back(id);
+        if (learned.empty()) return false;
+        auto valid = [&](Unit* enemy)
         {
-            uint32 const id = SpellId(ai, bot, m, name, false);
-            if (std::find(spells.begin(), spells.end(), id) == spells.end())
-                continue;
-            // Traps are placed at the hunter's feet and need the enemy nearby.
-            Unit* castTarget = target;
-            if (bot->getClass() == CLASS_HUNTER)
+            return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                && bot->CanAttack(enemy) && partypos::EngagedByParty(bot, enemy)
+                && bot->GetDistance(enemy) <= 60.0f
+                && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
+        };
+        for (auto it = m->ccTargets.begin(); it != m->ccTargets.end();)
+            if (!valid(ai->GetUnit(*it))) it = m->ccTargets.erase(it);
+            else ++it;
+        std::vector<Unit*> enemies;
+        std::set<ObjectGuid> seen;
+        auto add = [&](Unit* enemy)
+        {
+            if (valid(enemy) && seen.insert(enemy->GetObjectGuid()).second) enemies.push_back(enemy);
+        };
+        for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
+            add(ai->GetUnit(guid));
+        // A controlled enemy can disappear from a damage-oriented cached scan.
+        for (ObjectGuid guid : m->ccTargets) add(ai->GetUnit(guid));
+        size_t elites = 0;
+        for (Unit* enemy : enemies)
+            if (Creature* creature = dynamic_cast<Creature*>(enemy))
+                if (creature->IsElite()) ++elites;
+        std::vector<Unit*> candidates;
+        for (Unit* enemy : enemies)
+            if (!enemy->IsCrowdControlled() && !enemy->HasBreakableByDamageCrowdControlAura()
+                && (elites > 3 || m->ccTargets.count(enemy->GetObjectGuid())
+                    || PossibleAttackTargetsValue::IsCcMarked(enemy, bot))) candidates.push_back(enemy);
+        while (!candidates.empty())
+        {
+            // Range/LOS refusal of the highest-priority control must not starve
+            // another castable candidate. Rebuild spell availability each time.
+            std::vector<uint32> spells = learned;
+            Unit* target = CcTargetValue::SelectTarget(ai, spells, nullptr, &candidates);
+            if (!target) return false;
+            auto const selected = std::find(candidates.begin(), candidates.end(), target);
+            if (selected == candidates.end()) return false;
+            candidates.erase(selected);
+            if (!valid(target) || target->IsCrowdControlled()
+                || target->HasBreakableByDamageCrowdControlAura()
+                || !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot)) continue;
+            Snapshot s;
+            s.bot = bot;
+            s.target = target;
+            for (char const* name : HardCcSpellNames(bot))
             {
-                if (bot->GetDistance(target) > sPlayerbotAIConfig.contactDistance
-                    || !bot->IsWithinLOSInMap(target, true)) continue;
-                castTarget = bot;
+                uint32 const id = SpellId(ai, bot, m, name, false);
+                if (std::find(spells.begin(), spells.end(), id) == spells.end()) continue;
+                Unit* castTarget = target;
+                if (bot->getClass() == CLASS_HUNTER)
+                {
+                    if (bot->GetDistance(target) > sPlayerbotAIConfig.contactDistance
+                        || !bot->IsWithinLOSInMap(target, true)) continue;
+                    castTarget = bot;
+                }
+                // A failed range/LOS probe is local to this candidate and tick.
+                if (!CastChecked(ai, m, s, name, castTarget, nullptr, true, id)) continue;
+                m->ccCastAt = safeNow;
+                m->ccTargets.insert(target->GetObjectGuid());
+                sLog.outError("[DPSFSM-CC] %s spell=%s target=%s(entry=%u) dist=%.1f",
+                    bot->GetName(), name, target->GetName(), target->GetEntry(), bot->GetDistance(target));
+                return true;
             }
-            if (!CastChecked(ai, m, s, name, castTarget))
-                continue;
-            m->ccCastAt = safeNow;
-            sLog.outError("[DPSFSM-CC] %s spell=%s target=%s(entry=%u) dist=%.1f",
-                bot->GetName(), name, target->GetName(), target->GetEntry(), bot->GetDistance(target));
-            return true;
         }
         return false;
+    }
+
+    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+            || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick()) return false;
+        // Cast only from the current route position. This scope permits stopping
+        // an owned pullback spline to cast, never a MoveNear/chase detour.
+        MotionMaster::MovementScope control(*bot->GetMotionMaster(), MovementOwner::Pullback);
+        if (PossibleAttackTargetsValue::MaintainStar(ai, false))
+        {
+            m->castThisTick = true;
+            return true;
+        }
+        return TickCrowdControl(ai, m);
+    }
+
+    bool TickControl(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        return bot && bot->IsAlive() && bot->IsInWorld()
+            && TickControlLayer(ai, Mem(bot->GetGUIDLow()));
     }
 
     // ③ 引导重判：每秒一次。判据只认"这一发还有没有意义"：
@@ -24577,12 +24640,7 @@ namespace ai
         }
         // This is a new cast opportunity, not a persistent mode. Always begin
         // again at control, and let every refused layer fall through.
-        if (PossibleAttackTargetsValue::MaintainStar(ai, false))
-        {
-            m->castThisTick = true;
-            return DamageLayerResult::Acted;
-        }
-        if (TickCrowdControl(ai, m))
+        if (TickControlLayer(ai, m))
             return DamageLayerResult::Acted;
         if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
         return SelectSingleDamageLayer(ai, m, encounterFocus)

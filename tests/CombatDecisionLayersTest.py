@@ -65,7 +65,7 @@ using uint8=uint8_t;using uint32=uint32_t;using ObjectGuid=unsigned;
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
  CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,FORM_CAT=1,
  CURRENT_AUTOREPEAT_SPELL=2,TRIGGERED_NONE=0,UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,
- UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0};
+ UNIT_STAT_MELEE_ATTACKING=16,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0};
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET_FRIENDLY,
  SPELL_FAILED_TARGET_ENEMY,SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,
  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS,
@@ -82,10 +82,12 @@ std::map<uint32,SpellEntry> spellBook;
 std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
  {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302}};
 struct ThreatManager {float threat=1;float getThreat(Player*){return threat;}};
+enum class MovementOwner {Pullback};
 struct Motion {void Clear(bool){}};
+struct MotionMaster {struct MovementScope {MovementScope(Motion&,MovementOwner){}};};
 struct Unit {
  ObjectGuid guid=0;uint32 map=1,entry=1;unsigned ignore=0;
- bool alive=true,world=true,attackable=true,engaged=true,idleAllowed=false,orderedFocus=false,damageAllowed=true,
+ bool requiresFacing=false,attackRefused=false,alive=true,world=true,attackable=true,engaged=true,idleAllowed=false,orderedFocus=false,damageAllowed=true,
   protectedControl=false,threatHold=false,cc=false,breakable=false,star=false,skull=false,melee=false;
  int rank=0,areaCount=3;float health=100,distance=20,x=0;ThreatManager threat;
  SpellCastResult nativeResult=SPELL_CAST_OK,emissionResult=SPELL_CAST_OK;
@@ -98,20 +100,21 @@ struct Unit {
  bool IsCrowdControlled(){return cc;}bool HasBreakableByDamageCrowdControlAura(){return breakable;}
  ThreatManager& getThreatManager(){return threat;}char const* GetName(){return "fixture";}
 };
+struct Creature:Unit {bool elite=true;bool IsElite(){return elite;}};
 void event(std::string kind,Unit* target,uint32 spell){events.push_back({kind,target?target->guid:0,spell});}
 struct Map {std::map<ObjectGuid,Unit*> units;Unit* GetUnit(ObjectGuid id){return units.count(id)?units.at(id):nullptr;}}worldMap;
 struct Player:Unit {
- Unit* victim=nullptr;ObjectGuid selected=0;bool combat=true,busy=false,gcd=false,tank=false,heal=false;
+ Unit* victim=nullptr;ObjectGuid selected=0;bool moving=false,facing=false,combat=true,busy=false,gcd=false,tank=false,heal=false;
  int cls=CLASS_SHAMAN;bool attackOkay=true;Motion motion;
  Unit* GetVictim(){return victim;}bool IsInCombat(){return combat;}
  bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return busy;}bool HasGCD(SpellEntry const*){return gcd;}
  bool CanAttack(Unit* u){return u->attackable;}int getClass(){return cls;}int GetShapeshiftForm(){return FORM_CAT;}
  bool CanReachWithMeleeAttack(Unit*){return true;}bool IsWithinLOSInMap(Unit*,bool){return true;}
- void InterruptSpell(int){event("interrupt-repeat");}bool Attack(Unit* u,bool){event("attack",u);if(attackOkay)victim=u;return attackOkay;}
+ void InterruptSpell(int){event("interrupt-repeat");}bool Attack(Unit* u,bool){event("attack",u);if(attackOkay&&!u->attackRefused)victim=u;return attackOkay&&!u->attackRefused;}
  void AttackStop(){victim=nullptr;event("attack-stop");}void SetSelectionGuid(ObjectGuid g){selected=g;event("selection");}
  Map* GetMap(){return &worldMap;}bool HasSpell(uint32 id){return spellBook.count(id);}
  Motion* GetMotionMaster(){return &motion;}void clearUnitState(uint32){}
- bool IsStandState(){return true;}void SetStandState(int){}bool IsFalling(){return false;}
+ bool hasUnitState(uint32){return true;}bool IsStandState(){return true;}void SetStandState(int){}bool IsFalling(){return false;}
 };
 template<class T>struct Value {T value{};T Get(){return value;}void Reset(){event("reset-threat");}};
 struct Context {std::map<std::string,std::any> values;
@@ -125,7 +128,7 @@ struct PlayerbotAI {
  Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &context;}
  bool SkillIssuedThisTick(){return issued;}bool HasStrategy(char const*,int){return aoe;}
  static bool IsTank(Player* p){return p->tank;}static bool IsHeal(Player* p){return p->heal;}
- Unit* GetUnit(ObjectGuid id){return worldMap.GetUnit(id);}void StopMoving(){}bool IsJumping(){return false;}
+ Unit* GetUnit(ObjectGuid id){return worldMap.GetUnit(id);}void StopMoving(){bot->moving=false;event("stop");}bool IsJumping(){return false;}
  static void RecordSpellCast(ObjectGuid,uint32){}
  bool CanCastSpell(uint32 id,Unit* target,int,bool,void*,bool,bool,bool,SpellCastResult* result){
   event("native",target,id);*result=target->nativeBySpell.count(id)?target->nativeBySpell.at(id):target->nativeResult;return *result==SPELL_CAST_OK;}
@@ -140,6 +143,7 @@ struct Snapshot {
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
 struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true;uint32 ccCastAt=0,curatorBurstLogAt=0;
+ std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
 uint32 nowMs=1000;
 struct WorldTimer {static uint32 getMSTime(){return nowMs;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
@@ -159,9 +163,11 @@ bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return nativeAr
 bool IsPositiveSpell(uint32){return false;}bool IsChanneledSpell(SpellEntry const* s){return s->channel;}
 bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool IsNextMeleeSwingSpell(SpellEntry const*){return false;}int GetSpellCastTime(SpellEntry const* s,Player*){return s->castTime;}
-SpellCastResult FsmCast(Player*,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);return target->emissionResult;}
+SpellCastResult FsmCast(Player* bot,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);
+ if(target->requiresFacing&&!bot->facing)return SPELL_FAILED_BAD_TARGETS;return target->emissionResult;}
 namespace ai {
-namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player*,Unit*){}}
+namespace partycontrol {bool IsLongControl(SpellEntry const* spell){return spell&&spell->Id==100;}}
+namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player* bot,Unit*){if(!bot->moving)bot->facing=true;}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}
 }
@@ -174,6 +180,7 @@ namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletAct
  void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}
  std::vector<Unit*> GauntletEnemies(Player*){return enemies;}bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
 namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
+namespace encountergroup {bool Active(Player*){return false;}Unit* Focus(Player*){return nullptr;}}
 struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){event("threat",u);return u->threatHold;}};
 bool starSuccess=false;
 struct PossibleAttackTargetsValue {
@@ -189,11 +196,16 @@ struct PossibleAttackTargetsValue {
   if(!a)return b?-1:0;if(!b)return 1;
   if(a->skull!=b->skull)return a->skull?1:-1;
   return a->rank==b->rank?0:a->rank>b->rank?1:-1;}
+ static bool IsCcMarked(Unit* u,Player*){return u->star;}
  static bool CanStartCrowdControl(Unit* u,Player*){return u->star||u->rank==3||u->rank==4;}
 };
-struct CcTargetValue {static Unit* target;static Unit* SelectTarget(PlayerbotAI*,std::vector<uint32>const&,void*,std::vector<Unit*>*){
- event("cc-select",target);return target;}};
-Unit* CcTargetValue::target=nullptr;
+struct CcTargetValue {static Unit* target;static std::vector<Unit*> additional;
+ static Unit* SelectTarget(PlayerbotAI*,std::vector<uint32>const&,void*,std::vector<Unit*>* candidates){
+  event("cc-select",target);
+  if(target&&std::find(candidates->begin(),candidates->end(),target)!=candidates->end())return target;
+  for(auto u:additional)if(std::find(candidates->begin(),candidates->end(),u)!=candidates->end())return u;
+  return nullptr;}};
+Unit* CcTargetValue::target=nullptr;std::vector<Unit*> CcTargetValue::additional;
 std::vector<char const*> HardCcSpellNames(Player*){return {"control"};}
 // World perception is a fact boundary; production layer filtering/ranking is below.
 int CountHostilesNear(PlayerbotAI*,Player*,float,std::vector<Unit*>* out,bool engaged=false,bool ordered=false){
@@ -234,14 +246,14 @@ int at(std::string kind){for(size_t i=0;i<events.size();++i)if(events[i].kind==k
 std::vector<ObjectGuid> nativeTargets(uint32 spell){std::vector<ObjectGuid> ids;for(auto const&e:events)if(e.kind=="native"&&e.spell==spell)ids.push_back(e.target);return ids;}
 void trace(char const* label){std::cout<<"TRACE "<<label;for(auto const&e:events)std::cout<<' '<<e.kind<<':'<<e.target<<':'<<e.spell;std::cout<<'\n';}
 struct Fixture {
- Player bot;PlayerbotAI ai{&bot};BotMem mem;Unit c,a,b,s;
+ Player bot;PlayerbotAI ai{&bot};BotMem mem;Creature c,a,b,s;
  Fixture(){bot.guid=1;c.guid=10;a.guid=20;b.guid=21;s.guid=30;
   c.rank=4;a.rank=1;b.rank=2;s.rank=5;c.x=10;a.x=20;b.x=21;s.x=30;
   world={&a,&b,&s};worldMap.units={{10,&c},{20,&a},{21,&b},{30,&s}};bot.victim=&s;
   c.areaCount=0;s.areaCount=0;bot.selected=s.guid;
   AiSetValue<ObjectGuid>(&ai.context,"current target",s.guid);AiSetValue<ObjectGuid>(&ai.context,"attack target",s.guid);
-  ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid};
-  CcTargetValue::target=nullptr;starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
+  ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid,a.guid,b.guid,s.guid};
+  CcTargetValue::target=nullptr;CcTargetValue::additional.clear();starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
   janalai::active=akilzon::active=false;akilzon::enemies.clear();nativeAreaSafe=true;cooldowns.clear();events.clear();nowMs+=2000;}
  DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
  void next(){events.clear();ai.issued=false;mem.castThisTick=false;nowMs+=2000;}
@@ -305,7 +317,38 @@ int main(){
   f.next();f.a.threatHold=true;
   check(f.run()==DamageLayerResult::NoTarget&&count("threat")==1&&!count("attack"),"ordered idle focus cannot bypass per-target native threat refusal");}
  {Fixture f;f.ai.aoe=false;f.bot.attackOkay=false;f.s.threatHold=true;
-  check(f.run()==DamageLayerResult::NoTarget&&count("attack")==2,"single attack retry preserves native attack refusal");}
+  check(f.run()==DamageLayerResult::NoTarget&&count("attack")==4,"single tries every admitted target after native attack refusals");}
+ {Fixture f;f.ai.aoe=false;f.s.threatHold=true;f.b.attackRefused=true;
+  check(f.run()==DamageLayerResult::Single&&f.bot.victim==&f.a&&count("attack")==3,"single advances from refused rank-two native attacks to eligible rank one");
+  check(f.ai.context.GetValue<ObjectGuid>("old target")->Get()==30,"native refusal fallback retains the original prior victim in context");}
+ {Fixture f;CcTargetValue::target=&f.c;f.ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={10,20,21};
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100)&&count("native",200)==1,"three elites do not initiate ordinary automatic CC");}
+ {Fixture f;CcTargetValue::target=&f.c;f.s.elite=false;
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100),"non-elite fourth target does not trigger CC");}
+ {Fixture f;CcTargetValue::target=&f.c;f.ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={10,10,20,21};
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100),"duplicate target IDs do not inflate elite count");}
+ {Fixture f;CcTargetValue::target=&f.c;f.s.engaged=false;
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100),"idle elite does not inflate engaged pack");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.star=true;f.ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={10,30};
+  check(f.run()==DamageLayerResult::Acted&&count("native",100)==1,"explicit star control remains eligible below automatic pack threshold");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.nativeResult=SPELL_FAILED_OUT_OF_RANGE;f.a.rank=3;CcTargetValue::additional={&f.a};
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(100)==std::vector<ObjectGuid>({10,20})&&!count("aoe-scan"),"range-refused priority-four control falls through to castable priority-three control");
+  check(!f.mem.ccTargets.count(10)&&f.mem.ccTargets.count(20),"only native successful control creates renewal ownership");}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.nativeResult=SPELL_FAILED_LINE_OF_SIGHT;f.a.rank=3;CcTargetValue::additional={&f.a};
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(100)==std::vector<ObjectGuid>({10,20}),"LOS-refused control does not starve remaining control candidates");}
+ {Fixture f;CcTargetValue::target=&f.c;
+  check(f.run()==DamageLayerResult::Acted&&f.mem.ccTargets.count(10),"four elites initiate control and retain its real target");
+  f.next();f.c.cc=true;f.ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={20,30};
+  check(f.run()==DamageLayerResult::Acted&&!count("native",100),"active control is maintained without recasting and damage can proceed");
+  f.next();f.c.cc=false;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(100)==std::vector<ObjectGuid>{10},"expired control is reapplied below four elites even if missing from attackers cache");
+  f.next();f.c.engaged=false;f.run();check(f.mem.ccTargets.empty(),"departed combat target releases renewal ownership");}
+ {Fixture f;CcTargetValue::target=&f.c;spellBook[100].castTime=1500;f.bot.moving=true;f.c.requiresFacing=true;
+  check(f.run()==DamageLayerResult::Acted&&nativeTargets(100)==std::vector<ObjectGuid>{10}&&count("emit",100)==1&&!count("aoe-scan"),"moving route control stops then faces before native cast start");
+  check(!f.bot.moving&&f.bot.facing&&f.mem.ccTargets.count(10),"successful route control holds the actual current position");spellBook[100].castTime=0;}
+ {Fixture f;CcTargetValue::target=&f.c;f.c.nativeResult=SPELL_FAILED_OUT_OF_RANGE;f.run();
+  f.next();f.c.nativeResult=SPELL_CAST_OK;
+  check(f.run()==DamageLayerResult::Acted&&count("native",100)==1,"control rechecks current range next opportunity without global failure delay");}
  {Fixture f;f.s.threatHold=true;check(SelectSingleDamageTarget(&f.ai,&f.mem,true)==nullptr,"forced encounter focus retains its own admission veto");}
  {Fixture f;starSuccess=true;CcTargetValue::target=&f.c;
   check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single&&f.bot.victim==&f.s,"Boss focus retains designated single target over generic layers");
@@ -378,7 +421,7 @@ def main():
     layers = '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
-        '    static bool TickCrowdControl(', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
+        '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     ranking = take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
     # BuildSnapshot measurements are fixture data. Only this production wiring is source-checked.
     snapshot = take(fsm_path, '    void BuildSnapshot(')

@@ -468,6 +468,8 @@ namespace ai
     bool NeedsNonCombatRecovery(PlayerbotAI* ai);
     bool TickNonCombatRecovery(PlayerbotAI* ai);
     bool RecentCombatBot();
+    // Current-position control opportunity, including automatic pullback travel.
+    bool TickControl(PlayerbotAI* ai);
     bool Tick(PlayerbotAI* ai);
     }
 }
