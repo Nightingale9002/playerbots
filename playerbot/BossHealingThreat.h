@@ -74,14 +74,24 @@ namespace ai::bosshealing
 
         auto* first = target->getHostileRefManager().getFirst();
         if (!first) return true;
-        float const projected = HealingThreat(caster, target, spell, mask);
+        // Match HostileRefManager::threatAssist: healing threat is shared by
+        // every eligible hostile reference, including non-boss enemies.
+        uint32 recipients = 0;
+        for (HostileReference* ref = first; ref; ref = ref->next())
+        {
+            Unit* enemy = ref->getSource()->getOwner();
+            if (!enemy->IsCrowdControlled() && enemy != caster && enemy->CanAttack(caster))
+                ++recipients;
+        }
+        if (!recipients) return true;
+        float const projected = HealingThreat(caster, target, spell, mask) / recipients;
         if (projected <= 0.0f) return true;
 
         for (HostileReference* ref = first; ref; ref = ref->next())
         {
             auto* boss = dynamic_cast<Creature*>(ref->getSource()->getOwner());
             if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->IsInMap(target)
-                || boss->IsCrowdControlled() || !boss->CanAttack(caster) || !IsBoss(boss)
+                || boss->IsCrowdControlled() || boss == caster || !boss->CanAttack(caster) || !IsBoss(boss)
                 || delrissa::RandomThreat(boss))
                 continue;
 
@@ -104,9 +114,9 @@ namespace ai::bosshealing
                 if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 {
                     Player* assigned = encountergroup::Owner(bot, boss);
-                    sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat boss=%u current=%.2f projected=%.2f tank_threat=%.2f assigned=%u assigned_threat=%.2f hp=%.2f",
+                    sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat boss=%u current=%.2f projected=%.2f recipients=%u tank_threat=%.2f assigned=%u assigned_threat=%.2f hp=%.2f",
                         WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spell->Id,
-                        boss->GetEntry(), current, projected, tankThreat,
+                        boss->GetEntry(), current, projected, recipients, tankThreat,
                         assigned ? assigned->GetGUIDLow() : 0,
                         assigned ? boss->getThreatManager().getThreat(assigned) : 0.0f, target->GetHealthPercent());
                 }
