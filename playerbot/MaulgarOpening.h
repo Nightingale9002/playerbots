@@ -301,13 +301,39 @@ namespace ai::maulgaropening
                     auto& motion=*member->GetMotionMaster();
                     MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
                     Point const here(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
-                    if(!step.moved)
+                    if(!member->movespline->Finalized())
                     {
-                        motion.HoldBotPosition(MovementOwner::TrackedCone);
-                        if(step.moveMs>0)motion.MovePath(step.path,FORCED_MOVEMENT_RUN,false,false);
+                        arrived=false;
+                        continue;
+                    }
+                    Point const goal=step.path.back();
+                    if((here-goal).length()<=1.0f)continue;
+                    arrived=false;
+                    PlayerbotAI* ai=member->GetPlayerbotAI();
+                    if(!ai->CanMove() || !ai->CanMoveDuringFsmCast() || !motion.CanChangeMovement())continue;
+                    Movement::PointsArray route=step.path;
+                    if(step.moved)
+                    {
+                        // A native stop can end a spline before its destination.
+                        // Resume toward the frozen firing point from here.
+                        PathFinder finder(member,true);
+                        if(!finder.calculate(here,goal,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
+                        {state->failed=true;Finish(driver,*state,"no-safe-ranged-resume-route");return;}
+                        route=finder.getPath();
+                    }
+                    if(route.empty() || (route.back()-goal).length()>1.0f
+                        || !maulgarmovement::Safe(maulgarmovement::Hazards(member),route)
+                        || !maulgarmovement::Safe(maulgarmovement::IdleHazards(member),route))
+                    {state->failed=true;Finish(driver,*state,"unsafe-ranged-staging-route");return;}
+                    if(!motion.HoldBotPosition(MovementOwner::TrackedCone))continue;
+                    motion.MovePath(route,FORCED_MOVEMENT_RUN,false,false);
+                    if(!member->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+                    {
+                        sLog.outString("[MAULGAR-OPEN] phase=staging-%s bot=%u entry=%u spline=%u from=%.3f,%.3f,%.3f point=%.3f,%.3f,%.3f",
+                            step.moved?"resume":"move",item.first,step.entry,member->movespline->GetId(),
+                            here.x,here.y,here.z,goal.x,goal.y,goal.z);
                         step.moved=true;
                     }
-                    if(!member->movespline->Finalized() || (here-step.path.back()).length()>1.0f)arrived=false;
                 }
                 if(!arrived){Schedule(driver,token);return;}
                 // Re-measure native cast and flight times from the final positions.
