@@ -167,9 +167,6 @@ namespace ai::maulgaropening
         if(!id || !bot->HasSpell(id) || !spell || !ai->GetSpellRange(name,&maximum,&minimum,target))return false;
         Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         Point const center(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
-        float const radius=maximum-CONTACT_DISTANCE-1.0f;
-        if(radius<=minimum+CONTACT_DISTANCE)return false;
-        Movement::PointsArray candidates{start};
         Player* receiver=nullptr;float mdMaximum=0,mdMinimum=0;
         if(bot->getClass()==CLASS_HUNTER)
         {
@@ -177,7 +174,16 @@ namespace ai::maulgaropening
             if(!opening || !opening->misdirection.count(bot->GetGUIDLow()))return false;
             receiver=Member(bot,opening->misdirection.at(bot->GetGUIDLow()));
             if(!receiver || !ai->GetSpellRange("misdirection",&mdMaximum,&mdMinimum,receiver))return false;
+            step.followSpell=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
+            float followMaximum=0,followMinimum=0;
+            if(!step.followSpell || !bot->HasSpell(step.followSpell)
+                || !ai->GetSpellRange("steady shot",&followMaximum,&followMinimum,target))return false;
+            maximum=std::min(maximum,followMaximum);
+            minimum=std::max(minimum,followMinimum);
         }
+        float const radius=maximum-CONTACT_DISTANCE-1.0f;
+        if(radius<=minimum+CONTACT_DISTANCE)return false;
+        Movement::PointsArray candidates{start};
         float const base=std::atan2(start.y-center.y,start.x-center.x);
         for(unsigned i=0;!stationary && i<32;++i)
         {
@@ -199,6 +205,23 @@ namespace ai::maulgaropening
                 if(mdDistance>mdMaximum-CONTACT_DISTANCE || mdDistance<mdMinimum
                     || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
                         tankPoint.x,tankPoint.y,tankPoint.z+receiver->GetCollisionHeight(),true))continue;
+                // MD moves the boss toward its receiver. A firing point must
+                // cover that whole approach, not just the idle boss position:
+                // the hunter remains still while spending the remaining shots.
+                Point const approach=tankPoint-center;
+                float const length2=approach.x*approach.x+approach.y*approach.y+approach.z*approach.z;
+                Point const offset=point-center;
+                float const along=length2>0?std::clamp((offset.x*approach.x+offset.y*approach.y+offset.z*approach.z)/length2,0.0f,1.0f):0;
+                float const clearance=(point-(center+approach*along)).length();
+                if(mdDistance>maximum-CONTACT_DISTANCE || clearance<minimum+CONTACT_DISTANCE+1.0f)continue;
+                bool visible=true;
+                for(unsigned sample=1;sample<=4 && visible;++sample)
+                {
+                    Point const contact=center+approach*(float(sample)/4);
+                    visible=bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                        contact.x,contact.y,contact.z+target->GetCollisionHeight(),true);
+                }
+                if(!visible)continue;
             }
             Movement::PointsArray path{start};
             if(!stationary)
@@ -276,12 +299,13 @@ namespace ai::maulgaropening
         driver->m_events.AddEvent(new UnitLambdaEvent(*driver,[token](Unit& owner){Pulse(owner,token);}),
             driver->m_events.CalculateTime(20));
     }
-    inline bool Cast(Player* bot,Opening& state,uint32 spell,Unit* target)
+    inline bool Cast(Player* bot,Opening& state,uint32 spell,Unit* target,SpellCastResult* checkResult=nullptr)
     {
         state.emitting=true;state.emitter=bot->GetGUIDLow();
         PlayerbotAI* ai=bot->GetPlayerbotAI();
         sServerFacade.SetFacingTo(bot,target);
-        bool const result=!ai->SkillIssuedThisTick() && ai->CanCastSpell(spell,target,EFFECT_MASK_ALL)
+        bool const result=!ai->SkillIssuedThisTick()
+            && ai->CanCastSpell(spell,target,EFFECT_MASK_ALL,true,nullptr,false,false,false,checkResult)
             && ai->CastSpell(spell,target,nullptr,false);
         state.emitting=false;state.emitter=0;
         return result;
@@ -456,18 +480,26 @@ namespace ai::maulgaropening
                         state->mdCharges[item.first]=aura->GetAuraCharges();
                         sLog.outString("[MAULGAR-OPEN] phase=misdirection-charges hunter=%u remaining=%u",item.first,aura->GetAuraCharges());
                     }
-                if(step.sent && !member->IsNonMeleeSpellCasted(false,false,true))
+                if(step.sent && !member->IsNonMeleeSpellCasted(false,false,true) && !member->HasGCD(nullptr))
                 {
                     Creature* target=maulgarmovement::Boss(driver,step.entry);
-                    uint32 const shot=member->GetPlayerbotAI()->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
-                    step.followSpell=shot;
-                    if(target && shot)Cast(member,*state,shot,target);
+                    SpellCastResult check=SPELL_CAST_OK;
+                    bool const sent=target && step.followSpell && Cast(member,*state,step.followSpell,target,&check);
+                    if(sent || trace)
+                        sLog.outString("[MAULGAR-OPEN] phase=misdirection-follow hunter=%u entry=%u spell=%u sent=%u check=%u skill_issued=%u distance=%.3f remaining=%u",
+                            item.first,step.entry,step.followSpell,uint32(sent),uint32(check),
+                            uint32(member->GetPlayerbotAI()->SkillIssuedThisTick()),target?std::sqrt(member->GetDistance(target,true,DIST_CALC_NONE)):0,state->mdCharges[item.first]);
                 }
             }
             else if(state->misdirection.count(item.first) && step.sent)
             {
                 if(int32(now-state->mdExpires.at(item.first))>=0)
                 {state->failed=true;Finish(driver,*state,"misdirection-expired");return;}
+                if(state->mdCharges[item.first])
+                {
+                    state->mdCharges[item.first]=0;
+                    sLog.outString("[MAULGAR-OPEN] phase=misdirection-ended hunter=%u before_expiry=1",item.first);
+                }
             }
         }
         if(state->mageEntered && !state->reported)
