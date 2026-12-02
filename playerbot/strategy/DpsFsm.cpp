@@ -9623,11 +9623,15 @@ namespace ai
     std::vector<ai::raiddebuff::Warlock> RaidWarlocks(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         std::vector<ai::raiddebuff::Warlock> members;
+        bool const blindeye = target->GetMapId() == 565 && target->GetEntry() == 18836
+            && encountergroup::Active(ai->GetBot());
         auto add = [&](Player* player)
         {
             if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsBeingTeleported()
                 || !player->IsInMap(target) || player->getClass() != CLASS_WARLOCK
                 || !player->GetPlayerbotAI()) return;
+            // Kiggler's two holders keep their own target and positioning.
+            if (blindeye && !encountergroup::AllowsTarget(player, target)) return;
             bool const involved = player->GetVictim() == target
                 || target->getThreatManager().getThreat(player) > 0
                 || (player->IsInCombat() && player->IsWithinDistInMap(target, sPlayerbotAIConfig.sightDistance));
@@ -9638,7 +9642,8 @@ namespace ai
             unsigned known = 0;
             BotMem* memory = player == ai->GetBot() ? m : Mem(player->GetGUIDLow());
             for (int slot = 0; slot < ai::raiddebuff::CurseCount; ++slot)
-                if (SpellId(player->GetPlayerbotAI(), player, memory, ai::raiddebuff::CurseName(slot), false))
+                if ((slot != ai::raiddebuff::Tongues || blindeye)
+                    && SpellId(player->GetPlayerbotAI(), player, memory, ai::raiddebuff::CurseName(slot), false))
                     known |= 1u << slot;
             members.push_back({player->GetObjectGuid().GetRawValue(), known});
         };
@@ -9683,6 +9688,22 @@ namespace ai
             return SpellId(ai, ai->GetBot(), m, CurseName(Agony), false) ? Agony : -1;
         auto curses = RaidCurseAuras(ai, m, target);
         auto members = RaidWarlocks(ai, m, target);
+        uint64 const self = ai->GetBot()->GetObjectGuid().GetRawValue();
+        if (target->GetMapId() == 565 && target->GetEntry() == 18836
+            && encountergroup::Active(ai->GetBot()))
+        {
+            uint64 executor = 0;
+            for (Warlock const& warlock : members)
+                if ((warlock.known & (1u << Tongues)) && (!executor || warlock.guid < executor))
+                    executor = warlock.guid;
+            if (executor == self) return Tongues;
+            // Reserve one warlock's curse so its ordinary rotation cannot
+            // replace Tongues with Elements or another damage curse.
+            members.erase(std::remove_if(members.begin(), members.end(), [&](Warlock const& warlock)
+                { return warlock.guid == executor; }), members.end());
+        }
+        // Tongues is an encounter duty, not an extra generic raid curse slot.
+        for (Warlock& warlock : members) warlock.known &= ~(1u << Tongues);
         bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
         bool doomUp = false;
         if (curator)
@@ -9696,7 +9717,6 @@ namespace ai
                         { return w.guid == curse.caster; }), members.end());
                 }
         auto const plan = Assign(members, curses);
-        uint64 const self = ai->GetBot()->GetObjectGuid().GetRawValue();
         int assigned = -1;
         for (Assignment const& duty : plan) if (duty.guid == self) assigned = duty.slot;
         if (curator && !doomUp && CuratorDoomWindow(ai, m, target))
@@ -9782,6 +9802,9 @@ namespace ai
         }
         if (!TryCast(ai, m, s, curse, nullptr))
             return false;
+        if (s.target->GetMapId() == 565 && s.target->GetEntry() == 18836
+            && std::string(curse) == "curse of tongues")
+            sLog.outString("[MAULGAR-CURSE] phase=cast bot=%u entry=%u spell=%u", s.bot->GetGUIDLow(), s.target->GetEntry(), id);
         if (++m->wlCurseTries >= 2)
         {
             m->wlCurseSkipUntil = nowMs + 30000;
@@ -19443,7 +19466,10 @@ namespace ai
         // 读条/GCD 中什么也插不进去（与闸门 A 同一口径）
         if (s.casting || s.bot->HasGCD(nullptr))
             return TickResult::Decline;
-        if (!inCombat && combatWindow && ai::partysupply::TrySoulwell(ai))
+        // Rituals belong to the ordinary out-of-combat preparation stage. Once
+        // a pull preparation window is active, do not start a new channel; the
+        // readiness barrier will wait for a channel that was already started.
+        if (!inCombat && !combatWindow && ai::partysupply::TrySoulwell(ai))
         {
             m->castThisTick = true;
             ++m->prepCasts;
@@ -20640,7 +20666,7 @@ namespace ai
             if (ai::partysupply::PendingSupply(ai))
             {
                 m->prepReadyAt = 0;
-                softWait(member, "supply");
+                waitFor(member, "supply");
                 return;
             }
             bool const same = m->prepDriver == driver->GetObjectGuid()

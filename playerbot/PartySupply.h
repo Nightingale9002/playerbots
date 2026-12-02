@@ -3,6 +3,8 @@
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/HealingThreatPause.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/strategy/actions/AutoLearnSpellAction.h"
 #include "playerbot/strategy/actions/UseItemAction.h"
@@ -32,6 +34,26 @@ namespace ai { namespace partysupply
     {
         return Available(bot) && bot->HasSpell(spell) && bot->IsSpellReady(spell)
             && !bot->IsNonMeleeSpellCasted(false, false, true) && !bot->HasGCD(nullptr);
+    }
+
+    // Rituals and their pickups share ordinary out-of-combat buff preparation.
+    // A party pull reservation closes that stage before positioning/precasting.
+    inline bool OpeningWindow(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld()) return false;
+        auto reserved = [&](Player* member)
+        {
+            if (!member || !member->IsInWorld() || !member->IsInMap(bot)
+                || !member->GetPlayerbotAI()) return false;
+            PullStrategy* pull = PullStrategy::Get(member->GetPlayerbotAI());
+            return (pull && (pull->IsPullPendingToStart() || pull->HasPullStarted()))
+                || dpsfsm::PrepActiveOf(member);
+        };
+        if (reserved(bot)) return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (ref->getSource() != bot && reserved(ref->getSource())) return true;
+        return false;
     }
 
     inline bool InParty(Player* bot, Player* requester)
@@ -102,7 +124,7 @@ namespace ai { namespace partysupply
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->getClass() != CLASS_MAGE || !InParty(bot, requester)
-            || requester->IsInCombat() || !Available(bot)) return false;
+            || requester->IsInCombat() || !Available(bot) || OpeningWindow(bot)) return false;
         EnsureTableSpell(ai);
         if (!Ready(bot, TableSpell) || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(17020, 2))) return false;
         ai->StopMoving();
@@ -118,7 +140,7 @@ namespace ai { namespace partysupply
         std::lock_guard<std::mutex> lock(ritualStartMutex);
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK
-            || !bot->GetGroup() || !Ready(bot, SoulwellSpell)
+            || !bot->GetGroup() || !Ready(bot, SoulwellSpell) || OpeningWindow(bot)
             || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(6265, 1))) return false;
         // The native ritual requires the caster and two nearby party members.
         uint32 participants = 0;
@@ -254,7 +276,8 @@ namespace ai { namespace partysupply
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup()) return false;
-        bool const hasStone = HasHealthstone(bot);
+        // An existing native channel must finish before pull admission. This is
+        // independent of whether its ritual object has appeared yet.
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
             Player* owner = sObjectMgr.GetPlayer(slot.guid);
@@ -262,8 +285,15 @@ namespace ai { namespace partysupply
             if (Spell* current = owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             {
                 uint32 const id = current->m_spellInfo ? current->m_spellInfo->Id : 0;
-                if ((id == SoulwellSpell || id == TableSpell) && owner->GetGameObject(id)) return true;
+                if (id == SoulwellSpell || id == TableSpell) return true;
             }
+        }
+        if (OpeningWindow(bot)) return false;
+        bool const hasStone = HasHealthstone(bot);
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* owner = sObjectMgr.GetPlayer(slot.guid);
+            if (!owner || !owner->IsInWorld() || !bot->IsInMap(owner)) continue;
             if (hasStone) continue;
             for (uint32 spell : {29886u, 34147u, 34148u})
             {
@@ -287,7 +317,7 @@ namespace ai { namespace partysupply
     inline bool TickRitual(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup()) return false;
+        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup() || OpeningWindow(bot)) return false;
         EnsureStock(ai);
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {

@@ -11,6 +11,7 @@ namespace ai::maulgaropening
         uint32 entry=0,spell=0,followSpell=0,moveMs=0,castMs=0,flightMs=0,contactMs=0,begin=0;
         Movement::PointsArray path;
         bool tank=false,moved=false,sent=false;
+        char const* wait="not-checked";
     };
     struct Opening
     {
@@ -22,6 +23,7 @@ namespace ai::maulgaropening
         std::map<unsigned,uint32> entered;
         std::uint64_t token=0;
         uint32 started=0,mage=0,mageImpact=0,mageEntered=0;
+        uint32 pulseCount=0,lastPulse=0,traceAt=0;
         bool planned=false,positioned=false,scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
         unsigned emitter=0;
     };
@@ -222,8 +224,35 @@ namespace ai::maulgaropening
         step.contactMs=step.castMs+step.flightMs;
         return entry!=18832 || step.castMs>0;
     }
+    inline void TraceState(Player* scope,Opening const& state,char const* phase)
+    {
+        uint32 const now=WorldTimer::getMSTime();
+        sLog.outString("[MAULGAR-OPEN] phase=%s token=%llu elapsed_ms=%u pulses=%u last_pulse_ago_ms=%u planned=%u positioned=%u scheduled=%u",
+            phase,static_cast<unsigned long long>(state.token),WorldTimer::getMSTimeDiff(state.started,now),state.pulseCount,
+            state.pulseCount?WorldTimer::getMSTimeDiff(state.lastPulse,now):0,
+            uint32(state.planned),uint32(state.positioned),uint32(state.scheduled));
+        for(auto const& item:state.steps)
+        {
+            Step const& step=item.second;
+            Player* member=Member(scope,item.first);
+            if(!member || step.path.empty())
+            {
+                sLog.outString("[MAULGAR-OPEN] phase=staging-state token=%llu bot=%u entry=%u present=%u points=%zu gate=%s",
+                    static_cast<unsigned long long>(state.token),item.first,step.entry,uint32(member!=nullptr),step.path.size(),step.wait);
+                continue;
+            }
+            Point const here(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
+            Point const goal=step.path.back();
+            sLog.outString("[MAULGAR-OPEN] phase=staging-state token=%llu bot=%u entry=%u moved=%u gate=%s distance=%.3f final=%u spline=%u motion=%u stopped=%u pos=%.3f,%.3f,%.3f goal=%.3f,%.3f,%.3f",
+                static_cast<unsigned long long>(state.token),item.first,step.entry,uint32(step.moved),step.wait,(here-goal).length(),
+                uint32(member->movespline->Finalized()),member->movespline->GetId(),
+                uint32(member->GetMotionMaster()->GetCurrentMovementGeneratorType()),uint32(member->IsStopped()),
+                here.x,here.y,here.z,goal.x,goal.y,goal.z);
+        }
+    }
     inline void Finish(Player* scope,Opening& state,char const* reason)
     {
+        TraceState(scope,state,"final-state");
         state.finished=true;
         auto prep=maulgarmovement::FindPreparation(scope);
         auto retained=prep?prep->coordinator:nullptr;
@@ -262,6 +291,9 @@ namespace ai::maulgaropening
         Player* driver=owner.IsPlayer()?static_cast<Player*>(&owner):nullptr;
         auto state=Current(driver);if(!state || state->token!=token)return;
         uint32 const now=WorldTimer::getMSTime();
+        ++state->pulseCount;state->lastPulse=now;
+        bool const trace=state->pulseCount==1 || WorldTimer::getMSTimeDiff(state->traceAt,now)>=1000;
+        if(trace)state->traceAt=now;
         if(!Member(driver,driver->GetGUIDLow())){Finish(driver,*state,"driver-unavailable");return;}
         if(WorldTimer::getMSTimeDiff(state->started,now)>25000){state->failed=true;Finish(driver,*state,"opening-timeout");return;}
         if(!state->scheduled)
@@ -303,14 +335,17 @@ namespace ai::maulgaropening
                     Point const here(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
                     if(!member->movespline->Finalized())
                     {
+                        step.wait="active-spline";
                         arrived=false;
                         continue;
                     }
                     Point const goal=step.path.back();
-                    if((here-goal).length()<=1.0f)continue;
+                    if((here-goal).length()<=1.0f){step.wait="arrived";continue;}
                     arrived=false;
                     PlayerbotAI* ai=member->GetPlayerbotAI();
-                    if(!ai->CanMove() || !ai->CanMoveDuringFsmCast() || !motion.CanChangeMovement())continue;
+                    if(!ai->CanMove()){step.wait="cannot-move";continue;}
+                    if(!ai->CanMoveDuringFsmCast()){step.wait="casting";continue;}
+                    if(!motion.CanChangeMovement()){step.wait="movement-rejected";continue;}
                     Movement::PointsArray route=step.path;
                     if(step.moved)
                     {
@@ -325,7 +360,8 @@ namespace ai::maulgaropening
                         || !maulgarmovement::Safe(maulgarmovement::Hazards(member),route)
                         || !maulgarmovement::Safe(maulgarmovement::IdleHazards(member),route))
                     {state->failed=true;Finish(driver,*state,"unsafe-ranged-staging-route");return;}
-                    if(!motion.HoldBotPosition(MovementOwner::TrackedCone))continue;
+                    if(!motion.HoldBotPosition(MovementOwner::TrackedCone)){step.wait="hold-rejected";continue;}
+                    step.wait="move-not-accepted";
                     motion.MovePath(route,FORCED_MOVEMENT_RUN,false,false);
                     if(!member->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
                     {
@@ -333,9 +369,14 @@ namespace ai::maulgaropening
                             step.moved?"resume":"move",item.first,step.entry,member->movespline->GetId(),
                             here.x,here.y,here.z,goal.x,goal.y,goal.z);
                         step.moved=true;
+                        step.wait="move-accepted";
                     }
                 }
-                if(!arrived){Schedule(driver,token);return;}
+                if(!arrived)
+                {
+                    if(trace)TraceState(driver,*state,"staging-wait");
+                    Schedule(driver,token);return;
+                }
                 // Re-measure native cast and flight times from the final positions.
                 for(auto& item:state->steps)
                     if(!PlanStep(Member(driver,item.first),item.second.entry,item.second.tank,item.second,true))

@@ -2013,9 +2013,12 @@ void PlayerbotAI::HandleCommands()
                 }
                 if (time(nullptr) >= time_t(deadline) || bot->GetMapId() != mapId || bot->GetInstanceId() != instanceId)
                     requester = nullptr;
-                bool const started = partysupply::TryTable(this, requester);
+                bool const openingPrep = partysupply::OpeningWindow(bot);
+                bool const started = !openingPrep && partysupply::TryTable(this, requester);
                 if (requester && requester->GetGroup() == bot->GetGroup())
-                    TellPlayerNoFacing(requester, started ? "正在召唤餐桌。" : "餐桌未能施放，请确认脱战、材料和冷却。",
+                    TellPlayerNoFacing(requester,
+                        openingPrep ? "开怪准备已开始，餐桌应在脱战整备阶段使用。"
+                            : (started ? "正在召唤餐桌。" : "餐桌未能施放，请确认脱战、材料和冷却。"),
                         PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
             }
         }

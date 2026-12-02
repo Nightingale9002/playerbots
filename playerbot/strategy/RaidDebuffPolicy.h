@@ -9,12 +9,12 @@ class Player;
 class Unit;
 
 namespace ai { namespace raiddebuff {
-    enum CurseSlot { Elements, Recklessness, Doom, Agony, Weakness, CurseCount };
+    enum CurseSlot { Elements, Recklessness, Doom, Agony, Weakness, Tongues, CurseCount };
 
     inline char const* CurseName(int slot)
     {
         static char const* const names[] = { "curse of the elements", "curse of recklessness",
-            "curse of doom", "curse of agony", "curse of weakness" };
+            "curse of doom", "curse of agony", "curse of weakness", "curse of tongues" };
         return slot >= 0 && slot < CurseCount ? names[slot] : nullptr;
     }
 
