@@ -18321,6 +18321,9 @@ namespace ai
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref && !candidate; ref = ref->next())
             if (Player* member = ref->getSource()) select(member->GetVictim());
         if (!candidate) return false;
+        // A heroic pair may start on one existing stack. Finish both assigned
+        // sparks before using its native recovery, then allow the normal purge.
+        if (candidate.rule.debuff == vexallus::Feedback && vexallus::HoldFeedbackCleanse(candidate.target)) return false;
         if (candidate.waitGcd)
         {
             m->state = State::Dispel;
@@ -21587,7 +21590,7 @@ namespace ai
         // Instant collectors keep boss damage running. A wand collector gets
         // at most two seconds per attempt, then two seconds back on the boss.
         ObjectGuid wandTarget;
-        if (!plan.overload && bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_HUNTER)
+        if (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_HUNTER)
             for (auto const& task : plan.tasks)
                 if (task.owner == bot->GetObjectGuid()) { wandTarget = task.target; break; }
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -21599,11 +21602,15 @@ namespace ai
         }
         if (wandTarget)
         {
-            if (m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandRested, now) >= 2000)
-            { m->vexWandRested = 0; m->vexWandStarted = now; }
-            if (!m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandStarted, now) >= 2000)
-                m->vexWandRested = now;
-            if (!m->vexWandRested) focus = wandTarget;
+            if (PlayerbotAI::IsTank(bot)) focus = wandTarget;
+            else
+            {
+                if (m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandRested, now) >= 2000)
+                { m->vexWandRested = 0; m->vexWandStarted = now; }
+                if (!m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandStarted, now) >= 2000)
+                    m->vexWandRested = now;
+                if (!m->vexWandRested) focus = wandTarget;
+            }
         }
         Unit* target = bot->GetMap()->GetUnit(focus);
         if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
@@ -21818,13 +21825,22 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         auto const plan = vexallus::Current(bot);
-        if (!plan.active || plan.overload) return false;
+        if (!plan.active) return false;
         Unit* target = nullptr;
         for (auto const& task : plan.tasks)
             if (task.owner == bot->GetObjectGuid()) target = bot->GetMap()->GetUnit(task.target);
         if (!target || !vexallus::LiveEnergy(target) || !vexallus::AllowsTarget(target, bot)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         Snapshot s;
+        if (PlayerbotAI::IsTank(bot))
+        {
+            BuildSnapshot(ai, m, s, target);
+            TankFocusTarget(ai, m, s, target);
+            if (!TankApproach(ai, m, s, target, false))
+                (void)TankMaintain(ai, m, s, TankKindOf(ai, m), std::vector<Unit*>{target}, nullptr, false);
+            m->holdThisTick = true;
+            return true;
+        }
         s.bot = bot;
         s.target = target;
         // Native sparks have very little health: instant hits and wand/auto fire.

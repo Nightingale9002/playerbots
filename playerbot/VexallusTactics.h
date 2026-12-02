@@ -7,6 +7,7 @@
 #include "Groups/Group.h"
 #include "Maps/Map.h"
 #include "Spells/SpellAuras.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
 #include <algorithm>
 #include <cstdlib>
 #include <map>
@@ -33,6 +34,9 @@ namespace ai::vexallus
         ObjectGuid boss, collector;
         std::vector<Task> tasks;
         std::vector<ObjectGuid> energyPair;
+        std::vector<Task> waveAssignments;
+        std::set<ObjectGuid> pendingCleanses;
+        unsigned wave = 0;
         bool active = false, overload = false;
     };
 
@@ -59,12 +63,12 @@ namespace ai::vexallus
         SpellAuraHolder* aura = member->GetSpellAuraHolder(Feedback);
         return aura ? aura->GetStackAmount() : 0;
     }
-    inline bool Collector(Player* member, Player* bot, Creature* boss)
+    inline bool Collector(Player* member, Player* bot, Creature* boss, bool includeTank = false)
     {
         return member && member->GetPlayerbotAI() && member->IsAlive() && member->IsInWorld()
             && !member->IsBeingTeleported() && member->IsInMap(bot) && member->GetGroup() == bot->GetGroup()
             && member->IsWithinDistInMap(boss, 100.0f)
-            && !PlayerbotAI::IsTank(member) && !PlayerbotAI::IsHeal(member);
+            && (includeTank || !PlayerbotAI::IsTank(member)) && !PlayerbotAI::IsHeal(member);
     }
     // Cast admission also needs the live phase while Build probes collectors.
     // Keep this lookup independent of Current's mutex and cached assignment.
@@ -90,6 +94,171 @@ namespace ai::vexallus
         }
         return nullptr;
     }
+    inline void AssignSpread(Player* bot, Creature* boss, std::vector<Creature*> const& energies,
+        Plan const& previous, Plan& plan, bool includeTank = false, bool distinct = false)
+    {
+        // One live target per participant; completing it frees that member for the next
+        // queued spark, with no Feedback stack cap in this shared allocation.
+        std::set<ObjectGuid> used;
+        std::map<ObjectGuid, unsigned> load;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource())
+                if (Collector(member, bot, boss, includeTank)) load[member->GetObjectGuid()] = Stacks(member);
+        // In the opening wave, the first consumer cannot also take its second spark.
+        if (distinct)
+            for (Task const& task : plan.waveAssignments)
+                if (std::none_of(energies.begin(), energies.end(),
+                    [&](Creature* energy) { return energy->GetObjectGuid() == task.target; }))
+                    load.erase(task.owner);
+        // Count existing projectiles/attacks before handing out more sparks.
+        // A fast collector must wait for lower-stack members' pending hits.
+        if (previous.boss == plan.boss)
+            for (Task const& task : previous.tasks)
+            {
+                auto const member = load.find(task.owner);
+                if (member == load.end() || used.count(task.owner)) continue;
+                auto const energy = std::find_if(energies.begin(), energies.end(),
+                    [&](Creature* actor) { return actor->GetObjectGuid() == task.target; });
+                if (energy == energies.end()) continue;
+                used.insert(task.owner);
+                ++member->second;
+                plan.tasks.push_back(task);
+            }
+        for (Creature* energy : energies)
+        {
+            if (std::any_of(plan.tasks.begin(), plan.tasks.end(),
+                [&](Task const& task) { return task.target == energy->GetObjectGuid(); })) continue;
+            Player* owner = nullptr;
+            unsigned minimum = 0;
+            if (!load.empty()) minimum = std::min_element(load.begin(), load.end(),
+                [](auto const& a, auto const& b) { return a.second < b.second; })->second;
+            auto score = [energy](Player* member)
+            {
+                uint8 const cls = member->getClass();
+                bool const ranged = cls == CLASS_MAGE || cls == CLASS_WARLOCK || cls == CLASS_HUNTER;
+                bool const instant = cls == CLASS_MAGE || cls == CLASS_HUNTER;
+                return std::make_tuple(Stacks(member), member->GetHealthPercent() <= 35.0f,
+                    !instant, !ranged, -member->GetHealthPercent(),
+                    member->GetDistance(energy, true, DIST_CALC_NONE), member->GetGUIDLow());
+            };
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (Collector(member, bot, boss, includeTank) && load.count(member->GetObjectGuid())
+                    && !used.count(member->GetObjectGuid())
+                    && load.at(member->GetObjectGuid()) == minimum
+                    && (!owner || score(member) < score(owner))) owner = member;
+            }
+            if (owner)
+            {
+                used.insert(owner->GetObjectGuid());
+                ++load.at(owner->GetObjectGuid());
+                Task const task{owner->GetObjectGuid(), energy->GetObjectGuid()};
+                plan.tasks.push_back(task);
+                if (plan.wave)
+                {
+                    plan.waveAssignments.erase(std::remove_if(plan.waveAssignments.begin(), plan.waveAssignments.end(),
+                        [&](Task const& old) { return old.target == task.target; }), plan.waveAssignments.end());
+                    plan.waveAssignments.push_back(task);
+                }
+            }
+        }
+    }
+
+    inline Plan HeroicPlan(Player* bot, Creature* boss, std::vector<Creature*> const& energies,
+        Plan const& previous, Plan plan)
+    {
+        auto* instance = static_cast<ScriptedInstance*>(boss->GetInstanceData());
+        if (!instance) return plan;
+        GuidVector spawned;
+        instance->GetCreatureGuidVectorFromStorage(PureEnergy, spawned, true);
+        if (spawned.empty()) return plan;
+        bool const sameAttempt = previous.boss == plan.boss && !previous.energyPair.empty()
+            && std::find(spawned.begin(), spawned.end(), previous.energyPair.front()) != spawned.end();
+        if (sameAttempt)
+        {
+            plan.pendingCleanses = previous.pendingCleanses;
+            if (previous.collector && previous.energyPair.size() == 2
+                && std::none_of(previous.energyPair.begin(), previous.energyPair.end(),
+                    [&](ObjectGuid guid) { return LiveEnergy(bot->GetMap()->GetCreature(guid)); }))
+                plan.pendingCleanses.insert(previous.collector);
+        }
+        for (auto it = plan.pendingCleanses.begin(); it != plan.pendingCleanses.end();)
+        {
+            Player* member = bot->GetMap()->GetPlayer(*it);
+            if (!member || !Stacks(member)) it = plan.pendingCleanses.erase(it);
+            else ++it;
+        }
+        unsigned first = unsigned(spawned.size());
+        for (Creature* energy : energies)
+        {
+            auto const it = std::find(spawned.begin(), spawned.end(), energy->GetObjectGuid());
+            if (it != spawned.end()) first = std::min(first, unsigned(it - spawned.begin()) / 2 * 2);
+        }
+        if (first == spawned.size())
+        {
+            // Retain a one-summon opening across the short gap before its sibling.
+            if (sameAttempt)
+            {
+                plan.wave = previous.wave;
+                plan.energyPair = previous.energyPair;
+                plan.waveAssignments = previous.waveAssignments;
+                plan.collector = previous.collector;
+            }
+            return plan;
+        }
+        plan.wave = first / 2 + 1;
+        for (unsigned i = first; i < std::min(first + 2, unsigned(spawned.size())); ++i)
+            plan.energyPair.push_back(spawned[i]);
+        bool const sameWave = sameAttempt && previous.wave == plan.wave
+            && previous.energyPair.front() == plan.energyPair.front();
+        if (sameWave) plan.waveAssignments = previous.waveAssignments;
+        std::vector<Creature*> current;
+        for (Creature* energy : energies)
+            if (std::find(plan.energyPair.begin(), plan.energyPair.end(), energy->GetObjectGuid())
+                != plan.energyPair.end()) current.push_back(energy);
+        Player* collector = nullptr;
+        if (plan.wave >= 2)
+        {
+            if (sameWave && previous.collector)
+            {
+                Player* member = bot->GetMap()->GetPlayer(previous.collector);
+                if (Collector(member, bot, boss)) collector = member;
+            }
+            // Once a wave has been split, finish that allocation even if a cooldown returns.
+            if (!collector && (!sameWave || previous.collector || plan.waveAssignments.empty()))
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    auto score = [](Player* player)
+                    {
+                        return std::make_tuple(Stacks(player), player->getClass() != CLASS_MAGE,
+                            -player->GetHealthPercent(), player->GetGUIDLow());
+                    };
+                    if (Collector(member, bot, boss) && !plan.pendingCleanses.count(member->GetObjectGuid())
+                        && debuff_recovery::ReadyFeedbackCleanse(member)
+                        && (!collector || score(member) < score(collector))) collector = member;
+                }
+        }
+        if (collector)
+        {
+            plan.collector = collector->GetObjectGuid();
+            plan.waveAssignments.clear();
+            for (ObjectGuid guid : plan.energyPair) plan.waveAssignments.push_back({plan.collector, guid});
+            for (ObjectGuid guid : plan.energyPair)
+                if (std::any_of(current.begin(), current.end(),
+                    [&](Creature* energy) { return energy->GetObjectGuid() == guid; }))
+                { plan.tasks.push_back({plan.collector, guid}); break; }
+        }
+        else
+        {
+            Plan history;
+            if (sameWave) history = previous;
+            AssignSpread(bot, boss, current, history, plan, true, plan.wave == 1);
+        }
+        return plan;
+    }
+
     inline Plan Build(Player* bot, Plan const& previous)
     {
         Plan plan;
@@ -98,7 +267,6 @@ namespace ai::vexallus
         plan.active = true;
         plan.boss = boss->GetObjectGuid();
         plan.overload = boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f;
-        if (plan.overload) return plan;
         std::vector<Creature*> energies;
         auto& objects = bot->GetMap()->GetObjectsStore();
         for (auto it = objects.begin<Creature>(); it != objects.end<Creature>(); ++it)
@@ -113,61 +281,7 @@ namespace ai::vexallus
         std::sort(energies.begin(), energies.end(), [](Creature* a, Creature* b)
             { return a->GetGUIDLow() < b->GetGUIDLow(); });
         if (!boss->GetMap()->IsRegularDifficulty())
-        {
-            Player* collector = nullptr;
-            if (previous.boss == plan.boss && previous.collector && !previous.energyPair.empty())
-            {
-                Player* member = bot->GetMap()->GetPlayer(previous.collector);
-                bool pending = previous.energyPair.size() < 2;
-                for (Creature* energy : energies)
-                    if (std::find(previous.energyPair.begin(), previous.energyPair.end(), energy->GetObjectGuid())
-                        != previous.energyPair.end()) pending = true;
-                // Once the pair starts, health and cleanse cooldown changes do
-                // not hand its second spark to another DPS.
-                if (pending && Collector(member, bot, boss))
-                {
-                    collector = member;
-                    plan.energyPair = previous.energyPair;
-                }
-            }
-            auto score = [](Player* member)
-            {
-                uint8 const cls = member->getClass();
-                bool const instant = cls == CLASS_MAGE || cls == CLASS_HUNTER;
-                return std::make_tuple(Stacks(member), !instant,
-                    cls != CLASS_MAGE, -member->GetHealthPercent(), member->GetGUIDLow());
-            };
-            if (!collector && !energies.empty())
-                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                {
-                    Player* member = ref->getSource();
-                    if (Collector(member, bot, boss) && member->GetHealthPercent() > 35.0f
-                        && Stacks(member) == 0 && debuff_recovery::ReadyFeedbackCleanse(member)
-                        && (!collector || score(member) < score(collector))) collector = member;
-                }
-            if (collector)
-            {
-                plan.collector = collector->GetObjectGuid();
-                // Keep both GUIDs, including a consumed spark. A second summon may
-                // become visible later; never refill a completed pair from a new wave.
-                for (Creature* energy : energies)
-                    if (plan.energyPair.size() < 2
-                        && std::find(plan.energyPair.begin(), plan.energyPair.end(), energy->GetObjectGuid())
-                            == plan.energyPair.end()) plan.energyPair.push_back(energy->GetObjectGuid());
-                // Only one live target is admitted at a time, so focus selection and
-                // instant/wand actions agree on which spark this collector takes next.
-                for (ObjectGuid const& guid : plan.energyPair)
-                {
-                    auto const it = std::find_if(energies.begin(), energies.end(),
-                        [&](Creature* energy) { return energy->GetObjectGuid() == guid; });
-                    if (it == energies.end()) continue;
-                    plan.tasks.push_back({plan.collector, guid});
-                    break;
-                }
-                return plan;
-            }
-            // Without an available native cleanser, retain the original allocation.
-        }
+            return HeroicPlan(bot, boss, energies, previous, plan);
         // Reserve consecutive sparks for one native self-cleanser. Keep the
         // reservation between waves, including the short delay before Feedback
         // lands after a spark's prevented death. Two stacks release it to cleanse.
@@ -206,42 +320,7 @@ namespace ai::vexallus
             }
             return plan;
         }
-        std::set<ObjectGuid> used;
-        for (Creature* energy : energies)
-        {
-            Player* owner = nullptr;
-            // Preserve a live assignment through the collector's cast/projectile.
-            if (previous.boss == plan.boss)
-                for (Task const& task : previous.tasks)
-                    if (task.target == energy->GetObjectGuid())
-                        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                        {
-                            Player* member = ref->getSource();
-                            if (member && member->GetObjectGuid() == task.owner && Collector(member, bot, boss)
-                                && !used.count(task.owner)) owner = member;
-                        }
-            auto score = [energy](Player* member)
-            {
-                uint8 const cls = member->getClass();
-                bool const ranged = cls == CLASS_MAGE || cls == CLASS_WARLOCK || cls == CLASS_HUNTER;
-                bool const instant = cls == CLASS_MAGE || cls == CLASS_HUNTER;
-                return std::make_tuple(Stacks(member), !instant, !ranged, -member->GetHealthPercent(),
-                    member->GetDistance(energy, true, DIST_CALC_NONE), member->GetGUIDLow());
-            };
-            if (!owner)
-                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                {
-                    Player* member = ref->getSource();
-                    if (Collector(member, bot, boss) && member->GetHealthPercent() > 35.0f
-                        && !used.count(member->GetObjectGuid())
-                        && (!owner || score(member) < score(owner))) owner = member;
-                }
-            if (owner)
-            {
-                used.insert(owner->GetObjectGuid());
-                plan.tasks.push_back({owner->GetObjectGuid(), energy->GetObjectGuid()});
-            }
-        }
+        AssignSpread(bot, boss, energies, previous, plan);
         return plan;
     }
     inline Plan Current(Player* bot)
@@ -270,8 +349,8 @@ namespace ai::vexallus
             {
                 state.logged = now ? now : 1;
                 Player* collector = next.collector ? bot->GetMap()->GetPlayer(next.collector) : nullptr;
-                sLog.outError("[VEXALLUS] tick=%u inst=%u group=%u overload=%u assigned=%u collector=%u collectorStacks=%u",
-                    now, bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(next.overload), unsigned(next.tasks.size()),
+                sLog.outError("[VEXALLUS] tick=%u inst=%u group=%u wave=%u overload=%u assigned=%u collector=%u collectorStacks=%u",
+                    now, bot->GetInstanceId(), bot->GetGroup()->GetId(), next.wave, uint32(next.overload), unsigned(next.tasks.size()),
                     next.collector.GetCounter(), collector ? Stacks(collector) : 0);
                 for (Task const& task : next.tasks)
                     sLog.outError("[VEXALLUS-ASSIGN] tick=%u inst=%u owner=%u target=%u",
@@ -280,6 +359,15 @@ namespace ai::vexallus
             if (!next.active) { states.erase(key); return next; }
         }
         return state.plan;
+    }
+
+    inline bool HoldFeedbackCleanse(Player* bot)
+    {
+        if (!bot || !bot->GetMap() || bot->GetMap()->IsRegularDifficulty()) return false;
+        Plan const plan = Current(bot);
+        if (plan.collector != bot->GetObjectGuid() || plan.wave < 2) return false;
+        return plan.energyPair.size() < 2 || std::any_of(plan.energyPair.begin(), plan.energyPair.end(),
+            [&](ObjectGuid guid) { return LiveEnergy(bot->GetMap()->GetCreature(guid)); });
     }
 
     inline Creature* OverloadBoss(Player* bot)
@@ -312,11 +400,11 @@ namespace ai::vexallus
 
         Creature* boss = bot->GetMap()->GetCreature(summoner);
         if (!boss || !boss->IsAlive() || !boss->IsInCombat()) return true;
-        if (!LiveEnergy(target) || boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f) return false;
+        if (!LiveEnergy(target)) return false;
         Plan const plan = Current(bot);
         if (!plan.active) return true;
-        // Tank cleanup stays legal outside a reserved heroic pair.
-        if (PlayerbotAI::IsTank(bot) && plan.energyPair.empty()) return true;
+        // Heroic tanks share only their assigned sparks; ordinary tank cleanup stays legal.
+        if (PlayerbotAI::IsTank(bot) && boss->GetMap()->IsRegularDifficulty()) return true;
         for (Task const& task : plan.tasks)
             if (task.target == target->GetObjectGuid()) return task.owner == bot->GetObjectGuid();
         return false;
