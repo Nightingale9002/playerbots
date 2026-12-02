@@ -317,7 +317,6 @@ namespace ai::maulgarmovement
                     float stagingRadius=0.0f;
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     {
-                        if(state.plan.healers.count(guid))continue;
                         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
                         if(!member)return false;
                         stagingRadius=std::max(stagingRadius,krosh->GetAttackDistance(member)
@@ -336,9 +335,10 @@ namespace ai::maulgarmovement
                     if(!partypos::TerrainOK(driver->GetMap(),point.z,point.x,point.y,point.z))continue;
                     float const cost=(point-desired).squaredLength(); if(cost>=bestCost)continue;
                     bool valid=true;
+                    // Keep the original whole-group checks for receiving anchors;
+                    // healers get their separate raid-side goals below.
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     {
-                        if(state.plan.healers.count(guid))continue;
                         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
                         if(!member || !member->IsAlive() || !Safe(obstacles.at(guid),{point})){valid=false;break;}
                         if(krosh)
