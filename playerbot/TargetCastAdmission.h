@@ -233,7 +233,14 @@ namespace ai { namespace targetadmission {
             if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
                 && nalorakk::DeferPickup(bot, boss)) return false;
         if (direct && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
-        if (bot->IsFriend(target)) return bosshealing::Allows(bot, caster, target, spell, mask);
+        if (bot->IsFriend(target))
+        {
+            bool const allowed = bosshealing::Allows(bot, caster, target, spell, mask);
+            if (!allowed && bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
+                sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat phase=resolved-target direct=%u",
+                    WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spell->Id, uint32(direct));
+            return allowed;
+        }
         bool hostile = false, taunt = false, interrupt = false, damage = false, disruption = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (mask & (1 << i))

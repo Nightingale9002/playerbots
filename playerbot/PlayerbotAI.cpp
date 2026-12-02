@@ -6211,6 +6211,17 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
 
     if (!bot->IsSpellReady(spellid))
     {
+        SpellEntry const* rejected = sServerFacade.LookupSpellInfo(spellid);
+        if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT") && rejected
+            && healingpause::RestoresHealth(rejected) && ai::encountergroup::IsAssignedTank(bot, target))
+        {
+            uint32 spellMs = 0, categoryMs = 0, gcdMs = 0;
+            bool permanent = false;
+            bot->GetCooldownRemainingMs(*rejected, spellMs, categoryMs, gcdMs, permanent);
+            sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=readiness spell_ms=%u category_ms=%u gcd_ms=%u permanent=%u",
+                WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spellid,
+                spellMs, categoryMs, gcdMs, uint32(permanent));
+        }
         if (checkResult)
         {
             *checkResult = SPELL_FAILED_NOT_READY;
@@ -6236,12 +6247,20 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         return false;
     }
 
-    if (healingpause::RestoresHealth(spellInfo) && (healingpause::Active(this)
-        || (target && bot->IsFriend(target)
-            && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7))))
+    if (healingpause::RestoresHealth(spellInfo))
     {
-        if (checkResult) *checkResult = SPELL_FAILED_NOT_READY;
-        return false;
+        bool const paused = healingpause::Active(this);
+        bool const threatHold = !paused && target && bot->IsFriend(target)
+            && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7);
+        if (paused || threatHold)
+        {
+            if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
+                sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=%s phase=admission",
+                    WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spellid,
+                    paused ? "healing-pause" : "healing-threat");
+            if (checkResult) *checkResult = SPELL_FAILED_NOT_READY;
+            return false;
+        }
     }
     if (BotSpellReflectionRisk(bot, target, spellInfo) || BotDispelBacklashRisk(bot, target, spellInfo))
     {

@@ -5,6 +5,7 @@
 #include "playerbot/DelrissaTactics.h"
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include <cstdlib>
 
 namespace ai::bosshealing
 {
@@ -97,7 +98,18 @@ namespace ai::bosshealing
             }
             float const current = boss->getThreatManager().getThreat(caster);
             if (hasTank && current + projected > tankThreat)
+            {
+                if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
+                {
+                    Player* assigned = encountergroup::Owner(bot, boss);
+                    sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat boss=%u current=%.2f projected=%.2f tank_threat=%.2f assigned=%u assigned_threat=%.2f hp=%.2f",
+                        WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spell->Id,
+                        boss->GetEntry(), current, projected, tankThreat,
+                        assigned ? assigned->GetGUIDLow() : 0,
+                        assigned ? boss->getThreatManager().getThreat(assigned) : 0.0f, target->GetHealthPercent());
+                }
                 return false;
+            }
         }
         return true;
     }
