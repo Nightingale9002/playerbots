@@ -7,6 +7,10 @@
 #include <cmath>
 #include <limits>
 
+#include "playerbot/MaulgarStateStore.h"
+
+namespace ai::maulgaropening { struct Opening; }
+
 namespace ai::maulgarmovement
 {
     using Point = G3D::Vector3;
@@ -212,46 +216,53 @@ namespace ai::maulgarmovement
         std::map<unsigned,Point> goals;
         ObjectGuid target,driver;
         uint32 refreshed=0;
+        std::uint64_t generation=0;
         bool solved=false,pendingObserved=false,opening=false;
+        std::shared_ptr<maulgaropening::Opening> coordinator;
     };
-    using PreparationKey=std::pair<uint32,uint32>; // instance, raid; map is always 565
-    inline std::map<PreparationKey,Preparation>& Preparations()
+    using PreparationAccess=maulgarstate::Store<Preparation>::Access;
+    inline maulgarstate::Store<Preparation>& Preparations()
     {
-        static thread_local std::map<PreparationKey,Preparation> states;
-        return states;
+        return maulgarstate::SharedStore<Preparation>();
+    }
+    inline maulgarstate::Key PreparationScope(Player* bot)
+    {return {reinterpret_cast<std::uintptr_t>(bot->GetMap()),bot->GetInstanceId(),bot->GetGroup()->GetId()};}
+    inline PreparationAccess FindPreparation(Player* bot)
+    {
+        if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld() || !bot->GetGroup())return {};
+        return Preparations().Find(PreparationScope(bot),WorldTimer::getMSTime());
     }
     inline bool PreparationTarget(Unit* target)
     {
         return target && target->GetMapId()==565 && target->GetEntry()==18831;
     }
-    inline Preparation* CurrentPreparation(Player* bot)
+    inline PreparationAccess CurrentPreparation(Player* bot)
     {
-        if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld() || !bot->GetGroup())return nullptr;
-        auto const found=Preparations().find({bot->GetInstanceId(),bot->GetGroup()->GetId()});
-        if(found==Preparations().end())return nullptr;
-        Preparation& state=found->second;
-        if(!state.refreshed || WorldTimer::getMSTimeDiff(state.refreshed,WorldTimer::getMSTime())>=30000)return nullptr;
+        auto access=FindPreparation(bot);if(!access)return {};
+        Preparation& state=*access;
+        if(!state.refreshed || WorldTimer::getMSTimeDiff(state.refreshed,WorldTimer::getMSTime())>=30000)return {};
         Creature* boss=bot->GetMap()->GetCreature(state.target);
         Player* driver=bot->GetMap()->GetPlayer(state.driver);
         if(!boss || !boss->IsAlive() || !driver || !driver->IsInWorld()
             || driver->GetGroup()!=bot->GetGroup()
             || (!state.opening && (boss->IsInCombat() || driver->IsInCombat())))
-        {state.refreshed=0;return nullptr;}
-        if(state.opening)return &state;
+        {state.refreshed=0;return {};}
+        if(state.opening)return access;
         PullStrategy* pull=PullStrategy::Get(driver->GetPlayerbotAI());
         bool const pending=pull && pull->IsPullPendingToStart() && pull->GetTarget()==boss;
         if(pending)state.pendingObserved=true;
-        else if(state.pendingObserved){state.refreshed=0;return nullptr;}
-        return &state;
+        else if(state.pendingObserved){state.refreshed=0;return {};}
+        return access;
     }
-    inline bool Preparing(Player* bot) { return CurrentPreparation(bot)!=nullptr; }
+    inline bool Preparing(Player* bot) { return bool(CurrentPreparation(bot)); }
     inline bool Opening(Player* bot)
-    { Preparation* state=CurrentPreparation(bot);return state && state->opening; }
+    { auto state=CurrentPreparation(bot);return state && state->opening; }
     inline bool Prepare(Player* driver,Unit* target)
     {
         if(!PreparationTarget(target))return true;
         if(!driver->GetGroup() || target->IsInCombat() || driver->IsInCombat())return false;
-        Preparation& state=Preparations()[{driver->GetInstanceId(),driver->GetGroup()->GetId()}];
+        auto access=Preparations().Get(PreparationScope(driver),WorldTimer::getMSTime());
+        Preparation& state=*access;
         auto const specs=spread::EncounterGroups(565,18831);
         std::vector<spread::GroupMember> roster;
         for(GroupReference* ref=driver->GetGroup()->GetFirstMember();ref;ref=ref->next())
@@ -264,11 +275,16 @@ namespace ai::maulgarmovement
             || state.plan.healers!=plan.healers || state.plan.owners!=plan.owners
             || state.plan.coOwners!=plan.coOwners || state.plan.specs!=plan.specs;
         state.refreshed=WorldTimer::getMSTime(); if(!state.refreshed)state.refreshed=1;
-        if(changed){state.plan=std::move(plan);state.goals.clear();state.solved=state.pendingObserved=state.opening=false;}
+        if(changed)
+        {
+            state.plan=std::move(plan);state.goals.clear();state.coordinator.reset();
+            state.solved=state.pendingObserved=state.opening=false;
+        }
         state.target=target->GetObjectGuid();state.driver=driver->GetObjectGuid();
         if(!state.plan.valid)return false;
         if(!state.solved)
         {
+            state.generation=Preparations().NextToken();
             state.goals.clear();
             std::map<unsigned,std::vector<Hazard>> obstacles;
             for(auto const& member:roster)
@@ -334,11 +350,14 @@ namespace ai::maulgarmovement
                 }
                 if(bestCost==std::numeric_limits<float>::max())return false;
                 for(unsigned guid:state.plan.assignment.membersPerGroup[g])state.goals[guid]=best;
-                sLog.outString("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f",
-                    driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z);
+                sLog.outString("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f instance=%u plan=%llu",
+                    driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z,driver->GetInstanceId(),
+                    static_cast<unsigned long long>(state.generation));
             }
             state.solved=true;
-            sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu",driver->GetGroup()->GetId(),state.goals.size());
+            sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
+                driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),
+                static_cast<unsigned long long>(state.generation));
         }
         for(auto const& goal:state.goals)
         {
@@ -359,7 +378,7 @@ namespace ai::maulgarmovement
     }
     inline bool TickPreparation(PlayerbotAI* ai,bool& moving)
     {
-        Player* bot=ai->GetBot();Preparation* state=CurrentPreparation(bot);
+        Player* bot=ai->GetBot();auto state=CurrentPreparation(bot);
         if(!state || state->opening || bot->IsInCombat() || !bot->IsAlive())return false;
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);

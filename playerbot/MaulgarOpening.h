@@ -20,23 +20,43 @@ namespace ai::maulgaropening
         std::map<unsigned,unsigned> misdirection; // hunter -> physical tank
         std::map<unsigned,uint32> mdExpires,mdCharges;
         std::map<unsigned,uint32> entered;
-        uint32 token=0,mage=0,mageImpact=0,mageEntered=0;
+        std::uint64_t token=0;
+        uint32 started=0,mage=0,mageImpact=0,mageEntered=0;
         bool planned=false,positioned=false,scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
         unsigned emitter=0;
     };
-    inline std::map<maulgarmovement::PreparationKey,Opening>& Openings()
-    {static thread_local std::map<maulgarmovement::PreparationKey,Opening> states;return states;}
-    inline Opening* Current(Player* bot)
+    class OpeningAccess
     {
-        if(!bot || !bot->IsInWorld() || bot->GetMapId()!=565 || !bot->GetGroup())return nullptr;
-        auto const it=Openings().find({bot->GetInstanceId(),bot->GetGroup()->GetId()});
-        if(it==Openings().end() || it->second.finished)return nullptr;
-        return &it->second;
+        maulgarmovement::PreparationAccess preparation;
+        std::shared_ptr<Opening> opening;
+    public:
+        OpeningAccess()=default;
+        explicit OpeningAccess(maulgarmovement::PreparationAccess value):
+            preparation(std::move(value)),opening(preparation->coordinator) {}
+        explicit operator bool() const {return bool(opening);}
+        Opening* operator->() const {return opening.get();}
+        Opening& operator*() const {return *opening;}
+    };
+    inline void Finish(Player* scope,Opening& state,char const* reason);
+    inline OpeningAccess Current(Player* bot)
+    {
+        auto prep=maulgarmovement::FindPreparation(bot);
+        if(!prep || !prep->coordinator || prep->coordinator->finished)return {};
+        auto opening=prep->coordinator;
+        Player* driver=bot->GetMap()->GetPlayer(opening->driver);
+        if(!driver || !driver->IsAlive() || driver->GetGroup()!=bot->GetGroup()
+            || WorldTimer::getMSTimeDiff(opening->started,WorldTimer::getMSTime())>25000)
+        {
+            opening->failed=true;
+            Finish(bot,*opening,driver?"opening-expired-or-driver-unavailable":"driver-unavailable");
+            return {};
+        }
+        return OpeningAccess(std::move(prep));
     }
     inline void NativeCombatStart(Unit* unit,Unit* enemy)
     {
         Player* bot=unit && unit->IsPlayer()?static_cast<Player*>(unit):nullptr;
-        Opening* state=Current(bot);if(!state)return;
+        auto state=Current(bot);if(!state)return;
         auto const tank=state->tanks.find(bot->GetGUIDLow());
         if(tank==state->tanks.end())
         {
@@ -85,7 +105,7 @@ namespace ai::maulgaropening
     }
     inline bool Reserved(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target)
     {
-        Opening* state=Current(bot);
+        auto state=Current(bot);
         if(!state || caster!=bot || !target || !spell)return false;
         auto const step=state->steps.find(bot->GetGUIDLow());
         if(step==state->steps.end() || target!=maulgarmovement::Boss(bot,step->second.entry))return false;
@@ -98,7 +118,7 @@ namespace ai::maulgaropening
     }
     inline bool AllowsAttack(Player* bot,Unit* caster,Unit* target)
     {
-        Opening* state=Current(bot);
+        auto state=Current(bot);
         if(!state || !target || bot->IsFriend(target))return true;
         // Ranged openers are spells; ordinary swings/pets cannot start early.
         if(caster==bot && state->mageEntered && state->tanks.count(bot->GetGUIDLow())
@@ -108,7 +128,7 @@ namespace ai::maulgaropening
     }
     inline bool AllowsSpell(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target)
     {
-        Opening* state=Current(bot);
+        auto state=Current(bot);
         if(!state || bot->IsFriend(target))return true;
         // Native shield theft and emergency interrupts must remain available
         // while the hunters consume their three redirection charges.
@@ -151,7 +171,7 @@ namespace ai::maulgaropening
         Player* receiver=nullptr;float mdMaximum=0,mdMinimum=0;
         if(bot->getClass()==CLASS_HUNTER)
         {
-            Opening* opening=Current(bot);
+            auto opening=Current(bot);
             if(!opening || !opening->misdirection.count(bot->GetGUIDLow()))return false;
             receiver=Member(bot,opening->misdirection.at(bot->GetGUIDLow()));
             if(!receiver || !ai->GetSpellRange("misdirection",&mdMaximum,&mdMinimum,receiver))return false;
@@ -202,23 +222,27 @@ namespace ai::maulgaropening
         step.contactMs=step.castMs+step.flightMs;
         return entry!=18832 || step.castMs>0;
     }
-    inline void Finish(Player* driver,Opening& state,char const* reason)
+    inline void Finish(Player* scope,Opening& state,char const* reason)
     {
         state.finished=true;
-        auto const prep=maulgarmovement::Preparations().find({driver->GetInstanceId(),driver->GetGroup()->GetId()});
-        if(prep!=maulgarmovement::Preparations().end()){prep->second.opening=false;prep->second.refreshed=0;}
+        auto prep=maulgarmovement::FindPreparation(scope);
+        auto retained=prep?prep->coordinator:nullptr;
+        if(prep && retained.get()==&state)
+        {prep->opening=false;prep->refreshed=0;prep->coordinator.reset();}
         for(auto const& item:state.steps)
-            if(Player* member=Member(driver,item.first))
+            if(Player* member=Member(scope,item.first))
                 member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
         for(auto const& tank:state.tanks)
-            if(Player* member=Member(driver,tank.first))
+            if(Player* member=Member(scope,tank.first))
                 member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
-        if(PullStrategy* pull=PullStrategy::Get(driver->GetPlayerbotAI()))pull->OnPullEnded();
+        if(Player* owner=scope->GetMap()->GetPlayer(state.driver);
+            owner && owner->GetGroup()==scope->GetGroup() && owner->GetPlayerbotAI())
+            if(PullStrategy* pull=PullStrategy::Get(owner->GetPlayerbotAI()))pull->OnPullEnded();
         sLog.outString("[MAULGAR-OPEN] raid=%u phase=finished reason=%s failed=%u",
-            driver->GetGroup()->GetId(),reason,uint32(state.failed));
+            scope->GetGroup()->GetId(),reason,uint32(state.failed));
     }
-    inline void Pulse(Unit& owner,uint32 token);
-    inline void Schedule(Player* driver,uint32 token)
+    inline void Pulse(Unit& owner,std::uint64_t token);
+    inline void Schedule(Player* driver,std::uint64_t token)
     {
         driver->m_events.AddEvent(new UnitLambdaEvent(*driver,[token](Unit& owner){Pulse(owner,token);}),
             driver->m_events.CalculateTime(20));
@@ -233,13 +257,13 @@ namespace ai::maulgaropening
         state.emitting=false;state.emitter=0;
         return result;
     }
-    inline void Pulse(Unit& owner,uint32 token)
+    inline void Pulse(Unit& owner,std::uint64_t token)
     {
         Player* driver=owner.IsPlayer()?static_cast<Player*>(&owner):nullptr;
-        Opening* state=Current(driver);if(!state || state->token!=token)return;
+        auto state=Current(driver);if(!state || state->token!=token)return;
         uint32 const now=WorldTimer::getMSTime();
         if(!Member(driver,driver->GetGUIDLow())){Finish(driver,*state,"driver-unavailable");return;}
-        if(WorldTimer::getMSTimeDiff(token,now)>25000){state->failed=true;Finish(driver,*state,"opening-timeout");return;}
+        if(WorldTimer::getMSTimeDiff(state->started,now)>25000){state->failed=true;Finish(driver,*state,"opening-timeout");return;}
         if(!state->scheduled)
         {
             bool ready=true;
@@ -402,10 +426,11 @@ namespace ai::maulgaropening
     }
     inline bool Start(Player* driver)
     {
-        if(Current(driver))return true;
-        maulgarmovement::Preparation* prep=maulgarmovement::CurrentPreparation(driver);
+        auto prep=maulgarmovement::CurrentPreparation(driver);
         if(!prep || !prep->solved || !prep->plan.valid)return false;
-        Opening state;state.driver=driver->GetObjectGuid();state.token=WorldTimer::getMSTime();
+        if(prep->coordinator && !prep->coordinator->finished)return true;
+        Opening state;state.driver=driver->GetObjectGuid();state.token=maulgarmovement::Preparations().NextToken();
+        state.started=WorldTimer::getMSTime();
         state.mage=prep->plan.owners.at(18832);
         for(auto const& owner:prep->plan.owners)state.tanks[owner.second]=owner.first;
         for(auto const& shared:prep->plan.coOwners)
@@ -424,13 +449,16 @@ namespace ai::maulgaropening
             state.steps[hunter]={entry};
         }
         prep->opening=true; // the coordinator stages only ranged casters, keeping receivers in place
-        auto& saved=Openings()[{driver->GetInstanceId(),driver->GetGroup()->GetId()}];saved=std::move(state);
-        Schedule(driver,saved.token);
+        prep->coordinator=std::make_shared<Opening>(std::move(state));
+        sLog.outString("[MAULGAR-OPEN] raid=%u phase=started instance=%u plan=%llu token=%llu",
+            driver->GetGroup()->GetId(),driver->GetInstanceId(),static_cast<unsigned long long>(prep->generation),
+            static_cast<unsigned long long>(prep->coordinator->token));
+        Schedule(driver,prep->coordinator->token);
         return true;
     }
     inline bool OwnsAI(PlayerbotAI* ai)
     {
-        Player* bot=ai->GetBot();Opening* state=Current(bot);if(!state)return false;
+        Player* bot=ai->GetBot();auto state=Current(bot);if(!state)return false;
         auto const step=state->steps.find(bot->GetGUIDLow());
         if(state->mageEntered && PlayerbotAI::IsHeal(bot))return false;
         if(state->tanks.count(bot->GetGUIDLow()) && state->entered.count(bot->GetGUIDLow())

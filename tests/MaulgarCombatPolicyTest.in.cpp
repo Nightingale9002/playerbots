@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <memory>
 #include <utility>
 #include <vector>
 using uint32 = uint32_t;
@@ -67,6 +68,7 @@ struct PossibleAttackTargetsValue
     static bool IsImmuneToDamage(Unit*, Player* bot) { return bot->immune; }
 };
 @DAMAGE_TARGET@
+namespace maulgaropening { struct Opening; }
 namespace maulgarmovement {
 struct Plan
 {
@@ -74,28 +76,33 @@ struct Plan
     std::map<unsigned, unsigned> owners, membership;
     std::map<unsigned, std::set<unsigned>> coOwners;
 };
-struct Preparation { bool solved = true, opening = false; Plan plan; } prep;
-using PreparationKey = std::pair<unsigned, unsigned>;
+struct Preparation
+{
+    bool solved = true, opening = false;
+    Plan plan;
+    std::uint64_t generation = 1;
+    std::shared_ptr<maulgaropening::Opening> coordinator;
+} prep;
 Preparation* CurrentPreparation(Player*) { return &prep; }
+struct Tokens { std::uint64_t next = 0; std::uint64_t NextToken() { return ++next; } } tokens;
+Tokens& Preparations() { return tokens; }
 }
 namespace maulgaropening {
 @STEP@
 @OPENING@
-std::map<maulgarmovement::PreparationKey, Opening> states;
 std::map<unsigned, Player*> members;
 unsigned events = 0;
-auto& Openings() { return states; }
 Opening* Current(Player*)
 {
-    auto it = states.find({7, 42});
-    return it == states.end() || it->second.finished ? nullptr : &it->second;
+    auto const& state = maulgarmovement::prep.coordinator;
+    return !state || state->finished ? nullptr : state.get();
 }
 Player* Member(Player*, unsigned guid)
 {
     auto it = members.find(guid);
     return it == members.end() ? nullptr : it->second;
 }
-void Schedule(Player*, unsigned) { ++events; }
+void Schedule(Player*, std::uint64_t) { ++events; }
 @START@
 @OBSERVER@
 @OPENING_ATTACK@
@@ -193,12 +200,12 @@ void OpeningRolesAndNativeEdges()
     Check(!OwnsAI(&tankAi), "physical tank released only after native combat");
     NativeCombatStart(driver, &maulgar);
     Check(state->entered.size() == 2, "duplicate native edge ignored");
-    states.clear(); prep.opening = false; driver->combat = false;
+    prep.coordinator.reset(); prep.opening = false; driver->combat = false;
     Check(Start(driver), "second independent fixture starts");
     state = Current(driver);
     NativeCombatStart(members.at(201), &maulgar);
     Check(!state->mageFirst && state->failed && state->entered.empty(), "early hunter combat fails mage-first condition");
-    states.clear(); members.clear();
+    prep.coordinator.reset(); members.clear();
 }
 int main()
 {
