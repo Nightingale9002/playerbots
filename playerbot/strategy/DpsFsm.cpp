@@ -317,6 +317,10 @@ namespace
         bool policyLogged = false;
         bool behindWarned = false;
         uint32 maulgarFrontSpline = 0, maulgarFrontAt = 0;
+        ObjectGuid maulgarWhirlBoss;
+        G3D::Vector3 maulgarWhirlHome;
+        uint32 maulgarWhirlSpline = 0, maulgarWhirlAt = 0;
+        bool maulgarWhirlTank = false;
         bool coverageLogged = false;    // 覆盖率断言只打一次
         bool aoeLogDone = false;        // [2026-10-31 站长口径] 冰法 Aoe 的 [DPSFSM-AOE] 诊断只打一次
         std::set<std::string> rankWarned;   // [2026-10-31 站长口径] "没有这条 rank 链/rank 越界"只报一次
@@ -25717,6 +25721,127 @@ namespace ai
         return true;
     }
 
+    static bool TickMaulgarWhirlwind(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot=ai->GetBot();
+        Creature* boss=maulgarmovement::Boss(bot,18831);
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        auto clear=[&]()
+        {
+            if(m->maulgarWhirlSpline==bot->movespline->GetId())
+                motion.StopOwnedBotMovement(MovementOwner::TrackedCone);
+            m->maulgarWhirlBoss.Clear();m->maulgarWhirlSpline=m->maulgarWhirlAt=0;
+            m->maulgarWhirlTank=false;
+        };
+        if(bot->GetMapId()!=565 || !encountergroup::Active(bot))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(!boss || !boss->IsInCombat() || !partypos::EngagedByParty(bot,boss))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        bool const spinning=boss->HasAura(33238);
+        bool const tank=encountergroup::Owner(bot,boss)==bot || boss->GetVictim()==bot;
+        float const radius=maulgarmovement::Radius(bot,33239);
+        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
+        float const distance=std::hypot(here.x-center.x,here.y-center.y);
+        if(m->maulgarWhirlBoss && m->maulgarWhirlBoss!=boss->GetObjectGuid())clear();
+        if(!spinning && (!m->maulgarWhirlBoss || !m->maulgarWhirlTank || !tank))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(spinning && !tank && distance>=radius+3.0f)
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(!m->maulgarWhirlBoss)
+        {
+            m->maulgarWhirlBoss=boss->GetObjectGuid();m->maulgarWhirlHome=here;m->maulgarWhirlTank=tank;
+            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=start tank=%u distance=%.3f radius=%.3f home=%.3f,%.3f,%.3f",
+                bot->GetGUIDLow(),uint32(tank),distance,radius,here.x,here.y,here.z);
+        }
+        // Urgent movement consumes the ordinary rotation tick, but native
+        // instant protection and emergency healing must still get a chance.
+        TickSurvivalInstants(ai,m,bot);
+        auto const hazards=maulgarmovement::Hazards(bot);
+        std::vector<Player*> healers;
+        std::vector<maulgarmovement::Hazard> raid;
+        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            if(Player* member=ref->getSource();member && member!=bot && member->IsAlive()
+                && member->IsInWorld() && member->IsInMap(bot) && member->GetPlayerbotAI() && !member->isRealPlayer())
+            {
+                if(PlayerbotAI::IsHeal(member) && encountergroup::AllowsHealing(member,bot))healers.push_back(member);
+                if(tank && spinning)raid.push_back({G3D::Vector3(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ()),
+                    maulgarmovement::Radius(member,33239)+2.0f,0,0,false});
+            }
+        auto covered=[&](G3D::Vector3 const& point)
+        {
+            if(!tank)return true;
+            for(Player* healer:healers)
+            {
+                float const range=std::max(1.0f,HealingTargetRange(healer)-3.0f);
+                G3D::Vector3 const from(healer->GetPositionX(),healer->GetPositionY(),healer->GetPositionZ());
+                if((point-from).length()<=range && bot->GetMap()->IsInLineOfSight(
+                    from.x,from.y,from.z+healer->GetCollisionHeight(),point.x,point.y,point.z+bot->GetCollisionHeight(),true))return true;
+            }
+            return false;
+        };
+        auto routeSafe=[&](Movement::PointsArray const& path)
+        {
+            if(!maulgarmovement::Safe(hazards,path) || !maulgarmovement::Safe(raid,path))return false;
+            for(size_t i=0;i<path.size();++i)
+            {
+                if(!covered(path[i]))return false;
+                if(i && !covered((path[i-1]+path[i])*0.5f))return false;
+            }
+            if(tank && spinning)
+            {
+                // Validate where the chasing Boss would travel as well as the
+                // tank's route; its slowed pursuit must not sweep the raid.
+                PathFinder pursuit(boss,true);
+                if(!pursuit.calculate(center,path.back(),false) || !pursuit.IsPathExecutable()
+                    || !pursuit.IsPathComplete() || !maulgarmovement::Safe(hazards,pursuit.getPath())
+                    || !maulgarmovement::Safe(raid,pursuit.getPath()))return false;
+            }
+            return true;
+        };
+        if(!spinning && (here-m->maulgarWhirlHome).length()<=1.0f)
+        {
+            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=returned distance=%.3f",bot->GetGUIDLow(),distance);
+            clear();return false;
+        }
+        bool const ownPath=m->maulgarWhirlSpline && m->maulgarWhirlSpline==bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
+        if(ownPath && (spinning || (bot->movespline->FinalDestination()-m->maulgarWhirlHome).length()<=1.0f)
+            && routeSafe(maulgarmovement::Remaining(bot)))return true;
+        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
+        motion.HoldBotPosition(MovementOwner::TrackedCone);
+        // Stop only with enough distance to restart before the next damage tick.
+        if(spinning && tank && distance>=radius+8.0f)return true;
+        uint32 const now=WorldTimer::getMSTime();
+        if(m->maulgarWhirlAt && WorldTimer::getMSTimeDiff(m->maulgarWhirlAt,now)<250)return true;
+        m->maulgarWhirlAt=now?now:1;
+        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
+        float const bearing=std::atan2(here.y-center.y,here.x-center.x);
+        for(unsigned i=0;i<(spinning?16u:1u);++i)
+        {
+            float const angle=bearing+float(i)*2.0f*M_PI_F/16.0f;
+            G3D::Vector3 point=spinning?center+G3D::Vector3((radius+10.0f)*std::cos(angle),
+                (radius+10.0f)*std::sin(angle),0):m->maulgarWhirlHome;
+            if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z) || !covered(point))continue;
+            PathFinder finder(bot,true);
+            if(!finder.calculate(here,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
+            auto const& path=finder.getPath();
+            if(!routeSafe(path))continue;
+            float cost=0;for(size_t j=1;j<path.size();++j)cost+=(path[j]-path[j-1]).length();
+            if(cost<bestCost){best=path;bestCost=cost;}
+        }
+        sLog.outString("[MAULGAR-WHIRL] bot=%u phase=%s spinning=%u tank=%u distance=%.3f path=%.3f healers=%zu",
+            bot->GetGUIDLow(),best.empty()?"no-safe-route":spinning?"retreat":"return",uint32(spinning),uint32(tank),
+            distance,best.empty()?0.0f:bestCost,healers.size());
+        if(best.empty())return true;
+        bot->InterruptNonMeleeSpells(false);
+        motion.MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+            m->maulgarWhirlSpline=bot->movespline->GetId();
+        return true;
+    }
+
     static bool TickMaulgarFront(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -25825,6 +25950,11 @@ namespace ai
         bool urgent = false;
         if (phase == PositionPhase::Urgent)
         {
+            if (TickMaulgarWhirlwind(ai, m))
+            {
+                result.ownsPosition = result.consumesTick = true;
+                return result;
+            }
             if (TickMaulgarMagePosition(ai, m, result)) return result;
             if (TickMaulgarFront(ai, m))
             {

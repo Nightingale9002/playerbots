@@ -22,7 +22,7 @@ namespace ai::maulgaropening
         std::map<unsigned,uint32> mdExpires,mdCharges;
         std::map<unsigned,uint32> entered;
         std::uint64_t token=0;
-        uint32 started=0,mage=0,mageImpact=0,mageEntered=0;
+        uint32 started=0,mage=0,mageCombatAt=0,mageEntered=0,mageLaunched=0;
         uint32 pulseCount=0,lastPulse=0,traceAt=0;
         bool planned=false,positioned=false,scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
         unsigned emitter=0;
@@ -54,6 +54,24 @@ namespace ai::maulgaropening
             return {};
         }
         return OpeningAccess(std::move(prep));
+    }
+    inline void NativeSpellLaunched(Unit* caster,SpellEntry const* spell,Unit* target)
+    {
+        Player* bot=caster && caster->IsPlayer()?static_cast<Player*>(caster):nullptr;
+        if(!bot || bot->isRealPlayer() || bot->GetMapId()!=565 || !spell || !target)return;
+        auto state=Current(bot);
+        if(!state || !state->scheduled || state->mageLaunched || bot->GetGUIDLow()!=state->mage)return;
+        auto const mage=state->steps.find(state->mage);
+        if(mage==state->steps.end() || mage->second.spell!=spell->Id
+            || target!=maulgarmovement::Boss(bot,18832))return;
+        uint32 const now=WorldTimer::getMSTime();state->mageLaunched=now;
+        sLog.outString("[MAULGAR-OPEN] phase=mage-launched bot=%u spell=%u ms=%u",state->mage,spell->Id,now);
+        for(auto const& md:state->misdirection)
+        {
+            state->steps.at(md.first).begin=now;
+            sLog.outString("[MAULGAR-OPEN] phase=hunter-released hunter=%u tank=%u ms=%u mage_launch_ms=%u",
+                md.first,md.second,now,state->mageLaunched);
+        }
     }
     inline void NativeCombatStart(Unit* unit,Unit* enemy)
     {
@@ -111,6 +129,7 @@ namespace ai::maulgaropening
         if(!state || caster!=bot || !target || !spell)return false;
         auto const step=state->steps.find(bot->GetGUIDLow());
         if(step==state->steps.end() || target!=maulgarmovement::Boss(bot,step->second.entry))return false;
+        if(state->misdirection.count(bot->GetGUIDLow()) && !state->mageLaunched)return false;
         if(step->second.spell==spell->Id)
             return step->second.sent || (state->emitting && state->emitter==bot->GetGUIDLow());
         // The remaining native MD charges must go to the same physical tank.
@@ -244,7 +263,9 @@ namespace ai::maulgaropening
         step.castMs=GetSpellCastTime(spell,bot,&probe);
         float const speed=probe.GetSpellSpeed();
         step.flightMs=speed>0?uint32(std::ceil(1000.0f*std::max(5.0f,(step.path.back()-center).length())/speed)):0;
-        step.contactMs=step.castMs+step.flightMs;
+        // Krosh enters combat when Frostbolt launches, before its missile hits.
+        // MD receivers instead acquire threat at their hunter's missile impact.
+        step.contactMs=step.castMs+(entry==18832?0:step.flightMs);
         return entry!=18832 || step.castMs>0;
     }
     inline void TraceState(Player* scope,Opening const& state,char const* phase)
@@ -439,19 +460,21 @@ namespace ai::maulgaropening
             uint32 lead=0;
             for(auto const& item:state->steps)lead=std::max(lead,item.second.contactMs);
             Step const& mage=state->steps.at(state->mage);
-            uint32 const mageLead=mage.moveMs+mage.castMs+mage.flightMs;
-            state->mageImpact=now+std::max(lead,mageLead)+250;
+            uint32 const mageLead=mage.moveMs+mage.castMs;
+            state->mageCombatAt=now+std::max(lead,mageLead)+250;
             for(auto const& md:state->mdExpires)
-                if(int32(md.second-state->mageImpact)<5000)
+                if(int32(md.second-state->mageCombatAt)<5000)
                 {state->failed=true;Finish(driver,*state,"misdirection-expires-before-opening");return;}
             for(auto& item:state->steps)
             {
                 Step& step=item.second;
-                step.begin=state->mageImpact+(item.first==state->mage?0:250)-step.contactMs;
-                // Mage contact is its first spell impact; no proximity pull.
-                if(item.first==state->mage)step.begin=state->mageImpact-mageLead;
-                sLog.outString("[MAULGAR-OPEN] phase=scheduled bot=%u entry=%u tank=%u spell=%u move_ms=%u cast_ms=%u flight_ms=%u contact_ms=%u begin_ms=%u mage_impact_ms=%u",
-                    item.first,step.entry,uint32(step.tank),step.spell,step.moveMs,step.castMs,step.flightMs,step.contactMs,step.begin,state->mageImpact);
+                step.begin=state->mageCombatAt+(item.first==state->mage?0:250)-step.contactMs;
+                if(item.first==state->mage)step.begin=state->mageCombatAt-mageLead;
+                // Hunters receive their release only from the mage's native SPELL_GO.
+                bool const waitsForMage=state->misdirection.count(item.first)!=0;
+                if(waitsForMage)step.begin=0;
+                sLog.outString("[MAULGAR-OPEN] phase=scheduled bot=%u entry=%u tank=%u spell=%u move_ms=%u cast_ms=%u flight_ms=%u contact_ms=%u begin_ms=%u mage_combat_ms=%u wait_mage_launch=%u",
+                    item.first,step.entry,uint32(step.tank),step.spell,step.moveMs,step.castMs,step.flightMs,step.contactMs,step.begin,state->mageCombatAt,uint32(waitsForMage));
             }
             state->scheduled=true;
         }
@@ -460,6 +483,8 @@ namespace ai::maulgaropening
         {
             Player* member=Member(driver,item.first);Step& step=item.second;
             if(!member){state->failed=true;Finish(driver,*state,"opener-unavailable");return;}
+            if(state->misdirection.count(item.first) && !state->mageLaunched)
+            {all=false;mdDone=false;continue;}
             if(int32(now-step.begin)<0){all=false;continue;}
             if(!step.sent)
             {

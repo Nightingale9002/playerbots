@@ -193,6 +193,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::maulgarmovement::PlanGroundRoute;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
+        Spell::BotSpellLaunchObserverProvider() = &ai::maulgaropening::NativeSpellLaunched;
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
         Unit::BotCombatStartObserverProvider() = &ai::maulgaropening::NativeCombatStart;
         PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;

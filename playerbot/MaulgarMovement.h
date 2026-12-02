@@ -77,6 +77,9 @@ namespace ai::maulgarmovement
         if(Creature* boss=Boss(bot,18831); boss && tank!=bot)
             hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),
                 Radius(bot,39144),std::cos(boss->GetOrientation()),std::sin(boss->GetOrientation()),true});
+        if(Creature* boss=Boss(bot,18831); boss && boss->HasAura(33238))
+            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),
+                Radius(bot,33239),0,0,false});
         if(Creature* boss=Boss(bot,18832))
             hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),Radius(bot,33061),0,0,false});
         return hazards;
