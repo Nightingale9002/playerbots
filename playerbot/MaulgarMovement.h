@@ -6,6 +6,7 @@
 #include "Movement/MoveSplineInit.h"
 #include <cmath>
 #include <limits>
+#include <set>
 
 #include "playerbot/MaulgarStateStore.h"
 
@@ -217,6 +218,7 @@ namespace ai::maulgarmovement
     {
         encountergroup::Plan plan;
         std::map<unsigned,Point> goals;
+        Point raidAnchor;
         ObjectGuid target,driver;
         uint32 refreshed=0;
         std::uint64_t generation=0;
@@ -290,6 +292,7 @@ namespace ai::maulgarmovement
             state.generation=Preparations().NextToken();
             state.goals.clear();
             std::map<unsigned,std::vector<Hazard>> obstacles;
+            std::vector<Point> groupPoints(specs.size());
             for(auto const& member:roster)
                 if(Player* player=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,member.guid)))
                     obstacles.emplace(member.guid,IdleHazards(player));
@@ -314,6 +317,7 @@ namespace ai::maulgarmovement
                     float stagingRadius=0.0f;
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     {
+                        if(state.plan.healers.count(guid))continue;
                         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
                         if(!member)return false;
                         stagingRadius=std::max(stagingRadius,krosh->GetAttackDistance(member)
@@ -334,6 +338,7 @@ namespace ai::maulgarmovement
                     bool valid=true;
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     {
+                        if(state.plan.healers.count(guid))continue;
                         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
                         if(!member || !member->IsAlive() || !Safe(obstacles.at(guid),{point})){valid=false;break;}
                         if(krosh)
@@ -352,10 +357,68 @@ namespace ai::maulgarmovement
                     if(valid){best=point;bestCost=cost;}
                 }
                 if(bestCost==std::numeric_limits<float>::max())return false;
-                for(unsigned guid:state.plan.assignment.membersPerGroup[g])state.goals[guid]=best;
+                groupPoints[g]=best;
+                for(unsigned guid:state.plan.assignment.membersPerGroup[g])
+                    if(!state.plan.healers.count(guid))state.goals[guid]=best;
                 sLog.outString("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f instance=%u plan=%llu",
                     driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z,driver->GetInstanceId(),
                     static_cast<unsigned long long>(state.generation));
+            }
+            // Healers keep their patients, but stage on the main raid's side
+            // instead of sharing the tank's receiving point.
+            unsigned raidGroup=0;
+            for(unsigned g=1;g<specs.size();++g)
+                if(state.plan.assignment.membersPerGroup[g].size()
+                    >state.plan.assignment.membersPerGroup[raidGroup].size())raidGroup=g;
+            state.raidAnchor=groupPoints[raidGroup];
+            unsigned const maulgarTank=state.plan.owners.at(18831);
+            for(unsigned guid:state.plan.healers)
+            {
+                Player* healer=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+                if(!healer || !healer->IsAlive())return false;
+                std::set<unsigned> patients;
+                for(uint32 entry:state.plan.specs[state.plan.membership.at(guid)].targets)
+                {
+                    patients.insert(state.plan.owners.at(entry));
+                    auto const shared=state.plan.coOwners.find(entry);
+                    if(shared!=state.plan.coOwners.end())patients.insert(shared->second.begin(),shared->second.end());
+                }
+                Movement::PointsArray candidates{state.raidAnchor};
+                for(float radius:{4.0f,8.0f,12.0f,16.0f,20.0f,24.0f})
+                    for(unsigned i=0;i<32;++i)
+                    {
+                        float const angle=float(i)*2.0f*M_PI_F/32.0f;
+                        candidates.push_back(state.raidAnchor+Point(radius*std::cos(angle),radius*std::sin(angle),0));
+                    }
+                Point best;float bestCost=std::numeric_limits<float>::max();
+                for(Point point:candidates)
+                {
+                    if(!partypos::TerrainOK(driver->GetMap(),point.z,point.x,point.y,point.z)
+                        || !Safe(obstacles.at(guid),{point})
+                        || (point-state.goals.at(maulgarTank)).length()<20.0f)continue;
+                    float const cost=(point-state.raidAnchor).squaredLength();
+                    if(cost>=bestCost)continue;
+                    bool covered=!patients.empty();
+                    for(unsigned patient:patients)
+                    {
+                        Player* tank=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,patient));
+                        auto const goal=state.goals.find(patient);
+                        if(!tank || goal==state.goals.end()){covered=false;break;}
+                        float const range=std::min(32.0f,partypos::UsableCombatRange(healer,tank,partypos::ROLE_HEALER)-3.0f);
+                        if((point-goal->second).length()>range
+                            || !driver->GetMap()->IsInLineOfSight(point.x,point.y,point.z+healer->GetCollisionHeight(),
+                                goal->second.x,goal->second.y,goal->second.z+tank->GetCollisionHeight(),true))
+                        {covered=false;break;}
+                    }
+                    Movement::PointsArray route;
+                    if(!covered || !PreparationRoute(healer,point,obstacles.at(guid),route))continue;
+                    best=point;bestCost=cost;
+                }
+                if(bestCost==std::numeric_limits<float>::max())return false;
+                state.goals[guid]=best;
+                sLog.outString("[MAULGAR-PREP] raid=%u phase=healer-point bot=%u group=%u point=%.3f,%.3f,%.3f raid_distance=%.3f patients=%zu plan=%llu",
+                    driver->GetGroup()->GetId(),guid,state.plan.membership.at(guid),best.x,best.y,best.z,
+                    (best-state.raidAnchor).length(),patients.size(),static_cast<unsigned long long>(state.generation));
             }
             state.solved=true;
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
