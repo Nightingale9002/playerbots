@@ -587,7 +587,7 @@ struct World
         creature.guid = guid; creature.entry = entry; creature.map = &map; creature.threat.owner = &creature;
         map.loaded[guid] = &creature;
     }
-    void FirstTwoDead() { walkers[0].alive = walkers[1].alive = protectors[0].alive = protectors[1].alive = false; }
+    void FirstTwoDead() { walkers[0].alive = walkers[1].alive = false; }
     void ThirdDead() { FirstTwoDead(); walkers[2].alive = protectors[2].alive = false; }
     void DeliverFourth()
     {
@@ -627,6 +627,9 @@ static void OpeningAndAssignment()
         "opening damage order includes only the current-stage walkers");
     Expect(GauntletDamageOrder(&w.collector,&w.walkers[0])==0,
         "tank duties do not inherit damage walker order");
+    Expect(!GauntletPermitsPull(&w.puller,&w.walkers[1])
+        && !GauntletPermitsPull(&w.puller,&w.protectors[1]),
+        "second wave stays closed while the first windwalker lives");
     w.collector.x=220; w.collector.y=1390; w.collector.z=43;
     Expect(!w.Slot(&w.puller,220,1394,43), "opening puller does not follow an uphill collector goal");
     w.collector.y=1383;
@@ -647,27 +650,59 @@ static void OpeningAndAssignment()
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[2])
         && !GauntletPermitsPull(&w.puller,&w.protectors[2]), "opening stage cannot admit third pair");
     w.walkers[0].alive=false;
-    Expect(GauntletStage(&w.collector)==1, "one opening walker death cannot open third pair");
+    Expect(GauntletStage(&w.collector)==1, "first windwalker death opens wave two, not the uphill stage");
+    Expect(GauntletPermitsPull(&w.puller,&w.walkers[1])
+        && GauntletPermitsPull(&w.puller,&w.protectors[1])
+        && GauntletPermitsPull(&w.collector,&w.walkers[1])
+        && !GauntletPermitsPull(&w.puller,&w.walkers[2]),
+        "first windwalker kill admits only the second wave for both advancing tanks");
+    w.walkers[1].combat=w.protectors[1].combat=false;
+    Expect(w.Slot(&w.collector,225,1380,45.38220f)
+        && w.Slot(&w.puller,225,1380,45.38220f),
+        "both tanks walk to the original near-side wave-two point after the first kill");
+    w.collector.y=1390;
+    Expect(w.Slot(&w.puller,w.collector.x,w.collector.y+4,w.collector.z),
+        "second tank follows the advancing collector before the wall");
+    partypos::Slot walking;
+    for (Player* member : {&w.ranged,&w.healer})
+        Expect(GauntletSlot(member,walking) && walking.x==w.collector.x
+            && walking.y==w.collector.y+4 && walking.z==w.collector.z,
+            "support walks four yards behind the collector instead of taking final uphill slots early");
+    w.ranged.role=partypos::ROLE_MELEE;
+    Expect(GauntletSlot(&w.ranged,walking) && walking.y==w.collector.y+4,
+        "melee joins the same whole-raid walking approach");
+    w.ranged.role=partypos::ROLE_RANGED;
+    w.collector.y=1383;
+    w.protectors[1].combat=true;
+    Expect(w.Slot(&w.collector,225,1380,45.38220f),
+        "second-wave engagement cannot skip the second windwalker kill gate");
     w.walkers[0].alive=true; w.walkers[1].alive=false;
     Expect(GauntletStage(&w.puller)==1, "other opening walker death alone cannot open third pair");
     for (unsigned mask = 0; mask < 16; ++mask)
     {
         w.walkers[0].alive = !(mask & 1); w.protectors[0].alive = !(mask & 2);
         w.walkers[1].alive = !(mask & 4); w.protectors[1].alive = !(mask & 8);
-        Expect(GauntletStage(&w.collector) == (mask == 15 ? 2u : 1u),
-            "all four opening kills, including both protectors, are required");
-        if (mask != 15)
+        bool const uphill = (mask & 5) == 5;
+        bool const advance = (mask & 1) != 0;
+        Expect(GauntletStage(&w.collector) == (uphill ? 2u : 1u),
+            "only the two windwalker deaths control uphill progression");
+        if (!uphill)
             for (Player* member : {&w.collector, &w.puller, &w.ranged, &w.healer})
             {
                 partypos::Slot pending;
-                Expect(!GauntletRunIn(member) && !GauntletTankAdvance(member)
-                    && !GauntletPositionActive(member) && !GauntletSlot(member, pending),
-                    "every opening role waits without an uphill mechanic slot");
+                bool const tank = member == &w.collector || member == &w.puller;
+                Expect(GauntletAdvanceReady(member) == advance
+                    && GauntletRunIn(member) == (advance && !tank)
+                    && GauntletTankAdvance(member) == (advance && tank)
+                    && GauntletPositionActive(member) == advance
+                    && GauntletSlot(member, pending) == advance,
+                    "the first windwalker kill releases every raid role, independently of protectors");
             }
     }
+    w.protectors[0].alive=w.protectors[1].alive=true;
     w.FirstTwoDead();
     Expect(GauntletStage(&w.collector)==2 && w.Slot(&w.collector,236.619034f,1383.934814f,45.590046f),
-        "both complete opening pairs dead move collector to fixed T");
+        "both opening windwalkers dead move collector to fixed T");
     Expect(GauntletDamagePriority(&w.ranged,&w.walkers[2])==5
         && GauntletDamageOrder(&w.ranged,&w.walkers[2])==3
         && GauntletDamageOrder(&w.ranged,&w.walkers[3])==0,
@@ -1078,14 +1113,19 @@ static void HumanLeaderFollowAndRelease()
     Expect(GauntletStage(&w.collector)==1 && !GauntletTankAdvance(&w.collector)
         && !GauntletSlot(&w.collector,slot) && !GauntletSlot(&w.ranged,slot),
         "engaging all opening actors cannot trigger human-follow or uphill movement");
+    w.walkers[0].alive=false;
+    w.protectors[0].combat=w.protectors[1].combat=false;
+    Expect(GauntletStage(&w.ranged)==1 && GauntletPositionActive(&w.ranged)
+        && GauntletSlot(&w.ranged,slot) && GauntletTankAdvance(&w.collector),
+        "human-led tanks and support advance together after the first windwalker kill");
     w.FirstTwoDead();
-    w.map.loaded.erase(w.protectors[1].guid);
-    Expect(GauntletStage(&w.collector)==1 && !GauntletSlot(&w.collector,slot),
-        "unloaded opening protector without a death marker still prevents advance");
-    w.map.loaded[w.protectors[1].guid]=&w.protectors[1];
+    w.map.loaded.erase(w.walkers[1].guid);
+    Expect(GauntletStage(&w.collector)==1 && w.Slot(&w.collector,225,1380,45.38220f),
+        "unknown second windwalker keeps the walking approach, not the final uphill stage");
+    w.map.loaded[w.walkers[1].guid]=&w.walkers[1];
     Expect(GauntletStage(&w.collector)==2 && GauntletTankAdvance(&w.collector)
         && w.Slot(&w.collector,236.619034f,1383.934814f,45.590046f),
-        "all four confirmed opening deaths release human-led tank to walk uphill");
+        "two confirmed windwalker deaths release human-led tank despite live protectors");
     Expect(GauntletSlot(&w.ranged,slot) && GauntletRangedPosition(&w.ranged),
         "support starts the walking route after the same kill gate");
 }

@@ -161,10 +161,9 @@ namespace ai::akilzon
         if (!collector || (!GauntletHumanLeader(bot) && (!collector->GetPlayerbotAI()
             || !collector->GetPlayerbotAI()->HasStrategy("dungeon route", ::BotState::BOT_STATE_COMBAT))))
         { progress = {}; return 0; }
-        // Clear both complete opening pairs in place before any uphill move.
-        for (size_t i = 0; i < 2; ++i)
-            if (!GauntletSpawnDead(bot, GauntletWalkers[i]) || !GauntletSpawnDead(bot, GauntletProtectors[i]))
-                return 1;
+        // Opening progression follows windwalker deaths, not protector cleanup.
+        if (!GauntletSpawnDead(bot, GauntletWalkers[0]) || !GauntletSpawnDead(bot, GauntletWalkers[1]))
+            return 1;
         if (!GauntletSpawnDead(bot, GauntletWalkers[2]))
         { return 2; }
         if (!progress.captured)
@@ -248,9 +247,15 @@ namespace ai::akilzon
         return false;
     }
 
+    inline bool GauntletAdvanceReady(Player* bot)
+    {
+        // The first windwalker kill releases the whole raid's walking approach.
+        return GauntletStage(bot) && GauntletSpawnDead(bot, GauntletWalkers[0]);
+    }
+
     inline bool GauntletTankAdvance(Player* bot)
     {
-        return bot && PlayerbotAI::IsTank(bot) && GauntletStage(bot) >= 2 && !GauntletFollowLeader(bot)
+        return bot && PlayerbotAI::IsTank(bot) && GauntletAdvanceReady(bot)
             && !GauntletSpawnDead(bot, GauntletTempest);
     }
 
@@ -264,7 +269,7 @@ namespace ai::akilzon
 
     inline bool GauntletRunIn(Player* bot)
     {
-        if (GauntletStage(bot) < 2 || PlayerbotAI::IsTank(bot)) return false;
+        if (!GauntletAdvanceReady(bot) || PlayerbotAI::IsTank(bot)) return false;
         auto& entered = GauntletMemory(bot).entered;
         if (bot->GetDistance(223.0f, 1357.0f, 49.19143f, DIST_CALC_NONE) <= 9.0f)
             entered.insert(bot->GetGUIDLow());
@@ -318,8 +323,9 @@ namespace ai::akilzon
         if (!GauntletTankAdvance(bot) || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
         uint32 const stage = GauntletStage(bot);
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
+        if (stage == 1) return guid == GauntletWalkers[1] || guid == GauntletProtectors[1];
         if (guid == GauntletTempest) return stage >= 4 && GauntletFourthDelivered(bot);
-        size_t const pairs = stage == 1 ? 2 : stage < 4 ? 3 : 4;
+        size_t const pairs = stage < 4 ? 3 : 4;
         for (size_t i = 0; i < pairs; ++i)
             if (guid == GauntletWalkers[i] || guid == GauntletProtectors[i]) return true;
         return false;
@@ -341,6 +347,15 @@ namespace ai::akilzon
             return (walker && walker->IsAlive() && walker->IsInCombat())
                 || (protector && protector->IsAlive() && protector->IsInCombat());
         };
+        if (stage == 1)
+        {
+            // Walk the raid into wave two. Keep the original near-side point
+            // until its windwalker dies, rather than sending one tank ahead.
+            out.x = 225.0f; out.y = 1380.0f; out.z = 45.38220f;
+            Player* lead = GauntletTank(bot);
+            if (!collector && lead->GetPositionY() > 1383.0f)
+            { out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 4.0f; out.z = lead->GetPositionZ(); }
+        }
         if (!collector && stage == 2 && !pulled(2))
         { guid = GauntletWalkers[2]; phase = 1; }
         if (!collector && stage >= 4)
@@ -472,7 +487,7 @@ namespace ai::akilzon
 
     inline bool GauntletRangedPosition(Player* bot)
     {
-        if (GauntletStage(bot) < 2) return false;
+        if (!GauntletAdvanceReady(bot)) return false;
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
             || role == partypos::ROLE_HEALER || GauntletRunIn(bot);
@@ -480,8 +495,8 @@ namespace ai::akilzon
 
     inline bool GauntletPositionActive(Player* bot)
     {
-        if (GauntletStage(bot) < 2) return false;
         if (GauntletTankAdvance(bot)) return true;
+        if (!GauntletAdvanceReady(bot)) return false;
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
         if (!tank) return false;
@@ -590,8 +605,19 @@ namespace ai::akilzon
     // effect instead of starting an independent radial flee controller.
     inline bool GauntletSlot(Player* bot, partypos::Slot& out)
     {
-        if (GauntletStage(bot) < 2) return false;
         if (GauntletAdvanceSlot(bot, out)) return GauntletRouteAllowed(bot, out);
+        if (!GauntletAdvanceReady(bot)) return false;
+        if (GauntletStage(bot) == 1)
+        {
+            Player* lead = GauntletTank(bot);
+            if (!lead) return false;
+            // Walk together through wave two; fixed support slots start after
+            // its windwalker dies, not while the collector is still advancing.
+            out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, lead);
+            out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 4.0f; out.z = lead->GetPositionZ();
+            return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)
+                && GauntletRouteAllowed(bot, out);
+        }
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
         if (!tank) return false;
