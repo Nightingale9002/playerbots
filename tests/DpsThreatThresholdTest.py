@@ -40,11 +40,12 @@ struct BotConfig {
     }
 }sPlayerbotAIConfig;
 struct Unit {
-    bool elite=false,boss=false,immune=false;
+    bool elite=false,boss=false,immune=false,worldBoss=false;
     uint32 GetTypeId()const{return TYPEID_UNIT;}
     uint32 GetMapId()const{return 1;}
     uint32 GetGUIDLow()const{return boss?2:1;}
     bool IsElite()const{return elite;}
+    bool IsWorldBoss()const{return worldBoss;}
 };
 using Creature=Unit;
 namespace dungeonroute {
@@ -60,17 +61,24 @@ int main(){
     int checks=0,failures=0;
     auto check=[&](bool valid,char const* label){++checks;if(!valid){++failures;std::cout<<"FAIL "<<label<<"\n";}};
     sPlayerbotAIConfig.Initialize();
-    check(sPlayerbotAIConfig.waitForAttackThreatLead==1500,"elite config default");
+    check(sPlayerbotAIConfig.waitForAttackThreatLead==1500,"global config default");
     check(sPlayerbotAIConfig.waitForAttackThreatLeadBoss==1500,"boss config default");
     check(sPlayerbotAIConfig.waitForAttackThreatLeadImmune==3000,"taunt-immune config default");
-    Unit normal,elite,boss,immune;
+    Unit normal,elite,boss,immune,unlistedBoss;
     elite.elite=true;boss.elite=true;boss.boss=true;immune=boss;immune.immune=true;
-    check(lead(&normal)==500,"normal mob retains 500 cap");
-    check(lead(&elite)==1500,"elite uses 1500");
+    unlistedBoss.elite=true;unlistedBoss.worldBoss=true;
+    check(lead(&normal)==200,"normal mob uses 200 cap");
+    check(lead(&elite)==500,"elite trash uses 500 cap");
     check(lead(&boss)==1500,"regular boss uses 1500");
     check(lead(&immune)==3000,"taunt-immune boss uses 3000");
+    check(lead(&unlistedBoss)==1500,"world boss outside route retains 1500");
     check(lead(&normal,true)==1500,"explicit creature rule retains uncapped lead selection");
-    for(Unit* target:{&normal,&elite,&boss,&immune})for(float pct:{100.0f,120.0f}){
+    check(lead(&elite,true)==1500,"explicit elite rule retains uncapped lead selection");
+    sPlayerbotAIConfig.waitForAttackThreatLead=100;
+    check(lead(&normal)==100&&lead(&elite)==100,"trash caps preserve smaller configured lead");
+    check(lead(&boss)==1500&&lead(&immune)==3000,"trash tuning preserves separate boss and immune config");
+    sPlayerbotAIConfig.Initialize();
+    for(Unit* target:{&normal,&elite,&boss,&immune,&unlistedBoss})for(float pct:{100.0f,120.0f}){
         float const required=lead(target);
         check(TankThreatHolds(true,required-1,0,pct,required),"below opening boundary holds");
         check(TankThreatHolds(true,required,0,pct,required),"equal opening boundary holds");
@@ -78,7 +86,7 @@ int main(){
         check(TankThreatHolds(true,1000+required,1000,pct,required),"continuous output maintains absolute lead");
         check(!TankThreatHolds(true,1001+required,1000,pct,required),"continuous output resumes above required lead");
     }
-    check(TankThreatHolds(true,1000,0,100,lead(&elite)),"tank carry lead 1000 does not release elite DPS");
+    check(!TankThreatHolds(true,1000,0,100,lead(&elite)),"tank carry lead 1000 now releases elite DPS");
     check(TankThreatHolds(true,20000,17000,120,lead(&elite)),"ranged percent ceiling remains stricter when applicable");
     check(!TankThreatHolds(true,20000,17000,100,lead(&elite)),"melee percent remains unchanged");
     std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;

@@ -982,7 +982,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
         uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
         float const pct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
-        // [2026-11-26] Normal mobs retain the 500 cap; elites/bosses use 1500, taunt-immune 3000.
+        // [2026-12-02] Trash lead caps: ordinary 200, elite 500. Bosses and
+        // taunt-immune or explicitly configured targets retain their configured lead.
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
         if (target->GetTypeId() == TYPEID_UNIT)
         {
@@ -991,9 +992,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
             if (dungeonroute::IsImmuneToTaunt(tc))
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
-            else if (!hasThreatRule && !tc->IsElite()
+            else if (!hasThreatRule && !tc->IsWorldBoss()
                 && !dungeonroute::IsRouteBoss(target->GetMapId(), tc->GetGUIDLow()))
-                absLead = std::min(absLead, 500u);
+                absLead = std::min(absLead, tc->IsElite() ? 500u : 200u);
         }
 
         // Ranged: self*1.2 < tank; melee: self < tank.

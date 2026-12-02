@@ -173,8 +173,9 @@ struct Unit {
     Player* GetSpellModOwner();float ApplyTotalThreatModifier(float,SpellSchoolMask);
 };
 struct Creature:Unit {
-    bool elite=false,routeBoss=false,immune=false;
+    bool elite=false,routeBoss=false,immune=false,worldBoss=false;
     bool IsElite()const{return elite;}
+    bool IsWorldBoss()const{return worldBoss;}
 };
 struct PlayerSpell{unsigned state=0;bool disabled=false;};
 using PlayerSpellMap=std::unordered_map<uint32,PlayerSpell>;
@@ -291,6 +292,12 @@ struct AttackAction {
     static float DamageThreat(Player*,Unit*,SpellEntry const*,float,bool critical=false);
 };
 }
+// This generic budget suite has no encounter-assigned tank owner.
+namespace encountergroup {
+bool HasAssignedOwner(Player*,Unit*){return false;}
+bool IsOwner(Player*,Unit*){return false;}
+Player* Owner(Player*,Unit*){return nullptr;}
+}
 namespace encountertactics {
 // ACTUAL_ENCOUNTER_IGNORE_THREAT
 }
@@ -327,6 +334,52 @@ using namespace ai;
 int main(){
     int checks=0,failed=0;
     auto check=[&](bool result,char const* name){++checks;if(!result){++failed;std::cout<<"FAIL "<<name<<"\n";}};
+    {
+        Player openerBot,openerTank;Creature mob;PlayerbotAI openerAi;
+        openerTank.tankRole=true;GroupReference tankRef{&openerTank,nullptr};Group group{&tankRef};
+        openerBot.group=&group;mob.health=100000;worldMap=Map();
+        auto const originalConfig=sPlayerbotAIConfig;
+        auto holds=[&]{return AttackAction::WaitingForTankThreat(&openerAi,&openerBot,&mob);};
+        for(bool elite:{false,true}){
+            mob.elite=elite;uint32 const lead=elite?500u:200u;
+            mob.manager.mine=0;mob.tank=0;
+            check(holds(),"trash opening still waits for positive tank threat");
+            mob.tank=float(lead);check(holds(),"trash opening equality retains hold");
+            mob.tank=float(lead+1);check(!holds(),elite?"elite opens above 500":"ordinary opens above 200");
+            mob.manager.mine=100;mob.tank=float(100+lead);
+            check(holds(),"trash fixed lead equality retains hold after damage");
+            mob.tank=float(101+lead);check(!holds(),"trash fixed lead releases immediately above boundary");
+            mob.manager.mine=10000;mob.tank=12000;
+            check(holds(),"ranged percentage equality still holds with lower trash lead");
+            mob.tank=12001;check(!holds(),"ranged percentage releases above boundary");
+            openerBot.melee=true;mob.tank=float(10000+lead);
+            check(holds(),"melee fixed lead equality still holds");
+            mob.tank=float(10001+lead);check(!holds(),"melee uses the same lower trash lead");
+            openerBot.melee=false;mob.manager.mine=0;
+            sPlayerbotAIConfig.waitForAttackThreatLead=100;mob.tank=100;
+            check(holds(),"smaller configured opening lead retains equality hold");
+            mob.tank=101;check(!holds(),"trash cap never raises a smaller configured lead");
+            sPlayerbotAIConfig=originalConfig;
+            creaturecombat::ruleEnabled=true;mob.tank=1500;
+            check(holds(),"explicit threat rule retains configured 1500 lead");
+            mob.tank=1501;check(!holds(),"explicit threat rule releases above configured lead");
+            creaturecombat::ruleEnabled=false;
+            mob.immune=true;mob.tank=3000;
+            check(holds(),"taunt immune trash retains configured 3000 lead");
+            mob.tank=3001;check(!holds(),"taunt immune trash releases above configured lead");
+            mob.immune=false;
+        }
+        mob.elite=true;mob.worldBoss=true;mob.tank=1500;
+        check(holds(),"unlisted world boss retains original 1500 lead");
+        mob.tank=1501;check(!holds(),"world boss releases above original lead");
+        mob.worldBoss=false;dungeonroute::routeBoss=true;mob.tank=1500;
+        check(holds(),"route boss retains configured 1500 lead");
+        mob.tank=1501;check(!holds(),"route boss releases above configured lead");
+        mob.immune=true;mob.tank=3000;
+        check(holds(),"taunt immune boss retains 3000 precedence");
+        mob.tank=3001;check(!holds(),"taunt immune boss releases above configured lead");
+        dungeonroute::routeBoss=false;sPlayerbotAIConfig=originalConfig;
+    }
     Player bot;Creature target;PlayerbotAI ai;
     target.tank=1100;target.manager.mine=1000;
     auto allowed=[&]{return AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target);};
@@ -453,9 +506,9 @@ int main(){
     target.tank=2501;spells[400].EffectBasePoints[0]=1999;spells[400].EffectBaseDice[0]=1;
     check(wait(400),"passing current elite lead still holds projected cast over ceiling");
     check(AttackAction::AreaDamageThreat(&bot,&target,&spells[400])==1500,"full direct max-roll crit uses spell threat multiplier");
-    target.tank=4001;check(!wait(400),"elite releases when full cast stays under percent and absolute lead");
-    target.tank=4000;check(wait(400),"elite projected equality holds");
-    target.tank=NAN;check(wait(400),"invalid elite tank threat cannot pass projected gate");target.tank=4000;
+    target.tank=3001;check(!wait(400),"elite releases when full cast stays under percent and absolute lead");
+    target.tank=3000;check(wait(400),"elite projected equality holds");
+    target.tank=NAN;check(wait(400),"invalid elite tank threat cannot pass projected gate");target.tank=3000;
     spells[400].Effect[0]=SPELL_EFFECT_WEAPON_DAMAGE;
     check(std::isnan(AttackAction::AreaDamageThreat(&bot,&target,&spells[400]))&&wait(400),
         "unmodeled weapon area damage holds elite without inventing a budget");
@@ -470,7 +523,7 @@ int main(){
     bot.pctAuras.push_back(&finiteAura);bot.m_spellMods[SPELLMOD_THREAT].push_back(&modifier);
     target.tank=10000;
     check(wait(400)&&modifier.charges==2&&bot.removedCharges==0,"finite threat reduction cannot underprice elite full-cast budget or consume charges");
-    bot.pctAuras.clear();bot.m_spellMods[SPELLMOD_THREAT].clear();target.tank=4000;
+    bot.pctAuras.clear();bot.m_spellMods[SPELLMOD_THREAT].clear();target.tank=3000;
     target.ignoresThreat=true;target.noThreatWait=true;target.level=1;
     check(wait(400),"DB ignore threat no-wait and grey elite cannot bypass AOE safety");
     target.ordered=true;target.inCombat=false;
@@ -657,7 +710,7 @@ int main(){
     // Height changes represent flight/landed inputs, not a live encounter. The
     // Player aura holders stay empty: P2 admission cannot require a gravity aura.
     Player kaelBot,kaelTank;PlayerbotAI kaelAI;Creature kael;
-    kael.map=kaelBot.map=kaelTank.map=585;kael.entry=24664;kael.elite=true;
+    kael.map=kaelBot.map=kaelTank.map=585;kael.entry=24664;kael.elite=true;kael.worldBoss=true;
     kael.maxHealth=100000;kael.health=100000;kaelTank.tankRole=true;
     GroupReference kaelTankRef{&kaelTank,nullptr};Group kaelGroup{&kaelTankRef};
     kaelBot.group=&kaelGroup;
@@ -732,7 +785,7 @@ int main(){
     check(!kaelthas::PhaseTwo(&kaelImpostor)&&!encountertactics::IgnoresThreat(&kaelImpostor),
         "player carrying Kael map and entry values cannot receive P2 exemption");
     Creature zuljin;zuljin.entry=23863;zuljin.map=kaelBot.map=kaelTank.map=568;
-    zuljin.health=990327;zuljin.maxHealth=1707300;zuljin.elite=true;
+    zuljin.health=990327;zuljin.maxHealth=1707300;zuljin.elite=true;zuljin.worldBoss=true;
     sPlayerbotAIConfig.waitForAttackThreatLead=3000;
     zuljin.tank=1435.5f;zuljin.manager.mine=0;
     SpellEntry eagleForm;eagleForm.Id=42606;
