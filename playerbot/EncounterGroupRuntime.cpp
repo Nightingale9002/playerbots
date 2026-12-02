@@ -1,8 +1,17 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterGroupPlan.h"
+#include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterSpreadRules.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/AiFactory.h"
+#include "playerbot/BotSpecialization.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
+#include "Chat/Chat.h"
+#include <iomanip>
+#include <sstream>
 #include "Groups/Group.h"
 #include "Maps/Map.h"
 #include "Combat/ThreatManager.h"
@@ -24,12 +33,158 @@ namespace ai::encountergroup
         };
         std::mutex mutex;
         std::map<Key,Runtime> states;
+        struct ReadyState
+        {
+            ReadyDuties duties;
+            std::vector<ReadyMember> roster;
+            std::map<uint32,ObjectGuid> actors;
+            std::uint64_t generation=0;
+            uint32 checked=0;
+            bool started=false,stale=false,notified=false;
+            bool ten=false;
+        };
+        std::map<Key,ReadyState> readyStates;
+        std::uint64_t readyGeneration=0;
 
         Key Scope(Player* bot) { return {bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId()}; }
         bool Eligible(Player* bot)
         {
             return bot && bot->IsInWorld() && bot->GetMap() && bot->GetGroup()
-                && bot->GetPlayerbotAI() && !bot->isRealPlayer() && !bot->IsBeingTeleported();
+                && !bot->IsBeingTeleported();
+        }
+        bool Human(Player* player)
+        { return !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer(); }
+        spread::GroupMember DescribeGroupMember(Player* player)
+        {
+            bool const human=Human(player);
+            unsigned const roles=human?unsigned(AiFactory::GetPlayerRoles(player)):0u;
+            return {player->GetGUIDLow(),player->getClass(),
+                human?bool(roles&BOT_ROLE_HEALER):PlayerbotAI::IsHeal(player),
+                human?bool(roles&BOT_ROLE_TANK):PlayerbotAI::IsTank(player)};
+        }
+        ReadyMember DescribeReadyMember(Player* player)
+        {
+            ReadyMember out;
+            out.human=Human(player);
+            out.member=DescribeGroupMember(player);
+            out.subgroup=player->GetGroup()->GetMemberGroup(player->GetObjectGuid());
+            auto const tabs=AiFactory::GetPlayerSpecTabs(player);
+            for(unsigned i=0;i<3;++i)out.talents[i]=tabs.at(i);
+            if(player->HasSpell(34477))out.abilities|=ReadyMisdirection;
+            if(player->HasSpell(30449))out.abilities|=ReadySpellsteal;
+            auto spec=out.human?playerbot::PlayerSpecialization(player):playerbot::GearSpecialization(player);
+            if(spec)out.specialization=spec->key;
+            return out;
+        }
+        std::vector<ReadyMember> ReadyRoster(Player* scope)
+        {
+            std::vector<ReadyMember> result;
+            for(auto const& slot:scope->GetGroup()->GetMemberSlots())
+            {
+                Player* player=scope->GetMap()->GetPlayer(slot.guid);
+                if(!Eligible(player) || player->GetGroup()!=scope->GetGroup() || !player->GetSession()
+                    || !player->IsInMap(scope))return {};
+                result.push_back(DescribeReadyMember(player));
+            }
+            std::sort(result.begin(),result.end(),[](auto const& a,auto const& b){return a.member.guid<b.member.guid;});
+            return result;
+        }
+        void RaidSay(Player* scope,std::string const& text)
+        {
+            Player* speaker=scope;
+            for(GroupReference* ref=scope->GetGroup()->GetFirstMember();ref;ref=ref->next())
+                if(Player* p=ref->getSource();Eligible(p) && p->IsInMap(scope) && !Human(p)
+                    && (speaker==scope || p->GetGUIDLow()<speaker->GetGUIDLow()))speaker=p;
+            WorldPacket packet;
+            ChatHandler::BuildChatPacket(packet,CHAT_MSG_RAID,text.c_str(),LANG_UNIVERSAL,CHAT_TAG_NONE,
+                speaker->GetObjectGuid(),speaker->GetName());
+            scope->GetGroup()->BroadcastPacket(packet,true);
+        }
+        std::string MemberName(Player* scope,unsigned guid)
+        {
+            Player* p=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+            return p?std::string(p->GetName())+(Human(p)?"（真人）":"（bot）"):std::to_string(guid);
+        }
+        std::string ActorName(Player* scope,std::map<uint32,ObjectGuid> const& actors,uint32 entry)
+        {
+            auto const it=actors.find(entry);
+            Creature* actor=it==actors.end()?nullptr:scope->GetMap()->GetCreature(it->second);
+            return actor?actor->GetName():std::to_string(entry);
+        }
+        void PublishReady(Player* scope,ReadyState const& state)
+        {
+            auto const& plan=state.duties.plan;
+            std::string const encounter=state.ten?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
+            RaidSay(scope,"就位确认："+encounter+"职责已锁定，第"+std::to_string(state.generation)
+                +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
+            std::set<unsigned> tanks;
+            for(auto const& owner:plan.owners)
+            {
+                auto const shared=plan.coOwners.find(owner.first);
+                auto holders=shared==plan.coOwners.end()?std::set<unsigned>{owner.second}:shared->second;
+                for(unsigned guid:holders)
+                {tanks.insert(guid);RaidSay(scope,MemberName(scope,guid)+"：坦克，负责"+ActorName(scope,state.actors,owner.first)+"。");}
+            }
+            for(auto const& m:state.roster)
+                if(m.member.tank && tanks.insert(m.member.guid).second)
+                    RaidSay(scope,MemberName(scope,m.member.guid)+"：副坦，按Boss机制接怪并协助主坦。");
+            for(unsigned healer:plan.healers)
+            {
+                std::set<unsigned> patients;
+                if(state.ten)patients=tanks;
+                for(uint32 entry:plan.specs[plan.membership.at(healer)].targets)
+                {
+                    patients.insert(plan.owners.at(entry));
+                    auto const co=plan.coOwners.find(entry);
+                    if(co!=plan.coOwners.end())patients.insert(co->second.begin(),co->second.end());
+                }
+                std::string line=MemberName(scope,healer)+"：治疗，主刷";
+                for(unsigned patient:patients)line+=MemberName(scope,patient)+" ";
+                auto const mage=plan.owners.find(18832);
+                if(mage!=plan.owners.end() && patients.count(mage->second))line+="，法师坦时刻满血";
+                RaidSay(scope,line+"。");
+            }
+            for(auto const& md:state.duties.misdirection)
+                RaidSay(scope,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
+                    +"，等法师施法成功后开指定目标并耗尽误导。");
+            for(unsigned g=0;g<plan.specs.size();++g)
+            {
+                std::string const prefix="输出：";
+                std::string line=prefix;
+                std::string targets;
+                for(uint32 entry:plan.specs[g].targets)targets+=(targets.empty()?"":"→")+ActorName(scope,state.actors,entry);
+                for(unsigned guid:plan.assignment.membersPerGroup[g])
+                {
+                    if(plan.healers.count(guid) || tanks.count(guid))continue;
+                    std::string const name=MemberName(scope,guid)+" ";
+                    if(line.size()+name.size()+targets.size()>220 && line!=prefix)
+                    {RaidSay(scope,line+"；目标顺序："+targets+"。");line=prefix;}
+                    line+=name;
+                }
+                if(line!=prefix)RaidSay(scope,line+"；目标顺序："+targets+"。");
+            }
+            if(!state.ten)RaidSay(scope,"坦克取消拯救祝福；近战及猎人宠物禁攻法师和萨满Boss；盲眼先破盾再打断群疗，术士保持语言诅咒。");
+            if(!state.duties.automatic)
+                RaidSay(scope,"本次有真人承担起手施法：请按分工手动开怪，bot沿用锁定职责协作；不自动操控真人。");
+        }
+        void RefreshReady(Player* scope,ReadyState& state)
+        {
+            if(!state.duties.plan.valid || state.stale)return;
+            uint32 const now=WorldTimer::getMSTime();
+            if(!state.started && (!state.checked || WorldTimer::getMSTimeDiff(state.checked,now)>=250))
+            {
+                state.checked=now?now:1;
+                state.stale=!SameReadyRoster(state.roster,ReadyRoster(scope));
+                for(auto const& actor:state.actors)
+                    if(Creature* p=scope->GetMap()->GetCreature(actor.second);!p || !p->IsAlive())state.stale=true;
+            }
+            if(state.ten)
+            {
+                auto const leader=state.actors.find(state.duties.plan.specs.front().encounterEntry);
+                Creature* boss=leader==state.actors.end()?nullptr:scope->GetMap()->GetCreature(leader->second);
+                if(boss && partypos::EngagedByParty(scope,boss))state.started=true;
+                else if(boss && state.started)state.stale=true;
+            }
         }
         Runtime const* Current(Player* bot)
         {
@@ -66,6 +221,179 @@ namespace ai::encountergroup
         }
     }
 
+    void OnReadyCheck(Player* requester)
+    {
+        if(!Eligible(requester) || !Human(requester) || !requester->GetGroup()->IsRaidGroup())return;
+        Group* group=requester->GetGroup();
+        bool const ten=requester->GetMapId()!=565 && group->GetMembersCount()==10;
+        if(!ten && requester->GetMapId()!=565)return;
+        if(!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid()))return;
+        for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
+            if(Player* p=ref->getSource();p && p->IsInCombat())
+            {RaidSay(requester,"战斗中保持本次职责，就位确认不重新分工。");return;}
+        (void)spread::Profiles();
+        ReadyState next;
+        next.ten=ten;
+        next.roster=ReadyRoster(requester);
+        auto const specs=ten?std::vector<spread::EncounterGroupSpec>{}:spread::EncounterGroups(565,18831);
+        Creature* selected=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
+        if(ten)
+        {
+            partypos::EnsureRegisteredBosses();
+            auto isBoss=[&](Unit* target) {return target && target->IsAlive() && target->IsInMap(requester)
+                && partypos::IsBossLike(target);};
+            if(!isBoss(selected))selected=nullptr;
+            // Reuse an explicit pending pull target before considering a unique
+            // nearby boss. Ordinary combat auto-detection remains unchanged.
+            bool ambiguousPending=false;
+            if(!selected)
+            {
+                Creature* pending=nullptr;
+                for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
+                    if(Player* p=ref->getSource();p && p->GetPlayerbotAI())
+                        if(auto* pull=PullStrategy::Get(p->GetPlayerbotAI());pull && pull->IsPullPendingToStart()
+                            && isBoss(pull->GetTarget()) && pull->GetTarget()->GetTypeId()==TYPEID_UNIT)
+                        {
+                            auto* target=static_cast<Creature*>(pull->GetTarget());
+                            if(pending && pending!=target)ambiguousPending=true;
+                            else pending=target;
+                        }
+                if(!ambiguousPending)selected=pending;
+            }
+            if(!selected && !ambiguousPending)
+            {
+                Creature* unique=nullptr;bool ambiguous=false;
+                auto& objects=requester->GetMap()->GetObjectsStore();
+                for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+                    if(Creature* p=it->second;isBoss(p) && requester->IsWithinDistInMap(p,80.0f))
+                    {if(unique)ambiguous=true;else unique=p;}
+                if(!ambiguous)selected=unique;
+            }
+        }
+        std::set<uint32> entries{18831};
+        for(auto const& spec:specs)entries.insert(spec.targets.begin(),spec.targets.end());
+        if(ten){entries.clear();if(selected)entries.insert(selected->GetEntry());}
+        if(!selected || !selected->IsAlive() || !entries.count(selected->GetEntry()))
+            next.duties.error=ten?"无法唯一识别当前Boss，请选中Boss后再次发起就位确认。"
+                :"请选择莫加尔或其助手，再次发起就位确认以锁定职责。";
+        else if(next.roster.size()!=group->GetMembersCount())
+            next.duties.error="全体团员须在线并位于同一副本，才能锁定Boss职责。";
+        else
+        {
+            for(auto const& m:next.roster)
+                if(Player* p=requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,m.member.guid));!p || !p->IsAlive())
+                    next.duties.error="全体团员须存活，才能锁定Boss职责。";
+            if(next.duties.error.empty())
+            {
+                if(ten)
+                {
+                    spread::EncounterGroupSpec spec;
+                    spec.map=requester->GetMapId();spec.encounterEntry=selected->GetEntry();
+                    spec.name="raid";spec.targets={selected->GetEntry()};
+                    next.duties=BuildTenReadyDuties(spec,next.roster);
+                }
+                else next.duties=BuildReadyDuties(specs,next.roster);
+            }
+            auto& objects=requester->GetMap()->GetObjectsStore();
+            for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+                if(Creature* actor=it->second;actor && actor->IsInWorld() && actor->IsAlive()
+                    && !actor->IsInCombat() && actor->IsInMap(requester) && entries.count(actor->GetEntry())
+                    && (!ten || actor==selected))
+                    next.actors.emplace(actor->GetEntry(),actor->GetObjectGuid());
+            if(next.actors.size()!=entries.size())
+            {next.duties.plan.valid=false;next.duties.error="Boss或助手不齐，不能锁定本次职责。";}
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            next.generation=++readyGeneration;
+            readyStates[Scope(requester)]=next;
+            states.erase(Scope(requester));
+        }
+        // The next preparation must use the newly advertised tank and role set.
+        // Never acquire the spread lock while holding the ready-state lock.
+        spread::ResetPlan(requester);
+        if(!next.duties.error.empty())RaidSay(requester,"职责未锁定："+next.duties.error);
+        else PublishReady(requester,next);
+    }
+
+    bool ReadyPlan(Player* scope,Plan& plan,std::map<unsigned,unsigned>* misdirection,
+        bool* automatic,std::uint64_t* generation,bool notify)
+    {
+        if(!Eligible(scope))return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto const found=readyStates.find(Scope(scope));
+        if(found==readyStates.end() && !notify)return false;
+        ReadyState& state=readyStates[Scope(scope)];
+        RefreshReady(scope,state);
+        if(!state.duties.plan.valid || state.stale)
+        {
+            if(notify && !state.notified)
+            {
+                state.notified=true;
+                RaidSay(scope,state.stale?"阵容或Boss已变化，旧职责已失效；请重新发起就位确认。"
+                    :"请由团长选中当前Boss，发起就位确认以锁定并发布职责。");
+            }
+            return false;
+        }
+        plan=state.duties.plan;
+        if(misdirection)*misdirection=state.duties.misdirection;
+        if(automatic)*automatic=state.duties.automatic;
+        if(generation)*generation=state.generation;
+        return true;
+    }
+
+    bool ReadyRole(Player* member,Unit* boss,bool& tank,bool& healer,int& talentTab)
+    {
+        if(!Eligible(member) || !boss || !boss->IsInMap(member))return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto const found=readyStates.find(Scope(member));
+        if(found==readyStates.end() || !found->second.ten)return false;
+        ReadyState& state=found->second;
+        auto const actor=state.actors.find(boss->GetEntry());
+        if(actor==state.actors.end() || actor->second!=boss->GetObjectGuid())return false;
+        RefreshReady(member,state);
+        if(state.stale || !state.duties.plan.valid)return false;
+        for(auto const& m:state.roster)if(m.member.guid==member->GetGUIDLow())
+        {
+            tank=m.member.tank;healer=m.member.healer;
+            talentTab=int(std::distance(m.talents.begin(),std::max_element(m.talents.begin(),m.talents.end())));
+            return true;
+        }
+        return false;
+    }
+    bool ReadyPullAllowed(Player* scope,Unit* boss)
+    {
+        if(!Eligible(scope) || !boss)return true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto const it=readyStates.find(Scope(scope));
+            if(it==readyStates.end() || !it->second.ten)return true;
+            auto const actor=it->second.actors.find(boss->GetEntry());
+            if(it->second.duties.plan.valid && (actor==it->second.actors.end()
+                || actor->second!=boss->GetObjectGuid()))return true;
+        }
+        Plan plan;
+        return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true);
+    }
+    bool ReadyForCheck(Player* member)
+    {
+        if(!Eligible(member))return true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(readyStates.find(Scope(member))==readyStates.end())return true;
+        }
+        Plan plan;
+        return ReadyPlan(member,plan);
+    }
+    void AnnouncePreparationPoint(Player* scope,Player* member,float x,float y,float z)
+    {
+        if(!Eligible(scope) || !member || !Human(member))return;
+        std::ostringstream line;
+        line<<MemberName(scope,member->GetGUIDLow())<<"：请手动预站位到副本坐标 "
+            <<std::fixed<<std::setprecision(1)<<x<<", "<<y<<", "<<z<<"；到位后由团长继续开怪。";
+        RaidSay(scope,line.str());
+    }
+
     void Update(Player* bot)
     {
         if(!Eligible(bot))return;
@@ -74,6 +402,8 @@ namespace ai::encountergroup
         auto const configured=spread::EncounterGroupSnapshot();
         bool configuredMap=false;
         for(auto const& item:configured)if(item.first.first==bot->GetMapId())configuredMap=true;
+        Plan ready;
+        bool const hasReady=bot->GetMapId()==565 && ReadyPlan(bot,ready);
         std::lock_guard<std::mutex> lock(mutex);
         Key const key=Scope(bot);
         if(!configuredMap){states.erase(key);return;}
@@ -87,7 +417,7 @@ namespace ai::encountergroup
         {
             Player* member=ref->getSource();
             if(Eligible(member) && member->IsInMap(bot))
-                roster.push_back({member->GetGUIDLow(),member->getClass(),PlayerbotAI::IsHeal(member),PlayerbotAI::IsTank(member)});
+                roster.push_back(DescribeGroupMember(member));
         }
         std::sort(roster.begin(),roster.end(),[](auto const& a,auto const& b){return a.guid<b.guid;});
 
@@ -123,12 +453,17 @@ namespace ai::encountergroup
             if(state.plan.valid)
                 for(auto const& actor:state.actors)
                     if(!state.plan.dead.count(actor.first) && !bot->GetMap()->GetCreature(actor.second))return;
-            if(state.plan.valid)sLog.outString("[ENCOUNTER-GROUP-END] map=%u instance=%u raid=%u",bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId());
+            if(state.plan.valid)
+            {
+                sLog.outString("[ENCOUNTER-GROUP-END] map=%u instance=%u raid=%u",bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId());
+                auto locked=readyStates.find(key);
+                if(locked!=readyStates.end() && locked->second.started)locked->second.stale=true;
+            }
             state=Runtime{};state.checked=now?now:1;return;
         }
         if(!state.plan.valid)
         {
-            Plan next=Build(specs,roster);
+            Plan next=bot->GetMapId()==565?(hasReady?ready:Plan{}):Build(specs,roster);
             bool allActors=bool(leader);
             for(auto const& spec:specs)for(uint32 entry:spec.targets)allActors=allActors && actors.count(entry);
             if(!next.valid || !allActors)
@@ -140,6 +475,8 @@ namespace ai::encountergroup
                 state.rejected=reason;return;
             }
             state.plan=std::move(next);state.actors=actors;state.leader=leader;state.rejected.clear();
+            if(bot->GetMapId()==565)
+            {readyStates[key].started=true;specs=state.plan.specs;}
             for(unsigned g=0;g<specs.size();++g)
             {
                 std::string members;
@@ -149,7 +486,8 @@ namespace ai::encountergroup
             }
         }
         // Replaced spawns cannot inherit a pull. Missing actors are never deaths.
-        if(leader && leader!=state.leader){state=Runtime{};return;}
+        if(leader && leader!=state.leader)
+        {if(bot->GetMapId()==565)readyStates[key].stale=true;state=Runtime{};return;}
         for(auto const& actor:state.actors)
             if(Creature* unit=bot->GetMap()->GetCreature(actor.second))
                 if(!unit->IsAlive() && state.plan.dead.insert(actor.first).second)
@@ -221,17 +559,13 @@ namespace ai::encountergroup
     }
     Player* PlannedOwner(Player* bot, uint32 entry)
     {
-        if (!Eligible(bot) || bot->GetMapId() != 565) return nullptr;
+        if (!Eligible(bot)) return nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (Runtime const* state = Current(bot)) return ResolveOwner(bot, *state, entry);
         }
-        auto const specs = spread::EncounterGroups(565, 18831);
-        std::vector<spread::GroupMember> roster;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); Eligible(member) && member->IsInMap(bot))
-                roster.push_back({member->GetGUIDLow(), member->getClass(), PlayerbotAI::IsHeal(member), PlayerbotAI::IsTank(member)});
-        Plan const plan = Build(specs, roster);
+        Plan plan;
+        if(!ReadyPlan(bot,plan))return nullptr;
         auto const owner = plan.owners.find(entry);
         return plan.valid && owner != plan.owners.end()
             ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, owner->second)) : nullptr;
@@ -248,11 +582,7 @@ namespace ai::encountergroup
         }
         if(!plan.valid)
         {
-            std::vector<spread::GroupMember> roster;
-            for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-                if(Player* member=ref->getSource();Eligible(member) && member->IsInMap(bot))
-                    roster.push_back({member->GetGUIDLow(),member->getClass(),PlayerbotAI::IsHeal(member),PlayerbotAI::IsTank(member)});
-            plan=Build(spread::EncounterGroups(565,18831),roster);
+            if(!ReadyPlan(bot,plan))return false;
         }
         if(!plan.valid)return false;
         for(auto const& owner:plan.owners)if(owner.second==patient->GetGUIDLow())return true;

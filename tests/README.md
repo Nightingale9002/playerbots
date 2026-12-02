@@ -192,3 +192,12 @@ python3 tests/PushOpeningTest.py
 世界、法术表、脚本接口与 Hazard 容器为显式桩，测试不覆盖整个危险检测函数或真实扫描耗时；真实 Hazard 生命周期另运行 `python3 tests/JanalaiBombHazardTest.py`。
 
 危险源存储更新另运行 `python3 tests/HazardStorageUpdateTest.py`。202项ASan/UBSan检查抽取生产Value/ManualSetValue、注册活性门、读写分派与StoredHazardsValue/AddHazardValue，检查读值快照隔离、更新顺序、重复来源刷新、追加、重置以及缺失/失效值拒写。64条存量连续256次刷新的载荷复制由65536次降为0；世界查找与载荷身份为显式桩，不是游戏耗时测量。`--source-file`/`--source-header`支持修复前负对照。真实Hazard身份与生命周期继续由`JanalaiBombHazardTest.py`的47项检查覆盖，其值接口为桩；两套覆盖范围不混用。
+
+
+## 就位确认职责锁定（10人与莫加尔25人）
+
+从模块根运行 `python3 tests/EncounterReadyPlanTest.py`。添加 `--compile-only --output-dir <目录>` 可只编译、不执行测试。
+
+夹具包含生产职责头文件，逐字抽取核心原生就位请求/回复、快照生命周期与站位角色查询。一次二进制执行覆盖30组场景：10人未确认时原自动路径、确认后角色/主坦锁定、回复不重复分配、混编1至25真人、bot固定岗优先、可选输出职业变化、必要技能缺口、患者归属、阵容/小队/专精变化失效、临时形态保持职责、Boss及实例边界；同时执行原 EncounterGroupPlanTest 的95项断言。世界对象、SQL、战斗检测与聊天传输为显式接口桩，不模拟导航、技能命中、真人操作或Boss战斗。
+
+2026-12-03：ASan/UBSan一次执行通过30组、76项新增断言及95项原有分组断言。证据位于工作区 `_agent_tmp/ready_duties_20261203/`。MaulgarCombatPolicyTest 的开场夹具已增加已锁定职责接口桩，本轮只编译该旧夹具。

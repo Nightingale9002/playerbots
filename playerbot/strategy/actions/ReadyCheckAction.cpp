@@ -3,6 +3,7 @@
 #include "ReadyCheckAction.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/EncounterGroupRuntime.h"
 
 using namespace ai;
 
@@ -170,7 +171,7 @@ bool ReadyCheckAction::ReadyCheck(Player* requester)
         ReadyChecker::checkers.push_back(new ManaPotionChecker("mana potion", "Mpot"));
     }
 
-    bool result = true;
+    bool result = encountergroup::ReadyForCheck(bot);
     for (std::list<ReadyChecker*>::iterator i = ReadyChecker::checkers.begin(); i != ReadyChecker::checkers.end(); ++i)
     {
         ReadyChecker* checker = *i;

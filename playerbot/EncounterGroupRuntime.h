@@ -1,4 +1,6 @@
 #pragma once
+#include <map>
+#include <cstdint>
 
 class Player;
 class Unit;
@@ -6,6 +8,16 @@ class PlayerbotAI;
 
 namespace ai::encountergroup
 {
+    struct Plan;
+    // Called once by the native ready-check request, never by each bot's answer.
+    void OnReadyCheck(Player* requester);
+    // The advertised snapshot is the only source of Maulgar duties until the pull ends.
+    bool ReadyPlan(Player* scope,Plan& plan,std::map<unsigned,unsigned>* misdirection=nullptr,
+        bool* automatic=nullptr,std::uint64_t* generation=nullptr,bool notify=false);
+    bool ReadyRole(Player* member,Unit* boss,bool& tank,bool& healer,int& talentTab);
+    bool ReadyPullAllowed(Player* scope,Unit* boss);
+    bool ReadyForCheck(Player* member);
+    void AnnouncePreparationPoint(Player* scope,Player* member,float x,float y,float z);
     // Refresh on the bot update thread. Admission queries below never load SQL.
     void Update(Player* bot);
     bool Active(Player* bot);

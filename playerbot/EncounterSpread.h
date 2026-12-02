@@ -960,6 +960,7 @@ namespace ai { namespace spread {
                     if(!driver || member==bot)driver=member;
                     if(boss->GetVictim()==member){driver=member;break;}
                 }
+            if(Player* assigned=encountergroup::PlannedOwner(bot,boss->GetEntry()))driver=assigned;
             plan.profile.mainTank=driver?driver->GetGUIDLow():0;
             SeatAssignment const inner=AssignSeats(innerMembers,innerSeats,profile.geometry.maxOccupants,{},plan.profile.mainTank);
             SeatAssignment const outer=AssignSeats(outerMembers,outerSeats,profile.geometry.maxOccupants);
@@ -1290,6 +1291,7 @@ namespace ai { namespace spread {
     inline void UpdateSlotFirstTank(Plan& plan,Unit* boss,std::vector<Player*> const& movable)
     {
         if(!plan.profile.layout.slotFirst || !boss)return;
+        if(!movable.empty() && encountergroup::PlannedOwner(movable.front(),boss->GetEntry()))return;
         Unit* victim=boss->GetVictim();
         Player* tank=victim && victim->GetTypeId()==TYPEID_PLAYER?static_cast<Player*>(victim):nullptr;
         if(!tank || !PlayerbotAI::IsTank(tank)
@@ -1454,6 +1456,7 @@ namespace ai { namespace spread {
     {
         if(!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap() || !bot->GetGroup())return false;
         if(!boss || !boss->IsAlive() || boss->GetMap()!=bot->GetMap())return false;
+        if(!encountergroup::ReadyPullAllowed(bot,boss))return false;
         PlanScope scope;
         scope.map=bot->GetMapId();scope.instance=bot->GetInstanceId();
         scope.boss=boss->GetObjectGuid().GetRawValue();scope.request=request;

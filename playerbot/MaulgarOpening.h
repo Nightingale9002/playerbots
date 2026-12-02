@@ -45,6 +45,15 @@ namespace ai::maulgaropening
         auto prep=maulgarmovement::FindPreparation(bot);
         if(!prep || !prep->coordinator || prep->coordinator->finished)return {};
         auto opening=prep->coordinator;
+        encountergroup::Plan locked;
+        std::uint64_t generation=0;
+        if(!encountergroup::ReadyPlan(bot,locked,nullptr,nullptr,&generation)
+            || generation!=prep->dutyGeneration)
+        {
+            opening->failed=true;
+            Finish(bot,*opening,"ready-plan-changed");
+            return {};
+        }
         Player* driver=bot->GetMap()->GetPlayer(opening->driver);
         if(!driver || !driver->IsAlive() || driver->GetGroup()!=bot->GetGroup()
             || WorldTimer::getMSTimeDiff(opening->started,WorldTimer::getMSTime())>25000)
@@ -100,8 +109,8 @@ namespace ai::maulgaropening
     {
         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
         return member && member->IsAlive() && member->IsInWorld() && member->IsInMap(driver)
-            && member->GetGroup()==driver->GetGroup() && member->GetPlayerbotAI()
-            && !member->isRealPlayer() && !member->IsBeingTeleported() && !member->HasCharmer()?member:nullptr;
+            && member->GetGroup()==driver->GetGroup() && !member->IsBeingTeleported()
+            && !member->HasCharmer()?member:nullptr;
     }
     inline bool Salvation(SpellEntry const* spell)
     {
@@ -117,6 +126,7 @@ namespace ai::maulgaropening
             if(Salvation(item.second->GetSpellProto()))remove.push_back(item.first);
         for(uint32 spell:remove)
         {
+            if(member->isRealPlayer())return false;
             member->RemoveAurasDueToSpell(spell);
             sLog.outString("[MAULGAR-OPEN] phase=cancel-salvation bot=%u spell=%u",member->GetGUIDLow(),spell);
         }
@@ -306,7 +316,7 @@ namespace ai::maulgaropening
             if(Player* member=Member(scope,item.first))
                 member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
         for(auto const& tank:state.tanks)
-            if(Player* member=Member(scope,tank.first))
+            if(Player* member=Member(scope,tank.first);member && !member->isRealPlayer())
                 member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
         if(Player* owner=scope->GetMap()->GetPlayer(state.driver);
             owner && owner->GetGroup()==scope->GetGroup() && owner->GetPlayerbotAI())
@@ -350,7 +360,7 @@ namespace ai::maulgaropening
                 if(!member || member->IsInCombat())
                 {state->failed=true;Finish(driver,*state,"tank-unavailable-or-premature-combat");return;}
                 if(!CancelSalvation(member))ready=false;
-                if(!state->steps.count(tank.first))
+                if(!member->isRealPlayer() && !state->steps.count(tank.first))
                 {
                     auto& motion=*member->GetMotionMaster();
                     MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
@@ -552,6 +562,12 @@ namespace ai::maulgaropening
         auto prep=maulgarmovement::CurrentPreparation(driver);
         if(!prep || !prep->solved || !prep->plan.valid)return false;
         if(prep->coordinator && !prep->coordinator->finished)return true;
+        encountergroup::Plan locked;
+        std::map<unsigned,unsigned> misdirection;
+        bool automatic=false;
+        std::uint64_t generation=0;
+        if(!encountergroup::ReadyPlan(driver,locked,&misdirection,&automatic,&generation)
+            || generation!=prep->dutyGeneration || !automatic)return false;
         Opening state;state.driver=driver->GetObjectGuid();state.token=maulgarmovement::Preparations().NextToken();
         state.started=WorldTimer::getMSTime();
         state.mage=prep->plan.owners.at(18832);
@@ -561,15 +577,12 @@ namespace ai::maulgaropening
         for(auto const& tank:state.tanks)
             if(tank.second==18832 || tank.second==18835)state.steps[tank.first]={tank.second};
         for(auto& item:state.steps)item.second.tank=true;
-        std::vector<unsigned> hunters;
-        for(auto const& member:prep->plan.membership)
-            if(Player* player=Member(driver,member.first);player && player->getClass()==CLASS_HUNTER)hunters.push_back(member.first);
-        if(hunters.size()!=3)return false;
-        unsigned i=0;
-        for(uint32 entry:{18831u,18834u,18836u})
+        for(auto const& md:misdirection)
         {
-            unsigned const hunter=hunters[i++];state.misdirection[hunter]=prep->plan.owners.at(entry);
-            state.steps[hunter]={entry};
+            uint32 entry=0;
+            for(auto const& owner:prep->plan.owners)if(owner.second==md.second)entry=owner.first;
+            if(!entry)return false;
+            state.misdirection[md.first]=md.second;state.steps[md.first]={entry};
         }
         prep->opening=true; // the coordinator stages only ranged casters, keeping receivers in place
         prep->coordinator=std::make_shared<Opening>(std::move(state));

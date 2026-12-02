@@ -81,11 +81,16 @@ struct Preparation
     bool solved = true, opening = false;
     Plan plan;
     std::uint64_t generation = 1;
+    std::uint64_t dutyGeneration = 1;
     std::shared_ptr<maulgaropening::Opening> coordinator;
 } prep;
 Preparation* CurrentPreparation(Player*) { return &prep; }
 struct Tokens { std::uint64_t next = 0; std::uint64_t NextToken() { return ++next; } } tokens;
 Tokens& Preparations() { return tokens; }
+}
+namespace encountergroup {
+using Plan = maulgarmovement::Plan;
+bool ReadyPlan(Player*, Plan&, std::map<unsigned,unsigned>*, bool*, std::uint64_t*);
 }
 namespace maulgaropening {
 @STEP@
@@ -107,6 +112,20 @@ void Schedule(Player*, std::uint64_t) { ++events; }
 @OBSERVER@
 @OPENING_ATTACK@
 @OWNS_AI@
+}
+namespace encountergroup {
+bool ReadyPlan(Player*, Plan& plan, std::map<unsigned,unsigned>* md, bool* automatic, std::uint64_t* generation)
+{
+    plan=maulgarmovement::prep.plan;
+    std::vector<unsigned> hunters;
+    for(auto const& m:plan.membership)
+        if(Player* p=maulgaropening::Member(nullptr,m.first);p && p->getClass()==CLASS_HUNTER)hunters.push_back(m.first);
+    if(!plan.valid || hunters.size()<3)return false;
+    unsigned i=0;
+    for(unsigned target:{18831u,18834u,18836u})(*md)[hunters[i++]]=plan.owners.at(target);
+    *automatic=true;*generation=maulgarmovement::prep.dutyGeneration;
+    return true;
+}
 }
 namespace kaelthas { bool MayFocusPhoenix(Player*, Unit*) { return true; } }
 namespace wizardofoz { bool ReservedLion(Player*, Unit*) { return false; } }

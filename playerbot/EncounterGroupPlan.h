@@ -17,19 +17,20 @@ namespace ai::encountergroup
         bool valid=false;
     };
 
-    inline Plan Build(std::vector<spread::EncounterGroupSpec> const& specs,
-        std::vector<spread::GroupMember> const& roster)
+    inline Plan BuildAssigned(std::vector<spread::EncounterGroupSpec> const& specs,
+        std::vector<spread::GroupMember> const& roster,spread::GroupAssignment const& assignment)
     {
         Plan plan;plan.specs=specs;
-        plan.assignment=spread::AssignByComposition(specs,roster);
-        if(specs.empty() || !plan.assignment.complete || !plan.assignment.unassigned.empty())return plan;
+        plan.assignment=assignment;
+        if(specs.empty() || !assignment.complete || !assignment.unassigned.empty()
+            || assignment.membersPerGroup.size()!=specs.size())return plan;
         for(unsigned g=0;g<specs.size();++g)
         {
             std::vector<unsigned> tanks,damage;
             for(unsigned guid:plan.assignment.membersPerGroup[g])
             {
-                plan.membership[guid]=g;
                 auto member=std::find_if(roster.begin(),roster.end(),[=](auto const& m){return m.guid==guid;});
+                if(member==roster.end() || !plan.membership.emplace(guid,g).second)return plan;
                 if(member->healer)plan.healers.insert(guid);
                 else { damage.push_back(guid);if(member->tank)tanks.push_back(guid); }
             }
@@ -61,9 +62,13 @@ namespace ai::encountergroup
                 plan.owners[18835]=*plan.coOwners[18835].begin();
             }
         }
-        plan.valid=true;
+        plan.valid=plan.membership.size()==roster.size();
         return plan;
     }
+
+    inline Plan Build(std::vector<spread::EncounterGroupSpec> const& specs,
+        std::vector<spread::GroupMember> const& roster)
+    { return BuildAssigned(specs,roster,spread::AssignByComposition(specs,roster)); }
 
     inline uint32 FirstAlive(Plan const& plan,unsigned group)
     {

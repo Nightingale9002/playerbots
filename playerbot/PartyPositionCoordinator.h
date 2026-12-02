@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/EncounterAddRange.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/GroundPacking.h"
 #include "playerbot/EncounterSpreadPolicy.h"
@@ -756,13 +757,16 @@ namespace partypos
         if (!member || !boss)
             return ROLE_NONE;
 
+        bool tank=false,healer=false;
+        int spec=0;
+        bool const frozen=ai::encountergroup::ReadyRole(member,boss,tank,healer,spec);
         // Tank identity must survive target switches and temporary aggro loss.
-        if (PlayerbotAI::IsTank(member))
+        if (frozen?tank:PlayerbotAI::IsTank(member))
             return ROLE_TANK;
-        if (PlayerbotAI::IsHeal(member))
+        if (frozen?healer:PlayerbotAI::IsHeal(member))
             return ROLE_HEALER;
 
-        int spec = AiFactory::GetPlayerSpecTab(member);
+        if(!frozen)spec=AiFactory::GetPlayerSpecTab(member);
         switch (member->getClass())
         {
             case CLASS_MAGE:
@@ -3607,6 +3611,7 @@ namespace partypos
         }
         if (members.size() < 2)
             return false;
+        if(Player* assigned=ai::encountergroup::PlannedOwner(leader,danger->GetEntry()))tank=assigned;
 
         Plan plan;
         plan.groupId = groupId;

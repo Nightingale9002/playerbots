@@ -245,6 +245,7 @@ namespace ai::maulgarmovement
         std::uint64_t generation=0;
         bool solved=false,pendingObserved=false,opening=false;
         std::shared_ptr<maulgaropening::Opening> coordinator;
+        std::uint64_t dutyGeneration=0;
     };
     using PreparationAccess=maulgarstate::Store<Preparation>::Access;
     inline maulgarstate::Store<Preparation>& Preparations()
@@ -269,6 +270,11 @@ namespace ai::maulgarmovement
         if(!state.refreshed || WorldTimer::getMSTimeDiff(state.refreshed,WorldTimer::getMSTime())>=30000)return {};
         Creature* boss=bot->GetMap()->GetCreature(state.target);
         Player* driver=bot->GetMap()->GetPlayer(state.driver);
+        encountergroup::Plan locked;
+        std::uint64_t dutyGeneration=0;
+        if(!encountergroup::ReadyPlan(bot,locked,nullptr,nullptr,&dutyGeneration)
+            || dutyGeneration!=state.dutyGeneration)
+        {state.refreshed=0;return {};}
         if(!boss || !boss->IsAlive() || !driver || !driver->IsInWorld()
             || driver->GetGroup()!=bot->GetGroup()
             || (!state.opening && (boss->IsInCombat() || driver->IsInCombat())))
@@ -287,17 +293,22 @@ namespace ai::maulgarmovement
     {
         if(!PreparationTarget(target))return true;
         if(!driver->GetGroup() || target->IsInCombat() || driver->IsInCombat())return false;
+        encountergroup::Plan plan;
+        std::uint64_t dutyGeneration=0;
+        if(!encountergroup::ReadyPlan(driver,plan,nullptr,nullptr,&dutyGeneration,true))return false;
         auto access=Preparations().Get(PreparationScope(driver),WorldTimer::getMSTime());
         Preparation& state=*access;
-        auto const specs=spread::EncounterGroups(565,18831);
+        auto const specs=plan.specs;
         std::vector<spread::GroupMember> roster;
-        for(GroupReference* ref=driver->GetGroup()->GetFirstMember();ref;ref=ref->next())
-            if(Player* member=ref->getSource(); member && member->IsInWorld() && member->IsInMap(driver)
-                && member->GetPlayerbotAI() && !member->isRealPlayer() && !member->IsBeingTeleported())
-                roster.push_back({member->GetGUIDLow(),member->getClass(),PlayerbotAI::IsHeal(member),PlayerbotAI::IsTank(member)});
-        encountergroup::Plan plan=encountergroup::Build(specs,roster);
+        for(auto const& member:plan.membership)
+        {
+            Player* player=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,member.first));
+            if(!player || !player->IsInWorld() || !player->IsInMap(driver) || player->IsBeingTeleported())return false;
+            roster.push_back({member.first,player->getClass(),bool(plan.healers.count(member.first)),false});
+        }
         bool const changed=!state.refreshed || state.target!=target->GetObjectGuid()
-            || state.driver!=driver->GetObjectGuid() || state.plan.membership!=plan.membership
+            || state.driver!=driver->GetObjectGuid() || state.dutyGeneration!=dutyGeneration
+            || state.plan.membership!=plan.membership
             || state.plan.healers!=plan.healers || state.plan.owners!=plan.owners
             || state.plan.coOwners!=plan.coOwners || state.plan.specs!=plan.specs;
         state.refreshed=WorldTimer::getMSTime(); if(!state.refreshed)state.refreshed=1;
@@ -307,6 +318,7 @@ namespace ai::maulgarmovement
             state.solved=state.pendingObserved=state.opening=false;
         }
         state.target=target->GetObjectGuid();state.driver=driver->GetObjectGuid();
+        state.dutyGeneration=dutyGeneration;
         if(!state.plan.valid)return false;
         if(!state.solved)
         {
@@ -442,6 +454,9 @@ namespace ai::maulgarmovement
                     (best-state.raidAnchor).length(),patients.size(),static_cast<unsigned long long>(state.generation));
             }
             state.solved=true;
+            for(auto const& goal:state.goals)
+                if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first)))
+                    encountergroup::AnnouncePreparationPoint(driver,member,goal.second.x,goal.second.y,goal.second.z);
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),
                 static_cast<unsigned long long>(state.generation));
@@ -465,7 +480,9 @@ namespace ai::maulgarmovement
     }
     inline bool TickPreparation(PlayerbotAI* ai,bool& moving)
     {
-        Player* bot=ai->GetBot();auto state=CurrentPreparation(bot);
+        Player* bot=ai->GetBot();
+        if(bot->isRealPlayer())return false;
+        auto state=CurrentPreparation(bot);
         if(!state || state->opening || bot->IsInCombat() || !bot->IsAlive())return false;
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
