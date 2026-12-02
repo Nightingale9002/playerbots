@@ -261,7 +261,7 @@ namespace ai::delrissa
     }
     inline bool AssignedControl(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target)
     {
-        if(caster!=bot || !spell || !target) return false;
+        if(caster!=bot || !spell || !target || !Leader(target)) return false;
         for(Task const& task:Current(bot).controls)
             if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id) return true;
         return false;
