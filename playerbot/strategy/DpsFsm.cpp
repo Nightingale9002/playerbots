@@ -321,6 +321,7 @@ namespace
         G3D::Vector3 maulgarWhirlHome;
         uint32 maulgarWhirlSpline = 0, maulgarWhirlAt = 0;
         bool maulgarWhirlTank = false;
+        uint32 maulgarHealerSpline = 0, maulgarHealerAt = 0, maulgarHealerLogAt = 0;
         bool coverageLogged = false;    // 覆盖率断言只打一次
         bool aoeLogDone = false;        // [2026-10-31 站长口径] 冰法 Aoe 的 [DPSFSM-AOE] 诊断只打一次
         std::set<std::string> rankWarned;   // [2026-10-31 站长口径] "没有这条 rank 链/rank 越界"只报一次
@@ -25721,6 +25722,86 @@ namespace ai
         return true;
     }
 
+    static bool TickMaulgarTankHealerPosition(PlayerbotAI* ai, BotMem* m, ai::encounterposition::Result& result)
+    {
+        Player* bot=ai->GetBot();
+        if(bot->GetMapId()!=565 || !PlayerbotAI::IsHeal(bot) || !encountergroup::Active(bot))return false;
+        Creature* boss=maulgarmovement::Boss(bot,18831);
+        Player* tank=boss?encountergroup::Owner(bot,boss):nullptr;
+        if(!boss || !boss->IsInCombat() || !tank || !tank->IsAlive()
+            || !encountergroup::AllowsHealing(bot,tank) || encountergroup::FullHealthPatient(bot))return false;
+        result.ownsPosition=result.allowsSupport=true;
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        auto const hazards=maulgarmovement::Hazards(bot);
+        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        G3D::Vector3 const patient(tank->GetPositionX(),tank->GetPositionY(),tank->GetPositionZ());
+        G3D::Vector3 anchor=patient;
+        if(boss->HasAura(33238) && !tank->movespline->Finalized()
+            && tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone))
+            anchor=tank->movespline->FinalDestination();
+        float const range=std::max(1.0f,HealingTargetRange(bot)-3.0f);
+        float const working=std::min(28.0f,range);
+        std::vector<Unit*> threats;
+        for(Unit* enemy:partypos::ScanHostiles(bot,60.0f))
+            if(meleeescape::ThreatensHealer(bot,enemy))threats.push_back(enemy);
+        auto usable=[&](G3D::Vector3 const& point,float limit)
+        {
+            if((point-patient).length()>range || (point-anchor).length()>limit
+                || !meleeescape::ClearAt(bot,threats,point))return false;
+            for(auto const& hazard:hazards)if(hazard.Inside(point))return false;
+            return bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                patient.x,patient.y,patient.z+tank->GetCollisionHeight(),true);
+        };
+        if(usable(here,working))
+        {
+            motion.HoldBotPosition(MovementOwner::TrackedCone);
+            m->maulgarHealerSpline=0;
+            return true;
+        }
+        // Finish an in-range heal before an ordinary coverage adjustment.
+        if(dpsfsm::OwnsCurrentHealCast(bot) && usable(here,range))return true;
+        if(m->maulgarHealerSpline && m->maulgarHealerSpline==bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
+            && usable(bot->movespline->FinalDestination(),working)
+            && maulgarmovement::Safe(hazards,maulgarmovement::Remaining(bot)))
+        {result.consumesTick=true;return true;}
+        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
+        uint32 const now=WorldTimer::getMSTime();
+        motion.HoldBotPosition(MovementOwner::TrackedCone);
+        if(m->maulgarHealerAt && WorldTimer::getMSTimeDiff(m->maulgarHealerAt,now)<500)return true;
+        m->maulgarHealerAt=now?now:1;
+        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
+        float const bearing=std::atan2(here.y-anchor.y,here.x-anchor.x);
+        for(float radius:{20.0f,24.0f,working})
+            for(unsigned i=0;i<32;++i)
+            {
+                float const angle=bearing+float(i)*2*M_PI_F/32;
+                G3D::Vector3 point=anchor+G3D::Vector3(radius*std::cos(angle),radius*std::sin(angle),0);
+                if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
+                    || !usable(point,working))continue;
+                Movement::PointsArray path;
+                if(!maulgarmovement::PreparationRoute(bot,point,hazards,path)
+                    || !meleeescape::RouteClear(bot,threats,path))continue;
+                float cost=maulgaropening::PathLength(path);
+                if(cost<bestCost){best=std::move(path);bestCost=cost;}
+            }
+        if(!m->maulgarHealerLogAt || WorldTimer::getMSTimeDiff(m->maulgarHealerLogAt,now)>=1000)
+        {
+            m->maulgarHealerLogAt=now?now:1;
+            G3D::Vector3 const goal=best.empty()?here:best.back();
+            sLog.outString("[MAULGAR-HEALER] bot=%u tank=%u phase=%s distance=%.3f range=%.3f path=%.3f goal=%.3f,%.3f,%.3f",
+                bot->GetGUIDLow(),tank->GetGUIDLow(),best.empty()?"no-safe-route":"follow",
+                (here-patient).length(),range,best.empty()?0.0f:bestCost,goal.x,goal.y,goal.z);
+        }
+        if(best.empty())return true;
+        bot->InterruptNonMeleeSpells(false);
+        motion.MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+        {m->maulgarHealerSpline=bot->movespline->GetId();result.consumesTick=true;}
+        return true;
+    }
+
     static bool TickMaulgarWhirlwind(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot=ai->GetBot();
@@ -25783,12 +25864,35 @@ namespace ai
         };
         auto routeSafe=[&](Movement::PointsArray const& path)
         {
+            if(path.empty())return false;
             if(!maulgarmovement::Safe(hazards,path) || !maulgarmovement::Safe(raid,path))return false;
+            // Lost coverage must not forbid moving back toward the healers.
+            // An uncovered prefix may only close the gap; after coverage is
+            // regained, the rest of the route must retain it.
+            bool recovering=tank && !covered(path.front());
+            auto gap=[&](G3D::Vector3 const& point)
+            {
+                float value=std::numeric_limits<float>::max();
+                for(Player* healer:healers)
+                    value=std::min(value,std::max(0.0f,(point-G3D::Vector3(healer->GetPositionX(),
+                        healer->GetPositionY(),healer->GetPositionZ())).length()
+                        -std::max(1.0f,HealingTargetRange(healer)-3.0f)));
+                return value;
+            };
+            float previous=gap(path.front());
+            auto coverageSafe=[&](G3D::Vector3 const& point)
+            {
+                if(covered(point)){recovering=false;return true;}
+                float const next=gap(point);
+                if(!recovering || next>previous+0.01f)return false;
+                previous=next;return true;
+            };
             for(size_t i=0;i<path.size();++i)
             {
-                if(!covered(path[i]))return false;
-                if(i && !covered((path[i-1]+path[i])*0.5f))return false;
+                if(i && !coverageSafe((path[i-1]+path[i])*0.5f))return false;
+                if(!coverageSafe(path[i]))return false;
             }
+            if(!covered(path.back()))return false;
             if(tank && spinning)
             {
                 // Validate where the chasing Boss would travel as well as the
@@ -25955,6 +26059,7 @@ namespace ai
                 result.ownsPosition = result.consumesTick = true;
                 return result;
             }
+            if (TickMaulgarTankHealerPosition(ai, m, result)) return result;
             if (TickMaulgarMagePosition(ai, m, result)) return result;
             if (TickMaulgarFront(ai, m))
             {
@@ -25971,6 +26076,7 @@ namespace ai
         }
         else if (phase == PositionPhase::Mechanic)
         {
+            if (TickMaulgarTankHealerPosition(ai, m, result)) return result;
             if (TickMaulgarMagePosition(ai, m, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);
             auto const active = partypos::MechanicActiveProvider();
