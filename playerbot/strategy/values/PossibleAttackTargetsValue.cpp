@@ -9,6 +9,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/MaulgarTargetPolicy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "PossibleAttackTargetsValue.h"
@@ -1144,7 +1145,9 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
 
 bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot)
 {
-    return target && bot && AllowsTarget(target, bot) && !IsImmuneToDamage(target, bot);
+    return target && bot && maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
+        bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot), false)
+        && AllowsTarget(target, bot) && !IsImmuneToDamage(target, bot);
 }
 
 bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)

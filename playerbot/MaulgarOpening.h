@@ -16,11 +16,12 @@ namespace ai::maulgaropening
     {
         ObjectGuid driver;
         std::map<unsigned,Step> steps;
+        std::map<unsigned,uint32> tanks; // receivers are not additional pull casters
         std::map<unsigned,unsigned> misdirection; // hunter -> physical tank
         std::map<unsigned,uint32> mdExpires,mdCharges;
         std::map<unsigned,uint32> entered;
         uint32 token=0,mage=0,mageImpact=0,mageEntered=0;
-        bool scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
+        bool planned=false,positioned=false,scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
         unsigned emitter=0;
     };
     inline std::map<maulgarmovement::PreparationKey,Opening>& Openings()
@@ -36,8 +37,8 @@ namespace ai::maulgaropening
     {
         Player* bot=unit && unit->IsPlayer()?static_cast<Player*>(unit):nullptr;
         Opening* state=Current(bot);if(!state)return;
-        auto const step=state->steps.find(bot->GetGUIDLow());
-        if(step==state->steps.end() || !step->second.tank)
+        auto const tank=state->tanks.find(bot->GetGUIDLow());
+        if(tank==state->tanks.end())
         {
             if(!state->mageEntered){state->mageFirst=false;state->failed=true;}
             sLog.outString("[MAULGAR-OPEN] phase=participant-combat bot=%u enemy=%u ms=%u mage_ms=%u",
@@ -53,7 +54,7 @@ namespace ai::maulgaropening
                 || enemy->GetEntry()==18835 || enemy->GetEntry()==18836);
         if(!council)state->failed=true;
         sLog.outString("[MAULGAR-OPEN] phase=native-combat bot=%u duty=%u enemy=%u ms=%u mage_ms=%u",
-            bot->GetGUIDLow(),step->second.entry,enemy?enemy->GetEntry():0,now,state->mageEntered);
+            bot->GetGUIDLow(),tank->second,enemy?enemy->GetEntry():0,now,state->mageEntered);
     }
     inline Player* Member(Player* driver,unsigned guid)
     {
@@ -100,6 +101,8 @@ namespace ai::maulgaropening
         Opening* state=Current(bot);
         if(!state || !target || bot->IsFriend(target))return true;
         // Ranged openers are spells; ordinary swings/pets cannot start early.
+        if(caster==bot && state->mageEntered && state->tanks.count(bot->GetGUIDLow())
+            && state->entered.count(bot->GetGUIDLow()))return true;
         return caster==bot && state->steps.count(bot->GetGUIDLow())
             && state->steps.at(bot->GetGUIDLow()).sent && state->mageEntered;
     }
@@ -113,41 +116,15 @@ namespace ai::maulgaropening
             && target->GetEntry()==18832 && target->HasAura(33054))
             for(unsigned i=0;i<MAX_EFFECT_INDEX;++i)
                 if(spell->Effect[i]==SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)return true;
-        if(state->reported && state->steps.count(bot->GetGUIDLow())
-            && state->steps.at(bot->GetGUIDLow()).tank && state->steps.at(bot->GetGUIDLow()).sent)return true;
+        if(state->mageEntered && state->tanks.count(bot->GetGUIDLow())
+            && state->entered.count(bot->GetGUIDLow()))return true;
         return Reserved(bot,caster,spell,target);
     }
     inline float PathLength(Movement::PointsArray const& path)
     {
         float length=0;for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();return length;
     }
-    inline uint32 ContactTime(Player* bot,Movement::PointsArray const& path,uint32 impact)
-    {
-        float walked=0,best=std::numeric_limits<float>::max();
-        auto hazards=maulgarmovement::IdleHazards(bot);
-        for(auto& hazard:hazards)hazard.radius-=2.0f; // native boundary, without staging margin
-        for(size_t i=1;i<path.size();++i)
-        {
-            Point const delta=path[i]-path[i-1];float const length=delta.length();
-            for(auto const& hazard:hazards)
-            {
-                float t=0;
-                if(!hazard.Inside(path[i-1]))
-                {
-                    float const x=path[i-1].x-hazard.center.x,y=path[i-1].y-hazard.center.y;
-                    float const a=delta.x*delta.x+delta.y*delta.y,b=x*delta.x+y*delta.y;
-                    float const disc=b*b-a*(x*x+y*y-hazard.radius*hazard.radius);
-                    if(a<0.00001f || disc<0)continue;
-                    t=(-b-std::sqrt(disc))/a;if(t<0 || t>1)continue;
-                }
-                best=std::min(best,walked+length*t);
-            }
-            walked+=length;
-        }
-        if(best==std::numeric_limits<float>::max())return impact;
-        return std::min(impact,uint32(1000.0f*best/bot->GetSpeed(MOVE_RUN)));
-    }
-    inline bool PlanStep(Player* bot,uint32 entry,bool tank,Step& step)
+    inline bool PlanStep(Player* bot,uint32 entry,bool tank,Step& step,bool stationary=false)
     {
         PlayerbotAI* ai=bot->GetPlayerbotAI();Creature* target=maulgarmovement::Boss(bot,entry);
         if(!target || bot->GetSpeed(MOVE_RUN)<=0)return false;
@@ -171,8 +148,16 @@ namespace ai::maulgaropening
         float const radius=maximum-CONTACT_DISTANCE-1.0f;
         if(radius<=minimum+CONTACT_DISTANCE)return false;
         Movement::PointsArray candidates{start};
+        Player* receiver=nullptr;float mdMaximum=0,mdMinimum=0;
+        if(bot->getClass()==CLASS_HUNTER)
+        {
+            Opening* opening=Current(bot);
+            if(!opening || !opening->misdirection.count(bot->GetGUIDLow()))return false;
+            receiver=Member(bot,opening->misdirection.at(bot->GetGUIDLow()));
+            if(!receiver || !ai->GetSpellRange("misdirection",&mdMaximum,&mdMinimum,receiver))return false;
+        }
         float const base=std::atan2(start.y-center.y,start.x-center.x);
-        for(unsigned i=0;i<32;++i)
+        for(unsigned i=0;!stationary && i<32;++i)
         {
             float const angle=base+float(i)*2*M_PI_F/32;
             candidates.push_back(center+Point(radius*std::cos(angle),radius*std::sin(angle),0));
@@ -185,13 +170,25 @@ namespace ai::maulgaropening
             if(distance>maximum-CONTACT_DISTANCE || distance<minimum+CONTACT_DISTANCE
                 || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
                     center.x,center.y,center.z+target->GetCollisionHeight(),true))continue;
-            PathFinder finder(bot,true);
-            if(!finder.calculate(start,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
-            Movement::PointsArray path=finder.getPath();if(path.empty())continue;
-            // The timed approach may enter aggro range, but never the Maulgar
-            // front or Krosh's Blast Wave. Mage precasting stays outside aggro.
+            if(receiver)
+            {
+                Point const tankPoint(receiver->GetPositionX(),receiver->GetPositionY(),receiver->GetPositionZ());
+                float const mdDistance=(point-tankPoint).length();
+                if(mdDistance>mdMaximum-CONTACT_DISTANCE || mdDistance<mdMinimum
+                    || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                        tankPoint.x,tankPoint.y,tankPoint.z+receiver->GetCollisionHeight(),true))continue;
+            }
+            Movement::PointsArray path{start};
+            if(!stationary)
+            {
+                PathFinder finder(bot,true);
+                if(!finder.calculate(start,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
+                path=finder.getPath();if(path.empty())continue;
+            }
+            // Every ranged opener is staged before precasting. Its entire route
+            // and firing point must avoid native aggro and combat hazards.
             if(!maulgarmovement::Safe(maulgarmovement::Hazards(bot),path)
-                || (entry==18832 && !maulgarmovement::Safe(maulgarmovement::IdleHazards(bot),path)))continue;
+                || !maulgarmovement::Safe(maulgarmovement::IdleHazards(bot),path))continue;
             float const length=PathLength(path);if(length>=best)continue;
             best=length;step.path=std::move(path);
         }
@@ -202,7 +199,7 @@ namespace ai::maulgaropening
         step.castMs=GetSpellCastTime(spell,bot,&probe);
         float const speed=probe.GetSpellSpeed();
         step.flightMs=speed>0?uint32(std::ceil(1000.0f*std::max(5.0f,(step.path.back()-center).length())/speed)):0;
-        step.contactMs=ContactTime(bot,step.path,step.moveMs+step.castMs+step.flightMs);
+        step.contactMs=step.castMs+step.flightMs;
         return entry!=18832 || step.castMs>0;
     }
     inline void Finish(Player* driver,Opening& state,char const* reason)
@@ -212,6 +209,9 @@ namespace ai::maulgaropening
         if(prep!=maulgarmovement::Preparations().end()){prep->second.opening=false;prep->second.refreshed=0;}
         for(auto const& item:state.steps)
             if(Player* member=Member(driver,item.first))
+                member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
+        for(auto const& tank:state.tanks)
+            if(Player* member=Member(driver,tank.first))
                 member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
         if(PullStrategy* pull=PullStrategy::Get(driver->GetPlayerbotAI()))pull->OnPullEnded();
         sLog.outString("[MAULGAR-OPEN] raid=%u phase=finished reason=%s failed=%u",
@@ -243,10 +243,59 @@ namespace ai::maulgaropening
         if(!state->scheduled)
         {
             bool ready=true;
+            for(auto const& tank:state->tanks)
+            {
+                Player* member=Member(driver,tank.first);
+                if(!member || member->IsInCombat())
+                {state->failed=true;Finish(driver,*state,"tank-unavailable-or-premature-combat");return;}
+                if(!CancelSalvation(member))ready=false;
+                if(!state->steps.count(tank.first))
+                {
+                    auto& motion=*member->GetMotionMaster();
+                    MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
+                    motion.HoldBotPosition(MovementOwner::TrackedCone);
+                }
+            }
+            if(!state->planned)
+            {
+                for(auto& item:state->steps)
+                {
+                    Player* member=Member(driver,item.first);
+                    if(!member || !PlanStep(member,item.second.entry,item.second.tank,item.second))
+                    {state->failed=true;Finish(driver,*state,"no-safe-ranged-staging-point");return;}
+                }
+                state->planned=true;
+            }
+            if(!state->positioned)
+            {
+                bool arrived=true;
+                for(auto& item:state->steps)
+                {
+                    Player* member=Member(driver,item.first);Step& step=item.second;
+                    if(!member || member->IsInCombat())
+                    {state->failed=true;Finish(driver,*state,"premature-staging-combat");return;}
+                    auto& motion=*member->GetMotionMaster();
+                    MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
+                    Point const here(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ());
+                    if(!step.moved)
+                    {
+                        motion.HoldBotPosition(MovementOwner::TrackedCone);
+                        if(step.moveMs>0)motion.MovePath(step.path,FORCED_MOVEMENT_RUN,false,false);
+                        step.moved=true;
+                    }
+                    if(!member->movespline->Finalized() || (here-step.path.back()).length()>1.0f)arrived=false;
+                }
+                if(!arrived){Schedule(driver,token);return;}
+                // Re-measure native cast and flight times from the final positions.
+                for(auto& item:state->steps)
+                    if(!PlanStep(Member(driver,item.first),item.second.entry,item.second.tank,item.second,true))
+                    {state->failed=true;Finish(driver,*state,"ranged-staging-not-in-range");return;}
+                state->positioned=true;
+                sLog.outString("[MAULGAR-OPEN] phase=ranged-staged casters=%zu tanks=%zu",state->steps.size(),state->tanks.size());
+            }
             for(auto const& item:state->steps)
                 if(Player* member=Member(driver,item.first))
                 {
-                    if(item.second.tank && !CancelSalvation(member))ready=false;
                     if(member->IsInCombat() || !member->movespline->Finalized())
                     {state->failed=true;Finish(driver,*state,"premature-combat-or-movement");return;}
                     if(member->HasGCD(nullptr) || member->IsNonMeleeSpellCasted(false,false,true))ready=false;
@@ -273,13 +322,7 @@ namespace ai::maulgaropening
             }
             if(!ready){Schedule(driver,token);return;}
             uint32 lead=0;
-            for(auto& item:state->steps)
-            {
-                Player* member=Member(driver,item.first);
-                if(!PlanStep(member,item.second.entry,item.second.tank,item.second))
-                {state->failed=true;Finish(driver,*state,"no-timed-route-or-spell");return;}
-                lead=std::max(lead,item.second.contactMs);
-            }
+            for(auto const& item:state->steps)lead=std::max(lead,item.second.contactMs);
             Step const& mage=state->steps.at(state->mage);
             uint32 const mageLead=mage.moveMs+mage.castMs+mage.flightMs;
             state->mageImpact=now+std::max(lead,mageLead)+250;
@@ -303,17 +346,10 @@ namespace ai::maulgaropening
             Player* member=Member(driver,item.first);Step& step=item.second;
             if(!member){state->failed=true;Finish(driver,*state,"opener-unavailable");return;}
             if(int32(now-step.begin)<0){all=false;continue;}
-            auto& motion=*member->GetMotionMaster();
-            MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
-            if(!step.moved)
-            {
-                motion.HoldBotPosition(MovementOwner::TrackedCone);
-                if(step.path.size()>1 && step.moveMs>0)motion.MovePath(step.path,FORCED_MOVEMENT_RUN,false,false);
-                step.moved=true;
-            }
-            if(!member->movespline->Finalized()){all=false;continue;}
             if(!step.sent)
             {
+                if(!member->movespline->Finalized())
+                {state->failed=true;Finish(driver,*state,"movement-after-staging");return;}
                 Creature* target=maulgarmovement::Boss(driver,step.entry);
                 if(!target){state->failed=true;Finish(driver,*state,"target-unavailable");return;}
                 step.sent=Cast(member,*state,step.spell,target);
@@ -346,7 +382,7 @@ namespace ai::maulgaropening
         if(state->mageEntered && !state->reported)
         {
             unsigned tanks=0;uint32 last=state->mageEntered;
-            for(auto const& item:state->steps)if(item.second.tank)
+            for(auto const& item:state->tanks)
             {
                 ++tanks;auto const entered=state->entered.find(item.first);
                 if(entered!=state->entered.end() && int32(entered->second-last)>0)last=entered->second;
@@ -360,6 +396,7 @@ namespace ai::maulgaropening
                     state->entered.size(),tanks,elapsed,uint32(state->mageFirst),uint32(!state->failed));
             }
         }
+        for(auto const& tank:state->tanks)all&=state->entered.count(tank.first)!=0;
         if(all && mdDone && state->reported){Finish(driver,*state,state->failed?"timing-failed":"opened");return;}
         Schedule(driver,token);
     }
@@ -370,9 +407,11 @@ namespace ai::maulgaropening
         if(!prep || !prep->solved || !prep->plan.valid)return false;
         Opening state;state.driver=driver->GetObjectGuid();state.token=WorldTimer::getMSTime();
         state.mage=prep->plan.owners.at(18832);
-        for(auto const& owner:prep->plan.owners)state.steps[owner.second]={owner.first};
+        for(auto const& owner:prep->plan.owners)state.tanks[owner.second]=owner.first;
         for(auto const& shared:prep->plan.coOwners)
-            for(unsigned guid:shared.second)state.steps[guid]={shared.first};
+            for(unsigned guid:shared.second)state.tanks[guid]=shared.first;
+        for(auto const& tank:state.tanks)
+            if(tank.second==18832 || tank.second==18835)state.steps[tank.first]={tank.second};
         for(auto& item:state.steps)item.second.tank=true;
         std::vector<unsigned> hunters;
         for(auto const& member:prep->plan.membership)
@@ -384,7 +423,7 @@ namespace ai::maulgaropening
             unsigned const hunter=hunters[i++];state.misdirection[hunter]=prep->plan.owners.at(entry);
             state.steps[hunter]={entry};
         }
-        prep->opening=true; // movement now follows the timed paths, not idle-aggro detours
+        prep->opening=true; // the coordinator stages only ranged casters, keeping receivers in place
         auto& saved=Openings()[{driver->GetInstanceId(),driver->GetGroup()->GetId()}];saved=std::move(state);
         Schedule(driver,saved.token);
         return true;
@@ -394,8 +433,8 @@ namespace ai::maulgaropening
         Player* bot=ai->GetBot();Opening* state=Current(bot);if(!state)return false;
         auto const step=state->steps.find(bot->GetGUIDLow());
         if(state->mageEntered && PlayerbotAI::IsHeal(bot))return false;
-        if(step!=state->steps.end() && step->second.tank && step->second.sent
-            && bot->IsInCombat() && state->mageEntered)return false;
+        if(state->tanks.count(bot->GetGUIDLow()) && state->entered.count(bot->GetGUIDLow())
+            && state->mageEntered)return false;
         if(step!=state->steps.end() && !step->second.tank && step->second.sent && !bot->HasAura(34477))return false;
         bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::TrackedCone);
         return true;

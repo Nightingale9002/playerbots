@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarOpening.h"
+#include "playerbot/MaulgarTargetPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -21,6 +22,11 @@
 #include "playerbot/ChainCrowdControl.h"
 
 namespace ai { namespace targetadmission {
+    inline bool AllowsMaulgarTarget(Player* bot, Unit* caster, Unit* target)
+    {
+        return !bot || !target || maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
+            bot->GetPlayerbotAI()->IsMelee(bot), caster == bot->GetPet() && bot->getClass() == CLASS_HUNTER);
+    }
     inline bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
         return delrissa::AssignedControl(bot, caster, spell, target)
@@ -70,8 +76,7 @@ namespace ai { namespace targetadmission {
     inline bool AllowsAttack(Unit* caster, Unit* target)
     {
         Player* bot = Controller(caster);
-        if(bot && caster==bot->GetPet() && bot->getClass()==CLASS_HUNTER
-            && target && target->GetMapId()==565 && target->GetEntry()==18835)return false;
+        if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
@@ -165,8 +170,8 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
-        if(caster==bot->GetPet() && bot->getClass()==CLASS_HUNTER
-            && target->GetMapId()==565 && target->GetEntry()==18835)return false;
+        // Before opener shortcuts and for native secondary targets as well.
+        if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(target->IsPlayer() && maulgaropening::Salvation(spell)
             && encountergroup::PlannedTank(bot,static_cast<Player*>(target)))return false;
         if(!maulgaropening::AllowsSpell(bot,caster,spell,target))return false;
