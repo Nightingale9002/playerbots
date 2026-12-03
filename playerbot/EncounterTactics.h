@@ -107,6 +107,7 @@ namespace encountertactics
         float healFloor = 0.0f;
         bool openingCooldowns = false;
         std::map<uint8, std::vector<std::string>> openingSpells;
+        float subgroupRange = 0.0f;
     };
 
     inline Rule For(uint32 map, uint32 entry)
@@ -154,7 +155,13 @@ namespace encountertactics
             if (valid) rules.swap(next);
         }
         auto it = rules.find({map, entry});
-        return it == rules.end() ? Rule() : it->second;
+        Rule result = it == rules.end() ? Rule() : it->second;
+        if (map == 565 && entry == 19044)
+        {
+            result.separation = 8.0f;
+            result.subgroupRange = 35.0f;
+        }
+        return result;
     }
 
     // Actual engagement is required; merely selecting a boss must not spend CDs.

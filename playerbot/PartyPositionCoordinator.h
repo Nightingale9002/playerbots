@@ -3338,10 +3338,10 @@ namespace partypos
         return false;
     }
 
-    inline void ApplyTacticalSpread(Player* leader, Unit* boss, Player* tank,
+    inline bool ApplyTacticalSpread(Player* leader, Unit* boss, Player* tank,
         std::vector<Player*> members, Plan& plan, encountertactics::Rule const& rule)
     {
-        if (rule.separation <= 0.0f) return;
+        if (rule.separation <= 0.0f) return true;
         Plan previous;
         {
             std::scoped_lock lock(PlanMutex());
@@ -3411,10 +3411,21 @@ namespace partypos
                     if (other == member || pending.count(other->GetGUIDLow())) continue;
                     Slot const s = position(other);
                     if (Dist2d(x,y,s.x,s.y) < rule.separation) return reject(3);
+                    float const dx=x-s.x,dy=y-s.y,dz=z-s.z;
+                    if (rule.subgroupRange > 0.0f
+                        && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
+                            == other->GetGroup()->GetMemberGroup(other->GetObjectGuid())
+                        && dx*dx+dy*dy+dz*dz > rule.subgroupRange*rule.subgroupRange) return reject(4);
                     // Every candidate preserves actual healing coverage, including
                     // both final support slots and still-unmoved party members.
                     Player* healer = role == ROLE_HEALER ? member : (PlayerbotAI::IsHeal(other) ? other : nullptr);
                     if (!healer) continue;
+                    // A cohesive raid party retains its own healing coverage;
+                    // requiring every healer to cover all 25 players makes a
+                    // nearest-position raid packing needlessly infeasible.
+                    if (rule.subgroupRange > 0.0f
+                        && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
+                            != other->GetGroup()->GetMemberGroup(other->GetObjectGuid())) continue;
                     float const hr = UsableCombatRange(healer, role == ROLE_HEALER ? other : member, ROLE_HEALER);
                     float const hx = x-s.x, hy = y-s.y, hz = z-s.z;
                     if (hx*hx+hy*hy+hz*hz > hr*hr
@@ -3495,8 +3506,19 @@ namespace partypos
                     rejected[0],rejected[1],rejected[2],rejected[3],rejected[4],rejected[5]);
             return false;
         };
-        (void)place(0);
+        bool const solved=place(0);
+        if (rule.subgroupRange > 0.0f && !solved) return false;
+        if (rule.subgroupRange > 0.0f)
+            for (size_t i=0;i<members.size();++i)for (size_t j=i+1;j<members.size();++j)
+                if (leader->GetGroup()->GetMemberGroup(members[i]->GetObjectGuid())
+                    == leader->GetGroup()->GetMemberGroup(members[j]->GetObjectGuid()))
+                {
+                    Slot const a=position(members[i]),b=position(members[j]);
+                    float const dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z;
+                    if (dx*dx+dy*dy+dz*dz > rule.subgroupRange*rule.subgroupRange) return false;
+                }
         plan.tacticalSpread = true;
+        return true;
     }
 
     inline bool Compute(Player* leader)
@@ -4238,7 +4260,12 @@ namespace partypos
         }
 
         encountertactics::Rule const tactics = encountertactics::For(map->GetId(), danger->GetEntry());
-        ApplyTacticalSpread(leader, danger, tank, members, plan, tactics);
+        if (!ApplyTacticalSpread(leader, danger, tank, members, plan, tactics))
+        {
+            std::scoped_lock lock(PlanMutex());
+            Plans().erase(groupId);
+            return false;
+        }
 
         if (plan.slots.empty())
         {

@@ -11,6 +11,17 @@ namespace ai { namespace spread {
         float error = 0;
     };
 
+    // Probe the next secured carry step. A distant final point must not make
+    // hazards or missing navigation farther ahead reject this safe short step.
+    inline Point BossCarryProbe(Point tank,Point goal,float maximum=5.0f)
+    {
+        float const distance=Distance(tank,goal);
+        if (distance<=maximum) return goal;
+        float const t=maximum/distance;
+        tank.x+=(goal.x-tank.x)*t;tank.y+=(goal.y-tank.y)*t;tank.z+=(goal.z-tank.z)*t;
+        return tank;
+    }
+
     // Pure geometry. The caller supplies the live chase generator's stopping
     // and re-chase distances, and performs terrain/path/admission checks.
     inline BossPullGoal BossPullDestination(Point boss, Point tank, Point center, Point seat,

@@ -62,7 +62,8 @@ int main(){
     Check(!OwnsPosition(&ai.bot));Check(!EntersMovement(&state,&boss,&ai.bot));
     Check(OwnsMisdirection(&ai.bot));Check(!GenericMisdirection(&ai.bot));
     Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());
-    boss.combat=true;Check(OwnsPosition(&ai.bot));Check(EntersMovement(&state,&boss,&ai.bot));
+    boss.combat=true;Check(!OwnsPosition(&ai.bot));Check(EntersMovement(&state,&boss,&ai.bot));
+    state.scatter=true;Check(OwnsPosition(&ai.bot));state.scatter=false;
     ai.bot.moving=true;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());ai.bot.moving=false;
     ai.bot.casting=true;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());ai.bot.casting=false;
     ai.shotAllowed=false;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());ai.shotAllowed=true;

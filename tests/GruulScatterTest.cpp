@@ -46,5 +46,27 @@ int main(){
  assert(b.Remaining(2000)==0);
  b.Build(1000,7,1);assert(std::fabs(b.SecondsRemaining(1500)-3.5f)<0.001f);
  Score deaths{1,0.1,0.1},survive{0,0.99,10};assert(Better(survive,deaths));
+ // Once survival ties, minimize actual post-absorb damage, not risk ratios.
+ Score lessDamage{0,.95f,5000},lowerRisk{0,.6f,6000};assert(Better(lessDamage,lowerRisk));
+ // Blocked high-risk actors cannot consume every tick indefinitely.
+ Plan fair;fair.count=25;
+ for(unsigned i=0;i<25;++i){fair.actors[i].health=10000;fair.actors[i].distance=20;fair.actors[i].movable=true;for(unsigned j=0;j<25;++j)fair.base[i][j]=9000;}
+ unsigned seen=0;
+ for(unsigned begin=0;begin<28;begin+=4){fair.Snapshot();unsigned calls=0;
+   fair.Improve([](unsigned i){float a=i*.8f;return std::array<Point,6>{{{20*std::cos(a),20*std::sin(a),0}}};},
+     [&](unsigned i,Point&){++calls;seen|=1u<<i;return false;},begin);
+   assert(calls<=4);assert(fair.pairs<=972);assert(fair.candidates<=24);
+ }
+ assert(seen==((1u<<25)-1));
+ // With zero incoming blast damage there is no reason to generate/probe paths.
+ Plan quiet;quiet.count=2;quiet.actors[0].movable=true;quiet.actors[0].distance=20;quiet.Snapshot();
+ assert(quiet.HasWork());quiet.actors[0].distance=0;assert(!quiet.HasWork());quiet.actors[0].distance=20;
+ quiet.Improve([](unsigned){assert(false);return std::array<Point,6>{};},[](unsigned,Point&){assert(false);return false;});
+ // Coordinated moves must leave the incremental edge cache exactly equivalent
+ // to a fresh snapshot even when earlier moves invalidate later rankings.
+ fair.Snapshot();auto fairBefore=fair.Risk(fair.damage);
+ fair.Improve([](unsigned i){float a=i*2.39996323f;std::array<Point,6> p{};for(unsigned k=0;k<6;++k)p[k]={20*std::cos(a+k*1.04719755f),20*std::sin(a+k*1.04719755f),0};return p;},[](unsigned,Point&){return true;});
+ assert(Better(fair.Risk(fair.damage),fairBefore));auto rebuilt=fair;rebuilt.Snapshot();
+ for(unsigned i=0;i<25;++i)assert(std::fabs(fair.damage[i]-rebuilt.damage[i])<.2f);
  std::cout<<"PASS scatter: summed hits, survival ordering, humans, alternate native paths, cached edges, projected endpoint, skill beyond walk budget, bounded geometry, all four slow stages\n";
 }

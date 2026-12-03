@@ -174,10 +174,12 @@ namespace ai
             // 由上面的 `Distance(At(bot), destination) <= arrivalTolerance` 每个 tick 判定。
             // 旧写法用 RouteEnd::Exact：PATHFIND_INCOMPLETE 或终点三维误差 >0.25（含 Z）
             // 就 return false，调用方随即 hold 站着不动 —— 等于让寻路否决了带位策略。
-            if (!Route(bot, destination, path, cost, profile.geometry.arrivalTolerance, &failure,
+            Point const probe=BossCarryProbe(At(bot),destination);
+            if (!Route(bot, probe, path, cost, profile.geometry.arrivalTolerance, &failure,
                     ai::spread::RouteEnd::Advance))
             { trace(failure); hold(); return false; }
-            if (!ai::pullback::MoveAllowed(bot, destination.x, destination.y, destination.z))
+            auto const endpoint=path.back();
+            if (!ai::pullback::MoveAllowed(bot, endpoint.x, endpoint.y, endpoint.z))
             { trace("pullback-denied"); hold(); return false; }
             auto const step = BossCarryStep(path);
             if (!ai::pullback::PathAllowed(bot, step))

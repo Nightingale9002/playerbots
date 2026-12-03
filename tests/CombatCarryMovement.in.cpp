@@ -152,6 +152,10 @@ bool IsTankCombatPickup(PlayerbotAI*){return combatPickup;}
 enum SpellCastResult { SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE,
     SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS,SPELL_FAILED_MOVING };
 struct SpellEntry{};
+// This fixture exercises threat/buff spells, which have no crowd-control effects.
+constexpr unsigned EFFECT_MASK_ALL=7;
+namespace ai::partycontrol {unsigned Effects(SpellEntry const*){return 0;}}
+namespace ai::targetadmission {bool Allows(Player*,SpellEntry const*,Unit*,unsigned,bool){return true;}}
 struct Spell {Spell(Player*,SpellEntry const*,bool){}};
 struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 static SpellEntry spell;

@@ -43,7 +43,7 @@ namespace encounterposition {
     struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;};
     unsigned calls=0;FixedBossPoint last;
     bool DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const& point,MovementOwner owner,uint32&,uint32&){
-        assert(owner==MovementOwner::Mechanic);++calls;last=point;return false;
+        assert(owner==MovementOwner::BossMechanic);++calls;last=point;return false;
     }
 }
 struct Goal {bool valid=true;};
@@ -60,13 +60,13 @@ int main(){
     bound=&state;main.map.boss=off.map.boss=dps.map.boss=&boss;PlayerbotAI ai{&main};Member member;
     // Lost aggro and out-of-range pickup leave ordinary chase and threat recovery free.
     boss.victim=&off;main.melee=false;
-    Check(AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));Check(OwnsPosition(&off));
+    Check(AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));Check(!OwnsPosition(&off));
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==0);Check(tankcarry::stops==1);Check(!member.goal.valid);
     boss.victim=&main;
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==0);Check(!OwnsPosition(&main));
     // A native chase gap during our short carry step must not interrupt that step.
     auto& carry=dungeonroute::StateOf(&main).bossCarry;carry.spline=7;
-    Check(!AcquiringMain(&main,&boss,state));Check(OwnsPosition(&main));
+    Check(!AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==1);Check(carry.spline==7);
     carry.spline=0;carry.needsThreat=true;
     Check(!AcquiringMain(&main,&boss,state));DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==2);
@@ -75,13 +75,11 @@ int main(){
     Check(encounterposition::last.boss==&boss);Check(encounterposition::last.center.x==state.center.x);
     Check(encounterposition::last.seat.x==state.center.x-7);
     boss.victim=&off;state.scatter=true;Check(OwnsPosition(&main));state.scatter=false;
-    // Ranges supplied by the actual role/spell resolver define the outer edge.
-    dps.range=38;Check(NormalRadius(&dps,&boss)==37);
-    dps.range=5;Check(NormalRadius(&dps,&boss)==4);
-    boss.at={192.65f,366.4f,-3.35f};dps.range=38;
-    Point target=NormalTarget(&dps,&boss,state.center,{state.center.x+38,state.center.y,state.center.z});
-    Check(std::fabs(target.x-(boss.at.x+37))<.001f);Check(target.y==boss.at.y);Check(target.z==boss.at.z);
-    dps.role=partypos::ROLE_HEALER;Check(NormalRadius(&dps,&boss)==38);
+    // Ordinary healer/DPS positioning is free throughout combat; only Shatter
+    // takes full ownership. The tank carry separately reserves its own spline.
+    Check(!OwnsPosition(&off));Check(!OwnsPosition(&dps));
+    state.scatter=true;Check(OwnsPosition(&off));Check(OwnsPosition(&dps));
+    boss.alive=false;Check(!OwnsPosition(&off));boss.alive=true;state.scatter=false;
     MovementOwnership ownership;ownership.Commit(MovementOwner::ManualPull);
     Check(ownership.Reserve(MovementOwner::BossMechanic));ownership.Commit(MovementOwner::BossMechanic);
     for(auto lower:{MovementOwner::Combat,MovementOwner::Seat,MovementOwner::Mechanic,MovementOwner::Reaction,

@@ -31,6 +31,11 @@ int main()
     boss={0,0,4};require(goal(true,false,false).phase==BossPullPhase::Wait);
     boss={std::numeric_limits<float>::quiet_NaN(),0,0};require(goal(true,false,false).phase==BossPullPhase::Wait);
     require(BossPullDestination(c,tank,c,seat,2,.5f,0,0,true,false,false).phase==BossPullPhase::Wait);
+    // Admission is for the next short leg, so distant hazards/navmesh failures
+    // cannot prevent a safe first step. Native route admission still follows.
+    Point probe=BossCarryProbe({0,0,0},{40,0,0});require(Distance(probe,{5,0,0})<.001f);
+    probe=BossCarryProbe({0,0,0},{3,0,4});require(Distance(probe,{3,0,4})<.001f);
+    probe=BossCarryProbe({0,0,0},{6,0,8});require(Distance(probe,{3,0,4})<.001f);
     // Regression: restarting inward inside a wide native chase dead zone
     // stopped on alternating sides of center (+0.975/-1.675) at 0.5 tolerance.
     boss={-1.675f,0,0};tank={.75f,0,0};
@@ -60,7 +65,7 @@ int main()
             else if(Distance(tank,target)<.001f || tick-lastMove>=20)
             {
                 if(Distance(target,g.point)>arrival || Distance(tank,target)<.001f)
-                { target=g.point;lastMove=tick; }
+                { target=BossCarryProbe(tank,g.point);lastMove=tick; }
             }
             tank=toward(tank,target,.175f);
             float d=Distance(tank,boss);

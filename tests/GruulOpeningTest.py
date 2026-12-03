@@ -21,7 +21,9 @@ def main():
     end=tick.index('if(boss->IsInCombat() && !s->started)')
     guard=tick[start:end]
     assert tick.index('if(!boss->IsInCombat())return false;')<tick.index('Solve(')<tick.index('ReserveBotMovement(')
-    assert tick.index('if(s->scatter)\n        {\n            bot->AttackStop();')<tick.index('return SupportThreat(')
+    # The scatter branch returns before the normal MD support path. Ordinary
+    # positioning now also returns through SupportThreat before that branch.
+    assert 'if(s->scatter)\n        {\n            bot->AttackStop();' in tick
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     dps=(root/'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
     generic=extract(dps,'static bool TryOpeningMisdirection(')

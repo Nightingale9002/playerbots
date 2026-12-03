@@ -40,8 +40,8 @@ namespace ai::gruul::scatter
     inline bool Better(Score a,Score b)
     {
         if(a.deaths!=b.deaths)return a.deaths<b.deaths;
-        if(std::fabs(a.worst-b.worst)>0.005f)return a.worst<b.worst;
-        return a.total+0.01f<b.total;
+        if(std::fabs(a.total-b.total)>0.1f)return a.total<b.total;
+        return a.worst+0.005f<b.worst;
     }
     struct Plan
     {
@@ -50,6 +50,12 @@ namespace ai::gruul::scatter
         std::array<bool,Limit> moved{};
         std::array<std::array<float,Limit>,Limit> base{},edges{};
         std::array<float,Limit> damage{};
+        bool HasWork() const
+        {
+            for(unsigned i=0;i<count;++i)
+                if(actors[i].movable && (actors[i].distance>0.1f || actors[i].skill))return true;
+            return false;
+        }
         float Edge(unsigned from,unsigned to,float distance) const
         {
             return actors[from].emitter?base[from][to]*std::max(0.0f,
@@ -62,7 +68,8 @@ namespace ai::gruul::scatter
             {
                 float const hit=std::max(0.0f,values[i]-actors[i].absorb)+actors[i].reserve;
                 float const risk=hit/std::max(1.0f,actors[i].health);
-                s.deaths+=risk>=1.0f;s.worst=std::max(s.worst,risk);s.total+=risk;
+                s.deaths+=risk>=1.0f;s.worst=std::max(s.worst,risk);
+                s.total+=std::max(0.0f,values[i]-actors[i].absorb);
             }
             return s;
         }
@@ -76,31 +83,54 @@ namespace ai::gruul::scatter
                 damage[i]+=(edges[j][i]=Edge(j,i,d));
             }
         }
-        // Six candidates, four actors; only 24 incident edges change per trial.
-        // validate() owns the separate global native-path budget.
+        // Four movable actors in a rotating window, six candidates each. A
+        // blocked actor cannot starve the rest of the raid. Validate first
+        // choices across the window before retrying alternate directions.
+        // Only the moved actor's incident edges change; at most four native
+        // probes per call, including projected endpoints that fail rescoring.
         template<class Candidates,class Validate>
-        void Improve(Candidates make,Validate validate)
+        void Improve(Candidates make,Validate validate,unsigned begin=0)
         {
-            std::array<bool,Limit> tried{};
-            for(unsigned turn=0;turn<4;++turn)
+            if(!HasWork() || Risk(damage).total<=0.1f)return;
+            struct Option {Point point;Score score;};
+            struct Work {unsigned pick=0,size=0,next=0;bool done=false;std::array<Option,6> ranked{};};
+            std::array<Work,4> work{};unsigned jobs=0;
+            unsigned probes=0;
+            auto tryNext=[&](Work& job)
             {
-                unsigned pick=count;float worst=-1;
-                for(unsigned i=0;i<count;++i)if(!tried[i] && actors[i].movable && (actors[i].distance>0.1f || actors[i].skill))
+                unsigned const pick=job.pick;
+                if(job.done || job.next==job.size || probes>=4)return;
+                Point goal=job.ranked[job.next++].point;++probes;
+                if(!validate(pick,goal))return;
+                std::array<float,Limit> bestOut{},bestIn{},bestValues=damage;
+                bestValues[pick]=0;
+                for(unsigned j=0;j<count;++j)if(j!=pick)
                 {
-                    float risk=(damage[i]+actors[i].reserve)/std::max(1.0f,actors[i].health);
-                    if(risk>worst){pick=i;worst=risk;}
+                    float d=Distance(goal,actors[j].point);++pairs;
+                    bestOut[j]=Edge(pick,j,d);bestIn[j]=Edge(j,pick,d);
+                    bestValues[j]+=bestOut[j]-edges[pick][j];bestValues[pick]+=bestIn[j];
                 }
-                if(pick==count)break;
-                tried[pick]=true;
+                if(!Better(Risk(bestValues),Risk(damage)))return;
+                actors[pick].point=goal;damage=bestValues;moved[pick]=true;++accepted;
+                job.done=true;
+                for(unsigned j=0;j<count;++j)if(j!=pick)
+                {edges[pick][j]=bestOut[j];edges[j][pick]=bestIn[j];}
+            };
+            for(unsigned offset=0;offset<count && jobs<work.size();++offset)
+            {
+                unsigned const pick=(begin+offset)%count;
+                if(!actors[pick].movable || (actors[pick].distance<=0.1f && !actors[pick].skill))continue;
+                auto& job=work[jobs++];job.pick=pick;
                 auto const options=make(pick);
                 Score const current=Risk(damage);
-                struct Option {Point point;Score score;};
-                std::array<Option,6> ranked{};unsigned size=0;
                 for(Point const& candidate:options)
                 {
                     ++candidates;
                     bool skill=actors[pick].skill && Distance(candidate,actors[pick].skillPoint)<0.01f;
                     if(!skill && Distance(candidate,actors[pick].point)>actors[pick].distance+0.001f)continue;
+                    bool duplicate=Distance(candidate,actors[pick].point)<0.01f;
+                    for(unsigned k=0;k<job.size;++k)duplicate|=Distance(candidate,job.ranked[k].point)<0.01f;
+                    if(duplicate)continue;
                     auto values=damage;float incoming=0;
                     for(unsigned j=0;j<count;++j)if(j!=pick)
                     {
@@ -108,36 +138,20 @@ namespace ai::gruul::scatter
                         values[j]+=Edge(pick,j,d)-edges[pick][j];incoming+=Edge(j,pick,d);
                     }
                     values[pick]=incoming;Score score=Risk(values);
-                    if(Better(score,current))ranked[size++]={candidate,score};
+                    if(Better(score,current) && job.size<job.ranked.size())job.ranked[job.size++]={candidate,score};
                 }
                 // Better deliberately has score tolerances, so it is not a
                 // strict weak ordering for std::sort.
-                for(unsigned i=0;i<size;++i)
-                    for(unsigned j=i+1;j<size;++j)
-                        if(Better(ranked[j].score,ranked[i].score))std::swap(ranked[i],ranked[j]);
-                // A blocked geometric optimum must not discard other viable
-                // directions. validate() retains the shared native-probe cap.
-                for(unsigned option=0;option<size;++option)
-                {
-                    Point goal=ranked[option].point;
-                    if(!validate(pick,goal))continue;
-                    std::array<float,Limit> bestOut{},bestIn{},bestValues=damage;
-                    bestValues[pick]=0;
-                    for(unsigned j=0;j<count;++j)if(j!=pick)
-                    {
-                        float d=Distance(goal,actors[j].point);++pairs;
-                        bestOut[j]=Edge(pick,j,d);bestIn[j]=Edge(j,pick,d);
-                        bestValues[j]+=bestOut[j]-edges[pick][j];bestValues[pick]+=bestIn[j];
-                    }
-                    if(!Better(Risk(bestValues),current))continue;
-                    actors[pick].point=goal;damage=bestValues;moved[pick]=true;++accepted;
-                    for(unsigned j=0;j<count;++j)if(j!=pick)
-                    {
-                        edges[pick][j]=bestOut[j];edges[j][pick]=bestIn[j];
-                    }
-                    break;
-                }
+                for(unsigned i=0;i<job.size;++i)
+                    for(unsigned j=i+1;j<job.size;++j)
+                        if(Better(job.ranked[j].score,job.ranked[i].score))std::swap(job.ranked[i],job.ranked[j]);
+                // Rank the next actor after committing this one: its best
+                // direction must account for already reserved destinations.
+                tryNext(job);
             }
+            for(unsigned round=1;round<6 && probes<4;++round)
+                for(unsigned turn=0;turn<jobs && probes<4;++turn)
+                    tryNext(work[turn]);
         }
     };
 }
