@@ -1837,6 +1837,15 @@ std::string PlayerbotHolder::HandleConsoleCmd(Player* bot, Player* master, const
 
     std::string msg = "Sending command " + param + " to player " + bot->GetName();
 
+    // A mechanic may own the AI tick before the legacy trigger engine runs.
+    // Explicit openings use the same owning-thread queue as player whispers.
+    if (master && (param == "pull" || param.compare(0, 5, "pull ") == 0
+        || param == "push" || param.compare(0, 5, "push ") == 0))
+    {
+        ai->HandleCommand(CHAT_MSG_WHISPER, sPlayerbotAIConfig.commandPrefix + param, *master);
+        return msg;
+    }
+
     if (!helper.ParseChatCommand(param, master ? master : bot))
     {
         return "command failed";

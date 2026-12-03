@@ -191,7 +191,14 @@ struct PullStartAction
     PlayerbotAI*ai;Player*bot;int duration=0;explicit PullStartAction(PlayerbotAI*p):ai(p),bot(p->bot){}
     Player*GetMaster(){return ai->master;}void SetDuration(int d){duration=d;}bool Execute(Event&);
 };
-struct Config{float reactDistance=60;int reactDelay=100;bool enabled=true;std::string commandSeparator=";";}sPlayerbotAIConfig;
+struct Config{float reactDistance=60;int reactDelay=100;bool enabled=true;std::string commandSeparator=";",commandPrefix;}sPlayerbotAIConfig;
+static int legacyCommands=0;static bool legacyAccepted=true;
+struct ExternalEventHelper
+{
+    explicit ExternalEventHelper(Context*){}
+    bool ParseChatCommand(std::string const&,Player*){++legacyCommands;return legacyAccepted;}
+};
+struct PlayerbotHolder{std::string HandleConsoleCmd(Player*,Player*,std::string);};
 struct PlayerbotMgr
 {
     Player*master=nullptr;std::vector<Player*>bots;Player*GetMaster(){return master;}
@@ -294,6 +301,7 @@ bool ExecutePullLeaf(PlayerbotAI* ai, std::string const& name, Event& event)
 // INSERT_FSM_GUARD
 // INSERT_QUEUE_PROCESS
 // INSERT_CHAT_CHAIN
+// INSERT_CONSOLE_COMMAND
 static Map world,elsewhere;static Group group,otherGroup;
 static Player war,pal,requester,healer;static PlayerbotAI warAI,palAI;
 static Unit mobs[8];static int checks=0,failures=0,forwards=0;static ObjectGuid switchSelection;
@@ -330,6 +338,7 @@ void reset()
     spellMaximum=30;spellMinimum=5;now=100;issued=false;switchSelection={};lastReply.clear();castName.clear();castTarget=nullptr;
     kicks=0;kickoffAccepted=false;warCommands={};palCommands={};warAI.commands=&warCommands;palAI.commands=&palCommands;
     manager=PlayerbotMgr{};manager.master=&requester;manager.bots={&war,&pal};requester.mgr=&manager;sRandomPlayerbotMgr.bots={&war,&pal};
+    legacyCommands=0;legacyAccepted=true;sPlayerbotAIConfig.commandPrefix.clear();
 }
 void held(Unit&mob,Player&player)
 {war.attackers.erase(&mob);pal.attackers.erase(&mob);healer.attackers.erase(&mob);mob.victim=&player;player.attackers.insert(&mob);}
@@ -348,6 +357,31 @@ void drainBoth(bool reverse=false){drain(reverse?palAI:warAI);drain(reverse?warA
 int main()
 {
     using Mode=PullStrategy::OpeningMode;
+    PlayerbotHolder holder;
+    for(std::string const prefix:{std::string(),std::string("!")})
+        for(char const*verb:{"pull","push","pull rti","push rti"})
+        {
+            reset();sPlayerbotAIConfig.commandPrefix=prefix;
+            auto reply=holder.HandleConsoleCmd(&war,&requester,verb);
+            check(!reply.empty()&&warCommands.size()==1&&!legacyCommands&&!kicks,
+                "console opening queues native command without relying on blocked legacy engine");
+            requester.selection=mobs[1].guid;drain(warAI);
+            bool marked=std::string(verb).find("rti")!=std::string::npos;
+            check(kicks==1&&warAI.kickedTarget==&mobs[marked?1:0]
+                &&warAI.kickedMode==int(std::string(verb).find("push")==0?Mode::Push:Mode::Ranged),
+                "console opening executes exactly once on owner update and preserves target rules and mode");
+        }
+    reset();holder.HandleConsoleCmd(&war,&requester,"pulling");
+    check(legacyCommands==1&&warCommands.empty(),"non-opening console command retains legacy parser");
+    reset();holder.HandleConsoleCmd(&war,nullptr,"pull");
+    check(legacyCommands==1&&warCommands.empty(),"console without a player requester retains legacy semantics");
+    reset();legacyAccepted=false;
+    check(holder.HandleConsoleCmd(&war,&requester,"follow")=="command failed"&&legacyCommands==1,
+        "legacy console parse rejection remains visible");
+    reset();check(holder.HandleConsoleCmd(nullptr,&requester,"pull")=="do requires a bot",
+        "console opening rejects missing bot");
+    war.ai=nullptr;check(holder.HandleConsoleCmd(&war,&requester,"pull")=="Bot has no AI",
+        "console opening rejects missing AI");
     reset();request(warAI);held(mobs[0],war);mobs[0].entryId=19044;mobs[0].unitMapId=565;
     encountergroup::target=&mobs[0];encountergroup::owners={&war,&pal};
     check(tanksplit::Decide(&pal,&mobs[0]).take && tanksplit::AllowsPullAttack(&pal,&mobs[0]),

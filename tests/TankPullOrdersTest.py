@@ -121,6 +121,7 @@ def main():
     guild = chat[guild_start:chat.index('#endif', guild_start)]
     ai_command = extract(sources['ai_source'], 'void PlayerbotAI::HandleCommand(')
     split_ai = extract(ai_command, '    if (filtered.find(sPlayerbotAIConfig.commandSeparator)')
+    prefix_ai = extract(ai_command, '    if (!sPlayerbotAIConfig.commandPrefix.empty())')
     pullback_ai = extract(ai_command, '    if (lang != LANG_ADDON && (type == CHAT_MSG_PARTY')
     delayed_ai = extract(ai_command, '    else if (type != CHAT_MSG_WHISPER && filtered.size() > 6')
     normal_ai = extract(ai_command, '    else\n    {\n        ChatCommandHolder cmd(filtered,')
@@ -134,11 +135,13 @@ def main():
 {
     if (!commandId) commandId = Event::NextCommandId();
     auto&chatCommands=*commands;std::string filtered=text,pullbackCommand=text;
-''' + pullback_ai + '\n' + split_ai + '\nif(false){}\n' + delayed_ai + '\n' + normal_ai + '\n}\n'
+''' + pullback_ai + '\n' + split_ai + '\n' + prefix_ai + '\nif(false){}\n' + delayed_ai + '\n' + normal_ai + '\n}\n'
     chat_chain += '''void PlayerbotAI::HandleDo(std::string const&filtered,Player&fromPlayer,uint64 commandId,uint32 commandPart)
 {
 ''' + do_ai + '\n}\n'
     generated = generated.replace('// INSERT_CHAT_CHAIN', chat_chain)
+    generated = generated.replace('// INSERT_CONSOLE_COMMAND',
+        extract(sources['mgr'], 'std::string PlayerbotHolder::HandleConsoleCmd('))
 
     # Execute real entry guards too, without duplicating all engine movement/pathfinding interfaces.
     for marker, name in [('bool TankApproach(', 'ProductionApproachGuard')]:
@@ -161,6 +164,10 @@ def main():
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:
         mutations = [
+            ('console_opening_legacy',
+             'ai->HandleCommand(CHAT_MSG_WHISPER, sPlayerbotAIConfig.commandPrefix + param, *master);',
+             'helper.ParseChatCommand(param, master);',
+             'console opening queues native command without relying on blocked legacy engine'),
             ('broadcast_duplicate', 'if (!assignment.fresh) return true;\n        if (!assignment.tank)\n        {\n            ai->TellPlayerNoFacing(requester, "命令未执行，请检查目标和坦克状态。");',
              'if (!assignment.tank)\n        {\n            ai->TellPlayerNoFacing(requester, "命令未执行，请检查目标和坦克状态。");',
              'each new command immediately kicks one tank regardless of combat load and old orders'),
