@@ -15,7 +15,7 @@ namespace tankcarry=ai::tankcarry;
 namespace formation=ai::gruul::formation;
 struct Point {float x=0,y=0,z=0;};
 struct Map;
-struct Unit {bool alive=true,combat=true,moving=false;Point at;Map* surface=nullptr;Map* GetMap(){return surface;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}bool IsMoving(){return moving;}};
+struct Unit {bool alive=true,combat=true,moving=false;Point at;Map* surface=nullptr;Map* GetMap(){return surface;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}bool IsMoving(){return moving;}float GetPositionX(){return at.x;}float GetPositionY(){return at.y;}float GetPositionZ(){return at.z;}};
 Point Position(Unit* u){return u->at;}
 struct Player;
 struct Creature:Unit {Player* victim=nullptr;Player* GetVictim(){return victim;}};
@@ -27,16 +27,21 @@ constexpr float INVALID_HEIGHT=-100000.0f;
 struct Map {
     Creature* boss=nullptr;Creature* GetCreature(unsigned){return boss;}
     float ground=-5.107f;Point query;unsigned heightQueries=0;
+    bool lineOfSight=true,blockBossSight=false;
     float GetHeight(float x,float y,float z,bool swim){assert(swim);query={x,y,z};++heightQueries;return ground;}
+    bool IsInLineOfSight(float,float,float,float x,float y,float z,bool)
+    {return lineOfSight && !(blockBossSight && boss && std::fabs(x-boss->at.x)<0.01f && std::fabs(y-boss->at.y)<0.01f && std::fabs(z-boss->at.z-1.5f)<0.01f);}
 };
 namespace MaNGOS {
     bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);}
 }
 struct Player:Unit {
-    bool melee=false;unsigned role=1;float range=5.0f,healing=40;Motion motion;Map map;
+    bool melee=false;unsigned role=1,klass=8;float range=5.0f,healing=40,combinedReach=8,minimumShot=8;Motion motion;Map map;
     unsigned guid=0;bool hazard=false,controlled=false;
     unsigned GetGUIDLow(){return guid;}float GetPositionX(){return at.x;}float GetPositionY(){return at.y;}
     bool CanReachWithMeleeAttack(Unit*){return melee;}
+    float GetCombatReach(){return 1.5f;}float GetCombinedCombatReach(Unit*,bool){return combinedReach;}
+    unsigned getClass(){return klass;}
     Motion* GetMotionMaster(){return &motion;}Map* GetMap(){return &map;}
 };
 struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}};
@@ -48,7 +53,9 @@ namespace dungeonroute {
 namespace partypos {
     constexpr unsigned ROLE_HEALER=4;
     uint8 RoleOf(Player* p,Unit*){return p->role;}
-    float UsableCombatCenterRange(Player* p,Unit*,uint8,bool){return p->range;}
+    float UsableCombatCenterRange(Player* p,Unit*,uint8,bool=false){return p->range;}
+    float UsableCombatRange(Player* p,Unit*,uint8){return p->range;}
+    float HunterMinimumShotCenterRange(Player* p,Unit*){return p->minimumShot;}
     bool SafeFromHazards(Player* p,float,float){return !p->hazard;}
     // INSERT_TERRAIN
 }
@@ -65,8 +72,9 @@ namespace encounterposition {
     }
 }
 struct Goal {Point point;bool valid=true;};
-struct Member {Goal goal;unsigned carryAt=0,carryLogAt=0;struct {struct {unsigned guid=0;}member;bool human=false;}role;bool normalActive=false;Goal normalGoal{Point{},false};};
-struct State {Player* main=nullptr;unsigned boss=1;Point center;bool scatter=false,invalid=false;std::vector<Member> members;};
+struct Member {Goal goal;unsigned carryAt=0,carryLogAt=0;struct {struct {unsigned guid=0;bool healer=false;}member;bool human=false;}role;bool inner=false,normalActive=false,normalPlanned=false;unsigned sector=0,seatRank=0,seatCount=1;Point normalPlanPoint;Goal normalGoal{Point{},false};};
+struct Circle {Point point;float radius=0;};
+struct State {Player* main=nullptr;unsigned boss=1;Point center;bool scatter=false,invalid=false;std::vector<Member> members;std::vector<Circle> hazards;struct {std::map<unsigned,unsigned> gruulHealers;}duties;};
 bool Controlled(Player* p){return p->controlled;}
 bool InHazard(Player* p,State const&){return p->hazard;}
 namespace scatter {float Distance(Point a,Point b){float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return std::sqrt(x*x+y*y+z*z);}}
@@ -75,9 +83,12 @@ State* Find(Player*){return bound && !bound->invalid?bound:nullptr;}
 Player* Main(Player*,State const& s){return s.main;}
 std::map<unsigned,Player*> players;
 Player* Resolve(Player*,unsigned guid){auto it=players.find(guid);return it==players.end()?nullptr:it->second;}
+constexpr unsigned CLASS_HUNTER=3;
+bool covered=true;
+bool NormalCovered(Player*,Player*,Point,State const&,Creature*,Member const&){return covered;}
 // INSERT_PRODUCTION
 unsigned checks=0;
-void Check(bool result){++checks;if(!result){std::fprintf(stderr,"failed check %u\n",checks);std::abort();}}
+void Check(bool result,char const* label=""){++checks;if(!result){std::fprintf(stderr,"failed check %u %s\n",checks,label);std::abort();}}
 int main(){
     Creature boss;Player main,off,dps;State state;state.main=&main;state.center={237.403f,357.981f,-3.4f};
     bound=&state;main.map.boss=off.map.boss=dps.map.boss=&boss;PlayerbotAI ai{&main};Member member;
@@ -154,13 +165,58 @@ int main(){
     spacing.members[0].normalGoal={Point{20,0,0},true};peer.at={4,0,0};
     Check(NormalSeparated(&walker,walker.at,spacing,false));Check(!NormalSeparated(&walker,walker.at,spacing,true));
     spacing.members[0].role.human=true;Check(!NormalSeparated(&walker,walker.at,spacing,false));
-    spacing.members[0].role.human=false;spacing.main=&peer;Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    spacing.members[0].role.human=false;spacing.main=&peer;Check(NormalSeparated(&walker,walker.at,spacing,false));
     spacing.main=&main;spacing.members[0].normalGoal.valid=false;Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    spacing.members[0].normalPlanned=true;spacing.members[0].normalPlanPoint={20,0,0};
+    Check(NormalSeparated(&walker,walker.at,spacing,false),"planned board references precede current positions");
+    Check(!NormalSeparated(&walker,walker.at,spacing,true),"arrival still checks actual positions");
+    spacing.members[0].role.human=true;Check(!NormalSeparated(&walker,walker.at,spacing,false),"human position remains live");
+    spacing.members[0].role.human=false;spacing.members[0].normalPlanned=false;
     peer.alive=false;Check(NormalSeparated(&walker,walker.at,spacing,true));
     Member reached;reached.normalGoal={walker.at,true};peer.alive=true;peer.at={8,0,0};
     Check(NormalArrived(&walker,reached,spacing));
     peer.at={7.999f,0,0};Check(!NormalArrived(&walker,reached,spacing));
     peer.at={8,0,0};reached.normalGoal.point.x=1;Check(!NormalArrived(&walker,reached,spacing));
     reached.normalGoal.point=walker.at;reached.normalGoal.valid=false;Check(!NormalArrived(&walker,reached,spacing));
+    // The boss is still being carried. Future range/LOS use the agreed center,
+    // while the immutable board supplies references before anyone has arrived.
+    State endpoint;endpoint.main=&main;endpoint.center={0,0,0};
+    Player ranged,tank,healer;ranged.guid=101;tank.guid=102;healer.guid=103;
+    for(Player* p:{&ranged,&tank,&healer}){p->map.boss=&boss;p->map.ground=0;p->range=35;players[p->guid]=p;}
+    healer.range=40;healer.at={0,0,0};
+    Member support;support.role.member.guid=healer.guid;support.role.member.healer=true;
+    support.normalPlanned=true;support.normalPlanPoint={-15,0,0};endpoint.members.push_back(support);
+    boss.at={25,0,0};boss.moving=true;
+    Member rangedSeat;rangedSeat.role.member.guid=ranged.guid;rangedSeat.normalPlanned=true;rangedSeat.normalPlanPoint={-29.5f,0,0};
+    Point far=NormalPoint(&ranged,rangedSeat,&boss,endpoint);
+    Check(far.x==-29.5f && far.y==0 && far.z==0,"NormalPoint retains immutable planned board point");
+    Check(boss.IsMoving() && scatter::Distance(Position(&boss),endpoint.center)>20,"boss remains outside final center during carry");
+    Check(scatter::Distance(far,Position(&boss))>ranged.range,"far endpoint is outside temporary live boss range");
+    ranged.map.blockBossSight=true;
+    Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"moving boss cannot delay far-side final-range endpoint");
+    Member tankSeat;tankSeat.role.member.guid=tank.guid;tankSeat.inner=true;tankSeat.normalPlanned=true;tankSeat.normalPlanPoint={7,0,0};
+    Point tankPoint=NormalPoint(&tank,tankSeat,&boss,endpoint);
+    Check(scatter::Distance(tankPoint,Position(&boss))>tank.combinedReach,"off-tank future slot is outside current boss melee range");
+    Check(NormalPositionAllowed(&tank,endpoint) && NormalEndpoint(&tank,tankPoint,endpoint,&boss,tankSeat),"off-tank seven-yard center slot is assignable during carry");
+    Point outside{-34.5f,0,0};Check(!NormalEndpoint(&ranged,outside,endpoint,&boss,rangedSeat),"final maximum range still blocks endpoint");
+    ranged.klass=CLASS_HUNTER;Point tooClose{7.5f,0,0};
+    Check(!NormalEndpoint(&ranged,tooClose,endpoint,&boss,rangedSeat),"hunter native minimum range still blocks endpoint");
+    Point shot{8.5f,0,0};Check(NormalEndpoint(&ranged,shot,endpoint,&boss,rangedSeat),"hunter minimum-range boundary remains usable");ranged.klass=8;
+    ranged.hazard=true;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"common hazard cache still blocks endpoint");ranged.hazard=false;
+    endpoint.hazards.push_back({far,4});Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"native cave-in circle still blocks endpoint");endpoint.hazards.clear();
+    endpoint.members[0].normalPlanPoint={far.x+7.999f,0,0};
+    Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"planned peer inside eight yards still blocks endpoint");
+    endpoint.members[0].normalPlanPoint=support.normalPlanPoint;
+    ranged.map.lineOfSight=false;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"final-center LOS still blocks endpoint");ranged.map.lineOfSight=true;
+    Point healerSeat=support.normalPlanPoint;covered=false;
+    Check(!NormalEndpoint(&healer,healerSeat,endpoint,&boss,support),"healer coverage gate remains active");covered=true;
+    // A bot patient's future slot also bounds backup healer candidates. A live
+    // carry position cannot shrink that radius; human patients stay live.
+    endpoint.members.push_back(tankSeat);endpoint.duties.gruulHealers[healer.guid]=tank.guid;tank.at={60,0,0};
+    Check(std::fabs(NormalRadius(&healer,support,&boss,endpoint,formation::Pi)-31.5f)<0.001f,"backup healer radius follows bot patient's planned seven-yard slot");
+    endpoint.members.back().normalGoal={Point{5,0,0},true};
+    Check(std::fabs(NormalRadius(&healer,support,&boss,endpoint,formation::Pi)-33.5f)<0.001f,"valid patient goal precedes planned board slot");
+    endpoint.members.back().role.human=true;
+    Check(NormalRadius(&healer,support,&boss,endpoint,formation::Pi)==0,"human patient keeps actual range reference");
     std::printf("%u checks passed\n",checks);
 }

@@ -6,16 +6,93 @@
 
 namespace ai::gruul::formation
 {
-    constexpr unsigned Sectors=5;
+    constexpr unsigned Sectors=5,InnerSlots=5;
     constexpr float Pi=3.14159265358979323846f;
-    constexpr float BearingOffset=-Pi/10;
+    constexpr float BearingOffset=Pi/10;
     constexpr float MinimumSpacing=8.0f,ArrivalTolerance=0.75f;
-    constexpr unsigned MainSector=3,OffSector=0;
+    constexpr unsigned MainSector=2,OffSector=0;
     struct Seat
     {
-        unsigned guid=0,subgroup=0,sector=0,rank=0,count=0;
+        unsigned guid=0,subgroup=0,sector=0,rank=0,count=0,requestedSector=Sectors;
         bool inner=false,healer=false;
     };
+    struct LayoutMember
+    {
+        unsigned guid=0,sector=0;
+        bool inner=false,healer=false;
+        float minimum=0,maximum=0;
+    };
+    struct LayoutPoint {unsigned guid=0,sector=0,slot=0;float x=0,y=0;};
+    inline LayoutPoint InnerPoint(unsigned sector)
+    {
+        // Five melee slots, including the existing +/-7 yd tank anchors.
+        // Keeping every slot at seven yards cannot preserve the opposite tank
+        // anchors and eight-yard separation for all five occupied slots.
+        static std::array<std::array<float,2>,Sectors> const points{{
+            {{7,0}},{{0,9.6f}},{{-7,0}},{{-5,-9.4f}},{{5,-9.4f}}
+        }};
+        return {0,sector,0,points[sector][0],points[sector][1]};
+    }
+    inline std::array<LayoutPoint,5> PartyPoints(unsigned sector,bool occupiedInner)
+    {
+        float const center=BearingOffset+sector*2*Pi/Sectors;
+        std::array<float,5> const radius{{12,21,21,29.5f,29.5f}};
+        std::array<float,5> const offset{{0,-22*Pi/180,22*Pi/180,-12*Pi/180,12*Pi/180}};
+        std::array<LayoutPoint,5> out{};
+        for(unsigned i=0;i<out.size();++i)
+            out[i]={0,sector,i,radius[i]*std::cos(center+offset[i]),radius[i]*std::sin(center+offset[i])};
+        if(occupiedInner)out[0]=InnerPoint(sector);
+        return out;
+    }
+    inline std::vector<LayoutPoint> Layout(std::vector<LayoutMember> members)
+    {
+        // Assign the whole board before anybody moves. A failed assignment
+        // publishes no partial layout and cannot strand the remaining members.
+        if(members.size()!=Sectors*5)return {};
+        std::vector<LayoutPoint> out;
+        for(unsigned sector=0;sector<Sectors;++sector)
+        {
+            std::vector<LayoutMember> party;
+            for(auto const& m:members)if(m.sector==sector)party.push_back(m);
+            if(party.size()!=5)return {};
+            unsigned inner=0;
+            for(auto const& m:party)inner+=m.inner;
+            if(inner>1)return {};
+            auto const points=PartyPoints(sector,inner!=0);
+            // Support occupies an inner/middle seat. Among DPS, shorter native
+            // output intervals are assigned first, leaving outer seats to the
+            // members whose sustained rotation can use them.
+            std::sort(party.begin(),party.end(),[](LayoutMember const& a,LayoutMember const& b){
+                if(a.inner!=b.inner)return a.inner;
+                if(a.healer!=b.healer)return a.healer;
+                if(a.maximum!=b.maximum)return a.maximum<b.maximum;
+                return a.guid<b.guid;
+            });
+            std::array<unsigned,5> order{{0,1,2,3,4}};
+            bool assigned=false;
+            do
+            {
+                bool valid=true;
+                for(unsigned i=0;i<party.size();++i)
+                {
+                    auto const& m=party[i];auto const& p=points[order[i]];
+                    float const radius=std::hypot(p.x,p.y);
+                    valid=valid && (!m.inner || order[i]==0) && (m.inner || !inner || order[i]!=0)
+                        && std::isfinite(m.minimum) && std::isfinite(m.maximum)
+                        && radius>=m.minimum && radius<=m.maximum;
+                }
+                if(!valid)continue;
+                for(unsigned i=0;i<party.size();++i)
+                {auto point=points[order[i]];point.guid=party[i].guid;out.push_back(point);}
+                assigned=true;break;
+            }while(std::next_permutation(order.begin(),order.end()));
+            if(!assigned)return {};
+        }
+        float const minimum=MinimumSpacing+2*ArrivalTolerance;
+        for(unsigned i=0;i<out.size();++i)for(unsigned j=i+1;j<out.size();++j)
+            if(std::hypot(out[i].x-out[j].x,out[i].y-out[j].y)<minimum)return {};
+        return out;
+    }
     inline unsigned Sector(unsigned ordinal) { return ordinal/5; }
     inline float Angle(unsigned sector,unsigned rank,unsigned count)
     {
@@ -35,6 +112,14 @@ namespace ai::gruul::formation
         });
         std::array<unsigned,Sectors> population{},inner{},healers{};
         for(auto& s:seats)s.sector=Sectors;
+        bool configured=seats.size()==Sectors*5;
+        for(auto const& seat:seats)configured= configured && seat.requestedSector<Sectors;
+        if(configured)
+        {
+            std::array<unsigned,Sectors> requestedPopulation{};
+            for(auto const& seat:seats)++requestedPopulation[seat.requestedSector];
+            for(unsigned count:requestedPopulation)configured=configured && count==5;
+        }
         auto place=[&](Seat& seat,unsigned sector)
         {
             seat.sector=sector;++population[sector];
@@ -46,7 +131,12 @@ namespace ai::gruul::formation
             auto tank=std::find_if(seats.begin(),seats.end(),[&](Seat const& s){return s.guid==guid;});
             if(tank!=seats.end() && tank->sector==Sectors)place(*tank,sector);
         };
-        reserve(main,MainSector);reserve(off,OffSector);
+        if(configured)
+            for(auto& seat:seats)place(seat,seat.requestedSector);
+        else
+        {
+            reserve(main,MainSector);reserve(off,OffSector);
+        }
         // Balance inner seats first, including any inner healers before other
         // inner members. Then fill outer healers and finally the remaining seats.
         // Party/GUID order stays stable within each pass and in the result.
@@ -87,9 +177,12 @@ namespace ai::gruul::formation
     {
         std::vector<Polar> out;
         float const center=BearingOffset+sector*2*Pi/Sectors;
+        // Keep candidates inside their sector, including its usable edges.
+        // The former 80% angular span excluded valid seats under the 8 yd gate.
+        std::array<float,7> const offsets{{-0.98f,-0.8f,-0.4f,0.0f,0.4f,0.8f,0.98f}};
         for(unsigned radial=0;radial<5;++radial)
-            for(unsigned angular=0;angular<(fixed?1u:5u);++angular)
-                out.push_back({fixed?bearing:center+(float(angular)-2)*0.4f*Pi/Sectors,0.4f+0.15f*radial});
+            for(unsigned angular=0;angular<(fixed?1u:offsets.size());++angular)
+                out.push_back({fixed?bearing:center+offsets[angular]*Pi/Sectors,0.4f+0.15f*radial});
         return out;
     }
     struct SpacingScore {std::vector<float> nearest;double total=0;};

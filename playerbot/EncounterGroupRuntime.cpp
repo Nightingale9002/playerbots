@@ -120,6 +120,17 @@ namespace ai::encountergroup
                 +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
             if(state.gruul)
             {
+                for(unsigned sector=0;sector<5;++sector)
+                {
+                    std::string line="站位战斗小队"+std::to_string(sector+1)+"（中心角"
+                        +std::to_string(18+72*sector)+"度）：";
+                    for(auto const& seat:state.duties.gruulFormationSector)
+                        if(seat.second==sector)line+=MemberName(scope,seat.first)+" ";
+                    RaidSay(scope,line);
+                }
+                unsigned occupied=0;for(unsigned guid:state.duties.gruulInnerSlots)occupied+=guid!=0;
+                RaidSay(scope,"近战圈五个槽位，本团占用"+std::to_string(occupied)
+                    +"个；远程按各自有效输出距离分配中外层。全团完整规划后再跑位，规划预留到位误差，实际至少8码；落石优先按通用规则逃离。");
                 char const* names[]={"主坦","痛苦打击副坦","后备坦"};
                 for(unsigned i=0;i<3;++i)if(state.duties.gruulTanks[i])
                     RaidSay(scope,MemberName(scope,state.duties.gruulTanks[i])+"："+names[i]+"，取消拯救祝福。");
@@ -397,7 +408,8 @@ namespace ai::encountergroup
         if(!Eligible(scope) || !boss)return true;
         if(scope->GetMapId()==565 && boss->GetEntry()==19044)
         {
-            Plan plan;return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true) && plan.owners.count(19044);
+            Plan plan;return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true) && plan.owners.count(19044)
+                && gruul::FormationReady(scope);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

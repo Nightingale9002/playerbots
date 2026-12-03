@@ -17,6 +17,8 @@
 #include <map>
 #include <mutex>
 #include <limits>
+#include <algorithm>
+#include <cmath>
 
 using namespace ai;
 
@@ -157,7 +159,24 @@ bool MoveAwayFromHazard::Execute(Event& event)
             sPlayerbotAIConfig.logEvent(ai, "bm_dodge", std::to_string((int)closestHazardDistance));
 
             const WorldPosition origin(bot);
-            const float maxEscapeDistance = 10.0f;
+            constexpr float escapeStep = 0.75f;
+            float maxEscapeDistance = 0.0f;
+            for (HazardPosition const& hazard : hazards)
+            {
+                if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info))
+                    continue;
+                float const reach = hazard::Reach(hazard.info);
+                float const centerDistance = partypos::Dist2d(origin.getX(), origin.getY(),
+                    hazard.info.x, hazard.info.y);
+                if (!std::isfinite(reach) || reach <= 0.0f || !std::isfinite(centerDistance))
+                    continue;
+                maxEscapeDistance = std::max(maxEscapeDistance, centerDistance + reach);
+            }
+            // The bound is an outer search extent, not another safety margin.
+            // The extra ring makes the extent strictly greater than every
+            // current circle's outer edge; each candidate still goes through
+            // IsHazardNearby()/EscapeDestinationSafe() unchanged.
+            maxEscapeDistance = (std::floor(maxEscapeDistance / escapeStep) + 1.0f) * escapeStep;
             bool const traceEscape = sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled();
             std::map<std::string, std::pair<uint32, std::string>> pathFailures;
             enum EscapeGate
@@ -212,23 +231,28 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         PendingExplosionRemaining(bot, value));
             };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
-            if (!bot->GetTransport() && !bot->movespline->Finalized()
-                && lastMove.hazardEscapeSpline == bot->movespline->GetId())
+            bool const currentEscape = !bot->GetTransport() && !bot->movespline->Finalized()
+                && lastMove.hazardEscapeSpline == bot->movespline->GetId();
+            if (currentEscape)
             {
                 std::map<std::string, std::pair<uint32, std::string>> oldPathFailures;
                 if (EscapeDestinationSafe(bot, RemainingEscapePath(bot), hazards, traceEscape ? &oldPathFailures : nullptr))
                     return true;
                 if (traceEscape)
                     for (auto const& failure : oldPathFailures)
-                        sLog.outError("[ESCAPE-STOP] tick=%u guid=%u spline=%u rawindex=%d pos=%.3f,%.3f,%.3f reason=%s sample={%s}",
+                        sLog.outError("[ESCAPE-REPLAN] tick=%u guid=%u spline=%u rawindex=%d pos=%.3f,%.3f,%.3f reason=%s sample={%s}",
                             WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->movespline->GetId(),
                             bot->movespline->GetRawPathIndex(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
                             failure.first.c_str(), failure.second.second.c_str());
-                ai->StopMoving();
+                // Keep moving while searching; only a new accepted MovePath
+                // replaces the current spline.
             }
-            lastMove.hazardEscapeSpline = 0;
-            lastMove.hazardEscapeAuraSource.Clear();
-            lastMove.hazardEscapeAuraSpell = 0;
+            else
+            {
+                lastMove.hazardEscapeSpline = 0;
+                lastMove.hazardEscapeAuraSource.Clear();
+                lastMove.hazardEscapeAuraSpell = 0;
+            }
 
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
@@ -294,6 +318,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     return false;
                                 }
                                 lastMove.hazardEscapeSpline = bot->movespline->GetId();
+                                lastMove.hazardEscapeAuraSource.Clear();
+                                lastMove.hazardEscapeAuraSpell = 0;
                                 if (traceEscape)
                                 {
                                     float length = 0.0f;

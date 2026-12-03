@@ -12,7 +12,8 @@ def main():
     cases={'production':code,'negative_native':code.replace(' || !finder.IsPathExecutable()',''),
         'negative_hazard':code.replace('if(!Safe(path,state.hazards,bot->GetCombatReach()))','if(false)'),
         'negative_full_route':code.replace('if(!shortStep && !finder.IsPathComplete())','if(!finder.IsPathComplete())'),
-        'negative_phase_budget':code.replace('--state.repairsLeft;','')}
+        'negative_repair_rejection':code.replace('++pathCount;++state.paths;',
+            'if(repair)--state.repairsLeft;++pathCount;++state.paths;')}
     results={}
     for name,content in cases.items():
         cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(content)

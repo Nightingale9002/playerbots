@@ -12,6 +12,7 @@ namespace ai::gruul
         std::vector<encountergroup::ReadyMember> const&,std::uint64_t);
     void NativeSpellLaunched(Unit*,SpellEntry const*,Unit*);
     bool Tick(PlayerbotAI*);
+    bool FormationReady(Player*);
     bool OwnsPosition(Player*);
     bool OwnsMisdirection(Player*);
     bool ThreatHold(Player*,Unit*,bool&,bool* control=nullptr);

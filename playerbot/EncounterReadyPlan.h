@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterGroupPlan.h"
 #include <array>
+#include <tuple>
 
 namespace ai::encountergroup
 {
@@ -34,6 +35,13 @@ namespace ai::encountergroup
         std::map<unsigned,unsigned> misdirection; // hunter -> physical tank
         std::array<unsigned,3> gruulTanks{}; // main, Hurtful Strike, reserve
         std::map<unsigned,unsigned> gruulHealers; // healer -> primary patient; zero = raid
+        // Gruul formation is a combat layout agreed at ready-check time.  Each
+        // combat party gets one 72-degree sector, while the three tanks keep
+        // their fixed carry sectors. A zero entry means that one of the five
+        // conceptual inner-ring slots is vacant (the all-ranged trial has only
+        // three tanks after melee DPS are replaced).
+        std::map<unsigned,unsigned> gruulFormationSector; // member -> sector [0,4]
+        std::array<unsigned,5> gruulInnerSlots{}; // sector -> member, or zero
         bool automatic=true;
         std::string error;
     };
@@ -70,6 +78,19 @@ namespace ai::encountergroup
         if(!out.plan.valid)out.error="无法生成完整的十人团职责。";
         return out;
     }
+    inline bool GruulInnerRole(ReadyMember const& m)
+    {
+        if(m.member.tank)return true;
+        if(m.member.healer)return false;
+        unsigned spec=unsigned(std::distance(m.talents.begin(),std::max_element(m.talents.begin(),m.talents.end())));
+        switch(m.member.classId)
+        {
+            case 1:case 4:return true;
+            case 7:case 11:return spec==1;
+            case 2:return spec==2;
+            default:return false;
+        }
+    }
     inline ReadyDuties BuildGruulReadyDuties(std::vector<ReadyMember> roster)
     {
         ReadyDuties out;
@@ -97,6 +118,63 @@ namespace ai::encountergroup
             if(selected){out.gruulTanks[slot]=selected->member.guid;used.insert(selected->member.guid);}
         }
         if(!out.gruulTanks[1]){out.error="格鲁尔至少需要两名坦克。";return out;}
+
+        // Build the five party-centred sectors before the tactical assignment is
+        // published.  The normal position solver consumes this map verbatim;
+        // it no longer rebalances members into a lopsided side of the arena.
+        std::array<std::vector<unsigned>,5> sectorMembers;
+        auto reserveSector=[&](unsigned guid,unsigned sector)
+        {
+            if(!guid || sector>=sectorMembers.size())return;
+            out.gruulFormationSector[guid]=sector;
+            sectorMembers[sector].push_back(guid);
+        };
+        reserveSector(out.gruulTanks[0],2); // main tank carry sector
+        reserveSector(out.gruulTanks[1],0); // Hurtful Strike tank sector
+        reserveSector(out.gruulTanks[2],1); // reserve tank sector
+        out.gruulInnerSlots[2]=out.gruulTanks[0];
+        out.gruulInnerSlots[0]=out.gruulTanks[1];
+        out.gruulInnerSlots[1]=out.gruulTanks[2];
+        for(auto const& m:roster)if(GruulInnerRole(m) && !out.gruulFormationSector.count(m.member.guid))
+        {
+            unsigned sector=5;
+            for(unsigned step=0;step<5;++step)
+            {unsigned candidate=(m.subgroup+step)%5;if(!out.gruulInnerSlots[candidate]){sector=candidate;break;}}
+            if(sector==5){out.error="格鲁尔近战圈共五个槽位，请将多余近战输出调整为远程。";return out;}
+            reserveSector(m.member.guid,sector);out.gruulInnerSlots[sector]=m.member.guid;
+        }
+        std::array<unsigned,5> sectorHealers{};
+        for(auto const& m:roster)if(m.member.healer)
+        {
+            if(out.gruulFormationSector.count(m.member.guid))continue;
+            unsigned sector=5;
+            std::tuple<unsigned,unsigned,unsigned> best{~0u,~0u,~0u};
+            for(unsigned candidate=0;candidate<5;++candidate)if(sectorMembers[candidate].size()<5)
+            {
+                auto key=std::make_tuple(sectorHealers[candidate],unsigned(sectorMembers[candidate].size()),
+                    (candidate+5-m.subgroup%5)%5);
+                if(key<best){best=key;sector=candidate;}
+            }
+            if(sector==5){out.error="格鲁尔治疗无法分配完整扇区。";return out;}
+            reserveSector(m.member.guid,sector);++sectorHealers[sector];
+        }
+        for(auto const& m:roster)
+        {
+            if(out.gruulFormationSector.count(m.member.guid))continue;
+            unsigned preferred=m.subgroup<sectorMembers.size()?m.subgroup:0;
+            unsigned sector=preferred;
+            if(sectorMembers[sector].size()>=5)
+                for(unsigned step=1;step<sectorMembers.size();++step)
+                {
+                    unsigned candidate=(preferred+step)%sectorMembers.size();
+                    if(sectorMembers[candidate].size()<5){sector=candidate;break;}
+                }
+            if(sectorMembers[sector].size()>=5){out.error="无法为格鲁尔五个小队生成完整扇区。";return out;}
+            reserveSector(m.member.guid,sector);
+        }
+        for(auto const& membersInSector:sectorMembers)
+            if(membersInSector.size()!=5){out.error="格鲁尔每个扇区必须恰好分配五名成员。";return out;}
+
         unsigned healers=0,hunters=0;
         spread::EncounterGroupSpec spec;spec.map=565;spec.encounterEntry=19044;spec.name="gruul";spec.targets={19044};
         spread::GroupAssignment assignment;assignment.membersPerGroup.resize(1);

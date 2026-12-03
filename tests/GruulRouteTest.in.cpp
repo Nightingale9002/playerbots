@@ -15,14 +15,16 @@ struct Player {Map map;float GetPositionX(){return 0;}float GetPositionY(){retur
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
 struct Circle {Point point;float radius;};
-struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4;bool scatter=true;std::vector<Circle> hazards;};
-struct Goal {Point point;Movement::PointsArray path;bool valid=false;unsigned spell=0;};
+struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4,repairCandidates=0;bool scatter=true;std::vector<Circle> hazards;};
+struct Goal {Point point;Movement::PointsArray path;bool valid=false;unsigned spell=0;bool repair=false;};
+void TraceMemberRoute(State&,Player*,char const*,char const*,Point const* =nullptr,float=-1.0f);
 unsigned pathCount=0;void ProbeFrame(){}
 bool calculated=true,executable=true,complete=true;
 Movement::PointsArray nativePath;
 struct PathFinder {PathFinder(Player*,bool){}bool calculate(G3D::Vector3,G3D::Vector3,bool){return calculated;}
  bool IsPathExecutable(){return executable;}bool IsPathComplete(){return complete;}auto const& getPath(){return nativePath;}};
 struct Logger {template<class... Args>void outString(char const*,Args...){}}sLog;
+void TraceMemberRoute(State&,Player*,char const*,char const*,Point const*,float){}
 // INSERT_PRODUCTION
 unsigned checks=0;
 void Check(bool ok){++checks;if(!ok){std::fprintf(stderr,"failed check %u\n",checks);std::abort();}}
@@ -38,11 +40,20 @@ int main(){Player bot;State state;Goal goal;Point p;
  Reset();ground=10;p={10,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();nativePath.back()={40,0,0};p={20,0,0};Check(!Route(&bot,p,state,50,goal));
  Reset();for(unsigned i=0;i<4;++i){p={20,0,0};Check(Route(&bot,p,state,10,goal,true));}p={20,0,0};Check(!Route(&bot,p,state,10,goal,true));Check(pathCount==4);
- // Failed native queries consume the phase repair budget across frames too.
+ // Failed native queries leave repair credits available for another member.
  state.repairsLeft=4;unsigned before=state.paths;
  for(unsigned i=0;i<4;++i){Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));}
- Reset();p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));Check(pathCount==0);
- Check(state.paths==before+4 && state.repairsLeft==0);
+ Check(state.paths==before+4 && state.repairsLeft==4);
+ Reset();ground=INVALID_HEIGHT;p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));
+ Check(state.repairsLeft==4 && state.repairCandidates==0);
+ Reset();p={20,0,0};Check(Route(&bot,p,state,10,goal,true,true));Check(goal.repair && state.repairsLeft==4);
+ Check(state.repairCandidates==1);
+ // Three more validated candidates reserve the rest of this solve, while a
+ // fifth cannot overbook the four successful-repair credits.
+ for(unsigned i=0;i<3;++i){Reset();p={20,0,0};Check(Route(&bot,p,state,10,goal,true,true));}
+ Reset();p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));Check(pathCount==0 && state.repairsLeft==4);
+ // Route only marks a validated repair. Solve owns the eventual commit debit.
+ state.repairsLeft=0;Reset();p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));Check(pathCount==0);
  // The independent first query for a late landing is still allowed.
  Check(Route(&bot,p,state,10,goal,true));
  std::printf("PASS %u route checks: native executable prefix, actual endpoint, path budget, slope, unsafe segment rejection, future hazard ignored\n",checks);

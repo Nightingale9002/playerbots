@@ -105,12 +105,23 @@ int main()
     assert(healerRadius+7+0.75f<35);
     for(unsigned sector=0;sector<Sectors;++sector)
     {
-        auto const domain=Candidates(sector);assert(domain.size()==25);
+        auto const domain=Candidates(sector);assert(domain.size()==35);
         bool inside=false,outside=false;
         for(auto const& p:domain)
         {assert(SectorAt(p.angle)==sector);inside|=p.fraction<0.5f;outside|=p.fraction>0.99f;}
         assert(inside && outside);
+        // Extending the angular domain keeps every former candidate available.
+        for(unsigned radial=0;radial<5;++radial)for(unsigned angular=0;angular<5;++angular)
+        {
+            float const angle=BearingOffset+sector*2*Pi/Sectors+(float(angular)-2)*0.4f*Pi/Sectors;
+            float const fraction=0.4f+0.15f*radial;
+            assert(std::any_of(domain.begin(),domain.end(),[&](Polar p){
+                return std::fabs(p.angle-angle)<0.000001f && std::fabs(p.fraction-fraction)<0.000001f;
+            }));
+        }
     }
+    auto const fixed=Candidates(OffSector,true,0);assert(fixed.size()==5);
+    for(auto const& p:fixed)assert(p.angle==0);
     struct Point {float x=0,y=0,z=0;};
     assert(MinimumSpacing==8.0f && ArrivalTolerance==0.75f);
     std::vector<Point> const origin{{0,0,0}};
@@ -156,5 +167,40 @@ int main()
     auto ground=RankCandidates(std::vector<Point>{{1,0,0},{2,0,0}},std::vector<Point>{{0,0,0}},
         [](Point& p){if(p.x==1)p.z=10;return true;});
     assert(ground[0].point.x==1 && ground[0].point.z==10);
+    // The same production board covers every occupied/vacant melee-slot mix.
+    // Vacant inner slots are not obstacles and never pull ranged players into
+    // the melee ring.  Validate every pair before any point is published.
+    for(unsigned mask=0;mask<32;++mask)
+    {
+        std::vector<LayoutMember> roster;
+        for(unsigned sector=0;sector<Sectors;++sector)for(unsigned i=0;i<5;++i)
+        {
+            LayoutMember m;m.guid=sector*5+i+1;m.sector=sector;
+            m.inner=i==0 && (mask&(1u<<sector));m.healer=i==1 || (i==0 && !m.inner);
+            m.minimum=m.inner?0:12;m.maximum=m.inner?13:40;
+            if(i==2)m.maximum=23; // the short sustained-rotation interval
+            if(i>=3)m.minimum=25; // long-range actors cannot steal middle seats
+            roster.push_back(m);
+        }
+        auto points=Layout(roster);assert(points.size()==25);
+        for(auto const& p:points)
+        {
+            auto m=std::find_if(roster.begin(),roster.end(),[&](auto const& v){return v.guid==p.guid;});
+            assert(m!=roster.end() && m->sector==p.sector);
+            float r=std::hypot(p.x,p.y);assert(r>=m->minimum && r<=m->maximum);
+            assert(SectorAt(std::atan2(p.y,p.x))==p.sector);
+            if(m->inner)assert(p.slot==0);
+        }
+        for(unsigned i=0;i<points.size();++i)for(unsigned j=i+1;j<points.size();++j)
+            assert(std::hypot(points[i].x-points[j].x,points[i].y-points[j].y)>=MinimumSpacing+2*ArrivalTolerance);
+        auto reversed=roster;std::reverse(reversed.begin(),reversed.end());
+        auto stable=Layout(reversed);assert(stable.size()==points.size());
+        for(unsigned i=0;i<points.size();++i)
+            assert(stable[i].guid==points[i].guid && stable[i].x==points[i].x && stable[i].y==points[i].y);
+        roster[0].maximum=1;assert(Layout(roster).empty()); // no partial board
+    }
+    std::vector<Seat> configured;
+    for(unsigned i=0;i<25;++i){Seat s;s.guid=i+1;s.subgroup=i/5;s.requestedSector=(i/5+2)%5;configured.push_back(s);}
+    for(auto const& s:Assign(configured,1,2))assert(s.sector==s.requestedSector);
     std::printf("Gruul formation geometry passed (%u balanced and stable 25-member rosters)\n",assignmentCases);
 }

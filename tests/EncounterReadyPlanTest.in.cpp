@@ -202,6 +202,8 @@ namespace ai::spread
 }
 namespace ai::gruul
 {
+    bool formationReady=true;
+    bool FormationReady(Player*){return formationReady;}
     void Bind(Player*,Unit*,ai::encountergroup::ReadyDuties const&,
         std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t){}
 }
@@ -246,7 +248,7 @@ namespace readytest
         std::vector<std::unique_ptr<Creature>> bosses;
         explicit World(bool ten=false)
         {
-            readyStates.clear();states.clear();
+            readyStates.clear();states.clear();ai::gruul::formationReady=true;
             map.id=ten?532:565;
             auto roster=Roster();
             if(ten)roster.resize(10);
@@ -366,12 +368,17 @@ int main()
         Run("scope does not leak to another instance",[]{World w(true);w.Request();w.map.instance=2;
             Need(!w.Locked()&&ReadyPullAllowed(w.Leader(),w.Boss()),"instance isolation");});
         Run("25 Gruul uses independent duties and binds native actor",[]{World w;
+            for(auto& p:w.players)if(!(p->roles&(BOT_ROLE_TANK|BOT_ROLE_HEALER)))p->klass=8;
             w.Boss()->entry=19044;w.Leader()->selected=w.Boss()->GetObjectGuid();w.Request();
             Plan plan;Need(ReadyPlan(w.Leader(),plan),"Gruul ready snapshot");
             Need(plan.owners.count(19044)&&!plan.owners.count(18832),"no council duties");
             Need(plan.coOwners.at(19044).size()>=2,"two physical tanks");
+            ai::gruul::formationReady=false;
+            Need(!ReadyPullAllowed(w.Leader(),w.Boss()),"incomplete Gruul board blocks pull with valid duties");
+            ai::gruul::formationReady=true;
+            Need(ReadyPullAllowed(w.Leader(),w.Boss()),"complete Gruul board permits pull with valid duties");
             Need(w.Says("痛苦打击"),"published actual duties");});
-        Run("25 Gruul prioritizes two bear bots and preserves published support",[]{auto roster=Roster();
+        Run("25 Gruul prioritizes two bear bots and preserves published support",[]{auto roster=Roster();for(auto& m:roster)if(GruulInnerRole(m)&&!m.member.tank)m.member.classId=8;
             std::set<unsigned> bears;
             unsigned reserve=0;
             for(auto& m:roster)if(m.member.tank){
@@ -382,23 +389,33 @@ int main()
             auto d=BuildGruulReadyDuties(roster);Need(d.plan.valid&&bears.size()==2,"dual bear roster accepted");
             Need(d.gruulTanks[0]==*bears.begin()&&d.gruulTanks[1]==*bears.rbegin(),"two bears own main and Hurtful Strike");
             Need(d.gruulTanks[2]==reserve&&d.plan.owners.at(19044)==d.gruulTanks[0],"paladin reserve and central carry owner");
+            Need(d.gruulFormationSector.size()==25,"all 25 formation members frozen");
+            std::array<unsigned,5> sectorPopulation{},sectorHealing{};
+            unsigned occupied=0;for(unsigned guid:d.gruulInnerSlots)occupied+=guid!=0;
+            Need(occupied==3,"three tanks occupy five-slot capacity");
+            for(auto const& m:roster){unsigned sector=d.gruulFormationSector.at(m.member.guid);Need(sector<5,"valid sector");++sectorPopulation[sector];sectorHealing[sector]+=m.member.healer;}
+            for(unsigned n:sectorPopulation)Need(n==5,"five members per combat party");
+            for(unsigned n:sectorHealing)Need(n>0,"each combat party has healing");
             std::map<unsigned,unsigned> patients,receivers;
             for(auto const& p:d.gruulHealers)++patients[p.second];
             for(auto const& p:d.misdirection)++receivers[p.second];
             Need(patients[d.gruulTanks[0]]==2&&patients[d.gruulTanks[1]]==2,"two dedicated healers per bear");
             Need(receivers[d.gruulTanks[0]]&&receivers[d.gruulTanks[1]],"both bear receivers published");
             Need(BuildReadyDuties(MaulgarSpecs(),roster).plan.valid,"new preset still fills council duties");});
-        Run("25 Gruul bear preference retains mixed tanks and bot fixed seats",[]{auto roster=Roster();
+        Run("25 Gruul bear preference retains mixed tanks and bot fixed seats",[]{auto roster=Roster();for(auto& m:roster)if(GruulInnerRole(m)&&!m.member.tank)m.member.classId=8;
             auto d=BuildGruulReadyDuties(roster);Need(d.plan.valid,"mixed tanks remain supported");
             auto bear=std::find_if(roster.begin(),roster.end(),[](auto const& m){return m.member.tank&&m.member.classId==11;});
             Need(d.gruulTanks[0]==bear->member.guid,"existing bear becomes main");
             bear->human=true;d=BuildGruulReadyDuties(roster);
             Need(d.plan.valid&&d.gruulTanks[0]!=bear->member.guid&&d.gruulTanks[1]!=bear->member.guid,"bot tanks keep fixed seats before human bear");});
-        Run("25 Gruul accepts optional DPS specs but rejects missing tanks",[]{auto roster=Roster();
+        Run("25 Gruul accepts optional DPS specs but rejects missing tanks",[]{auto roster=Roster();for(auto& m:roster)if(GruulInnerRole(m)&&!m.member.tank)m.member.classId=8;
             for(auto& m:roster)if(!m.member.tank&&!m.member.healer&&m.member.classId==8){m.member.classId=11;break;}
             auto plan=BuildGruulReadyDuties(roster);Need(plan.plan.valid,"cat/ranged substitutions accepted");
             for(auto& m:roster)m.member.tank=false;
             Need(!BuildGruulReadyDuties(roster).plan.valid,"missing both tanks rejected");});
+        Run("25 Gruul rejects a sixth melee slot",[]{auto roster=Roster();
+            for(auto& m:roster)if(!m.member.tank&&!m.member.healer)m.member.classId=1;
+            auto d=BuildGruulReadyDuties(roster);Need(!d.plan.valid && !d.error.empty(),"five-slot capacity enforced before pull");});
         std::cout<<"PASS "<<cases<<" ready-check cases; "<<assertions<<" assertions\n";
         return 0;
     }

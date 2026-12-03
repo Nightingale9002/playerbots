@@ -33,7 +33,7 @@ using uint32=unsigned;
 enum {SPELL_AURA_SPIRIT_OF_REDEMPTION,PLAYER_FLAGS,PLAYER_FLAGS_GHOST,UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL,
       UNIT_FIELD_FLAGS,UNIT_FLAG_CLIENT_CONTROL_LOST};
 enum MovementGeneratorType {IDLE_MOTION_TYPE,TAXI_MOTION_TYPE,FALL_MOTION_TYPE};
-struct MotionMaster{MovementGeneratorType type=IDLE_MOTION_TYPE;MovementGeneratorType GetCurrentMovementGeneratorType(){return type;}};
+struct MotionMaster{MovementGeneratorType type=IDLE_MOTION_TYPE;MovementGeneratorType GetCurrentMovementGeneratorType(){return type;}bool IsBotKnockback()const{return false;}};
 struct Player;struct PlayerbotAI;struct PullStrategy;
 struct GroupReference{Player*member=nullptr;GroupReference*n=nullptr;Player*getSource(){return member;}GroupReference*next(){return n;}};
 struct Group{GroupReference*first=nullptr;int GetMembersCount(){return 3;}GroupReference*GetFirstMember(){return first;}}group;
