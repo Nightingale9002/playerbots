@@ -194,79 +194,21 @@ namespace ai::maulgaropening
         SpellEntry const* spell=sServerFacade.LookupSpellInfo(id);
         float maximum=0,minimum=0;
         if(!id || !bot->HasSpell(id) || !spell || !ai->GetSpellRange(name,&maximum,&minimum,target))return false;
-        Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         Point const center(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
-        Player* receiver=nullptr;float mdMaximum=0,mdMinimum=0;
+        maulgarmovement::RangedStaging ranges;
+        ranges.maximum=maximum;ranges.minimum=minimum;
+        Player* receiver=nullptr;Point tankPoint;
         if(bot->getClass()==CLASS_HUNTER)
         {
             auto opening=Current(bot);
             if(!opening || !opening->misdirection.count(bot->GetGUIDLow()))return false;
             receiver=Member(bot,opening->misdirection.at(bot->GetGUIDLow()));
-            if(!receiver || !ai->GetSpellRange("misdirection",&mdMaximum,&mdMinimum,receiver))return false;
-            step.followSpell=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
-            float followMaximum=0,followMinimum=0;
-            if(!step.followSpell || !bot->HasSpell(step.followSpell)
-                || !ai->GetSpellRange("steady shot",&followMaximum,&followMinimum,target))return false;
-            maximum=std::min(maximum,followMaximum);
-            minimum=std::max(minimum,followMinimum);
+            if(!maulgarmovement::MisdirectionRanges(bot,target,receiver,ranges))return false;
+            step.followSpell=ranges.followSpell;
+            tankPoint=Point(receiver->GetPositionX(),receiver->GetPositionY(),receiver->GetPositionZ());
         }
-        float const radius=maximum-CONTACT_DISTANCE-1.0f;
-        if(radius<=minimum+CONTACT_DISTANCE)return false;
-        Movement::PointsArray candidates{start};
-        float const base=std::atan2(start.y-center.y,start.x-center.x);
-        for(unsigned i=0;!stationary && i<32;++i)
-        {
-            float const angle=base+float(i)*2*M_PI_F/32;
-            candidates.push_back(center+Point(radius*std::cos(angle),radius*std::sin(angle),0));
-        }
-        float best=std::numeric_limits<float>::max();
-        for(Point point:candidates)
-        {
-            if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z))continue;
-            float const distance=(point-center).length();
-            if(distance>maximum-CONTACT_DISTANCE || distance<minimum+CONTACT_DISTANCE
-                || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
-                    center.x,center.y,center.z+target->GetCollisionHeight(),true))continue;
-            if(receiver)
-            {
-                Point const tankPoint(receiver->GetPositionX(),receiver->GetPositionY(),receiver->GetPositionZ());
-                float const mdDistance=(point-tankPoint).length();
-                if(mdDistance>mdMaximum-CONTACT_DISTANCE || mdDistance<mdMinimum
-                    || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
-                        tankPoint.x,tankPoint.y,tankPoint.z+receiver->GetCollisionHeight(),true))continue;
-                // MD moves the boss toward its receiver. A firing point must
-                // cover that whole approach, not just the idle boss position:
-                // the hunter remains still while spending the remaining shots.
-                Point const approach=tankPoint-center;
-                float const length2=approach.x*approach.x+approach.y*approach.y+approach.z*approach.z;
-                Point const offset=point-center;
-                float const along=length2>0?std::clamp((offset.x*approach.x+offset.y*approach.y+offset.z*approach.z)/length2,0.0f,1.0f):0;
-                float const clearance=(point-(center+approach*along)).length();
-                if(mdDistance>maximum-CONTACT_DISTANCE || clearance<minimum+CONTACT_DISTANCE+1.0f)continue;
-                bool visible=true;
-                for(unsigned sample=1;sample<=4 && visible;++sample)
-                {
-                    Point const contact=center+approach*(float(sample)/4);
-                    visible=bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
-                        contact.x,contact.y,contact.z+target->GetCollisionHeight(),true);
-                }
-                if(!visible)continue;
-            }
-            Movement::PointsArray path{start};
-            if(!stationary)
-            {
-                PathFinder finder(bot,true);
-                if(!finder.calculate(start,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
-                path=finder.getPath();if(path.empty())continue;
-            }
-            // Every ranged opener is staged before precasting. Its entire route
-            // and firing point must avoid native aggro and combat hazards.
-            if(!maulgarmovement::Safe(maulgarmovement::Hazards(bot),path)
-                || !maulgarmovement::Safe(maulgarmovement::IdleHazards(bot),path))continue;
-            float const length=PathLength(path);if(length>=best)continue;
-            best=length;step.path=std::move(path);
-        }
-        if(best==std::numeric_limits<float>::max())return false;
+        if(!maulgarmovement::RangedStagingRoute(bot,target,ranges,receiver,tankPoint,step.path,stationary))return false;
+        float const best=PathLength(step.path);
         Spell probe(bot,spell,false);
         step.entry=entry;step.spell=id;step.tank=tank;
         step.moveMs=uint32(std::ceil(1000.0f*best/bot->GetSpeed(MOVE_RUN)));

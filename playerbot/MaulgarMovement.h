@@ -67,12 +67,11 @@ namespace ai::maulgarmovement
                     actor->GetAttackDistance(bot)+actor->GetObjectBoundingRadius()+bot->GetObjectBoundingRadius()+2.0f,0,0,false});
         return hazards;
     }
-    inline std::vector<Hazard> Hazards(Player* bot)
+    inline std::vector<Hazard> CombatHazards(Player* bot)
     {
         std::vector<Hazard> hazards;
         if(!bot || !bot->IsAlive() || !bot->GetPlayerbotAI() || bot->isRealPlayer()
             || bot->GetMapId()!=565 || !bot->GetGroup())return hazards;
-        if(Preparing(bot) && !Opening(bot))return IdleHazards(bot);
         Player* tank=encountergroup::PlannedOwner(bot,18831);
         if(!tank && !encountergroup::Active(bot))return hazards;
         if(Creature* boss=Boss(bot,18831); boss && tank!=bot)
@@ -84,6 +83,11 @@ namespace ai::maulgarmovement
         if(Creature* boss=Boss(bot,18832))
             hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),Radius(bot,33061),0,0,false});
         return hazards;
+    }
+    inline std::vector<Hazard> Hazards(Player* bot)
+    {
+        if(bot && Preparing(bot) && !Opening(bot))return IdleHazards(bot);
+        return CombatHazards(bot);
     }
     inline bool Safe(std::vector<Hazard> const& hazards,Movement::PointsArray const& path)
     {
@@ -214,6 +218,87 @@ namespace ai::maulgarmovement
         return RouteAroundHazards(bot,hazards,route) && (route.back()-goal).length()<=1.0f;
     }
 
+    struct RangedStaging
+    {
+        float maximum=0,minimum=0,mdMaximum=0,mdMinimum=0;
+        uint32 spell=0,followSpell=0;
+    };
+    inline bool MisdirectionRanges(Player* hunter,Creature* target,Player* receiver,RangedStaging& ranges)
+    {
+        PlayerbotAI* ai=hunter?hunter->GetPlayerbotAI():nullptr;
+        if(!ai || !target || !receiver)return false;
+        ranges.spell=ai->GetAiObjectContext()->GetValue<uint32>("spell id","arcane shot")->Get();
+        ranges.followSpell=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
+        float followMaximum=0,followMinimum=0;
+        if(!ranges.spell || !ranges.followSpell || !hunter->HasSpell(ranges.spell) || !hunter->HasSpell(ranges.followSpell)
+            || !ai->GetSpellRange("arcane shot",&ranges.maximum,&ranges.minimum,target)
+            || !ai->GetSpellRange("steady shot",&followMaximum,&followMinimum,target)
+            || !ai->GetSpellRange("misdirection",&ranges.mdMaximum,&ranges.mdMinimum,receiver))return false;
+        ranges.maximum=std::min(ranges.maximum,followMaximum);
+        ranges.minimum=std::max(ranges.minimum,followMinimum);
+        return true;
+    }
+    // Receiving anchors and the timed opener must prove the same firing point,
+    // full boss approach coverage and complete route before anyone precasts.
+    inline bool RangedStagingRoute(Player* bot,Creature* target,RangedStaging const& ranges,
+        Player* receiver,Point const& tankPoint,Movement::PointsArray& bestPath,bool stationary=false)
+    {
+        Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        Point const center(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
+        float const maximum=ranges.maximum,minimum=ranges.minimum;
+        float const radius=maximum-CONTACT_DISTANCE-1.0f;
+        if(radius<=minimum+CONTACT_DISTANCE)return false;
+        if(receiver && (tankPoint-center).length()>2.0f*(maximum-CONTACT_DISTANCE))return false;
+        Movement::PointsArray candidates{start};
+        float const base=std::atan2(start.y-center.y,start.x-center.x);
+        for(unsigned i=0;!stationary && i<32;++i)
+        {
+            float const angle=base+float(i)*2*M_PI_F/32;
+            candidates.push_back(center+Point(radius*std::cos(angle),radius*std::sin(angle),0));
+        }
+        auto hazards=IdleHazards(bot);
+        auto const combat=CombatHazards(bot);
+        hazards.insert(hazards.end(),combat.begin(),combat.end());
+        float best=std::numeric_limits<float>::max();
+        for(Point point:candidates)
+        {
+            if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z))continue;
+            float const distance=(point-center).length();
+            if(distance>maximum-CONTACT_DISTANCE || distance<minimum+CONTACT_DISTANCE
+                || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                    center.x,center.y,center.z+target->GetCollisionHeight(),true))continue;
+            if(receiver)
+            {
+                float const mdDistance=(point-tankPoint).length();
+                if(mdDistance>ranges.mdMaximum-CONTACT_DISTANCE || mdDistance<ranges.mdMinimum
+                    || mdDistance>maximum-CONTACT_DISTANCE
+                    || !bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                        tankPoint.x,tankPoint.y,tankPoint.z+receiver->GetCollisionHeight(),true))continue;
+                Point const approach=tankPoint-center,offset=point-center;
+                float const length2=approach.squaredLength();
+                float const along=length2>0?std::clamp((offset.x*approach.x+offset.y*approach.y+offset.z*approach.z)/length2,0.0f,1.0f):0;
+                if((point-(center+approach*along)).length()<minimum+CONTACT_DISTANCE+1.0f)continue;
+                bool visible=true;
+                for(unsigned sample=1;sample<=4 && visible;++sample)
+                {
+                    Point const contact=center+approach*(float(sample)/4);
+                    visible=bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                        contact.x,contact.y,contact.z+target->GetCollisionHeight(),true);
+                }
+                if(!visible)continue;
+            }
+            Movement::PointsArray path{start};
+            if(stationary)
+            {if(!Safe(hazards,path))continue;}
+            else if(!PreparationRoute(bot,point,hazards,path))continue;
+            float length=0;
+            for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
+            if(length>=best)continue;
+            best=length;bestPath=std::move(path);
+        }
+        return best!=std::numeric_limits<float>::max();
+    }
+
     // Only complete native paths (including navmesh-generated detours) reach
     // this helper. MovePath's waypoint generator drops that provenance and
     // navigates every segment again, which can truncate an admitted route.
@@ -239,6 +324,7 @@ namespace ai::maulgarmovement
     {
         encountergroup::Plan plan;
         std::map<unsigned,Point> goals;
+        std::map<unsigned,Point> firingGoals;
         Point raidAnchor;
         ObjectGuid target,driver;
         uint32 refreshed=0;
@@ -294,8 +380,10 @@ namespace ai::maulgarmovement
         if(!PreparationTarget(target))return true;
         if(!driver->GetGroup() || target->IsInCombat() || driver->IsInCombat())return false;
         encountergroup::Plan plan;
+        std::map<unsigned,unsigned> misdirection;
+        bool automatic=false;
         std::uint64_t dutyGeneration=0;
-        if(!encountergroup::ReadyPlan(driver,plan,nullptr,nullptr,&dutyGeneration,true))return false;
+        if(!encountergroup::ReadyPlan(driver,plan,&misdirection,&automatic,&dutyGeneration,true))return false;
         auto access=Preparations().Get(PreparationScope(driver),WorldTimer::getMSTime());
         Preparation& state=*access;
         auto const specs=plan.specs;
@@ -314,7 +402,7 @@ namespace ai::maulgarmovement
         state.refreshed=WorldTimer::getMSTime(); if(!state.refreshed)state.refreshed=1;
         if(changed)
         {
-            state.plan=std::move(plan);state.goals.clear();state.coordinator.reset();
+            state.plan=std::move(plan);state.goals.clear();state.firingGoals.clear();state.coordinator.reset();
             state.solved=state.pendingObserved=state.opening=false;
         }
         state.target=target->GetObjectGuid();state.driver=driver->GetObjectGuid();
@@ -324,6 +412,7 @@ namespace ai::maulgarmovement
         {
             state.generation=Preparations().NextToken();
             state.goals.clear();
+            state.firingGoals.clear();
             std::map<unsigned,std::vector<Hazard>> obstacles;
             std::vector<Point> groupPoints(specs.size());
             for(auto const& member:roster)
@@ -334,6 +423,20 @@ namespace ai::maulgarmovement
             // safe staging point with a complete safe native route for everyone.
             for(unsigned g=0;g<specs.size();++g)
             {
+                struct Redirect
+                {Player* hunter;Player* receiver;Creature* target;RangedStaging ranges;};
+                std::vector<Redirect> redirects;
+                if(automatic)for(auto const& md:misdirection)
+                {
+                    if(state.plan.membership.at(md.second)!=g)continue;
+                    Player* hunter=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,md.first));
+                    Player* receiver=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,md.second));
+                    uint32 entry=0;
+                    for(auto const& owner:state.plan.owners)if(owner.second==md.second)entry=owner.first;
+                    Creature* actor=Boss(driver,entry);RangedStaging ranges;
+                    if(!MisdirectionRanges(hunter,actor,receiver,ranges))return false;
+                    redirects.push_back({hunter,receiver,actor,ranges});
+                }
                 Point const desired(specs[g].point.x,specs[g].point.y,specs[g].point.z);
                 Movement::PointsArray candidates{desired};
                 for(float radius:{4.0f,8.0f,12.0f,18.0f,24.0f,30.0f})
@@ -368,6 +471,15 @@ namespace ai::maulgarmovement
                     if(!partypos::TerrainOK(driver->GetMap(),point.z,point.x,point.y,point.z))continue;
                     float const cost=(point-desired).squaredLength(); if(cost>=bestCost)continue;
                     bool valid=true;
+                    std::map<unsigned,Point> candidateFiring;
+                    for(auto const& redirect:redirects)
+                    {
+                        Movement::PointsArray firingRoute;
+                        if(!RangedStagingRoute(redirect.hunter,redirect.target,redirect.ranges,redirect.receiver,point,firingRoute))
+                        {valid=false;break;}
+                        candidateFiring[redirect.hunter->GetGUIDLow()]=firingRoute.back();
+                    }
+                    if(!valid)continue;
                     // Keep the original whole-group checks for receiving anchors;
                     // healers get their separate raid-side goals below.
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
@@ -387,7 +499,11 @@ namespace ai::maulgarmovement
                         Movement::PointsArray route;
                         if(!PreparationRoute(member,point,obstacles.at(guid),route)){valid=false;break;}
                     }
-                    if(valid){best=point;bestCost=cost;}
+                    if(valid)
+                    {
+                        best=point;bestCost=cost;
+                        for(auto const& goal:candidateFiring)state.firingGoals[goal.first]=goal.second;
+                    }
                 }
                 if(bestCost==std::numeric_limits<float>::max())return false;
                 groupPoints[g]=best;
@@ -397,6 +513,9 @@ namespace ai::maulgarmovement
                     driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z,driver->GetInstanceId(),
                     static_cast<unsigned long long>(state.generation));
             }
+            // Keep the jointly admitted firing points through preparation. The
+            // opening can revalidate them in place instead of choosing new seats.
+            for(auto const& goal:state.firingGoals)state.goals[goal.first]=goal.second;
             // Healers keep their patients, but stage on the main raid's side
             // instead of sharing the tank's receiving point.
             unsigned raidGroup=0;
@@ -489,20 +608,26 @@ namespace ai::maulgarmovement
         auto const goal=state->goals.find(bot->GetGUIDLow());
         if(!state->solved || goal==state->goals.end())
         {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
+        auto obstacles=IdleHazards(bot);
+        if(state->firingGoals.count(bot->GetGUIDLow()))
+        {
+            auto const combat=CombatHazards(bot);
+            obstacles.insert(obstacles.end(),combat.begin(),combat.end());
+        }
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if((current-goal->second).length()<=1.0f && Safe(IdleHazards(bot),{current}))
+        if((current-goal->second).length()<=1.0f && Safe(obstacles,{current}))
         {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
         moving=true;
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
             && (bot->movespline->FinalDestination()-goal->second).length()<=1.0f
-            && Safe(IdleHazards(bot),Remaining(bot)))return true;
+            && Safe(obstacles,Remaining(bot)))return true;
         motion.HoldBotPosition(MovementOwner::TrackedCone);
         if(!ai->CanMove() || !motion.CanChangeMovement())
         {TraceRoute(bot,"prepare-cannot-move");return true;}
         if(bot->IsNonMeleeSpellCasted(false))
         {TraceRoute(bot,"prepare-casting");return true;}
         Movement::PointsArray route;
-        if(PreparationRoute(bot,goal->second,IdleHazards(bot),route))
+        if(PreparationRoute(bot,goal->second,obstacles,route))
         {
             TraceRoute(bot,LaunchStagingRoute(bot,route)?"prepare-position":"prepare-move-rejected");
         }
