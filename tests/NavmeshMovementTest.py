@@ -66,7 +66,11 @@ struct PathFinder {explicit PathFinder(Player*){}bool calculate(float,float,floa
  bool IsPathComplete()const{return env::calculated && !(env::type & (PATHFIND_NOPATH|PATHFIND_INCOMPLETE|PATHFIND_SHORT));}
  int getPathType(){return env::type;}Movement::PointsArray const& getPath(){return env::path;}};
 struct Logger {template<class... A>void outError(char const*,A...) {}} sLog;
-namespace ai::pullback {bool NeedsAggroClearance(Unit*){return true;}}
+namespace ai::pullback {
+struct Point {float x,y,z;};
+bool NeedsAggroClearance(Unit*){return true;}
+bool PlayerPullbackPathAllowed(Player*,std::vector<Point> const&){return !env::hazard && !env::endHazard;}
+}
 namespace ai::pathsafety {bool NonIntrudingSegment2D(float,float,float,float,float,float,float){return false;}}
 namespace partypos {constexpr float IDLE_MOB_MARGIN=8;
 bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return !env::hazard;}

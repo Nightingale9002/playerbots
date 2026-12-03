@@ -113,7 +113,8 @@ namespace ai { namespace spread {
     enum class RouteEnd { Exact, Advance };
 
     inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,
-        char const** failure=nullptr, RouteEnd end = RouteEnd::Exact, bool* complete=nullptr)
+        char const** failure=nullptr, RouteEnd end = RouteEnd::Exact, bool* complete=nullptr,
+        bool allowHazardExit=false)
     {
         if (complete) *complete = false;
         PathFinder finder(member);
@@ -135,7 +136,17 @@ namespace ai { namespace spread {
             if(samples[member->GetGUIDLow()]++<8)sLog.outError("[SPREAD-NAV-PROJECTION] guid=%u dx=%.3f dy=%.3f dz=%.3f error=%.3f tolerance=%.3f",
                 member->GetGUIDLow(),delta.x,delta.y,delta.z,std::sqrt(errorSq),tolerance);
         }
-        if(!castavoid::RemainingPathSafe(member,path,failure)) return false;
+        if(allowHazardExit)
+        {
+            // A new floor effect may cover a tank already carrying its boss.
+            // Reuse the live exit gate: a safe endpoint and monotonic escape
+            // from existing circles, without crossing any other hazard.
+            std::vector<ai::pullback::Point> points;
+            for(auto const& point:path)points.push_back({point.x,point.y,point.z});
+            if(!ai::pullback::PlayerPullbackPathAllowed(member,points))
+            {if(failure)*failure="hazard-route";return false;}
+        }
+        else if(!castavoid::RemainingPathSafe(member,path,failure)) return false;
         if(!partypos::SafeFromHazards(member,path.back().x,path.back().y))
         {if(failure)*failure="hazard-endpoint";return false;}
         cost=0;

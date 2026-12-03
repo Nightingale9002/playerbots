@@ -176,7 +176,7 @@ namespace ai
             // 就 return false，调用方随即 hold 站着不动 —— 等于让寻路否决了带位策略。
             Point const probe=BossCarryProbe(At(bot),destination);
             if (!Route(bot, probe, path, cost, profile.geometry.arrivalTolerance, &failure,
-                    ai::spread::RouteEnd::Advance))
+                    ai::spread::RouteEnd::Advance, nullptr, true))
             { trace(failure); hold(); return false; }
             auto const endpoint=path.back();
             if (!ai::pullback::MoveAllowed(bot, endpoint.x, endpoint.y, endpoint.z))
