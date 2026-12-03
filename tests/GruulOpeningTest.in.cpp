@@ -36,9 +36,10 @@ struct PlayerbotAI {
 struct Logger {template<class... T>void outString(char const*,T...){}} sLog;
 struct Facade {void SetFacingTo(Player*,Unit*){}} sServerFacade;
 struct Duties {std::map<unsigned,unsigned> misdirection;};
-struct State {unsigned boss=1;Duties duties;std::map<unsigned,unsigned> charges;bool started=false,invalid=false;};
+struct State {unsigned boss=1;Duties duties;std::map<unsigned,unsigned> charges;bool started=false,invalid=false,scatter=false;};
 std::recursive_mutex mutex;State* bound=nullptr;std::map<unsigned,Player*> players;
 State* Find(Player*){return bound;}
+bool AcquiringMain(Player*,Creature*,State const&){return false;}
 Player* Resolve(Player*,unsigned guid){auto i=players.find(guid);return i==players.end()?nullptr:i->second;}
 void Report(State&,Player*,char const*){}
 // INSERT_CAST

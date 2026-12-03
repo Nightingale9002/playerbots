@@ -8,7 +8,7 @@ int main(){
  p.actors[0].point={0,0,0};p.actors[1].point={2,0,0};p.actors[2].point={0,2,0};p.actors[3].point={2,2,0};
  p.Snapshot();assert(p.damage[0]>24000);auto before=p.Risk(p.damage);
  p.Improve([](unsigned){return std::array<Point,6>{{{-10,0,0},{0,-10,0},{-8,-8,0},{0,0,0},{2,2,0},{10,0,0}}};},[](unsigned,Point&){return true;});
- assert(Better(p.Risk(p.damage),before));assert(p.pairs<=6+6*3);assert(p.candidates<=6);assert(p.accepted==1);
+ assert(Better(p.Risk(p.damage),before));assert(p.pairs<=6+7*3);assert(p.candidates<=6);assert(p.accepted==1);
  Plan human=p;human.actors[0].movable=false;human.Snapshot();auto origin=human.actors[0].point;
  human.Improve([](unsigned){return std::array<Point,6>{};},[](unsigned,Point&){assert(false);return false;});
  assert(Distance(origin,human.actors[0].point)==0);
@@ -26,9 +26,25 @@ int main(){
  skill.actors[0].health=skill.actors[1].health=5000;skill.base[0][1]=skill.base[1][0]=9000;
  skill.Snapshot();skill.Improve([](unsigned){return std::array<Point,6>{{{30,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}}};},[](unsigned,Point&){return true;});
  assert(skill.accepted==1 && skill.Risk(skill.damage).deaths==0);
- Budget b;b.Build(1000,7,1);assert(b.Remaining(1000)>b.Remaining(1500));assert(b.Remaining(9000)==0);
+ // A blocked optimum must allow a reachable second direction to save a player.
+ Plan blocked;blocked.count=2;blocked.actors[0].movable=true;blocked.actors[0].distance=12;
+ blocked.actors[0].health=blocked.actors[1].health=5000;blocked.base[0][1]=blocked.base[1][0]=9000;
+ blocked.Snapshot();unsigned probes=0;
+ blocked.Improve([](unsigned){return std::array<Point,6>{{{12,0,0},{-10,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}}};},
+     [&](unsigned,Point& p){++probes;return p.x<0;});
+ assert(probes==2 && blocked.accepted==1 && blocked.actors[0].point.x<0);
+ // A projected optimum may become unsafe; the other directions still matter.
+ Plan clipped=blocked;clipped.actors[0].point={0,0,0};clipped.Snapshot();probes=0;
+ clipped.Improve([](unsigned){return std::array<Point,6>{{{12,0,0},{-10,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}}};},
+     [&](unsigned,Point& p){++probes;if(p.x>0)p={0,0,0};return true;});
+ assert(probes==2 && clipped.accepted==1 && clipped.actors[0].point.x<0);
+ auto clippedExpected=clipped;clippedExpected.Snapshot();
+ for(unsigned i=0;i<2;++i)assert(std::fabs(clipped.damage[i]-clippedExpected.damage[i])<0.1f);
+ Budget b;b.Build(1000,7,1);assert(std::fabs(b.Remaining(1000)-14.0f)<0.001f);assert(b.Remaining(1000)>b.Remaining(1500));assert(b.Remaining(9000)==0);
  b.Build(1000,7,5);assert(b.Remaining(1000)==0);
- b.Build(1000,7,1);assert(std::fabs(b.SecondsRemaining(1500)-2.5f)<0.001f);
+ b.Build(1000,7,4);assert(std::fabs(b.Remaining(1000)-1.4f)<0.001f);assert(std::fabs(b.Remaining(1500)-0.7f)<0.001f);
+ assert(b.Remaining(2000)==0);
+ b.Build(1000,7,1);assert(std::fabs(b.SecondsRemaining(1500)-3.5f)<0.001f);
  Score deaths{1,0.1,0.1},survive{0,0.99,10};assert(Better(survive,deaths));
- std::cout<<"PASS scatter: summed hits, survival ordering, humans, path rejection, cached edges, projected endpoint, skill beyond walk budget, 876+96 cap, distance budget\n";
+ std::cout<<"PASS scatter: summed hits, survival ordering, humans, alternate native paths, cached edges, projected endpoint, skill beyond walk budget, bounded geometry, all four slow stages\n";
 }

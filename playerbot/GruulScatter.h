@@ -17,9 +17,9 @@ namespace ai::gruul::scatter
         unsigned start=0,steps=0;
         void Build(unsigned now,float baseSpeed,unsigned stack)
         {
-            start=now;steps=stack<5?4-stack:0;suffix.fill(0);
+            start=now;steps=stack<5?5-stack:0;suffix.fill(0);
             for(int i=int(steps)-1;i>=0;--i)
-                suffix[i]=suffix[i+1]+baseSpeed*std::max(0.0f,1.0f-0.2f*(stack+i+1));
+                suffix[i]=suffix[i+1]+baseSpeed*std::max(0.0f,1.0f-0.2f*(stack+i));
         }
         float Remaining(unsigned now) const
         {
@@ -93,8 +93,9 @@ namespace ai::gruul::scatter
                 if(pick==count)break;
                 tried[pick]=true;
                 auto const options=make(pick);
-                Score best=Risk(damage);Point goal=actors[pick].point;bool changed=false;
-                std::array<float,Limit> outgoing{},incomingEdges{},bestOut{},bestIn{},bestValues{};
+                Score const current=Risk(damage);
+                struct Option {Point point;Score score;};
+                std::array<Option,6> ranked{};unsigned size=0;
                 for(Point const& candidate:options)
                 {
                     ++candidates;
@@ -104,32 +105,37 @@ namespace ai::gruul::scatter
                     for(unsigned j=0;j<count;++j)if(j!=pick)
                     {
                         float d=Distance(candidate,actors[j].point);++pairs;
-                        outgoing[j]=Edge(pick,j,d);incomingEdges[j]=Edge(j,pick,d);
-                        values[j]+=outgoing[j]-edges[pick][j];incoming+=incomingEdges[j];
+                        values[j]+=Edge(pick,j,d)-edges[pick][j];incoming+=Edge(j,pick,d);
                     }
                     values[pick]=incoming;Score score=Risk(values);
-                    if(Better(score,best))
-                    {best=score;goal=candidate;changed=true;bestOut=outgoing;bestIn=incomingEdges;bestValues=values;}
+                    if(Better(score,current))ranked[size++]={candidate,score};
                 }
-                Point requested=goal;
-                if(!changed || !validate(pick,goal))continue;
-                // Native ground projection may change the endpoint. Account for
-                // those additional edges rather than reporting an understated cap.
-                if(Distance(requested,goal)>0.001f)
+                // Better deliberately has score tolerances, so it is not a
+                // strict weak ordering for std::sort.
+                for(unsigned i=0;i<size;++i)
+                    for(unsigned j=i+1;j<size;++j)
+                        if(Better(ranked[j].score,ranked[i].score))std::swap(ranked[i],ranked[j]);
+                // A blocked geometric optimum must not discard other viable
+                // directions. validate() retains the shared native-probe cap.
+                for(unsigned option=0;option<size;++option)
                 {
-                    bestValues=damage;bestValues[pick]=0;
+                    Point goal=ranked[option].point;
+                    if(!validate(pick,goal))continue;
+                    std::array<float,Limit> bestOut{},bestIn{},bestValues=damage;
+                    bestValues[pick]=0;
                     for(unsigned j=0;j<count;++j)if(j!=pick)
                     {
                         float d=Distance(goal,actors[j].point);++pairs;
                         bestOut[j]=Edge(pick,j,d);bestIn[j]=Edge(j,pick,d);
                         bestValues[j]+=bestOut[j]-edges[pick][j];bestValues[pick]+=bestIn[j];
                     }
-                    if(!Better(Risk(bestValues),Risk(damage)))continue;
-                }
-                actors[pick].point=goal;damage=bestValues;moved[pick]=true;++accepted;
-                for(unsigned j=0;j<count;++j)if(j!=pick)
-                {
-                    edges[pick][j]=bestOut[j];edges[j][pick]=bestIn[j];
+                    if(!Better(Risk(bestValues),current))continue;
+                    actors[pick].point=goal;damage=bestValues;moved[pick]=true;++accepted;
+                    for(unsigned j=0;j<count;++j)if(j!=pick)
+                    {
+                        edges[pick][j]=bestOut[j];edges[j][pick]=bestIn[j];
+                    }
+                    break;
                 }
             }
         }
