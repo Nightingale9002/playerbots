@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 int main()
 {
@@ -26,23 +27,70 @@ int main()
     {float a=Angle(sector,0,1);x+=std::cos(a);y+=std::sin(a);}
     assert(std::hypot(x,y)<0.00001f);
     assert(SectorAt(Pi)==MainSector && SectorAt(0)==OffSector);
-    // Both tanks may start in the same social party. Reserve their actual tank
-    // bearings by exchanges, while preserving exactly five seats per sector.
+    unsigned assignmentCases=0;
+    auto verifyAssignment=[&assignmentCases](std::vector<Seat> const& roster,unsigned main,unsigned off)
+    {
+        ++assignmentCases;
+        auto const seats=Assign(roster,main,off);
+        std::array<unsigned,Sectors> counts{},inner{},healers{};
+        std::array<std::array<unsigned,2>,Sectors> ranks{};
+        for(auto const& s:seats)
+        {
+            assert(s.sector<Sectors);
+            ++counts[s.sector];inner[s.sector]+=s.inner;healers[s.sector]+=s.healer;
+            assert(s.rank==ranks[s.sector][s.inner?0:1]++);
+            if(s.guid==main)assert(s.sector==MainSector);
+            if(s.guid==off)assert(s.sector==OffSector);
+        }
+        for(unsigned count:counts)assert(count==5);
+        assert(*std::max_element(inner.begin(),inner.end())-*std::min_element(inner.begin(),inner.end())<=1);
+        assert(*std::max_element(healers.begin(),healers.end())-*std::min_element(healers.begin(),healers.end())<=1);
+        for(auto const& s:seats)assert(s.count==ranks[s.sector][s.inner?0:1]);
+        auto reversed=roster;std::reverse(reversed.begin(),reversed.end());
+        auto const stable=Assign(reversed,main,off);
+        assert(stable.size()==seats.size());
+        for(unsigned i=0;i<seats.size();++i)
+        {
+            auto const& a=seats[i];auto const& b=stable[i];
+            assert(a.guid==b.guid && a.subgroup==b.subgroup && a.sector==b.sector
+                && a.rank==b.rank && a.count==b.count && a.inner==b.inner && a.healer==b.healer);
+            if(i)assert(seats[i-1].subgroup<a.subgroup
+                || (seats[i-1].subgroup==a.subgroup && seats[i-1].guid<a.guid));
+        }
+    };
+    // Both tanks may start in the same social party. Their actual bearings stay
+    // reserved while inner members and healers spread across all five sectors.
     for(unsigned main=1;main<=25;++main)for(unsigned off=1;off<=25;++off)if(main!=off)
     {
         std::vector<Seat> roster;
         for(unsigned i=1;i<=25;++i)
         {Seat s;s.guid=i;s.subgroup=(i-1)/5;s.inner=i==main || i==off || i%3==0;s.healer=i%5==0;roster.push_back(s);}
-        std::array<unsigned,Sectors> counts{};
-        auto seats=Assign(roster,main,off);
-        for(auto const& s:seats)
-        {
-            ++counts[s.sector];assert(s.rank<s.count);
-            if(s.guid==main)assert(s.sector==MainSector);
-            if(s.guid==off)assert(s.sector==OffSector);
-        }
-        for(unsigned count:counts)assert(count==5);
+        verifyAssignment(roster,main,off);
     }
+    // The seven inner members can all originate from the first two parties.
+    std::vector<Seat> clustered;
+    for(unsigned i=1;i<=25;++i)
+    {Seat s;s.guid=i;s.subgroup=(i-1)/5;s.inner=i<=7;s.healer=i>=8 && i<=12;clustered.push_back(s);}
+    verifyAssignment(clustered,1,2);
+    // Exhaust every composition of the remaining 23 seats, including overlap
+    // between healer/inner roles and either tank also being marked as a healer.
+    for(unsigned tankHealers=0;tankHealers<4;++tankHealers)
+        for(unsigned innerHealers=0;innerHealers<=23;++innerHealers)
+            for(unsigned innerOthers=0;innerOthers<=23-innerHealers;++innerOthers)
+                for(unsigned outerHealers=0;outerHealers<=23-innerHealers-innerOthers;++outerHealers)
+                {
+                    std::vector<Seat> roster;
+                    for(unsigned i=0;i<25;++i)
+                    {
+                        Seat s;s.guid=i+1;s.subgroup=i/5;
+                        s.inner=i<2 || i<2+innerHealers+innerOthers;
+                        s.healer=i<2?bool(tankHealers&(1u<<i))
+                            :i<2+innerHealers || (i>=2+innerHealers+innerOthers
+                                && i<2+innerHealers+innerOthers+outerHealers);
+                        roster.push_back(s);
+                    }
+                    verifyAssignment(roster,1,2);
+                }
     assert(Radius(true,false,8.0f)<8.0f-0.5f);
     assert(Radius(false,false,35.0f)==33.5f);
     assert(Radius(false,true,35.0f)==33.5f);
@@ -64,6 +112,30 @@ int main()
         assert(inside && outside);
     }
     struct Point {float x=0,y=0,z=0;};
+    assert(MinimumSpacing==8.0f && ArrivalTolerance==0.75f);
+    std::vector<Point> const origin{{0,0,0}};
+    assert(Separated(Point{8,0,0},origin));
+    assert(Separated(Point{0,-8,0},origin));
+    assert(!Separated(Point{7.999f,0,0},origin));
+    assert(!Separated(Point{0,7.999f,1000},origin));
+    assert(!Separated(Point{0,0,1000},origin));
+    assert(Separated(Point{8,0,-1000},origin));
+    assert(Separated(Point{9.5f,0,0},origin,MinimumSpacing+2*ArrivalTolerance));
+    assert(!Separated(Point{9.499f,0,0},origin,MinimumSpacing+2*ArrivalTolerance));
+    assert(!Separated(Point{8,0,0},std::vector<Point>{{0,0,0},{8,1,0}}));
+    assert(Separated(Point{},std::vector<Point>{}));
+    assert(!Separated(Point{},origin,-1));
+    for(float invalid:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+        -std::numeric_limits<float>::infinity()})
+    {
+        assert(!Separated(Point{invalid,0,0},std::vector<Point>{}));
+        assert(!Separated(Point{0,invalid,0},std::vector<Point>{}));
+        assert(!Separated(Point{0,0,invalid},std::vector<Point>{}));
+        assert(!Separated(Point{8,0,0},std::vector<Point>{{invalid,0,0}}));
+        assert(!Separated(Point{8,0,0},std::vector<Point>{{0,invalid,0}}));
+        assert(!Separated(Point{8,0,0},std::vector<Point>{{0,0,invalid}}));
+        assert(!Separated(Point{8,0,0},origin,invalid));
+    }
     Point const outer{30,0,0},inner{15,0,0};
     std::vector<Point> references{{30,1,0},{29,-1,0},{31,0,0},{-20,0,0}};
     // Moving farther from the boss loses when it crowds another person.
@@ -84,5 +156,5 @@ int main()
     auto ground=RankCandidates(std::vector<Point>{{1,0,0},{2,0,0}},std::vector<Point>{{0,0,0}},
         [](Point& p){if(p.x==1)p.z=10;return true;});
     assert(ground[0].point.x==1 && ground[0].point.z==10);
-    std::puts("Gruul formation geometry passed");
+    std::printf("Gruul formation geometry passed (%u balanced and stable 25-member rosters)\n",assignmentCases);
 }

@@ -89,6 +89,8 @@ std::recursive_mutex mutex;
 @FIND@
 @MAIN@
 @OFF@
+// Sector geometry is tested separately; this fixture exercises tank/threat roles.
+void AssignNormalSectors(Player*,State&){}
 @REFRESH@
 @ACQUIRING@
 @DRIVE@

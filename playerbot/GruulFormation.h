@@ -9,14 +9,13 @@ namespace ai::gruul::formation
     constexpr unsigned Sectors=5;
     constexpr float Pi=3.14159265358979323846f;
     constexpr float BearingOffset=-Pi/10;
+    constexpr float MinimumSpacing=8.0f,ArrivalTolerance=0.75f;
     constexpr unsigned MainSector=3,OffSector=0;
     struct Seat
     {
         unsigned guid=0,subgroup=0,sector=0,rank=0,count=0;
         bool inner=false,healer=false;
     };
-    // Start with complete ready-check parties, then exchange seats to reserve
-    // both actual tank bearings without changing the five-per-sector counts.
     inline unsigned Sector(unsigned ordinal) { return ordinal/5; }
     inline float Angle(unsigned sector,unsigned rank,unsigned count)
     {
@@ -34,20 +33,40 @@ namespace ai::gruul::formation
         std::sort(seats.begin(),seats.end(),[](Seat const& a,Seat const& b){
             return a.subgroup!=b.subgroup?a.subgroup<b.subgroup:a.guid<b.guid;
         });
-        for(unsigned i=0;i<seats.size();++i)seats[i].sector=Sector(i);
+        std::array<unsigned,Sectors> population{},inner{},healers{};
+        for(auto& s:seats)s.sector=Sectors;
+        auto place=[&](Seat& seat,unsigned sector)
+        {
+            seat.sector=sector;++population[sector];
+            if(seat.inner)++inner[sector];
+            if(seat.healer)++healers[sector];
+        };
         auto reserve=[&](unsigned guid,unsigned sector)
         {
             auto tank=std::find_if(seats.begin(),seats.end(),[&](Seat const& s){return s.guid==guid;});
-            if(tank==seats.end() || tank->sector==sector)return;
-            Seat* replacement=nullptr;unsigned cost=~0u;
-            for(auto& candidate:seats)if(candidate.sector==sector && candidate.guid!=main && candidate.guid!=off)
-            {
-                unsigned penalty=(candidate.inner!=tank->inner?4u:0u)+(candidate.healer?2u:0u);
-                if(penalty<cost){replacement=&candidate;cost=penalty;}
-            }
-            if(replacement)std::swap(tank->sector,replacement->sector);
+            if(tank!=seats.end() && tank->sector==Sectors)place(*tank,sector);
         };
         reserve(main,MainSector);reserve(off,OffSector);
+        // Balance inner seats first, including any inner healers before other
+        // inner members. Then fill outer healers and finally the remaining seats.
+        // Party/GUID order stays stable within each pass and in the result.
+        for(unsigned pass=0;pass<4;++pass)for(auto& seat:seats)
+        {
+            unsigned const phase=seat.inner?(seat.healer?0u:1u):(seat.healer?2u:3u);
+            if(seat.sector!=Sectors || phase!=pass)continue;
+            unsigned best=0;
+            std::array<unsigned,3> bestKey{{~0u,~0u,~0u}};
+            for(unsigned sector=0;sector<Sectors;++sector)if(population[sector]<5)
+            {
+                // Among equally full inner sectors, keep the current role even
+                // too, so later outer healers have capacity in every sector.
+                std::array<unsigned,3> const key=seat.inner
+                    ?std::array<unsigned,3>{{inner[sector],seat.healer?healers[sector]:population[sector]-healers[sector],population[sector]}}
+                    :std::array<unsigned,3>{{seat.healer?healers[sector]:population[sector],population[sector],0}};
+                if(key<bestKey){best=sector;bestKey=key;}
+            }
+            place(seat,best);
+        }
         std::array<std::array<unsigned,2>,Sectors> counts{};
         for(auto& s:seats)s.rank=counts[s.sector][s.inner?0:1]++;
         for(auto& s:seats)s.count=counts[s.sector][s.inner?0:1];
@@ -74,6 +93,19 @@ namespace ai::gruul::formation
         return out;
     }
     struct SpacingScore {std::vector<float> nearest;double total=0;};
+    template<class Point> bool Separated(Point point,std::vector<Point> const& references,float minimum=MinimumSpacing)
+    {
+        if(!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)
+            || !std::isfinite(minimum) || minimum<0)return false;
+        double const squaredMinimum=double(minimum)*minimum;
+        for(auto const& other:references)
+        {
+            if(!std::isfinite(other.x) || !std::isfinite(other.y) || !std::isfinite(other.z))return false;
+            double const dx=double(point.x)-other.x,dy=double(point.y)-other.y;
+            if(dx*dx+dy*dy<squaredMinimum)return false;
+        }
+        return true;
+    }
     template<class Point> SpacingScore Score(Point point,std::vector<Point> const& references)
     {
         SpacingScore out;

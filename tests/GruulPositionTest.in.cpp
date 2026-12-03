@@ -1,5 +1,6 @@
 #include "game/MotionGenerators/MovementOwnership.h"
 #include "playerbot/TankCarryPolicy.h"
+#include "playerbot/GruulFormation.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -11,6 +12,7 @@
 using uint8=unsigned char;
 using uint32=unsigned;
 namespace tankcarry=ai::tankcarry;
+namespace formation=ai::gruul::formation;
 struct Point {float x=0,y=0,z=0;};
 struct Map;
 struct Unit {bool alive=true,combat=true,moving=false;Point at;Map* surface=nullptr;Map* GetMap(){return surface;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}bool IsMoving(){return moving;}};
@@ -62,8 +64,8 @@ namespace encounterposition {
         assert(owner==MovementOwner::BossMechanic && !point.requireThreatLead && point.steerHazards);++calls;last=point;return false;
     }
 }
-struct Goal {bool valid=true;};
-struct Member {Goal goal;unsigned carryAt=0,carryLogAt=0;struct {struct {unsigned guid=0;}member;}role;bool normalActive=false;};
+struct Goal {Point point;bool valid=true;};
+struct Member {Goal goal;unsigned carryAt=0,carryLogAt=0;struct {struct {unsigned guid=0;}member;bool human=false;}role;bool normalActive=false;Goal normalGoal{Point{},false};};
 struct State {Player* main=nullptr;unsigned boss=1;Point center;bool scatter=false,invalid=false;std::vector<Member> members;};
 bool Controlled(Player* p){return p->controlled;}
 bool InHazard(Player* p,State const&){return p->hazard;}
@@ -71,6 +73,8 @@ namespace scatter {float Distance(Point a,Point b){float x=a.x-b.x,y=a.y-b.y,z=a
 State* bound=nullptr;std::recursive_mutex mutex;
 State* Find(Player*){return bound && !bound->invalid?bound:nullptr;}
 Player* Main(Player*,State const& s){return s.main;}
+std::map<unsigned,Player*> players;
+Player* Resolve(Player*,unsigned guid){auto it=players.find(guid);return it==players.end()?nullptr:it->second;}
 // INSERT_PRODUCTION
 unsigned checks=0;
 void Check(bool result){++checks;if(!result){std::fprintf(stderr,"failed check %u\n",checks);std::abort();}}
@@ -101,26 +105,26 @@ int main(){
     state.scatter=true;Check(OwnsPosition(&off));Check(OwnsPosition(&dps));
     boss.alive=false;Check(!OwnsPosition(&off));boss.alive=true;state.scatter=false;
     // A verified normal seat suppresses ordinary positioning, while tank carry,
-    // native control, boss relocation and live cave-in escape remain available.
+    // native control and live cave-in escape remain available.
     boss.at=state.center;off.guid=2;Member normal;normal.role.member.guid=2;normal.normalActive=true;state.members.push_back(normal);
     Check(OwnsPosition(&off));Check(!OwnsPosition(&main));
     off.hazard=true;Check(!OwnsPosition(&off));off.hazard=false;
     off.controlled=true;Check(!OwnsPosition(&off));off.controlled=false;
-    boss.moving=true;Check(!OwnsPosition(&off));boss.moving=false;
-    boss.at.x+=1;Check(!OwnsPosition(&off));boss.at=state.center;
+    boss.moving=true;Check(OwnsPosition(&off));boss.moving=false;
+    boss.at.x+=1;Check(OwnsPosition(&off));boss.at=state.center;
     state.members[0].normalActive=false;Check(!OwnsPosition(&off));
     // Native spawn Z can be above the walkable floor. Bind keeps the prescribed
     // XY and resolves Z through the production TerrainOK -> Map::GetHeight path.
     Point const spawn{237.403f,357.981f,-3.408f};boss.at=spawn;boss.surface=&main.map;
     state.members[0].normalActive=true;state.center=spawn;
     boss.at={237.370f,357.999f,-5.107f};
-    Check(scatter::Distance(boss.at,state.center)>1.69f);Check(!OwnsPosition(&off));
+    Check(scatter::Distance(boss.at,state.center)>1.69f);Check(OwnsPosition(&off));
     boss.at=spawn;Check(BindCenter(&boss,state.center,&state));
     Check(state.center.x==spawn.x && state.center.y==spawn.y && state.center.z==-5.107f);
     Check(main.map.query.x==spawn.x && main.map.query.y==spawn.y && main.map.query.z==spawn.z);
     boss.at={237.370f,357.999f,-5.107f};Check(scatter::Distance(boss.at,state.center)<0.04f);Check(OwnsPosition(&off));
-    // Vertical displacement still fails the unchanged three-dimensional 0.5 gate.
-    boss.at.z+=0.6f;Check(!OwnsPosition(&off));boss.at.z-=0.6f;
+    // Three-dimensional carry distance remains separate from normal movement.
+    boss.at.z+=0.6f;Check(scatter::Distance(boss.at,state.center)>0.5f);Check(OwnsPosition(&off));boss.at.z-=0.6f;
     Point rejected;boss.at=spawn;
     main.map.ground=INVALID_HEIGHT;Check(!BindCenter(&boss,rejected,&state));Check(state.invalid);Check(!OwnsPosition(&off));
     state.invalid=false;main.map.ground=std::numeric_limits<float>::quiet_NaN();
@@ -135,5 +139,28 @@ int main(){
         MovementOwner::CastAvoidance,MovementOwner::Escape,MovementOwner::ManualPull})Check(!ownership.MaySubmit(lower));
     Check(ownership.MaySubmit(MovementOwner::Native));
     ownership.Release(MovementOwner::BossMechanic);Check(ownership.MaySubmit(MovementOwner::Combat));
+    // Carry DPS holding (Opening) must not stop the independent spread spline.
+    ownership.Commit(MovementOwner::Seat);ownership.BeginUpdate();Check(!ownership.MaySubmit(MovementOwner::Opening));
+    ownership.Release(MovementOwner::Seat);Check(ownership.Reserve(MovementOwner::Seat));
+    Check(!ownership.MaySubmit(MovementOwner::Opening));Check(ownership.MaySubmit(MovementOwner::BossMechanic));
+    // Planned seats include both arrival tolerances; actual arrival uses live
+    // peers, even when their reserved destination is safely farther away.
+    Player walker,peer;walker.guid=10;peer.guid=20;players[20]=&peer;
+    State spacing;spacing.main=&main;Member neighbor;neighbor.role.member.guid=20;spacing.members.push_back(neighbor);
+    walker.at={0,0,0};peer.at={8,0,100};
+    Check(NormalSeparated(&walker,walker.at,spacing,true));Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    peer.at={9.5f,0,0};Check(NormalSeparated(&walker,walker.at,spacing,false));
+    peer.at={7.999f,0,100};Check(!NormalSeparated(&walker,walker.at,spacing,true));
+    spacing.members[0].normalGoal={Point{20,0,0},true};peer.at={4,0,0};
+    Check(NormalSeparated(&walker,walker.at,spacing,false));Check(!NormalSeparated(&walker,walker.at,spacing,true));
+    spacing.members[0].role.human=true;Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    spacing.members[0].role.human=false;spacing.main=&peer;Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    spacing.main=&main;spacing.members[0].normalGoal.valid=false;Check(!NormalSeparated(&walker,walker.at,spacing,false));
+    peer.alive=false;Check(NormalSeparated(&walker,walker.at,spacing,true));
+    Member reached;reached.normalGoal={walker.at,true};peer.alive=true;peer.at={8,0,0};
+    Check(NormalArrived(&walker,reached,spacing));
+    peer.at={7.999f,0,0};Check(!NormalArrived(&walker,reached,spacing));
+    peer.at={8,0,0};reached.normalGoal.point.x=1;Check(!NormalArrived(&walker,reached,spacing));
+    reached.normalGoal.point=walker.at;reached.normalGoal.valid=false;Check(!NormalArrived(&walker,reached,spacing));
     std::printf("%u checks passed\n",checks);
 }

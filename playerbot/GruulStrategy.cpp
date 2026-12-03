@@ -288,6 +288,23 @@ namespace ai::gruul
                 (unsigned long long)s.batches,(unsigned long long)s.geometry,(unsigned long long)s.paths,
                 (unsigned long long)s.los,(unsigned long long)s.denied,(unsigned long long)s.micros,(unsigned long long)s.maxMicros);
         }
+        bool NormalSeparated(Player* bot,Point point,State const& s,bool actualPositions)
+        {
+            std::vector<Point> references;
+            for(auto const& other:s.members)if(other.role.member.guid!=bot->GetGUIDLow())
+                if(Player* p=Resolve(bot,other.role.member.guid);p && p->IsAlive())
+                    references.push_back(actualPositions || other.role.human || p==Main(bot,s) || !other.normalGoal.valid
+                        ?Position(p):other.normalGoal.point);
+            // Two actors may each stop short by ArrivalTolerance. Reserve that
+            // slack in the plan; observed arrival still requires the full 8 yd.
+            return formation::Separated(point,references,formation::MinimumSpacing
+                +(actualPositions?0.0f:2*formation::ArrivalTolerance));
+        }
+        bool NormalArrived(Player* bot,Member const& member,State const& s)
+        {
+            return member.normalGoal.valid && scatter::Distance(Position(bot),member.normalGoal.point)<=formation::ArrivalTolerance
+                && NormalSeparated(bot,Position(bot),s,true);
+        }
         void AuditState(State& s,Player* scope,Creature* boss,uint32 now)
         {
             if(!std::getenv("BOT_KARA_AUDIT") || (s.auditAt && now-s.auditAt<1000))return;
@@ -296,11 +313,25 @@ namespace ai::gruul
             sLog.outString("[GRUUL-STATE] inst=%u raid=%u now=%u wall_ms=%llu combat_ms=%u scatter=%u boss=%.3f,%.3f,%.3f center=%.3f,%.3f,%.3f",
                 scope->GetInstanceId(),scope->GetGroup()->GetId(),now,(unsigned long long)wall,now-s.combatAt,unsigned(s.scatter),
                 boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),s.center.x,s.center.y,s.center.z);
+            std::vector<Point> living;
             for(auto const& m:s.members)if(Player* p=Resolve(scope,m.role.member.guid))
+            {
                 sLog.outString("[GRUUL-STATE-MEMBER] inst=%u raid=%u now=%u wall_ms=%llu combat_ms=%u scatter=%u guid=%u pos=%.3f,%.3f,%.3f hp=%.2f moving=%u sector=%u inner=%u active=%u arrived=%u",
                     scope->GetInstanceId(),scope->GetGroup()->GetId(),now,(unsigned long long)wall,now-s.combatAt,unsigned(s.scatter),p->GetGUIDLow(),
                     p->GetPositionX(),p->GetPositionY(),p->GetPositionZ(),p->GetHealthPercent(),unsigned(p->IsMoving()),
-                    m.sector,unsigned(m.inner),unsigned(m.normalActive),unsigned(m.normalArrived));
+                    m.sector,unsigned(m.inner),unsigned(m.normalActive),unsigned(m.normalArrived && NormalArrived(p,m,s)));
+                if(p->IsAlive())living.push_back(Position(p));
+            }
+            float nearest=-1;unsigned closePairs=0;
+            for(unsigned i=0;i<living.size();++i)for(unsigned j=i+1;j<living.size();++j)
+            {
+                float const distance=std::hypot(living[i].x-living[j].x,living[i].y-living[j].y);
+                if(nearest<0 || distance<nearest)nearest=distance;
+                if(distance<formation::MinimumSpacing)++closePairs;
+            }
+            sLog.outString("[GRUUL-SPACING] inst=%u raid=%u wall_ms=%llu scatter=%u alive=%u minimum_2d=%.3f required=%.3f close_pairs=%u",
+                scope->GetInstanceId(),scope->GetGroup()->GetId(),(unsigned long long)wall,unsigned(s.scatter),
+                unsigned(living.size()),nearest,formation::MinimumSpacing,closePairs);
         }
         float NormalRadius(Player* p,Member const& member,Creature* boss,State const& s,float angle)
         {
@@ -348,7 +379,7 @@ namespace ai::gruul
         bool NormalEndpoint(Player* p,Point& point,State const& s,Creature* boss,Member const& member)
         {
             if(!partypos::TerrainOK(p->GetMap(),s.center.z,point.x,point.y,point.z)
-                || !partypos::SafeFromHazards(p,point.x,point.y))return false;
+                || !partypos::SafeFromHazards(p,point.x,point.y) || !NormalSeparated(p,point,s,false))return false;
             for(auto const& hazard:s.hazards)if(Inside(point,hazard,p->GetCombatReach()))return false;
             uint8 const role=partypos::RoleOf(p,boss);
             float const distance=scatter::Distance(point,Position(boss));
@@ -374,11 +405,15 @@ namespace ai::gruul
                 }
             return false;
         }
-        bool NormalPositionActive(Player* bot,State const& s,Creature* boss)
+        bool NormalPositionAllowed(Player* bot,State const& s)
         {
-            if(bot==Main(bot,s) || Controlled(bot) || InHazard(bot,s)
-                || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
-                || scatter::Distance(Position(boss),s.center)>0.5f || boss->IsMoving())return false;
+            // Carry completion gates damage, not formation movement.
+            return bot!=Main(bot,s) && !Controlled(bot) && !InHazard(bot,s)
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY());
+        }
+        bool NormalPositionActive(Player* bot,State const& s)
+        {
+            if(!NormalPositionAllowed(bot,s))return false;
             for(auto const& m:s.members)if(m.role.member.guid==bot->GetGUIDLow())return m.normalActive;
             return false;
         }
@@ -387,9 +422,7 @@ namespace ai::gruul
             Player* bot=ai->GetBot();auto& motion=*bot->GetMotionMaster();
             auto release=[&]()
             {member.normalActive=member.normalArrived=false;member.normalGoal.valid=false;motion.StopOwnedBotMovement(MovementOwner::Seat);};
-            if(bot==Main(bot,s) || InHazard(bot,s)
-                || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
-                || scatter::Distance(Position(boss),s.center)>0.5f || boss->IsMoving())
+            if(!NormalPositionAllowed(bot,s))
             {release();return;}
             Goal& goal=member.normalGoal;
             if(goal.valid && (!member.normalCheckAt || now-member.normalCheckAt>=1000))
@@ -468,13 +501,14 @@ namespace ai::gruul
             }
             if(!motion.ReserveBotMovement(MovementOwner::Seat))return;
             float const distance=scatter::Distance(Position(bot),goal.point);
-            if(distance<=0.75f)
+            if(distance<=formation::ArrivalTolerance)
             {
                 motion.HoldBotPosition(MovementOwner::Seat);
-                if(!member.normalArrived)
+                bool const arrived=NormalArrived(bot,member,s);
+                if(arrived && !member.normalArrived)
                     sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=arrived sector=%u actual=%.3f,%.3f,%.3f",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-                member.normalArrived=true;return;
+                member.normalArrived=arrived;return;
             }
             member.normalArrived=false;
             bool const same=!bot->movespline->Finalized()
@@ -769,7 +803,7 @@ namespace ai::gruul
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
         Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
-        return boss && boss->IsAlive() && boss->IsInCombat() && (s->scatter || NormalPositionActive(bot,*s,boss));
+        return boss && boss->IsAlive() && boss->IsInCombat() && (s->scatter || NormalPositionActive(bot,*s));
     }
     bool OwnsMisdirection(Player* bot)
     {

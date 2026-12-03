@@ -15,7 +15,14 @@ def main():
     root=Path(__file__).resolve().parents[1]
     source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     bodies='\n'.join(extract(source,marker) for marker in (
-        'bool BindCenter(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
+        'bool BindCenter(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalSeparated(', 'bool NormalArrived(', 'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
+    drive_normal=extract(source,'void DriveNormal(')
+    gate=drive_normal[drive_normal.index('if('):drive_normal.index('Goal& goal=')]
+    assert gate.strip()=='if(!NormalPositionAllowed(bot,s))\n            {release();return;}'
+    assert '!NormalSeparated(p,point,s,false)' in extract(source,'bool NormalEndpoint(')
+    assert 'bool const arrived=NormalArrived(bot,member,s);' in drive_normal
+    assert 'member.normalArrived=arrived;return;' in drive_normal
+    assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
     terrain=(root/'playerbot/PartyPositionCoordinator.h').read_text(encoding='utf-8-sig')
     code=template.replace('// INSERT_TERRAIN',extract(terrain,'inline bool TerrainOK(')).replace('// INSERT_PRODUCTION',bodies)
@@ -26,7 +33,12 @@ def main():
         'negative_premature_carry':code.replace('if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))','if(false)'),
         'negative_melee_reacquire':code.replace(' && !carry.spline',''),
         'negative_threat_range_lock':code.replace('&& !carry.spline);', '&& !carry.spline && !carry.needsThreat);'),
-        'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s,boss))',''),
+        'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s))',''),
+        'negative_carry_blocks_movement':code.replace('if(!NormalPositionAllowed(bot,s))return false;', 'if(!NormalPositionAllowed(bot,s) || bot->GetMap()->boss->IsMoving() || scatter::Distance(Position(bot->GetMap()->boss),s.center)>0.5f)return false;'),
+        'negative_missing_spacing':code.replace('return formation::Separated(point,references,formation::MinimumSpacing\n                +(actualPositions?0.0f:2*formation::ArrivalTolerance));', 'return true;'),
+        'negative_no_arrival_slack':code.replace('2*formation::ArrivalTolerance','0.0f'),
+        'negative_arrival_uses_reserved_positions':code.replace('references.push_back(actualPositions ||','references.push_back(false ||'),
+        'negative_stale_arrival':code.replace('&& NormalSeparated(bot,Position(bot),s,true);',';'),
         'negative_low_carry_priority':code.replace('MovementOwner::BossMechanic,member.carryAt','MovementOwner::Mechanic,member.carryAt'),
         'negative_missing_ground_projection':code.replace('if(partypos::TerrainOK(boss->GetMap(),center.z,center.x,center.y,center.z))return true;', 'return true;'),
         'negative_keep_stale_binding':code.replace('if(previous)previous->invalid=true;', ''),
@@ -43,7 +55,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Actual BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalPositionActive, OwnsPosition bodies; native MovementOwnership and 3D gate. Map height return, boss driver/executors, live hazard cache and game objects are doubles; not a live map or encounter validation.',
+        'scope':'Actual BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalSeparated, NormalArrived, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, horizontal 8-yard separation and 3D carry distance. Map height return, boss driver/executors, live hazard cache and game objects are doubles; not a live map or encounter validation.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))
