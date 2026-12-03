@@ -15,9 +15,10 @@ def main():
     root=Path(__file__).resolve().parents[1]
     source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     bodies='\n'.join(extract(source,marker) for marker in (
-        'bool AcquiringMain(', 'void DriveMain(', 'bool OwnsPosition('))
+        'bool BindCenter(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
-    code=template.replace('// INSERT_PRODUCTION',bodies)
+    terrain=(root/'playerbot/PartyPositionCoordinator.h').read_text(encoding='utf-8-sig')
+    code=template.replace('// INSERT_TERRAIN',extract(terrain,'inline bool TerrainOK(')).replace('// INSERT_PRODUCTION',bodies)
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-position-'))
     out.mkdir(parents=True,exist_ok=True)
     cases={
@@ -25,8 +26,11 @@ def main():
         'negative_premature_carry':code.replace('if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))','if(false)'),
         'negative_melee_reacquire':code.replace(' && !carry.spline',''),
         'negative_threat_range_lock':code.replace('&& !carry.spline);', '&& !carry.spline && !carry.needsThreat);'),
-        'negative_fixed_owner':code.replace(' && s->scatter',''),
+        'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s,boss))',''),
         'negative_low_carry_priority':code.replace('MovementOwner::BossMechanic,member.carryAt','MovementOwner::Mechanic,member.carryAt'),
+        'negative_missing_ground_projection':code.replace('if(partypos::TerrainOK(boss->GetMap(),center.z,center.x,center.y,center.z))return true;', 'return true;'),
+        'negative_keep_stale_binding':code.replace('if(previous)previous->invalid=true;', ''),
+        'negative_ignore_vertical_distance':code.replace('std::sqrt(x*x+y*y+z*z)', 'std::sqrt(x*x+y*y)'),
     }
     results={}
     for name,body in cases.items():
@@ -39,7 +43,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Actual AcquiringMain, DriveMain, OwnsPosition bodies; native MovementOwnership. Boss driver/executors and game objects are doubles.',
+        'scope':'Actual BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalPositionActive, OwnsPosition bodies; native MovementOwnership and 3D gate. Map height return, boss driver/executors, live hazard cache and game objects are doubles; not a live map or encounter validation.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))

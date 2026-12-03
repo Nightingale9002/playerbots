@@ -172,7 +172,10 @@ int main(){
         Check(env::queries==1,"straight carry requires one admitted route");
         Check(ai::tankcarry::PathLength(env::launched)<=5.001f,"movement retains the short-step limit");
         w.Drive();Check(env::launches==1,"live step is not restarted");
-        w.tank.spline.finalized=true;w.Drive();Check(env::launches==2,"secured threat immediately continues without another hostile instant");
+        w.tank.spline.finalized=true;w.Drive();Check(env::launches==1,"arrival waits for a new stationary threat action");
+        Check(!w.tank.motion.OwnsBotMovement(MovementOwner::BossMechanic),"threat wait releases movement for ordinary tank pickup");
+        w.Drive();Check(env::launches==1,"unchanged sequence cannot pay for the next step");
+        ++env::sequence;w.Drive();Check(env::launches==2,"new successful threat action admits the next short step");
         w.Drive();Check(env::launches==2,"new running step is not restarted");
     }
     {World w;w.boss.victim=&w.other;w.Drive();Check(!env::launches,"lost native aggro blocks carry");}

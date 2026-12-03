@@ -151,14 +151,15 @@ namespace ai
                 if (BossCarryStepMovesAway(At(bot), {end.x, end.y, end.z}, destination))
                     ai::tankcarry::FinishEarlyForThreat(bot, carry, owner, threatSequence);
             }
-            // Secured threat can continue immediately. An actual threat deficit
-            // yields movement so the ordinary tank rotation can recover it.
-            auto const progress = ai::tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, requireThreatLead, true);
+            // Every completed short step gets a stationary threat action.
+            // Release movement while waiting so normal pickup/rotation can act.
+            auto const progress = ai::tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, requireThreatLead);
             if (progress != ai::tankcarry::Progress::Ready)
             {
                 if (progress == ai::tankcarry::Progress::Threat)
                 {
                     trace("threat");
+                    bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                     if (reserved) *reserved = false;
                 }
                 return false;
@@ -220,9 +221,14 @@ namespace ai
             trace(detour ? "detour" : goal.phase == BossPullPhase::Seat ? "to-seat"
                 : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
             if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence, nullptr, requireThreatLead,
-                Movement::PathOrigin::Navmesh, false, true))
+                Movement::PathOrigin::Navmesh, false))
                 moveAt = now ? now : 1;
-            else trace("launch-denied");
+            else
+            {
+                trace("launch-denied");
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                if (reserved) *reserved = false;
+            }
             return false;
         }
 
