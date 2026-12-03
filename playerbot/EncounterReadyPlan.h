@@ -32,6 +32,8 @@ namespace ai::encountergroup
     {
         Plan plan;
         std::map<unsigned,unsigned> misdirection; // hunter -> physical tank
+        std::array<unsigned,3> gruulTanks{}; // main, Hurtful Strike, reserve
+        std::map<unsigned,unsigned> gruulHealers; // healer -> primary patient; zero = raid
         bool automatic=true;
         std::string error;
     };
@@ -66,6 +68,56 @@ namespace ai::encountergroup
         spec.composition.assign(classes.begin(),classes.end());
         out.plan=BuildAssigned({spec},members,assignment);
         if(!out.plan.valid)out.error="无法生成完整的十人团职责。";
+        return out;
+    }
+    inline ReadyDuties BuildGruulReadyDuties(std::vector<ReadyMember> roster)
+    {
+        ReadyDuties out;
+        if(roster.size()!=25){out.error="格鲁尔职责需要25名参战团员。";return out;}
+        std::set<unsigned> ids;
+        for(auto const& m:roster)
+            if(!m.member.guid || !spread::IsPlayerClassId(m.member.classId) || !ids.insert(m.member.guid).second)
+            {out.error="团员身份无效或重复。";return out;}
+        std::sort(roster.begin(),roster.end(),[](auto const& a,auto const& b){
+            return a.human!=b.human?!a.human:a.member.guid<b.member.guid;
+        });
+        std::set<unsigned> used;
+        for(unsigned slot=0;slot<3;++slot)
+        {
+            ReadyMember const* selected=nullptr;
+            for(auto const& m:roster)if(m.member.tank && !m.member.healer
+                && (m.member.classId==1 || m.member.classId==2 || m.member.classId==11) && !used.count(m.member.guid))
+            {
+                if(!selected)selected=&m;
+                // Prefer bots first, then the planned warrior/bear/paladin.
+                unsigned preferred=slot==0?1u:slot==1?11u:2u;
+                if(m.human==selected->human && m.member.classId==preferred){selected=&m;break;}
+                if(m.human!=selected->human)break;
+            }
+            if(selected){out.gruulTanks[slot]=selected->member.guid;used.insert(selected->member.guid);}
+        }
+        if(!out.gruulTanks[1]){out.error="格鲁尔至少需要两名坦克。";return out;}
+        unsigned healers=0,hunters=0;
+        spread::EncounterGroupSpec spec;spec.map=565;spec.encounterEntry=19044;spec.name="gruul";spec.targets={19044};
+        spread::GroupAssignment assignment;assignment.membersPerGroup.resize(1);
+        std::vector<spread::GroupMember> members;std::map<unsigned,unsigned> classes;
+        for(auto const& m:roster)
+        {
+            members.push_back(m.member);assignment.membersPerGroup[0].push_back(m.member.guid);++classes[m.member.classId];
+            if(m.member.healer)
+            {
+                unsigned patient=healers<2?out.gruulTanks[0]:healers<4?out.gruulTanks[1]:0;
+                out.gruulHealers[m.member.guid]=patient;++healers;
+            }
+            if(m.member.classId==3 && (m.abilities&ReadyMisdirection))
+                out.misdirection[m.member.guid]=out.gruulTanks[(hunters++)%2];
+        }
+        if(healers<4){out.error="格鲁尔双坦至少需要四名治疗分担主责。";return out;}
+        spec.healers=healers;spec.composition.assign(classes.begin(),classes.end());
+        out.plan=BuildAssigned({spec},members,assignment);
+        out.plan.owners[19044]=out.gruulTanks[0];
+        for(unsigned tank:out.gruulTanks)if(tank)out.plan.coOwners[19044].insert(tank);
+        if(!out.plan.valid)out.error="无法生成完整的格鲁尔职责。";
         return out;
     }
     inline ReadyDuties BuildReadyDuties(std::vector<spread::EncounterGroupSpec> specs,

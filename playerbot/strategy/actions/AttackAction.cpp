@@ -1,3 +1,4 @@
+#include "playerbot/GruulStrategy.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -383,6 +384,8 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 bool AttackAction::UsesRankedTankCeiling(Unit* target, Player* bot)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+    if (target->GetMapId()==565 && target->GetEntry()==19044)
+        return bot && target->CanReachWithMeleeAttack(bot);
     if (target->GetMapId() != 532 || !curatorburst::IsCuratorBoss(target->GetEntry()))
         return creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
 
@@ -412,6 +415,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
+    bool gruulHold=false,gruulControl=false;
+    if(gruul::ThreatHold(bot,target,gruulHold,&gruulControl))return gruulControl;
     if (encountergroup::HasAssignedOwner(bot, target))
         return !encountergroup::IsOwner(bot, target) && !PlayerbotAI::IsHeal(bot);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
@@ -933,6 +938,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     creaturecombat::ThreatRule const threatRule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
     bool const hasThreatRule = threatRule.Enabled();
 
+
+    bool gruulHold=false;
+    if(gruul::ThreatHold(bot,target,gruulHold))return gruulHold;
 
     if (ai->IsTank(bot) && !encountergroup::HasAssignedOwner(bot, target))
         return false;

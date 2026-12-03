@@ -243,6 +243,11 @@ namespace tanksplit
             v.why  = "taken-by-peer";
             return v;
         }
+        if(mob->GetMapId()==565 && mob->GetEntry()==19044 && ai::encountergroup::HasAssignedOwner(bot,mob))
+        {
+            v.owner=ai::encountergroup::Owner(bot,mob);v.take=v.owner==bot;
+            v.why="gruul-shared-tank";return v;
+        }
         if (Player* assigned = PullOwner(bot, mob))
         {
             // Transfer threat while the outgoing tank opens the next pack.
@@ -317,6 +322,8 @@ namespace tanksplit
     inline bool AllowsPullAttack(Player* bot, Unit* mob)
     {
         if (!bot || !PlayerbotAI::IsTank(bot)) return true;
+        if(mob && mob->GetMapId()==565 && mob->GetEntry()==19044 && ai::encountergroup::HasAssignedOwner(bot,mob))
+            return ai::encountergroup::Owner(bot,mob)==bot;
         Player* owner = PullOwner(bot, mob);
         if (!owner && ai::encountergroup::HasAssignedOwner(bot, mob))
             return ai::encountergroup::AllowsTarget(bot, mob);

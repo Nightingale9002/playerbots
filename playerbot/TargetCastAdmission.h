@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarOpening.h"
 #include "playerbot/MaulgarTargetPolicy.h"
@@ -274,6 +275,7 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if(taunt && !gruul::AllowsTaunt(bot,target))return false;
         // Interrupt-bearing attacks (including Earth Shock) are not fillers.
         if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptWindowOpen(target)
             || !target->IsNonMeleeSpellCasted(false, false, true))) return false;

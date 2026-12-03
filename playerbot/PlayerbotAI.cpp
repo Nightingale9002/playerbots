@@ -1,3 +1,4 @@
+#include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarMovement.h"
@@ -193,7 +194,10 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::maulgarmovement::PlanGroundRoute;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
-        Spell::BotSpellLaunchObserverProvider() = &ai::maulgaropening::NativeSpellLaunched;
+        Spell::BotSpellLaunchObserverProvider() = [](Unit* caster,SpellEntry const* spell,Unit* target) {
+            ai::maulgaropening::NativeSpellLaunched(caster,spell,target);
+            ai::gruul::NativeSpellLaunched(caster,spell,target);
+        };
         Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
         Unit::BotCombatStartObserverProvider() = &ai::maulgaropening::NativeCombatStart;
         PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;
@@ -2596,6 +2600,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     Player* bot = ai->GetBot();
     BeginFrame(ai);
     ai::encountergroup::Update(bot);
+    if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     ai::pullback::HoldDpsPosition(ai);
     // A direct combat return owns this update before reactions, survival and
     // cast-time sleeps; the executor interrupts casting and starts the full route.

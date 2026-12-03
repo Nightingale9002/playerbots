@@ -1,3 +1,4 @@
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/playerbot.h"
 #include "BotSpecialization.h"
 #include "FixedGearLoadouts.h"
@@ -261,6 +262,9 @@ void EnforceBotSpecializationStrategies(Player* bot)
 // assignment before combat so only Krosh's designated mage gets the stamina set.
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
+    ai::encountergroup::Plan ready;
+    if(spec.classId==CLASS_MAGE && bot->IsInWorld() && bot->GetMapId()==565
+        && ai::encountergroup::ReadyPlan(bot,ready) && ready.owners.count(19044))return spec.talentTab;
     if (spec.classId == CLASS_MAGE && bot->IsInWorld() && bot->GetMapId() == 565
         && FixedBotGearPhase(bot) == 0 && bot->GetGroup())
     {

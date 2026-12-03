@@ -37,6 +37,8 @@ struct WorldPacket{template<class T>WorldPacket&operator<<(T const&){return *thi
 struct Unit
 {
     ObjectGuid guid;Map*map=nullptr;Unit*victim=nullptr;bool alive=true,world=true,los=true,combat=false;float x=0,y=0,z=0,lead=1000;
+    uint32 entryId=0,unitMapId=1;
+    uint32 GetEntry()const{return entryId;}uint32 GetMapId()const{return unitMapId;}
     virtual ~Unit()=default;bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}
     bool IsInMap(Unit const*u)const{return u&&map&&map==u->map;}bool IsWithinLOSInMap(Unit const*,bool)const{return los;}
     Unit*GetVictim()const{return victim;}ObjectGuid GetObjectGuid()const{return guid;}uint32 GetGUIDLow()const{return guid.value;}
@@ -225,6 +227,13 @@ namespace ai::akilzon
 Player*assigned=nullptr;bool GauntletActive(Player*){return false;}Player*GauntletAssignedTank(Player*,Unit*){return assigned;}
 Player*GauntletTank(Player*){return nullptr;}void*GauntletConsecration(Player*){return nullptr;}bool InsideConsecration(Unit*,void*){return false;}
 }
+namespace ai::encountergroup
+{
+    static Unit* target=nullptr;static std::set<Player*> owners;
+    bool HasAssignedOwner(Player*,Unit* mob){return mob==target;}
+    Player* Owner(Player* bot,Unit*){return owners.count(bot)?bot:nullptr;}
+    bool AllowsTarget(Player* bot,Unit* mob){return !HasAssignedOwner(bot,mob)||owners.count(bot);}
+}
 namespace ai::dungeonroute
 {
 struct State
@@ -315,6 +324,7 @@ void reset()
     requester.selection=mobs[0].guid;group.refs[0]={&war,&group.refs[1]};group.refs[1]={&pal,nullptr};
     tankorders::Orders().clear();tankorders::Rallies().clear();tankorders::Claims().clear();tanksplit::PullPlans().clear();
     dungeonroute::states.clear();PullStrategy::states.clear();positions.clear();tankpullhealer::selection={};akilzon::assigned=nullptr;
+    encountergroup::target=nullptr;encountergroup::owners.clear();
     starts=replies=castCalls=recorded=requests=pickups=ordinaryAttacks=foodStops=forwards=0;
     ready=canCast=castAccepted=pushAccepted=targetValid=openerAvailable=preparedAllowed=true;partyCombat=false;
     spellMaximum=30;spellMinimum=5;now=100;issued=false;switchSelection={};lastReply.clear();castName.clear();castTarget=nullptr;
@@ -338,6 +348,15 @@ void drainBoth(bool reverse=false){drain(reverse?palAI:warAI);drain(reverse?warA
 int main()
 {
     using Mode=PullStrategy::OpeningMode;
+    reset();request(warAI);held(mobs[0],war);mobs[0].entryId=19044;mobs[0].unitMapId=565;
+    encountergroup::target=&mobs[0];encountergroup::owners={&war,&pal};
+    check(tanksplit::Decide(&pal,&mobs[0]).take && tanksplit::AllowsPullAttack(&pal,&mobs[0]),
+        "Gruul off tank builds threat despite main tank manual pull order");
+    check(tanksplit::Decide(&war,&mobs[0]).take && tanksplit::AllowsPullAttack(&war,&mobs[0]),
+        "Gruul main tank retains shared threat ownership");
+    encountergroup::owners.erase(&pal);
+    check(!tanksplit::Decide(&pal,&mobs[0]).take && !tanksplit::AllowsPullAttack(&pal,&mobs[0]),
+        "Gruul shared ownership does not admit an unassigned tank");
     // Every combination of zero, one and several held mobs; delivery order is independent.
     for(char const*verb:{"pull","push"})for(int ownHeld:{0,1,3})for(int peerHeld:{0,1,3})for(bool reverse:{false,true})
     {

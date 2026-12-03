@@ -1,3 +1,4 @@
+#include "playerbot/GruulStrategy.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -96,6 +97,9 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
 
     if (target->GetObjectGuid().IsPlayer())
         return 0;
+
+    float gruulThreat=0;
+    if(gruul::TankThreat(ai->GetBot(),target,rank,gruulThreat))return gruulThreat;
 
     if (encountergroup::HasAssignedOwner(ai->GetBot(), target))
     {

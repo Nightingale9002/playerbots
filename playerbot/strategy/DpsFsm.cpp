@@ -1,3 +1,4 @@
+#include "playerbot/GruulStrategy.h"
 #include "playerbot/BossOpening.h"
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
@@ -14002,6 +14003,7 @@ namespace ai
     static HealDuty HealDutyFor(Player* bot, BotMem* m)
     {
         HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
+        if(Player* tank=gruul::FullHealthPatient(bot))return {1,tank};
         // Group triage already identifies both conventional and ranged owners.
         // Do not replace it with a tank from another group in the raid allocator.
         if (encountergroup::Active(bot))
@@ -16601,6 +16603,20 @@ namespace ai
         // when the emergency heal is momentarily unavailable. A Boss strategy
         // prefix alone does not mark a dispel as life-saving.
         if (emergencyPending) return HoldWait(m, "heal emergency");
+        if (gruul::PreSilence(s.bot))
+            for (HealTgt const& h : list) if (h.tank)
+            {
+                // Native readiness, mana, GCD, aura ownership and cast admission
+                // stay in the existing healing executor. Rescue above wins.
+                if (cfg->tankHot && !lowMana
+                    && AuraStacks(ai, s.bot, m, cfg->tankHot, h.u) < cfg->tankHotStack
+                    && HealCastNamed(ai, m, s, cfg->tankHot, h, State::Tank))
+                    return TickResult::Acted;
+                for (char const* name : {cfg->renew, cfg->shield})
+                    if (name && !lowMana && TargetAuraRemain(ai, s.bot, m, name, h.u) < 8000
+                        && HealCastNamed(ai, m, s, name, h, State::Tank))
+                        return TickResult::Acted;
+            }
         if (HealTryDispel(ai, m, s, cfg, list)) return TickResult::Acted;
         if (role == 3) return TickResult::Decline;
 
@@ -23426,6 +23442,7 @@ namespace ai
         // It may use the same instant rescue executor without opting into an
         // FSM rotation or releasing the higher-priority escape path.
         if (!OwnsMaintenance(ai)
+            && !gruul::OwnsPosition(bot)
             && !bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape)) return false;
         return TickSurvivalInstants(ai, Mem(bot->GetGUIDLow()), bot);
     }

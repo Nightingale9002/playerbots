@@ -88,6 +88,7 @@ struct Player:Unit
     SpecInfo spec{"test"};
     std::string name;
     bool IsBeingTeleported()const{return teleported;}
+    bool IsGameMaster()const{return false;}
     PlayerbotAI* GetPlayerbotAI()const{return ai;}
     Group* GetGroup()const{return group;}
     Map* GetMap()const{return map;}
@@ -198,6 +199,11 @@ namespace ai::spread
     unsigned resets=0;
     void Profiles(){ReplaceEncounterGroups({{{565,18831},MaulgarSpecs()}});}
     void ResetPlan(Player*){++resets;}
+}
+namespace ai::gruul
+{
+    void Bind(Player*,Unit*,ai::encountergroup::ReadyDuties const&,
+        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t){}
 }
 namespace ai::encountergroup
 {
@@ -359,6 +365,17 @@ int main()
             other.map=&w.map;other.guid=999;other.entry=16152;Need(ReadyPullAllowed(w.Leader(),&other),"next unbound Boss auto path");});
         Run("scope does not leak to another instance",[]{World w(true);w.Request();w.map.instance=2;
             Need(!w.Locked()&&ReadyPullAllowed(w.Leader(),w.Boss()),"instance isolation");});
+        Run("25 Gruul uses independent duties and binds native actor",[]{World w;
+            w.Boss()->entry=19044;w.Leader()->selected=w.Boss()->GetObjectGuid();w.Request();
+            Plan plan;Need(ReadyPlan(w.Leader(),plan),"Gruul ready snapshot");
+            Need(plan.owners.count(19044)&&!plan.owners.count(18832),"no council duties");
+            Need(plan.coOwners.at(19044).size()>=2,"two physical tanks");
+            Need(w.Says("痛苦打击"),"published actual duties");});
+        Run("25 Gruul accepts optional DPS specs but rejects missing tanks",[]{auto roster=Roster();
+            for(auto& m:roster)if(!m.member.tank&&!m.member.healer&&m.member.classId==8){m.member.classId=11;break;}
+            auto plan=BuildGruulReadyDuties(roster);Need(plan.plan.valid,"cat/ranged substitutions accepted");
+            for(auto& m:roster)m.member.tank=false;
+            Need(!BuildGruulReadyDuties(roster).plan.valid,"missing both tanks rejected");});
         std::cout<<"PASS "<<cases<<" ready-check cases; "<<assertions<<" assertions\n";
         return 0;
     }
