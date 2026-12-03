@@ -8,6 +8,8 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include "game/MotionGenerators/MovementOwnership.h"
+#include "playerbot/TankCarryPolicy.h"
 using uint32=unsigned;
 enum {HIGHGUID_PLAYER=1,CLASS_HUNTER=3};
 struct ObjectGuid {
@@ -16,8 +18,12 @@ struct ObjectGuid {
     bool operator!=(ObjectGuid b)const{return value!=b.value;}
 };
 struct Player;struct Unit;struct PlayerbotAI;
+using Creature=Unit;
+struct Point {float x=0,y=0,z=0;};
 struct Group {unsigned GetId(){return 1;}};
-struct Map {std::map<unsigned,Player*> players;Player* GetPlayer(ObjectGuid g){return players[g.value];}};
+struct Map {std::map<unsigned,Player*> players;Creature* boss=nullptr;
+    Player* GetPlayer(ObjectGuid g){return players[g.value];}Creature* GetCreature(ObjectGuid);};
+struct Motion {unsigned stops=0;void StopOwnedBotMovement(MovementOwner){++stops;}};
 struct ThreatManager {std::map<Unit*,float> values;float getThreat(Unit* u){return values[u];}};
 struct HostileRefs {Unit* receiver=nullptr;Unit* GetThreatRedirectionTarget(){return receiver;}};
 struct Unit {
@@ -32,14 +38,29 @@ struct Unit {
 };
 struct Player:Unit {
     unsigned klass=11;bool heal=false,world=true,teleported=false,md=false;Group* group=nullptr;
-    PlayerbotAI* ai=nullptr;HostileRefs refs;
+    PlayerbotAI* ai=nullptr;HostileRefs refs;Motion motion;float health=100;
     bool IsInWorld(){return world;}bool IsBeingTeleported(){return teleported;}
     unsigned GetMapId(){return 565;}unsigned GetInstanceId(){return 6;}
     Map* GetMap(){return map;}Group* GetGroup(){return group;}PlayerbotAI* GetPlayerbotAI(){return ai;}
     unsigned getClass(){return klass;}bool HasAura(unsigned id){return id==34477&&md;}
     HostileRefs& getHostileRefManager(){return refs;}
+    Motion* GetMotionMaster(){return &motion;}float GetHealthPercent(){return health;}
 };
-struct PlayerbotAI {static bool IsHeal(Player* p){return p->heal;}};
+Creature* Map::GetCreature(ObjectGuid g){return boss&&boss->guid==g.value?boss:nullptr;}
+struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}static bool IsHeal(Player* p){return p->heal;}};
+namespace dungeonroute {
+struct State {ai::tankcarry::State bossCarry;};std::map<Player*,State> states;
+State& StateOf(Player* p){return states[p];}
+}
+namespace ai::tankcarry {
+void Stop(Player*,State& s,MovementOwner){s=State();}
+}
+namespace encounterposition {
+struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;};
+unsigned calls=0;Player* driver=nullptr;
+bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const&,MovementOwner,uint32&,uint32&){++calls;driver=p;return false;}
+}
+struct Logger {template<class... T>void outString(char const*,T...){}}sLog;
 struct PossibleAttackTargetsValue {static bool AllowsDamageTarget(Unit*,Player*){return true;}};
 namespace ai {
 namespace maulgaropening {bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
@@ -51,9 +72,12 @@ namespace malacrass {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace gruul {
 using Key=std::pair<unsigned,unsigned>;
 struct State {
-    bool invalid=false;ObjectGuid boss;
-    struct {std::array<unsigned,3> gruulTanks{};struct {std::map<unsigned,int> membership;}plan;}duties;
+    bool invalid=false,scatter=false,started=true;ObjectGuid boss;Point center;
+    unsigned mainTank=0,offTank=0;
+    struct {std::array<unsigned,3> gruulTanks{};std::map<unsigned,unsigned> gruulHealers;
+        struct {std::map<unsigned,int> membership;std::set<unsigned> healers;}plan;}duties;
 };
+struct Member {struct {bool valid=true;}goal;uint32 carryAt=0,carryLogAt=0;};
 std::map<Key,State> states;
 std::recursive_mutex mutex;
 @ELIGIBLE@
@@ -62,8 +86,12 @@ std::recursive_mutex mutex;
 @FIND@
 @MAIN@
 @OFF@
+@REFRESH@
+@ACQUIRING@
+@DRIVE@
 bool ThreatHold(Player*,Unit*,bool&,bool* = nullptr);
 @THREAT@
+@PATIENT@
 }
 namespace targetadmission {
 bool AllowsMaulgarTarget(Player*,Unit*,Unit*){return true;}
@@ -74,13 +102,14 @@ bool AllowsMaulgarTarget(Player*,Unit*,Unit*){return true;}
 unsigned checks=0;
 void Check(bool ok,char const* message){++checks;if(!ok)throw std::runtime_error(message);}
 struct World {
-    Map map;Group group;PlayerbotAI ai;Unit boss;std::array<Player,7> players;
+    Map map;Group group;PlayerbotAI ai;Unit boss;std::array<Player,9> players;
     World(){
-        ai::gruul::states.clear();boss.guid=900;boss.map=&map;
+        ai::gruul::states.clear();boss.guid=900;boss.map=&map;map.boss=&boss;
         auto& s=ai::gruul::states[{6,1}];s.boss=boss.GetObjectGuid();s.duties.gruulTanks={1,2,3};
         for(unsigned i=0;i<players.size();++i){auto& p=players[i];p.guid=i+1;p.map=&map;p.group=&group;
             p.ai=&ai;p.controller=&p;map.players[p.guid]=&p;s.duties.plan.membership[p.guid]=0;}
         players[3].klass=CLASS_HUNTER;players[4].heal=true;boss.victim=&players[0];
+        for(unsigned i:{4u,6u,7u,8u}){players[i].heal=true;s.duties.plan.healers.insert(i+1);s.duties.gruulHealers[i+1]=i<7?1:2;}
     }
     Player* Main(){return &players[0];}Player* Off(){return &players[1];}
     Player* Hunter(){return &players[3];}Player* Dps(){return &players[5];}
@@ -88,13 +117,33 @@ struct World {
     bool Held(Player* p,bool* controlled=nullptr){bool held=false;
         Check(ai::gruul::ThreatHold(p,&boss,held,controlled),"bound Gruul policy applies");return held;}
     bool Attack(Player* p){return ai::targetadmission::AllowsAttack(p,&boss);}
+    auto& State(){return ai::gruul::states[{6,1}];}
 };
 int main(){try{
     World w;w.Threat(0,0);
     Check(w.Attack(w.Main()),"main can acquire without initial threat");
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank automatic attack waits for main lead");
+    ai::gruul::RefreshTankRoles(w.Main(),w.State());
+    dungeonroute::StateOf(w.Main()).bossCarry.spline=7;
     w.Threat(2000,1000);w.boss.victim=w.Off();
-    Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank stops while native victim remains off-tank");
+    Check(ai::gruul::Main(w.Main(),w.State())==w.Off(),"native holder immediately becomes main");
+    Check(ai::gruul::Off(w.Main(),w.State(),w.Off())==w.Main(),"other bear becomes off before paladin reserve");
+    Check(!w.Held(w.Off())&&w.Attack(w.Off()),"new holder builds threat without waiting for original main");
+    Check(w.Held(w.Main())&&!w.Attack(w.Main()),"former main is constrained as off-tank");
+    ai::gruul::RefreshTankRoles(w.Off(),w.State());
+    Check(w.State().mainTank==2&&w.State().offTank==1,"runtime main/off markers switch together");
+    Check(!dungeonroute::StateOf(w.Main()).bossCarry.spline&&w.Main()->motion.stops==1,"former carry movement released on transfer");
+    ai::gruul::Member member;w.ai.bot=w.Off();
+    ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
+    Check(encounterposition::calls==1&&encounterposition::driver==w.Off(),"actual holder executes central carry driver");
+    w.ai.bot=w.Main();ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
+    Check(encounterposition::calls==1,"former main cannot request stale carry movement");
+    for(unsigned healer:{4u,6u,7u,8u})
+        Check(ai::gruul::FullHealthPatient(&w.players[healer])==(healer<7?w.Main():w.Off()),"two dedicated healers remain on each physical tank after transfer");
+    w.State().scatter=true;dungeonroute::StateOf(w.Off()).bossCarry.spline=8;
+    w.boss.victim=w.Main();ai::gruul::RefreshTankRoles(w.Main(),w.State());
+    Check(dungeonroute::StateOf(w.Off()).bossCarry.spline==8,"role change does not cancel active Shatter movement");
+    w.State().scatter=false;dungeonroute::StateOf(w.Off()).bossCarry={};
     w.boss.victim=w.Main();w.Threat(1280,1000);
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank holds at lead boundary");
     w.Threat(1281,1000);
@@ -104,7 +153,10 @@ int main(){try{
     w.Hunter()->md=true;w.Hunter()->refs.receiver=w.Off();w.boss.threat.values[w.Hunter()]=0;
     Check(w.Held(w.Hunter()),"MD to off-tank uses receiving tank threat despite zero hunter threat");
     w.Threat(5000,1000);w.boss.victim=w.Off();
-    Check(w.Held(w.Hunter()),"MD to off-tank waits until main owns native victim");
+    Check(!w.Held(w.Hunter()),"MD receiver becomes current main with native aggro");
+    w.Hunter()->refs.receiver=w.Main();
+    Check(w.Held(w.Hunter()),"MD to former main now observes off-tank ceiling");
+    w.Hunter()->refs.receiver=w.Off();
     w.boss.victim=w.Main();Check(!w.Held(w.Hunter()),"MD to off-tank resumes with main lead");
     w.Hunter()->refs.receiver=w.Main();w.Threat(0,1000);
     bool controlled=true;Check(!w.Held(w.Hunter(),&controlled)&&!controlled,"MD to main remains unrestricted");
@@ -116,8 +168,9 @@ int main(){try{
     Check(!w.Held(w.Dps()),"ranged DPS uses main threat ceiling");
     Check(!w.Held(&w.players[4]),"healers remain outside damage threat hold");
     w.Main()->alive=false;
-    Check(w.Attack(&w.players[2]),"living reserve promoted to main remains unrestricted");
-    w.players[2].alive=false;Check(w.Attack(w.Off()),"last living assigned tank can acquire boss");
+    Check(w.Attack(w.Off()),"living second bear acquires before reserve after main death");
+    w.Off()->alive=false;Check(w.Attack(&w.players[2]),"reserve acquires when both planned bears die");
+    w.Off()->alive=true;w.players[2].alive=false;Check(w.Attack(w.Off()),"last living assigned tank can acquire boss");
     w.Main()->alive=true;w.players[2].alive=true;w.Threat(0,1000);
     w.Off()->ai=nullptr;Check(w.Attack(w.Off()),"player without bot AI remains unaffected");
     w.Off()->ai=&w.ai;w.boss.guid=901;bool held=false;

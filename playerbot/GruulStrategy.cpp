@@ -55,6 +55,7 @@ namespace ai::gruul
             std::uint64_t generation=0;
             uint32 updated=0,logAt=0,phaseAt=0,combatAt=0,silenceAt=0,routeLogAt=0;
             unsigned cursor=0,repairsLeft=4;
+            unsigned mainTank=0,offTank=0;
             bool jointMade=false;
             bool repairPending=true;
             bool scatter=false,resolved=false,started=false,invalid=false;
@@ -88,15 +89,36 @@ namespace ai::gruul
         }
         Player* Main(Player* scope,State const& state)
         {
-            for(unsigned slot:{0u,2u,1u})
+            // Ready check fixes the tank pool. Native aggro decides who carries
+            // the Boss; never wait for a different advertised tank to take over.
+            if(Creature* boss=scope->GetMap()->GetCreature(state.boss);boss && boss->IsAlive())
+                if(Unit* victim=boss->GetVictim();victim && victim->IsAlive())
+                    for(unsigned guid:state.duties.gruulTanks)
+                        if(Player* tank=Resolve(scope,guid);tank==victim)return tank;
+            for(unsigned slot:{0u,1u,2u})
                 if(Player* p=Resolve(scope,state.duties.gruulTanks[slot]);p && p->IsAlive())return p;
             return nullptr;
         }
         Player* Off(Player* scope,State const& state,Player* main)
         {
-            for(unsigned slot:{1u,2u,0u})
+            for(unsigned slot:{0u,1u,2u})
                 if(Player* p=Resolve(scope,state.duties.gruulTanks[slot]);p && p!=main && p->IsAlive())return p;
             return nullptr;
+        }
+        void RefreshTankRoles(Player* scope,State& state)
+        {
+            Player* main=Main(scope,state);Player* off=Off(scope,state,main);
+            unsigned mainGuid=main?main->GetGUIDLow():0,offGuid=off?off->GetGUIDLow():0;
+            if(state.mainTank==mainGuid && state.offTank==offGuid)return;
+            if(state.mainTank!=mainGuid && !state.scatter)
+                if(Player* previous=Resolve(scope,state.mainTank))
+                {
+                    tankcarry::Stop(previous,dungeonroute::StateOf(previous).bossCarry,MovementOwner::BossMechanic);
+                    previous->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+                }
+            sLog.outString("[GRUUL-TANK] inst=%u raid=%u main=%u off=%u previous=%u",
+                scope->GetInstanceId(),scope->GetGroup()->GetId(),mainGuid,offGuid,state.mainTank);
+            state.mainTank=mainGuid;state.offTank=offGuid;
         }
         bool Controlled(Player* p)
         {
@@ -194,7 +216,7 @@ namespace ai::gruul
         void DriveMain(PlayerbotAI* ai,Creature* boss,State& s,Member& member)
         {
             Player* bot=ai->GetBot();member.goal.valid=false;
-            if(AcquiringMain(bot,boss,s))
+            if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))
             {
                 tankcarry::Stop(bot,dungeonroute::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
@@ -527,7 +549,7 @@ namespace ai::gruul
         if(actor==main && main)return true;
         if(control)*control=true;
         float self=actor?target->getThreatManager().getThreat(actor):0,mt=main?target->getThreatManager().getThreat(main):0;
-        // First establish the advertised main tank, then build the runner-up.
+        // Protect the native holder's lead while the other tank builds second.
         // MD is governed by the receiving tank's threat, not the hunter's.
         if(actor==off && off){hold=target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
         if(actor!=bot){hold=!main || target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
@@ -598,6 +620,7 @@ namespace ai::gruul
         // Ready check freezes combat duties, not pre-pull positions. Leave the
         // native tank pull and out-of-combat preparation free to run.
         if(!boss->IsInCombat())return false;
+        RefreshTankRoles(bot,*s);
         if(boss->IsInCombat() && !s->started)
         {s->started=true;s->combatAt=WorldTimer::getMSTime();}
         uint32 now=WorldTimer::getMSTime();

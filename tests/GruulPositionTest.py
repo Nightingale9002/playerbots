@@ -22,7 +22,7 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     cases={
         'production':code,
-        'negative_premature_carry':code.replace('if(AcquiringMain(bot,boss,s))','if(false)'),
+        'negative_premature_carry':code.replace('if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))','if(false)'),
         'negative_melee_reacquire':code.replace(' && !carry.spline && !carry.needsThreat',''),
         'negative_fixed_owner':code.replace(' && s->scatter',''),
         'negative_low_carry_priority':code.replace('MovementOwner::BossMechanic,member.carryAt','MovementOwner::Mechanic,member.carryAt'),

@@ -28,7 +28,9 @@ def main():
     source='playerbot/GruulStrategy.cpp'
     pieces={name:take(source,marker) for name,marker in {
         'ELIGIBLE':'bool Eligible(', 'SCOPE':'Key Scope(', 'RESOLVE':'Player* Resolve(',
-        'FIND':'State* Find(', 'MAIN':'Player* Main(', 'OFF':'Player* Off(', 'THREAT':'bool ThreatHold('
+        'FIND':'State* Find(', 'MAIN':'Player* Main(', 'OFF':'Player* Off(', 'THREAT':'bool ThreatHold(',
+        'REFRESH':'void RefreshTankRoles(', 'ACQUIRING':'bool AcquiringMain(', 'DRIVE':'void DriveMain(',
+        'PATIENT':'Player* FullHealthPatient('
     }.items()}
     for name,marker in {'CONTROLLER':'inline Player* Controller(', 'ATTACK':'inline bool AllowsAttack('}.items():
         pieces[name]=take('playerbot/TargetCastAdmission.h',marker)
@@ -36,6 +38,9 @@ def main():
     for marker in ('bool Unit::UpdateMeleeAttackingState(', 'bool Unit::Attack('):
         assert '!BotAttackGateProvider()(this, victim)' in block(native,marker), marker
     assert 'Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;' in (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
+    tick=take(source,'bool Tick(')
+    assert tick.index('RefreshTankRoles(bot,*s);')<tick.index('if(Controlled(bot))')
+    assert 'if(bot==Main(bot,*s) && !InHazard(bot,*s))DriveMain(' in tick
     generated=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     for name,body in pieces.items():
         generated=generated.replace('@'+name+'@',body)
@@ -43,12 +48,15 @@ def main():
         'production':generated,
         'negative_auto_attack_bypass':generated.replace('if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;', ''),
         'negative_md_exemption':generated.replace('if(actor==main && main)return true;', 'if(actor!=bot || (actor==main && main))return true;'),
-        'negative_off_tank_owns_boss':generated.replace('hold=target->GetVictim()!=main || mt<=self*1.08f+200;', 'hold=mt<=self*1.08f+200;'),
+        'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),
+        'negative_wrong_second_tank':generated.replace(pieces['OFF'],pieces['OFF'].replace('{0u,1u,2u}','{1u,2u,0u}')),
+        'negative_stale_carry':generated.replace('bot!=Main(bot,s) || AcquiringMain(bot,boss,s)','AcquiringMain(bot,boss,s)'),
+        'negative_old_carry_owner':generated.replace('tankcarry::Stop(previous,dungeonroute::StateOf(previous).bossCarry,MovementOwner::BossMechanic);',''),
     }
     results={}
     for name,code in candidates.items():
         cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(code,encoding='utf-8')
-        build=subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','-fno-pie','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+        build=subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','-fno-pie','-no-pie','-I'+str(root),'-I'+str(root.parents[1]),str(cpp),'-o',str(binary)],capture_output=True,text=True)
         (out/(name+'.compile.log')).write_text(build.stdout+build.stderr,encoding='utf-8')
         if build.returncode:raise RuntimeError(build.stderr[-6000:])
         run=subprocess.run([str(binary)],capture_output=True,text=True)
