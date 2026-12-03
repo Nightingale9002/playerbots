@@ -32,14 +32,15 @@ namespace ai::gruul::scatter
     struct Actor
     {
         Point point;
-        float health=1,absorb=0,reserve=0,reach=1.5f,distance=0;
+        float health=1,absorb=0,reserve=0,reach=1.5f,distance=0,preferred=0;
         bool movable=false,emitter=true,skill=false;
         Point skillPoint;
     };
-    struct Score { unsigned deaths=0;float worst=0,total=0; };
+    struct Score { unsigned deaths=0;float worst=0,total=0,margin=0; };
     inline bool Better(Score a,Score b)
     {
         if(a.deaths!=b.deaths)return a.deaths<b.deaths;
+        if(std::fabs(a.margin-b.margin)>0.001f)return a.margin<b.margin;
         if(std::fabs(a.total-b.total)>0.1f)return a.total<b.total;
         return a.worst+0.005f<b.worst;
     }
@@ -69,6 +70,7 @@ namespace ai::gruul::scatter
                 float const hit=std::max(0.0f,values[i]-actors[i].absorb)+actors[i].reserve;
                 float const risk=hit/std::max(1.0f,actors[i].health);
                 s.deaths+=risk>=1.0f;s.worst=std::max(s.worst,risk);
+                s.margin+=std::pow(std::max(0.0f,risk-0.85f),2.0f);
                 s.total+=std::max(0.0f,values[i]-actors[i].absorb);
             }
             return s;
@@ -201,10 +203,10 @@ namespace ai::gruul::scatter
         }
         // Build a joint destination proposal before admitting any native path.
         // Global expansion seeds can cross coordinate descent's local minima;
-        // bounded refinement then reduces deaths first and total damage second.
+        // bounded refinement reduces deaths, safety deficits, then total damage.
         // Proposals are unchecked: only native-admitted actual endpoints may
         // enter CommitBatch, which compares again before publishing a subset.
-        Plan Propose() const
+        Plan Propose(bool joint=true) const
         {
             Plan best=*this;
             best.pairs=best.candidates=best.accepted=0;best.moved.fill(false);
@@ -214,7 +216,7 @@ namespace ai::gruul::scatter
             for(unsigned i=0;i<count;++i)
             {center.x+=actors[i].point.x;center.y+=actors[i].point.y;center.z+=actors[i].point.z;}
             center.x/=count;center.y/=count;center.z/=count;
-            for(unsigned seed=0;seed<3;++seed)
+            for(unsigned seed=0;joint && seed<3;++seed)
             {
                 Plan trial=*this;
                 for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].distance>0.1f)
@@ -277,6 +279,20 @@ namespace ai::gruul::scatter
                     }
                 }
                 if(!changed || best.Risk(best.damage).deaths==0)break;
+            }
+            // A healer can trade surplus geometric spacing for an earlier cast,
+            // only when the shorter endpoint preserves survival and safety.
+            // This is a preference, never a hard escape-distance restriction.
+            for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].preferred>0)
+            {
+                Point const origin=actors[i].point,p=best.actors[i].point;
+                float const d=Distance(origin,p),step=actors[i].preferred;
+                if(d<=step)continue;
+                Plan trial=best;trial.pairs=0;
+                trial.Relocate(i,{origin.x+(p.x-origin.x)*step/d,origin.y+(p.y-origin.y)*step/d,origin.z+(p.z-origin.z)*step/d});
+                workPairs+=trial.pairs;
+                Score const before=best.Risk(best.damage),after=trial.Risk(trial.damage);
+                if(after.deaths<=before.deaths && after.margin<=before.margin+0.001f)best=trial;
             }
             best.accepted=0;
             for(unsigned i=0;i<count;++i)

@@ -7,10 +7,13 @@ namespace scatter=ai::gruul::scatter;
 struct Goal {Point point;bool valid=false;};
 struct Member {struct {struct {unsigned guid;} member;} role;Goal goal;Point proposalPoint;bool proposalMade=false,proposalValid=false;};
 struct Player {unsigned id;unsigned GetGUIDLow() const{return id;}};
-struct State {std::vector<Member> members;unsigned cursor=0,frame=0,calls=0,localJobs=0;uint64 paths=0,geometry=0;Point center;bool reject=false,project=false;};
+Point Position(Player* p){return {float(int(p->id%5)-2)*12,float(int(p->id/5)-2)*12,0};}
+struct State {std::vector<Member> members;unsigned cursor=0,frame=0,calls=0,localJobs=0,repairsLeft=4;uint64 paths=0,geometry=0;Point center;bool reject=false,project=false,jointMade=false,repairPending=true;};
 unsigned pathCount=0;void ProbeFrame(){}
-bool Route(Player* p,Point& point,State& s,float maxLength,Goal& goal,bool shortStep){
- assert(shortStep);++s.calls;if(s.frame>=4)return false;++s.frame;++s.paths;++pathCount;
+bool Route(Player* p,Point& point,State& s,float maxLength,Goal& goal,bool shortStep,bool repair=false){
+ assert(shortStep);++s.calls;if(s.frame>=4)return false;
+ if(repair){if(!s.repairsLeft)return false;--s.repairsLeft;}
+ ++s.frame;++s.paths;++pathCount;
  if(s.reject)return false;
  if(s.project)point={float(int(p->id%5)-2)*12,float(int(p->id/5)-2)*12,0};
  goal={point,true};return true;
@@ -49,11 +52,34 @@ int main(){
  assert(!s.members[0].proposalMade && !s.members[1].proposalMade);assert(!p.moved[0] && !p.moved[1]);
  s.frame=s.calls=s.localJobs=0;p=initial;p.actors[0].movable=false;SolveBatch(p,s);
  assert(!s.members[0].proposalMade && s.members[1].proposalMade && s.frame<=4);
+ // A second landing wave only refines the new actor; no global expansion.
+ auto late=initial;late.actors[0].movable=false;late.Snapshot();auto only=late;
+ for(unsigned i=0;i<25;++i)only.actors[i].movable=i==1;
+ auto cheap=only.Propose(false);
+ late=initial;late.actors[0].movable=false;s=Members(25);s.jointMade=true;
+ for(unsigned i=0;i<25;++i)s.members[i].proposalMade=i!=1;
+ SolveBatch(late,s);assert(s.geometry==cheap.pairs+late.pairs);
  // Accepted native goals remain immutable reservations on following batches.
  p=initial;s=Members(25);SolveBatch(p,s);auto first=p;unsigned generated=0;
  for(unsigned i=0;i<25;++i){generated+=s.members[i].proposalMade;if(p.moved[i])p.actors[i].movable=false;}
  s.frame=s.calls=s.localJobs=0;SolveBatch(p,s);assert(s.frame<=4);
  for(unsigned i=0;i<25;++i)if(first.moved[i])assert(Distance(p.actors[i].point,first.actors[i].point)==0);
  assert(generated==25);
+ // Simulate a complete phase with staggered landings and immediate arrivals.
+ // The same actor cannot obtain another primary query after reaching its goal.
+ for(bool reject:{false,true}){
+   s=Members(25);s.reject=reject;auto actual=initial;
+   for(unsigned frame=0;frame<100;++frame){
+     p=actual;s.frame=0;
+     for(unsigned i=0;i<25;++i){
+       p.actors[i].movable=frame>=i/4;
+       if(s.members[i].goal.valid)p.actors[i].point=s.members[i].goal.point;
+     }
+     SolveBatch(p,s);
+     for(unsigned i=0;i<25;++i)if(p.moved[i])actual.actors[i].point=p.actors[i].point;
+     assert(s.paths<=29 && s.frame<=4);
+   }
+   for(auto const& m:s.members)assert(m.proposalMade && !m.proposalValid);
+ }
  std::cout<<"PASS actual scatter batch: native admission, projected endpoints, <=4 probes, early execution, fixed humans/airborne, delayed landing and persistent reservations\n";
 }

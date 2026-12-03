@@ -6,17 +6,18 @@ from pathlib import Path
 def main():
  ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output-dir',type=Path);args=ap.parse_args()
  root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
- start=source.index('// Every newly landed/movable actor');end=source.index('s.geometry+=plan.pairs;',start)+len('s.geometry+=plan.pairs;')
+ start=source.index('// One joint expansion per phase.');end=source.index('s.geometry+=plan.pairs;',start)+len('s.geometry+=plan.pairs;')
  body=source[start:end]
  # Count local candidate generations without changing their decisions.
  body=body.replace('std::array<Point,6> points{};','++s.localJobs;std::array<Point,6> points{};')
  code=Path(__file__).with_suffix('.in.cpp').read_text().replace('// INSERT_PRODUCTION',body)
  out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-shatter-batch-'));out.mkdir(parents=True,exist_ok=True)
  cases={'production':code,
-  'negative_native':code.replace('if(!Route(players[i],goal,s,plan.actors[i].distance,next,true))continue;','Route(players[i],goal,s,plan.actors[i].distance,next,true);'),
+  'negative_native':code.replace('if(!Route(players[i],goal,s,distance,next,true))continue;','Route(players[i],goal,s,distance,next,true);'),
   'negative_projection':code.replace('batchGoals[batchSize++]=goal;','batchGoals[batchSize++]=members[i]->proposalPoint;'),
   'negative_shared_budget':code.replace(' && pathCount<4;++offset)',';++offset)'),
-  'negative_budget_work':code.replace('if(s.paths-pathsBefore<4 && pathCount<4)plan.Improve','plan.Improve')}
+  'negative_budget_work':code.replace('s.repairsLeft && s.paths-pathsBefore<4 && pathCount<4','s.repairsLeft'),
+  'negative_repeated_joint':code.replace('fresh.Propose(!s.jointMade)','fresh.Propose(true)')}
  results={}
  for name,content in cases.items():
   if name!='production':assert content!=code,name

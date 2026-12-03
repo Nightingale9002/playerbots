@@ -339,6 +339,8 @@ namespace ai
         bool TickTankMovingInstants(PlayerbotAI* ai);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
+        // Heal-only dispatch while an encounter keeps a stationary position.
+        bool TickStationaryEncounterHealing(PlayerbotAI* ai);
         bool TickInterrupt(PlayerbotAI* ai);
         // Released hatchers preempt Boss casts after survival, before reaction sleeps.
         bool TickEncounterAddPriority(PlayerbotAI* ai);

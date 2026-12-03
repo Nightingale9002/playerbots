@@ -41,6 +41,8 @@ namespace ai::gruul
             bool scatterMove=false;
             Point proposalPoint;
             bool proposalMade=false,proposalValid=false;
+            unsigned healthBand=0;
+            Point observed;
         };
         struct Circle {Point point;float radius;};
         struct State
@@ -52,7 +54,9 @@ namespace ai::gruul
             std::vector<Circle> hazards;
             std::uint64_t generation=0;
             uint32 updated=0,logAt=0,phaseAt=0,combatAt=0,silenceAt=0,routeLogAt=0;
-            unsigned cursor=0;
+            unsigned cursor=0,repairsLeft=4;
+            bool jointMade=false;
+            bool repairPending=true;
             bool scatter=false,resolved=false,started=false,invalid=false;
             std::map<unsigned,unsigned> charges;
             uint64 batches=0,geometry=0,paths=0,los=0,micros=0,maxMicros=0,denied=0;
@@ -129,7 +133,7 @@ namespace ai::gruul
             }
             return true;
         }
-        bool Route(Player* bot,Point& point,State& state,float maxLength,Goal& goal,bool shortStep=false)
+        bool Route(Player* bot,Point& point,State& state,float maxLength,Goal& goal,bool shortStep=false,bool repair=false)
         {
             ProbeFrame();
             auto reject=[&](char const* reason)
@@ -145,6 +149,11 @@ namespace ai::gruul
                 return false;
             };
             if(pathCount>=4){++state.denied;return reject("probe-budget");}
+            if(repair)
+            {
+                if(!state.repairsLeft)return false;
+                --state.repairsLeft;
+            }
             ++pathCount;++state.paths;
             if(!MaNGOS::IsValidMapCoord(point.x,point.y,point.z))return reject("coordinate");
             float z=bot->GetMap()->GetHeight(point.x,point.y,point.z,true);
@@ -198,12 +207,17 @@ namespace ai::gruul
         }
         void Hazards(PlayerbotAI* ai,State& state)
         {
+            auto previous=state.hazards;
             state.hazards.clear();
             auto* value=ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los");
             if(value)for(ObjectGuid guid:value->Get())
                 if(DynamicObject* d=ai->GetBot()->GetMap()->GetDynamicObject(guid);
                     d && d->GetSpellId()==36240 && d->GetDuration()>0)
                     state.hazards.push_back({{d->GetPositionX(),d->GetPositionY(),d->GetPositionZ()},d->GetRadius()});
+            if(previous.size()!=state.hazards.size())state.repairPending=true;
+            else for(unsigned i=0;i<previous.size();++i)
+                if(scatter::Distance(previous[i].point,state.hazards[i].point)>0.1f
+                    || previous[i].radius!=state.hazards[i].radius)state.repairPending=true;
         }
         void Report(State& s,Player* bot,char const* phase)
         {
@@ -276,7 +290,7 @@ namespace ai::gruul
                 Point point{landing.x,landing.y,landing.z+1};Goal candidate;
                 float speed=spell->speed>0?spell->speed:BASE_CHARGE_SPEED;
                 float cast=float(GetSpellCastTime(spell,p))*0.001f;
-                if(seconds<=cast || !Route(p,point,state,(seconds-cast)*speed,candidate))continue;
+                if(seconds<=cast || !Route(p,point,state,(seconds-cast)*speed,candidate,false,true))continue;
                 candidate.spell=id;goal=std::move(candidate);return true;
             }
             return false;
@@ -293,9 +307,14 @@ namespace ai::gruul
             for(auto& member:s.members)
             {
                 Player* p=Resolve(scope,member.role.member.guid);
-                if(!p || !p->IsAlive()){member.goal.valid=false;continue;}
+                if(!p || !p->IsAlive())
+                {if(member.healthBand)s.repairPending=true;member.healthBand=0;member.goal.valid=false;continue;}
+                unsigned band=1+unsigned(p->GetHealthPercent()/10);
+                if(band!=member.healthBand || (member.role.human && scatter::Distance(Position(p),member.observed)>1))
+                {s.repairPending=true;member.healthBand=band;member.observed=Position(p);}
                 unsigned i=plan.count++;players[i]=p;members[i]=&member;
                 auto& actor=plan.actors[i];actor.point=Position(p);actor.health=float(p->GetHealth());actor.reach=p->GetCombatReach();
+                actor.preferred=s.duties.plan.healers.count(p->GetGUIDLow())?3.0f:0.0f;
                 actor.movable=!member.role.human && !Controlled(p);
                 // All living players may acquire Stoned before the cast. A missing
                 // current stone aura is not permission to ignore their future blast.
@@ -321,7 +340,8 @@ namespace ai::gruul
                         actor.point=member.goal.point;
                         actor.movable=scatter::Distance(Position(p),member.goal.point)<=0.75f;
                     }
-                    else member.goal.valid=false;
+                    else
+                    {if(member.goal.valid)s.repairPending=true;member.goal.valid=false;}
                     if(p==main || p==off)
                     {
                         actor.reserve=Unit::CalcArmorReducedDamage(boss,p,boss->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
@@ -332,7 +352,11 @@ namespace ai::gruul
             // Goals already being walked are reservations, not new work. Do
             // not recalculate 600 native damage coefficients every 50 ms when
             // everyone is moving to an accepted goal or unable to move.
-            if(s.scatter && plan.HasWork())
+            bool queued=false;
+            for(unsigned i=0;i<plan.count;++i)
+                queued|=plan.actors[i].movable && plan.actors[i].distance>0.1f
+                    && (!members[i]->proposalMade || members[i]->proposalValid);
+            if(s.scatter && plan.HasWork() && (queued || (s.repairsLeft && s.repairPending)))
             {
                 SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(33671);
                 if(!spell){s.invalid=true;return;}
@@ -345,9 +369,9 @@ namespace ai::gruul
                     plan.base[i][j]=Unit::CalcArmorReducedDamage(players[i],players[j],damage);
                 }
                 plan.Snapshot();
-                // Every newly landed/movable actor gets one joint proposal in
-                // this Shatter phase. Existing native goals remain reservations;
-                // airborne or human players are fixed constraints, never orders.
+                // One joint expansion per phase. Late landings get only cheap
+                // coordinate refinement, once per actor, without waiting for
+                // the rest of the raid. Existing native goals are reservations.
                 scatter::Plan fresh=plan;bool propose=false;
                 for(unsigned i=0;i<plan.count;++i)
                 {
@@ -357,7 +381,7 @@ namespace ai::gruul
                 }
                 if(propose)
                 {
-                    auto joint=fresh.Propose();s.geometry+=joint.pairs;
+                    auto joint=fresh.Propose(!s.jointMade);s.jointMade=true;s.repairPending=true;s.geometry+=joint.pairs;
                     for(unsigned i=0;i<plan.count;++i)if(fresh.actors[i].movable)
                     {
                         members[i]->proposalMade=true;members[i]->proposalValid=joint.moved[i];
@@ -374,14 +398,21 @@ namespace ai::gruul
                     ++tried;
                     if(!members[i]->proposalValid)continue;
                     members[i]->proposalValid=false;
+                    s.repairPending=true;
                     Point goal=members[i]->proposalPoint;Goal next;
-                    if(!Route(players[i],goal,s,plan.actors[i].distance,next,true))continue;
+                    float distance=plan.actors[i].distance;
+                    if(plan.actors[i].preferred>0 && scatter::Distance(Position(players[i]),goal)<=plan.actors[i].preferred+0.001f)
+                        distance=std::min(distance,plan.actors[i].preferred);
+                    if(!Route(players[i],goal,s,distance,next,true))continue;
                     batchIds[batchSize]=i;batchGoals[batchSize++]=goal;pending[i]=std::move(next);
                 }
                 // Only validated actual endpoints enter the subset search.
                 // The chosen <=4 members can start now; no wait for all 25.
                 plan.CommitBatch(batchIds,batchGoals,batchSize);
-                if(s.paths-pathsBefore<4 && pathCount<4)plan.Improve([&](unsigned i){
+                if(s.repairPending && s.repairsLeft && s.paths-pathsBefore<4 && pathCount<4)
+                {
+                s.repairPending=false;
+                plan.Improve([&](unsigned i){
                     std::array<Point,6> points{};Point p=plan.actors[i].point;
                     float distance=plan.actors[i].distance;
                     float a=std::atan2(p.y-s.center.y,p.x-s.center.x)+float(i)*2.39996323f;
@@ -392,7 +423,7 @@ namespace ai::gruul
                         Point center{s.center.x+(players[i]==main?-7.0f:7.0f),s.center.y,s.center.z};
                         float d=scatter::Distance(p,center);
                         if(d>0){float t=std::min(1.0f,distance/d);points[0]={p.x+(center.x-p.x)*t,p.y+(center.y-p.y)*t,p.z};}
-                        if(s.paths-pathsBefore<4 && SkillGoal(players[i],boss,s,seconds[i],skillGoals[i]))
+                        if(s.repairsLeft && s.paths-pathsBefore<4 && pathCount<4 && SkillGoal(players[i],boss,s,seconds[i],skillGoals[i]))
                         {plan.actors[i].skill=true;plan.actors[i].skillPoint=skillGoals[i].point;}
                     }
                     if(plan.actors[i].skill)points[1]=plan.actors[i].skillPoint;
@@ -402,9 +433,10 @@ namespace ai::gruul
                     if(plan.actors[i].skill && scatter::Distance(goal,plan.actors[i].skillPoint)<0.01f)
                     {pending[i]=skillGoals[i];return true;}
                     if(s.paths-pathsBefore>=4)return false;
-                    if(!Route(players[i],goal,s,plan.actors[i].distance,next,true))return false;
+                    if(!Route(players[i],goal,s,plan.actors[i].distance,next,true,true))return false;
                     pending[i]=std::move(next);return true;
                 },s.cursor);
+                }
                 if(plan.count)s.cursor=(s.cursor+4)%plan.count;
                 for(unsigned i=0;i<plan.count;++i)if(plan.moved[i])
                     for(auto& member:s.members)if(member.role.member.guid==players[i]->GetGUIDLow())member.goal=std::move(pending[i]);
@@ -442,6 +474,7 @@ namespace ai::gruul
             if(spell->Id==33525)
             {
                 s.scatter=true;s.resolved=false;s.phaseAt=WorldTimer::getMSTime();s.updated=0;
+                s.jointMade=false;s.repairsLeft=4;s.repairPending=true;
                 for(auto& member:s.members)
                 {member.goal.valid=false;member.stack=99;member.proposalMade=member.proposalValid=false;}
             }
@@ -520,6 +553,23 @@ namespace ai::gruul
         // reset this window, including any delay caused by Ground Slam.
         uint32 elapsed=WorldTimer::getMSTimeDiff(s->silenceAt?s->silenceAt:s->combatAt,WorldTimer::getMSTime());
         return elapsed>=(s->silenceAt?27000u:107000u);
+    }
+    bool PreparingShatter(Player* bot)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
+        if(!s || !s->started)return false;
+        if(s->scatter)return true;
+        // Native first Slam 35--40 s, subsequent Slams 70--80 s from launch.
+        uint32 elapsed=WorldTimer::getMSTimeDiff(s->phaseAt?s->phaseAt:s->combatAt,WorldTimer::getMSTime());
+        return elapsed>=(s->phaseAt?62000u:27000u);
+    }
+    float HealthGoal(Player* healer,Unit* patient)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(healer);
+        if(!s || !s->started || !patient || !patient->IsPlayer() || !patient->IsAlive()
+            || !patient->IsInMap(healer) || !s->duties.plan.healers.count(healer->GetGUIDLow())
+            || !s->duties.plan.membership.count(patient->GetGUIDLow()))return 0;
+        return PreparingShatter(healer)?100.0f:90.0f;
     }
     bool Tick(PlayerbotAI* ai)
     {
@@ -633,10 +683,13 @@ namespace ai::gruul
         else if(!bot->IsMoving())motion.HoldBotPosition(owner);
         if(s->scatter)
         {
-            bot->AttackStop();
-            // Use the existing native emergency/instant executor without giving
-            // ordinary chase/formation actions ownership of the survival window.
-            (void)dpsfsm::TickEmergencyInstants(ai);
+            dpsfsm::SuspendOffense(bot);
+            // Keep BossMechanic ownership even while normal healing runs.
+            // No ordinary chase/follow/formation update is admitted here.
+            bool const settled=!bot->IsMoving() && !InHazard(bot,*s)
+                && (!goal.valid || scatter::Distance(Position(bot),goal.point)<=0.75f);
+            if(!settled || !dpsfsm::TickStationaryEncounterHealing(ai))
+                (void)dpsfsm::TickEmergencyInstants(ai);
             return true;
         }
         return SupportThreat(ai,*s,boss);

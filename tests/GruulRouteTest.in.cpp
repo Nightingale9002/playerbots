@@ -15,7 +15,7 @@ struct Player {Map map;float GetPositionX(){return 0;}float GetPositionY(){retur
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
 struct Circle {Point point;float radius;};
-struct State {unsigned denied=0,routeLogAt=0,paths=0;bool scatter=true;std::vector<Circle> hazards;};
+struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4;bool scatter=true;std::vector<Circle> hazards;};
 struct Goal {Point point;Movement::PointsArray path;bool valid=false;unsigned spell=0;};
 unsigned pathCount=0;void ProbeFrame(){}
 bool calculated=true,executable=true,complete=true;
@@ -38,5 +38,12 @@ int main(){Player bot;State state;Goal goal;Point p;
  Reset();ground=10;p={10,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();nativePath.back()={40,0,0};p={20,0,0};Check(!Route(&bot,p,state,50,goal));
  Reset();for(unsigned i=0;i<4;++i){p={20,0,0};Check(Route(&bot,p,state,10,goal,true));}p={20,0,0};Check(!Route(&bot,p,state,10,goal,true));Check(pathCount==4);
+ // Failed native queries consume the phase repair budget across frames too.
+ state.repairsLeft=4;unsigned before=state.paths;
+ for(unsigned i=0;i<4;++i){Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));}
+ Reset();p={20,0,0};Check(!Route(&bot,p,state,10,goal,true,true));Check(pathCount==0);
+ Check(state.paths==before+4 && state.repairsLeft==0);
+ // The independent first query for a late landing is still allowed.
+ Check(Route(&bot,p,state,10,goal,true));
  std::printf("PASS %u route checks: native executable prefix, actual endpoint, path budget, slope, unsafe segment rejection, future hazard ignored\n",checks);
 }

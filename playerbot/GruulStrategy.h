@@ -18,5 +18,7 @@ namespace ai::gruul
     bool TankThreat(Player*,Unit*,unsigned,float&);
     bool AllowsTaunt(Player*,Unit*);
     Player* FullHealthPatient(Player*);
+    float HealthGoal(Player*,Unit*);
+    bool PreparingShatter(Player*);
     bool PreSilence(Player*);
 }

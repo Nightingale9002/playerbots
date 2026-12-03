@@ -14824,6 +14824,7 @@ namespace ai
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
+            h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
             if (duty.tank == u && bot->GetMapId() == 565 && u->getClass() == CLASS_MAGE
                 && encountergroup::Active(bot)) h.priorityHealGoal = 100.0f;
             {
@@ -16081,6 +16082,8 @@ namespace ai
         // A listed mechanic is explicitly healed to full. A small remaining
         // deficit must not make the ordinary overheal cancel leave it active.
         if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())) return false;
+        if (Unit* patient=cur->m_targets.getUnitTarget(); patient
+            && patient->GetHealthPercent()<gruul::HealthGoal(s.bot,patient)) return false;
         if (Unit* patient = cur->m_targets.getUnitTarget(); patient
             && encountergroup::FullHealthPatient(s.bot) == patient
             && patient->GetHealth() < patient->GetMaxHealth()) return false;
@@ -16603,8 +16606,8 @@ namespace ai
         // when the emergency heal is momentarily unavailable. A Boss strategy
         // prefix alone does not mark a dispel as life-saving.
         if (emergencyPending) return HoldWait(m, "heal emergency");
-        if (gruul::PreSilence(s.bot))
-            for (HealTgt const& h : list) if (h.tank)
+        if (gruul::PreSilence(s.bot) || gruul::PreparingShatter(s.bot))
+            for (HealTgt const& h : list) if (h.tank || gruul::PreparingShatter(s.bot))
             {
                 // Native readiness, mana, GCD, aura ownership and cast admission
                 // stay in the existing healing executor. Rescue above wins.
@@ -23280,6 +23283,25 @@ namespace ai
                 //   副本里 SkipEngine() 恒假，这里只影响施法权归属，走位/追击仍归引擎。
                 return true;
         }
+    }
+
+    bool TickStationaryEncounterHealing(PlayerbotAI* ai)
+    {
+        Player* bot=ai?ai->GetBot():nullptr;
+        if(!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->HasCharmer() || bot->IsMoving()
+            || bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL|UNIT_STAT_ROOT|UNIT_STAT_PROPELLED)
+            || !gruul::OwnsPosition(bot) || ai->SkillIssuedThisTick())return false;
+        BotMem* m=Mem(bot->GetGUIDLow());
+        if(m->spec==Spec::Unknown)m->spec=DetectSpec(ai);
+        if(!HealCfgFor(bot->getClass(),m->spec))return false;
+        bool const previous=m->insideFsm;m->insideFsm=true;
+        struct Restore {BotMem* m;bool value;~Restore(){m->insideFsm=value;}} restore{m,previous};
+        // Nested cast helpers run at Ordinary priority; the encounter's held
+        // BossMechanic reservation rejects any incidental movement request.
+        MotionMaster::MovementScope movement(*bot->GetMotionMaster(),MovementOwner::Ordinary);
+        if(CheckHealCast(ai))return true;
+        (void)DispatchHealFsm(ai,m,bot);
+        return true;
     }
 
     static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)

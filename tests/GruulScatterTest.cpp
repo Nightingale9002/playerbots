@@ -46,8 +46,10 @@ int main(){
  assert(b.Remaining(2000)==0);
  b.Build(1000,7,1);assert(std::fabs(b.SecondsRemaining(1500)-3.5f)<0.001f);
  Score deaths{1,0.1,0.1},survive{0,0.99,10};assert(Better(survive,deaths));
- // Once survival ties, minimize actual post-absorb damage, not risk ratios.
- Score lessDamage{0,.95f,5000},lowerRisk{0,.6f,6000};assert(Better(lessDamage,lowerRisk));
+ // Once survival ties, remove deficits above the 85% safety line, then
+ // minimize total actual damage. A lower total must not hide a near death.
+ Score lessDamage{0,.95f,5000,.01f},lowerRisk{0,.6f,6000,0};assert(Better(lowerRisk,lessDamage));
+ lessDamage.margin=0;assert(Better(lessDamage,lowerRisk));
  // Blocked high-risk actors cannot consume every tick indefinitely.
  Plan fair;fair.count=25;
  for(unsigned i=0;i<25;++i){fair.actors[i].health=10000;fair.actors[i].distance=20;fair.actors[i].movable=true;for(unsigned j=0;j<25;++j)fair.base[i][j]=9000;}
@@ -79,6 +81,17 @@ int main(){
  auto locked=joint;locked.actors[0].movable=false;locked.actors[1].distance=0;locked.Snapshot();auto lockedProposal=locked.Propose();
  assert(!lockedProposal.moved[0] && !lockedProposal.moved[1]);assert(Distance(lockedProposal.actors[0].point,locked.actors[0].point)==0);
  assert(Distance(lockedProposal.actors[1].point,locked.actors[1].point)==0);
+ // Safe healers prefer a short move; a lethal short endpoint must retain the
+ // longer escape. The preference preserves exact incremental damage edges.
+ Plan healer;healer.count=2;
+ healer.actors[0].movable=true;healer.actors[0].distance=20;healer.actors[0].preferred=3;
+ healer.actors[0].health=healer.actors[1].health=100000;
+ healer.base[0][1]=healer.base[1][0]=9000;healer.Snapshot();auto shortHeal=healer.Propose();
+ assert(Distance(healer.actors[0].point,shortHeal.actors[0].point)<=3.001f);
+ healer.actors[0].health=healer.actors[1].health=5000;healer.Snapshot();auto escape=healer.Propose();
+ assert(escape.Risk(escape.damage).deaths==0 && Distance(healer.actors[0].point,escape.actors[0].point)>3);
+ auto healExact=escape;healExact.Snapshot();
+ for(unsigned i=0;i<2;++i)assert(std::fabs(escape.damage[i]-healExact.damage[i])<.1f);
  // Only admitted endpoints are supplied. Other actors remain at actual points.
  std::array<unsigned,4> ids{{0,1,2,3}};std::array<Point,4> ends{};
  for(unsigned k=0;k<4;++k)ends[k]=proposal.actors[ids[k]].point;
