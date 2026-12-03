@@ -402,6 +402,32 @@ void PlayerbotAI::QueueSimAction(std::string const& action)
     }
 }
 
+void PlayerbotAI::UpdateGroupInvitation(uint32 elapsed)
+{
+    if (bot->isRealPlayer() || !bot->IsInWorld() || bot->IsBeingTeleported() || bot->HasCharmer()
+        || bot->IsStunnedByLogout() || bot->GetSession()->isLogingOut())
+        return;
+
+    Group* group = bot->GetGroupInvite();
+    // The forming group's leader also holds a native invite while inviting others.
+    if (!group || group->GetLeaderGuid() == bot->GetObjectGuid())
+    {
+        m_groupInvitationRetryDelay = 0;
+        return;
+    }
+
+    if (m_groupInvitationRetryDelay > elapsed)
+    {
+        m_groupInvitationRetryDelay -= elapsed;
+        return;
+    }
+
+    // A pending native invite survives an unavailable inviter or a deferred action.
+    // Reuse the action's security/group setup, independently of combat/engine sleeps.
+    m_groupInvitationRetryDelay = 1000;
+    DoSpecificAction("accept invitation", Event(), true);
+}
+
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     m_skillTick.BeginTick();
@@ -427,6 +453,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (bot->IsBeingTeleported() || !bot->IsInWorld())
             return;
     }
+
+    UpdateGroupInvitation(elapsed);
 
     // Native combat edges must not depend on an engine action that the FSM,
     // a reaction or a cast-time wait can keep from running.

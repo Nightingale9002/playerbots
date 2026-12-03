@@ -456,6 +456,8 @@ public:
     void HandleCommands();
     void SetAutoAttackGroup(uint32 groupId) { autoAttackGroup.store(groupId); }
 private:
+    void UpdateGroupInvitation(uint32 elapsed);
+    uint32 m_groupInvitationRetryDelay = 0;
     std::mutex m_simActionMutex;
     std::string m_simPendingAction;
     uint64 m_simQueuedTraceId = 0; // protected by m_simActionMutex
