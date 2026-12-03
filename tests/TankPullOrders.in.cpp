@@ -236,8 +236,9 @@ Player*GauntletTank(Player*){return nullptr;}void*GauntletConsecration(Player*){
 }
 namespace ai::encountergroup
 {
-    static Unit* target=nullptr;static std::set<Player*> owners;
+    static Unit* target=nullptr;static std::set<Player*> owners;static Player* planned=nullptr;
     bool HasAssignedOwner(Player*,Unit* mob){return mob==target;}
+    Player* PlannedOwner(Player*,uint32){return planned;}
     Player* Owner(Player* bot,Unit*){return owners.count(bot)?bot:nullptr;}
     bool AllowsTarget(Player* bot,Unit* mob){return !HasAssignedOwner(bot,mob)||owners.count(bot);}
 }
@@ -332,7 +333,7 @@ void reset()
     requester.selection=mobs[0].guid;group.refs[0]={&war,&group.refs[1]};group.refs[1]={&pal,nullptr};
     tankorders::Orders().clear();tankorders::Rallies().clear();tankorders::Claims().clear();tanksplit::PullPlans().clear();
     dungeonroute::states.clear();PullStrategy::states.clear();positions.clear();tankpullhealer::selection={};akilzon::assigned=nullptr;
-    encountergroup::target=nullptr;encountergroup::owners.clear();
+    encountergroup::target=nullptr;encountergroup::owners.clear();encountergroup::planned=nullptr;
     starts=replies=castCalls=recorded=requests=pickups=ordinaryAttacks=foodStops=forwards=0;
     ready=canCast=castAccepted=pushAccepted=targetValid=openerAvailable=preparedAllowed=true;partyCombat=false;
     spellMaximum=30;spellMinimum=5;now=100;issued=false;switchSelection={};lastReply.clear();castName.clear();castTarget=nullptr;
@@ -391,6 +392,20 @@ int main()
     encountergroup::owners.erase(&pal);
     check(!tanksplit::Decide(&pal,&mobs[0]).take && !tanksplit::AllowsPullAttack(&pal,&mobs[0]),
         "Gruul shared ownership does not admit an unassigned tank");
+    for(bool reverse:{false,true})
+    {
+        reset();war.x=0;pal.x=20;
+        encountergroup::target=&mobs[0];encountergroup::planned=&war;
+        Event first("pull","",&requester);first.SetPullTarget(mobs[0].guid);first.SetCommandIdentity(Event::NextCommandId());Event second=first;
+        check(request(reverse?palAI:warAI,first)&&request(reverse?warAI:palAI,second),"ready main tank accepts either broadcast order");
+        check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount,"ready main tank takes precedence over nearer off tank");
+        check(tankorders::Owner(&pal,&mobs[0])==&war,"ready main tank owns the opening order");
+    }
+    reset();war.x=0;pal.x=20;request(warAI);
+    encountergroup::target=&mobs[0];encountergroup::planned=&war;
+    check(request(palAI)&&warAI.kickCount==1&&palAI.kickCount==1,"new ready duties supersede an old off tank order");
+    reset();encountergroup::target=&mobs[0];encountergroup::planned=&war;war.alive=false;
+    check(!request(palAI)&&!kicks,"unavailable ready main tank does not silently delegate to off tank");
     // Every combination of zero, one and several held mobs; delivery order is independent.
     for(char const*verb:{"pull","push"})for(int ownHeld:{0,1,3})for(int peerHeld:{0,1,3})for(bool reverse:{false,true})
     {

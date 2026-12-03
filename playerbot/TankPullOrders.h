@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/DungeonRoute.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "Globals/ObjectAccessor.h"
 #include "Groups/Group.h"
@@ -136,6 +137,11 @@ namespace ai::tankorders
         if (!bot || !bot->GetGroup() || !bot->IsInWorld() || !bot->FindMap()
             || !InContext(requester, bot->GetGroup()->GetId(), bot->GetMapId(), bot->GetInstanceId())) return {};
         uint32 const groupId = bot->GetGroup()->GetId(), now = WorldTimer::getMSTime();
+        Unit* assignedTarget = target ? bot->GetMap()->GetUnit(target) : nullptr;
+        // Ready-check duties take precedence over proximity. Resolve before the
+        // order mutex: encounter queries may consult the order registry.
+        Player* planned = assignedTarget && encountergroup::HasAssignedOwner(bot, assignedTarget)
+            ? encountergroup::PlannedOwner(bot, assignedTarget->GetEntry()) : nullptr;
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(now);
         Claim& claim = Claims()[groupId][requester->GetObjectGuid()];
@@ -152,9 +158,10 @@ namespace ai::tankorders
         }
         auto& orders = Orders()[groupId];
         ObjectGuid previousOwner;
+        if (planned) previousOwner = planned->GetObjectGuid();
         if (target)
             for (Order const& order : orders)
-                if (SameMap(order, bot) && order.target == target) { previousOwner = order.owner; break; }
+                if (!previousOwner && SameMap(order, bot) && order.target == target) { previousOwner = order.owner; break; }
         if (!previousOwner && mob && (kind == "pullback" || kind == "pullback go"))
             if (Unit* victim = mob->GetVictim())
                 if (victim->GetTypeId() == TYPEID_PLAYER)
