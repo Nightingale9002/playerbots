@@ -14,7 +14,7 @@ a = p.parse_args()
 root = Path(__file__).resolve().parents[1]
 h = (root/'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
 actions = (root/'playerbot/strategy/actions/PartyPositionActions.cpp').read_text(encoding='utf-8-sig')
-parts = [extract(h, '        struct FixedBossPoint')+';',
+parts = [extract(h, '        struct FixedBossPoint')+';\nbool TankCrowdControlPoint(Player*,FixedBossPoint&){return false;}',
          extract(h, '        inline bool FixedBossPointPending('),
          extract(h, '        inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, FixedBossPoint const& point,'),
          extract(h, '        inline bool MechanicFixedBossPoint(')]
@@ -61,9 +61,10 @@ namespace ai::shareddamage {struct Choice{};bool GetChoice(Player*,Choice&){retu
 namespace ai::janalai {Player* mainTank=nullptr;bool platform=true;struct Tanks{Player* main;};
  Tanks AssignTanks(Player*){return {mainTank};}bool OnPlatform(Player*){return platform;}
  bool Center(Player*,float& x,float& y,float& z){x=0;y=0;z=.36f;return true;}}
+namespace ai::gruul {bool OwnsPosition(Player*){return false;}}
 namespace ai::encounterposition {
  bool delegated=false;spread::Profile received;Unit* receivedBoss=nullptr;
- bool DriveBossToPoint(PlayerbotAI*,Player*,Unit* boss,spread::Point const&,spread::Profile const& profile,MovementOwner,uint32&,uint32&){delegated=true;received=profile;receivedBoss=boss;return true;}
+ bool DriveBossToPoint(PlayerbotAI*,Player*,Unit* boss,spread::Point const&,spread::Profile const& profile,MovementOwner,uint32&,uint32&,bool*,bool,bool){delegated=true;received=profile;receivedBoss=boss;return true;}
  namespace mechanics {struct Fight{Creature* boss;};Creature* boss=nullptr;
  Fight FindZulAmanFight(Player*){return {boss};}
  bool ZulAmanSlot(Player*,Fight const&,partypos::Slot& out){out=partypos::slot;return true;}}

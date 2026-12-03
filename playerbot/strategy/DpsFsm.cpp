@@ -17720,7 +17720,9 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
             || !PlayerbotAI::IsTank(bot)) return false;
-        if (CombatPushTarget(ai) || dungeonroute::StateOf(bot).manualPullbackUntil) return true;
+        if (CombatPushTarget(ai)) return true;
+        auto const& state = dungeonroute::StateOf(bot);
+        if (state.manualPullbackUntil) return !state.manualPullbackRecovering;
         PullStrategy* pull = PullStrategy::Get(ai);
         return pull && (pull->HasPendingManualPull() || pull->HasAcceptedPlayerPull());
     }
@@ -23450,7 +23452,8 @@ namespace ai
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
-            || !PlayerPullMovement(ai)) return false;
+            || (!PlayerPullMovement(ai) && (!dungeonroute::StateOf(bot).bossCarryUntil
+                || int32(WorldTimer::getMSTime() - dungeonroute::StateOf(bot).bossCarryUntil) >= 0))) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         m->castThisTick = false;
         return TickTankMovingInstants(ai, m, bot);

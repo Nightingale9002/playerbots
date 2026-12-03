@@ -52,6 +52,9 @@ namespace ai { namespace spread {
         }
         if (result.error > bossTolerance)
         {
+            // The entire arrival disk must pass the native strict '>' restart
+            // boundary; merely putting its center outside leaves a dead zone.
+            float const restart = chaseDistance + 2.0f * arrivalTolerance;
             float const dx = center.x - boss.x, dy = center.y - boss.y;
             float const length = std::hypot(dx, dy);
             if (length < 0.01f || bossCasting) return result;
@@ -61,14 +64,14 @@ namespace ai { namespace spread {
             if (length + bossTolerance < chaseDistance - stopDistance)
             {
                 result.point = boss;
-                result.point.x -= dx / length * (chaseDistance + arrivalTolerance);
-                result.point.y -= dy / length * (chaseDistance + arrivalTolerance);
+                result.point.x -= dx / length * restart;
+                result.point.y -= dy / length * restart;
                 result.phase = BossPullPhase::Guide;
                 return result;
             }
             // Stand beyond center. If the stopped boss is still inside its
             // chase hysteresis, first step far enough to trigger a new chase.
-            float const offset = std::max(stopDistance, chaseDistance + arrivalTolerance - length);
+            float const offset = std::max(stopDistance, restart - length);
             result.point = center;
             result.point.x += dx / length * offset;
             result.point.y += dy / length * offset;

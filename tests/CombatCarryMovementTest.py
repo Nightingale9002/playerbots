@@ -41,12 +41,13 @@ def main():
         'bool StartCombatPush(', 'static Unit* CombatPushTarget(', 'bool TankChargeOpener(', 'static bool TickCombatPush('])
     moves = '\n\n'.join(extract(movement, 'inline ' + name) for name in [
         'bool Available(', 'Unit* ThreatEnemy(', 'std::vector<ThreatSample> CollectThreat(',
-        'bool ThreatSecured(', 'Progress Poll(', 'void Stop(', 'bool FinishEarlyForThreat(', 'bool Launch('])
+        'bool ThreatSecured(', 'bool BasicThreatSecured(', 'Progress Poll(', 'void Stop(', 'bool FinishEarlyForThreat(', 'bool Launch('])
     request = extract(actions, 'bool PullRequestAction::Execute(')
     assert 'StartCombatPush' not in request and 'combatCarry' not in request
     fixture = Path(__file__).with_name('CombatCarryMovement.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_MOVEMENT', moves).replace('// INSERT_DPS', functions)
     generated = generated.replace('// INSERT_CLEAR', extract(pull, 'void PullStrategy::ClearManualPull('))
+    generated = generated.replace('// INSERT_MOVE_FACING', extract(read('playerbot/PullbackSafety.cpp'), 'bool MoveFacingEnemy('))
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
     command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]

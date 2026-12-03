@@ -89,11 +89,13 @@ namespace ai
         // admission. Never infer boss arrival from the tank reaching its seat.
         inline bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, Unit* boss,
             ai::spread::Point const& seat, ai::spread::Profile const& profile,
-            MovementOwner owner, uint32& moveAt, uint32& logAt, bool* reserved = nullptr)
+            MovementOwner owner, uint32& moveAt, uint32& logAt, bool* reserved = nullptr,
+            bool requireThreatLead = true, bool steerHazards = false)
         {
             if (reserved) *reserved = false;
             using namespace ai::spread;
             if (!ai || !bot || !boss) return false;
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
             bool const aggro = boss->GetVictim() == bot;
             MovementGenerator const* movement = boss->GetMotionMaster()->GetCurrent();
             ChaseMovementGenerator const* chase = movement && movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
@@ -117,17 +119,20 @@ namespace ai
                     profile.center.x, profile.center.y, profile.center.z,
                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), goal.point.x, goal.point.y, goal.point.z);
             };
-            if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
+            if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) { trace("owner-denied"); return false; }
             if (reserved) *reserved = true;
             auto& routeState = dungeonroute::StateOf(bot);
             auto& carry = routeState.bossCarry;
+            routeState.bossCarryTarget = boss->GetObjectGuid();
+            routeState.bossCarryUntil = goal.phase == BossPullPhase::Seat ? 0 : now + 2000;
             if (goal.phase == BossPullPhase::Wait)
             {
                 trace(!aggro ? "wait-aggro" : !follows ? "wait-chase" : "wait-boss");
                 routeState.bossCarryWasMoving = false;
                 ai::tankcarry::Stop(bot, carry, owner);
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
-                bot->GetMotionMaster()->HoldBotPosition(owner);
+                if (aggro) bot->GetMotionMaster()->HoldBotPosition(owner);
+                else if (reserved) *reserved = false;
                 return false;
             }
             Point destination = goal.point;
@@ -138,7 +143,7 @@ namespace ai
             bool const chaseStarted = moving && !routeState.bossCarryWasMoving;
             routeState.bossCarryWasMoving = moving;
             // Once the Boss follows, the live settle goal can lie behind the
-            // unfinished guide step. End that step without skipping its threat beat.
+            // unfinished guide step. Stop walking away from the live settle goal.
             if (chaseStarted && carry.spline && carry.spline == bot->movespline->GetId()
                 && !bot->movespline->Finalized())
             {
@@ -146,10 +151,18 @@ namespace ai
                 if (BossCarryStepMovesAway(At(bot), {end.x, end.y, end.z}, destination))
                     ai::tankcarry::FinishEarlyForThreat(bot, carry, owner, threatSequence);
             }
-            // Keep the position owner while the tank continues its threat loop.
-            // A completed short step needs renewed, secured threat before the next.
-            if (ai::tankcarry::Poll(bot, carry, owner, threatSequence) != ai::tankcarry::Progress::Ready)
+            // Secured threat can continue immediately. An actual threat deficit
+            // yields movement so the ordinary tank rotation can recover it.
+            auto const progress = ai::tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, requireThreatLead, true);
+            if (progress != ai::tankcarry::Progress::Ready)
+            {
+                if (progress == ai::tankcarry::Progress::Threat)
+                {
+                    trace("threat");
+                    if (reserved) *reserved = false;
+                }
                 return false;
+            }
             if (Distance(At(bot), destination) <= profile.geometry.arrivalTolerance)
             {
                 trace(goal.phase == BossPullPhase::Seat ? "seated" : "wait-follow");
@@ -159,7 +172,6 @@ namespace ai
                 return goal.phase == BossPullPhase::Seat;
             }
             if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-            if (bot->IsMoving() && moveAt && WorldTimer::getMSTimeDiff(moveAt, now) < 1000) return false;
             Movement::PointsArray path;
             float cost = 0;
             char const* failure = "route-denied";
@@ -174,22 +186,43 @@ namespace ai
             // 由上面的 `Distance(At(bot), destination) <= arrivalTolerance` 每个 tick 判定。
             // 旧写法用 RouteEnd::Exact：PATHFIND_INCOMPLETE 或终点三维误差 >0.25（含 Z）
             // 就 return false，调用方随即 hold 站着不动 —— 等于让寻路否决了带位策略。
-            Point const probe=BossCarryProbe(At(bot),destination);
-            if (!Route(bot, probe, path, cost, profile.geometry.arrivalTolerance, &failure,
-                    ai::spread::RouteEnd::Advance, nullptr, true))
-            { trace(failure); hold(); return false; }
-            auto const endpoint=path.back();
-            if (!ai::pullback::MoveAllowed(bot, endpoint.x, endpoint.y, endpoint.z))
-            { trace("pullback-denied"); hold(); return false; }
-            auto const step = BossCarryStep(path);
-            if (!ai::pullback::PathAllowed(bot, step))
-            { trace("step-denied"); hold(); return false; }
-            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-            trace(goal.phase == BossPullPhase::Seat ? "to-seat"
+            Point const from=At(bot),probe=BossCarryProbe(from,destination);
+            std::vector<ai::pullback::Point> step;
+            auto admit = [&](Point candidate)
+            {
+                bot->UpdateGroundPositionZ(candidate.x,candidate.y,candidate.z);
+                if (!Route(bot, candidate, path, cost, profile.geometry.arrivalTolerance, &failure,
+                        ai::spread::RouteEnd::Advance, nullptr, true)) return false;
+                auto const endpoint=path.back();
+                if (!ai::pullback::MoveAllowed(bot,endpoint.x,endpoint.y,endpoint.z))
+                { failure="pullback-denied"; return false; }
+                step=BossCarryStep(path);
+                if (!ai::pullback::PathAllowed(bot,step))
+                { failure="step-denied"; return false; }
+                return true;
+            };
+            bool admitted=admit(probe),detour=false;
+            bool const floorBlocked=!admitted && (std::strcmp(failure,"hazard-route")==0
+                || std::strcmp(failure,"hazard-endpoint")==0);
+            if (steerHazards && floorBlocked)
+            {
+                float const dx=probe.x-from.x,dy=probe.y-from.y;
+                for (float turn : {Pi/6,-Pi/6,Pi/3,-Pi/3,Pi/2,-Pi/2})
+                {
+                    Point candidate=probe;
+                    candidate.x=from.x+dx*std::cos(turn)-dy*std::sin(turn);
+                    candidate.y=from.y+dx*std::sin(turn)+dy*std::cos(turn);
+                    if (admit(candidate)) { admitted=true;detour=true;break; }
+                }
+            }
+            if (!admitted) { trace(failure);hold();return false; }
+            if (!bot->GetMotionMaster()->CanChangeMovement()) { trace("movement-denied");return false; }
+            trace(detour ? "detour" : goal.phase == BossPullPhase::Seat ? "to-seat"
                 : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
-            if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence, nullptr, true,
-                Movement::PathOrigin::Navmesh, false))
+            if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence, nullptr, requireThreatLead,
+                Movement::PathOrigin::Navmesh, false, true))
                 moveAt = now ? now : 1;
+            else trace("launch-denied");
             return false;
         }
 
@@ -199,6 +232,7 @@ namespace ai
             Unit* boss = nullptr;
             ai::spread::Point center, seat;
             float tolerance = 0.5f;
+            bool requireThreatLead = true, steerHazards = false;
         };
 
         inline bool FixedBossPointPending(FixedBossPoint const& point)
@@ -216,7 +250,8 @@ namespace ai
             profile.centerSet = true;
             profile.bossTolerance = point.tolerance;
             profile.geometry.arrivalTolerance = 0.25f;
-            return DriveBossToPoint(ai, bot, point.boss, point.seat, profile, owner, moveAt, logAt);
+            return DriveBossToPoint(ai, bot, point.boss, point.seat, profile, owner, moveAt, logAt,
+                nullptr, point.requireThreatLead, point.steerHazards);
         }
 
         // Global tank rule: move the held pack, not merely the tank's feet,

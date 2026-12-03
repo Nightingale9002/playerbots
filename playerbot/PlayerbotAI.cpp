@@ -2629,6 +2629,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     BeginFrame(ai);
     ai::encountergroup::Update(bot);
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
+    if (dungeonroute::StateOf(bot).bossCarryUntil
+        && int32(WorldTimer::getMSTime() - dungeonroute::StateOf(bot).bossCarryUntil) < 0)
+        (void)dpsfsm::TickTankMovingInstants(ai);
     ai::pullback::HoldDpsPosition(ai);
     // A direct combat return owns this update before reactions, survival and
     // cast-time sleeps; the executor interrupts casting and starts the full route.

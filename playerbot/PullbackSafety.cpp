@@ -459,11 +459,17 @@ namespace ai { namespace pullback
         Player* owner = Owner(bot);
         return owner && OwnState(owner).returning;
     }
-    void HoldDpsPosition(PlayerbotAI* ai)
+    bool HoldDps(Player* bot, Unit* caster)
     {
-        Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
-            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return;
+            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return false;
+        // Misdirection is tank threat support. Only the hunter's own attacks
+        // redirect threat; a pet must still obey the carry damage hold.
+        if ((!caster || caster == bot) && bot->getClass() == CLASS_HUNTER && bot->HasAura(34477))
+            if (Unit* receiver = bot->getHostileRefManager().GetThreatRedirectionTarget();
+                receiver && receiver->IsPlayer() && receiver->IsAlive() && receiver->IsInMap(bot)
+                && PlayerbotAI::IsTank(static_cast<Player*>(receiver))
+                && static_cast<Player*>(receiver)->GetGroup() == bot->GetGroup()) return false;
         bool hold = Active(bot);
         uint32 const now = WorldTimer::getMSTime();
         for (GroupReference* ref = hold ? nullptr : bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -472,6 +478,9 @@ namespace ai { namespace pullback
             if (!tank || !tank->IsInWorld() || !tank->IsAlive() || tank->IsBeingTeleported()
                 || !tank->IsInMap(bot) || !tank->GetPlayerbotAI() || !PlayerbotAI::IsTank(tank)) continue;
             auto const& state = dungeonroute::StateOf(tank);
+            if (state.bossCarryUntil && int32(now - state.bossCarryUntil) < 0 && tank->IsInCombat())
+                if (Unit* boss = tank->GetMap()->GetUnit(state.bossCarryTarget);
+                    boss && boss->IsAlive() && boss->IsInCombat()) return true;
             if (state.manualPullbackSet && state.manualPullbackUntil
                 && tank->GetMapId() == state.manualPullbackMap
                 && tank->GetInstanceId() == state.manualPullbackInstance
@@ -481,10 +490,16 @@ namespace ai { namespace pullback
                 break;
             }
         }
-        // Independent of threat exemptions: never chase/reposition to start DPS
-        // during pullback. This reservation leaves in-place attacks available,
-        // and yields to the actual return, encounter positioning and escape.
-        if (hold) bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
+        return hold;
+    }
+    void HoldDpsPosition(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!HoldDps(bot)) return;
+        // Renew across movement and threat pauses, stopping existing casts and
+        // pets as well as new attacks. Healing/support and escape remain active.
+        dpsfsm::SuspendOffense(bot);
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
     }
     State const* Inspect(Player* bot)
     {

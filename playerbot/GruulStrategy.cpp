@@ -211,7 +211,9 @@ namespace ai::gruul
         {
             if(bot!=Main(bot,s))return false;
             auto const& carry=dungeonroute::StateOf(bot).bossCarry;
-            return boss->GetVictim()!=bot || (!bot->CanReachWithMeleeAttack(boss) && !carry.spline && !carry.needsThreat);
+            // A live carry may open a melee gap. Once paused for actual threat,
+            // allow normal approach again instead of waiting out of skill range.
+            return boss->GetVictim()!=bot || (!bot->CanReachWithMeleeAttack(boss) && !carry.spline);
         }
         void DriveMain(PlayerbotAI* ai,Creature* boss,State& s,Member& member)
         {
@@ -225,6 +227,9 @@ namespace ai::gruul
             encounterposition::FixedBossPoint point;
             point.boss=boss;point.center={s.center.x,s.center.y,s.center.z};
             point.seat={s.center.x-7,s.center.y,s.center.z};
+            // Use the live carry margin instead of a fixed lead and a mandatory
+            // hostile instant after every short navigation step.
+            point.requireThreatLead=false;point.steerHazards=true;
             encounterposition::DriveBossToPoint(ai,bot,point,MovementOwner::BossMechanic,member.carryAt,member.carryLogAt);
         }
         void Hazards(PlayerbotAI* ai,State& state)
@@ -553,6 +558,12 @@ namespace ai::gruul
         // MD is governed by the receiving tank's threat, not the hunter's.
         if(actor==off && off){hold=target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
         if(actor!=bot){hold=!main || target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
+        // Keep MD above this gate: its damage belongs to the receiving tank.
+        // Cover the first frame as well, before the main tank renews its lease.
+        if (!PlayerbotAI::IsTank(bot) && !s->scatter
+            && (std::hypot(target->GetPositionX()-s->center.x,target->GetPositionY()-s->center.y) > 0.5f
+                || (target->IsMoving() && !target->movespline->Finalized())))
+        {hold=true;return true;}
         bool melee=target->CanReachWithMeleeAttack(bot);
         float ceiling=melee?(off && target->CanReachWithMeleeAttack(off)?target->getThreatManager().getThreat(off):0):mt;
         hold=mt<=self*1.08f+200 || ceiling<=self*(melee?1.08f:1.2f)+200;

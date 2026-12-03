@@ -18,9 +18,12 @@ struct ObjectGuid
 };
 class Player; class Unit; class PlayerbotAI;
 enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull };
+namespace G3D {struct Vector3{float x=0,y=0,z=0;Vector3()=default;Vector3(float a,float b,float c):x(a),y(b),z(c){}
+ Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Spline
 {
     uint32 id=1; bool finalized=true,initialized=true; float elapsed=1;
+    bool isFacingTarget()const{return false;}struct Facing{uint64 target=0;};Facing GetFacing(){return {};}G3D::Vector3 FinalDestination(){return {};}
     bool Finalized()const{return finalized;} bool Initialized()const{return initialized;}
     uint32 GetId()const{return id;} uint32 Duration()const{return 100;} float GetElapsedValue()const{return elapsed;}
 };
@@ -92,7 +95,7 @@ public:
     Unit*GetUnit(ObjectGuid guid){auto i=units.find(guid);return i==units.end()?nullptr:i->second;}
 };
 enum { UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,MOVE_RUN_BACK=0,MOVE_RUN=1 };
-namespace G3D {struct Vector3{float x,y,z;Vector3(float a,float b,float c):x(a),y(b),z(c){}};}
+
 namespace Movement {
 using PointsArray=std::vector<G3D::Vector3>;
 enum class PathOrigin {Unverified,Navmesh};
@@ -106,6 +109,7 @@ public:
     explicit MoveSplineInit(Player& b):bot(b){playerMovement=false;facingSet=false;walking=true;velocity=0;}
     void MovebyPath(PointsArray const&p,PathOrigin origin=PathOrigin::Unverified,bool complete=false)
     {route=p;routeOrigin=origin;routeComplete=complete;}void SetFacing(float value){facing=value;facingSet=true;}
+    void SetFacing(Unit*){facingSet=true;}
     void SetWalk(bool value){walking=value;}void SetVelocity(float value){velocity=value;}
     void SetPlayerMovement(){playerMovement=true;}
     bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;return true;}
@@ -126,6 +130,7 @@ bool HasSecuredMob(Unit const&mob,Unit const&tank,float lead){return mob.GetVict
 }
 namespace pullback {
 struct Point{float x=0,y=0,z=0;};
+// INSERT_MOVE_FACING
 static bool allowed=true;static int calls=0;static bool broad=false;static Unit* permitted=nullptr;
 bool MoveAllowed(Player*b,float x,float y,float z,std::vector<Point>*out,bool ignore,Unit*t=nullptr)
 {++calls;broad=ignore;permitted=t;*out={{b->x,b->y,b->z},{x,y,z}};return allowed;}
@@ -253,8 +258,8 @@ int main()
         for(std::size_t i=0;same&&i<checked.size();++i)
             same=Movement::route[i].x==checked[i].x&&Movement::route[i].y==checked[i].y&&Movement::route[i].z==checked[i].z;
         check(same,"carry preserves the admitted corner instead of replacing it with an endpoint shortcut");
-        check(Movement::facingSet&&std::fabs(Movement::facing)<0.0001f&&!Movement::walking,
-            "ordinary carry keeps its selected facing and run mode");
+        check(Movement::facingSet&&std::fabs(std::remainder(Movement::facing,2*ai::tankcarry::Pi))<0.05f&&!Movement::walking,
+            "shared pullback executor faces the held enemy and retains run mode");
         check(Movement::velocity==bot.GetSpeed(MOVE_RUN_BACK),"a backward carry leg retains the selected backpedal speed");
     }
     {
@@ -432,5 +437,19 @@ int main()
     auto const& retained=ai::dungeonroute::state.combatPushCarry.threatBaseline;
     check(Movement::launches==1&&retained.size()==2,
         "pause retains a newly picked-up enemy absent from original command snapshot and attacker set");
+    {
+        reset();old.threat.own=500;ai::tankcarry::State carry;
+        std::vector<ai::pullback::Point> path{{0,0,0},{0,5,0}};
+        check(ai::tankcarry::Launch(&bot,path,&old,MovementOwner::ManualPull,carry,0,nullptr,false,Movement::PathOrigin::Navmesh,true,true),"continuous carry launches with basic secured threat");
+        bot.spline.finalized=true;
+        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Ready,"continuous arrival does not require another hostile instant");
+        check(ai::tankcarry::Launch(&bot,path,&old,MovementOwner::ManualPull,carry,0,nullptr,false,Movement::PathOrigin::Navmesh,true,true),"continuous next leg launches without an extra spell");
+        old.threat.rival=500;
+        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Threat&&bot.motion.stopped,"rival threat pressure stops a live carry");
+        old.threat.own=2000;
+        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Ready,"a restored live margin unlocks movement without sequence changes");
+        old.victim=&friendPlayer;bot.attackers.erase(&old);
+        check(!ai::tankcarry::BasicThreatSecured(&bot,carry.threatBaseline),"saved enemy remains guarded after OT removes the attacker");
+    }
     std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }

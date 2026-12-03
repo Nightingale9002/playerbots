@@ -48,8 +48,20 @@ namespace ai::tankcarry
         return true;
     }
 
+    inline bool BasicThreatSecured(Player* bot, std::vector<ThreatSample> const& samples)
+    {
+        for (ThreatSample const& sample : samples)
+            if (Unit* enemy = ThreatEnemy(bot, sample))
+            {
+                float const own = enemy->getThreatManager().getThreat(bot);
+                float const rival = std::max(0.0f, own - tanksplit::ThreatLead(*enemy, *bot));
+                if (enemy->GetVictim() != bot || (rival > 0 && own <= rival * 1.08f + 200.0f)) return false;
+            }
+        return true;
+    }
+
     inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence,
-        Unit* approaching = nullptr, bool requireThreatLead = true)
+        Unit* approaching = nullptr, bool requireThreatLead = true, bool continuous = false)
     {
         if (!Available(bot) || (state.actor && (state.actor != bot->GetObjectGuid().GetRawValue()
             || state.map != bot->GetMapId() || state.instance != bot->GetInstanceId())))
@@ -64,14 +76,22 @@ namespace ai::tankcarry
         bool const completed = finalized && bot->movespline->Initialized() && bot->movespline->Duration()
             && bot->movespline->GetElapsedValue() >= 1.0f;
         auto const current = CollectThreat(bot, approaching);
-        bool const secured = ThreatSecured(bot, state.threatBaseline, requireThreatLead)
-            && ThreatSecured(bot, current, requireThreatLead);
+        bool const secured = continuous
+            ? BasicThreatSecured(bot, state.threatBaseline) && BasicThreatSecured(bot, current)
+            : ThreatSecured(bot, state.threatBaseline, requireThreatLead) && ThreatSecured(bot, current, requireThreatLead);
+        if (continuous && !secured)
+        {
+            motion.StopOwnedBotMovement(owner);
+            state.spline = 0;
+            state.needsThreat = true;
+            return Progress::Threat;
+        }
         bool const hasCarriedEnemy = !current.empty() || std::any_of(state.threatBaseline.begin(),
             state.threatBaseline.end(), [&](ThreatSample const& sample) { return ThreatEnemy(bot, sample) != nullptr; });
         // Protection paladins can keep stepping on secured threat. Warriors and
         // bears need a new successful hostile instant cast after each arrival;
         // white swings and periodic threat never replace that stationary beat.
-        bool const requiresThreatBeat = hasCarriedEnemy
+        bool const requiresThreatBeat = !continuous && hasCarriedEnemy
             && !(bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsTank(bot));
         return Advance(state, {bot->movespline->GetId(), finalized, completed,
             !finalized && motion.OwnsBotMovement(owner), canRequest}, threatSequence, requiresThreatBeat, secured);
@@ -116,9 +136,9 @@ namespace ai::tankcarry
     // Do not re-route or repeat idle-add admission here: push and boss callers own that policy.
     inline bool Launch(Player* bot, std::vector<ai::pullback::Point> const& checkedPath, Unit* preferred,
         MovementOwner owner, State& state, uint32 threatSequence, Unit* approaching = nullptr, bool requireThreatLead = true,
-        Movement::PathOrigin origin = Movement::PathOrigin::Unverified, bool complete = false)
+        Movement::PathOrigin origin = Movement::PathOrigin::Unverified, bool complete = false, bool continuous = false)
     {
-        Progress const progress = Poll(bot, state, owner, threatSequence, approaching, requireThreatLead);
+        Progress const progress = Poll(bot, state, owner, threatSequence, approaching, requireThreatLead, continuous);
         if (progress == Progress::Moving) return true;
         if (progress != Progress::Ready || !Available(bot) || owner == MovementOwner::Native
             || checkedPath.size() < 2 || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -132,42 +152,17 @@ namespace ai::tankcarry
                 carried.push_back(sample);
         // Explicit combat merges may advance while the carried enemies still
         // target this tank. Automatic positioning keeps the full threat lead.
-        if (!ThreatSecured(bot, carried, requireThreatLead)) return false;
+        if (continuous ? !BasicThreatSecured(bot, carried) : !ThreatSecured(bot, carried, requireThreatLead)) return false;
 
         // The core replaces spline point zero with the mover's actual position.
         // A navmesh height projection is not a reason to reject the move; callers
         // already shorten the route and the core handles its collision.
         if (!bot->movespline->Finalized()) bot->UpdateSplinePosition();
 
-        Movement::PointsArray route;
-        std::vector<Point> path, threats;
-        for (auto const& point : checkedPath)
-        {
-            route.emplace_back(point.x, point.y, point.z);
-            path.push_back({point.x, point.y, point.z});
-        }
-        for (Unit* enemy : bot->getAttackers())
-            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
-                && enemy->GetVictim() == bot && enemy->CanReachWithMeleeAttack(bot)
-                && PossibleAttackTargetsValue::IsMeleeAttacker(enemy))
-                threats.push_back({enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ()});
-        Point preferredAt;
-        bool const hasPreferred = preferred && preferred->IsAlive() && preferred->IsInWorld() && preferred->IsInMap(bot);
-        if (hasPreferred) preferredAt = {preferred->GetPositionX(), preferred->GetPositionY(), preferred->GetPositionZ()};
-        Facing const facing = ChooseFacing(path, threats, bot->GetOrientation(), hasPreferred ? &preferredAt : nullptr);
-
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-        Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(route, origin, complete);
-        movement.SetFacing(facing.orientation);
-        // Observers need the admitted polyline, including its bends. Player
-        // direction packets would quantize it and extrapolate between corrections.
-        movement.SetWalk(false);
-        movement.SetVelocity(bot->GetSpeed(facing.backward ? MOVE_RUN_BACK : MOVE_RUN));
-        if (!movement.Launch()) return false;
-        motion.AdoptBotSpline();
+        // Use pullback's native spline, facing and movement handoff. The
+        // caller supplies the admitted route; continuous carries only pause
+        // when the live threat margin actually needs replenishing.
+        if (!ai::pullback::MoveFacingEnemy(bot, checkedPath, preferred, true, origin, complete)) return false;
         if (!motion.OwnsBotMovement(owner)) return false;
         state = State();
         state.spline = bot->movespline->GetId();

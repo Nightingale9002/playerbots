@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+using int32 = std::int32_t;
 using uint32 = uint32_t;
 using uint64 = uint64_t;
 enum CurrentSpellTypes { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL };
@@ -152,7 +153,10 @@ struct PlayerbotAI {
 };
 bool BotSpellReflectionRisk(Player*, Unit*, SpellEntry const*) { return env::reflection; }
 bool PartyInCombat(Player*, bool) { note("party-check"); return env::partyCombat; }
+namespace dungeonroute {struct State {uint32 bossCarryUntil=0;};State& StateOf(Player*){static State s;return s;}}
 namespace ai {
+namespace encountergroup {void Update(Player*){}}
+namespace gruul {bool Tick(PlayerbotAI*){return false;}}
 namespace bossstrategy { void Update(PlayerbotAI*) { note("bossstrategy"); } }
 bool TickCombatPlayerPullback(PlayerbotAI*) {
     note("direct-pull");
@@ -183,7 +187,7 @@ Fight FindZulAmanFight(Player*) { return {env::janalai ? &::boss : nullptr}; }
 }
 }
 namespace meleeescape { bool Tick(PlayerbotAI*, int&) { note("escape"); return env::escape; } }
-namespace pullback { bool Tick(PlayerbotAI*) { note("pullback"); return env::pullback; } }
+namespace pullback {void HoldDpsPosition(PlayerbotAI*){} bool Tick(PlayerbotAI*) { note("pullback"); return env::pullback; } }
 namespace janalai {
 bool CollectorRecovering(Player*) { return env::collector; }
 bool CollectorAwaitingHatchlings(Player*) { return env::collectorWaiting; }
@@ -206,6 +210,7 @@ bool TickEncounterAddPriority(PlayerbotAI*) { return false; }
 bool TickTankMovingInstants(PlayerbotAI*) {
     note("tank-instants"); if (env::instant) memory.castThisTick = true; return env::instant;
 }
+bool TickControl(PlayerbotAI*){return false;}
 bool CheckHealCast(PlayerbotAI*) { note("check-heal"); return env::healCancel; }
 bool CheckShadowChannelCast(PlayerbotAI*) { note("check-shadow-channel"); return env::shadowChannelCancel; }
 bool NeedsNonCombatRecovery(PlayerbotAI*) { return env::recovery; }

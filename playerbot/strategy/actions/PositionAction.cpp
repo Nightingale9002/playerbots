@@ -8,6 +8,7 @@
 #include "playerbot/DungeonRoute.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
 #include <cmath>
@@ -87,6 +88,7 @@ bool PositionAction::Execute(Event& event)
         {
             tankorders::Cancel(bot);
             st.manualPullbackUntil = 0;
+            st.manualPullbackRecovering = false;
             st.manualPullbackSet = false;
             st.manualPullbackHeld.clear();
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
@@ -115,6 +117,7 @@ bool PositionAction::Execute(Event& event)
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackSet = true;
             st.manualPullbackUntil = 0;
+            st.manualPullbackRecovering = false;
             st.manualPullbackMap = bot->GetMapId();
             st.manualPullbackInstance = bot->GetInstanceId();
             st.manualPullbackOwner = requester->GetObjectGuid();
@@ -195,6 +198,7 @@ bool PositionAction::Execute(Event& event)
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackOwner = requester->GetObjectGuid();
             st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
+            st.manualPullbackRecovering = false;
             st.manualPullbackMoveAt = 0;
             tankorders::MarkReturning(bot);
             for (Unit* enemy : bot->getAttackers())
@@ -312,6 +316,7 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
             if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot)
                 st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
         st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
+        st.manualPullbackRecovering = false;
         st.manualPullbackMoveAt = 0;
     }
 }
@@ -324,7 +329,8 @@ bool ai::TickCombatPlayerPullback(PlayerbotAI* ai)
     PullStrategy* pull = PullStrategy::Get(ai);
     if (pull && pull->IsPlayerPullback()) return false;
     (void)TickPlayerPullback(ai);
-    return dungeonroute::StateOf(bot).manualPullbackUntil != 0;
+    return dungeonroute::StateOf(bot).manualPullbackUntil != 0
+        && !dungeonroute::StateOf(bot).manualPullbackRecovering && bot->IsMoving();
 }
 
 bool ai::TickPlayerPullback(PlayerbotAI* ai)
@@ -341,6 +347,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     auto finish = [&](char const* reason, char const* message)
     {
         st.manualPullbackUntil = 0;
+        st.manualPullbackRecovering = false;
+        st.manualPullbackRecovering = false;
         st.manualPullbackHeld.clear();
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         if (afterPull)
@@ -386,18 +394,36 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                     return false;
                 }
         }
-    // Combat pullback is an immediate player movement order. Threat, rescue
-    // and rotation cadence never postpone or cancel the complete return route.
-    if (!afterPull)
-        bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
+    // Remember the carried pack even when OT removes a mob from getAttackers.
+    // With DPS held, only a real threat deficit needs a stationary recovery.
+    for (Unit* enemy : bot->getAttackers())
+        if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot
+            && std::find(st.manualPullbackHeld.begin(), st.manualPullbackHeld.end(), enemy->GetObjectGuid()) == st.manualPullbackHeld.end())
+            st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
+    std::vector<tankcarry::ThreatSample> carried;
+    for (ObjectGuid guid : st.manualPullbackHeld) carried.push_back({guid.GetRawValue()});
+    bool const secured = tankcarry::BasicThreatSecured(bot, carried);
+    if (!secured)
+    {
+        st.manualPullbackRecovering = true;
+        st.manualPullbackMoveAt = 0;
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        return false;
+    }
+    st.manualPullbackRecovering = false;
+    bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
     float const distanceSq = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ, DIST_CALC_NONE);
     if (distanceSq <= st.manualPullbackRadius * st.manualPullbackRadius)
     {
         if (!afterPull)
         {
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
-            bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-            finish("arrived", "已到达指定拉回区域。");
+            bool together = true;
+            for (auto const& sample : carried)
+                if (Unit* enemy = tankcarry::ThreatEnemy(bot, sample))
+                    if (!bot->CanReachWithMeleeAttack(enemy) || !bot->IsWithinLOSInMap(enemy, true)) together = false;
+            if (together) finish("arrived", "已到达指定拉回区域并接稳目标。");
+            else bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPullback);
             return false;
         }
         if (bot->IsMoving()) bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
@@ -449,7 +475,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 <= st.manualPullbackRadius * st.manualPullbackRadius)
         {
             bot->InterruptNonMeleeSpells(false);
-            if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget(), false,
+            if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget(), true,
                 Movement::PathOrigin::Unverified, true))
                 return true;
         }
@@ -493,7 +519,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         // The player explicitly requested this return. Do not reclassify a
         // native reachable path as unsafe; the complete navmesh path is required.
         bot->InterruptNonMeleeSpells(false);
-        if (ai::pullback::MoveFacingEnemy(bot, route, nullptr, false, Movement::PathOrigin::Navmesh, true))
+        if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget(), true, Movement::PathOrigin::Navmesh, true))
             return true;
     }
     finish("unreachable", "拉回已结束：暂时没有可达路线。");

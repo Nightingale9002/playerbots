@@ -664,12 +664,15 @@ namespace dungeonroute
         uint32 combatPushLogAt = 0;
         ai::tankcarry::State combatPushCarry, bossCarry;
         bool bossCarryWasMoving = false;
+        ObjectGuid bossCarryTarget;
+        uint32 bossCarryUntil = 0;
         bool manualPullbackSet = false;
         uint32 manualPullbackMap = 0, manualPullbackInstance = 0;
         ObjectGuid manualPullbackOwner;
         float manualPullbackX = 0, manualPullbackY = 0, manualPullbackZ = 0;
         float manualPullbackRadius = 4.0f;
         uint32 manualPullbackUntil = 0, manualPullbackMoveAt = 0;
+        bool manualPullbackRecovering = false;
         std::vector<ObjectGuid> manualPullbackHeld;
         uint32 pullBackPending = 0;        // [2026-10-24 站长口径] 拉完/挪位后的新站位：生效期间不再回原拉怪位
         float standOverrideX = 0, standOverrideY = 0, standOverrideZ = 0;

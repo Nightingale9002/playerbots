@@ -44,6 +44,7 @@ def main():
     safety = read('playerbot/PullbackSafety.cpp')
     pull_actions = read('playerbot/strategy/actions/PullActions.cpp')
     split = read('playerbot/strategy/TankSplit.h')
+    movement = read('playerbot/TankCarryMovement.h')
     outer = read('playerbot/PlayerbotAI.cpp')
     for name in ['playerbot/TankCarryPolicy.h', 'playerbot/TankPullOrders.h', 'playerbot/strategy/Event.h']:
         read(name)
@@ -52,6 +53,7 @@ def main():
         '// INSERT_TANKSPLIT_CONSTANT': re.search(r'constexpr float kMinimumThreatLead = [^;]+;', split).group(0),
         '// INSERT_TANKSPLIT': '\n'.join(extract(split, 'inline ' + name) for name in ['float ThreatLead(', 'bool HasSecuredMob(']),
         '// INSERT_PULL_OWNER': '\n'.join(extract(split, 'inline ' + name) for name in ['Player* PullOwner(', 'bool AllowsPullAttack(']),
+        '// INSERT_CARRY_THREAT': '\n'.join(extract(movement, 'inline '+name) for name in ['Unit* ThreatEnemy(', 'bool BasicThreatSecured(']),
         '// INSERT_PATH_ALLOWED': extract(safety, 'bool PlayerPullbackPathAllowed('),
         '// INSERT_MOVE_FACING': extract(safety, 'bool MoveFacingEnemy('),
         '// INSERT_COMMAND': extract(position, '    if (param == "pullback" ||'),

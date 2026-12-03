@@ -40,10 +40,10 @@ namespace ai::tankcarry {
     void Stop(Player*,State& state,MovementOwner){++stops;state=State();}
 }
 namespace encounterposition {
-    struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;};
+    struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;bool requireThreatLead=true,steerHazards=false;};
     unsigned calls=0;FixedBossPoint last;
     bool DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const& point,MovementOwner owner,uint32&,uint32&){
-        assert(owner==MovementOwner::BossMechanic);++calls;last=point;return false;
+        assert(owner==MovementOwner::BossMechanic && !point.requireThreatLead && point.steerHazards);++calls;last=point;return false;
     }
 }
 struct Goal {bool valid=true;};
@@ -69,9 +69,10 @@ int main(){
     Check(!AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==1);Check(carry.spline==7);
     carry.spline=0;carry.needsThreat=true;
-    Check(!AcquiringMain(&main,&boss,state));DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==2);
+    Check(AcquiringMain(&main,&boss,state));DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==1);
+    Check(!carry.needsThreat);
     carry.needsThreat=false;main.melee=true;
-    DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==3);
+    DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==2);
     Check(encounterposition::last.boss==&boss);Check(encounterposition::last.center.x==state.center.x);
     Check(encounterposition::last.seat.x==state.center.x-7);
     boss.victim=&off;state.scatter=true;Check(OwnsPosition(&main));state.scatter=false;

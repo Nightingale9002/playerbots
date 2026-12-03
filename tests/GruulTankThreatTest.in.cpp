@@ -2,6 +2,7 @@
 // Gruul policy and auto-attack admission below are verbatim production functions.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -28,7 +29,8 @@ struct ThreatManager {std::map<Unit*,float> values;float getThreat(Unit* u){retu
 struct HostileRefs {Unit* receiver=nullptr;Unit* GetThreatRedirectionTarget(){return receiver;}};
 struct Unit {
     unsigned guid=0,entry=19044;Map* map=nullptr;bool alive=true,reach=true;Unit* victim=nullptr;
-    Player* controller=nullptr;ThreatManager threat;
+    Player* controller=nullptr;ThreatManager threat;float x=0,y=0;bool moving=false;struct Spline {bool Finalized(){return true;}}spline;Spline* movespline=&spline;
+    float GetPositionX(){return x;}float GetPositionY(){return y;}bool IsMoving(){return moving;}
     virtual ~Unit()=default;
     unsigned GetGUIDLow(){return guid;}ObjectGuid GetObjectGuid(){return guid;}unsigned GetEntry(){return entry;}
     bool IsAlive(){return alive;}bool IsInMap(Unit* u){return map==u->map;}
@@ -47,7 +49,7 @@ struct Player:Unit {
     Motion* GetMotionMaster(){return &motion;}float GetHealthPercent(){return health;}
 };
 Creature* Map::GetCreature(ObjectGuid g){return boss&&boss->guid==g.value?boss:nullptr;}
-struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}static bool IsHeal(Player* p){return p->heal;}};
+struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}static bool IsHeal(Player* p){return p->heal;}static bool IsTank(Player* p){return p->guid<=3;}};
 namespace dungeonroute {
 struct State {ai::tankcarry::State bossCarry;};std::map<Player*,State> states;
 State& StateOf(Player* p){return states[p];}
@@ -56,13 +58,14 @@ namespace ai::tankcarry {
 void Stop(Player*,State& s,MovementOwner){s=State();}
 }
 namespace encounterposition {
-struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;};
+struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;bool requireThreatLead=true,steerHazards=false;};
 unsigned calls=0;Player* driver=nullptr;
 bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const&,MovementOwner,uint32&,uint32&){++calls;driver=p;return false;}
 }
 struct Logger {template<class... T>void outString(char const*,T...){}}sLog;
 struct PossibleAttackTargetsValue {static bool AllowsDamageTarget(Unit*,Player*){return true;}};
 namespace ai {
+namespace pullback {bool HoldDps(Player*,Unit*){return false;}}
 namespace maulgaropening {bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
 namespace kaelthas {bool MayFocusPhoenix(Player*,Unit*){return true;}}
 namespace wizardofoz {bool ReservedLion(Player*,Unit*){return false;}}
@@ -167,6 +170,13 @@ int main(){try{
     w.Dps()->reach=false;w.boss.threat.values[w.Dps()]=3000;
     Check(!w.Held(w.Dps()),"ranged DPS uses main threat ceiling");
     Check(!w.Held(&w.players[4]),"healers remain outside damage threat hold");
+    w.boss.x=10;w.boss.threat.values[w.Dps()]=1;
+    Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"carry holds low-threat DPS until actual boss arrival");
+    Check(!w.Held(&w.players[4]),"carry leaves healers active");
+    w.Hunter()->md=true;w.Hunter()->refs.receiver=w.Main();
+    Check(!w.Held(w.Hunter())&&w.Attack(w.Hunter()),"carry does not suppress main-tank misdirection");
+    w.Hunter()->md=false;Check(w.Held(w.Hunter()),"hunter returns to carry hold when misdirection expires");
+    w.boss.x=0;Check(!w.Held(w.Dps()),"actual boss arrival releases carry DPS hold");
     w.Main()->alive=false;
     Check(w.Attack(w.Off()),"living second bear acquires before reserve after main death");
     w.Off()->alive=false;Check(w.Attack(&w.players[2]),"reserve acquires when both planned bears die");

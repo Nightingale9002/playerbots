@@ -77,6 +77,7 @@ namespace ai { namespace targetadmission {
     inline bool AllowsAttack(Unit* caster, Unit* target)
     {
         Player* bot = Controller(caster);
+        if (bot && pullback::HoldDps(bot, caster)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
         // The native swing gate also runs after the tank FSM restarts Attack().
@@ -190,6 +191,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (!bot->IsFriend(target) && pullback::HoldDps(bot, caster)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(target->IsPlayer() && maulgaropening::Salvation(spell)

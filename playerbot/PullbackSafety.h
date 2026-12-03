@@ -123,6 +123,7 @@ namespace ai { namespace pullback
     // During an active return, DPS wait for enemies to enter their current range.
     // Only ordinary approach is held; offense and higher-priority movement continue.
     void HoldDpsPosition(PlayerbotAI* ai);
+    bool HoldDps(Player* bot, Unit* caster = nullptr);
     State const* Inspect(Player* bot);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);

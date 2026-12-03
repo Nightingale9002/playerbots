@@ -131,8 +131,8 @@ def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output-dir',type=Path);args=parser.parse_args()
  root=Path(__file__).resolve().parents[1];out=args.output_dir or Path(tempfile.mkdtemp(prefix='boss-carry-exit-'));out.mkdir(parents=True,exist_ok=True)
  sources={name:(root/'playerbot'/name).read_text(encoding='utf-8-sig') for name in ('EncounterSpread.h','EncounterPositioning.h','CastAvoidance.h','PullbackSafety.cpp')}
- driver=sources['EncounterPositioning.h'];start=driver.index('if (!Route(bot, probe,');stop=driver.index('auto const endpoint=path.back();',start)
- call=driver[start:stop].strip()
+ driver=sources['EncounterPositioning.h'];start=driver.index('if (!Route(bot, candidate,');stop=driver.index('auto const endpoint=path.back();',start)
+ call=driver[start:stop].strip().replace('candidate, path', 'probe, path')
  code=TEMPLATE
  for marker,body in {
   '@LIVE@':extract(sources['PullbackSafety.cpp'],'bool LiveHazardRouteSafe('),
