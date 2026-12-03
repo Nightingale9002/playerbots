@@ -440,7 +440,7 @@ int RandomManager::FireOne()
     return result;
 }
 static std::array<char const*, 25> const expected25 = {{
-    "prot", "protpal", "hpal", "rdruid", "rsham",
+    "bear", "protpal", "hpal", "rdruid", "rsham",
     "arms", "combat", "fury", "enhance", "holy",
     "bear", "bm", "bm", "surv", "rsham",
     "destro", "destro", "destro", "destro", "elemental",

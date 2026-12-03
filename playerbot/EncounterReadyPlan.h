@@ -89,8 +89,8 @@ namespace ai::encountergroup
                 && (m.member.classId==1 || m.member.classId==2 || m.member.classId==11) && !used.count(m.member.guid))
             {
                 if(!selected)selected=&m;
-                // Prefer bots first, then the planned warrior/bear/paladin.
-                unsigned preferred=slot==0?1u:slot==1?11u:2u;
+                // Prefer bots first, then two bears with a paladin reserve.
+                unsigned preferred=slot<2?11u:2u;
                 if(m.human==selected->human && m.member.classId==preferred){selected=&m;break;}
                 if(m.human!=selected->human)break;
             }

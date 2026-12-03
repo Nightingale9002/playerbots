@@ -518,14 +518,19 @@ namespace ai::gruul
         if(!s || target->GetObjectGuid()!=s->boss)return false;
         hold=false;if(control)*control=false;
         if(PlayerbotAI::IsHeal(bot))return true;
+        Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
+        Player* actor=bot;
         if(bot->getClass()==CLASS_HUNTER && bot->HasAura(34477))
             if(Unit* receiver=bot->getHostileRefManager().GetThreatRedirectionTarget();receiver && receiver->IsAlive()
-                && receiver->IsInMap(bot) && std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),receiver->GetGUIDLow())!=s->duties.gruulTanks.end())return true;
-        Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
-        if(bot==main)return true;
+                && receiver->IsInMap(bot) && std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),receiver->GetGUIDLow())!=s->duties.gruulTanks.end())
+                actor=Resolve(bot,receiver->GetGUIDLow());
+        if(actor==main && main)return true;
         if(control)*control=true;
-        float self=target->getThreatManager().getThreat(bot),mt=main?target->getThreatManager().getThreat(main):0;
-        if(bot==off){hold=mt<=self*1.08f+200;return true;}
+        float self=actor?target->getThreatManager().getThreat(actor):0,mt=main?target->getThreatManager().getThreat(main):0;
+        // First establish the advertised main tank, then build the runner-up.
+        // MD is governed by the receiving tank's threat, not the hunter's.
+        if(actor==off && off){hold=target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
+        if(actor!=bot){hold=!main || target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
         bool melee=target->CanReachWithMeleeAttack(bot);
         float ceiling=melee?(off && target->CanReachWithMeleeAttack(off)?target->getThreatManager().getThreat(off):0):mt;
         hold=mt<=self*1.08f+200 || ceiling<=self*(melee?1.08f:1.2f)+200;

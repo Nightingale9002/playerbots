@@ -371,6 +371,29 @@ int main()
             Need(plan.owners.count(19044)&&!plan.owners.count(18832),"no council duties");
             Need(plan.coOwners.at(19044).size()>=2,"two physical tanks");
             Need(w.Says("痛苦打击"),"published actual duties");});
+        Run("25 Gruul prioritizes two bear bots and preserves published support",[]{auto roster=Roster();
+            std::set<unsigned> bears;
+            unsigned reserve=0;
+            for(auto& m:roster)if(m.member.tank){
+                if(m.member.classId==1)m.member.classId=11;
+                if(m.member.classId==11)bears.insert(m.member.guid);
+                if(m.member.classId==2)reserve=m.member.guid;
+            }
+            auto d=BuildGruulReadyDuties(roster);Need(d.plan.valid&&bears.size()==2,"dual bear roster accepted");
+            Need(d.gruulTanks[0]==*bears.begin()&&d.gruulTanks[1]==*bears.rbegin(),"two bears own main and Hurtful Strike");
+            Need(d.gruulTanks[2]==reserve&&d.plan.owners.at(19044)==d.gruulTanks[0],"paladin reserve and central carry owner");
+            std::map<unsigned,unsigned> patients,receivers;
+            for(auto const& p:d.gruulHealers)++patients[p.second];
+            for(auto const& p:d.misdirection)++receivers[p.second];
+            Need(patients[d.gruulTanks[0]]==2&&patients[d.gruulTanks[1]]==2,"two dedicated healers per bear");
+            Need(receivers[d.gruulTanks[0]]&&receivers[d.gruulTanks[1]],"both bear receivers published");
+            Need(BuildReadyDuties(MaulgarSpecs(),roster).plan.valid,"new preset still fills council duties");});
+        Run("25 Gruul bear preference retains mixed tanks and bot fixed seats",[]{auto roster=Roster();
+            auto d=BuildGruulReadyDuties(roster);Need(d.plan.valid,"mixed tanks remain supported");
+            auto bear=std::find_if(roster.begin(),roster.end(),[](auto const& m){return m.member.tank&&m.member.classId==11;});
+            Need(d.gruulTanks[0]==bear->member.guid,"existing bear becomes main");
+            bear->human=true;d=BuildGruulReadyDuties(roster);
+            Need(d.plan.valid&&d.gruulTanks[0]!=bear->member.guid&&d.gruulTanks[1]!=bear->member.guid,"bot tanks keep fixed seats before human bear");});
         Run("25 Gruul accepts optional DPS specs but rejects missing tanks",[]{auto roster=Roster();
             for(auto& m:roster)if(!m.member.tank&&!m.member.healer&&m.member.classId==8){m.member.classId=11;break;}
             auto plan=BuildGruulReadyDuties(roster);Need(plan.plan.valid,"cat/ranged substitutions accepted");

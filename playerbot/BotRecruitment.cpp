@@ -30,7 +30,7 @@ constexpr std::array<char const*, 10> raid10p = {
     "frost", "destro", "elemental", "discipline", "protpal"
 };
 constexpr std::array<char const*, 25> raid25p = {
-    "prot", "protpal", "hpal", "rdruid", "rsham",
+    "bear", "protpal", "hpal", "rdruid", "rsham",
     "arms", "combat", "fury", "enhance", "holy",
     "bear", "bm", "bm", "surv", "rsham",
     "destro", "destro", "destro", "destro", "elemental",

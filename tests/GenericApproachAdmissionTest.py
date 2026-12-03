@@ -100,8 +100,11 @@ namespace tanksplit{bool AllowsPullAttack(Player*,Unit*){return env::pullAttack;
 namespace nalorakk{Creature* ActiveBoss(Player*){return nullptr;}bool SurgeReturning(Creature*){return false;}}
 namespace dpsfsm{bool ShouldWaitForTankContact(Player*,Unit*){return env::waitContact;}}
 namespace spread{bool OwnsPosition(Player*){return env::owned;}}
+namespace gruul{bool ThreatHold(Player*,Unit*,bool&,bool* = nullptr){return false;}}
+namespace maulgaropening{bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
 namespace targetadmission{
 @CONTROLLER@
+bool AllowsMaulgarTarget(Player*,Unit*,Unit*){return true;}
 namespace kaelthas{bool MayFocusPhoenix(Player*,Unit*){return true;}}
 namespace wizardofoz{bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers{bool AllowsDamage(Player*,Unit*){return true;}}

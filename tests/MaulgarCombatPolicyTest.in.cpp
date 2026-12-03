@@ -132,6 +132,7 @@ namespace wizardofoz { bool ReservedLion(Player*, Unit*) { return false; } }
 namespace operalovers { bool AllowsDamage(Player*, Unit*) { return true; } }
 namespace delrissa { bool AllowsDamage(Player*, Unit*) { return true; } }
 namespace malacrass { bool AllowsDamage(Player*, Unit*) { return true; } }
+namespace gruul { bool ThreatHold(Player*, Unit*, bool&, bool* = nullptr) { return false; } }
 namespace targetadmission {
 @CONTROLLER@
 @HELPER@

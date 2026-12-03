@@ -79,6 +79,10 @@ namespace ai { namespace targetadmission {
         Player* bot = Controller(caster);
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
+        // The native swing gate also runs after the tank FSM restarts Attack().
+        // A held off-tank must not rebuild threat through automatic melee.
+        bool gruulHold=false;
+        if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
