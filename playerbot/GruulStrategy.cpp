@@ -6,7 +6,6 @@
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/ServerFacade.h"
-#include "playerbot/strategy/generic/PullStrategy.h"
 #include "Combat/HostileRefManager.h"
 #include "Combat/ThreatManager.h"
 #include "Entities/DynamicObject.h"
@@ -32,7 +31,7 @@ namespace ai::gruul
         struct Member
         {
             encountergroup::ReadyMember role;
-            Point normal,stage;
+            Point normal;
             Goal goal;
             scatter::Budget budget;
             unsigned stack=99;
@@ -50,7 +49,7 @@ namespace ai::gruul
             std::uint64_t generation=0;
             uint32 updated=0,logAt=0,phaseAt=0,combatAt=0,silenceAt=0,coverLogAt=0;
             unsigned cursor=0;
-            bool scatter=false,resolved=false,started=false,pull=false,invalid=false,armed=false;
+            bool scatter=false,resolved=false,started=false,invalid=false;
             std::map<unsigned,unsigned> charges;
             uint64 batches=0,geometry=0,paths=0,los=0,micros=0,maxMicros=0,denied=0;
         };
@@ -220,7 +219,7 @@ namespace ai::gruul
             if(h && h->IsAlive() && scatter::Distance(Position(h),goal.healerAt)<0.5f)return true;
             return Covered(bot,goal,state);
         }
-        void Hazards(PlayerbotAI* ai,State& state,Creature* boss)
+        void Hazards(PlayerbotAI* ai,State& state)
         {
             state.hazards.clear();
             auto* value=ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los");
@@ -228,14 +227,6 @@ namespace ai::gruul
                 if(DynamicObject* d=ai->GetBot()->GetMap()->GetDynamicObject(guid);
                     d && d->GetSpellId()==36240 && d->GetDuration()>0)
                     state.hazards.push_back({{d->GetPositionX(),d->GetPositionY(),d->GetPositionZ()},d->GetRadius()});
-            if(!boss->IsInCombat())
-            {
-                auto& store=ai->GetBot()->GetMap()->GetObjectsStore();
-                for(auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
-                    if(Creature* c=i->second;c && c->IsAlive() && c->IsInWorld() && c->IsEnemy(ai->GetBot())
-                        && !(c==boss && state.pull && state.armed))
-                        state.hazards.push_back({Position(c),c->GetAttackDistance(ai->GetBot())+c->GetCombatReach()});
-            }
         }
         void Report(State& s,Player* bot,char const* phase)
         {
@@ -251,6 +242,44 @@ namespace ai::gruul
             return bot->HasSpell(id) && bot->IsSpellReady(id) && !bot->HasGCD(nullptr)
                 && ai->CanCastSpell(id,target,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result)
                 && ai->CastSpell(id,target);
+        }
+        bool SupportThreat(PlayerbotAI* ai,State& state,Creature* boss)
+        {
+            Player* bot=ai->GetBot();
+            auto duty=state.duties.misdirection.find(bot->GetGUIDLow());
+            if(!boss->IsInCombat() || duty==state.duties.misdirection.end())return false;
+            Player* tank=Resolve(bot,duty->second);
+            if(!tank || !tank->IsAlive())return false;
+            uint32 shot=ai->GetAiObjectContext()->GetValue<uint32>("spell id","arcane shot")->Get();
+            if(auto* aura=bot->GetSpellAuraHolder(34477))
+            {
+                if(bot->getHostileRefManager().GetThreatRedirectionTarget()!=tank)return false;
+                unsigned charges=aura->GetAuraCharges();
+                if(state.charges[bot->GetGUIDLow()]!=charges)
+                {
+                    state.charges[bot->GetGUIDLow()]=charges;
+                    sLog.outString("[GRUUL-MD] hunter=%u receiver=%u remaining=%u",bot->GetGUIDLow(),duty->second,charges);
+                }
+                // Native shots consume the charges. Keep the normal rotation
+                // from spending the short redirection window on other actions.
+                if(!bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false))
+                {
+                    if(!bot->IsSpellReady(shot))shot=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
+                    Cast(ai,shot,boss);
+                }
+                return true;
+            }
+            // The tank opens. Approach first, then cast MD only when the next
+            // native shot is ready and in range/LOS; never wait on raid formation.
+            if(bot->IsMoving() || bot->IsNonMeleeSpellCasted(false) || !bot->HasSpell(34477)
+                || !bot->IsSpellReady(34477) || bot->HasGCD(nullptr)
+                || !bot->HasSpell(shot) || !bot->IsSpellReady(shot))return false;
+            SpellCastResult result=SPELL_CAST_OK;
+            sServerFacade.SetFacingTo(bot,boss);
+            if(!ai->CanCastSpell(shot,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result))return false;
+            if(!Cast(ai,34477,tank))return false;
+            sLog.outString("[GRUUL-MD] phase=cast hunter=%u receiver=%u",bot->GetGUIDLow(),duty->second);
+            return true;
         }
         bool SkillGoal(Player* p,Creature* boss,State& state,float seconds,Goal& goal)
         {
@@ -279,7 +308,7 @@ namespace ai::gruul
         {
             auto start=std::chrono::steady_clock::now();
             uint64 const pathsBefore=s.paths;
-            Hazards(ai,s,boss);
+            Hazards(ai,s);
             Player* scope=ai->GetBot();Player* main=Main(scope,s);Player* off=Off(scope,s,main);
             std::array<Player*,25> players{};std::array<Goal,25> skillGoals{},pending{};scatter::Plan plan;
             unsigned memberIndex=0;
@@ -328,7 +357,7 @@ namespace ai::gruul
                     // Rotate the work slice even when the first actor's route
                     // fails; no member can monopolize the four-path budget.
                     if((ordinal+s.members.size()-s.cursor)%s.members.size()>=4)continue;
-                    Point target=boss->IsInCombat()?member.normal:member.stage;
+                    Point target=member.normal;
                     bool danger=false;for(auto c:s.hazards)danger|=Inside(actor.point,c,p->GetCombatReach());
                     if(danger)
                     {
@@ -370,26 +399,6 @@ namespace ai::gruul
                                 target={actor.point.x+(patient.x-actor.point.x)*t,actor.point.y+(patient.y-actor.point.y)*t,actor.point.z};
                             }
                         }
-                    if(!boss->IsInCombat())
-                    {
-                        target=member.stage;
-                        if(s.pull && s.armed)
-                        {
-                            if(p==main || p==off)target={s.center.x+(p==main?-7.0f:7.0f),s.center.y,s.center.z};
-                            else if(s.duties.misdirection.count(p->GetGUIDLow()))
-                            {
-                                PlayerbotAI* hunter=p->GetPlayerbotAI();
-                                uint32 id=hunter?hunter->GetAiObjectContext()->GetValue<uint32>("spell id","arcane shot")->Get():0;
-                                SpellEntry const* shot=sSpellTemplate.LookupEntry<SpellEntry>(id);
-                                if(shot)
-                                {
-                                    float radius=std::max(5.0f,GetSpellMaxRange(sSpellRangeStore.LookupEntry(shot->rangeIndex))-2);
-                                    float angle=std::atan2(actor.point.y-s.center.y,actor.point.x-s.center.x);
-                                    target={s.center.x+radius*std::cos(angle),s.center.y+radius*std::sin(angle),s.center.z};
-                                }
-                            }
-                        }
-                    }
                     if(scatter::Distance(actor.point,target)<=1 && !danger){member.goal.valid=false;continue;}
                     if(member.goal.valid && !member.goal.spell && scatter::Distance(actor.point,member.goal.point)>0.75f
                         && Safe(member.goal.path,s.hazards,p->GetCombatReach())
@@ -401,8 +410,6 @@ namespace ai::gruul
                         Goal next;
                         if(Route(p,target,s,200,next))
                         {
-                            if(!boss->IsInCombat())member.stage=next.point;
-                            else
                             {
                                 // Publish only a short, covered leg of a complete
                                 // safe route. The next leg is rechecked on arrival.
@@ -415,7 +422,7 @@ namespace ai::gruul
                                 }
                                 next.path=std::move(leg);auto end=next.path.back();next.point={end.x,end.y,end.z};
                             }
-                            if(!boss->IsInCombat() || Covered(p,next,s))member.goal=std::move(next);
+                            if(Covered(p,next,s))member.goal=std::move(next);
                         }
                     }
                     continue;
@@ -509,14 +516,6 @@ namespace ai::gruul
                 float score=crowding(candidate);
                 if(score+0.01f<best){best=score;m.normal=candidate;}
             }
-            float stageAngle=float(M_PI)+(float(s.members.size())-12)*0.075f;
-            Player* player=Resolve(scope,role.member.guid);
-            float stageRadius=player?boss->GetAttackDistance(player)+boss->GetCombatReach()+player->GetCombatReach()+3.0f:80.0f;
-            stageRadius+=float(n%2)*8;
-            m.stage={s.center.x+stageRadius*std::cos(stageAngle),s.center.y+stageRadius*std::sin(stageAngle),s.center.z};
-            if(role.human)
-                if(Player* p=Resolve(scope,role.member.guid))
-                    encountergroup::AnnouncePreparationPoint(scope,p,m.stage.x,m.stage.y,m.stage.z);
             s.members.push_back(m);
         }
         states[Scope(scope)]=std::move(s);Report(states[Scope(scope)],scope,"ready");
@@ -540,7 +539,17 @@ namespace ai::gruul
         }
     }
     bool OwnsPosition(Player* bot)
-    {std::lock_guard<std::recursive_mutex> lock(mutex);return Find(bot)!=nullptr;}
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
+        Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
+        return boss && boss->IsAlive() && boss->IsInCombat();
+    }
+    bool OwnsMisdirection(Player* bot)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
+        Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
+        return boss && boss->IsAlive() && s->duties.misdirection.count(bot->GetGUIDLow());
+    }
     bool TankThreat(Player* bot,Unit* target,unsigned rank,float& threat)
     {
         if(!Eligible(bot) || !target || target->GetEntry()!=19044 || !target->IsInMap(bot))return false;
@@ -620,6 +629,9 @@ namespace ai::gruul
         if(!boss || !boss->IsAlive())return false;
         if(s->started && !boss->IsInCombat())
         {Report(*s,bot,"ended");s->invalid=true;return false;}
+        // Ready check freezes combat duties, not pre-pull positions. Leave the
+        // native tank pull and out-of-combat preparation free to run.
+        if(!boss->IsInCombat())return false;
         if(boss->IsInCombat() && !s->started)
         {s->started=true;s->combatAt=WorldTimer::getMSTime();}
         uint32 now=WorldTimer::getMSTime();
@@ -706,47 +718,6 @@ namespace ai::gruul
             (void)dpsfsm::TickEmergencyInstants(ai);
             return true;
         }
-        if(boss->IsInCombat())
-        {
-            // Consume all native MD charges on the assigned boss before resuming
-            // the hunter's ordinary rotation; no aura removal/charge simulation.
-                if(s->duties.misdirection.count(bot->GetGUIDLow()) && bot->HasAura(34477))
-                {
-                    uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
-                    unsigned charges=bot->GetSpellAuraHolder(34477)->GetAuraCharges();
-                    if(s->charges[bot->GetGUIDLow()]!=charges)
-                    {
-                        s->charges[bot->GetGUIDLow()]=charges;
-                        sLog.outString("[GRUUL-MD] hunter=%u receiver=%u remaining=%u",bot->GetGUIDLow(),s->duties.misdirection.at(bot->GetGUIDLow()),charges);
-                    }
-                    Cast(ai,id,boss);
-                }
-            return false;
-        }
-        for(auto const& m:s->members)if(Player* p=Resolve(bot,m.role.member.guid);p && p->GetPlayerbotAI())
-            if(auto* pull=PullStrategy::Get(p->GetPlayerbotAI());pull && pull->GetTarget()==boss && pull->IsPullPendingToStart())s->pull=true;
-        if(!s->pull)return true;
-        bool positioned=true;
-        for(auto const& m:s->members)if(Player* p=Resolve(bot,m.role.member.guid);!p || !p->IsAlive()
-            || scatter::Distance(Position(p),m.stage)>2 || p->IsNonMeleeSpellCasted(false))positioned=false;
-        if(!positioned && !s->armed)return true;
-        if(positioned && s->duties.misdirection.empty())s->armed=true;
-        auto md=s->duties.misdirection.find(bot->GetGUIDLow());
-        if(md!=s->duties.misdirection.end())
-        {
-            Player* tank=Resolve(bot,md->second);
-            if(tank && !bot->HasAura(34477))Cast(ai,34477,tank);
-            bool armed=true;
-            for(auto const& pair:s->duties.misdirection)
-                if(Player* h=Resolve(bot,pair.first);!h || !h->HasAura(34477)
-                    || h->getHostileRefManager().GetThreatRedirectionTarget()!=Resolve(bot,pair.second))armed=false;
-            s->armed=s->armed || armed;
-            if(s->armed)
-            {
-                uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","arcane shot")->Get();
-                Cast(ai,id,boss);
-            }
-        }
-        return !s->duties.misdirection.empty();
+        return SupportThreat(ai,*s,boss);
     }
 }

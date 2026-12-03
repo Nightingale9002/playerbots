@@ -24248,6 +24248,7 @@ namespace ai
 
     static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
+        if(gruul::OwnsMisdirection(bot))return false;
         if(maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))return false;
         Group* group = bot->GetGroup();
         if (bot->getClass() != CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()) return false;

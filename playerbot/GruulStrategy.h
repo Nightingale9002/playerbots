@@ -13,6 +13,7 @@ namespace ai::gruul
     void NativeSpellLaunched(Unit*,SpellEntry const*,Unit*);
     bool Tick(PlayerbotAI*);
     bool OwnsPosition(Player*);
+    bool OwnsMisdirection(Player*);
     bool ThreatHold(Player*,Unit*,bool&,bool* control=nullptr);
     bool TankThreat(Player*,Unit*,unsigned,float&);
     bool AllowsTaunt(Player*,Unit*);
