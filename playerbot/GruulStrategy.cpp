@@ -39,6 +39,8 @@ namespace ai::gruul
             uint32 skill=0;
             uint32 carryAt=0,carryLogAt=0;
             bool scatterMove=false;
+            Point proposalPoint;
+            bool proposalMade=false,proposalValid=false;
         };
         struct Circle {Point point;float radius;};
         struct State
@@ -286,12 +288,13 @@ namespace ai::gruul
             Hazards(ai,s);
             Player* scope=ai->GetBot();Player* main=Main(scope,s);Player* off=Off(scope,s,main);
             std::array<Player*,25> players{};std::array<Goal,25> skillGoals{},pending{};scatter::Plan plan;
+            std::array<Member*,25> members{};
             std::array<float,25> seconds{};
             for(auto& member:s.members)
             {
                 Player* p=Resolve(scope,member.role.member.guid);
                 if(!p || !p->IsAlive()){member.goal.valid=false;continue;}
-                unsigned i=plan.count++;players[i]=p;
+                unsigned i=plan.count++;players[i]=p;members[i]=&member;
                 auto& actor=plan.actors[i];actor.point=Position(p);actor.health=float(p->GetHealth());actor.reach=p->GetCombatReach();
                 actor.movable=!member.role.human && !Controlled(p);
                 // All living players may acquire Stoned before the cast. A missing
@@ -342,7 +345,43 @@ namespace ai::gruul
                     plan.base[i][j]=Unit::CalcArmorReducedDamage(players[i],players[j],damage);
                 }
                 plan.Snapshot();
-                plan.Improve([&](unsigned i){
+                // Every newly landed/movable actor gets one joint proposal in
+                // this Shatter phase. Existing native goals remain reservations;
+                // airborne or human players are fixed constraints, never orders.
+                scatter::Plan fresh=plan;bool propose=false;
+                for(unsigned i=0;i<plan.count;++i)
+                {
+                    fresh.actors[i].movable=plan.actors[i].movable && plan.actors[i].distance>0.1f
+                        && !members[i]->proposalMade;
+                    propose|=fresh.actors[i].movable;
+                }
+                if(propose)
+                {
+                    auto joint=fresh.Propose();s.geometry+=joint.pairs;
+                    for(unsigned i=0;i<plan.count;++i)if(fresh.actors[i].movable)
+                    {
+                        members[i]->proposalMade=true;members[i]->proposalValid=joint.moved[i];
+                        members[i]->proposalPoint=joint.actors[i].point;
+                    }
+                }
+                std::array<unsigned,4> batchIds{};std::array<Point,4> batchGoals{};
+                unsigned batchSize=0,tried=0;
+                ProbeFrame();
+                for(unsigned offset=0;offset<plan.count && tried<4 && pathCount<4;++offset)
+                {
+                    unsigned i=(s.cursor+offset)%plan.count;
+                    if(!plan.actors[i].movable || plan.actors[i].distance<=0.1f)continue;
+                    ++tried;
+                    if(!members[i]->proposalValid)continue;
+                    members[i]->proposalValid=false;
+                    Point goal=members[i]->proposalPoint;Goal next;
+                    if(!Route(players[i],goal,s,plan.actors[i].distance,next,true))continue;
+                    batchIds[batchSize]=i;batchGoals[batchSize++]=goal;pending[i]=std::move(next);
+                }
+                // Only validated actual endpoints enter the subset search.
+                // The chosen <=4 members can start now; no wait for all 25.
+                plan.CommitBatch(batchIds,batchGoals,batchSize);
+                if(s.paths-pathsBefore<4 && pathCount<4)plan.Improve([&](unsigned i){
                     std::array<Point,6> points{};Point p=plan.actors[i].point;
                     float distance=plan.actors[i].distance;
                     float a=std::atan2(p.y-s.center.y,p.x-s.center.x)+float(i)*2.39996323f;
@@ -403,7 +442,8 @@ namespace ai::gruul
             if(spell->Id==33525)
             {
                 s.scatter=true;s.resolved=false;s.phaseAt=WorldTimer::getMSTime();s.updated=0;
-                for(auto& member:s.members){member.goal.valid=false;member.stack=99;}
+                for(auto& member:s.members)
+                {member.goal.valid=false;member.stack=99;member.proposalMade=member.proposalValid=false;}
             }
             else s.resolved=true;
             sLog.outString("[GRUUL-PHASE] inst=%u raid=%u spell=%u scatter=%u",caster->GetInstanceId(),std::get<1>(item.first),spell->Id,unsigned(s.scatter));

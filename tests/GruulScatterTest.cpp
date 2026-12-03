@@ -68,5 +68,40 @@ int main(){
  fair.Improve([](unsigned i){float a=i*2.39996323f;std::array<Point,6> p{};for(unsigned k=0;k<6;++k)p[k]={20*std::cos(a+k*1.04719755f),20*std::sin(a+k*1.04719755f),0};return p;},[](unsigned,Point&){return true;});
  assert(Better(fair.Risk(fair.damage),fairBefore));auto rebuilt=fair;rebuilt.Snapshot();
  for(unsigned i=0;i<25;++i)assert(std::fabs(fair.damage[i]-rebuilt.damage[i])<.2f);
- std::cout<<"PASS scatter: summed hits, survival ordering, humans, alternate native paths, cached edges, projected endpoint, skill beyond walk budget, bounded geometry, all four slow stages\n";
+ // Joint expansion escapes single-actor local minima within each walk budget.
+ Plan joint;joint.count=25;
+ for(unsigned i=0;i<25;++i){auto& a=joint.actors[i];a.point={float(int(i%5)-2)*12,float(int(i/5)-2)*12,0};a.health=9000;a.distance=14;a.movable=true;for(unsigned j=0;j<25;++j)joint.base[i][j]=6500;}
+ joint.Snapshot();auto proposal=joint.Propose();assert(joint.Risk(joint.damage).deaths>0);assert(proposal.Risk(proposal.damage).deaths==0);
+ auto proposalExact=proposal;proposalExact.Snapshot();
+ for(unsigned i=0;i<25;++i)assert(std::fabs(proposal.damage[i]-proposalExact.damage[i])<.2f);
+ assert(proposal.pairs<=3*300+2*25*13*24);assert(proposal.candidates<=3*25+2*25*13);
+ for(unsigned i=0;i<25;++i)assert(Distance(joint.actors[i].point,proposal.actors[i].point)<=14.001f);
+ auto locked=joint;locked.actors[0].movable=false;locked.actors[1].distance=0;locked.Snapshot();auto lockedProposal=locked.Propose();
+ assert(!lockedProposal.moved[0] && !lockedProposal.moved[1]);assert(Distance(lockedProposal.actors[0].point,locked.actors[0].point)==0);
+ assert(Distance(lockedProposal.actors[1].point,locked.actors[1].point)==0);
+ // Only admitted endpoints are supplied. Other actors remain at actual points.
+ std::array<unsigned,4> ids{{0,1,2,3}};std::array<Point,4> ends{};
+ for(unsigned k=0;k<4;++k)ends[k]=proposal.actors[ids[k]].point;
+ auto batch=joint;assert(batch.CommitBatch(ids,ends,4));auto batchExact=batch;batchExact.Snapshot();
+ for(unsigned i=0;i<25;++i){assert(std::fabs(batch.damage[i]-batchExact.damage[i])<.1f);if(i>=4)assert(Distance(batch.actors[i].point,joint.actors[i].point)==0);}
+ assert(batch.accepted<=4 && batch.candidates<=15 && batch.pairs<=300+15*24+300);
+ auto unchanged=joint;std::array<Point,4> clippedEnds{};for(unsigned k=0;k<4;++k)clippedEnds[k]=joint.actors[k].point;
+ assert(!unchanged.CommitBatch(ids,clippedEnds,4));assert(!unchanged.CommitBatch(ids,ends,0));assert(!unchanged.CommitBatch(ids,ends,5));
+ ids[1]=ids[0];assert(!unchanged.CommitBatch(ids,ends,4));ids[1]=1;ids[0]=25;assert(!unchanged.CommitBatch(ids,ends,4));
+ ids[0]=0;unchanged.actors[0].movable=false;assert(!unchanged.CommitBatch(ids,ends,4));
+ // Cooperative moves can outperform either isolated move.
+ Plan cooperative;cooperative.count=3;
+ cooperative.actors[0].point={0,0,0};cooperative.actors[1].point={10,0,0};cooperative.actors[2].point={-5,0,0};
+ for(unsigned i=0;i<3;++i){cooperative.actors[i].health=5000;cooperative.actors[i].distance=20;cooperative.actors[i].movable=i<2;}
+ for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)cooperative.base[i][j]=9000;cooperative.Snapshot();
+ std::array<unsigned,4> pairIds{{0,1,0,0}};std::array<Point,4> pairEnds{{{15,0,0},{30,0,0}}};
+ auto single=cooperative;single.CommitBatch(pairIds,pairEnds,1);
+ auto other=cooperative;std::array<unsigned,4> otherIds{{1}};std::array<Point,4> otherEnds{{pairEnds[1]}};other.CommitBatch(otherIds,otherEnds,1);
+ assert(cooperative.CommitBatch(pairIds,pairEnds,2));assert(Better(cooperative.Risk(cooperative.damage),single.Risk(single.damage)));
+ assert(Better(cooperative.Risk(cooperative.damage),other.Risk(other.damage)));
+ // Local refinement cannot overwrite native goals already accepted this batch.
+ auto preserved=batch;std::array<bool,25> wasMoved=batch.moved;
+ preserved.Improve([&](unsigned i){assert(!wasMoved[i]);return std::array<Point,6>{};},[](unsigned,Point&){return false;});
+ for(unsigned i=0;i<25;++i)if(wasMoved[i])assert(Distance(batch.actors[i].point,preserved.actors[i].point)==0);
+ std::cout<<"PASS scatter: summed hits, survival ordering, humans, native paths, cached edges, projected endpoint, skill, slow stages, joint proposals, batch subsets and bounded work\n";
 }

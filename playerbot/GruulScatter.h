@@ -83,6 +83,52 @@ namespace ai::gruul::scatter
                 damage[i]+=(edges[j][i]=Edge(j,i,d));
             }
         }
+        void Relocate(unsigned i,Point point)
+        {
+            float incoming=0;
+            for(unsigned j=0;j<count;++j)if(i!=j)
+            {
+                float d=Distance(point,actors[j].point);++pairs;
+                float outgoing=Edge(i,j,d),in=Edge(j,i,d);
+                damage[j]+=outgoing-edges[i][j];incoming+=in;
+                edges[i][j]=outgoing;edges[j][i]=in;
+            }
+            actors[i].point=point;damage[i]=incoming;
+        }
+        // Only native-admitted endpoints enter this batch. Enumerate all <=16
+        // subsets using Gray order (one actor changes per step), then recompute
+        // the selected subset exactly before publication. Unchecked targets
+        // elsewhere in the joint proposal never contribute to this risk score.
+        bool CommitBatch(std::array<unsigned,4> const& ids,std::array<Point,4> const& goals,unsigned size)
+        {
+            if(!size || size>4)return false;
+            for(unsigned k=0;k<size;++k)
+            {
+                if(ids[k]>=count || !actors[ids[k]].movable)return false;
+                for(unsigned j=0;j<k;++j)if(ids[k]==ids[j])return false;
+            }
+            Plan trial=*this;trial.pairs=0;
+            Score best=Risk(damage);unsigned chosen=0,previous=0;
+            for(unsigned n=1;n<(1u<<size);++n)
+            {
+                unsigned mask=n^(n>>1),delta=mask^previous,k=0;
+                while(!(delta&(1u<<k)))++k;
+                trial.Relocate(ids[k],mask&(1u<<k)?goals[k]:actors[ids[k]].point);
+                Score score=trial.Risk(trial.damage);++candidates;
+                if(Better(score,best)){chosen=mask;best=score;}
+                previous=mask;
+            }
+            pairs+=trial.pairs;
+            if(!chosen)return false;
+            trial=*this;trial.pairs=0;
+            for(unsigned k=0;k<size;++k)if(chosen&(1u<<k))trial.actors[ids[k]].point=goals[k];
+            trial.Snapshot();pairs+=trial.pairs;
+            if(!Better(trial.Risk(trial.damage),Risk(damage)))return false;
+            for(unsigned k=0;k<size;++k)if(chosen&(1u<<k))
+            {actors[ids[k]].point=goals[k];moved[ids[k]]=true;++accepted;}
+            damage=trial.damage;edges=trial.edges;
+            return true;
+        }
         // Four movable actors in a rotating window, six candidates each. A
         // blocked actor cannot starve the rest of the raid. Validate first
         // choices across the window before retrying alternate directions.
@@ -119,7 +165,7 @@ namespace ai::gruul::scatter
             for(unsigned offset=0;offset<count && jobs<work.size();++offset)
             {
                 unsigned const pick=(begin+offset)%count;
-                if(!actors[pick].movable || (actors[pick].distance<=0.1f && !actors[pick].skill))continue;
+                if(moved[pick] || !actors[pick].movable || (actors[pick].distance<=0.1f && !actors[pick].skill))continue;
                 auto& job=work[jobs++];job.pick=pick;
                 auto const options=make(pick);
                 Score const current=Risk(damage);
@@ -152,6 +198,91 @@ namespace ai::gruul::scatter
             for(unsigned round=1;round<6 && probes<4;++round)
                 for(unsigned turn=0;turn<jobs && probes<4;++turn)
                     tryNext(work[turn]);
+        }
+        // Build a joint destination proposal before admitting any native path.
+        // Global expansion seeds can cross coordinate descent's local minima;
+        // bounded refinement then reduces deaths first and total damage second.
+        // Proposals are unchecked: only native-admitted actual endpoints may
+        // enter CommitBatch, which compares again before publishing a subset.
+        Plan Propose() const
+        {
+            Plan best=*this;
+            best.pairs=best.candidates=best.accepted=0;best.moved.fill(false);
+            if(!HasWork() || Risk(damage).total<=0.1f)return best;
+            unsigned workPairs=0,workCandidates=0;
+            Point center{};
+            for(unsigned i=0;i<count;++i)
+            {center.x+=actors[i].point.x;center.y+=actors[i].point.y;center.z+=actors[i].point.z;}
+            center.x/=count;center.y/=count;center.z/=count;
+            for(unsigned seed=0;seed<3;++seed)
+            {
+                Plan trial=*this;
+                for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].distance>0.1f)
+                {
+                    Point const p=actors[i].point;
+                    float dx=p.x-center.x,dy=p.y-center.y,d=std::hypot(dx,dy);
+                    if(d<0.01f){float a=i*2.39996323f;dx=std::cos(a);dy=std::sin(a);d=1;}
+                    float step=seed==0?d*0.5f:seed==1?d:actors[i].distance;
+                    step=std::min(step,actors[i].distance);
+                    trial.actors[i].point={p.x+dx*step/d,p.y+dy*step/d,p.z};++workCandidates;
+                }
+                trial.Snapshot();workPairs+=trial.pairs;
+                if(Better(trial.Risk(trial.damage),best.Risk(best.damage)))best=trial;
+            }
+            for(unsigned sweep=0;sweep<2;++sweep)
+            {
+                bool changed=false;
+                for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].distance>0.1f)
+                {
+                    Point const origin=actors[i].point,p=best.actors[i].point;
+                    float fx=0,fy=0;
+                    for(unsigned j=0;j<count;++j)if(i!=j)
+                    {
+                        float dx=p.x-best.actors[j].point.x,dy=p.y-best.actors[j].point.y;
+                        float scale=(best.edges[i][j]+best.edges[j][i])/(dx*dx+dy*dy+1);
+                        fx+=dx*scale;fy+=dy*scale;
+                    }
+                    float angle=std::hypot(fx,fy)>0.01f?std::atan2(fy,fx)
+                        :std::atan2(origin.y-center.y,origin.x-center.x)+i*2.39996323f;
+                    Point chosen=p;auto chosenValues=best.damage;
+                    std::array<float,Limit> chosenOut{},chosenIn{};
+                    Score score=best.Risk(best.damage);
+                    for(unsigned option=0;option<13;++option)
+                    {
+                        Point candidate=origin;
+                        if(option)
+                        {
+                            float a=angle+((option-1)%6)*1.0471975512f;
+                            float distance=actors[i].distance*(option<=6?1.0f:0.5f);
+                            candidate={origin.x+distance*std::cos(a),origin.y+distance*std::sin(a),origin.z};
+                        }
+                        ++workCandidates;
+                        if(Distance(candidate,p)<0.01f)continue;
+                        auto values=best.damage;values[i]=0;
+                        std::array<float,Limit> out{},in{};
+                        for(unsigned j=0;j<count;++j)if(i!=j)
+                        {
+                            float d=Distance(candidate,best.actors[j].point);++workPairs;
+                            out[j]=best.Edge(i,j,d);in[j]=best.Edge(j,i,d);
+                            values[j]+=out[j]-best.edges[i][j];values[i]+=in[j];
+                        }
+                        Score next=best.Risk(values);
+                        if(Better(next,score)){score=next;chosen=candidate;chosenValues=values;chosenOut=out;chosenIn=in;}
+                    }
+                    if(Distance(chosen,p)>0.01f)
+                    {
+                        changed=true;best.actors[i].point=chosen;best.damage=chosenValues;
+                        for(unsigned j=0;j<count;++j)if(i!=j)
+                        {best.edges[i][j]=chosenOut[j];best.edges[j][i]=chosenIn[j];}
+                    }
+                }
+                if(!changed || best.Risk(best.damage).deaths==0)break;
+            }
+            best.accepted=0;
+            for(unsigned i=0;i<count;++i)
+            {best.moved[i]=actors[i].movable && Distance(actors[i].point,best.actors[i].point)>0.1f;best.accepted+=best.moved[i];}
+            best.pairs=workPairs;best.candidates=workCandidates;
+            return best;
         }
     };
 }
