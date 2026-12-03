@@ -45,6 +45,10 @@ struct Pending
     uint8 presetSize;
     uint32 memberCount;
     uint8 fillSize = 0;
+    uint8 attempts = 1;
+    bool retrying = false;
+    Clock::time_point retryAt{};
+    std::vector<uint32> attemptedBots{};
 };
 RecruitmentState state;
 std::map<uint32, Pending> pending;
@@ -70,11 +74,12 @@ bool PartyReady(Player* master)
     Group* group = master->GetGroup();
     return !group || (!group->IsBattleGroup() && group->IsLeader(master->GetObjectGuid()));
 }
-Player* CurrentMaster(Pending const& p)
+Player* CurrentMaster(Pending const& p, bool checkDeadline = true)
 {
     Player* master = sObjectMgr.GetPlayer(Guid(p.request->master));
     if (!PartyReady(master) || master->GetSession() != p.session ||
-        master->GetSession()->GetAccountId() != p.request->account || Clock::now() >= p.deadline) return nullptr;
+        master->GetSession()->GetAccountId() != p.request->account ||
+        (checkDeadline && Clock::now() >= p.deadline)) return nullptr;
     Group* group = master->GetGroup();
     if ((group ? group->GetId() : 0) != p.request->group) return nullptr;
     if (group && group->IsFull()) return nullptr;
@@ -94,7 +99,28 @@ void Drop(uint32 masterGuid, std::string const& reason)
     state.Release(request);
     pending.erase(it);
 }
-std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize, uint8 fillSize = 0)
+bool RetryRecruitment(uint32 masterGuid, std::string const& reason)
+{
+    auto it = pending.find(masterGuid);
+    if (it == pending.end()) return false;
+    Pending& task = it->second;
+    Player* master = CurrentMaster(task, false);
+    if (!master || !sPlayerbotAIConfig.enabled)
+    { Drop(masterGuid, "招募已停止：玩家或队伍状态已变化。"); return false; }
+    if (task.attempts >= 4)
+    { Drop(masterGuid, "招募已停止：" + reason + "；已尝试4个候选，请检查后重新发令。"); return false; }
+    if (!task.retrying)
+    {
+        task.retrying = true;
+        task.retryAt = Clock::now() + std::chrono::seconds(3);
+        sRandomPlayerbotMgr.CancelPlayerBotLogin(task.request->bot, task.request->owner);
+        Tell(master, "招募暂未完成：" + reason + "；3秒后自动换候选重试（第" +
+            std::to_string(task.attempts + 1) + "/4次），旧登录请求未回收时先等待。可用 .添加 取消 停止。");
+    }
+    return true;
+}
+std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize, uint8 fillSize = 0,
+    Pending const* retry = nullptr)
 {
     // Ensure logout/destruction cancels this player's request even when autologin is disabled.
     if (!master->GetPlayerbotMgr()) master->CreatePlayerbotMgr();
@@ -127,6 +153,7 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
     {
         Field* fields = result->Fetch(); uint32 guid = fields[0].GetUInt32();
         if (Player::TeamForRace(fields[1].GetUInt8()) != master->GetTeam() || state.ForBot(guid) ||
+            (retry && std::find(retry->attemptedBots.begin(), retry->attemptedBots.end(), guid) != retry->attemptedBots.end()) ||
             simscenario::IsBotReserved(guid) ||
             sObjectMgr.GetPlayer(Guid(guid), false) || sRandomPlayerbotMgr.HasPendingBotLogin(guid) || sRandomPlayerbotMgr.GetPlayerBot(guid)) continue;
         uint32 const level = fields[2].GetUInt32();
@@ -194,9 +221,17 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
     Group* group = master->GetGroup();
     pending.emplace(master->GetGUIDLow(), Pending{request, master->GetSession(), spec->key,
         Clock::now() + std::chrono::seconds(90), presetSize, group ? group->GetMembersCount() : 1, fillSize});
+    Pending& task = pending.at(master->GetGUIDLow());
+    if (retry)
+    {
+        task.attempts = retry->attempts + 1;
+        task.attemptedBots = retry->attemptedBots;
+    }
+    task.attemptedBots.push_back(guid);
     sRandomPlayerbotMgr.AddPlayerBot(guid, master->GetSession()->GetAccountId(), request->owner);
     if (!sRandomPlayerbotMgr.HasPendingBotLogin(guid))
-    { Drop(master->GetGUIDLow(), ""); return "登录请求未能提交，请稍后重试。"; }
+        return RetryRecruitment(master->GetGUIDLow(), "登录请求未能提交") ?
+            "已安排自动重试。" : "登录请求未能提交，招募已停止。";
     return std::string("已随机选中离线机器人，正在上线并准备") + spec->name + "；准备完成后加入你的队伍。";
 }
 
@@ -568,7 +603,9 @@ std::string RecruitBot(Player* master, std::string const& argument)
         return request == pending.end() ? "当前没有等待中的招募。" :
             (request->second.fillSize ? "补位" + std::to_string(request->second.fillSize) + " 正在准备：" :
                 (request->second.presetSize ? std::to_string(request->second.presetSize) + "p 正在准备：" :
-                "正在等待机器人上线并完整准备专精：")) + request->second.spec + "。";
+                "正在等待机器人上线并完整准备专精：")) + request->second.spec +
+                "（第" + std::to_string(request->second.attempts) + "/4次）" +
+                (request->second.retrying ? "；已安排重试，等待间隔或旧登录请求回收。" : "。");
     if (arg == "取消")
     {
         if (request == pending.end()) return "当前没有等待中的招募。";
@@ -604,7 +641,7 @@ int FinishBotRecruitment(Player* bot)
     // different group it may have been handed to.
     Group* offered = nullptr;
     uint32 offeredId = 0;
-    auto fail = [&](std::string const& message)
+    auto fail = [&](std::string const& message, bool retry = false)
     {
         if (offered)
         {
@@ -616,26 +653,27 @@ int FinishBotRecruitment(Player* bot)
             if (current && (current == offered || (offeredId && current->GetId() == offeredId)))
                 current->RemoveMember(bot->GetObjectGuid(), 0);
         }
-        Drop(request->master, "招募失败：" + message);
+        if (retry) RetryRecruitment(request->master, message);
+        else Drop(request->master, "招募失败：" + message);
         return -1;
     };
     if (!bot->GetSession() || !master || !spec || !bot->GetPlayerbotAI() || !Ready(bot) || bot->getClass() != spec->classId ||
         bot->GetGroup() || bot->GetGroupInvite() ||
         bot->GetTeam() != master->GetTeam() || ((task.presetSize || task.fillSize) && bot->GetLevel() != master->GetLevel()) ||
         !sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()) ||
-        bot->GetSession()->GetAccountId() == master->GetSession()->GetAccountId()) return fail("玩家、队伍或候选状态已变化。");
+        bot->GetSession()->GetAccountId() == master->GetSession()->GetAccountId()) return fail("玩家、队伍或候选状态已变化。", true);
     // Re-check quarantine on the selected bot only: a restore failure writes it on the world
     // thread, so the in-memory cache is authoritative even before the async DB write lands.
-    if (sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")) return fail("候选已在隔离池，需管理员恢复后才能招募。");
-    if (simscenario::IsBotReserved(bot->GetGUIDLow())) return fail("候选已被仿真场景占用。");
-    if (!ApplyBotSpecialization(bot, *spec, error)) return fail(error);
+    if (sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")) return fail("候选已在隔离池，需管理员恢复后才能招募。", true);
+    if (simscenario::IsBotReserved(bot->GetGUIDLow())) return fail("候选已被仿真场景占用。", true);
+    if (!ApplyBotSpecialization(bot, *spec, error)) return fail(error, true);
     master = CurrentMaster(task);
     if (!master) return fail("准备期间队伍或玩家状态发生变化。");
     if (!bot->GetPlayerbotAI()->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, master)) return fail("该机器人未通过正常队伍邀请条件。");
     WorldPacket invite; invite << bot->GetName() << uint32(0);
     master->GetSession()->HandleGroupInviteOpcode(invite);
     offered = bot->GetGroupInvite();
-    if (!offered || offered->GetLeaderGuid() != master->GetObjectGuid() || offered->IsFull()) return fail("核心拒绝邀请或队伍已满。");
+    if (!offered || offered->GetLeaderGuid() != master->GetObjectGuid() || offered->IsFull()) return fail("核心拒绝邀请或队伍已满。", true);
     offeredId = offered->GetId();
     // The normal action also resets strategies and runs update gear. Use its exact
     // security gate and core accept opcode, but preserve the fully verified profile.
@@ -645,7 +683,7 @@ int FinishBotRecruitment(Player* bot)
     // assigns the real group id. Re-read the id from the very group this request invited into,
     // only after the bot is confirmed to be in it, so cleanup can never target another group.
     if (bot->GetGroup() && bot->GetGroup() == offered) offeredId = bot->GetGroup()->GetId();
-    if (!bot->GetGroup() || bot->GetGroup()->GetId() != offeredId || bot->GetGroup() != master->GetGroup()) return fail("核心接纳后未确认同队。");
+    if (!bot->GetGroup() || bot->GetGroup()->GetId() != offeredId || bot->GetGroup() != master->GetGroup()) return fail("核心接纳后未确认同队。", true);
     offered = nullptr;
     bot->GetPlayerbotAI()->InitializeGroupBehavior(master);
     bot->GetPlayerbotAI()->DoSpecificAction("reset raids", Event("recruitment", "", master), true);
@@ -679,10 +717,33 @@ std::string RespecializeGroupBot(Player* master, std::string const& argument)
 
 void UpdateBotRecruitment()
 {
-    std::vector<uint32> expired;
+    std::vector<uint32> masters;
     for (auto const& item : pending)
-        if (!CurrentMaster(item.second) || !sRandomPlayerbotMgr.HasPendingBotLogin(item.second.request->bot)) expired.push_back(item.first);
-    for (uint32 master : expired) Drop(master, "招募已取消或超时：玩家、队伍或登录请求状态已变化。");
+        masters.push_back(item.first);
+    for (uint32 guid : masters)
+    {
+        auto it = pending.find(guid);
+        if (it == pending.end()) continue;
+        Pending const& task = it->second;
+        Player* master = CurrentMaster(task, false);
+        if (!master || !sPlayerbotAIConfig.enabled)
+        { Drop(guid, "招募已停止：玩家或队伍状态已变化。"); continue; }
+        if (task.retrying)
+        {
+            // A cancelled holder keeps its SQL reservation until its callback completes.
+            // Never stack a replacement login behind a slow, still-outstanding query.
+            if (Clock::now() < task.retryAt || sRandomPlayerbotMgr.HasPendingBotLogin(task.request->bot)) continue;
+            Pending retry = task;
+            auto spec = FindBotSpecialization(task.spec);
+            Drop(guid, "");
+            Tell(master, spec ? StartRecruitment(master, spec, retry.presetSize, retry.fillSize, &retry) :
+                "招募已停止：未知专精。");
+        }
+        else if (Clock::now() >= task.deadline)
+            RetryRecruitment(guid, "机器人上线等待超过90秒");
+        else if (!sRandomPlayerbotMgr.HasPendingBotLogin(task.request->bot))
+            RetryRecruitment(guid, "机器人登录未完成");
+    }
 
     // This runs on the world thread, before the random bot holder traverses its sessions.
     for (auto it = recruitedGroups.begin(); it != recruitedGroups.end();)

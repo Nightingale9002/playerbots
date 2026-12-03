@@ -54,6 +54,42 @@ static bool prepareAllowed = true, convertAllowed = true, permissionAllowed = tr
 static bool changeGroupDuringPrepare = false, fillDuringInvite = false;
 static uint32 prepareCount = 0, loadedCount = 0, successCount = 0;
 static uint32 nextBot = 100, nextGroup = 1;
+static bool submitAllowed = true;
+static std::vector<uint32> candidateIds;
+constexpr uint32 DEFAULT_MAX_LEVEL = 70, ITEM_CLASS_ARMOR = 4;
+constexpr uint32 ITEM_QUALITY_NORMAL = 1, ITEM_QUALITY_EPIC = 4, EQUIPMENT_SLOT_CHEST = 4;
+struct ItemPrototype { uint32 Class = 4, RequiredLevel = 1, Duration = 0; };
+struct RandomItems
+{
+    uint32 GetSpecId(uint8, char const*) const { return 1; }
+    bool CanEquipArmor(uint8, uint32, uint32, ItemPrototype const*) const { return true; }
+    int GetStatWeight(uint32, uint32) const { return 1; }
+    std::vector<uint32> Query(uint32, uint8, uint32, uint32, uint32) const { return {}; }
+} sRandomItemMgr;
+uint32 urand(uint32 first, uint32) { return first; }
+struct Field
+{
+    uint32 value;
+    uint32 GetUInt32() const { return value; }
+    uint8 GetUInt8() const { return uint8(value); }
+};
+struct QueryResult
+{
+    std::vector<std::array<Field, 3>> rows;
+    std::size_t row = 0;
+    Field* Fetch() { return rows.at(row).data(); }
+    bool NextRow() { return ++row < rows.size(); }
+};
+struct Database
+{
+    std::unique_ptr<QueryResult> PQuery(char const*, uint32, char const*, char const*)
+    {
+        auto result = std::make_unique<QueryResult>();
+        auto ids = candidateIds.empty() ? std::vector<uint32>{nextBot++} : candidateIds;
+        for (uint32 id : ids) result->rows.push_back({Field{id}, Field{1}, Field{70}});
+        return result;
+    }
+} CharacterDatabase;
 struct Security
 {
     bool CheckLevelFor(PlayerbotSecurityLevel, bool, Player*) { return permissionAllowed; }
@@ -98,6 +134,9 @@ struct Player
     Player(uint32 id, bool real = false, uint32 account = 1000)
         : guid(id), human(real), name("P" + std::to_string(id)), session{this, account}
     { world[id] = this; }
+    static uint32 TeamForRace(uint8 race) { return race == 1 ? 0 : 1; }
+    bool GetPlayerbotMgr() const { return manager; }
+    void CreatePlayerbotMgr() { manager = true; }
     ObjectGuid GetObjectGuid() const { return ObjectGuid(HIGHGUID_PLAYER, guid); }
     uint32 GetGUIDLow() const { return guid; }
     uint32 GetLevel() const { return level; }
@@ -190,6 +229,7 @@ struct Group
 };
 struct ObjectManager
 {
+    ItemPrototype const* GetItemPrototype(uint32) const { return nullptr; }
     Player* GetPlayer(ObjectGuid guid, bool inWorld = true)
     {
         auto found = world.find(guid.value);
@@ -199,6 +239,7 @@ struct ObjectManager
 struct Config
 {
     bool enabled = true;
+    std::vector<uint32> randomBotAccounts{1000};
     bool IsInRandomAccountList(uint32 account) const { return account == 1000; }
 } sPlayerbotAIConfig;
 struct PlayerbotHolder
@@ -276,6 +317,7 @@ struct RandomManager
     Player* GetPlayerBot(uint32 guid) const
     { auto found = bots.find(guid); return found == bots.end() ? nullptr : found->second; }
     uint32 GetValue(Player* player, char const*) const { return quarantine.count(player->guid); }
+    uint32 GetValue(uint32 guid, char const*) const { return quarantine.count(guid); }
     void LogoutPlayerBot(uint32 guid) { bots.erase(guid); world.erase(guid); }
     void AddPlayerBot(uint32 guid, uint32, uint64 owner);
     int FireOne();
@@ -288,20 +330,8 @@ namespace
 {
 // INSERT_GLOBALS
 // INSERT_HELPERS
-// Candidate selection/database work is deliberately outside this fixture.
-std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint8 presetSize, uint8 fillSize = 0)
-{
-    assert(master && spec);
-    auto request = state.Begin(master->guid, nextBot++, master->session.account,
-                               master->group ? master->group->id : 0);
-    assert(request);
-    pending.emplace(master->guid, Pending{request, master->GetSession(), spec->key,
-        Clock::now() + std::chrono::seconds(90), presetSize,
-        master->group ? master->group->GetMembersCount() : 1, fillSize});
-    started.push_back({spec->key, presetSize, fillSize});
-    sRandomPlayerbotMgr.AddPlayerBot(request->bot, request->account, request->owner);
-    return "fixture login queued";
-}
+// SQL result rows and item cache are doubles; candidate filtering and retry history are production code.
+// INSERT_START
 // INSERT_RAID
 }
 // INSERT_PUBLIC
@@ -387,6 +417,8 @@ void RandomManager::AddPlayerBot(uint32 guid, uint32, uint64 owner)
     auto request = playerbot::state.ForBot(guid);
     assert(request);
     auto const& task = playerbot::pending.at(request->master);
+    started.push_back({task.spec, task.presetSize, task.fillSize});
+    if (!submitAllowed) return;
     auto login = logins.Begin(guid, owner);
     assert(login);
     callbacks.push_back({login, task.spec, world.at(request->master)->level});
@@ -431,7 +463,13 @@ static void Reset()
     changeGroupDuringPrepare = fillDuringInvite = false;
     prepareCount = loadedCount = successCount = 0;
     nextBot = 100; nextGroup = 1;
+    submitAllowed = true; candidateIds.clear();
     sPlayerbotAIConfig.enabled = true;
+}
+static void RetryNow()
+{
+    playerbot::pending.at(1).retryAt = playerbot::Clock::now() - std::chrono::seconds(1);
+    playerbot::UpdateBotRecruitment();
 }
 static void Drain()
 {
@@ -914,12 +952,96 @@ int main()
         assert(playerbot::pending.empty() && sRandomPlayerbotMgr.callbacks.empty());
         playerbot::RecruitBot(master, "25p"); Drain(); CheckRoster(master, expected25);
     });
-    Case("update expiration cancels before late login allocation", []
+    Case("timeout fences late login and waits for its SQL before replacing candidate", []
     {
         auto* master = Master(); playerbot::RecruitBot(master, "25p");
         playerbot::pending.at(1).deadline = playerbot::Clock::now() - std::chrono::seconds(1);
         playerbot::UpdateBotRecruitment();
-        assert(playerbot::pending.empty() && sRandomPlayerbotMgr.FireOne() == 0 && !loadedCount);
+        assert(playerbot::pending.at(1).retrying && started.size() == 1);
+        RetryNow(); RetryNow();
+        assert(started.size() == 1 && sRandomPlayerbotMgr.callbacks.size() == 1);
+        assert(sRandomPlayerbotMgr.FireOne() == 0 && !loadedCount);
+        RetryNow();
+        assert(playerbot::pending.at(1).attempts == 2 && started.size() == 2);
+        Drain(); CheckRoster(master, expected25);
+    });
+    Case("single recruitment retries a different candidate after backoff", []
+    {
+        auto* master = Master(); candidateIds = {100, 101};
+        playerbot::RecruitBot(master, "防战");
+        auto old = playerbot::state.ForMaster(1);
+        assert(old->bot == 100);
+        prepareAllowed = false;
+        assert(sRandomPlayerbotMgr.FireOne() < 0);
+        assert(playerbot::pending.at(1).retrying && started.size() == 1);
+        playerbot::UpdateBotRecruitment();
+        assert(started.size() == 1);
+        assert(playerbot::RecruitBot(master, "状态").find("重试") != std::string::npos);
+        assert(playerbot::RecruitBot(master, "防战").find("已有") != std::string::npos);
+        prepareAllowed = true; RetryNow();
+        auto fresh = playerbot::state.ForMaster(1);
+        assert(fresh->bot == 101 && fresh->owner != old->owner);
+        assert(playerbot::pending.at(1).attemptedBots == std::vector<uint32>({100, 101}));
+        assert(sRandomPlayerbotMgr.FireOne() == 1 && playerbot::pending.empty());
+        assert(master->group && master->group->GetMembersCount() == 2);
+    });
+    Case("four failed submissions terminate without unbounded retries", []
+    {
+        auto* master = Master(); submitAllowed = false;
+        playerbot::RecruitBot(master, "防战");
+        assert(playerbot::pending.at(1).retrying && started.size() == 1);
+        for (int i = 0; i < 3; ++i) RetryNow();
+        assert(playerbot::pending.empty() && started.size() == 4);
+        playerbot::UpdateBotRecruitment();
+        assert(started.size() == 4 && sRandomPlayerbotMgr.callbacks.empty());
+    });
+    Case("exhausted candidate pool reports failure and releases command", []
+    {
+        auto* master = Master(); candidateIds = {100};
+        playerbot::RecruitBot(master, "防战"); prepareAllowed = false;
+        assert(sRandomPlayerbotMgr.FireOne() < 0);
+        RetryNow();
+        assert(playerbot::pending.empty() && !playerbot::state.ForMaster(1));
+        assert(started.size() == 1 && messages.back().find("没有") != std::string::npos);
+    });
+    Case("login failure without a loaded player retries from world update", []
+    {
+        auto* master = Master(); playerbot::RecruitBot(master, "防战");
+        assert(sRandomPlayerbotMgr.logins.Complete(sRandomPlayerbotMgr.callbacks.front().request));
+        sRandomPlayerbotMgr.callbacks.clear();
+        playerbot::UpdateBotRecruitment();
+        assert(playerbot::pending.at(1).retrying);
+        RetryNow(); assert(sRandomPlayerbotMgr.FireOne() == 1 && playerbot::pending.empty());
+    });
+    Case("cancel during retry wait prevents new submissions", []
+    {
+        auto* master = Master(); playerbot::RecruitBot(master, "防战");
+        playerbot::pending.at(1).deadline = playerbot::Clock::now() - std::chrono::seconds(1);
+        playerbot::UpdateBotRecruitment();
+        assert(playerbot::pending.at(1).retrying);
+        playerbot::RecruitBot(master, "取消");
+        assert(sRandomPlayerbotMgr.FireOne() == 0);
+        playerbot::UpdateBotRecruitment();
+        assert(playerbot::pending.empty() && started.size() == 1 && !loadedCount);
+    });
+    Case("party change during retry wait stops automatically", []
+    {
+        auto* master = Master(); submitAllowed = false;
+        playerbot::RecruitBot(master, "防战"); master->combat = true;
+        RetryNow();
+        assert(playerbot::pending.empty() && started.size() == 1);
+    });
+    Case("fill continues after a failed middle candidate without replacing joined bots", []
+    {
+        auto* master = Master(); master->key = "bm"; master->cls = 3;
+        playerbot::HandleRaidFillCommand(master, "补位25");
+        for (int i = 0; i < 6; ++i) assert(sRandomPlayerbotMgr.FireOne() == 1);
+        auto joined = master->group->GetMemberSlots();
+        prepareAllowed = false; assert(sRandomPlayerbotMgr.FireOne() < 0);
+        assert(master->group->GetMembersCount() == 7 && playerbot::pending.at(1).fillSize == 25);
+        prepareAllowed = true; RetryNow(); Drain();
+        assert(master->group->GetMembersCount() == 25 && playerbot::pending.empty());
+        for (auto const& slot : joined) assert(world.at(slot.guid.value)->group == master->group);
     });
     Case("logout cancellation uses same fence", []
     {
@@ -947,7 +1069,7 @@ int main()
             assert(playerbot::pending.empty() && started.size() == 1);
         }
     });
-    Case("prepare, security, invite and accept failures stop async continuation", []
+    Case("candidate preparation invite and accept failures retry while security refusal stops", []
     {
         for (int failure = 0; failure < 4; ++failure)
         {
@@ -957,7 +1079,14 @@ int main()
             if (failure == 2) inviteAllowed = false;
             if (failure == 3) acceptAllowed = false;
             assert(sRandomPlayerbotMgr.FireOne() < 0 && !successCount && !master->group);
-            assert(playerbot::pending.empty() && started.size() == 1);
+            assert(started.size() == 1);
+            if (failure == 1) assert(playerbot::pending.empty());
+            else
+            {
+                assert(playerbot::pending.at(1).retrying);
+                prepareAllowed = inviteAllowed = acceptAllowed = true;
+                RetryNow(); Drain(); CheckRoster(master, expected25);
+            }
         }
     });
     Case("candidate quarantine or simulation reservation fails before preparation", []
@@ -969,7 +1098,8 @@ int main()
             if (failure == 0) sRandomPlayerbotMgr.quarantine.insert(bot);
             else simscenario::reserved.insert(bot);
             assert(sRandomPlayerbotMgr.FireOne() < 0 && !prepareCount && !successCount);
-            assert(playerbot::pending.empty());
+            assert(playerbot::pending.at(1).retrying);
+            RetryNow(); Drain(); CheckRoster(master, expected25);
         }
     });
     Case("post-prepare group mutation is rechecked", []

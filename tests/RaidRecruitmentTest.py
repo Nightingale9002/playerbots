@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute production raid recruitment and async continuation with explicit doubles.
 
-Run in local WSL. Candidate SQL, specialization transactions, native sessions and
+Run in local WSL. Candidate SQL results, specialization transactions, native sessions and
 the game world are doubles; roster matching, commands, cancellation, completion,
 and recruitment/login reservation identities execute production code.
 """
@@ -65,8 +65,9 @@ def main():
         'GLOBALS': source[source.index('using Clock ='):source.index('ObjectGuid Guid(')],
         'HELPERS': '\n'.join(take(source, marker) for marker in [
             'ObjectGuid Guid(', 'void Tell(', 'std::string Trim(', 'bool Ready(',
-            'bool PartyReady(', 'Player* CurrentMaster(', 'void Drop(',
+            'bool PartyReady(', 'Player* CurrentMaster(', 'void Drop(', 'bool RetryRecruitment(',
         ]),
+        'START': take(source, 'std::string StartRecruitment('),
         'RAID': '\n'.join(take(source, marker) + (';' if marker == 'struct FillMember' else '') for marker in [
             'template<std::size_t N>', 'std::string ContinuePreset(',
             'struct FillMember', 'FillMember DescribeFillMember(', 'bool FixedFillSeat(', 'bool FitsFillSeat(',
