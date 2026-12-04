@@ -258,15 +258,14 @@ void EnforceBotSpecializationStrategies(Player* bot)
     }
 }
 
-// Equipment role is separate from talents. Use the same deterministic council
-// assignment before combat so only Krosh's designated mage gets the stamina set.
+// Equipment role is separate from talents. The advertised ready-check duties
+// also select Krosh's stamina set; never rebuild the retired bot-only roster.
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
     ai::encountergroup::Plan ready;
-    if(spec.classId==CLASS_MAGE && bot->IsInWorld() && bot->GetMapId()==565
-        && ai::encountergroup::ReadyPlan(bot,ready) && ready.owners.count(19044))return spec.talentTab;
     if (spec.classId == CLASS_MAGE && bot->IsInWorld() && bot->GetMapId() == 565
-        && FixedBotGearPhase(bot) == 0 && bot->GetGroup())
+        && FixedBotGearPhase(bot) == 0 && bot->GetGroup()
+        && ai::encountergroup::ReadyPlan(bot,ready) && !ready.owners.count(19044))
     {
         bool kroshAlive = false;
         auto& objects = bot->GetMap()->GetObjectsStore();
@@ -278,21 +277,8 @@ static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
             { kroshAlive = true; break; }
         }
         if (!kroshAlive) return spec.talentTab;
-        auto const groups = ai::spread::EncounterGroups(565, 18831);
-        if (!groups.empty())
-        {
-            std::vector<ai::spread::GroupMember> roster;
-            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* p = ref->getSource();
-                if (p && p->IsInWorld() && p->IsInMap(bot) && p->GetPlayerbotAI()
-                    && !p->isRealPlayer() && !p->IsBeingTeleported())
-                    roster.push_back({p->GetGUIDLow(), p->getClass(), PlayerbotAI::IsHeal(p), PlayerbotAI::IsTank(p)});
-            }
-            auto const plan = ai::encountergroup::Build(groups, roster);
-            auto const owner = plan.owners.find(18832);
-            if (plan.valid && owner != plan.owners.end() && owner->second == bot->GetGUIDLow()) return 3;
-        }
+        auto const owner = ready.owners.find(18832);
+        if (owner != ready.owners.end() && owner->second == bot->GetGUIDLow()) return 3;
     }
     return spec.classId == CLASS_DRUID && spec.role == Tank ? 3 : spec.talentTab;
 }

@@ -14,8 +14,13 @@ struct Player {Map map;float GetPositionX(){return 0;}float GetPositionY(){retur
  unsigned GetInstanceId(){return 1;}unsigned GetGUIDLow(){return 1;}Map* GetMap(){return &map;}};
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
-struct Circle {Point point;float radius;};
-struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4,repairCandidates=0;bool scatter=true;std::vector<Circle> hazards;};
+namespace hazard {
+struct Hazard {float x,y,z,radius;};
+float Reach(Hazard const& h){return h.radius;}
+bool HazardBlocks(Player* bot,Hazard const& h,float x,float y,float z)
+{return std::hypot(x-h.x,y-h.y)<h.radius+bot->GetCombatReach();}
+}
+struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4,repairCandidates=0;bool scatter=true;std::vector<hazard::Hazard> hazards;};
 struct Goal {Point point;Movement::PointsArray path;bool valid=false;unsigned spell=0;bool repair=false;};
 void TraceMemberRoute(State&,Player*,char const*,char const*,Point const* =nullptr,float=-1.0f);
 unsigned pathCount=0;void ProbeFrame(){}
@@ -34,8 +39,8 @@ int main(){Player bot;State state;Goal goal;Point p;
  Reset();complete=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));
  Reset();calculated=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));
- Reset();p={20,0,0};state.hazards={{{16,0,0},3}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
- Reset();p={20,0,0};state.hazards={{{5,0,0},2}};Check(!Route(&bot,p,state,10,goal,true));state.hazards.clear();
+ Reset();p={20,0,0};state.hazards={{16,0,0,3}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
+ Reset();p={20,0,0};state.hazards={{5,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));state.hazards.clear();
  Reset();ground=10;nativePath.back()={10,0,10};p={10,0,0};Check(Route(&bot,p,state,30,goal,true));Check(std::fabs(p.z-10)<.001f);
  Reset();ground=10;p={10,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();nativePath.back()={40,0,0};p={20,0,0};Check(!Route(&bot,p,state,50,goal));

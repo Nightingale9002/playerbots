@@ -2713,8 +2713,8 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         target->GetPositionZ() + 8.0f < bot->GetPositionZ() &&
         sServerFacade.GetDistance2d(bot, target) < 20.0f)
     {
-        bot->GetMotionMaster()->MoveJump(target->GetPositionX(), target->GetPositionY(),
-                                         target->GetPositionZ(), 10.0f, 2.0f);
+        // 公共跳跃入口：朝主人脚下跳（落点/高度由 JumpAction 计算）。
+        botmove::JumpTo(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
         return true;
     }
 

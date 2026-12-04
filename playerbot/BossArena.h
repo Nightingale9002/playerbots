@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/BotMovementPrimitives.h"
 #include <optional>
 
 // ---------------------------------------------------------------------------
@@ -106,8 +107,8 @@ namespace bossarena
             if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return;
             Movement::PointsArray path;
             for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-            if (path.size() >= 2) bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-            else bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+            if (path.size() >= 2) ai::botmove::MovePathTo(bot, path);
+            else ai::botmove::MovePointTo(bot, x, y, z);
         };
         Unit* victim = bot->GetVictim();
         if (!victim)
