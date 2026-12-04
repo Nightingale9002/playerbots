@@ -504,7 +504,7 @@ namespace ai::gruul
                     }
             }
             float const radius=formation::Radius(member.inner,member.role.member.healer,maximum);
-            return member.inner ? radius : std::max(radius, 14.0f);
+            return radius;
         }
         // 本组（近战内圈 / 远程外圈）全部槽位；近战槽位以 boss 位置为圆心。
         std::vector<Point> NormalSlots(Player* p,Creature* boss,State const& s,bool inner)
@@ -597,9 +597,9 @@ namespace ai::gruul
                 float maximum=partypos::UsableCombatCenterRange(p,boss,role)-formation::ArrivalTolerance;
                 if(m.role.member.healer)maximum=std::min(maximum,dpsfsm::HealingTargetRange(p)-formation::ArrivalTolerance);
                 float minimum=0;
-                // 治疗/远程不得进入近战圈：Hurtful Strike 只打近战第二仇恨，
-                // 12 码仍在 boss 近战边缘，提高到 14 码。
-                if(!m.inner)minimum=14.0f;
+                // 12 码是原布局的既有外圈半径；14 码会让 formation::Layout
+                // 找不到满足所有职责的点（实测 role-range-capacity）。
+                if(!m.inner)minimum=12.0f;
                 if(p->getClass()==CLASS_HUNTER)minimum=std::max(minimum,
                     partypos::HunterMinimumShotCenterRange(p,boss)+formation::ArrivalTolerance);
                 roster.push_back({m.role.member.guid,m.sector,m.inner,m.role.member.healer,minimum,maximum});
