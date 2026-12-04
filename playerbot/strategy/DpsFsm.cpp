@@ -147,7 +147,7 @@ namespace ai
 
         void FaceForCombat(Player* bot, Unit* target)
         {
-            if (bot && target && bot != target && bot->IsStopped()
+            if (bot && target && bot != target && bot->IsStopped() && bot->movespline->Finalized()
                 && !bot->IsNonMeleeSpellCasted(false, false, true)
                 && !bot->HasInArc(target, 0.1f) && !KeepTankFacing(bot, target))
                 bot->SetFacingToObject(target);
@@ -24672,11 +24672,17 @@ namespace ai
             // The boss planner has already chosen its target and control duties.
             // Illhoof uses ordinary pack selection until chains need focused damage.
             // Other encounters keep their explicit add-cleave policy.
-            Snapshot s;
-            BuildSnapshot(ai, m, s);
-            s.aoeLayer = true;
-            if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
-            if (s.target && s.target->GetMapId() == 532 && s.target->GetEntry() == 15688
+            // Only Janalai consumes this snapshot. Other boss focuses must not
+            // scan the pack for an add-AOE layer that always declines them.
+            if (janalai::ActiveInstance(bot))
+            {
+                Snapshot s;
+                BuildSnapshot(ai, m, s);
+                s.aoeLayer = true;
+                if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
+            }
+            Unit* const focus = bot->GetVictim();
+            if (focus && focus->IsAlive() && focus->GetMapId() == 532 && focus->GetEntry() == 15688
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;

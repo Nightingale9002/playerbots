@@ -28,6 +28,7 @@ public:
     float offsetX = 100.f;
     PackedGuid GetPackGUID() const { return {99}; }
     void CalculatePassengerOffset(float& x, float&, float&, float*) { x -= offsetX; }
+    void CalculatePassengerOrientation(float&) {}
 };
 class TransportInfo
 {
@@ -106,6 +107,7 @@ public:
     void UpdateSplineMovement(uint32 diff);
     void DisableSpline();
     void EndSpline();
+    void SetFacingTo(float ori);
     void BuildCreate(ByteBuffer* data, uint8 updateFlags) const;
 };
 class Player : public Unit
@@ -147,6 +149,8 @@ namespace Movement
         void MoveTo(Vector3 const& p) { args.path = {p,p}; }
         void Stop(bool forceSend = false);
         int32 LaunchWire();
+        int32 Launch() { return LaunchWire(); }
+        void SetFacing(float angle) { args.facing.angle=angle; args.flags.EnableFacingAngle(); }
         static void SendPlayerMovement(Unit& unit, bool stop = false);
     };
     // INSERT_COLLISION
@@ -245,6 +249,20 @@ void tick(Player& bot,uint32 diff)
 int main()
 {
     using Movement::Vector3;
+    Player direct;
+    check(launch(direct,{{0,0,0},{0,10,0}},0,false,7), "direct Idle-style route launches");
+    auto const routeId=direct.movespline->GetId();
+    auto const packetCount=direct.packets.size();
+    direct.SetFacingTo(1.5f);
+    check(!direct.movespline->Finalized()&&direct.movespline->GetId()==routeId
+        &&direct.packets.size()==packetCount,"production facing leaves the active route and packets intact");
+    tick(direct,400);
+    check(direct.GetPositionY()>2.7f,"preserved direct route keeps advancing at run speed");
+    tick(direct,2000);
+    direct.SetFacingTo(1.5f);
+    check(direct.movespline->Finalized()&&direct.movespline->GetId()!=routeId
+        &&direct.movespline->isFacingAngle()&&near(direct.movespline->GetFacing().angle,1.5f),
+        "stationary bot can still issue a facing spline after arrival");
     Player left;
     check(launch(left,{{0,0,0},{0,5,0}},0), "left carry launches");
     auto start = decode(left.packets.back());

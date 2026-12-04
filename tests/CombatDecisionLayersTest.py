@@ -353,7 +353,9 @@ int main(){
  {Fixture f;starSuccess=true;CcTargetValue::target=&f.c;
   check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single&&f.bot.victim==&f.s,"Boss focus retains designated single target over generic layers");
   check(!count("star-check")&&!count("cc-select")&&!count("aoe-scan")&&!count("single-scan")&&!count("native",200),"Boss focus bypasses generic star CC and independent AOE or single scanning");}
- {Fixture f;encounterAoe=true;starSuccess=true;
+ {Fixture f;encounterAoe=true;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single&&!count("snapshot")&&!count("encounter-aoe"),"ordinary Boss focus performs no Janalai-only snapshot or add-AOE work");}
+ {Fixture f;encounterAoe=true;starSuccess=true;janalai::active=true;
   check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Acted,"Boss-specific area mechanic remains eligible at assigned focus");
   check(count("encounter-aoe")==1&&events.at(at("encounter-aoe")).target==30&&!count("aoe-scan")&&!count("star-check"),"Boss area helper sees only its assigned focus snapshot");}
  {Fixture f;f.s.threatHold=true;

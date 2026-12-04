@@ -54,6 +54,7 @@
 #include "strategy/values/LastSpellCastValue.h"
 #include "LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
+#include "playerbot/AiUpdatePerformance.h"
 #include "playerbot/strategy/generic/DungeonRouteStrategy.h"
 #include "playerbot/strategy/DpsFsm.h"   // [2026-10-29] DPS 技能释放状态机
 #include "playerbot/BossStrategyHook.h"   // [BOSS 战策略 2026-10-16] 按 BOSS 自动挂载自定义策略
@@ -437,6 +438,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->IsInWorld())
         return;
 
+    ai::updateperf::Scope updatePerformance(bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
     bot->GetMotionMaster()->BeginBotMovementUpdate();
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary);
 
@@ -2626,9 +2628,11 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 {
     Player* bot = ai->GetBot();
+    updateperf::Scope::Mark(updateperf::Stage::Encounter);
     BeginFrame(ai);
     ai::encountergroup::Update(bot);
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
+    updateperf::Scope::Mark(updateperf::Stage::Mechanics);
     if (dungeonroute::StateOf(bot).bossCarryUntil
         && int32(WorldTimer::getMSTime() - dungeonroute::StateOf(bot).bossCarryUntil) < 0)
         (void)dpsfsm::TickTankMovingInstants(ai);
@@ -2686,6 +2690,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
+    updateperf::Scope::Mark(updateperf::Stage::Survival);
     bool survivalChecked = false;
     if (bot->IsInWorld() && bot->IsAlive()
         && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 565 || bot->GetMapId() == 568
@@ -2753,6 +2758,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
             return;
         }
 
+    updateperf::Scope::Mark(updateperf::Stage::Decision);
     bossstrategy::Update(ai);
     // Advance event timers even when a Boss action owns this frame. Explicit
     // commands keep their event protocol; ordinary reaction duration is no Boss gate.
@@ -2811,7 +2817,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
             Creature* akilzon = ai::akilzon::ActiveBoss(bot);
             if (!akilzon || !ai::akilzon::RecoverBoss(ai, akilzon))
             {
+                updateperf::Scope::Mark(updateperf::Stage::Fsm);
                 bool const combatDecision = Tick(ai);
+                updateperf::Scope::Mark(updateperf::Stage::Tail);
                 if (!combatDecision && ai->GetState() != BotState::BOT_STATE_COMBAT)
                 {
                     NoteEngineRun(bot->GetGUIDLow());

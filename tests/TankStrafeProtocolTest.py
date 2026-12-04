@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--g3d-library', type=Path, default=Path('/root/nb-build/dep/g3dlite/libg3dlite.a'))
     parser.add_argument('--negative-control', action='store_true', help='Disable the optional player packet dispatch.')
     parser.add_argument('--stop-negative-control', action='store_true', help='Restore the stale server position at ordinary stops.')
+    parser.add_argument('--facing-negative-control', action='store_true', help='Allow facing-only requests to replace active bot routes.')
     args = parser.parse_args()
     root = args.source_root.resolve()
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-strafe-'))
@@ -39,7 +40,7 @@ def main():
                              ['struct Position\n', 'enum UnitMoveType\n', 'enum MovementFlags\n', 'class MovementInfo\n'])
     definitions = '\n\n'.join(extract(unit, marker) for marker in [
         'void MovementInfo::Write(', 'void Unit::UpdateSplineMovement(',
-        'void Unit::DisableSpline(', 'void Unit::EndSpline('])
+        'void Unit::DisableSpline(', 'void Unit::EndSpline(', 'void Unit::SetFacingTo(float ori)'])
     definitions += '\nnamespace Movement {\n' + '\n'.join(extract(init, marker) for marker in [
         'void MoveSplineInit::SendPlayerMovement(', 'void MoveSplineInit::Stop(']) + '\n}\n'
     if args.stop_negative_control:
@@ -55,12 +56,21 @@ def main():
     flags = init[init.index('        uint32 moveFlags ='):init.index('        if (args.velocity == 0.f)')]
     tail = init[init.index('        args.splineId = splineCounter++;'):init.index('    void MoveSplineInit::Stop(')]
     guard = extract(init, '        if (args.playerMovement &&')
+    facing_guard = extract(init, '        if (facingOnly && unit.IsPlayer()')
+    automatic_velocity = extract(init, '        if (args.velocity == 0.f)')
+    if args.facing_negative_control:
+        facing_guard = ''
     if args.negative_control:
         tail = tail.replace('        if (args.playerMovement)\n', '        if (false)\n', 1)
     # Launch's diagnostic callback lives before the extracted wire sections.
     # Keep their production trace calls and stub only the logging dependency.
     launch = ('int32 Movement::MoveSplineInit::LaunchWire() {\n'
-              '    auto trace = [](char const*) {};\n' + guard + flags + tail)
+              '    auto trace = [](char const*) {};\n'
+              '    bool const facingOnly = args.path.empty() && args.flags.isFacing();\n'
+              '    (void)facingOnly;\n'
+              + facing_guard + '\n'
+              '    if (args.path.empty()) MoveTo(Vector3(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ()));\n'
+              + guard + flags + automatic_velocity + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
     collision_source = read('src/game/Movement/MovementCollision.h')

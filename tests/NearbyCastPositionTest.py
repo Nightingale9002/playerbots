@@ -16,14 +16,21 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--baseline', help='Git revision for the old solver cost comparison')
+    parser.add_argument('--performance-only', action='store_true')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='nearby-cast-'))
     output.mkdir(parents=True, exist_ok=True)
     manifest = []
 
+    def read(relative):
+        if args.baseline:
+            return subprocess.check_output(['git', '-C', str(module), 'show', args.baseline+':'+relative], text=True)
+        return (module / relative).read_text(encoding='utf-8-sig')
+
     def extract(relative, signature):
-        source = (module / relative).read_text(encoding='utf-8-sig')
+        source = read(relative)
         start = source.index(signature)
         # Default std::function arguments contain {} before the function body.
         match = re.search(r'\n    \{', source[start:])
@@ -63,6 +70,7 @@ struct Vector3 {
 };
 }
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
+namespace ai::updateperf {struct Scope {static void PositionRoute(){}};}
 struct Stats {int height=0,los=0,scan=0,navigation=0,nativeLos=0;};
 Stats stats;
 using Predicate=std::function<bool(float,float,float)>;
@@ -169,14 +177,16 @@ bool EpochBreathUnsafe(Unit*,float,float){return false;}
 void EnforceSectors(float,float,float,int,float&x,float&y){if(!sector(x,y,0))x+=1;}
 int AvoidMaskFor(int){return 0;}
 bool PathSafeFromHazards(Player*,float,float,float,float x,float y,float z){return hazard(x,y,z);}
-bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=true){return walk;}
+bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=true){++stats.navigation;return walk;}
 bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
 ''']
     party = 'playerbot/PartyPositionCoordinator.h'
     parts.append(extract(party, '    inline bool FindNearbyCastPosition(Player* member, Unit* target, float minCenterRange,'))
-    source = (module / party).read_text(encoding='utf-8-sig')
+    source = read(party)
     start = source.index('    inline bool FindCombatPositionAroundTarget(')
     parts.append(source[start:source.index(';', start) + 1])
+    if '    inline bool CheckedCombatPositionRoute(' in source:
+        parts.append(extract(party, '    inline bool CheckedCombatPositionRoute('))
     parts.append(extract(party, '    inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,'))
     parts.append(extract(party, '    inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,\n        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,'))
     parts.append(r'''
@@ -295,11 +305,43 @@ int main(){
     reset();
     check("legacy caller without callback remains compatible",FindNearestCombatPosition(&bot,&target,0,12,x,y,z));
     check("direct around caller without new callback remains compatible",FindCombatPositionAroundTarget(&bot,&target,0,12,x,y,z));
+    reset();
+    check("around search finds the nearest point with one native route",
+        FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z)
+        &&std::abs(x-8.5f)<.01f&&std::abs(y)<.01f&&stats.navigation==1);
+    reset();target.z=50;
+    check("out-of-range floor candidates do no native pathfinding",
+        !FindCombatPositionAroundTarget(&bot,&target,0,10,x,y,z,false,true)&&stats.navigation==0);
+    target.z=0;
+    reset();pathType=PATHFIND_INCOMPLETE;routeOverride={{0,0,0},{7,0,0}};
+    check("generic position query returns the actual castable prefix endpoint",
+        FindNearestCombatPosition(&bot,&target,0,12,x,y,z)&&x==7&&stats.navigation==1);
+    reset();pathType=PATHFIND_INCOMPLETE;routeOverride={{0,0,0},{-30,0,0}};
+    check("prefix outside range never becomes a requested casting endpoint",
+        !FindCombatPositionAroundTarget(&bot,&target,0,3,x,y,z,false,true));
+    reset();routeOverride={{0,0,0},{0,3,0},{8.5f,0,0}};
+    cone=[](float,float y,float){return y<2;};
+    check("actual detour crossing tracked danger stays rejected",
+        !FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z));
+    reset();ownerActive=true;patrolKnown=false;
+    check("player-directed route retains its native-only safety contract",
+        FindNearestCombatPosition(&bot,&target,0,12,x,y,z,false,false,false,true)&&stats.navigation==1);
     std::cout<<"checks="<<checks<<"; extracted production functions; controlled geometry/navigation; not gameplay\n";
 }
 ''')
+    generated = '\n'.join(parts)
+    if args.performance_only:
+        generated = generated[:generated.index('int main(){')] + r'''
+int main(){using namespace partypos;Player bot;Unit target;float x=999,y=999,z=999;
+reset();bool selected=FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z);
+std::cout<<"ring selected="<<selected<<" x="<<x<<" y="<<y<<" routes="<<stats.navigation<<'\n';
+reset();target.z=50;
+bool unreachable=FindCombatPositionAroundTarget(&bot,&target,0,10,x,y,z,false,true);
+std::cout<<"floor selected="<<unreachable<<" routes="<<stats.navigation<<'\n';
+return 0;}
+'''
     fixture = output / 'nearby_cast_fixture.cpp'
-    fixture.write_text('\n'.join(parts))
+    fixture.write_text(generated)
     (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2))
     binary = output / 'nearby_cast_fixture'
     subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
