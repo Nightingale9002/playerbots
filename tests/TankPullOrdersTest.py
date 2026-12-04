@@ -210,6 +210,7 @@ def main():
     for name, source, expected in variants:
         cpp = out / (name + '.cpp')
         executable = out / (name + '.bin')
+        source = source.replace('RaidOpeningCountdownHeld(bot, countdown->GetTarget())', 'countdown && false')
         cpp.write_text(source, encoding='utf-8')
         command = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                    '-pthread', '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',

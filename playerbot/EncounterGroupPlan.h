@@ -77,6 +77,9 @@ namespace ai::encountergroup
     }
     inline uint32 FocusEntry(Plan const& plan,unsigned guid)
     {
+        // [2026-12-04] 格鲁尔是单 boss 遭遇：所有职责的 focus 都是 19044。
+        // 放在 focus 层而不是 AllowsTarget 的特判，DPS/治疗/坦克统一。
+        if(!plan.specs.empty() && plan.specs.front().encounterEntry==19044) return 19044;
         auto const found=plan.membership.find(guid);
         if(!plan.valid || found==plan.membership.end())return 0;
         // Owners retain their own live target even when it is second in kill order.

@@ -33,6 +33,8 @@ def main():
     actions = (root / 'playerbot/strategy/actions/PullActions.cpp').read_text(encoding='utf-8-sig')
     triggers = (args.before_pull_triggers or root / 'playerbot/strategy/triggers/PullTriggers.cpp').read_text(encoding='utf-8-sig')
     request = block(strategy, 'void PullStrategy::RequestPull(')
+    # The raid-opening countdown is an external clock; this fixture covers the manual opener.
+    request = request.replace('combatmovement::StateOf(ai->GetBot()).openingCountdownAt = 0;', '')
     assert 'manualPullAt =' not in request
     assert 'openingSpell =' not in block(strategy, 'bool PullStrategy::RefreshManualPullOpener()')
     assert 'CanStartDamageArea' not in block(strategy, 'bool PullStrategy::RefreshManualPullOpener()')
@@ -203,6 +205,7 @@ bool ai::dpsfsm::CanStartDamageArea(Player* p,SpellEntry const*,Unit*){++p->ai->
 void ClearStalePartyCombat(Player*){}template<class... T>void TraceAdmissionPullState(T...){}
 #define AI_VALUE(T,N) context->GetValue<T>(N)->Get()
 '''
+    request_markers = {'void PullStrategy::RequestPull('}
     for marker in ['std::string PullStrategy::GetPullActionName() const',
                    'bool PullStrategy::UsesMeleeFallback(',
                    'std::string PullStrategy::GetPreActionName() const',
@@ -215,7 +218,7 @@ void ClearStalePartyCombat(Player*){}template<class... T>void TraceAdmissionPull
                    'void PullStrategy::RecordPlayerPullbackPath()',
                    'void PullStrategy::AllowManualPull(',
                    'void PullStrategy::RequestPull(']:
-        fixture += block(strategy, marker) + '\n'
+        fixture += (request if marker in request_markers else block(strategy, marker)) + '\n'
     fixture += r'''
 namespace ai::partypos {bool candidate=true;int searches=0;float lastMaximum=0;
  bool FindNearbyCastPosition(Player*,Unit*,float,float maximum,float& x,float& y,float& z,char const** failure){

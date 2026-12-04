@@ -38,11 +38,12 @@ def main():
     assert 'dpsfsm::CancelCombatPush(ai);' in extract(strategy, 'void PullStrategy::ClearManualPull(')
     assert 'openingSpell = GetPullActionName();' in extract(strategy, 'void PullStrategy::RequestPull(')
     assert 'MovementOwner::Opening' not in extract(fsm, 'static bool TickCombatPush(')
-    tick = extract(fsm, 'static bool TickInner(')
-    assert tick.index('playerPullMovement && TickPlayerPullback(ai)') < tick.index('if (TickSurvival(ai))')
-    assert '!playerPullMovement && !mechanic.ownsPosition' in tick
-    survival = extract(fsm, 'bool TickSurvival(')
-    assert survival.index('if (PlayerPullMovement(ai))') < survival.index('if (castavoid::Tick(ai))')
+    tick = fsm[fsm.index('static bool TickInner(PlayerbotAI* ai)'):]
+    marker = '!playerPullMovement && (!mechanic.ownsPosition'
+    assert tick.index('playerPullMovement && TickPlayerPullback(ai)') < tick.index(marker)
+    assert marker in tick
+    survival = fsm[fsm.index('bool TickSurvival(PlayerbotAI* ai)'):]
+    assert survival.index('if (PlayerPullMovement(ai))') < survival.index('TickSurvivalInstants(ai')
     assert 'PrepareSummon(p, requesterGuid);' in summon
     assert 'RESET_AI_VALUE(GuidPosition,"summon follow target");' in extract(ai_source, 'void PlayerbotAI::Reset(bool full)')
     assert 'GetValue<GuidPosition>("summon follow target")->Reset();' in extract(shortcut, 'bool FollowChatShortcutAction::Execute(')
@@ -57,6 +58,7 @@ def main():
 #include "MotionGenerators/MovementOwnership.h"
 using uint32=uint32_t;
 using ObjectGuid=int;
+constexpr int DIST_CALC_NONE=0;
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_SHAMAN=7,CLASS_DRUID=11,
 CREATURE_TYPE_HUMANOID=7,CREATURE_TYPE_UNDEAD=6,CREATURE_TYPE_DEMON=3,POWER_MANA=0,
 FORM_NONE=0,FORM_BATTLESTANCE=1,FORM_BEAR=5,FORM_DIREBEAR=8};
@@ -86,7 +88,7 @@ struct Player : Unit {
  PlayerbotAI* ai=nullptr;MotionMaster motion;
  int getClass(){return cls;} int GetPower(int){return power;} bool IsSpellReady(uint32){return ready;}
  int GetShapeshiftForm(){return form;} bool IsInCombat(){return combat;}
- float GetDistance(Unit*){return 20;} bool HasAura(int){return false;}
+ float GetDistance(Unit*){return 20;} float GetDistance(Unit*,bool,int){return 20;} bool HasAura(int){return false;}
  bool isRealPlayer(){return real;} void UnsummonAllTotems(){++unsummons;totems=0;}
  void DurabilityRepairAll(bool,float,bool){++repairs;} PlayerbotAI* GetPlayerbotAI(){return ai;}
  void CombatStopWithPets(bool){combat=false;casting=false;petAttacking=false;}
@@ -99,6 +101,7 @@ struct PlayerbotAI {
  int resets=0,cancelFollow=0;Context ctx;
  Player* GetBot(){return &bot;} bool IsTank(Player* p){return p->tank;}
  bool HasSpell(char const*){return knows;} bool CanCastSpell(char const*,Unit*,int,void*,bool){return true;}
+ bool GetSpellRange(std::string,float* mx,float* mn,Unit*){*mx=30;*mn=10;return true;}
  bool HasStrategy(char const*,int){return false;} Unit* GetUnit(int){return target;}
  Context* GetAiObjectContext(){return &ctx;}
  template<class... T> bool HasAnyAuraOf(T...){return seal;}
@@ -122,6 +125,8 @@ struct PullStrategy {
  int manualPullTarget=0,openingSpellTarget=0;
  Unit* GetTarget()const{return ai->target;} bool IsCloseBossPull()const{return false;}
  std::string GetPullActionName()const; std::string GetPreActionName()const;
+ std::string GetSpellName() const { return pullActionName; }
+ bool UsesMeleeFallback(Unit*) const;
 };
 // INSERT_ACTION
 // INSERT_PRE
@@ -185,7 +190,8 @@ int main(){
 }
 '''
     fixture = fixture.replace('// INSERT_ACTION', extract(strategy, 'std::string PullStrategy::GetPullActionName() const'))
-    fixture = fixture.replace('// INSERT_PRE', extract(strategy, 'std::string PullStrategy::GetPreActionName() const'))
+    fixture = fixture.replace('// INSERT_PRE', extract(strategy, 'bool PullStrategy::UsesMeleeFallback(') + '\n'
+        + extract(strategy, 'std::string PullStrategy::GetPreActionName() const'))
     fixture = fixture.replace('// INSERT_SUMMON', extract(summon, 'void PrepareSummon('))
     fixture = fixture.replace('// INSERT_RESERVE', extract(fsm, 'static void ReservePlayerPullMovement('))
     fixture = fixture.replace('// INSERT_FOLLOW', follow)

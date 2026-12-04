@@ -16,6 +16,8 @@
 #include "playerbot/TankPullPolicy.h"
 #include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/EncounterPullCountdown.h"
+#include "playerbot/CombatMovementState.h"
 
 using namespace ai;
 
@@ -37,6 +39,29 @@ namespace
             return false;
         ai->SetActionDuration(action);
         return true;
+    }
+
+    // [2026-12-04] 25 人团通用开怪倒数：格鲁尔（565/19044）与未来 raid 共用
+    // encounterpull 时钟；终点 = 倒数结束，随后才允许 opener 施法/接触。
+    // 莫加尔（565/18831）由 MaulgarOpening 自己的时钟负责，避免双倒数。
+    bool RaidOpeningCountdownHeld(Player* bot, Unit* target)
+    {
+        if (!bot || !target || target->GetMapId() != 565 || target->GetEntry() != 19044)
+            return false;
+        uint32 const now = WorldTimer::getMSTime();
+        auto& st = combatmovement::StateOf(bot);
+        if (!st.openingCountdownAt)
+        {
+            st.openingCountdownAt = now ? now : 1;
+            encounterpull::Begin(bot, 10000);
+            return true;
+        }
+        if (now < encounterpull::EndsAt(bot))
+        {
+            encounterpull::Tick(bot);
+            return true;
+        }
+        return false;
     }
 
     // [2026-11-23 站长口径] **开怪距离整体压低 2 码**。
@@ -597,6 +622,8 @@ bool PullStartAction::Execute(Event& event)
     // Actions are cached: a previous form change must not delay a later pull
     // whose opening stance is already ready.
     SetDuration(sPlayerbotAIConfig.reactDelay);
+    if (PullStrategy* countdown = PullStrategy::Get(ai))
+        if (RaidOpeningCountdownHeld(bot, countdown->GetTarget())) return false;
     PullStrategy* pending = PullStrategy::Get(ai);
     if (IsTankCombatPickup(ai) && !(pending && pending->HasPendingPlayerOpening()))
     {
@@ -654,6 +681,8 @@ bool PullAction::Execute(Event& event)
 {
     PullStrategy* command = PullStrategy::Get(ai);
     if (command && !command->RefreshManualPullOpener()) return false;
+    if (PullStrategy* countdown = PullStrategy::Get(ai))
+        if (RaidOpeningCountdownHeld(bot, countdown->GetTarget())) return false;
     MotionMaster::MovementScope commandOwner(*bot->GetMotionMaster(), command && command->HasPendingManualPull()
         ? MovementOwner::ManualPull : MovementOwner::Opening);
     if (PullStrategy* pull = PullStrategy::Get(ai)) pull->RecordPlayerPullbackPath();

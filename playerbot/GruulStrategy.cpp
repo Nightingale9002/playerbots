@@ -503,7 +503,8 @@ namespace ai::gruul
                             target.y-s.center.y,target.z-s.center.z,angle,range));
                     }
             }
-            return formation::Radius(member.inner,member.role.member.healer,maximum);
+            float const radius=formation::Radius(member.inner,member.role.member.healer,maximum);
+            return member.inner ? radius : std::max(radius, 14.0f);
         }
         // 本组（近战内圈 / 远程外圈）全部槽位；近战槽位以 boss 位置为圆心。
         std::vector<Point> NormalSlots(Player* p,Creature* boss,State const& s,bool inner)
@@ -596,7 +597,9 @@ namespace ai::gruul
                 float maximum=partypos::UsableCombatCenterRange(p,boss,role)-formation::ArrivalTolerance;
                 if(m.role.member.healer)maximum=std::min(maximum,dpsfsm::HealingTargetRange(p)-formation::ArrivalTolerance);
                 float minimum=0;
-                if(!m.inner)minimum=12.0f;
+                // 治疗/远程不得进入近战圈：Hurtful Strike 只打近战第二仇恨，
+                // 12 码仍在 boss 近战边缘，提高到 14 码。
+                if(!m.inner)minimum=14.0f;
                 if(p->getClass()==CLASS_HUNTER)minimum=std::max(minimum,
                     partypos::HunterMinimumShotCenterRange(p,boss)+formation::ArrivalTolerance);
                 roster.push_back({m.role.member.guid,m.sector,m.inner,m.role.member.healer,minimum,maximum});
@@ -1357,6 +1360,10 @@ namespace ai::gruul
         {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}
         auto member=std::find_if(s->members.begin(),s->members.end(),[&](auto const& m){return m.role.member.guid==bot->GetGUIDLow();});
         if(member==s->members.end())return false;
+        // [2026-12-04] 格鲁尔战斗中输出职业不得因没有 victim 空转：
+        // FSM 的 no-victim 会让整轮让路（实测 1459 次）。治疗不强制攻击。
+        if(boss->IsAlive() && bot->IsAlive() && !PlayerbotAI::IsHeal(bot) && !bot->GetVictim())
+            bot->Attack(boss, true);
         if(std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),bot->GetGUIDLow())!=s->duties.gruulTanks.end())
         {
             std::vector<uint32> remove;

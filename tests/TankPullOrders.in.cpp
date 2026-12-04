@@ -249,6 +249,7 @@ struct State
     ObjectGuid combatPushTarget,manualPullbackOwner;uint32 manualPullbackUntil=0,manualPullbackMap=0,manualPullbackInstance=0,manualPullbackMoveAt=0;
     bool manualPullbackSet=false;float manualPullbackX=0,manualPullbackY=0,manualPullbackZ=0,manualPullbackRadius=4;
     std::vector<ObjectGuid>manualPullbackHeld;
+    bool manualPullbackRecovering=false;
 };static std::map<Player*,State>states;
 State&StateOf(Player*p){return states[p];}
 }

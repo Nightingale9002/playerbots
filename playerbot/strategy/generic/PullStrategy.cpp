@@ -694,6 +694,10 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
         openingSpellTarget = target->GetObjectGuid();
     }
     pendingToStart = true;
+    // A brand-new pull starts a fresh raid countdown; retries of the same pending
+    // pull must not restart it.
+    if (!before)
+        combatmovement::StateOf(ai->GetBot()).openingCountdownAt = 0;
     if (target && !manualPullRequester.IsEmpty())
         acceptedPlayerPull = true;
     if(resetTime)

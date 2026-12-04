@@ -30,6 +30,9 @@ def main():
                    extract(actions, 'bool PullStartAction::Execute('),
                    extract(actions, 'bool PullEndAction::Execute('),
                    extract(pump, 'bool ai::dpsfsm::TickPull(')]
+    # The raid-opening countdown is an external clock; this fixture covers the pull pump.
+    definitions = [d.replace('RaidOpeningCountdownHeld(bot, countdown->GetTarget())', 'false')
+                   for d in definitions]
     assert all('DoSpecificAction' not in definition for definition in definitions)
     assert 'IsEngineCastLocked' not in actions and 'IsEngineCastLocked' not in strategy
     fixture = fixture.replace('// PRODUCTION_FUNCTIONS', '\n\n'.join(definitions))
