@@ -26182,6 +26182,11 @@ namespace ai
         if (playerPull) return result;
         bool executeSlot = false;
         bool urgent = false;
+        // [2026-12-04] 只要 boss 策略已经为这个 bot 安排站位（格鲁尔专属，
+        // 或机制层 MechanicActiveProvider 激活），通用整团站位就跳过；
+        // 不用 MechanicOwnsPosition，因为它也包含通用 plan 自身的 slot。
+        bool const bossOwnsSeat = gruul::OwnsPosition(bot)
+            || (partypos::MechanicActiveProvider() && partypos::MechanicActiveProvider()(bot));
         if (phase == PositionPhase::Urgent)
         {
             if (TickMaulgarWhirlwind(ai, m))
@@ -26219,7 +26224,9 @@ namespace ai
         }
         else if (phase == PositionPhase::Seat)
         {
-            if (!m->positionSlotAttempted)
+            // [2026-12-04] Boss 专属策略已接管站位时，通用整团座位/槽位必须跳过，
+            // 否则两套规划抢 MovementOwner::Seat（格鲁尔实测 route 抖动）。
+            if (!bossOwnsSeat && !m->positionSlotAttempted)
             {
                 m->positionSlotAttempted = true;
                 m->positionSlotConsumed = ai::encounterposition::ExecuteSeatMove(ai, bot, &m->positionSlotOwned);
@@ -26233,7 +26240,7 @@ namespace ai
             executeSlot = (seat && seat(bot)) || partypos::TankWallAssigned(bot)
                 || partypos::TacticalSpreadAssigned(bot);
         }
-        if (executeSlot && !m->positionSlotAttempted)
+        if (executeSlot && !bossOwnsSeat && !m->positionSlotAttempted)
         {
             m->positionSlotAttempted = true;
             MoveToPartySlotAction move(ai);
@@ -26249,7 +26256,7 @@ namespace ai
             result.ownsPosition = true;
         }
         result.consumesTick = result.consumesTick || m->positionSlotConsumed;
-        if (phase == PositionPhase::Formation && !result.consumesTick && !skipSpread)
+        if (phase == PositionPhase::Formation && !bossOwnsSeat && !result.consumesTick && !skipSpread)
         {
             auto const base = ai::encounterposition::TickBase(ai, m->spreadAdjustAt, m->spreadLogAt);
             result.ownsPosition = result.ownsPosition || base.ownsPosition;
