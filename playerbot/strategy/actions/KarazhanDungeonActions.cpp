@@ -6,7 +6,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "Movement/MoveSpline.h"
-#include "Movement/MoveSplineInit.h"
+#include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include <cmath>
@@ -370,18 +370,10 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
     }
     bool const continuing = samePull && state.spline == bot->movespline->GetId()
         && !bot->movespline->Finalized();
-    if (!continuing)
-    {
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-    }
     bot->InterruptNonMeleeSpells(false);
-    Movement::MoveSplineInit movement(*bot);
-    movement.MovebyPath(best, bestOrigin, true);
-    movement.SetWalk(false);
-    if (!movement.Launch()) return true;
-    motion.AdoptBotSpline();
+    botmove::PathOptions options;
+    options.origin = bestOrigin;
+    if (!botmove::ExecutePath(bot, best, options)) return true;
     state.wolf = wolf->GetObjectGuid();
     state.instance = bot->GetInstanceId();
     state.spline = bot->movespline->GetId();

@@ -12,7 +12,7 @@
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
-#include "Movement/MoveSplineInit.h"
+#include "playerbot/BotMovementPrimitives.h"
 #include "MotionGenerators/PathFinder.h"
 #include "MotionGenerators/WaypointManager.h"
 #include "MotionGenerators/WaypointMovementGenerator.h"
@@ -437,12 +437,9 @@ namespace ai { namespace pullback
         Movement::PointsArray path;
         for (Point const& point : points)
             path.emplace_back(point.x, point.y, point.z);
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        tank->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-
-        Movement::MoveSplineInit movement(*tank);
-        movement.MovebyPath(path, origin, complete);
+        botmove::PathOptions options;
+        options.origin = origin;
+        options.complete = complete;
         if (lateral)
         {
             std::vector<tankcarry::Point> route, threats;
@@ -454,19 +451,15 @@ namespace ai { namespace pullback
             tankcarry::Point anchor;
             if (enemy) anchor = {enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ()};
             auto const facing = tankcarry::ChooseFacing(route, threats, tank->GetOrientation(), enemy ? &anchor : nullptr);
-            movement.SetFacing(facing.orientation);
-            movement.SetWalk(false);
-            movement.SetVelocity(tank->GetSpeed(facing.backward ? MOVE_RUN_BACK : MOVE_RUN));
+            options.orientation = facing.orientation;
+            options.backpedal = facing.backward;
         }
         else if (enemy)
         {
-            movement.SetFacing(enemy);
-            movement.SetWalk(true);
-            movement.SetVelocity(tank->GetSpeed(MOVE_RUN_BACK));
+            options.face = enemy;
+            options.backpedal = true;
         }
-        if (!movement.Launch()) return false;
-        motion.AdoptBotSpline();
-        return true;
+        return botmove::ExecutePath(tank, path, options);
     }
 
 

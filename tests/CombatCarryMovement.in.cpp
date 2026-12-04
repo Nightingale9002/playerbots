@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <iostream>
 #include <map>
 #include <set>
@@ -18,6 +20,7 @@ struct ObjectGuid
 };
 class Player; class Unit; class PlayerbotAI;
 enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull };
+constexpr unsigned IDLE_MOTION_TYPE=1;
 namespace G3D {struct Vector3{float x=0,y=0,z=0;Vector3()=default;Vector3(float a,float b,float c):x(a),y(b),z(c){}
  Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Spline
@@ -32,7 +35,9 @@ struct MotionMaster
     MovementOwner owned=MovementOwner::Native, scope=MovementOwner::Native;
     bool allowed=true; int stopRequests=0,stopped=0,reserved=0;
     bool CanChangeMovement()const{return allowed;}
-    bool OwnsBotMovement(MovementOwner owner)const{return owned==owner;}
+    bool OwnsBotMovement(MovementOwner owner)const{return owner!=MovementOwner::Native&&owned==owner;}
+    MovementOwner RequestedBotMovementOwner()const{return scope;}
+    unsigned GetCurrentMovementGeneratorType()const{return IDLE_MOTION_TYPE;}
     void StopOwnedBotMovement(MovementOwner owner){++stopRequests;if(owned==owner){++stopped;owned=MovementOwner::Native;}}
     void ReserveBotMovement(MovementOwner){++reserved;}
     void Clear(bool,bool){} void MoveIdle(){} void AdoptBotSpline(){owned=scope;}
@@ -79,6 +84,7 @@ public:
     MotionMaster*GetMotionMaster(){return &motion;}void*GetTransport()const{return nullptr;}
     PlayerbotAI*GetPlayerbotAI()const{return nullptr;}
     void UpdateSplinePosition(){}void clearUnitState(int){}float GetOrientation()const{return 0;}
+    void SetFacingToObject(Unit*){}
     int getClass()const{return kind==TankKind::Paladin?CLASS_PALADIN:kind==TankKind::Bear?CLASS_DRUID:CLASS_WARRIOR;}
     float GetSpeed(int type)const{return type?7:4.5f;}ShapeshiftForm GetShapeshiftForm()const{return form;}
 };
@@ -116,6 +122,9 @@ public:
 };
 }
 namespace ai {
+namespace botmove {
+// INSERT_BOT_EXECUTOR
+}
 struct PossibleAttackTargetsValue
 { static bool AllowsTarget(Unit*u,Player*){return u&&u->admitted;}static bool IsMeleeAttacker(Unit*u){return u->melee;}
   static bool ShouldKeepCrowdControlDistance(Unit*u,Player*){return u&&u->protectedControl;} };

@@ -12,7 +12,6 @@
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
-#include "Movement/MoveSplineInit.h"
 #include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
@@ -24017,16 +24016,10 @@ namespace ai
         if (bestPath.empty())
             return false;
 
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-        Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(bestPath, Movement::PathOrigin::Navmesh, true);
-        movement.SetFacing(bestFacing);
-        movement.SetWalk(false);
-        if (!movement.Launch())
+        botmove::PathOptions options;
+        options.orientation = bestFacing;
+        if (!botmove::ExecutePath(bot, bestPath, options))
             return false;
-        motion.AdoptBotSpline();
         m->tankSidestepSpline = bot->movespline->GetId();
         return true;
     }

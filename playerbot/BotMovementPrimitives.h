@@ -7,6 +7,7 @@
 #include "G3D/Vector3.h"
 #include <vector>
 #include <functional>
+#include <optional>
 
 // 轻量移动原语：只依赖 MotionMaster/MoveSplineInit，不依赖 EncounterPositioning，
 // 供策略层（DpsFsm、boss tactics、arena）与 BotMovement.h 共用。
@@ -62,15 +63,47 @@ namespace ai::botmove
     {
         std::function<bool(Movement::PointsArray const&)> admits;
         WorldObject* face = nullptr;
+        std::optional<float> orientation;
         char const** failure = nullptr;
         Movement::PathOrigin origin = Movement::PathOrigin::Navmesh;
         bool complete = true;
-        bool walk = false;
         bool backpedal = false;
         bool continueEscape = false;
     };
 
-    // 执行调用方已规划的路线，不重新寻路；成功表示已下发/继续，不代表到达。
+    // 只执行调用方已准入的完整路线，不重复规划或准入。成功不代表到达。
+    inline bool ExecutePath(Player* bot, Movement::PointsArray const& path, PathOptions const& options)
+    {
+        auto reject = [&](char const* reason) { if (options.failure) *options.failure = reason; return false; };
+        if (!bot) return reject("no-bot");
+        if (path.size() < 2) return reject("empty-path");
+        auto& motion = *bot->GetMotionMaster();
+        if (!motion.CanChangeMovement()) return reject("movement-owner");
+        // Direct bot splines are hosted on Idle. Keep that generator and the
+        // running spline until Launch accepts its replacement; no stop packet
+        // or stationary frame between two pieces of the same owner's route.
+        bool const continuing = !bot->movespline->Finalized()
+            && motion.GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE
+            && motion.OwnsBotMovement(motion.RequestedBotMovementOwner());
+        if (!continuing)
+        {
+            motion.Clear(false, true);
+            motion.MoveIdle();
+        }
+        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
+        Movement::MoveSplineInit movement(*bot);
+        movement.MovebyPath(path, options.origin, options.complete);
+        if (options.orientation) movement.SetFacing(*options.orientation);
+        else if (options.face) movement.SetFacing(options.face);
+        movement.SetWalk(false);
+        movement.SetVelocity(bot->GetSpeed(options.backpedal ? MOVE_RUN_BACK : MOVE_RUN));
+        if (options.backpedal && options.face && !options.orientation) bot->SetFacingToObject(options.face);
+        if (!movement.Launch()) return reject("spline-launch");
+        motion.AdoptBotSpline();
+        return true;
+    }
+
+    // 通用准入完成后执行同一条路线；专用控制器已准入的路线使用 ExecutePath。
     inline bool MoveAlongPath(Player* bot, Movement::PointsArray const& path, PathOptions const& options)
     {
         auto reject = [&](char const* reason) { if (options.failure) *options.failure = reason; return false; };
@@ -81,37 +114,22 @@ namespace ai::botmove
         for (auto const& point : path) checkedPath.push_back({point.x, point.y, point.z});
         if (!ai::pullback::PathAllowed(bot, checkedPath)) return reject("pullback");
         auto& motion = *bot->GetMotionMaster();
-        if (!motion.CanChangeMovement()) return reject("movement-owner");
         if (options.continueEscape && !bot->movespline->Finalized()
             && motion.OwnsBotMovement(MovementOwner::Escape)
             && (bot->movespline->FinalDestination() - path.back()).squaredLength() <= 0.0625f)
         {
+            if (!motion.CanChangeMovement()) return reject("movement-owner");
             if (options.failure) *options.failure = "continuing";
             return true;
         }
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-        Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(path, options.origin, options.complete);
-        if (options.face) movement.SetFacing(options.face);
-        movement.SetWalk(options.walk || options.backpedal);
-        if (options.backpedal)
-        {
-            movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
-            if (options.face) bot->SetFacingToObject(options.face);
-        }
-        if (!movement.Launch()) return reject("spline-launch");
-        motion.AdoptBotSpline();
-        return true;
+        return ExecutePath(bot, path, options);
     }
 
     inline bool MoveAlongPath(Player* bot, Movement::PointsArray const& path,
-        bool walk = false, Movement::PathOrigin origin = Movement::PathOrigin::Navmesh,
+        Movement::PathOrigin origin = Movement::PathOrigin::Navmesh,
         bool complete = true)
     {
         PathOptions options;
-        options.walk = walk;
         options.origin = origin;
         options.complete = complete;
         return MoveAlongPath(bot, path, options);

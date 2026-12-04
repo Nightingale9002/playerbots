@@ -24,6 +24,13 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     source = root / 'playerbot/BotMovementPrimitives.h'
     header = source.read_text(encoding='utf-8-sig')
+    migrated=[
+        ('playerbot/PullbackSafety.cpp','    bool MoveFacingEnemy('),
+        ('playerbot/strategy/DpsFsm.cpp','    static bool TickTankSidestep('),
+        ('playerbot/strategy/actions/KarazhanDungeonActions.cpp','bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)')]
+    for name,marker in migrated:
+        body=block((root/name).read_text(encoding='utf-8-sig'),marker)
+        assert 'botmove::ExecutePath(' in body and 'Movement::MoveSplineInit ' not in body, name
     native_path = project / 'src/game/MotionGenerators/MotionMaster.h'
     native = native_path.read_text(encoding='utf-8-sig')
     declarations = re.findall(r'^[ \t]*void MovePoint\(uint32 id,[^\n]+;', native, re.M)
@@ -45,6 +52,10 @@ def main():
         'negative_parameters': header.replace('forced, speed, generatePath);', 'forced, generatePath);'),
         'negative_detour': header.replace('movement.MovebyPath(path, options.origin, options.complete);',
             'movement.MovebyPath({path.front(),path.back()}, options.origin, options.complete);'),
+        'negative_continuity': re.sub(r'bool const continuing = .*?;', 'bool const continuing = false;', header, flags=re.S),
+        'negative_run_mode': header.replace('movement.SetWalk(false);', 'movement.SetWalk(true);'),
+        'negative_fixed_angle': header.replace('movement.SetFacing(*options.orientation);', 'movement.SetFacing(1.0f);'),
+        'negative_run_speed': header.replace('options.backpedal ? MOVE_RUN_BACK : MOVE_RUN', 'MOVE_RUN_BACK'),
     }
     results = {}
     for name, body in cases.items():
@@ -60,7 +71,7 @@ def main():
         run = subprocess.run([str(binary)], capture_output=True, text=True)
         results[name] = {'returncode': run.returncode, 'output': (run.stdout + run.stderr).strip()}
         assert (run.returncode == 0) == (name == 'production'), (name, results[name])
-    receipt = {'passed': True, 'header_sha256': hashlib.sha256(header.encode()).hexdigest(),
+    receipt = {'passed': True, 'migration_wiring_checks':len(migrated), 'header_sha256': hashlib.sha256(header.encode()).hexdigest(),
                'native_declarations_sha256': hashlib.sha256('\n'.join(declarations).encode()).hexdigest(),
                'results': results}
     (out / 'REGRESSION.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -10,7 +11,7 @@ using uint32 = std::uint32_t;
 using ObjectGuid = unsigned;
 enum ForcedMovement { FORCED_MOVEMENT_NONE, FORCED_MOVEMENT_RUN, FORCED_MOVEMENT_FLIGHT };
 enum class MovementOwner { Escape, TrackedCone };
-enum { UNIT_STAT_CHASE=1, UNIT_STAT_FOLLOW=2, UNIT_STAT_CHASE_MOVE=4, UNIT_STAT_FOLLOW_MOVE=8, MOVE_RUN_BACK=9 };
+enum { UNIT_STAT_CHASE=1, UNIT_STAT_FOLLOW=2, UNIT_STAT_CHASE_MOVE=4, UNIT_STAT_FOLLOW_MOVE=8, MOVE_RUN_BACK=9, MOVE_RUN=10, IDLE_MOTION_TYPE=11, CHASE_MOTION_TYPE=12 };
 struct WorldObject {};
 namespace G3D {
 struct Vector3
@@ -27,14 +28,19 @@ struct MotionMaster
 {
     struct MovementScope { MovementScope(MotionMaster&,MovementOwner) {} };
     bool allowed=true, escape=false;
+    MovementOwner requested=MovementOwner::TrackedCone, owned=MovementOwner::TrackedCone;
+    unsigned type=IDLE_MOTION_TYPE;
+    std::function<void()> onClear;
     unsigned clears=0, idles=0, adopts=0;
     @NATIVE_POSITION_DECL@
     @NATIVE_XYZ_DECL@
     bool CanChangeMovement() const { return allowed; }
-    bool OwnsBotMovement(MovementOwner) const { return escape; }
-    void Clear(bool,bool) { ++clears; }
-    void MoveIdle() { ++idles; }
-    void AdoptBotSpline() { ++adopts; }
+    bool OwnsBotMovement(MovementOwner owner) const { return owner==MovementOwner::Escape?escape:owned==owner; }
+    MovementOwner RequestedBotMovementOwner() const { return requested; }
+    unsigned GetCurrentMovementGeneratorType() const { return type; }
+    void Clear(bool,bool) { ++clears; if(onClear)onClear(); }
+    void MoveIdle() { ++idles;type=IDLE_MOTION_TYPE; }
+    void AdoptBotSpline() { ++adopts;owned=requested; }
     void MovePath(Movement::PointsArray&,ForcedMovement,bool,bool) {}
     bool MoveFall() { return true; }
     bool MoveBotKnockback(std::vector<G3D::Vector3> const&,float,bool) { return true; }
@@ -46,9 +52,13 @@ void MotionMaster::MovePoint(uint32 id,float,float,float,ForcedMovement forced,b
 struct Spline
 {
     bool finalized=true;
+    unsigned id=1;
+    G3D::Vector3 position;
     G3D::Vector3 destination;
     bool Finalized() const { return finalized; }
     G3D::Vector3 FinalDestination() const { return destination; }
+    G3D::Vector3 ComputePosition() const { return position; }
+    unsigned GetId() const { return id; }
 };
 struct PlayerbotAI {unsigned stops=0;void StopMoving(){++stops;}};
 struct Player : WorldObject
@@ -58,10 +68,12 @@ struct Player : WorldObject
     Spline* movespline=&spline;
     unsigned stateClears=0, faces=0;
     PlayerbotAI ai;
+    float runSpeed=7.0f, backSpeed=4.5f;
+    Player(){motion.onClear=[this]{spline.finalized=true;};}
     PlayerbotAI* GetPlayerbotAI(){return &ai;}
     MotionMaster* GetMotionMaster() { return &motion; }
     void clearUnitState(unsigned) { ++stateClears; }
-    float GetSpeed(unsigned) const { return 4.5f; }
+    float GetSpeed(unsigned mode) const { return mode==MOVE_RUN_BACK?backSpeed:runSpeed; }
     void SetFacingToObject(WorldObject*) { ++faces; }
 };
 namespace ai::pullback {
@@ -78,17 +90,26 @@ struct LaunchReceipt
     bool complete=false, walk=false, accepted=true;
     float speed=0;
     WorldObject* face=nullptr;
+    std::optional<float> orientation;
     unsigned launches=0;
 } receipt;
 struct MoveSplineInit
 {
-    explicit MoveSplineInit(Player&) {}
+    Player& bot;
+    explicit MoveSplineInit(Player& actor):bot(actor) {receipt.face=nullptr;receipt.orientation.reset();}
     void MovebyPath(PointsArray const& path,PathOrigin origin,bool complete)
     { receipt.path=path; receipt.origin=origin; receipt.complete=complete; }
     void SetWalk(bool walk) { receipt.walk=walk; }
     void SetFacing(WorldObject* face) { receipt.face=face; }
+    void SetFacing(float angle) {receipt.orientation=angle;}
     void SetVelocity(float speed) { receipt.speed=speed; }
-    bool Launch() { ++receipt.launches; return receipt.accepted; }
+    bool Launch() {
+        ++receipt.launches;
+        if(!receipt.accepted)return false;
+        // Native Launch takes point zero from the current spline position.
+        receipt.path.front()=bot.spline.Finalized()?G3D::Vector3{}:bot.spline.ComputePosition();
+        ++bot.spline.id;bot.spline.finalized=false;bot.spline.destination=receipt.path.back();return true;
+    }
 };
 }
 @PRODUCTION_HEADER@
@@ -129,6 +150,7 @@ int main()
     Check(admitted && SamePath(Movement::receipt.path,detour),"every admitted detour vertex reaches spline execution");
     Check(!Movement::receipt.complete && Movement::receipt.origin==Movement::PathOrigin::Navmesh,
         "native prefix completeness and path origin survive execution");
+    Check(!Movement::receipt.walk && Movement::receipt.speed==bot.runSpeed,"ordinary ground movement always runs at native run speed");
     Check(bot.motion.adopts==1 && bot.motion.clears==1,"accepted execution adopts movement exactly once");
     Check(ai::maulgarmovement::LaunchStagingRoute(&bot,detour),"Maulgar staging executes its admitted detour");
     Check(SamePath(Movement::receipt.path,detour),"staging retains every planned route vertex");
@@ -157,8 +179,32 @@ int main()
     Check(Movement::receipt.launches==before,"continuation does not replace a spline");
     options.continueEscape=false; options.backpedal=true; WorldObject face; options.face=&face;
     Check(MoveAlongPath(&bot,detour,options),"backpedal request launches");
-    Check(Movement::receipt.walk && Movement::receipt.speed==4.5f && Movement::receipt.face==&face,
-        "backpedal retains native speed and facing");
+    Check(!Movement::receipt.walk && Movement::receipt.speed==bot.backSpeed && Movement::receipt.face==&face,
+        "backpedal uses native backward run speed, target facing and run mode");
+    options.backpedal=false;options.face=nullptr;options.orientation=0.0f;
+    Check(ExecutePath(&bot,detour,options),"fixed angle path launches");
+    Check(Movement::receipt.orientation && *Movement::receipt.orientation==0.0f && !Movement::receipt.walk,
+        "zero is a valid fixed facing angle");
+    unsigned const renewalClears=bot.motion.clears, renewalIdles=bot.motion.idles;
+    for(unsigned i=1;i<=50;++i){
+        bot.spline.position={0,float(i)*0.05f,0};
+        Check(ExecutePath(&bot,detour,options),"same owner can renew a running route");
+        Check(!bot.spline.Finalized() && bot.motion.clears==renewalClears && bot.motion.idles==renewalIdles,
+            "renewal has no intervening clear, stop or idle frame");
+        Check((Movement::receipt.path.front()-bot.spline.position).squaredLength()<0.00001f,
+            "renewal starts at the current native spline position");
+    }
+    auto const runningId=bot.spline.GetId();auto const destination=bot.spline.destination;
+    Movement::receipt.accepted=false;
+    Check(!ExecutePath(&bot,{{0,0,0},{9,9,0}},options),"rejected renewal reports failure");
+    Check(!bot.spline.Finalized() && bot.spline.GetId()==runningId
+        && (bot.spline.destination-destination).squaredLength()<0.00001f
+        && bot.motion.clears==renewalClears,"rejected renewal leaves the previous route running");
+    Movement::receipt.accepted=true;bot.runSpeed=9.0f;
+    Check(ExecutePath(&bot,detour,options) && Movement::receipt.speed==9.0f,"run speed follows current native modifiers");
+    bot.motion.type=CHASE_MOTION_TYPE;
+    Check(ExecutePath(&bot,detour,options) && bot.motion.clears==renewalClears+1,
+        "old autonomous generators are removed instead of resumed later");
     Check(!MoveAlongPath(&bot,Movement::PointsArray{},options),"empty route rejected");
     Check(!MoveAlongPath(nullptr,detour,options),"missing actor rejected");
     std::cout<<"BotMovementContract: "<<checks<<" assertions passed; native execution is an explicit double\n";

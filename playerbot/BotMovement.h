@@ -5,7 +5,7 @@
 // bot 基础移动/跳跃的公共入口：客户端会做的基础位移，策略层只调这里，
 // 不再各自拼 MoveSplineInit / PathFinder / Clear+MoveIdle / 跳跃参数。
 // 目前覆盖：
-//   走/跑/后退      MoveTo(..., {walk/backpedal})   → EncounterPositioning::MoveToPoint
+//   跑步/后退跑     MoveTo(..., {backpedal})        → EncounterPositioning::MoveToPoint
 //   朝目标点跳跃    JumpTo(bot, toward)             → 既有 JumpAction 落点/高度计算
 //   停步            Stop()                          → StopMoving + Clear/MoveIdle
 //   转向            Face(target)
@@ -16,7 +16,6 @@ namespace ai::botmove
 {
     struct MoveOptions
     {
-        bool walk = false;
         bool backpedal = false;
         float tolerance = 1.0f;
     };
