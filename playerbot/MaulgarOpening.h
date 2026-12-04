@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/MaulgarMovement.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include "Combat/HostileRefManager.h"
 #include "Spells/Spell.h"
 
@@ -24,7 +25,10 @@ namespace ai::maulgaropening
         std::uint64_t token=0;
         uint32 started=0,mage=0,mageCombatAt=0,mageEntered=0,mageLaunched=0;
         uint32 pulseCount=0,lastPulse=0,traceAt=0;
+        uint32 countdownUntil=0;
         bool planned=false,positioned=false,scheduled=false,finished=false,failed=false,mageFirst=true,reported=false,emitting=false;
+        // 真人法坦没有 bot step；其实际施法/进战事件仍是 bot 起手的释放条件。
+        bool mageExternal=false;
         unsigned emitter=0;
     };
     class OpeningAccess
@@ -64,23 +68,41 @@ namespace ai::maulgaropening
         }
         return OpeningAccess(std::move(prep));
     }
+    inline bool WaitingForMage(Opening const& state,unsigned guid)
+    {
+        return !state.mageLaunched && (state.mageExternal || state.misdirection.count(guid));
+    }
+    inline void ReleaseMage(Opening& state,uint32 now)
+    {
+        if(!state.scheduled || state.mageLaunched)return;
+        state.mageLaunched=now;
+        for(auto& item:state.steps)
+            if(state.mageExternal || state.misdirection.count(item.first))
+            {
+                item.second.begin=now;
+                sLog.outString("[MAULGAR-OPEN] phase=opener-released bot=%u ms=%u mage_launch_ms=%u external=%u",
+                    item.first,now,state.mageLaunched,uint32(state.mageExternal));
+            }
+    }
     inline void NativeSpellLaunched(Unit* caster,SpellEntry const* spell,Unit* target)
     {
         Player* bot=caster && caster->IsPlayer()?static_cast<Player*>(caster):nullptr;
-        if(!bot || bot->isRealPlayer() || bot->GetMapId()!=565 || !spell || !target)return;
+        if(!bot || bot->GetMapId()!=565 || !spell || !target)return;
         auto state=Current(bot);
         if(!state || !state->scheduled || state->mageLaunched || bot->GetGUIDLow()!=state->mage)return;
-        auto const mage=state->steps.find(state->mage);
-        if(mage==state->steps.end() || mage->second.spell!=spell->Id
-            || target!=maulgarmovement::Boss(bot,18832))return;
-        uint32 const now=WorldTimer::getMSTime();state->mageLaunched=now;
-        sLog.outString("[MAULGAR-OPEN] phase=mage-launched bot=%u spell=%u ms=%u",state->mage,spell->Id,now);
-        for(auto const& md:state->misdirection)
+        if(target!=maulgarmovement::Boss(bot,18832))return;
+        if(state->mageExternal)
         {
-            state->steps.at(md.first).begin=now;
-            sLog.outString("[MAULGAR-OPEN] phase=hunter-released hunter=%u tank=%u ms=%u mage_launch_ms=%u",
-                md.first,md.second,now,state->mageLaunched);
+            if(!bot->isRealPlayer() || IsPositiveSpell(spell,bot,target))return;
         }
+        else
+        {
+            auto const mage=state->steps.find(state->mage);
+            if(mage==state->steps.end() || mage->second.spell!=spell->Id)return;
+        }
+        uint32 const now=WorldTimer::getMSTime();
+        ReleaseMage(*state,now);
+        sLog.outString("[MAULGAR-OPEN] phase=mage-launched bot=%u spell=%u ms=%u",state->mage,spell->Id,now);
     }
     inline void NativeCombatStart(Unit* unit,Unit* enemy)
     {
@@ -89,7 +111,8 @@ namespace ai::maulgaropening
         auto const tank=state->tanks.find(bot->GetGUIDLow());
         if(tank==state->tanks.end())
         {
-            if(!state->mageEntered){state->mageFirst=false;state->failed=true;}
+            // 普通真人玩家提前进战只记录，不据此判定开怪失败。
+            if(!bot->isRealPlayer() && !state->mageEntered){state->mageFirst=false;state->failed=true;}
             sLog.outString("[MAULGAR-OPEN] phase=participant-combat bot=%u enemy=%u ms=%u mage_ms=%u",
                 bot->GetGUIDLow(),enemy?enemy->GetEntry():0,WorldTimer::getMSTime(),state->mageEntered);
             return;
@@ -102,6 +125,7 @@ namespace ai::maulgaropening
             && (enemy->GetEntry()==18831 || enemy->GetEntry()==18832 || enemy->GetEntry()==18834
                 || enemy->GetEntry()==18835 || enemy->GetEntry()==18836);
         if(!council)state->failed=true;
+        else if(state->mageExternal && bot->GetGUIDLow()==state->mage)ReleaseMage(*state,now);
         sLog.outString("[MAULGAR-OPEN] phase=native-combat bot=%u duty=%u enemy=%u ms=%u mage_ms=%u",
             bot->GetGUIDLow(),tank->second,enemy?enemy->GetEntry():0,now,state->mageEntered);
     }
@@ -248,6 +272,7 @@ namespace ai::maulgaropening
     }
     inline void Finish(Player* scope,Opening& state,char const* reason)
     {
+        encounterpull::Cancel(scope);
         TraceState(scope,state,"final-state");
         state.finished=true;
         auto prep=maulgarmovement::FindPreparation(scope);
@@ -256,10 +281,10 @@ namespace ai::maulgaropening
         {prep->opening=false;prep->refreshed=0;prep->coordinator.reset();}
         for(auto const& item:state.steps)
             if(Player* member=Member(scope,item.first))
-                member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
+                botmove::StopOwned(member,MovementOwner::TrackedCone);
         for(auto const& tank:state.tanks)
             if(Player* member=Member(scope,tank.first);member && !member->isRealPlayer())
-                member->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::TrackedCone);
+                botmove::StopOwned(member,MovementOwner::TrackedCone);
         if(Player* owner=scope->GetMap()->GetPlayer(state.driver);
             owner && owner->GetGroup()==scope->GetGroup() && owner->GetPlayerbotAI())
             if(PullStrategy* pull=PullStrategy::Get(owner->GetPlayerbotAI()))pull->OnPullEnded();
@@ -276,7 +301,7 @@ namespace ai::maulgaropening
     {
         state.emitting=true;state.emitter=bot->GetGUIDLow();
         PlayerbotAI* ai=bot->GetPlayerbotAI();
-        sServerFacade.SetFacingTo(bot,target);
+        botmove::Face(bot,target);
         bool const result=!ai->SkillIssuedThisTick()
             && ai->CanCastSpell(spell,target,EFFECT_MASK_ALL,true,nullptr,false,false,false,checkResult)
             && ai->CastSpell(spell,target,nullptr,false);
@@ -293,6 +318,8 @@ namespace ai::maulgaropening
         if(trace)state->traceAt=now;
         if(!Member(driver,driver->GetGUIDLow())){Finish(driver,*state,"driver-unavailable");return;}
         if(WorldTimer::getMSTimeDiff(state->started,now)>25000){state->failed=true;Finish(driver,*state,"opening-timeout");return;}
+        // 通用倒数：10/5/3/2/1 的播报与时钟由 encounterpull 统一维护。
+        encounterpull::Tick(driver);
         if(!state->scheduled)
         {
             bool ready=true;
@@ -301,12 +328,12 @@ namespace ai::maulgaropening
                 Player* member=Member(driver,tank.first);
                 if(!member || member->IsInCombat())
                 {state->failed=true;Finish(driver,*state,"tank-unavailable-or-premature-combat");return;}
-                if(!CancelSalvation(member))ready=false;
+                if(!member->isRealPlayer() && !CancelSalvation(member))ready=false;
                 if(!member->isRealPlayer() && !state->steps.count(tank.first))
                 {
                     auto& motion=*member->GetMotionMaster();
                     MotionMaster::MovementScope movement(motion,MovementOwner::TrackedCone);
-                    motion.HoldBotPosition(MovementOwner::TrackedCone);
+                    botmove::Hold(member,MovementOwner::TrackedCone);
                 }
             }
             if(!state->planned)
@@ -354,10 +381,10 @@ namespace ai::maulgaropening
                         route=finder.getPath();
                     }
                     if(route.empty() || (route.back()-goal).length()>1.0f
-                        || !maulgarmovement::Safe(maulgarmovement::Hazards(member),route)
-                        || !maulgarmovement::Safe(maulgarmovement::IdleHazards(member),route))
+                        || !maulgarmovement::Safe(member,maulgarmovement::Hazards(member),route)
+                        || !maulgarmovement::Safe(member,maulgarmovement::IdleHazards(member),route))
                     {state->failed=true;Finish(driver,*state,"unsafe-ranged-staging-route");return;}
-                    if(!motion.HoldBotPosition(MovementOwner::TrackedCone)){step.wait="hold-rejected";continue;}
+                    if(!botmove::Hold(member,MovementOwner::TrackedCone)){step.wait="hold-rejected";continue;}
                     step.wait="move-not-accepted";
                     if(maulgarmovement::LaunchStagingRoute(member,route))
                     {
@@ -380,6 +407,7 @@ namespace ai::maulgaropening
                 state->positioned=true;
                 sLog.outString("[MAULGAR-OPEN] phase=ranged-staged casters=%zu tanks=%zu",state->steps.size(),state->tanks.size());
             }
+            // 预站位、原生 GCD 与误导全部就绪后才建立倒数，播报与计划共用终点。
             for(auto const& item:state->steps)
                 if(Player* member=Member(driver,item.first))
                 {
@@ -392,6 +420,7 @@ namespace ai::maulgaropening
             {
                 Player* hunter=Member(driver,md.first);Player* tank=Member(driver,md.second);
                 if(!hunter || !tank){state->failed=true;Finish(driver,*state,"missing-misdirection");return;}
+                if(hunter->isRealPlayer())continue;
                 if(SpellAuraHolder* aura=hunter->GetSpellAuraHolder(34477);
                     aura && hunter->getHostileRefManager().GetThreatRedirectionTarget()==tank)
                 {
@@ -410,9 +439,11 @@ namespace ai::maulgaropening
             if(!ready){Schedule(driver,token);return;}
             uint32 lead=0;
             for(auto const& item:state->steps)lead=std::max(lead,item.second.contactMs);
-            Step const& mage=state->steps.at(state->mage);
-            uint32 const mageLead=mage.moveMs+mage.castMs;
-            state->mageCombatAt=now+std::max(lead,mageLead)+250;
+            uint32 const mageLead=state->mageExternal?0u
+                :state->steps.at(state->mage).moveMs+state->steps.at(state->mage).castMs;
+            encounterpull::Begin(driver,std::max(10000u,std::max(lead,mageLead)+250));
+            state->countdownUntil=encounterpull::EndsAt(driver);
+            state->mageCombatAt=state->countdownUntil;
             for(auto const& md:state->mdExpires)
                 if(int32(md.second-state->mageCombatAt)<5000)
                 {state->failed=true;Finish(driver,*state,"misdirection-expires-before-opening");return;}
@@ -422,7 +453,7 @@ namespace ai::maulgaropening
                 step.begin=state->mageCombatAt+(item.first==state->mage?0:250)-step.contactMs;
                 if(item.first==state->mage)step.begin=state->mageCombatAt-mageLead;
                 // Hunters receive their release only from the mage's native SPELL_GO.
-                bool const waitsForMage=state->misdirection.count(item.first)!=0;
+                bool const waitsForMage=WaitingForMage(*state,item.first);
                 if(waitsForMage)step.begin=0;
                 sLog.outString("[MAULGAR-OPEN] phase=scheduled bot=%u entry=%u tank=%u spell=%u move_ms=%u cast_ms=%u flight_ms=%u contact_ms=%u begin_ms=%u mage_combat_ms=%u wait_mage_launch=%u",
                     item.first,step.entry,uint32(step.tank),step.spell,step.moveMs,step.castMs,step.flightMs,step.contactMs,step.begin,state->mageCombatAt,uint32(waitsForMage));
@@ -434,7 +465,7 @@ namespace ai::maulgaropening
         {
             Player* member=Member(driver,item.first);Step& step=item.second;
             if(!member){state->failed=true;Finish(driver,*state,"opener-unavailable");return;}
-            if(state->misdirection.count(item.first) && !state->mageLaunched)
+            if(WaitingForMage(*state,item.first))
             {all=false;mdDone=false;continue;}
             if(int32(now-step.begin)<0){all=false;continue;}
             if(!step.sent)
@@ -506,10 +537,11 @@ namespace ai::maulgaropening
         if(prep->coordinator && !prep->coordinator->finished)return true;
         encountergroup::Plan locked;
         std::map<unsigned,unsigned> misdirection;
-        bool automatic=false;
         std::uint64_t generation=0;
-        if(!encountergroup::ReadyPlan(driver,locked,&misdirection,&automatic,&generation)
-            || generation!=prep->dutyGeneration || !automatic)return false;
+        // 真人被分配任何职责也照样进入 10 秒倒数；自动/手动只影响谁施法，
+        // 不再作为“能否开始开怪”的闸门。
+        if(!encountergroup::ReadyPlan(driver,locked,&misdirection,nullptr,&generation)
+            || generation!=prep->dutyGeneration)return false;
         Opening state;state.driver=driver->GetObjectGuid();state.token=maulgarmovement::Preparations().NextToken();
         state.started=WorldTimer::getMSTime();
         state.mage=prep->plan.owners.at(18832);
@@ -517,15 +549,20 @@ namespace ai::maulgaropening
         for(auto const& shared:prep->plan.coOwners)
             for(unsigned guid:shared.second)state.tanks[guid]=shared.first;
         for(auto const& tank:state.tanks)
-            if(tank.second==18832 || tank.second==18835)state.steps[tank.first]={tank.second};
+            if(tank.second==18832 || tank.second==18835)
+                if(Player* member=Member(driver,tank.first); member && !member->isRealPlayer())
+                    state.steps[tank.first]={tank.second};
         for(auto& item:state.steps)item.second.tank=true;
         for(auto const& md:misdirection)
         {
             uint32 entry=0;
             for(auto const& owner:prep->plan.owners)if(owner.second==md.second)entry=owner.first;
             if(!entry)return false;
-            state.misdirection[md.first]=md.second;state.steps[md.first]={entry};
+            // 真人猎人不进入 bot 调度；其误导由玩家自己处理。
+            if(Player* hunter=Member(driver,md.first); hunter && !hunter->isRealPlayer())
+            {state.misdirection[md.first]=md.second;state.steps[md.first]={entry};}
         }
+        state.mageExternal=state.steps.find(state.mage)==state.steps.end();
         prep->opening=true; // the coordinator stages only ranged casters, keeping receivers in place
         prep->coordinator=std::make_shared<Opening>(std::move(state));
         sLog.outString("[MAULGAR-OPEN] raid=%u phase=started instance=%u plan=%llu token=%llu",
@@ -542,7 +579,7 @@ namespace ai::maulgaropening
         if(state->tanks.count(bot->GetGUIDLow()) && state->entered.count(bot->GetGUIDLow())
             && state->mageEntered)return false;
         if(step!=state->steps.end() && !step->second.tank && step->second.sent && !bot->HasAura(34477))return false;
-        bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::TrackedCone);
+        botmove::Reserve(bot,MovementOwner::TrackedCone);
         return true;
     }
 }

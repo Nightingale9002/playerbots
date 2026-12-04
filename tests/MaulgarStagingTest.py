@@ -34,6 +34,20 @@ def main():
     source = production.read_text(encoding='utf-8-sig')
     template = (root / 'tests/MaulgarStagingTest.in.cpp').read_text(encoding='utf-8')
     manifest = []
+    # Hazard now comes from the shared HazardModel. The fixture keeps a minimal
+    # circle stub and swaps the two shared entry points, so the production path
+    # sampling / detour logic still runs verbatim.
+    hazard_stub = '''struct Hazard
+{
+    float x=0,y=0,z=0,radius=0;
+};
+inline float TestReach(Hazard const& value){return value.radius;}
+inline bool TestHazardBlocks(Player*,Hazard const& value,float x,float y,float)
+{
+    float const dx=x-value.x,dy=y-value.y;
+    return dx*dx+dy*dy<=value.radius*value.radius;
+}
+'''
     for name, marker, suffix in [
             ('HAZARD', '    struct Hazard', ';'),
             ('SAFE', '    inline bool Safe(', ''),
@@ -41,7 +55,13 @@ def main():
             ('PREPARATION_ROUTE', '    inline bool PreparationRoute(', ''),
             ('RANGES', '    struct RangedStaging', ';'),
             ('STAGING', '    inline bool RangedStagingRoute(', '')]:
-        excerpt = block(source, marker)
+        if name == 'HAZARD':
+            excerpt = hazard_stub
+        else:
+            excerpt = block(source, marker)
+            if name in ('SAFE', 'DETOUR'):
+                excerpt = excerpt.replace('hazard::HazardBlocks', 'TestHazardBlocks')
+                excerpt = excerpt.replace('hazard::Reach', 'TestReach')
         manifest.append(dict(file=str(production), symbol=marker,
                              sha256=hashlib.sha256(excerpt.encode()).hexdigest()))
         token = '@' + name + '@'

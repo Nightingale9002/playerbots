@@ -5,6 +5,7 @@
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/ServerFacade.h"
@@ -191,7 +192,7 @@ namespace ai::gruul
                         s.normalLayoutReady=false;s.normalLayoutTryAt=0;
                         for(auto& other:s.members)other.normalPlanned=false;
                         m.normalGoal.valid=m.normalActive=m.normalArrived=false;m.normalTryAt=0;m.normalCandidate=0;
-                        if(Player* p=Resolve(scope,seat.guid))p->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
+                        if(Player* p=Resolve(scope,seat.guid))botmove::StopOwned(p,MovementOwner::Seat);
                     }
                     m.sector=seat.sector;m.seatRank=seat.rank;m.seatCount=seat.count;break;
                 }
@@ -205,7 +206,7 @@ namespace ai::gruul
                 if(Player* previous=Resolve(scope,state.mainTank))
                 {
                     tankcarry::Stop(previous,ai::combatmovement::StateOf(previous).bossCarry,MovementOwner::BossMechanic);
-                    previous->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+                    botmove::StopOwned(previous,MovementOwner::BossMechanic);
                 }
             sLog.outString("[GRUUL-TANK] inst=%u raid=%u main=%u off=%u previous=%u",
                 scope->GetInstanceId(),scope->GetGroup()->GetId(),mainGuid,offGuid,state.mainTank);
@@ -297,10 +298,10 @@ namespace ai::gruul
             }
             float length=0;for(size_t i=1;i<accepted.size();++i)length+=(accepted[i]-accepted[i-1]).length();
             if(length<=0.1f)return false;
-            auto& motion=*bot->GetMotionMaster();motion.Clear(false,true);motion.MoveIdle();
-            Movement::MoveSplineInit move(*bot);move.MovebyPath(accepted,Movement::PathOrigin::Navmesh,false);move.SetWalk(false);
-            if(!move.Launch())return false;
-            motion.AdoptBotSpline();
+            botmove::PathOptions options;
+            options.complete=false;
+            options.admits=[bot,&state](Movement::PointsArray const& path){return Safe(path,state.hazards,bot->GetCombatReach());};
+            if(!botmove::MoveAlongPath(bot,accepted,options))return false;
             TraceMemberRoute(state,bot,"continue-prefix","trim-before-new-hazard");return true;
         }
         bool Route(Player* bot,Point& point,State& state,float maxLength,Goal& goal,bool shortStep=false,bool repair=false)
@@ -363,7 +364,7 @@ namespace ai::gruul
             if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))
             {
                 tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+                botmove::StopOwned(bot,MovementOwner::BossMechanic);
                 return;
             }
             encounterposition::FixedBossPoint point;
@@ -590,7 +591,7 @@ namespace ai::gruul
         {
             Player* bot=ai->GetBot();auto& motion=*bot->GetMotionMaster();
             auto release=[&]()
-            {member.normalActive=member.normalArrived=false;member.normalGoal.valid=false;motion.StopOwnedBotMovement(MovementOwner::Seat);};
+            {member.normalActive=member.normalArrived=false;member.normalGoal.valid=false;botmove::StopOwned(bot,MovementOwner::Seat);};
             if(!NormalPositionAllowed(bot,s))
             {release();return;}
             if(!BuildNormalLayout(bot,boss,s,now))return;
@@ -673,11 +674,11 @@ namespace ai::gruul
                     bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),goal.point.x,goal.point.y,goal.point.z,
                     spacing.nearest.empty()?0:spacing.nearest.front(),spacing.total,attempt+1);
             }
-            if(!motion.ReserveBotMovement(MovementOwner::Seat))return;
+            if(!botmove::Reserve(bot,MovementOwner::Seat))return;
             float const distance=scatter::Distance(Position(bot),goal.point);
             if(distance<=formation::ArrivalTolerance)
             {
-                motion.HoldBotPosition(MovementOwner::Seat);
+                botmove::Hold(bot,MovementOwner::Seat);
                 bool const arrived=NormalArrived(bot,member,s);
                 if(arrived && !member.normalArrived)
                     sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=arrived sector=%u actual=%.3f,%.3f,%.3f",
@@ -692,18 +693,17 @@ namespace ai::gruul
             // A replaced route is re-admitted from the actor's actual position.
             if(scatter::Distance(Position(bot),{goal.path.front().x,goal.path.front().y,goal.path.front().z})>1)
             {release();return;}
-            motion.Clear(false,true);motion.MoveIdle();
-            Movement::MoveSplineInit move(*bot);move.MovebyPath(goal.path,Movement::PathOrigin::Navmesh,true);move.SetWalk(false);
-            if(move.Launch())
+            botmove::PathOptions options;
+            options.admits=[bot,&s](Movement::PointsArray const& path){return Safe(path,s.hazards,bot->GetCombatReach());};
+            if(botmove::MoveAlongPath(bot,goal.path,options))
             {
-                motion.AdoptBotSpline();
                 if(interruptCast && !bot->movespline->Finalized())encounterposition::InterruptSlotCast(ai,bot);
             }
         }
         bool Cast(PlayerbotAI* ai,uint32 id,Unit* target)
         {
             Player* bot=ai->GetBot();SpellCastResult result=SPELL_CAST_OK;
-            sServerFacade.SetFacingTo(bot,target);
+            botmove::Face(bot,target);
             return bot->HasSpell(id) && bot->IsSpellReady(id) && !bot->HasGCD(nullptr)
                 && ai->CanCastSpell(id,target,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result)
                 && ai->CastSpell(id,target);
@@ -740,7 +740,7 @@ namespace ai::gruul
                 || !bot->IsSpellReady(34477) || bot->HasGCD(nullptr)
                 || !bot->HasSpell(shot) || !bot->IsSpellReady(shot))return false;
             SpellCastResult result=SPELL_CAST_OK;
-            sServerFacade.SetFacingTo(bot,boss);
+            botmove::Face(bot,boss);
             if(!ai->CanCastSpell(shot,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result))return false;
             if(!Cast(ai,34477,tank))return false;
             sLog.outString("[GRUUL-MD] phase=cast hunter=%u receiver=%u",bot->GetGUIDLow(),duty->second);
@@ -1218,8 +1218,8 @@ namespace ai::gruul
             // shatter distances. Drop both reservations before its lower-priority
             // controller runs; never keep the tank carry's stale spline state.
             tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
-            motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
-            motion.StopOwnedBotMovement(MovementOwner::Seat);
+            botmove::StopOwned(bot,MovementOwner::BossMechanic);
+            botmove::StopOwned(bot,MovementOwner::Seat);
             member->scatterMove=false;member->goal.valid=false;
             member->normalGoal.valid=member->normalActive=member->normalArrived=false;
             member->proposalMade=member->proposalValid=false;member->scatterCandidate=0;
@@ -1229,9 +1229,9 @@ namespace ai::gruul
         if(!s->scatter)
         {
             if(member->scatterMove)
-            {motion.StopOwnedBotMovement(MovementOwner::BossMechanic);member->scatterMove=false;}
+            {botmove::StopOwned(bot,MovementOwner::BossMechanic);member->scatterMove=false;}
             if(bot==Main(bot,*s) && !InHazard(bot,*s))DriveMain(ai,boss,*s,*member);
-            else motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
+            else botmove::StopOwned(bot,MovementOwner::BossMechanic);
             DriveNormal(ai,boss,*s,*member,now);
             return SupportThreat(ai,*s,boss);
         }
@@ -1246,14 +1246,14 @@ namespace ai::gruul
         }
         MovementOwner owner=s->scatter?MovementOwner::BossMechanic:MovementOwner::Mechanic;
         MotionMaster::MovementScope movementOwner(motion,owner);
-        if(!motion.ReserveBotMovement(owner))return s->scatter;
+        if(!botmove::Reserve(bot,owner))return s->scatter;
         Goal& goal=member->goal;
         if(!goal.valid && bot->IsMoving() && (s->scatter || motion.OwnsBotMovement(owner)))
         {
             if(!ContinueNativePrefix(bot,*s,"goal-needs-replan"))
             {
                 TraceMemberRoute(*s,bot,"goal-invalid","no-safe-native-prefix");
-                ai->StopMoving();motion.Clear(false,true);motion.MoveIdle();
+                botmove::Stop(bot);
             }
         }
         if(goal.valid && scatter::Distance(Position(bot),goal.point)>0.75f)
@@ -1288,24 +1288,23 @@ namespace ai::gruul
                     goal.valid=false;member->proposalMade=member->proposalValid=false;s->repairPending=true;
                     TraceMemberRoute(*s,bot,continuePrefix?"continue-prefix":"goal-invalid",
                         staleStart?"stored-start-moved":"stored-route-unsafe");
-                    if(!continuePrefix){ai->StopMoving();motion.Clear(false,true);motion.MoveIdle();}
+                    if(!continuePrefix){botmove::Stop(bot);}
                     return s->scatter;
                 }
                 bool const continueOnReject=SafeNativePrefix(bot,*s);
-                motion.Clear(false,true);motion.MoveIdle();
-                Movement::MoveSplineInit move(*bot);move.MovebyPath(goal.path,Movement::PathOrigin::Navmesh,true);move.SetWalk(false);
-                if(move.Launch())motion.AdoptBotSpline();
-                else
+                botmove::PathOptions options;
+                options.admits=[bot,s](Movement::PointsArray const& path){return Safe(path,s->hazards,bot->GetCombatReach());};
+                if(!botmove::MoveAlongPath(bot,goal.path,options))
                 {
                     // Launch can reject without replacing the old spline. Its
                     // ownership was cleared above, so retain that safe prefix.
-                    if(continueOnReject && !bot->movespline->Finalized())motion.AdoptBotSpline();
+                    if(continueOnReject && !bot->movespline->Finalized())botmove::AdoptActivePath(bot);
                     goal.valid=false;member->proposalMade=member->proposalValid=false;s->repairPending=true;
                     TraceMemberRoute(*s,bot,"proposal-retry","native-launch-rejected");
                 }
             }
         }
-        else if(!bot->IsMoving())motion.HoldBotPosition(owner);
+        else if(!bot->IsMoving())botmove::Hold(bot,owner);
         if(s->scatter)
         {
             dpsfsm::SuspendOffense(bot);

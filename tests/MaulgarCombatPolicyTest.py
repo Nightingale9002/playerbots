@@ -46,6 +46,9 @@ def main():
         'STEP': take(opening, '    struct Step') + ';',
         'OPENING': take(opening, '    struct Opening') + ';',
         'START': take(opening, '    inline bool Start('),
+        'WAIT_MAGE': take(opening, '    inline bool WaitingForMage('),
+        'RELEASE_MAGE': take(opening, '    inline void ReleaseMage('),
+        'SPELL_OBSERVER': take(opening, '    inline void NativeSpellLaunched('),
         'OBSERVER': take(opening, '    inline void NativeCombatStart('),
         'OPENING_ATTACK': take(opening, '    inline bool AllowsAttack('),
         'OWNS_AI': take(opening, '    inline bool OwnsAI('),
@@ -54,7 +57,12 @@ def main():
         'ATTACK': take(gate, '    inline bool AllowsAttack('),
         'DAMAGE_TARGET': take('playerbot/strategy/values/PossibleAttackTargetsValue.cpp',
                               'bool PossibleAttackTargetsValue::AllowsDamageTarget('),
+        'COUNTDOWN': take('playerbot/EncounterGroupRuntime.cpp', 'namespace encounterpull\n'),
     }
+    pulse = take(opening, '    inline void Pulse(Unit& owner,std::uint64_t token)\n')
+    start = pulse.index('            uint32 lead=0;')
+    end = pulse.index('            state->scheduled=true;', start) + len('            state->scheduled=true;')
+    pieces['SCHEDULE_READY'] = pulse[start:end]
     spell = take(gate, '    inline bool Allows(Unit* caster,')
     stop = spell.index('        if(target->IsPlayer() && maulgaropening::Salvation(spell)')
     pieces['SPELL_PREFIX'] = spell[:stop] + '        return true;\n    }'

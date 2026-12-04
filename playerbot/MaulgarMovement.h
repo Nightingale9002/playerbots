@@ -3,7 +3,11 @@
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/HazardModel.h"
+#include "playerbot/EncounterPositioning.h"
+#include "playerbot/BotMovement.h"
 #include "Movement/MoveSplineInit.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -17,29 +21,10 @@ namespace ai::maulgarmovement
     using Point = G3D::Vector3;
     inline bool Preparing(Player* bot);
     inline bool Opening(Player* bot);
-    struct Hazard
-    {
-        Point center;
-        float radius, fx, fy;
-        bool front;
-        bool Inside(Point const& p) const
-        {
-            float const x=p.x-center.x,y=p.y-center.y;
-            return x*x+y*y<radius*radius && (!front || x*fx+y*fy>0.0f);
-        }
-        bool Intersects(Point const& a,Point const& b) const
-        {
-            float const x=a.x-center.x,y=a.y-center.y,dx=b.x-a.x,dy=b.y-a.y;
-            float const length=dx*dx+dy*dy;
-            if(length<0.000001f)return Inside(a);
-            float const dot=x*dx+y*dy,disc=dot*dot-length*(x*x+y*y-radius*radius);
-            if(disc<=0.0f)return false;
-            float const root=std::sqrt(disc);
-            float const lo=std::max(0.0f,(-dot-root)/length),hi=std::min(1.0f,(-dot+root)/length);
-            return lo<hi && (!front || std::max((x+lo*dx)*fx+(y+lo*dy)*fy,
-                (x+hi*dx)*fx+(y+hi*dy)*fy)>0.0f);
-        }
-    };
+    // [统一危险模型 2026-11-20 补课] 莫加尔原先自建了一套 Hazard（2D 圆 + 正面半平面 +
+    // 线段相交），与 HazardModel 重复。现在统一使用 hazard::Hazard：来源、半径、角色豁免
+    // 与点判定都走 HazardModel；莫加尔只保留“哪些技能要造危险”的清单和路径采样检查。
+    using Hazard = hazard::Hazard;
     inline Creature* Boss(Player* bot,uint32 entry)
     {
         if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld())return nullptr;
@@ -49,22 +34,56 @@ namespace ai::maulgarmovement
                 && boss->IsAlive() && boss->IsInMap(bot) && bot->IsWithinDistInMap(boss,120.0f))return boss;
         return nullptr;
     }
-    inline float Radius(Player* bot,uint32 spell)
+    // 法术有效半径：取该法术所有 effect 的 DBC 半径最大值（统一口径，不再只看
+    // effect0），再加莫加尔原有的 bot 身位与 2 码余量。Hazard.radius 的约定是
+    // “含 bot 身位、不含固定余量”，所以构造 GroundAoe/SelfAuraAoe 时要把
+    // HAZARD_MARGIN 扣回去，Reach() 会补上。
+    inline float SpellRadius(uint32 spell)
     {
         SpellEntry const* entry=sServerFacade.LookupSpellInfo(spell);
-        return entry?GetSpellRadius(sSpellRadiusStore.LookupEntry(entry->EffectRadiusIndex[EFFECT_INDEX_0]))
-            +bot->GetCombatReach()+2.0f:0.0f;
+        if(!entry)return 0.0f;
+        float radius=0.0f;
+        for(uint8 effect=0;effect<MAX_EFFECT_INDEX;++effect)
+            if(SpellRadiusEntry const* value=sSpellRadiusStore.LookupEntry(entry->EffectRadiusIndex[effect]))
+                radius=std::max(radius,GetSpellRadius(value));
+        return radius;
+    }
+    inline float Radius(Player* bot,uint32 spell)
+    {
+        float const radius=SpellRadius(spell);
+        return radius>0.0f?radius+bot->GetCombatReach()+2.0f:0.0f;
+    }
+    inline Hazard SpellHazard(WorldObject* source,hazard::HazardKind kind,uint32 spell,float radius)
+    {
+        Hazard value;
+        value.kind=kind;
+        value.source=source?source->GetObjectGuid():ObjectGuid();
+        value.spell=spell;
+        if(source)
+        {
+            value.x=source->GetPositionX();
+            value.y=source->GetPositionY();
+            value.z=source->GetPositionZ();
+        }
+        value.radius=radius;
+        return value;
     }
     inline std::vector<Hazard> IdleHazards(Player* bot)
     {
         std::vector<Hazard> hazards;
         auto& objects=bot->GetMap()->GetObjectsStore();
         for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
-            if(Creature* actor=it->second; actor && actor->IsInWorld() && actor->IsAlive()
-                && actor->IsInMap(bot) && bot->CanAttack(actor) && actor->CanInitiateAttack()
-                && !actor->IsNoAggroOnSight() && bot->IsWithinDistInMap(actor,120.0f))
-                hazards.push_back({Point(actor->GetPositionX(),actor->GetPositionY(),actor->GetPositionZ()),
-                    actor->GetAttackDistance(bot)+actor->GetObjectBoundingRadius()+bot->GetObjectBoundingRadius()+2.0f,0,0,false});
+        {
+            Creature* actor=it->second;
+            if(!actor || !actor->IsInWorld() || !actor->IsAlive() || !actor->IsInMap(bot)
+                || !bot->CanAttack(actor) || !actor->CanInitiateAttack() || actor->IsNoAggroOnSight()
+                || !bot->IsWithinDistInMap(actor,120.0f))continue;
+            // 半径/参战过滤统一由 hazard::IdleMobHazard() 决定（combat reach + 8 码），
+            // 不再用 attack distance + 两身位 + 2 的私有口径。
+            Hazard value;
+            if(hazard::IdleMobHazard(bot,actor,value))
+                hazards.push_back(value);
+        }
         return hazards;
     }
     inline std::vector<Hazard> CombatHazards(Player* bot)
@@ -74,14 +93,17 @@ namespace ai::maulgarmovement
             || bot->GetMapId()!=565 || !bot->GetGroup())return hazards;
         Player* tank=encountergroup::PlannedOwner(bot,18831);
         if(!tank && !encountergroup::Active(bot))return hazards;
+        // Arcing Smash：按 boss 当前朝向的正面半平面判定，统一用 HazardKind::FrontCone。
         if(Creature* boss=Boss(bot,18831); boss && tank!=bot)
-            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),
-                Radius(bot,39144),std::cos(boss->GetOrientation()),std::sin(boss->GetOrientation()),true});
+            hazards.push_back(SpellHazard(boss,hazard::HazardKind::FrontCone,39144,Radius(bot,39144)));
+        // Whirlwind：boss 身上的自光环触发伤害，半径取触发伤害法术 33239。
         if(Creature* boss=Boss(bot,18831); boss && boss->HasAura(33238))
-            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),
-                Radius(bot,33239),0,0,false});
+            hazards.push_back(SpellHazard(boss,hazard::HazardKind::SelfAuraAoe,33238,
+                std::max(0.0f,Radius(bot,33239)-hazard::HAZARD_MARGIN)));
+        // Krosh Firehand 的 Blast Wave 是普通地面圈。
         if(Creature* boss=Boss(bot,18832))
-            hazards.push_back({Point(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()),Radius(bot,33061),0,0,false});
+            hazards.push_back(SpellHazard(boss,hazard::HazardKind::GroundAoe,33061,
+                std::max(0.0f,Radius(bot,33061)-hazard::HAZARD_MARGIN)));
         return hazards;
     }
     inline std::vector<Hazard> Hazards(Player* bot)
@@ -89,28 +111,39 @@ namespace ai::maulgarmovement
         if(bot && Preparing(bot) && !Opening(bot))return IdleHazards(bot);
         return CombatHazards(bot);
     }
-    inline bool Safe(std::vector<Hazard> const& hazards,Movement::PointsArray const& path)
+    // 路径安全：统一由 hazard::HazardBlocks() 判定，沿路径按 0.5 码采样。
+    // 保留原语义：起点已在危险内时只允许向外离开，且离开后不得再次进入。
+    inline bool Safe(Player* bot,std::vector<Hazard> const& hazards,Movement::PointsArray const& path)
     {
         if(path.empty())return false;
-        for(Hazard const& hazard:hazards)
+        for(Hazard const& zone:hazards)
         {
-            bool outside=!hazard.Inside(path.front());
+            float const reach=hazard::Reach(zone)+1.5f;
+            bool outside=!hazard::HazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);
             for(size_t i=1;i<path.size();++i)
             {
                 Point const& a=path[i-1]; Point const& b=path[i];
-                bool const inside=hazard.Inside(b);
-                if(outside && hazard.Intersects(a,b))return false;
-                if(!outside && hazard.Intersects(a,b))
+                float const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
+                float const length2=dx*dx+dy*dy;
+                float const t=length2>0.000001f?std::clamp(((zone.x-a.x)*dx+(zone.y-a.y)*dy)/length2,0.0f,1.0f):0.0f;
+                float const nx=a.x+t*dx,ny=a.y+t*dy;
+                // 粗剔除：整段都在有效半径外就不必采样。
+                if(std::hypot(nx-zone.x,ny-zone.y)>reach){outside=true;continue;}
+                int const samples=std::max(1,int(std::ceil(std::sqrt(length2)/0.5f)));
+                for(int s=1;s<=samples;++s)
                 {
-                    float const x=a.x-hazard.center.x,y=a.y-hazard.center.y;
-                    float const dx=b.x-a.x,dy=b.y-a.y;
-                    // An actor already caught by a turn may only leave the
-                    // hazard, never travel deeper or reenter it later.
-                    if(x*dx+y*dy<-0.001f && (!hazard.front || dx*hazard.fx+dy*hazard.fy>=0.0f))return false;
+                    float const f=float(s)/float(samples), pf=float(s-1)/float(samples);
+                    float const px=a.x+dx*f,py=a.y+dy*f,pz=a.z+dz*f;
+                    bool const inside=hazard::HazardBlocks(bot,zone,px,py,pz);
+                    if(!inside){outside=true;continue;}
+                    if(outside)return false;
+                    float const qx=a.x+dx*pf,qy=a.y+dy*pf;
+                    // 已在危险内：只允许远离中心，不允许向里走。
+                    if(std::hypot(px-zone.x,py-zone.y)+0.01f<std::hypot(qx-zone.x,qy-zone.y))return false;
                 }
-                outside|=!inside;
+                outside=!hazard::HazardBlocks(bot,zone,b.x,b.y,b.z);
             }
-            if(!outside || hazard.Inside(path.back()))return false;
+            if(!outside)return false;
         }
         return true;
     }
@@ -137,20 +170,22 @@ namespace ai::maulgarmovement
     inline bool RouteAroundHazards(Player* bot,std::vector<Hazard> const& hazards,Movement::PointsArray& path)
     {
         if(path.size()<2)return false;
-        if(hazards.empty() || Safe(hazards,path))return true;
-        for(Hazard const& hazard:hazards)
-            if(hazard.Inside(path.back()))return false;
+        if(hazards.empty() || Safe(bot,hazards,path))return true;
+        for(Hazard const& zone:hazards)
+            if(hazard::HazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
         // A visibility graph supplies detour waypoints; every selected edge is
         // then generated by the native navmesh and rechecked as a full polyline.
         Movement::PointsArray nodes{path.front(),path.back()};
-        for(Hazard const& hazard:hazards)
+        for(Hazard const& zone:hazards)
             for(unsigned i=0;i<16;++i)
             {
                 float const angle=float(i)*2.0f*M_PI_F/16.0f;
-                float const radius=(hazard.radius+0.5f)/std::cos(M_PI_F/16.0f);
-                Point point(hazard.center.x+radius*std::cos(angle),hazard.center.y+radius*std::sin(angle),hazard.center.z);
+                float const radius=(hazard::Reach(zone)+0.5f)/std::cos(M_PI_F/16.0f);
+                Point point(zone.x+radius*std::cos(angle),zone.y+radius*std::sin(angle),zone.z);
                 if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z))continue;
-                bool safe=true; for(auto const& other:hazards)if(other.Inside(point))safe=false;
+                bool safe=true;
+                for(auto const& other:hazards)
+                    if(hazard::HazardBlocks(bot,other,point.x,point.y,point.z)){safe=false;break;}
                 if(safe)nodes.push_back(point);
             }
         std::set<std::pair<size_t,size_t>> blocked;
@@ -167,7 +202,7 @@ namespace ai::maulgarmovement
                 used[pick]=true;
                 for(size_t next=1;next<nodes.size();++next)
                 {
-                    if(used[next] || next==pick || blocked.count({pick,next}) || !Safe(hazards,{nodes[pick],nodes[next]}))continue;
+                    if(used[next] || next==pick || blocked.count({pick,next}) || !Safe(bot,hazards,{nodes[pick],nodes[next]}))continue;
                     float const cost=costs[pick]+(nodes[next]-nodes[pick]).length();
                     if(cost<costs[next]){costs[next]=cost;previous[next]=pick;}
                 }
@@ -181,11 +216,11 @@ namespace ai::maulgarmovement
             {
                 PathFinder finder(bot,true);
                 bool const calculated=finder.calculate(route.back(),nodes[order[i]],false);
-                if(!calculated || !finder.IsPathExecutable() || !finder.IsPathComplete() || !Safe(hazards,finder.getPath()))
+                if(!calculated || !finder.IsPathExecutable() || !finder.IsPathComplete() || !Safe(bot,hazards,finder.getPath()))
                 {blocked.insert({order[i-1],order[i]});valid=false;break;}
                 auto const& leg=finder.getPath(); route.insert(route.end(),leg.begin()+1,leg.end());
             }
-            if(!valid || !Safe(hazards,route))continue;
+            if(!valid || !Safe(bot,hazards,route))continue;
             path=std::move(route);return true;
         }
         return false;
@@ -196,9 +231,9 @@ namespace ai::maulgarmovement
         if(!bot || bot->GetMapId()!=565 || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
             || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
         auto const hazards=Hazards(bot);
-        if(hazards.empty() || Safe(hazards,args.path))return true;
-        for(Hazard const& hazard:hazards)
-            if(hazard.Inside(args.path.back())){TraceRoute(bot,"reject-endpoint");return false;}
+        if(hazards.empty() || Safe(bot,hazards,args.path))return true;
+        for(Hazard const& zone:hazards)
+            if(hazard::HazardBlocks(bot,zone,args.path.back().x,args.path.back().y,args.path.back().z)){TraceRoute(bot,"reject-endpoint");return false;}
         if(!RouteAroundHazards(bot,hazards,args.path)){TraceRoute(bot,"reject-route");return false;}
         args.pathOrigin=Movement::PathOrigin::Navmesh;
         args.pathPointIds.clear(); args.pathCycleSize=0; args.cyclicPathStart=1;
@@ -209,7 +244,7 @@ namespace ai::maulgarmovement
     {
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if((current-goal).length()<=1.0f)
-        {route={current};return Safe(hazards,route);}
+        {route={current};return Safe(bot,hazards,route);}
         PathFinder finder(bot,true);
         if(!finder.calculate(current,goal,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
         route=finder.getPath();
@@ -289,7 +324,7 @@ namespace ai::maulgarmovement
             }
             Movement::PointsArray path{start};
             if(stationary)
-            {if(!Safe(hazards,path))continue;}
+            {if(!Safe(bot,hazards,path))continue;}
             else if(!PreparationRoute(bot,point,hazards,path))continue;
             float length=0;
             for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
@@ -308,16 +343,12 @@ namespace ai::maulgarmovement
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
         if(!motion.CanChangeMovement())return false;
-        motion.Clear(false,true);
-        motion.MoveIdle();
-        bot->clearUnitState(UNIT_STAT_CHASE|UNIT_STAT_FOLLOW|UNIT_STAT_CHASE_MOVE|UNIT_STAT_FOLLOW_MOVE);
-        Movement::MoveSplineInit movement(*bot);
-        movement.MovebyPath(route,Movement::PathOrigin::Navmesh,true);
-        movement.SetWalk(false);
-        // Launch still validates the full route against current hazards.
-        if(!movement.Launch())return false;
-        motion.AdoptBotSpline();
-        return motion.OwnsBotMovement(MovementOwner::TrackedCone);
+        ai::botmove::PathOptions options;
+        options.admits=[bot](Movement::PointsArray const& path)
+        {
+            return Safe(bot,Hazards(bot),path) && Safe(bot,IdleHazards(bot),path);
+        };
+        return ai::botmove::MoveAlongPath(bot,route,options);
     }
 
     struct Preparation
@@ -485,7 +516,10 @@ namespace ai::maulgarmovement
                     for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     {
                         Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
-                        if(!member || !member->IsAlive() || !Safe(obstacles.at(guid),{point})){valid=false;break;}
+                        // 真人玩家不参与预站位：既不要求走到准备点，也不让 ta 的
+                        // 当前位置/路线否决 bot 的选点。
+                        if(member && member->isRealPlayer())continue;
+                        if(!member || !member->IsAlive() || !Safe(member,obstacles.at(guid),{point})){valid=false;break;}
                         if(krosh)
                         {
                             float const distance=std::hypot(point.x-krosh->GetPositionX(),point.y-krosh->GetPositionY());
@@ -528,6 +562,8 @@ namespace ai::maulgarmovement
             {
                 Player* healer=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
                 if(!healer || !healer->IsAlive())return false;
+                // 真人治疗不预站位；给一个阵营侧参考点即可，不参与选点校验。
+                if(healer->isRealPlayer()){state.goals[guid]=state.raidAnchor;continue;}
                 std::set<unsigned> patients;
                 for(uint32 entry:state.plan.specs[state.plan.membership.at(guid)].targets)
                 {
@@ -546,7 +582,7 @@ namespace ai::maulgarmovement
                 for(Point point:candidates)
                 {
                     if(!partypos::TerrainOK(driver->GetMap(),point.z,point.x,point.y,point.z)
-                        || !Safe(obstacles.at(guid),{point})
+                        || !Safe(healer,obstacles.at(guid),{point})
                         || (point-state.goals.at(maulgarTank)).length()<20.0f)continue;
                     float const cost=(point-state.raidAnchor).squaredLength();
                     if(cost>=bestCost)continue;
@@ -554,6 +590,8 @@ namespace ai::maulgarmovement
                     for(unsigned patient:patients)
                     {
                         Player* tank=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,patient));
+                        // 真人患者不预站位，不能拿 ta 的实时位置否决 bot 治疗点。
+                        if(tank && tank->isRealPlayer())continue;
                         auto const goal=state.goals.find(patient);
                         if(!tank || goal==state.goals.end()){covered=false;break;}
                         float const range=std::min(32.0f,partypos::UsableCombatRange(healer,tank,partypos::ROLE_HEALER)-3.0f);
@@ -574,7 +612,8 @@ namespace ai::maulgarmovement
             }
             state.solved=true;
             for(auto const& goal:state.goals)
-                if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first)))
+                if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
+                    member && !member->isRealPlayer())
                     encountergroup::AnnouncePreparationPoint(driver,member,goal.second.x,goal.second.y,goal.second.z);
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),
@@ -583,14 +622,17 @@ namespace ai::maulgarmovement
         for(auto const& goal:state.goals)
         {
             Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
+            // 真人玩家不预站位：不因 ta 未到点/未停稳而阻止开怪。
+            if(member && member->isRealPlayer())continue;
             if(!member || !member->IsAlive() || member->IsInCombat() || member->IsBeingTeleported()
                 || !member->IsInMap(driver) || !member->movespline->Finalized()
                 || (Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())-goal.second).length()>1.5f
-                || !Safe(IdleHazards(member),{Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())}))return false;
+                || !Safe(member,IdleHazards(member),{Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())}))return false;
             if(state.plan.healers.count(goal.first))
                 for(uint32 entry:state.plan.specs[state.plan.membership.at(goal.first)].targets)
                 {
                     Player* tank=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,state.plan.owners.at(entry)));
+                    if(tank && tank->isRealPlayer())continue;
                     if(!tank || member->GetDistance(tank)>std::min(32.0f,partypos::UsableCombatRange(member,tank,partypos::ROLE_HEALER)-3.0f)
                         || !member->IsWithinLOSInMap(tank,true))return false;
                 }
@@ -607,7 +649,7 @@ namespace ai::maulgarmovement
         MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
         auto const goal=state->goals.find(bot->GetGUIDLow());
         if(!state->solved || goal==state->goals.end())
-        {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
+        {ai::botmove::Hold(bot,MovementOwner::TrackedCone);return true;}
         auto obstacles=IdleHazards(bot);
         if(state->firingGoals.count(bot->GetGUIDLow()))
         {
@@ -615,13 +657,13 @@ namespace ai::maulgarmovement
             obstacles.insert(obstacles.end(),combat.begin(),combat.end());
         }
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if((current-goal->second).length()<=1.0f && Safe(obstacles,{current}))
-        {motion.HoldBotPosition(MovementOwner::TrackedCone);return true;}
+        if((current-goal->second).length()<=1.0f && Safe(bot,obstacles,{current}))
+        {ai::botmove::Hold(bot,MovementOwner::TrackedCone);return true;}
         moving=true;
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
             && (bot->movespline->FinalDestination()-goal->second).length()<=1.0f
-            && Safe(obstacles,Remaining(bot)))return true;
-        motion.HoldBotPosition(MovementOwner::TrackedCone);
+            && Safe(bot,obstacles,Remaining(bot)))return true;
+        ai::botmove::Hold(bot,MovementOwner::TrackedCone);
         if(!ai->CanMove() || !motion.CanChangeMovement())
         {TraceRoute(bot,"prepare-cannot-move");return true;}
         if(bot->IsNonMeleeSpellCasted(false))

@@ -107,7 +107,7 @@ int main()
     map.snap=0;map.route=false;
     Check(!RangedStagingRoute(&hunter,&boss,ranges,&receiver,receiver.point,path),"missing native routes fail");
     map.route=true;
-    combat={{{143.049f,192.726f,0},100,0,0,false}};
+    combat={Hazard{143.049f,192.726f,0,100}};
     Check(!RangedStagingRoute(&hunter,&boss,ranges,&receiver,receiver.point,path),"unsafe firing points cannot bypass hazards");
     combat.clear();
     // Force one geometrically valid firing point whose direct path crosses a hazard.
@@ -116,11 +116,11 @@ int main()
     map.firingPoint=boss.point+Point(38*std::cos(angle),38*std::sin(angle),0);
     map.oneFiringPoint=true;
     Point const middle=(hunter.point+map.firingPoint)*0.5f;
-    idle={{middle,3,0,0,false}};
-    Check(!Safe(idle,{hunter.point,map.firingPoint}),"direct opening route intersects aggro");
+    idle={Hazard{middle.x,middle.y,middle.z,3}};
+    Check(!Safe(&hunter,idle,{hunter.point,map.firingPoint}),"direct opening route intersects aggro");
     Check(RangedStagingRoute(&hunter,&boss,ranges,&receiver,receiver.point,path),
         "shared native detour can reach a safe firing point");
-    Check(path.size()>2 && Safe(idle,path),"every detour segment avoids aggro");
+    Check(path.size()>2 && Safe(&hunter,idle,path),"every detour segment avoids aggro");
     Check((path.back()-map.firingPoint).length()<0.01f,"detour retains the admitted firing point");
     std::cout<<"PASS "<<checks<<" staging assertions; terrain/navmesh are explicit doubles\n";
 }

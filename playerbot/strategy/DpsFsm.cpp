@@ -13,6 +13,7 @@
 #include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
 #include "Movement/MoveSplineInit.h"
+#include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -4710,7 +4711,7 @@ namespace
             x, y, z, preferBehind)) return false;
         if (s.bot->GetDistance(x, y, z) <= 0.5f) return false;
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
-        s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        ai::botmove::MovePointTo(s.bot, x, y, z);
         return true;
     }
 
@@ -4780,7 +4781,7 @@ namespace
         if (!MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
             return fail("move-point-unsafe");
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return fail("pullback-blocked");
-        s.bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        ai::botmove::MovePointTo(s.bot, x, y, z);
         return true;
     }
 
@@ -7758,7 +7759,7 @@ namespace ai
                 if (!ai::pullback::MoveAllowed(bot, x, y, z)
                     || !bot->GetMotionMaster()->CanChangeMovement()) continue;
                 bot->InterruptNonMeleeSpells(false);
-                bot->GetMotionMaster()->MovePoint(0,x,y,z, FORCED_MOVEMENT_RUN);
+                ai::botmove::MovePointTo(bot, x, y, z);
                 return true;
             }
         return false;
@@ -7957,7 +7958,7 @@ namespace ai
         //   （DESIGN §5.3 "只阻止会离开当前安全临时槽/重新进入危险锥的移动写入"）。
         if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "offensive-position", "range-correction", "");
-        bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+        ai::botmove::MovePointTo(bot, x, y, z);
         return true;
     }
 
@@ -8047,7 +8048,7 @@ namespace ai
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                 behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
-                bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+                ai::botmove::MovePointTo(bot, x, y, z);
                 return true;
             }
         // [2026-11-17 站长口径] 本地 360° 没找到 ⇒ **绕到目标周围换方向找**有视线的射程点；
@@ -8062,7 +8063,7 @@ namespace ai
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                 behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-around-target", "");
-                bot->GetMotionMaster()->MovePoint(0, ax, ay, az, FORCED_MOVEMENT_RUN);
+                ai::botmove::MovePointTo(bot, ax, ay, az);
                 return true;
             }
         }
@@ -8092,7 +8093,7 @@ namespace ai
                     bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                     bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
                     behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-walkup", "");
-                    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_RUN);
+                    ai::botmove::MovePointTo(bot, x, y, z);
                     return true;
                 }
             }
@@ -23208,7 +23209,7 @@ namespace ai
         std::vector<G3D::Vector3> path;
         for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
         if (!meleeescape::RouteClear(bot, meleeThreats, path)) return false;
-        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        ai::botmove::MovePathTo(bot, path);
         return true;
     }
 
@@ -23653,7 +23654,7 @@ namespace ai
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        ai::botmove::MovePathTo(bot, path);
         if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone)) return false;
         state.path = path;
         state.spline = bot->movespline->GetId();
@@ -23746,7 +23747,7 @@ namespace ai
         behavoraudit::Note(bot, behavoraudit::Kind::Move, "tracked-cone", "cone-slot", "");
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+        ai::botmove::MovePathTo(bot, path);
         if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone)) return false;
         state.path = path; state.spline = bot->movespline->GetId();
         sLog.outError("[TRACKED-CONE] bot=%s map=%u inst=%u channel=%u selected=%u from=%.2f,%.2f,%.2f to=%.2f,%.2f,%.2f radius=%.2f reach=%.2f",
@@ -23920,7 +23921,7 @@ namespace ai
         }
         if (best.empty()) return false;
         bot->InterruptNonMeleeSpells(false);
-        bot->GetMotionMaster()->MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        ai::botmove::MovePathTo(bot, best);
         if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::AuraSeparation)) return false;
         state.spline=bot->movespline->GetId(); state.path=std::move(best);
         return !bot->movespline->Finalized();
@@ -25766,7 +25767,7 @@ namespace ai
         float const healRange=std::max(1.0f,ai::dpsfsm::HealingTargetRange(bot)-3.0f);
         auto usable=[&](G3D::Vector3 const& point)
         {
-            for(auto const& hazard:hazards)if(hazard.Inside(point))return false;
+            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
             float const distance=std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY());
             if(distance<minimum || (mage==bot && distance>28.0f))return false;
             Unit* patient=mage==bot?static_cast<Unit*>(boss):static_cast<Unit*>(mage);
@@ -25779,7 +25780,7 @@ namespace ai
         bool const ownPath=m->maulgarFrontSpline && m->maulgarFrontSpline==bot->movespline->GetId()
             && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
         auto const end=bot->movespline->FinalDestination();
-        if(ownPath && usable(end) && maulgarmovement::Safe(hazards,maulgarmovement::Remaining(bot)))
+        if(ownPath && usable(end) && maulgarmovement::Safe(bot,hazards,maulgarmovement::Remaining(bot)))
         {result.consumesTick=true;return true;}
         G3D::Vector3 const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if(usable(current))
@@ -25810,7 +25811,7 @@ namespace ai
         if(best.empty())
         {motion.HoldBotPosition(MovementOwner::TrackedCone);maulgarmovement::TraceRoute(bot,"mage-band-no-route");return true;}
         bot->InterruptNonMeleeSpells(false);
-        motion.MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        ai::botmove::MovePathTo(bot, best);
         m->maulgarFrontSpline=bot->movespline->GetId();
         maulgarmovement::TraceRoute(bot,mage==bot?"mage-band":"mage-healer-band");
         return true;
@@ -25865,7 +25866,7 @@ namespace ai
             if(maulgarTank && (point-G3D::Vector3(maulgarTank->GetPositionX(),
                 maulgarTank->GetPositionY(),maulgarTank->GetPositionZ())).length()<20.0f)return false;
             if(tank==maulgarTank && (point-anchor).length()<20.0f)return false;
-            for(auto const& hazard:hazards)if(hazard.Inside(point))return false;
+            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
             if(std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY())
                 <maulgarmovement::Radius(bot,33239)+3.0f)return false;
             for(Player* target:patients)
@@ -25883,7 +25884,7 @@ namespace ai
             && usable(bot->movespline->FinalDestination(),working))
         {
             auto const remaining=maulgarmovement::Remaining(bot);
-            if(maulgarmovement::Safe(hazards,remaining) && meleeescape::RouteClear(bot,threats,remaining))
+            if(maulgarmovement::Safe(bot,hazards,remaining) && meleeescape::RouteClear(bot,threats,remaining))
             {result.consumesTick=true;return true;}
         }
         if(usable(here,working))
@@ -25924,7 +25925,7 @@ namespace ai
         }
         if(best.empty())return true;
         bot->InterruptNonMeleeSpells(false);
-        motion.MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        ai::botmove::MovePathTo(bot, best);
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
         {m->maulgarHealerSpline=bot->movespline->GetId();result.consumesTick=true;}
         return true;
@@ -25976,8 +25977,8 @@ namespace ai
                 && member->IsInWorld() && member->IsInMap(bot) && member->GetPlayerbotAI() && !member->isRealPlayer())
             {
                 if(PlayerbotAI::IsHeal(member) && encountergroup::AllowsHealing(member,bot))healers.push_back(member);
-                if(tank)raid.push_back({G3D::Vector3(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ()),
-                    std::max(maulgarmovement::Radius(member,33239),maulgarmovement::Radius(member,39144))+2.0f,0,0,false});
+                if(tank)raid.push_back(maulgarmovement::SpellHazard(member,hazard::HazardKind::GroundAoe,0,
+                    std::max(maulgarmovement::Radius(member,33239),maulgarmovement::Radius(member,39144))+2.0f));
             }
         auto covered=[&](G3D::Vector3 const& point)
         {
@@ -25995,8 +25996,8 @@ namespace ai
         auto routeSafe=[&](Movement::PointsArray const& path)
         {
             if(path.empty())return false;
-            if(!maulgarmovement::Safe(hazards,path)){++rejected.hazard;return false;}
-            if(!maulgarmovement::Safe(raid,path)){++rejected.raid;return false;}
+            if(!maulgarmovement::Safe(bot,hazards,path)){++rejected.hazard;return false;}
+            if(!maulgarmovement::Safe(bot,raid,path)){++rejected.raid;return false;}
             // Lost coverage must not forbid moving back toward the healers.
             // An uncovered prefix may only close the gap; after coverage is
             // regained, the rest of the route must retain it.
@@ -26030,8 +26031,8 @@ namespace ai
                 // tank's route; its slowed pursuit must not sweep the raid.
                 PathFinder pursuit(boss,true);
                 if(!pursuit.calculate(center,path.back(),false) || !pursuit.IsPathExecutable()
-                    || !pursuit.IsPathComplete() || !maulgarmovement::Safe(hazards,pursuit.getPath())
-                    || !maulgarmovement::Safe(raid,pursuit.getPath())){++rejected.pursuit;return false;}
+                    || !pursuit.IsPathComplete() || !maulgarmovement::Safe(bot,hazards,pursuit.getPath())
+                    || !maulgarmovement::Safe(bot,raid,pursuit.getPath())){++rejected.pursuit;return false;}
             }
             return true;
         };
@@ -26076,7 +26077,7 @@ namespace ai
         // suppress a healer's normal casts for the entire whirlwind.
         if(best.empty())return needsUrgentTick;
         bot->InterruptNonMeleeSpells(false);
-        motion.MovePath(best,FORCED_MOVEMENT_RUN,false,false);
+        ai::botmove::MovePathTo(bot, best);
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
             m->maulgarWhirlSpline=bot->movespline->GetId();
         return true;
@@ -26109,11 +26110,11 @@ namespace ai
         {
             auto remaining=maulgarmovement::Remaining(bot);
             auto const hazards=maulgarmovement::Hazards(bot);
-            if (!maulgarmovement::Safe(hazards,remaining)
+            if (!maulgarmovement::Safe(bot,hazards,remaining)
                 && !unsafe(bot->GetPositionX(),bot->GetPositionY()) && motion.CanChangeMovement())
             {
                 motion.HoldBotPosition(MovementOwner::TrackedCone);
-                motion.MovePath(remaining,FORCED_MOVEMENT_RUN,false,false);
+                ai::botmove::MovePathTo(bot, remaining);
                 m->maulgarFrontSpline=bot->movespline->GetId();
                 maulgarmovement::TraceRoute(bot,"recheck-remaining-route");
                 return true;
@@ -26165,7 +26166,7 @@ namespace ai
             bot->GetGUIDLow(), boss->GetGUIDLow(), best.empty() ? "no-route" : "escape", best.empty() ? 0.0f : bestCost);
         if (best.empty()) return true;
         bot->InterruptNonMeleeSpells(false);
-        motion.MovePath(best, FORCED_MOVEMENT_RUN, false, false);
+        ai::botmove::MovePathTo(bot, best);
         m->maulgarFrontSpline = bot->movespline->GetId();
         return motion.OwnsBotMovement(MovementOwner::TrackedCone);
     }

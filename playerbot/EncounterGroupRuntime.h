@@ -18,6 +18,8 @@ namespace ai::encountergroup
     bool ReadyPullAllowed(Player* scope,Unit* boss);
     bool ReadyForCheck(Player* member);
     void AnnouncePreparationPoint(Player* scope,Player* member,float x,float y,float z);
+    // 团队语音/频道倒数（10/5/3/2/1），供莫加尔开怪统一时钟使用。
+    void AnnounceCountdown(Player* scope,unsigned seconds);
     // Refresh on the bot update thread. Admission queries below never load SQL.
     void Update(Player* bot);
     bool Active(Player* bot);

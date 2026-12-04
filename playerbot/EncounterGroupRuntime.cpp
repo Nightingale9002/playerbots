@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/GruulStrategy.h"
@@ -441,6 +442,12 @@ namespace ai::encountergroup
         RaidSay(scope,line.str());
     }
 
+    void AnnounceCountdown(Player* scope,unsigned seconds)
+    {
+        if(!Eligible(scope) || !scope->GetGroup())return;
+        RaidSay(scope,"开怪倒数："+std::to_string(seconds)+" 秒");
+    }
+
     void Update(Player* bot)
     {
         if(!Eligible(bot))return;
@@ -665,5 +672,73 @@ namespace ai::encountergroup
         if (!mage || mage->getClass() != CLASS_MAGE
             || state->plan.membership.at(bot->GetGUIDLow()) != state->plan.membership.at(mage->GetGUIDLow())) return nullptr;
         return mage;
+    }
+}
+
+namespace encounterpull
+{
+    namespace
+    {
+        struct Countdown { uint32 started=0,end=0,announced=10; };
+        std::mutex countdownMutex;
+        std::map<uint32,Countdown> countdowns; // groupId
+        Countdown* Find(Player* scope)
+        {
+            if(!scope || !scope->GetGroup())return nullptr;
+            auto it=countdowns.find(scope->GetGroup()->GetId());
+            return it==countdowns.end()?nullptr:&it->second;
+        }
+    }
+    void Begin(Player* scope,uint32 durationMs)
+    {
+        if(!scope || !scope->GetGroup())return;
+        {
+            std::lock_guard<std::mutex> lock(countdownMutex);
+            auto& clock=countdowns[scope->GetGroup()->GetId()];
+            clock.started=WorldTimer::getMSTime();
+            clock.end=clock.started+durationMs;
+            clock.announced=(durationMs+999)/1000;
+        }
+        ai::encountergroup::AnnounceCountdown(scope,(durationMs+999)/1000);
+    }
+    void Cancel(Player* scope)
+    {
+        if(!scope || !scope->GetGroup())return;
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        countdowns.erase(scope->GetGroup()->GetId());
+    }
+    bool Active(Player* scope)
+    {
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        auto const clock=Find(scope);
+        return clock && clock->end>WorldTimer::getMSTime();
+    }
+    uint32 EndsAt(Player* scope)
+    {
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        auto const clock=Find(scope);
+        return clock?clock->end:0;
+    }
+    uint32 Remaining(Player* scope)
+    {
+        uint32 const now=WorldTimer::getMSTime();
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        auto const clock=Find(scope);
+        return clock && clock->end>now?clock->end-now:0;
+    }
+    void Tick(Player* scope)
+    {
+        uint32 const now=WorldTimer::getMSTime();
+        uint32 remaining=0;
+        {
+            std::lock_guard<std::mutex> lock(countdownMutex);
+            auto const clock=Find(scope);
+            if(!clock || !clock->end || now>=clock->end)return;
+            remaining=(clock->end-now+999)/1000;
+            // 10 秒由 Begin() 播；此处只补 5/3/2/1，且每档一次。
+            if(remaining>=clock->announced || !(remaining==5 || remaining<=3))return;
+            clock->announced=remaining;
+        }
+        ai::encountergroup::AnnounceCountdown(scope,remaining);
     }
 }

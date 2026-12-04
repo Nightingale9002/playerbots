@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include "MovementActions.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadRules.h"
@@ -4767,7 +4768,7 @@ bool JumpAction::CanJumpTo(const WorldPosition& src, const WorldPosition& dest, 
     return false;
 }
 
-bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPosition &dest, Unit* jumper, float jumpSpeed, bool preSetLanding)
+bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPosition &dest, Unit* jumper, float jumpSpeed, bool preSetLanding, bool jumpBackward)
 {
     if (src.getMapId() != dest.getMapId())
         return false;
@@ -4776,7 +4777,6 @@ bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPositi
         return false;
 
     bool jumpInPlace = false;
-    bool jumpBackward = false;
 
     float angle = src.getAngleTo(dest);
 
@@ -5092,3 +5092,81 @@ WorldPosition JumpAction::GetPossibleJumpStartForInRange(const WorldPosition& sr
     return WorldPosition();
 }
 
+namespace ai
+{
+    // Encounter stuck escape: reuse JumpAction's existing landing/height math,
+    // jump toward the boss/victim once.
+    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward)
+    {
+        if (!bot || !toward || !bot->IsInWorld() || !bot->IsAlive() || !bot->movespline->Finalized())
+            return false;
+        PlayerbotAI* pbotAI = bot->GetPlayerbotAI();
+        if (!pbotAI)
+            return false;
+        WorldPosition src(bot);
+        float const dx = toward->GetPositionX() - src.getX();
+        float const dy = toward->GetPositionY() - src.getY();
+        float const length = std::hypot(dx, dy);
+        if (length < 0.5f)
+            return false;
+        float const distance = std::min(maxDistance, length * 0.5f);
+        WorldPosition dest(bot->GetMapId(), src.getX() + dx / length * distance,
+            src.getY() + dy / length * distance, src.getZ());
+        JumpAction action(pbotAI);
+        return action.JumpTowardsTo(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward);
+    }
+
+    bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward)
+    {
+        WorldPosition src(bot);
+        return JumpTowards(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward);
+    }
+
+    bool JumpAction::JumpInPlace(bool jumpBackward)
+    {
+        WorldPosition src(bot);
+        float const angle = bot->GetOrientation();
+        float timeToLand = 0, distToLand = 0, maxHeight = 0;
+        bool goodLanding = true;
+        std::vector<WorldPosition> path;
+        CalculateJumpParameters(src, bot, angle, sPlayerbotAIConfig.jumpVSpeed, 0.0f,
+            timeToLand, distToLand, maxHeight, goodLanding, path);
+        return DoJump(src, src, angle, sPlayerbotAIConfig.jumpVSpeed, 0.0f, timeToLand,
+            distToLand, std::max(1.0f, maxHeight), true, true, jumpBackward, false);
+    }
+
+    namespace botmove
+    {
+        bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward)
+        {
+            if (!bot || !bot->GetPlayerbotAI())
+                return false;
+            JumpAction action(bot->GetPlayerbotAI());
+            return action.JumpToPoint(WorldPosition(bot->GetMapId(), x, y, z), jumpBackward);
+        }
+
+        bool JumpTo(Player* bot, Unit* toward, float maxDistance, bool jumpBackward)
+        {
+            if (!bot || !toward)
+                return false;
+            float const dx = toward->GetPositionX() - bot->GetPositionX();
+            float const dy = toward->GetPositionY() - bot->GetPositionY();
+            float const length = std::hypot(dx, dy);
+            if (length < 0.1f)
+                return false;
+            float const distance = std::min(maxDistance, length * 0.5f);
+            return JumpTo(bot,
+                bot->GetPositionX() + dx / length * distance,
+                bot->GetPositionY() + dy / length * distance,
+                toward->GetPositionZ(), jumpBackward);
+        }
+
+        bool JumpInPlace(Player* bot, bool jumpBackward)
+        {
+            if (!bot || !bot->GetPlayerbotAI())
+                return false;
+            JumpAction action(bot->GetPlayerbotAI());
+            return action.JumpInPlace(jumpBackward);
+        }
+    }
+}

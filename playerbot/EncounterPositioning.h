@@ -8,6 +8,7 @@
 #include "playerbot/MalacrassTactics.h"
 #include "playerbot/ZuljinTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
+#include "playerbot/BotMovementPrimitives.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -59,6 +60,9 @@
 
 namespace ai
 {
+    // 复用既有 JumpAction 的跳跃参数做遭遇脱困（实现在 MovementActions.cpp）。
+    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward = false);
+
     namespace encounterposition
     {
         struct Result
@@ -394,6 +398,105 @@ namespace ai
             return release();
         }
 
+        // 被击飞/卡墙导致无路径时的公共脱困：优先朝 boss 方向跳跃，落点必须
+        // 可站立、无危险、可见；跳跃不可行才退回朝 boss 方向的短距步进。
+        inline bool UnstuckStep(Player* bot, ai::spread::Point const& goal, Unit* toward = nullptr)
+        {
+            if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
+                return false;
+            Unit* target = toward ? toward : bot->GetVictim();
+            // 复用已有跳跃实现：朝 boss/victim 方向跳一次（落点/高度由 JumpAction 既有参数计算）。
+            if (target && TryStuckJump(bot, target, 4.0f))
+                return true;
+            // 跳跃不可用：朝目标方向的短距 MovePoint 兜底，至少先离开墙边。
+            Map* map = bot->GetMap();
+            auto& motion = *bot->GetMotionMaster();
+            float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
+            float dirX = target ? target->GetPositionX() - bx : goal.x - bx;
+            float dirY = target ? target->GetPositionY() - by : goal.y - by;
+            float len = std::hypot(dirX, dirY);
+            if (len < 0.1f)
+            {
+                dirX = goal.x - bx;
+                dirY = goal.y - by;
+                len = std::max(1.0f, std::hypot(dirX, dirY));
+            }
+            dirX /= len;
+            dirY /= len;
+            float const base = std::atan2(dirY, dirX);
+            for (float step : {1.5f, 3.0f})
+                for (unsigned i = 0; i < 8; ++i)
+                {
+                    float const angle = base + float(i) * float(M_PI) / 4.0f;
+                    float const x = bx + step * std::cos(angle), y = by + step * std::sin(angle);
+                    if (!MaNGOS::IsValidMapCoord(x, y))
+                        continue;
+                    float z = bz;
+                    if (!partypos::TerrainOK(map, bz, x, y, z))
+                        continue;
+                    if (!partypos::SafeFromHazards(bot, x, y))
+                        continue;
+                    if (!map->IsInLineOfSight(bx, by, bz + 1.5f, x, y, z + 1.5f, false))
+                        continue;
+                    if (!motion.CanChangeMovement())
+                        return false;
+                    motion.MovePoint(bot->GetMapId(), x, y, z, FORCED_MOVEMENT_NONE, true);
+                    return true;
+                }
+            return false;
+        }
+
+        // ===================================================================
+        // 公共“跑到指定点”：复用方只给目标点（+可选朝向/容差/后退），
+        // 寻路、路径准入、移动所有权与 spline 下发都在这里完成。
+        // 遭遇特有的路径规则通过 pathAdmit 回调注入，不写进公共函数。
+        // ===================================================================
+        inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal,
+            std::function<bool(Movement::PointsArray const&)> const& pathAdmit,
+            WorldObject* face = nullptr, float routeTolerance = 1.0f, bool backpedal = false,
+            char const** failure = nullptr, ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact,
+            Unit* toward = nullptr)
+        {
+            auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
+            if (!bot) return reject("no-bot");
+            Movement::PointsArray path;
+            bool complete = true;
+            float cost = 0.0f;
+            ai::shareddamage::Choice shared;
+            bool const sharing = ai::shareddamage::GetChoice(bot, shared)
+                && std::hypot(goal.x - shared.slot.x, goal.y - shared.slot.y) <= 0.25f;
+            if (sharing)
+            {
+                Unit* source = bot->GetPlayerbotAI()->GetUnit(shared.source);
+                auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
+                if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
+            }
+            else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
+            {
+                // 击飞落点卡墙/无路径：先做短距脱困步，不要原地不动。
+                if (bot->movespline->Finalized() && UnstuckStep(bot, goal, toward))
+                {
+                    if (failure) *failure = "unstuck-step";
+                    return true;
+                }
+                return false;
+            }
+            G3D::Vector3 const destination = path.back();
+            botmove::PathOptions options;
+            options.admits = pathAdmit;
+            options.face = face;
+            options.failure = failure;
+            options.complete = complete;
+            options.backpedal = backpedal;
+            options.continueEscape = end == ai::spread::RouteEnd::Advance;
+            if (!botmove::MoveAlongPath(bot, path, options)) return false;
+            if (sharing) ai::shareddamage::TrackRoute(bot, path);
+            if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
+                > routeTolerance * routeTolerance)
+                *failure = "launched-projected";
+            return true;
+        }
+
         // ===================================================================
         // 共享脚手架：所有 Boss 位置机制只写"参数 + 行为函数"。
         // 参数在 EncounterSpreadPolicy.h 的 PositionRules() 表里，行为函数在
@@ -509,60 +612,17 @@ namespace ai
                 return true;
             }
 
-            inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal, WorldObject* face,
-                float routeTolerance = 1.0f, bool backpedal = false, char const** failure = nullptr,
-                ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact)
+            inline bool MoveToPoint(Player* bot, ai::spread::Point const& goal,
+                WorldObject* face, float routeTolerance = 1.0f, bool backpedal = false,
+                char const** failure = nullptr, ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact,
+                Unit* toward = nullptr)
             {
-                auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
-                if (!bot) return reject("no-bot");
-                Movement::PointsArray path;
-                bool complete = true;
-                float cost = 0.0f;
-                ai::shareddamage::Choice shared;
-                bool const sharing = ai::shareddamage::GetChoice(bot, shared)
-                    && std::hypot(goal.x - shared.slot.x, goal.y - shared.slot.y) <= 0.25f;
-                if (sharing)
+                // 已有调用方（圣女/祖阿曼）保留原有遭遇路径规则，移动本身走公共实现。
+                return encounterposition::MoveToPoint(bot, goal, [bot](Movement::PointsArray const& path)
                 {
-                    Unit* source = bot->GetPlayerbotAI()->GetUnit(shared.source);
-                    auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
-                    if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
-                }
-                else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete)) return false;
-                if (!MurmurAuraPathSafe(bot, path)) return reject("aura-path");
-                if (!janalai::FirewallPathSafe(bot, path)) return reject("janalai-firewall-route");
-                if (!zuljin::EagleReturnSafe(bot, path)) return reject("zuljin-vortex-route");
-                G3D::Vector3 const destination = path.back();
-                std::vector<ai::pullback::Point> checkedPath;
-                for (auto const& point : path) checkedPath.push_back({point.x, point.y, point.z});
-                if (!ai::pullback::PathAllowed(bot, checkedPath))
-                    return reject("pullback");
-                if (!bot->GetMotionMaster()->CanChangeMovement()) return reject("movement-owner");
-                if (end == ai::spread::RouteEnd::Advance && !bot->movespline->Finalized()
-                    && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
-                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= 0.0625f)
-                {
-                    if (failure) *failure = "continuing";
-                    return true;
-                }
-                bot->GetMotionMaster()->Clear(false, true);
-                bot->GetMotionMaster()->MoveIdle();
-                bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
-                Movement::MoveSplineInit movement(*bot);
-                movement.MovebyPath(path, Movement::PathOrigin::Navmesh, complete);
-                if (face) movement.SetFacing(face);
-                movement.SetWalk(backpedal);
-                if (backpedal)
-                {
-                    movement.SetVelocity(bot->GetSpeed(MOVE_RUN_BACK));
-                    if (face) bot->SetFacingToObject(face);
-                }
-                if (!movement.Launch()) return reject("spline-launch");
-                bot->GetMotionMaster()->AdoptBotSpline();
-                if (sharing) ai::shareddamage::TrackRoute(bot, path);
-                if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
-                    > routeTolerance * routeTolerance)
-                    *failure = "launched-projected";
-                return true;
+                    return MurmurAuraPathSafe(bot, path) && janalai::FirewallPathSafe(bot, path)
+                        && zuljin::EagleReturnSafe(bot, path);
+                }, face, routeTolerance, backpedal, failure, end, toward);
             }
 
             // 机制槽位点：沿"center→bot"径向取距 center = distance 的地面点。

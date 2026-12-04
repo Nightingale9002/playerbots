@@ -5,9 +5,11 @@
 #include <set>
 #include <stdexcept>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 using uint32 = uint32_t;
+using int32 = std::int32_t;
 using uint8 = uint8_t;
 using ObjectGuid = unsigned;
 namespace Movement { using PointsArray = std::vector<int>; }
@@ -15,7 +17,7 @@ enum { CLASS_HUNTER = 3 };
 enum class MovementOwner { TrackedCone };
 struct Motion { void ReserveBotMovement(MovementOwner) {} };
 struct Group { unsigned GetId() const { return 42; } } group;
-struct SpellEntry {};
+struct SpellEntry { unsigned Id = 0; bool positive = false; };
 struct PlayerbotAI;
 struct Player;
 struct Unit
@@ -31,7 +33,7 @@ struct Unit
 struct Player : Unit
 {
     unsigned guid = 0, klass = 0;
-    bool melee = false, heal = false, combat = false, immune = false, eligible = true;
+    bool melee = false, heal = false, combat = false, immune = false, eligible = true, real = false;
     Unit* pet = nullptr;
     PlayerbotAI* ai = nullptr;
     Motion motion;
@@ -46,6 +48,7 @@ struct Player : Unit
     PlayerbotAI* GetPlayerbotAI() const { return ai; }
     Motion* GetMotionMaster() { return &motion; }
     bool IsInCombat() const { return combat; }
+    bool isRealPlayer() const { return real; }
     bool HasAura(unsigned) const { return false; }
     bool IsFriend(Unit* target) const { return target && target->IsPlayer(); }
 };
@@ -59,8 +62,16 @@ struct PlayerbotAI
 };
 struct WorldTimer { static uint32 now; static uint32 getMSTime() { return now; } };
 uint32 WorldTimer::now = 100;
+namespace ai::encountergroup {
+std::vector<unsigned> announcements;
+void AnnounceCountdown(Player*,unsigned seconds) { announcements.push_back(seconds); }
+}
+@COUNTDOWN@
 struct Log { template<class... T> void outString(char const*, T...) {} } sLog;
+bool IsPositiveSpell(SpellEntry const* spell, Unit*, Unit*) { return spell->positive; }
 namespace ai {
+namespace pullback { bool HoldDps(Player*, Unit*) { return false; } }
+namespace botmove { bool Reserve(Player* p, MovementOwner owner) { p->motion.ReserveBotMovement(owner); return true; } }
 struct PossibleAttackTargetsValue
 {
     static bool AllowsDamageTarget(Unit*, Player*);
@@ -85,6 +96,8 @@ struct Preparation
     std::shared_ptr<maulgaropening::Opening> coordinator;
 } prep;
 Preparation* CurrentPreparation(Player*) { return &prep; }
+Unit* krosh = nullptr;
+Unit* Boss(Player*, unsigned) { return krosh; }
 struct Tokens { std::uint64_t next = 0; std::uint64_t NextToken() { return ++next; } } tokens;
 Tokens& Preparations() { return tokens; }
 }
@@ -109,6 +122,15 @@ Player* Member(Player*, unsigned guid)
 }
 void Schedule(Player*, std::uint64_t) { ++events; }
 @START@
+@WAIT_MAGE@
+@RELEASE_MAGE@
+@SPELL_OBSERVER@
+void Finish(Player*,Opening& state,char const*) { state.failed=state.finished=true; }
+void ScheduleReadyOpening(Player* driver)
+{
+    auto state=Current(driver);
+    @SCHEDULE_READY@
+}
 @OBSERVER@
 @OPENING_ATTACK@
 @OWNS_AI@
@@ -123,7 +145,8 @@ bool ReadyPlan(Player*, Plan& plan, std::map<unsigned,unsigned>* md, bool* autom
     if(!plan.valid || hunters.size()<3)return false;
     unsigned i=0;
     for(unsigned target:{18831u,18834u,18836u})(*md)[hunters[i++]]=plan.owners.at(target);
-    *automatic=true;*generation=maulgarmovement::prep.dutyGeneration;
+    if(automatic)*automatic=true;
+    if(generation)*generation=maulgarmovement::prep.dutyGeneration;
     return true;
 }
 }
@@ -196,6 +219,19 @@ void OpeningRolesAndNativeEdges()
     Player* driver = members.at(101);
     Check(Start(driver), "valid opening starts");
     Opening* state = Current(driver);
+    Check(encountergroup::announcements.empty(), "pre-staging start does not announce a premature countdown");
+    state->steps.at(102).castMs=2500;
+    ScheduleReadyOpening(driver);
+    Check(state->scheduled && encounterpull::EndsAt(driver)==state->mageCombatAt && state->mageCombatAt==WorldTimer::now+10000,
+        "ready scheduling and the announced countdown share exactly one deadline");
+    Check(encountergroup::announcements==std::vector<unsigned>{10}, "ready opening announces ten seconds once");
+    auto const initialTime=WorldTimer::now;
+    WorldTimer::now+=7000;
+    encounterpull::Tick(driver); encounterpull::Tick(driver);
+    Check(encountergroup::announcements==std::vector<unsigned>({10,3}), "shared countdown announces each remaining threshold once");
+    WorldTimer::now=initialTime;
+    Check(state->steps.at(201).begin==0 && state->steps.at(102).begin==state->mageCombatAt-2500,
+        "scheduled hunter waits for launch while mage retains native cast lead");
     Check(state && prep.opening && events == 1, "one native event scheduled");
     Check(Start(driver) && events == 1, "opening is idempotent");
     Check(state->tanks.size() == 6 && state->steps.size() == 6, "six receivers and six ranged casters");
@@ -209,6 +245,7 @@ void OpeningRolesAndNativeEdges()
     PlayerbotAI tankAi(driver);
     Check(OwnsAI(&tankAi), "physical tank waits before mage combat");
     Unit krosh; krosh.entry = 18832;
+    maulgarmovement::krosh = &krosh;
     Unit maulgar; maulgar.entry = 18831;
     WorldTimer::now = 1000;
     NativeCombatStart(members.at(102), &krosh);
@@ -223,8 +260,57 @@ void OpeningRolesAndNativeEdges()
     prep.coordinator.reset(); prep.opening = false; driver->combat = false;
     Check(Start(driver), "second independent fixture starts");
     state = Current(driver);
+    state->steps.at(105).contactMs=12000;
+    ScheduleReadyOpening(driver);
+    Check(state->mageCombatAt==WorldTimer::now+12250 && encounterpull::EndsAt(driver)==state->mageCombatAt,
+        "long native lead extends the actual shared countdown deadline");
+    Check(encountergroup::announcements.back()==13, "extended countdown announces its real remaining seconds");
     NativeCombatStart(members.at(201), &maulgar);
     Check(!state->mageFirst && state->failed && state->entered.empty(), "early hunter combat fails mage-first condition");
+
+    // A countdown or cast start does not release a human opener's bot team.
+    prep.coordinator.reset();
+    members.at(102)->real = true;
+    Check(Start(driver), "human mage opening starts");
+    state = Current(driver);
+    state->scheduled = true;
+    Check(state->mageExternal && !state->steps.count(102), "human receives no bot cast step");
+    for (auto const& step : state->steps)
+        Check(WaitingForMage(*state,step.first), "all bot openers wait for human native launch");
+    WorldTimer::now += 11000;
+    Check(WaitingForMage(*state,201), "elapsed countdown never releases a late or cancelled human cast");
+    SpellEntry spell{123,false}, positive{456,true};
+    NativeSpellLaunched(members.at(105), &spell, &krosh);
+    NativeSpellLaunched(members.at(102), &spell, &maulgar);
+    NativeSpellLaunched(members.at(102), &positive, &krosh);
+    Check(!state->mageLaunched, "other caster, wrong target and positive spell do not release");
+    NativeSpellLaunched(members.at(102), &spell, &krosh);
+    Check(state->mageLaunched == WorldTimer::now, "human hostile SPELL_GO releases bot openers");
+    for (auto const& step : state->steps)
+        Check(!WaitingForMage(*state,step.first) && step.second.begin == WorldTimer::now,
+            "human release anchors every bot opener to the actual event");
+    auto const released = state->mageLaunched;
+    WorldTimer::now += 100;
+    NativeSpellLaunched(members.at(102), &spell, &krosh);
+    Check(state->mageLaunched == released, "duplicate SPELL_GO cannot reschedule openers");
+
+    prep.coordinator.reset();
+    Check(Start(driver), "human combat-edge fixture starts");
+    state = Current(driver); state->scheduled = true;
+    NativeCombatStart(members.at(102), &krosh);
+    Check(state->mageLaunched == WorldTimer::now && state->mageEntered == WorldTimer::now,
+        "human native combat edge also releases without fabricated combat");
+
+    prep.coordinator.reset(); members.at(102)->real = false;
+    Check(Start(driver), "bot mage event fixture starts");
+    state = Current(driver); state->scheduled = true; state->steps.at(102).spell = 123;
+    state->steps.at(105).begin = 777;
+    Check(WaitingForMage(*state,201) && !WaitingForMage(*state,105), "bot hunter waits while bot tank keeps planned timing");
+    NativeSpellLaunched(members.at(102), &positive, &krosh);
+    Check(!state->mageLaunched, "bot mage must use its planned spell");
+    NativeSpellLaunched(members.at(102), &spell, &krosh);
+    Check(state->steps.at(201).begin == WorldTimer::now && state->steps.at(105).begin == 777,
+        "bot SPELL_GO releases hunters and preserves the other bot tank schedule");
     prep.coordinator.reset(); members.clear();
 }
 int main()

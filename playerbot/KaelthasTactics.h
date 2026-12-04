@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/HazardModel.h"
 #include "Entities/Creature.h"
 #include "Entities/Pet.h"
@@ -227,7 +228,7 @@ namespace ai { namespace kaelthas {
                     && motion.GetCurrentMovementGeneratorType() != EFFECT_MOTION_TYPE
                     && motion.GetCurrentMovementGeneratorType() != FALL_MOTION_TYPE
                     && motion.GetCurrentMovementGeneratorType() != TAXI_MOTION_TYPE)
-                    motion.MoveFall();
+                    ai::botmove::Fall(bot);
                 state = FlightState();
             }
             return false;
@@ -334,8 +335,8 @@ namespace ai { namespace kaelthas {
         { TraceFlight(ai, state, "no-path", closest, nearest); return true; }
         TraceFlight(ai, state, "move", closest, nearest, &destination);
         bot->InterruptNonMeleeSpells(false);
-        motion.MovePoint(585, Position(destination.x, destination.y, destination.z, bot->GetOrientation()),
-            FORCED_MOVEMENT_FLIGHT, speed, false);
+        ai::botmove::MovePointTo(bot, Position(destination.x, destination.y, destination.z, bot->GetOrientation()),
+            FORCED_MOVEMENT_FLIGHT, false, speed, 585);
         moving = !bot->movespline->Finalized();
         return true;
     }
