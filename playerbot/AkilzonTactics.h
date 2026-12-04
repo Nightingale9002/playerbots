@@ -158,8 +158,7 @@ namespace ai::akilzon
         auto& progress = GauntletMemory(bot);
         if (!GauntletActive(bot)) { progress = {}; return 0; }
         Player* collector = GauntletTank(bot);
-        if (!collector || (!GauntletHumanLeader(bot) && (!collector->GetPlayerbotAI()
-            || !collector->GetPlayerbotAI()->HasStrategy("dungeon route", ::BotState::BOT_STATE_COMBAT))))
+        if (!collector || !GauntletHumanLeader(bot))
         { progress = {}; return 0; }
         // Opening progression follows windwalker deaths, not protector cleanup.
         if (!GauntletSpawnDead(bot, GauntletWalkers[0]) || !GauntletSpawnDead(bot, GauntletWalkers[1]))

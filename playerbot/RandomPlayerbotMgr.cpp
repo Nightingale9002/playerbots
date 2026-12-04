@@ -12,8 +12,6 @@
 #include "Globals/ObjectMgr.h"
 #include "Database/DatabaseEnv.h"
 #include "PlayerbotAI.h"
-// [自动进本 2026-10-18] 副本推进期间不要解散纯机器人队伍
-#include "playerbot/DungeonRoute.h"
 // [仿真 2026-10-18] 可控场景注入状态机：只在世界线程推进（本函数由 World::Update 调）
 #include "playerbot/SimScenario.h"
 #include "Entities/Player.h"
@@ -3506,7 +3504,8 @@ void RandomPlayerbotMgr::DisbandBotOnlyGroups()
         // Mode 2 also cleans never-human autonomous dungeon parties.
         // Active test scenarios and in-flight transfers retain their existing protection.
         if (bots.empty()) continue;
-        bool const autonomousInstance = inInstance || dungeonroute::RouteEnabled();
+        // [2026-12-04] 副本自动推进废弃：不再因路线开关把组当作“自动副本组”。
+        bool const autonomousInstance = inInstance;
         if (!botGroupLifecycle.ShouldDisband(entry.first, mode, humanPresent,
                 protectedActivity, autonomousInstance, BotOnlyGroupCheckTimer)) continue;
 

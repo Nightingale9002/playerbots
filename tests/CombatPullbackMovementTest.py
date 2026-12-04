@@ -86,7 +86,7 @@ def main():
     # Keep assignment and Event production headers intact; only their world/AI
     # dependencies are supplied by the fixture definitions above each include.
     stubs = output / 'stubs'
-    for name in ['playerbot/DungeonRoute.h', 'playerbot/strategy/generic/PullStrategy.h',
+    for name in ['playerbot/CombatMovementState.h', 'playerbot/strategy/generic/PullStrategy.h',
                  'Globals/ObjectAccessor.h', 'Groups/Group.h', 'Entities/ObjectGuid.h',
                  'Server/WorldPacket.h']:
         path = stubs / name

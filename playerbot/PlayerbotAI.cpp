@@ -34,7 +34,7 @@
 #include <iomanip>
 
 #include "playerbot/AiFactory.h"
-#include "playerbot/DungeonRoute.h"   // [2026-10-23] 危险 AoE 远离：读本图的 avoid_spell 列表
+#include "playerbot/CombatMovementState.h"
 #include "Entities/Totem.h"           // [2026-10-23] 萨满图腾策略：查土系图腾是否还在
 // [BOT-ML 2026-10-17] 无玩家开跑：BOT_SCENARIO=<测试名> 时由第一个 bot 自动 StartTest
 #include "playerbot/strategy/tests/TestRegistry.h"
@@ -55,7 +55,6 @@
 #include "LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/AiUpdatePerformance.h"
-#include "playerbot/strategy/generic/DungeonRouteStrategy.h"
 #include "playerbot/strategy/DpsFsm.h"   // [2026-10-29] DPS 技能释放状态机
 #include "playerbot/BossStrategyHook.h"   // [BOSS 战策略 2026-10-16] 按 BOSS 自动挂载自定义策略
 #include "playerbot/EncounterSpread.h"
@@ -2633,8 +2632,8 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     ai::encountergroup::Update(bot);
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     updateperf::Scope::Mark(updateperf::Stage::Mechanics);
-    if (dungeonroute::StateOf(bot).bossCarryUntil
-        && int32(WorldTimer::getMSTime() - dungeonroute::StateOf(bot).bossCarryUntil) < 0)
+    if (ai::combatmovement::StateOf(bot).bossCarryUntil
+        && int32(WorldTimer::getMSTime() - ai::combatmovement::StateOf(bot).bossCarryUntil) < 0)
         (void)dpsfsm::TickTankMovingInstants(ai);
     ai::pullback::HoldDpsPosition(ai);
     // A direct combat return owns this update before reactions, survival and
@@ -2743,11 +2742,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         ai->ResetAIInternalUpdateDelay();
         return;
     }
-    if (!dpsfsm::OwnsMaintenance(ai) && ai::pullback::Tick(ai))
-    {
-        dpsfsm::TickControl(ai);
-        return;
-    }
+
 
     // Add collection must not wait behind a permanent pickup/standing slot.
     // A real taunt or shield cast owns this turn; bomb escape already ran above.
@@ -2809,7 +2804,6 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 
         if (ai->PrepareDecision(elapsed, minimal))
         {
-            ai::DungeonRouteStrategy::TickGauntletMovement(ai);
             if (!ai::kargath::Active(bot)) bossarena::Tick(ai);
             if (!minimal && ai->AllowActivity() && ai->TryAutoAttack())
                 return;

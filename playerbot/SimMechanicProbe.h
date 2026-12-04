@@ -426,18 +426,7 @@ namespace simmechanic
                     WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), rule.aura,
                     holder->GetAuraDuration(), rule.radius, nearest, nearby);
             }
-        if (auto const* pullback = ai::pullback::Inspect(bot))
-        {
-            uint32 invalid = 0;
-            uint64 firstInvalid = 0;
-            for (auto const& patrol : pullback->patrols)
-                if (!patrol.second.valid) { ++invalid; if (!firstInvalid) firstInvalid = patrol.first; }
-            ai::pullback::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-            sLog.outError("[MECHCHECK-PULLBACK] ms=%u guid=%u routesKnown=%u geometryClear=%u obstacles=%u patrols=%u invalid=%u firstInvalid=" UI64FMTD,
-                WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(pullback->routesKnown),
-                uint32(ai::pullback::Clear(here, pullback->obstacles)), uint32(pullback->obstacles.size()),
-                uint32(pullback->patrols.size()), invalid, firstInvalid);
-        }
+
         if (boss && boss->GetEntry()==18732 && bot->GetGroup() && bot->GetGroup()->IsLeader(bot->GetObjectGuid()))
         {
             auto& store=bot->GetMap()->GetObjectsStore();
@@ -981,7 +970,6 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         || !bot->GetPlayerbotAI() || !source || !source->IsInWorld()
         || !source->IsAlive() || !source->IsInMap(bot)) return "[AVOIDPROBE] invalid bot/source";
     PlayerbotAI* const botAI = bot->GetPlayerbotAI();
-    auto const* const state = ai::pullback::Inspect(bot);
     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
     float const infinity = std::numeric_limits<float>::max();
     Spell* cast = source->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -993,11 +981,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         << " sourceDbGuid=" << source->GetDbGuid() << " entry=" << source->GetEntry()
         << " requestedSpell=" << spell << " currentSpell=" << (cast ? cast->m_spellInfo->Id : 0)
         << " matchingRealCast=" << actualCast << " xyz=" << bx << ',' << by << ',' << bz
-        << " state=" << (state != nullptr);
-    if (state) out << " active=" << state->active << " scanned=" << state->scanned
-        << " stateMap=" << state->map << " stateInst=" << state->instance
-        << " routesKnown=" << state->routesKnown << " obstacles=" << state->obstacles.size()
-        << " patrols=" << state->patrols.size();
+        ;
     out << '\n';
     std::vector<castavoid::Threat> threats;
     for (auto const& rule : castavoid::Rules(bot->GetMapId()))
@@ -1008,67 +992,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 << " losProofEligible=" << (rule.cover && actualCast) << '\n';
         }
     // Resolve raw GUID to the real object: counter is NOT DBguid.
-    if (state) for (auto const& item : state->patrols)
-    {
-        auto const& patrol = item.second;
-        if (patrol.valid) continue;
-        ObjectGuid const guid(item.first);
-        Unit* const unit = botAI->GetUnit(guid);
-        Creature* const creature = unit && unit->GetTypeId() == TYPEID_UNIT
-            ? static_cast<Creature*>(unit) : nullptr;
-        out << "[AVOIDPROBE-INVALID] raw=" << item.first << " counter=" << guid.GetCounter()
-            << " resolved=" << (unit != nullptr) << " creature=" << (creature != nullptr);
-        if (creature)
-        {
-            float const dx = bx - creature->GetPositionX(), dy = by - creature->GetPositionY();
-            float const dz = bz - creature->GetPositionZ();
-            out << " dbGuid=" << creature->GetDbGuid() << " entry=" << creature->GetEntry()
-                << " alive=" << creature->IsAlive() << " inWorld=" << creature->IsInWorld()
-                << " combat=" << creature->IsInCombat()
-                << " center2d=" << std::sqrt(dx * dx + dy * dy)
-                << " center3d=" << std::sqrt(dx * dx + dy * dy + dz * dz)
-                << " serverDistance=" << bot->GetDistance(creature)
-                << " xyz=" << creature->GetPositionX() << ',' << creature->GetPositionY() << ',' << creature->GetPositionZ();
-        }
-        out << " initialized=" << patrol.initialized << " closed=" << patrol.closed
-            << " nodes=" << patrol.nodes.size() << " route=" << patrol.route.size() << '\n';
-        auto geometry = [&](char const* label, std::vector<ai::pullback::Point> const& points)
-        {
-            if (points.empty())
-            { out << "[AVOIDPROBE-GEOMETRY] raw=" << item.first << " kind=" << label << " empty=1\n"; return; }
-            auto low = points.front(), high = points.front();
-            float nearest = infinity;
-            ai::pullback::Point const p{bx, by, bz};
-            for (size_t j = 0; j < points.size(); ++j)
-            {
-                auto const& n = points[j];
-                low.x = std::min(low.x, n.x); low.y = std::min(low.y, n.y); low.z = std::min(low.z, n.z);
-                high.x = std::max(high.x, n.x); high.y = std::max(high.y, n.y); high.z = std::max(high.z, n.z);
-                nearest = std::min(nearest, ai::pullback::SegmentDistance(p, n, j ? points[j - 1] : n));
-                out << "[AVOIDPROBE-NODE] raw=" << item.first << " kind=" << label << " i=" << j
-                    << " xyz=" << n.x << ',' << n.y << ',' << n.z << '\n';
-            }
-            if (patrol.closed && points.size() > 1)
-                nearest = std::min(nearest, ai::pullback::SegmentDistance(p, points.back(), points.front()));
-            float const dx = std::max(0.0f, std::max(low.x - bx, bx - high.x));
-            float const dy = std::max(0.0f, std::max(low.y - by, by - high.y));
-            float const dz = std::max(0.0f, std::max(low.z - bz, bz - high.z));
-            float const radius = ai::pullback::CLEARANCE + (creature ? creature->GetCombatReach() : 0.0f);
-            out << "[AVOIDPROBE-GEOMETRY] raw=" << item.first << " kind=" << label
-                << " low=" << low.x << ',' << low.y << ',' << low.z
-                << " high=" << high.x << ',' << high.y << ',' << high.z
-                << " botToAabb3d=" << std::sqrt(dx * dx + dy * dy + dz * dz)
-                << " botToPolyline3d=" << nearest << " clearanceRadius=" << radius
-                << " bodyRadiusKnown=" << (creature != nullptr)
-                << " botToPolylineClearanceBoundary=" << nearest - radius
-                << " geometryIsDiagnosticOnly=1 validRoute=0\n";
-        };
-        geometry("nodes", patrol.nodes);
-        geometry("partialRoute", patrol.route);
-    }
+
     if (threats.empty()) { out << "[AVOIDPROBE] result=no-configured-rule\n"; return out.str(); }
-    if (state && (state->map != bot->GetMapId() || state->instance != bot->GetInstanceId()))
-    { out << "[AVOIDPROBE] result=state-context-mismatch\n"; return out.str(); }
     // Same real-unit scan and distance policy as production. Single requested
     // source/spell, not Tick's multi-caster discovery/remembered-caster state.
     std::list<Unit*> const idle = partypos::ScanHostiles(bot, 80.0f);
@@ -1082,8 +1007,6 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         }
         return true;
     };
-    auto clear = [&](float x, float y)
-    { return !state || ai::pullback::Clear({x, y, bz}, state->obstacles); };
     auto emitPath = [&](char const* mode, Movement::PointsArray const& path)
     {
         for (size_t j = 0; j < path.size(); ++j)
@@ -1096,7 +1019,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
     out << "[AVOIDPROBE-NORMAL] found=" << normalFound << " points=" << normal.size()
         << " length=" << (normalFound ? normalLength : -1.0f)
         << " currentSafeAt=" << castavoid::SafeAt(bot, threats, bx, by, bz)
-        << " currentGeometryClear=" << clear(bx, by) << " currentRealIdleSafe=" << realIdleSafe(bx, by)
+        << " currentRealIdleSafe=" << realIdleSafe(bx, by)
         << " scope=requested-source-spell\n";
     if (normalFound) emitPath("normal", normal);
     // Same ring order until first winner; production bestLength is infinity
@@ -1118,8 +1041,6 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             if (!partypos::TerrainOK(bot->GetMap(), bz, x, y, z)) { ++rejected["candidate-terrain"]; continue; }
             if (!castavoid::SafeAt(bot, threats, x, y, z)) { ++rejected["candidate-spell"]; continue; }
             if (!partypos::SafeFromHazards(bot, x, y)) { ++rejected["candidate-hazard"]; continue; }
-            // ONLY routesKnown omitted from original endpoint gate.
-            if (!clear(x, y)) { ++rejected["candidate-pullback-geometry"]; continue; }
             if (!realIdleSafe(x, y)) { ++rejected["candidate-idle-distance"]; continue; }
             PathFinder pf(bot);
             if (!pf.calculate(x, y, z)) { ++rejected["calculate"]; continue; }
@@ -1134,7 +1055,6 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             auto const& end = path.back();
             if (!castavoid::SafeAt(bot, threats, end.x, end.y, end.z)) { ++rejected["end-spell"]; continue; }
             if (!partypos::SafeFromHazards(bot, end.x, end.y)) { ++rejected["end-hazard"]; continue; }
-            if (!clear(end.x, end.y)) { ++rejected["end-pullback-geometry"]; continue; }
             if (!realIdleSafe(end.x, end.y)) { ++rejected["end-idle-distance"]; continue; }
             shadow = path;
             float length = 0;
@@ -1142,9 +1062,9 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             out << "[AVOIDPROBE-SHADOW-FIRST] ring=" << r << " direction=" << i << " tested=" << tested
                 << " candidate=" << x << ',' << y << ',' << z << " points=" << path.size()
                 << " length=" << length << " pathType=" << uint32(pf.getPathType())
-                << " candidateTerrain=1 candidateSafeAt=1 candidateHazard=1 candidateClearAtBotZ=1 candidateRealIdle=1"
+                << " candidateTerrain=1 candidateSafeAt=1 candidateHazard=1 candidateRealIdle=1"
                 << " calculate=1 pathComplete=1 pathSize=1 endpointTolerance=1 remainingPathSafe=1"
-                << " endSafeAt=1 endHazard=1 endClearAtBotZ=1 endRealIdle=1"
+                << " endSafeAt=1 endHazard=1 endRealIdle=1"
                 << " normalCandidateIdleGate=" << partypos::SafeFromIdleHostiles(bot, x, y, idle)
                 << " normalEndIdleGate=" << partypos::SafeFromIdleHostiles(bot, end.x, end.y, idle) << '\n';
             for (auto const& t : threats)
@@ -1162,9 +1082,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
         }
     out << "[AVOIDPROBE-RESULT] normalFound=" << normalFound << " shadowFound=" << !shadow.empty()
         << " tested=" << tested << " maxRadius=" << maxRadius
-        << " routesKnownBypassed=" << (state && !state->routesKnown)
         << " castScope=" << (actualCast ? "live-matching-cast" : "configured-radius-only-no-LOS-proof")
-        << " unknownPatrolGeometryStillUnproven=" << (state && !state->routesKnown)
         << " selectedPathExecuted=0\n";
     for (auto const& gate : rejected)
         out << "[AVOIDPROBE-REJECT] firstFailGate=" << gate.first << " count=" << gate.second << '\n';
@@ -1353,8 +1271,8 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             Cleanup(bot);
             bot->RemoveFromGroup();
             bot->GetPlayerbotAI()->Unmount();
-            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon,-dungeon route", BotState::BOT_STATE_NON_COMBAT);
-            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon,-dungeon route", BotState::BOT_STATE_COMBAT);
+            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon", BotState::BOT_STATE_NON_COMBAT);
+            bot->GetPlayerbotAI()->ChangeStrategy("+stay,+passive,-follow,-dungeon", BotState::BOT_STATE_COMBAT);
             return bot->TeleportTo(map, x, y, z, 0) ? "motionstage pending native teleport" : "motionstage refused";
         }
         if (mode == "motionobserve")

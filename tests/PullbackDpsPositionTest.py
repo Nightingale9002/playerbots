@@ -22,7 +22,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--disable-hold', action='store_true', help='Negative control: remove the production hold.')
-    parser.add_argument('--disable-control-hold', action='store_true', help='Negative control: let return movement interrupt native control casts.')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     core = module.parents[1] / 'game'
@@ -37,16 +36,10 @@ def main():
     }
     texts = {name: path.read_text(encoding='utf-8-sig') for name, path in sources.items()}
     hold = extract(texts['hold'], '    void HoldDpsPosition(PlayerbotAI* ai)')
-    control_hold = extract(texts['hold'], '    static bool HoldControlCast(PlayerbotAI* ai)')
-    if args.disable_control_hold:
-        control_hold = 'static bool HoldControlCast(PlayerbotAI*) {return false;}'
-    pullback = extract(texts['hold'], '    bool Tick(PlayerbotAI* ai)')
-    assert pullback.index('HoldControlCast(ai)') < pullback.index('bot->InterruptNonMeleeSpells(false);')
-    survival = extract(texts['fsm'], '    bool TickSurvival(PlayerbotAI* ai)')
-    assert '!TickSurvivalInstants(ai, m, bot) && !TickControlLayer(ai, m)' in survival
     control_layer = extract(texts['fsm'], '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {')
     assert 'MaintainStar(ai, false)' in control_layer and 'MovementOwner::Pullback' in control_layer
     assert 'MoveNear(' not in control_layer and 'return TickCrowdControl(ai, m);' in control_layer
+    damage_hold = extract(texts['hold'], '    bool HoldDps(Player* bot, Unit* caster)')
     approach = extract(texts['hold'], '    Unit* AdmittedApproachTarget(Player* bot)')
     motion = extract(texts['motion'], 'bool MotionMaster::HoldBotPosition(MovementOwner owner)')
     update = extract(texts['dispatch'], 'void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)')
@@ -61,9 +54,10 @@ def main():
 #include <iostream>
 #include "MotionGenerators/MovementOwnership.h"
 using uint32=uint32_t; using int32=int32_t;
+constexpr unsigned CLASS_HUNTER=3;
 struct Player;
 struct Unit {bool ignoreThreat=false,alive=true,world=true,sameMap=true,attackable=true;
- bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Player*){return sameMap;}};
+ bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Player*){return sameMap;}bool IsPlayer(){return false;}bool IsInCombat(){return false;}};
 struct SpellEntry {bool longControl=true;};
 struct Spell {SpellEntry* m_spellInfo=nullptr;struct Targets {Unit* target=nullptr;Unit* getUnitTarget(){return target;}} m_targets;};
 struct ObjectGuid {};
@@ -97,10 +91,15 @@ struct GroupReference {
     Player* getSource(){return member;}GroupReference* next(){return following;}
 };
 struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
-struct Player {
+struct Player:Unit {
     bool world=true,alive=true,teleport=false,tank=false,heal=false;
     uint32 map=1,instance=2;Group* group=nullptr;PlayerbotAI* ai=nullptr;
     Unit* victim=nullptr;Spell* cast=nullptr;
+    struct Refs {Unit* GetThreatRedirectionTarget(){return nullptr;}} refs;
+    struct Map {Unit* GetUnit(ObjectGuid){return nullptr;}} worldMap;
+    unsigned getClass(){return 0;}bool HasAura(unsigned){return false;}
+    Refs& getHostileRefManager(){return refs;}Map* GetMap(){return &worldMap;}
+    bool IsInCombat(){return false;}
     bool CanAttack(Unit* target){return target->attackable;}
     MotionMaster motion;
     Player(){motion.m_owner=this;}
@@ -119,21 +118,23 @@ struct PlayerbotAI {
     static bool IsTank(Player* p){return p->tank;}static bool IsHeal(Player* p){return p->heal;}
 };
 namespace WorldTimer {uint32 now=1000;uint32 getMSTime(){return now;}}
-namespace dungeonroute {
-struct State {bool manualPullbackSet=false;uint32 manualPullbackUntil=0,manualPullbackMap=1,manualPullbackInstance=2;};
+namespace ai::combatmovement {
+struct State {uint32 bossCarryUntil=0;ObjectGuid bossCarryTarget;bool manualPullbackSet=false;uint32 manualPullbackUntil=0,manualPullbackMap=1,manualPullbackInstance=2;};
 Player* owner=nullptr;State state,other;
 State& StateOf(Player* p){return p==owner?state:other;}
 }
 namespace ai {
 struct AttackAction {static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit* target){return !target->ignoreThreat;}};
-namespace dpsfsm {bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}}
+namespace dpsfsm {void SuspendOffense(Player*){}bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}}
 }
 namespace ai::partycontrol {Spell* ActiveCast(Player* p){return p->cast;}bool IsLongControl(SpellEntry* entry){return entry&&entry->longControl;}}
-namespace ai::pullback {bool automatic=false;bool Active(Player*){return automatic;}
+namespace ai::pullback {
 bool PermittedIdleHostile(Player*,Unit* target){return target!=nullptr;}
+bool HoldDps(Player*,Unit* =nullptr);
+// PRODUCTION_DAMAGE_HOLD
 // PRODUCTION_APPROACH
 // PRODUCTION_HOLD
-// PRODUCTION_CONTROL_HOLD
+
 }
 // PRODUCTION_MOTION
 int main(){
@@ -142,16 +143,16 @@ int main(){
     Player dps,tank;PlayerbotAI dpsAi{&dps},tankAi{&tank};
     Unit enemy;dps.victim=&enemy;
     GroupReference tail{&tank},head{&dps,&tail};Group group{&head};
-    dps.group=tank.group=&group;dps.ai=&dpsAi;tank.ai=&tankAi;tank.tank=true;dungeonroute::owner=&tank;
+    dps.group=tank.group=&group;dps.ai=&dpsAi;tank.ai=&tankAi;tank.tank=true;ai::combatmovement::owner=&tank;
     auto reset=[&](){
         dps.motion.m_movementOwnership.Reset();dps.motion.m_ownedGenerator=dps.motion.moving=false;
-        ai::pullback::automatic=false;dungeonroute::state={};dungeonroute::other={};WorldTimer::now=1000;
+        ai::combatmovement::state={};ai::combatmovement::other={};WorldTimer::now=1000;
     };
-    auto manual=[&](){dungeonroute::state.manualPullbackSet=true;dungeonroute::state.manualPullbackUntil=2000;};
+    auto manual=[&](){ai::combatmovement::state.manualPullbackSet=true;ai::combatmovement::state.manualPullbackUntil=2000;};
     auto hold=[&](){ai::pullback::HoldDpsPosition(&dpsAi);};
-    for(bool automatic:{false,true})for(bool ignoreThreat:{false,true})
+    for(bool ignoreThreat:{false,true})
         for(auto owner:{MovementOwner::Ordinary,MovementOwner::Follow,MovementOwner::Combat}){
-            reset();if(automatic)ai::pullback::automatic=true;else manual();
+            reset();manual();
             enemy.ignoreThreat=ignoreThreat;
             check((ai::pullback::AdmittedApproachTarget(&dps)!=nullptr)==ignoreThreat,
                 "production approach exemption remains independent of pullback hold");
@@ -167,13 +168,13 @@ int main(){
     }
     reset();hold();check(dps.motion.Move(MovementOwner::Combat),"no pullback allows normal combat approach");
     reset();manual();hold();dps.motion.m_movementOwnership.BeginUpdate();
-    dungeonroute::state.manualPullbackUntil=0;hold();
+    ai::combatmovement::state.manualPullbackUntil=0;hold();
     check(dps.motion.Move(MovementOwner::Combat),"cancel releases hold on next update");
     reset();manual();hold();dps.motion.m_movementOwnership.BeginUpdate();WorldTimer::now=2000;hold();
     check(dps.motion.Move(MovementOwner::Combat),"deadline equality releases hold");
-    reset();manual();dungeonroute::state.manualPullbackSet=false;hold();
+    reset();manual();ai::combatmovement::state.manualPullbackSet=false;hold();
     check(dps.motion.Move(MovementOwner::Combat),"unset manual region does not hold");
-    reset();manual();dungeonroute::state.manualPullbackUntil=0x20;WorldTimer::now=0xfffffff0;hold();
+    reset();manual();ai::combatmovement::state.manualPullbackUntil=0x20;WorldTimer::now=0xfffffff0;hold();
     check(!dps.motion.Move(MovementOwner::Combat),"deadline remains valid over millisecond wrap");
     for(bool* invalid:{&tank.teleport,&tank.heal}){
         reset();manual();bool original=*invalid;*invalid=true;
@@ -184,39 +185,21 @@ int main(){
     reset();manual();tank.alive=false;hold();check(dps.motion.Move(MovementOwner::Combat),"dead tank cannot hold DPS");tank.alive=true;
     reset();manual();tank.world=false;hold();check(dps.motion.Move(MovementOwner::Combat),"removed tank cannot hold DPS");tank.world=true;
     reset();manual();tank.instance=3;hold();check(dps.motion.Move(MovementOwner::Combat),"other-instance tank cannot hold DPS");tank.instance=2;
-    reset();manual();dungeonroute::state.manualPullbackMap=3;hold();check(dps.motion.Move(MovementOwner::Combat),"stale map state cannot hold DPS");
-    reset();manual();dungeonroute::state.manualPullbackInstance=3;hold();check(dps.motion.Move(MovementOwner::Combat),"stale instance state cannot hold DPS");
+    reset();manual();ai::combatmovement::state.manualPullbackMap=3;hold();check(dps.motion.Move(MovementOwner::Combat),"stale map state cannot hold DPS");
+    reset();manual();ai::combatmovement::state.manualPullbackInstance=3;hold();check(dps.motion.Move(MovementOwner::Combat),"stale instance state cannot hold DPS");
     reset();manual();tank.ai=nullptr;hold();check(dps.motion.Move(MovementOwner::Combat),"non-bot owner is not an active bot return");tank.ai=&tankAi;
     for(bool* role:{&dps.tank,&dps.heal}){
         reset();manual();*role=true;hold();check(dps.motion.Move(MovementOwner::Combat),"tank and healer retain approach");*role=false;
     }
     reset();manual();dps.group=nullptr;hold();check(dps.motion.Move(MovementOwner::Combat),"ungrouped DPS is unaffected");dps.group=&group;
     reset();manual();dps.motion.movable=false;hold();check(!dps.motion.moving,"native movement lock is preserved");dps.motion.movable=true;
-    SpellEntry controlInfo;Spell controlCast;controlCast.m_spellInfo=&controlInfo;controlCast.m_targets.target=&enemy;
-    reset();dps.cast=&controlCast;dps.motion.Move(MovementOwner::Pullback);
-    check(ai::pullback::HoldControlCast(&dpsAi)&&!dps.motion.moving,"native long control can stop an owned return at the current route point");
-    check(!dps.motion.Move(MovementOwner::Combat),"control pause never authorizes offensive pursuit");
-    dps.motion.m_movementOwnership.Reset();
-    check(ai::pullback::HoldControlCast(&dpsAi)&&!dps.motion.moving,"next return update retains a native control cast");
-    dps.cast=nullptr;dps.motion.m_movementOwnership.Reset();
-    check(!ai::pullback::HoldControlCast(&dpsAi)&&dps.motion.Move(MovementOwner::Pullback),"return can resume after native control completes");
-    reset();dps.cast=&controlCast;controlInfo.longControl=false;
-    check(!ai::pullback::HoldControlCast(&dpsAi),"ordinary damage cast cannot hold the return");controlInfo.longControl=true;
-    for(bool* role:{&dps.tank,&dps.heal}){reset();*role=true;
-        check(!ai::pullback::HoldControlCast(&dpsAi),"tank and healer returns retain priority over this DPS control slice");*role=false;}
-    for(bool* fact:{&enemy.alive,&enemy.world,&enemy.sameMap,&enemy.attackable}){reset();*fact=false;
-        check(!ai::pullback::HoldControlCast(&dpsAi),"invalid native control target cannot hold a return");*fact=true;}
-    for(auto owner:{MovementOwner::ManualPullback,MovementOwner::Escape,MovementOwner::Mechanic}){
-        reset();dps.motion.Move(owner);
-        check(!ai::pullback::HoldControlCast(&dpsAi)&&dps.motion.moving,"higher priority native movement keeps ownership over control pause");}
-    dps.cast=nullptr;
     ai::pullback::HoldDpsPosition(nullptr);check(true,"null AI is safe");
     std::cout<<"checks="<<checks<<" failures="<<failures<<"; production hold/HoldBotPosition/MovementOwnership; world and movement-execution doubles; not gameplay\n";
     return failures?1:0;
 }
 '''
     fixture = fixture.replace('// PRODUCTION_HOLD', hold).replace('// PRODUCTION_MOTION', motion)
-    fixture = fixture.replace('// PRODUCTION_APPROACH', approach).replace('// PRODUCTION_CONTROL_HOLD', control_hold)
+    fixture = fixture.replace('// PRODUCTION_APPROACH', approach).replace('// PRODUCTION_DAMAGE_HOLD', damage_hold)
     cpp = output / 'generated.cpp'
     cpp.write_text(fixture, encoding='utf-8')
     manifest = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources.values()}

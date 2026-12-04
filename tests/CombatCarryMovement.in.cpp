@@ -138,7 +138,7 @@ bool MoveAllowed(Player*b,float x,float y,float z,std::vector<Point>*out,bool ig
 namespace tankcarry {
 // INSERT_MOVEMENT
 }
-namespace dungeonroute {
+namespace combatmovement {
 struct State
 {
     ObjectGuid combatPushTarget,combatPushRequester;std::vector<ObjectGuid>combatPushHeld;
@@ -225,7 +225,7 @@ void reset()
     world.players[requester.guid]=&requester;botAi=PlayerbotAI();botAi.bot=&bot;botAi.master=&requester;
     for(Unit*u:std::vector<Unit*>{&bot,&requester,&friendPlayer,&target,&old}){botAi.units[u->guid]=u;world.units[u->guid]=u;}
     target.x=20;old.victim=&bot;bot.victim=&old;bot.attackers.insert(&old);
-    ai::dungeonroute::state=ai::dungeonroute::State();ai::dpsfsm::memory=ai::dpsfsm::BotMem();snapshot={&bot,100};
+    ai::combatmovement::state=ai::combatmovement::State();ai::dpsfsm::memory=ai::dpsfsm::BotMem();snapshot={&bot,100};
     nowMs=100;combatPickup=true;chargeRange=false;chargeReady=true;castSucceeds=true;casts=stances=focuses=0;lastSpell.clear();
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
@@ -241,7 +241,7 @@ return ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,urgent,pre
 return ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,urgent,prep,nullptr);
 #endif
 }
-bool active(){return bool(ai::dungeonroute::state.combatPushTarget);}
+bool active(){return bool(ai::combatmovement::state.combatPushTarget);}
 void finish(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.spline.finalized=true;bot.spline.elapsed=1;}
 void validCase(char const*label){check(ai::dpsfsm::CombatPushTarget(&botAi)==&target,label);}
 int main()
@@ -296,14 +296,14 @@ int main()
         check(!ai::tankcarry::Launch(&bot,{{0,0,0},{0,5,0}},&old,MovementOwner::ManualPull,normal,0),
             "releasing the control task restores the ordinary carried-enemy threat requirement");
     }
-    reset();check(start()&&bot.victim==&old&&ai::dungeonroute::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
+    reset();check(start()&&bot.victim==&old&&ai::combatmovement::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
     check(!Movement::playerMovement,"combat carry keeps the complete monster spline protocol");
     check(Movement::facingSet&&!Movement::walking&&Movement::velocity>0,"combat carry retains explicit facing, run mode and velocity");
     check(ai::tankcarry::PathLength(Movement::route)<=5.001f,"short step at most five yards");
     check(ai::pullback::broad&&ai::pullback::permitted==nullptr,"explicit carry exempts idle adds without target idle admission");
     check(!tick()&&Movement::launches==1,"moving returns control for normal tank threat logic");
-    finish();check(!tick()&&Movement::launches==1&&ai::dungeonroute::state.combatPushCarry.needsThreat,"arrival starts threat beat");
+    finish();check(!tick()&&Movement::launches==1&&ai::combatmovement::state.combatPushCarry.needsThreat,"arrival starts threat beat");
     tick();check(Movement::launches==1,"no hostile spell sequence means no next step");
     ai::dpsfsm::FsmCast(&bot,"threat",&old,100,0);tick();check(Movement::launches==2,"actual successful hostile FsmCast unlocks next step");
     reset();start();tick();check(!tick(true)&&Movement::launches==1&&bot.motion.stopped==1&&active(),"urgent rescue pauses own spline and preserves intent");
@@ -390,7 +390,7 @@ int main()
     reset();target.x=13;target.victim=&bot;target.engaged=true;target.threat.own=1;bot.attackers.insert(&target);start();tick(false,false,false);
     check(Movement::launches==1,"remote commanded target already attacking tank does not require melee threat before approach");
     check(ai::pullback::broad&&ai::tankcarry::PathLength(Movement::route)<=5.001f,"remote destination uses explicit add admission and five-yard lateral step");
-    check(ai::dungeonroute::state.combatPushCarry.threatBaseline.size()==1,"remote target is not recorded as a carried enemy");
+    check(ai::combatmovement::state.combatPushCarry.threatBaseline.size()==1,"remote target is not recorded as a carried enemy");
     reset();start();target.victim=&friendPlayer;target.engaged=true;
 #ifdef OLD_CARRY
     ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,true,false,true);
@@ -406,7 +406,7 @@ int main()
     check(focuses==1&&!Movement::launches&&active(),"reached low-threat destination can receive ordinary melee threat rotation");
     reset();start();target.x=2;bot.motion.allowed=false;tick();
     check(!focuses&&!Movement::launches&&active(),"higher movement owner also blocks carry contact handling");
-    reset();start();tick();auto &carry=ai::dungeonroute::state.combatPushCarry;
+    reset();start();tick();auto &carry=ai::combatmovement::state.combatPushCarry;
     check(!carry.threatBaseline.empty(),"first step captures original carried enemy");
     old.victim=&friendPlayer;tick(false,false,false);
     check(!carry.threatBaseline.empty(),"threat pause retains already-carried baseline");
@@ -418,14 +418,14 @@ int main()
     check(Movement::launches==2,"protection paladin continues on secured threat without a fresh GCD");
     reset();target.victim=&bot;target.threat.own=1;bot.attackers.insert(&target);
     check(!ai::tankcarry::Launch(&bot,std::vector<ai::pullback::Point>{{0,0,0},{5,0,0}},&old,
-        MovementOwner::Combat,ai::dungeonroute::state.combatPushCarry,0),
+        MovementOwner::Combat,ai::combatmovement::state.combatPushCarry,0),
         "ordinary boss carry retains full threat checks without a commanded approach exemption");
 
     reset();bot.kind=TankKind::Paladin;target.x=13;target.victim=&bot;target.engaged=true;target.threat.own=1;bot.attackers.insert(&target);start();
     bool shortSteps=true;int loops=0;
     while(active()&&loops++<12){
 #ifndef OLD_CARRY
-        ai::tankcarry::Poll(&bot,ai::dungeonroute::state.combatPushCarry,MovementOwner::ManualPull,ai::dpsfsm::TankThreatSequence(&bot),&target,false);
+        ai::tankcarry::Poll(&bot,ai::combatmovement::state.combatPushCarry,MovementOwner::ManualPull,ai::dpsfsm::TankThreatSequence(&bot),&target,false);
 #endif
         tick();
         if(!bot.spline.finalized){shortSteps=shortSteps&&ai::tankcarry::PathLength(Movement::route)<=5.001f;finish();old.x=bot.x;}
@@ -434,7 +434,7 @@ int main()
         "13-yard weak-threat destination reaches real melee and completes with two bounded lateral steps");
     reset();start();Unit extra;extra.guid={6};extra.map=&world;extra.victim=&bot;extra.x=1;botAi.units[extra.guid]=&extra;world.units[extra.guid]=&extra;bot.attackers.insert(&extra);tick();
     old.victim=&friendPlayer;tick();old.victim=&bot;extra.victim=&friendPlayer;extra.threat.own=999;bot.attackers.erase(&extra);tick();
-    auto const& retained=ai::dungeonroute::state.combatPushCarry.threatBaseline;
+    auto const& retained=ai::combatmovement::state.combatPushCarry.threatBaseline;
     check(Movement::launches==1&&retained.size()==2,
         "pause retains a newly picked-up enemy absent from original command snapshot and attacker set");
     {

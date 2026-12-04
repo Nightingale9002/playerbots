@@ -1,6 +1,5 @@
 #pragma once
 
-#include "playerbot/DungeonRoute.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "Globals/ObjectAccessor.h"

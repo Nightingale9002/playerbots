@@ -306,10 +306,6 @@ public:
     uint8 waitForAttackTime;
     // [threat 2026-10-16 站长口径] 坦克离我 ≤ 这个距离且对该目标有仇恨 ⇒ 视为"已拉回来"，立刻开打
     float waitForAttackTankBackDistance;
-    // [2026-11-23 站长口径] 副本推进的"见敌即停"距离（`DungeonRoute` 的 PULL_ENGAGE_DIST）。
-    //   > 0 = 固定值；<= 0 = 自动：按目标怪的**实际 add/警戒半径**（核心 `Creature::GetAttackDistance()`）+ 2 码。
-    //   以前写死 30 码 ⇒ 队伍离怪还很远就停，坦克再自己走进去，观感就是"因为开怪全队停在 30 码"。
-    float pullEngageDistance;
     // [pull-gate 2026-10-19 站长口径] "坦克乱开怪"：还没进战斗时，附近敌对数量达到这个值就不主动开怪
     //   （半径由 pullHostileRadius 决定；0 = 关，退回旧行为）
     uint8 pullHostileLimit;
@@ -347,23 +343,13 @@ public:
     uint8 autoDisbandBotOnlyGroups;
     // [BOSS 战策略 2026-10-16] 按队伍当前目标的 BOSS entry 自动挂载 custom::boss_<entry>（见功能更新手册「副本/BOSS 战策略」）
     bool bossStrategies;
-    // [副本推进 2026-10-18] 运行期按波推进总开关（只对 ai_playerbot_dungeon_route.verified=1 的图生效）
-    bool dungeonRoute;
-    // [自动进本 2026-10-18] 默认是否自动进本（运行时开关与 .bot route on/off 共用）
-    bool autoDungeonRun;
-    // 目标副本 map id 列表（逗号分隔），空 = 不自动进本
-    std::string autoDungeonMaps;
-    // [仿真 2026-10-18] 可控场景注入总开关（`.bot sim start/stop/status`）：
+    // [仿真 2026-10-18] 可控场景注入总开关（`.bot sim prepare/dummy/status`）：
     //   **只在本地 WSL 仿真开 1**；云端必须 0（云端开了也只允许 GM 手动执行，仍不该开）。
     bool simMode;
     // [2026-10-19] 允许"在水里/游泳时也走 mmap 路径"。
     //   上游 playerbots 在 IsInWater/游泳时把 generatePath 关掉（退化成直线游），
     //   水池/落差地形会卡住；默认 0 保持上游行为，本地仿真开 1。
     bool waterPath;
-    // [2026-10-19] 副本推进的移动自救：卡住 2.5 秒小跳一次（跳点表/DungeonRoute 用）
-    bool routeJumpAssist;
-    // [2026-10-19] 副本推进的升降台/传送点：到连接点等 3 秒后传送到对岸（本地仿真/脚本化）
-    bool routeLiftAssist;
     bool randomBotRaidNearby;
     bool randomBotGuildNearby;
     bool randomBotFormGuild;

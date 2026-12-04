@@ -242,7 +242,7 @@ namespace ai::encountergroup
     Player* Owner(Player* bot,Unit*){return owners.count(bot)?bot:nullptr;}
     bool AllowsTarget(Player* bot,Unit* mob){return !HasAssignedOwner(bot,mob)||owners.count(bot);}
 }
-namespace ai::dungeonroute
+namespace ai::combatmovement
 {
 struct State
 {
@@ -280,8 +280,8 @@ SpellCastResult FsmCast(Player*,char const*,Unit*target,uint32,uint32)
 bool TryCast(PlayerbotAI*,BotMem*,Snapshot&,char const*name,Unit*target)
 {castName=name;castTarget=target;++castCalls;return castAccepted;}
 bool StartCombatPush(PlayerbotAI*ai,Unit*target,Player*)
-{++starts;if(pushAccepted)dungeonroute::StateOf(ai->bot).combatPushTarget=target->guid;return pushAccepted;}
-void CancelCombatPush(PlayerbotAI*ai){dungeonroute::StateOf(ai->bot).combatPushTarget={};}
+{++starts;if(pushAccepted)ai::combatmovement::StateOf(ai->bot).combatPushTarget=target->guid;return pushAccepted;}
+void CancelCombatPush(PlayerbotAI*ai){ai::combatmovement::StateOf(ai->bot).combatPushTarget={};}
 bool CanRequestPreparedPull(PlayerbotAI*,Unit*){return preparedAllowed;}
 
 // INSERT_TAUNT
@@ -332,7 +332,7 @@ void reset()
     for(int i=0;i<8;++i){mobs[i]=Unit();mobs[i].guid={uint32(20+i)};mobs[i].map=&world;mobs[i].x=30;world.units[mobs[i].guid]=&mobs[i];}
     requester.selection=mobs[0].guid;group.refs[0]={&war,&group.refs[1]};group.refs[1]={&pal,nullptr};
     tankorders::Orders().clear();tankorders::Rallies().clear();tankorders::Claims().clear();tanksplit::PullPlans().clear();
-    dungeonroute::states.clear();PullStrategy::states.clear();positions.clear();tankpullhealer::selection={};akilzon::assigned=nullptr;
+    ai::combatmovement::states.clear();PullStrategy::states.clear();positions.clear();tankpullhealer::selection={};akilzon::assigned=nullptr;
     encountergroup::target=nullptr;encountergroup::owners.clear();encountergroup::planned=nullptr;
     starts=replies=castCalls=recorded=requests=pickups=ordinaryAttacks=foodStops=forwards=0;
     ready=canCast=castAccepted=pushAccepted=targetValid=openerAvailable=preparedAllowed=true;partyCombat=false;
@@ -415,7 +415,7 @@ int main()
         war.combat=ownHeld!=0;pal.combat=peerHeld!=0;partyCombat=war.combat||pal.combat;
         warAI.stay=palAI.stay=true;
         for(PlayerbotAI*a:{&warAI,&palAI}){auto*p=PullStrategy::Get(a);p->target=&mobs[7];p->pending=true;p->requester=&requester;p->mode=Mode::Push;}
-        dungeonroute::StateOf(&pal).manualPullbackUntil=900;dungeonroute::StateOf(&pal).combatPushTarget=mobs[6].guid;
+        ai::combatmovement::StateOf(&pal).manualPullbackUntil=900;ai::combatmovement::StateOf(&pal).combatPushTarget=mobs[6].guid;
         Event first(verb,"",&requester);first.SetPullTarget(mobs[0].guid);first.SetCommandIdentity(Event::NextCommandId());Event second=first;
         check(request(reverse?palAI:warAI,first)&&request(reverse?warAI:palAI,second),"same chat broadcast is acknowledged in either delivery order");
         check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount&&warAI.updateResets==1&&!starts&&!pickups,
@@ -423,7 +423,7 @@ int main()
         check(PullStrategy::Get(&warAI)->target==&mobs[0]&&PullStrategy::Get(&warAI)->mode==(std::string(verb)=="push"?Mode::Push:Mode::Ranged)
             &&PullStrategy::Get(&warAI)->pending,"new command replaces selected tank target and preserves requested opening mode");
         check(PullStrategy::Get(&palAI)->target==&mobs[7]&&PullStrategy::Get(&palAI)->pending
-            &&dungeonroute::StateOf(&pal).manualPullbackUntil==900&&dungeonroute::StateOf(&pal).combatPushTarget==mobs[6].guid,
+            &&ai::combatmovement::StateOf(&pal).manualPullbackUntil==900&&ai::combatmovement::StateOf(&pal).combatPushTarget==mobs[6].guid,
             "other tank keeps its existing command and movement state");
         check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==&war&&!tankorders::HasActiveReturn(&war)&&!tankorders::ShouldReturn(&pal),
             "ordinary pull and push create only exact target ownership without shared returns");
@@ -436,7 +436,7 @@ int main()
     check(kicks==2&&countOrders()==1&&PullStrategy::Get(&warAI)->target==&mobs[1]&&!tankorders::Owner(&pal,&mobs[0]),
         "new target replaces selected tank old order without assigning an additional tank");
     SyncAssignedPullback(&warAI);SyncAssignedPullback(&palAI);
-    check(!tankorders::GetRally(&war).set&&!dungeonroute::StateOf(&war).manualPullbackUntil&&!dungeonroute::StateOf(&pal).manualPullbackUntil,
+    check(!tankorders::GetRally(&war).set&&!ai::combatmovement::StateOf(&war).manualPullbackUntil&&!ai::combatmovement::StateOf(&pal).manualPullbackUntil,
         "repeated ordinary pulls never trigger either tank return");
     reset();auto id=Event::NextCommandId();Event old("pull","",&requester);old.SetCommandIdentity(id);old.SetPullTarget(mobs[0].guid);
     Event oldLate=old;request(warAI,old);Event newer("push","",&requester);newer.SetCommandIdentity(Event::NextCommandId());newer.SetPullTarget(mobs[1].guid);request(warAI,newer);
@@ -492,9 +492,9 @@ int main()
     reset();requester.x=3;tankorders::SetRally(&war,&requester,7);requester.x=8;auto returned=assign(0,"pullback",true);
     check(returned.fresh&&returned.rally.set&&returned.rally.x==3&&tankorders::ShouldReturn(&war)&&!tankorders::ShouldReturn(&pal),"explicit return remains scoped to its selected tank and configured rally");
     reset();held(mobs[0],war);partyCombat=war.combat=true;
-    check(position(palAI)&&!requests&&dungeonroute::StateOf(&war).manualPullbackUntil&&!dungeonroute::StateOf(&pal).manualPullbackUntil,"explicit held target pullback moves only actual owner");
-    dungeonroute::StateOf(&war).manualPullbackUntil=0;SyncAssignedPullback(&warAI);
-    check(!dungeonroute::StateOf(&war).manualPullbackUntil,"completed explicit return is not restarted");
+    check(position(palAI)&&!requests&&ai::combatmovement::StateOf(&war).manualPullbackUntil&&!ai::combatmovement::StateOf(&pal).manualPullbackUntil,"explicit held target pullback moves only actual owner");
+    ai::combatmovement::StateOf(&war).manualPullbackUntil=0;SyncAssignedPullback(&warAI);
+    check(!ai::combatmovement::StateOf(&war).manualPullbackUntil,"completed explicit return is not restarted");
     reset();openerAvailable=false;check(!request(warAI)&&!requests&&!kicks,"unavailable ranged opener cannot enqueue or kick");openerAvailable=true;
     check(request(warAI)&&kicks==1&&requests==1,"new command can retry corrected ranged opener immediately");
     reset();openerAvailable=false;partyCombat=true;

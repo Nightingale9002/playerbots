@@ -51,7 +51,7 @@ def main():
         'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),
         'negative_wrong_second_tank':generated.replace(pieces['OFF'],pieces['OFF'].replace('{0u,1u,2u}','{1u,2u,0u}')),
         'negative_stale_carry':generated.replace('bot!=Main(bot,s) || AcquiringMain(bot,boss,s)','AcquiringMain(bot,boss,s)'),
-        'negative_old_carry_owner':generated.replace('tankcarry::Stop(previous,dungeonroute::StateOf(previous).bossCarry,MovementOwner::BossMechanic);',''),
+        'negative_old_carry_owner':generated.replace('tankcarry::Stop(previous,ai::combatmovement::StateOf(previous).bossCarry,MovementOwner::BossMechanic);',''),
     }
     results={}
     for name,code in candidates.items():

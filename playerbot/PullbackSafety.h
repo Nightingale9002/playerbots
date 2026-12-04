@@ -63,25 +63,6 @@ namespace ai { namespace pullback
             || p.y < obstacle.low.y - obstacle.radius || p.y > obstacle.high.y + obstacle.radius
             || p.z < obstacle.low.z - obstacle.radius || p.z > obstacle.high.z + obstacle.radius);
     }
-    struct PatrolCache
-    {
-        std::vector<Point> nodes, route;
-        bool valid = false, initialized = false, closed = true;
-    };
-    struct State
-    {
-        bool active = false, returning = true, anchorSet = false;
-        uint32 map = 0, instance = 0, group = 0;
-        uint32 started = 0, scanned = 0, checked = 0, planned = 0, logged = 0, spline = 0;
-        uint32 search = 0;
-        uint32 combatPositionLogged = 0;
-        uint64 target = 0;
-        Point anchor;
-        std::vector<Obstacle> obstacles;
-        std::vector<Point> escapePath;
-        std::map<uint64, PatrolCache> patrols;
-        bool routesKnown = true;
-    };
 
     inline float SegmentDistance(Point p, Point a, Point b)
     {
@@ -117,18 +98,14 @@ namespace ai { namespace pullback
     // Reuse the shared tank-threat exemption for the current attack target.
     // This never admits another member of its spawn group.
     Unit* AdmittedApproachTarget(Player* bot);
-    void Started(Player* bot, Unit* target);
-    bool Active(Player* bot);
-    bool Returning(Player* bot);
     // During an active return, DPS wait for enemies to enter their current range.
-    // Only ordinary approach is held; offense and higher-priority movement continue.
+    // Offense and ordinary approach pause; higher-priority movement remains available.
     void HoldDpsPosition(PlayerbotAI* ai);
     bool HoldDps(Player* bot, Unit* caster = nullptr);
-    State const* Inspect(Player* bot);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate the requested endpoint and its navigation path against
-    // nearby idle hostiles. Only dungeon simulations use the offline 31-yard planner.
+    // nearby idle hostiles using the current world state.
     // A nonempty output is the exact executable PathFinder path; complete reports
     // whether it reaches the requested navigation destination. Do not rewrite it.
     // A permitted idle target exempts only that legal target and its proven spawn group;
@@ -145,5 +122,4 @@ namespace ai { namespace pullback
     // generated route (or a prefix of its unchanged segments) may supply Navmesh.
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr, bool lateral = false,
         Movement::PathOrigin origin = {}, bool complete = false);
-    bool Tick(PlayerbotAI* ai);
 } }

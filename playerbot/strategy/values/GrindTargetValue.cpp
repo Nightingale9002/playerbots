@@ -4,7 +4,6 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/RandomPlayerbotMgr.h"
 #include "playerbot/ServerFacade.h"
-#include "playerbot/DungeonRoute.h"
 #include "AttackersValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/ChooseTargetActions.h"
@@ -49,10 +48,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(int assistCount)
         if (!unit || !sServerFacade.IsAlive(unit))
             continue;
 
-        // [副本推进 2026-10-18 站长口径] verified 副本按波推进：只把"当前波 + 已经打我们的"当开怪目标
-        //   （见 playerbot/DungeonRoute.h；未验证的图 / 关掉开关时恒为 true，行为不变）
-        if (!dungeonroute::AllowAttack(bot, unit))
-            continue;
+        // [2026-12-04] 副本自动推进废弃：不再按路线波次过滤目标。
 
         if (!bot->InBattleGround() && !CanFreeMoveValue::CanFreeTarget(ai, GuidPosition(unit)))
         {
@@ -115,9 +111,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(int assistCount)
         if (!unit)
             continue;
 
-        // [副本推进 2026-10-18 站长口径] 同第一个循环：verified 副本里不把"还没轮到的波"当开怪目标
-        if (!dungeonroute::AllowAttack(bot, unit))
-            continue;
+        // [2026-12-04] 副本自动推进废弃：不再按路线波次过滤目标。
 
 #ifdef MANGOSBOT_TWO 
         if (bot->GetMapId() == 609)

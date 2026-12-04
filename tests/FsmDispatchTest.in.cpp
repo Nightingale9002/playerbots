@@ -153,7 +153,7 @@ struct PlayerbotAI {
 };
 bool BotSpellReflectionRisk(Player*, Unit*, SpellEntry const*) { return env::reflection; }
 bool PartyInCombat(Player*, bool) { note("party-check"); return env::partyCombat; }
-namespace dungeonroute {struct State {uint32 bossCarryUntil=0;};State& StateOf(Player*){static State s;return s;}}
+namespace ai::combatmovement {struct State {uint32 bossCarryUntil=0;};State& StateOf(Player*){static State s;return s;}}
 namespace ai {
 namespace encountergroup {void Update(Player*){}}
 namespace gruul {bool Tick(PlayerbotAI*){return false;}}
@@ -196,7 +196,6 @@ instance_zulaman* ActiveInstance(Player*) { return env::janalai ? &instance : nu
 int Hatchlings(Player*) { return 0; }
 bool TryPickup(PlayerbotAI*, instance_zulaman*, int) { note("pickup"); return env::pickup; }
 }
-struct DungeonRouteStrategy { static void TickGauntletMovement(PlayerbotAI*) { note("gauntlet"); } };
 namespace bossarena { void Tick(PlayerbotAI*) { note("bossarena"); } }
 namespace akilzon {
 Creature* ActiveBoss(Player*) { return env::akilzon ? &boss : nullptr; }

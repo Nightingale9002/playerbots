@@ -139,7 +139,7 @@ struct HealPullContext {};
 HealPullContext HealPullAssignment(Player*){return {};}
 bool HealInWorkingRange(Player*,Unit* patient,HealPullContext const&,float range){return patient->distance<=range;}
 double TP(BotMem*,char const*,double fallback){return fallback;}
-bool RouteAdmissionGate(Player*,BotMem*){return false;}
+bool PullAdmissionGate(Player*,BotMem*){return false;}
 bool PullBlocksRecovery(Player*){return env::pull;}
 bool ManaNeedsRecovery(Player*,BotMem*){return env::manaRecovery;}
 uint32 HealSafeNow(){return env::now;}

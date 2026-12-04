@@ -107,7 +107,7 @@ struct PlayerbotAI {
  void CancelPlayerPullFollow(){++cancelFollow;}
 };
 namespace ai {}
-namespace dungeonroute {struct State{int manualPullbackUntil=0;}state;State& StateOf(Player*){return state;}}
+namespace ai::combatmovement {struct State{int manualPullbackUntil=0;}state;State& StateOf(Player*){return state;}}
 struct Accessor {std::map<int,Player*> players;Player* FindPlayer(int id){return players[id];}}sObjectAccessor;
 struct Event {Event(char const*,char const*,Player*){}};
 struct FollowChatShortcutAction {PlayerbotAI* ai;explicit FollowChatShortcutAction(PlayerbotAI* p):ai(p){}

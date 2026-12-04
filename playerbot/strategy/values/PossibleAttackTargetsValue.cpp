@@ -22,7 +22,7 @@
 
 #include "playerbot/ServerFacade.h"
 #include "playerbot/WorldPosition.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatControl.h"
 #include "AI/BaseAI/UnitAI.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "Spells/SpellMgr.h"
@@ -600,15 +600,7 @@ std::list<ObjectGuid> PossibleAttackTargetsValue::Calculate()
                 RankCandidates(result);
             }
 
-            // [副本推进 2026-10-18 站长口径] 按波推进：verified 副本里只打"当前波" + "已经在打我们的"
-            //   （判据见 playerbot/DungeonRoute.h；未验证的图 / 关掉开关时 AllowAttack 恒为 true，行为不变）
-            if (!result.empty())
-            {
-                result.remove_if([this](const ObjectGuid& guid)
-                {
-                    return !dungeonroute::AllowAttack(bot, ai->GetUnit(guid));
-                });
-            }
+            // [2026-12-04] 副本自动推进废弃：不再按路线波次过滤目标。
         }
     }
 
@@ -1501,7 +1493,7 @@ namespace
             case CLASS_PRIEST: roots = {10955}; break;
             case CLASS_HUNTER: roots = {14311}; break; // Freezing Trap immobilizes the mark.
             case CLASS_SHAMAN: break; // Earthbind slows and does not keep the mark controlled.
-            default: roots = dungeonroute::CcSpellsFor(player); break;
+            default: roots = ai::combatcontrol::CcSpellsFor(player); break;
         }
         std::vector<uint32> known;
         for (uint32 root : roots)

@@ -1238,7 +1238,7 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
     if (movePath.empty()) return false;
 
     if (!mm.CanChangeMovement()) return false;
-    if (ai::pullback::Active(bot) || ai::pullback::AdmittedApproachTarget(bot)
+    if (ai::pullback::AdmittedApproachTarget(bot)
         || (bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled))
     {
         if (bot->GetTransport()) return false;
@@ -1408,10 +1408,6 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
         return false;
     if (!endPos.isValid())
         return false;
-    bool const pullbackActive = ai::pullback::Active(bot);
-    // Transport/special travel can dispatch outside the final ground-path gate.
-    if (pullbackActive && (endPos.getMapId() != bot->GetMapId() || bot->GetTransport()))
-        return false;
 
     UpdateMovementState();
 
@@ -1435,7 +1431,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     else
         lastMove.nextTeleport = 0;
 
-    if (!pullbackActive && WaitForTransport())
+    if (WaitForTransport())
         return true;
 
     WorldPosition startPos(bot);
@@ -1456,7 +1452,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     }
 
     WorldPosition flyMovePosition;
-    if (!pullbackActive && FlyDirect(startPos, endPos, flyMovePosition, lastMove.lastPath))
+    if (FlyDirect(startPos, endPos, flyMovePosition, lastMove.lastPath))
         return true;
 
     
@@ -1486,7 +1482,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     bool specialMovement = movePath.UpcommingSpecialMovement(startPos, sPlayerbotAIConfig.reactDistance,bot->GetTransport());
 
     if (specialMovement)
-        return !pullbackActive && HandleSpecialMovement(movePath);
+        return HandleSpecialMovement(movePath);
     
     if (bot->GetTransport()) //Transports needed to be handled before now.
         return false;
@@ -1544,7 +1540,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
             ai->InterruptSpell(false);
     }
 
-    if (!pullbackActive && totalDistance > sPlayerbotAIConfig.reactDistance && !detailedMove)
+    if (totalDistance > sPlayerbotAIConfig.reactDistance && !detailedMove)
     {
         WorldPosition teleportPosition = movePath.getBack();
         if (!ai->HasPlayerNearby(teleportPosition))
@@ -1566,7 +1562,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     bool generatePath = !noPath && !bot->IsFlying() && (!inWater || AllowWaterPathing(bot));
 
 #ifndef MANGOSBOT_ZERO
-    if (!pullbackActive && bot->IsFreeFlying())
+    if (bot->IsFreeFlying())
     {
         if (bot->HasMovementFlag(MOVEFLAG_SWIMMING) && startPos.isInWater() && !startPos.isUnderWater() &&
             (endPos.getMapId() != bot->GetMapId() || !endPos.isInWater()))
@@ -2695,7 +2691,6 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Follow, true);
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-    if (ai::pullback::Active(bot)) return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
     if (!ai->IsSafe(target))

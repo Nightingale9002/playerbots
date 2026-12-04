@@ -12,7 +12,6 @@
 #include "PositionAction.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/DungeonRoute.h"   // [2026-11-23] [PULLBLOCK] 要打 route stage
 #include "Movement/MoveSpline.h"
 #include "playerbot/TankPullPolicy.h"
 #include "playerbot/TankPullHealer.h"
@@ -847,19 +846,18 @@ bool PullAction::Execute(Event& event)
                     {
                         llast = nowMs;
                         Group* grp = bot->GetGroup();
-                        Player* driver = bot;
                         if (!bot->GetGroup() || !strategy->GetManualPullFailure())
                         {
                             sLog.outError("[PULLBLOCK] %s target=%s entry=%u dist=%.1f pending=%u "
                                 "selfCombat=%u selfVictim=%u targetCombat=%u targetVictim=%u form=%u "
-                                "prepActive=%u prepStage=%u routeStage=%d group=%u reason=%s",
+                                "prepActive=%u prepStage=%u group=%u reason=%s",
                                 bot->GetName(), target->GetName(), target->GetEntry(), bot->GetDistance(target),
                                 uint32(strategy->IsPullPendingToStart()),
                                 uint32(bot->IsInCombat()), uint32(bot->GetVictim() != nullptr),
                                 uint32(target->IsInCombat()), uint32(target->GetVictim() != nullptr),
                                 uint32(bot->GetShapeshiftForm()),
                                 uint32(ai::dpsfsm::PrepActiveOf(bot)), uint32(ai::dpsfsm::PrepStageOf(bot)),
-                                int(dungeonroute::StateOf(driver).stageOrd), grp ? grp->GetMembersCount() : 0,
+                                grp ? grp->GetMembersCount() : 0,
                                 strategy->GetManualPullFailure() ? strategy->GetManualPullFailure() : "-");
                         }
                     }

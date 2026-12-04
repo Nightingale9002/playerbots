@@ -126,7 +126,7 @@ namespace ai::dpsfsm {
     bool FsmAdmissionEligible(Player*,BotMem*){return true;}bool PartyInCombat(Player*){return false;}
     bool CombatPrepActive(Player*,BotMem*,uint32){return prepActive;}
     bool PrepareForPull(PlayerbotAI*,Unit*,uint32){++prepareCalls;return prepareReady;}
-    bool RouteAdmissionGate(Player*,BotMem*){return routeGate;}
+    bool PullAdmissionGate(Player*,BotMem*){return routeGate;}
     // INSERT_WAITING
 }
 namespace ai::partypos {

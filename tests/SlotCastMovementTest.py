@@ -196,7 +196,7 @@ bool MoveFacingEnemy(Player* bot,Movement::PointsArray const& path,Unit*,bool){
     bot->motion.MovePath(path,FORCED_MOVEMENT_RUN,false,false);return env::launch;
 }
 }
-namespace dungeonroute {
+namespace ai::combatmovement {
 struct State{unsigned bossCarry=0;bool bossCarryWasMoving=false;};State state;
 State& StateOf(Player*){return state;}
 }

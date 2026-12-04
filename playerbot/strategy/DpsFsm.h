@@ -315,7 +315,7 @@ namespace ai
         //   Hold 的全部意义就是"这一 tick 什么都别放，引擎也别插"（否则引擎立刻放自己的技能）。
         bool DidCastThisTick(uint32 guid);
 
-        // Route admission requests preparation; each member executes it on its own FSM tick.
+        // Pull admission requests preparation; each member executes it on its own FSM tick.
         // No pull target/pending flag is installed until the whole managed party is ready.
         // The request is tied to an exact creature, route stage and instance, and expires
         // if admission stops refreshing it. Legacy/disabled FSM members retain their engine.

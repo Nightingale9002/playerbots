@@ -193,9 +193,6 @@ bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return haz
         extract('playerbot/strategy/actions/AttackAction.cpp', 'bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target,'),
         '}', r'''
 namespace ai {namespace pullback {
-State cachedState;
-Player* Owner(Player*){return nullptr;}
-State& OwnState(Player*){return cachedState;}
 bool NeedsAggroClearance(Unit* unit){return unit->clearance;}
 bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&,FailureDetails* =nullptr){return hazardsSafe;}
 bool CombatPositionDiagnosticDue(Player*,bool){return false;}

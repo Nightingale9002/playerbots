@@ -50,8 +50,6 @@ def main():
     assert non_cc.index('ShouldProtectCrowdControl') < non_cc.index('IsCcMarked')
     fsm = block('playerbot/strategy/DpsFsm.cpp', '    static bool TickCrowdControl(')
     assert fsm.index('CanStartCrowdControl(target, bot)') < fsm.index('if (!CastChecked(')
-    route = block('playerbot/strategy/actions/DungeonRouteActions.cpp', 'bool DungeonDpsHoldFireAction::Execute(')
-    assert 'ShouldProtectCrowdControl(victim, bot)' in route
     assert 'if (!ShouldProtectCrowdControl(target, bot)) return false;' in block(possible, 'bool PossibleAttackTargetsValue::ProtectStar(')
     admission = read('playerbot/TargetCastAdmission.h')
     native_gate = admission[admission.index('        bool const assignedControl ='):

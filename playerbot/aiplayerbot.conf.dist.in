@@ -1226,26 +1226,13 @@ AiPlayerbot.GearProgressionSystem.5.MinItemLevel = 83
 AiPlayerbot.GearProgressionSystem.5.MaxItemLevel = 100
 
 #
-# [2026-10-18 站长口径] 副本推进（DungeonRoute）自动开怪：**默认关，需要手动打开**
-#   =1 打开；另外目标图必须 ai_playerbot_dungeon_route.verified=1 才真正生效
-#   运行时可用 GM 命令 `.bot route on|off|reset` 切换（不用重启；reset = 跟随本配置）
-AiPlayerbot.DungeonRoute = 0
-#
 # [2026-10-18 站长口径] 战斗目标筛选跳过 critter（小动物 / 无害 NPC）：1 = 跳过（默认），0 = 老行为
 AiPlayerbot.SkipCritters = 1
-# [自动进本 2026-10-18] 驱动坦克自动带队伍进副本打怪（运行时也可用 .bot route on 打开）
-#   目标副本 map id 列表，逗号分隔（例 543,542,547,556,558）；空 = 不自动进本
-AiPlayerbot.AutoDungeonRun = 0
-AiPlayerbot.AutoDungeonMaps = ""
 #
-# [仿真 2026-10-18] 可控场景注入（`.bot sim start <mapId> [groups] [partySize]` / `.bot sim stop`）：
+# 本地诊断：角色制备、假人测量与单项机制探针（.bot sim status 查看命令）。
 #   **只在本地 WSL 仿真开 1**；云端必须 0（云端即使开了也只允许 GM 手动执行）。
 #   开启后仿真逻辑只在世界线程跑，且不会新建角色（只复用库里已有的随机 bot 角色）。
 AiPlayerbot.SimMode = 0
 
 # [2026-10-19] 水里/游泳时也走 mmap 路径（上游默认不寻路，退化成直线游会卡池壁）。本地仿真可开 1；云端默认 0。
 AiPlayerbot.WaterPath = 0
-# [2026-10-19] 副本推进移动自救：卡住 2.5s 小跳一次（跳点表用）；只在 DungeonRoute 启用时生效
-AiPlayerbot.RouteJumpAssist = 1
-# [2026-10-19] 副本推进升降台/传送连接点：到点等 3 秒后传送到对岸（脚本化，只在 DungeonRoute 启用时生效）
-AiPlayerbot.RouteLiftAssist = 1

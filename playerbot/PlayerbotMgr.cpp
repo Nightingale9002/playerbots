@@ -7,8 +7,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/Event.h"
 #include "playerbot/PlayerbotAIConfig.h"
-// [2026-10-18] `.bot route` 要切 DungeonRoute 的运行时开关
-#include "playerbot/DungeonRoute.h"
 #include "PlayerbotDbStore.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -1444,42 +1442,10 @@ std::list<std::string> PlayerbotHolder::HandleTweak(Player* master, const std::s
 
 std::list<std::string> PlayerbotHolder::HandleRoute(Player* master, const std::string param, AccountTypes security)
 {
-    // [2026-10-18 站长口径] "bot 自动开怪应该做成开关。需要手动打开"
-    //   `.bot route on`   强制开（本进程内生效，不用重启）
-    //   `.bot route off`  强制关
-    //   `.bot route reset`回到跟随配置项 AiPlayerbot.DungeonRoute（默认 false = 关）
-    //   `.bot route`      只查询当前状态
+    // [2026-12-04] 副本自动推进整个废弃：路线由真人规划并逐条下命令。
+    // 保留命令入口只为返回明确提示，不再修改任何运行时开关。
     std::list<std::string> messages;
-    if (security < SEC_GAMEMASTER)
-    {
-        messages.push_back("You do not have permission to use this command.");
-        return messages;
-    }
-
-    std::string arg = param;
-    std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-
-    int& sw = dungeonroute::RouteRuntimeSwitch();
-
-    if (arg == "on" || arg == "1" || arg == "enable")
-        sw = 1;
-    else if (arg == "off" || arg == "0" || arg == "disable")
-        sw = 0;
-    else if (arg == "reset" || arg == "auto")
-        sw = -1;
-    else if (!arg.empty())
-    {
-        messages.push_back("用法: .bot route on|off|reset （不带参数 = 查询当前状态）");
-        return messages;
-    }
-
-    char const* state = (sw < 0)
-        ? (sPlayerbotAIConfig.dungeonRoute ? "跟随配置（当前=开）" : "跟随配置（当前=关）")
-        : (sw ? "强制开" : "强制关");
-
-    messages.push_back(std::string("DungeonRoute 自动开怪: ") + state);
-    sLog.outError("[DUNGEONROUTE] .bot route %s by %s => %s",
-        arg.empty() ? "(query)" : arg.c_str(), master ? master->GetName() : "console", state);
+    messages.push_back("副本自动推进已废弃：路线由真人规划，使用 pull / position pullback / stay / go 手动指挥。");
     return messages;
 }
 
@@ -1588,7 +1554,7 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     return {label + std::to_string(unsigned(oldMode)) + " -> " + std::to_string(mode)};
 }
 
-// [仿真 2026-10-18] `.bot sim start <mapId> [groups] [partySize]` / `.bot sim stop [runId|all]` / `.bot sim status`
+// 本地制备、假人测量与单项探针；`.bot sim status` 列出现行命令。
 //   全部逻辑在 playerbot/SimScenario.cpp（状态机走世界线程：RandomPlayerbotMgr::UpdateAIInternal 开头 Update()）。
 //   控制台等价命令：`.rndbot sim ...`（CliHandler 只放行 rndbot，`.bot` 的 console 标志是 false）。
 std::list<std::string> PlayerbotHolder::HandleSim(Player* master, const std::string param, AccountTypes security)

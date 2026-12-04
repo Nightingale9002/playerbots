@@ -24,7 +24,7 @@
 #include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/BehaviorAudit.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatMovementState.h"
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/strategy/generic/CombatStrategy.h"
@@ -5777,7 +5777,7 @@ namespace ai
             PullStrategy* pull = ai ? PullStrategy::Get(ai) : nullptr;
             return !PossibleAttackTargetsValue::IsPlayerSkullMarked(target, bot)
                 && !(pull && pull->IsPlayerPushTarget(target))
-                && !dungeonroute::StateOf(bot).combatPushTarget;
+                && !ai::combatmovement::StateOf(bot).combatPushTarget;
         }
 
         Unit* CuratorFocusTarget(Player* bot)
@@ -17650,7 +17650,7 @@ namespace ai
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot) return;
-        auto& state = dungeonroute::StateOf(bot);
+        auto& state = ai::combatmovement::StateOf(bot);
         tankcarry::Stop(bot, state.combatPushCarry, MovementOwner::ManualPull);
         state.combatPushTarget.Clear();
         state.combatPushRequester.Clear();
@@ -17670,7 +17670,7 @@ namespace ai
             || !targetadmission::AllowsAttack(bot, target))
             return false;
         CancelCombatPush(ai);
-        auto& state = dungeonroute::StateOf(bot);
+        auto& state = ai::combatmovement::StateOf(bot);
         state.combatPushTarget = target->GetObjectGuid();
         state.combatPushRequester = requester->GetObjectGuid();
         state.combatPushMap = bot->GetMapId();
@@ -17689,7 +17689,7 @@ namespace ai
     static Unit* CombatPushTarget(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
-        auto& state = dungeonroute::StateOf(bot);
+        auto& state = ai::combatmovement::StateOf(bot);
         if (!state.combatPushTarget) return nullptr;
         // Do not resolve map-owned GUIDs while teleporting or outside a map.
         if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || !bot->FindMap())
@@ -17721,7 +17721,7 @@ namespace ai
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
             || !PlayerbotAI::IsTank(bot)) return false;
         if (CombatPushTarget(ai)) return true;
-        auto const& state = dungeonroute::StateOf(bot);
+        auto const& state = ai::combatmovement::StateOf(bot);
         if (state.manualPullbackUntil) return !state.manualPullbackRecovering;
         PullStrategy* pull = PullStrategy::Get(ai);
         return pull && (pull->HasPendingManualPull() || pull->HasAcceptedPlayerPull());
@@ -17729,7 +17729,7 @@ namespace ai
 
     static void ReservePlayerPullMovement(Player* bot)
     {
-        MovementOwner const owner = dungeonroute::StateOf(bot).manualPullbackUntil
+        MovementOwner const owner = ai::combatmovement::StateOf(bot).manualPullbackUntil
             ? MovementOwner::ManualPullback : MovementOwner::ManualPull;
         auto& motion = *bot->GetMotionMaster();
         // A reservation alone does not stop an already running automatic route.
@@ -17977,7 +17977,7 @@ namespace ai
             return false;
         // The carry intent also owns rescue movement: ordinary MovePoint
         // would lose both lateral facing and the explicit add admission.
-        if (dungeonroute::StateOf(bot).combatPushTarget) return false;
+        if (ai::combatmovement::StateOf(bot).combatPushTarget) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
         PullStrategy* pull = PullStrategy::Get(ai);
@@ -18067,12 +18067,9 @@ namespace ai
             if (!m->lastCloseTry || stamp - m->lastCloseTry >= 5)
             {
                 m->lastCloseTry = stamp;
-                auto const* pull = ai::pullback::Inspect(bot);
-                sLog.outError("[DPSFSM-TANK-MOVE] bot=%s target=%u rescue=%d dist=%.1f los=%d phase=no-safe-position pullback=%d scanned=%u routesKnown=%d obstacles=%u",
+                sLog.outError("[DPSFSM-TANK-MOVE] bot=%s target=%u rescue=%d dist=%.1f los=%d phase=no-safe-position",
                     bot->GetName(), target->GetGUIDLow(), rescue ? 1 : 0, bot->GetDistance(target),
-                    bot->IsWithinLOSInMap(target, true) ? 1 : 0, pull ? 1 : 0,
-                    pull ? pull->scanned : 0, pull && pull->routesKnown ? 1 : 0,
-                    pull ? uint32(pull->obstacles.size()) : 0);
+                    bot->IsWithinLOSInMap(target, true) ? 1 : 0);
             }
         }
         return moving;
@@ -18089,7 +18086,7 @@ namespace ai
         Unit* target = rescue ? rescue : commandTarget;
         Player* const destinationOwner = tanksplit::PullOwner(bot, target);
         bool const peerDestination = destinationOwner && destinationOwner != bot;
-        auto& state = dungeonroute::StateOf(bot);
+        auto& state = ai::combatmovement::StateOf(bot);
         bool const unsecuredHeld = std::any_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
             [&](ObjectGuid guid)
             {
@@ -19062,7 +19059,7 @@ namespace ai
 
         // Admit the opener before defensive-stance upkeep, otherwise each
         // preparation tick undoes the stance required by Charge/Intercept.
-        if (!pullPlan.handoff && !survivalNeeded && !rescue && !dungeonroute::StateOf(bot).combatPushTarget
+        if (!pullPlan.handoff && !survivalNeeded && !rescue && !ai::combatmovement::StateOf(bot).combatPushTarget
             && TankChargeOpener(ai,m,s,s.target))
             return m->castThisTick ? TickResult::Acted : TickResult::Hold;
 
@@ -19395,7 +19392,7 @@ namespace ai
         }
 
         // [2026-11-17 站长口径] 接战先用冲锋（熊/防战），冲到再进正常循环。
-        if (!pullPlan.handoff && st == State::Maintain && !rescue && !dungeonroute::StateOf(bot).combatPushTarget
+        if (!pullPlan.handoff && st == State::Maintain && !rescue && !ai::combatmovement::StateOf(bot).combatPushTarget
             && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
         if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
@@ -20317,15 +20314,6 @@ namespace ai
                 victim ? victim->GetObjectGuid().GetRawValue() : uint64(0), member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA),
                 targetLocal ? int(target->GetVictim() == member) : -1, targetLocal ? int(victim == target) : -1,
                 targetLocal ? int(target->getAttackers().count(member) != 0) : -1);
-            {
-                std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
-                auto const it = dungeonroute::States().find(member);
-                if (it != dungeonroute::States().end())
-                    sLog.outError("[PB-ROUTESAVED] bot=%u seq=" UI64FMTD " member=%u stage=%u curOrdSaved=%u lockOrd=%u intent=none",
-                        bot->GetGUIDLow(), seq, member->GetGUIDLow(), uint32(it->second.stageOrd), uint32(it->second.ord), uint32(it->second.lockOrd));
-                else
-                    sLog.outError("[PB-ROUTESAVED] bot=%u seq=" UI64FMTD " member=%u state=none intent=none", bot->GetGUIDLow(), seq, member->GetGUIDLow());
-            }
             std::lock_guard<std::mutex> lock(s_memMutex);
             auto const it = s_mem.find(member->GetGUIDLow());
             if (it == s_mem.end() || !it->second)
@@ -20379,11 +20367,7 @@ namespace ai
         ai::PullStrategy* pull = ai::PullStrategy::Get(driver->GetPlayerbotAI());
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target)
             return false;
-        if (pull->IsBossOpening(target) || pull->HasPendingManualPull()) return true;
-        if (!dungeonroute::RouteEnabled()) return false;
-        std::lock_guard<std::mutex> lock(dungeonroute::StateMutex());
-        auto const it = dungeonroute::States().find(driver);
-        return it != dungeonroute::States().end() && it->second.stageOrd == m->prepStage;
+        return pull->IsBossOpening(target) || pull->HasPendingManualPull();
     }
 
     static bool CombatPrepActive(Player* bot, BotMem* m, uint32 now)
@@ -20392,13 +20376,9 @@ namespace ai
             return false;
         Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
         Creature* target = bot->GetMap()->GetCreature(m->prepTarget);
-        int routeEnabled = -1, driverStage = -1;
+        ai::PullStrategy* pull = nullptr;
         bool const reservation = NativePullReservation(bot, m, now);
-        // [2026-11-08] 死锁修正：准备窗口原先要求"driver 没有 victim（除非 native reservation）"，
-        //   但 reservation 又要求 `pull->IsPullPendingToStart()`，而 RequestPull 只在准备通过后才发，
-        //   于是"坦克先把要拉的怪选中 → 准备永远判无效 → 永远不 RequestPull"。
-        //   实测 557：[PB-PREPINVALID] driverVictim=<非0> routeEnabled=-1 driverStage=-1，整组停死。
-        //   ⇒ 只要 victim 就是本次要拉的那只目标，准备窗口仍然有效。
+        // Selecting the intended target keeps preparation valid before RequestPull.
         bool const botVictimOk = !bot->GetVictim() || reservation
             || (bot == driver && target && bot->GetVictim() == target);
         bool const driverVictimOk = !driver || !driver->GetVictim() || reservation
@@ -20409,20 +20389,20 @@ namespace ai
             && driver && driver->IsAlive() && driver->IsInWorld()
             && (driver == bot || (bot->GetGroup() && driver->GetGroup() == bot->GetGroup()))
             && !driver->IsInCombat() && driverVictimOk
-            && (reservation || ((routeEnabled = int(dungeonroute::RouteEnabled()))
-                && (driverStage = int(dungeonroute::StateOf(driver).stageOrd)) == m->prepStage))
+            && (reservation || (pull = ai::PullStrategy::Get(driver->GetPlayerbotAI()))
+                && pull && (pull->IsBossOpening(target) || pull->HasPendingManualPull()))
             && target && target->IsAlive() && target->IsInWorld() && !target->IsInCombat();
         if (!valid)
         {
             if (PlayerbotAI::PullAdmissionTraceEnabled())
             {
                 TraceAdmissionDecision(bot->GetPlayerbotAI(), target, "prep-invalid-before-clear", false, -1, -1, 0);
-                sLog.outError("[PB-PREPINVALID] bot=%u traceId=" UI64FMTD " now=%u age=%u driverExists=%d driverAlive=%d driverWorld=%d driverCombat=%d driverVictim=" UI64FMTD " routeEnabled=%d driverStage=%d targetExists=%d targetAlive=%d targetWorld=%d",
+                sLog.outError("[PB-PREPINVALID] bot=%u traceId=" UI64FMTD " now=%u age=%u driverExists=%d driverAlive=%d driverWorld=%d driverCombat=%d driverVictim=" UI64FMTD " targetExists=%d targetAlive=%d targetWorld=%d",
                     bot->GetGUIDLow(), bot->GetPlayerbotAI() ? bot->GetPlayerbotAI()->GetPullAdmissionTraceId() : uint64(0), now,
                     WorldTimer::getMSTimeDiff(m->prepRequestedAt, now), int(driver != nullptr), driver ? int(driver->IsAlive()) : -1,
                     driver ? int(driver->IsInWorld()) : -1, driver ? int(driver->IsInCombat()) : -1,
                     driver && driver->GetVictim() ? driver->GetVictim()->GetObjectGuid().GetRawValue() : uint64(0),
-                    routeEnabled, driverStage, int(target != nullptr), target ? int(target->IsAlive()) : -1, target ? int(target->IsInWorld()) : -1);
+                    int(target != nullptr), target ? int(target->IsAlive()) : -1, target ? int(target->IsInWorld()) : -1);
             }
             ClearCombatPrep(m);
         }
@@ -20438,16 +20418,13 @@ namespace ai
         return ResolveMode(m, derived) == DecisionMode::Fsm && TP(m, "prep_enable", 1.0) >= 1.0;
     }
 
-    static bool RouteAdmissionGate(Player* bot, BotMem* m)
+    static bool PullAdmissionGate(Player* bot, BotMem* m)
     {
         if (bot && bot->GetPlayerbotAI())
             if (ai::PullStrategy* pull=ai::PullStrategy::Get(bot->GetPlayerbotAI()))
                 if (pull->IsPullPendingToStart() && (pull->IsBossOpening() || pull->HasPendingManualPull())
                     && FsmAdmissionEligible(bot,m)) return true;
-        if (!bot || !bot->GetMap() || !bot->GetMap()->IsDungeon() || !dungeonroute::RouteEnabled())
-            return false;
-        dungeonroute::MapRoute const* route = dungeonroute::GetMapRoute(bot->GetMapId());
-        return route && route->loaded && route->verified && FsmAdmissionEligible(bot, m);
+        return false;
     }
 
     bool PartyInCombat(Player* bot, bool includeVictim)
@@ -20459,7 +20436,7 @@ namespace ai
             // Even an invalid/expired native pending must not turn victim selection
             // into a combat exemption. Its exact tuple is checked by the caller.
             if (!pull || !pull->IsPullPendingToStart()
-                || !RouteAdmissionGate(bot, Mem(bot->GetGUIDLow())))
+                || !PullAdmissionGate(bot, Mem(bot->GetGUIDLow())))
                 return true;
         }
         if (Group* group = bot->GetGroup())
@@ -20851,7 +20828,7 @@ namespace ai
         }
         if (!prepActive)
         {
-            bool const gate = RouteAdmissionGate(bot, m);
+            bool const gate = PullAdmissionGate(bot, m);
             return TraceAdmissionDecision(ai, target, "waiting-no-active-prep", gate, int(gate), 0, 0, 1);
         }
         if (!target || target->GetObjectGuid() != m->prepTarget)
@@ -20875,7 +20852,7 @@ namespace ai
         if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "request-invalid-input", false);
         BotMem* m = Mem(bot->GetGUIDLow());
-        if (!RouteAdmissionGate(bot, m))
+        if (!PullAdmissionGate(bot, m))
             return TraceAdmissionDecision(ai, target, "request-unmanaged", true, 0);
         if (PartyInCombat(bot))
             return TraceAdmissionDecision(ai, target, "request-existing-party-combat", true, 1, 1);
@@ -20924,7 +20901,7 @@ namespace ai
                 && PrepareForPull(ai,target,m->prepStage))maulgaropening::Start(bot);
             return TraceAdmissionDecision(ai,target,"execute-maulgar-timed-opening",false);
         }
-        if (!RouteAdmissionGate(bot, m))
+        if (!PullAdmissionGate(bot, m))
             return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
@@ -23452,8 +23429,8 @@ namespace ai
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
-            || (!PlayerPullMovement(ai) && (!dungeonroute::StateOf(bot).bossCarryUntil
-                || int32(WorldTimer::getMSTime() - dungeonroute::StateOf(bot).bossCarryUntil) >= 0))) return false;
+            || (!PlayerPullMovement(ai) && (!ai::combatmovement::StateOf(bot).bossCarryUntil
+                || int32(WorldTimer::getMSTime() - ai::combatmovement::StateOf(bot).bossCarryUntil) >= 0))) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         m->castThisTick = false;
         return TickTankMovingInstants(ai, m, bot);
@@ -24221,16 +24198,7 @@ namespace ai
             }
         }
 
-        if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)
-            && !aurahazard::Active(bot) && !partypos::CastCoverActive(bot) && ai::pullback::Tick(ai))
-        {
-            if (!TickSurvivalInstants(ai, m, bot) && !TickControlLayer(ai, m))
-                (void)TickTankMovingInstants(ai, m, bot, false);
-            m->holdThisTick = true;
-            return true;
-        }
-
-        if (!dungeonroute::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))
+        if (!ai::combatmovement::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))
         {
             if (!TickSurvivalInstants(ai, m, bot))
                 (void)TickTankMovingInstants(ai, m, bot, false);
@@ -24793,7 +24761,7 @@ namespace ai
                 && PalTickBossRecovery(ai, recovery, bot)) return true;
             if (observed) return true;
             if (Unit* target = CombatPushTarget(ai)) // expire/cancel and observe preemption before early returns
-                tankcarry::Poll(bot, dungeonroute::StateOf(bot).combatPushCarry,
+                tankcarry::Poll(bot, ai::combatmovement::StateOf(bot).combatPushCarry,
                     MovementOwner::ManualPull, TankThreatSequence(bot), target, false);
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
             bool const playerPullMovement = PlayerPullMovement(ai);
@@ -25009,7 +24977,7 @@ namespace ai
             }
             // Combat pullback keeps moving while its executor returns false.
             // Reserve the tick for instants instead of re-entering charge/pickup.
-            if (dungeonroute::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))
+            if (ai::combatmovement::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))
             {
                 (void)TickTankMovingInstants(ai, m, bot);
                 m->holdThisTick = m->openingHoldThisTick = true;
@@ -25349,13 +25317,13 @@ namespace ai
             }
 
             // Preparation is common to DPS, tanks and healers, before role dispatch.
-            // A route intent opens the short-buff window without installing a victim
+            // A pull intent opens the short-buff window without installing a victim
             // or pull pending flag. A same-target native reservation is still preparation;
             // real party combat must release recovery/preparation immediately for rescue.
             uint32 const reservationNow = WorldTimer::getMSTime();
             bool const nativeReservation = NativePullReservation(bot, m, reservationNow ? reservationNow : 1);
-            // A teammate's real combat releases preparation on every map, not only
-            // verified dungeon routes. Target discovery/AttackAction still owns engage;
+            // A teammate's real combat releases preparation on every map.
+            // Target discovery/AttackAction still owns engage;
             // do not manufacture a victim or set the core combat flag here.
             if (PartyInCombat(bot, false) || (bot->GetVictim() && !nativeReservation))
             {

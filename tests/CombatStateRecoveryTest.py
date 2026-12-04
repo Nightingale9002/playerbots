@@ -172,7 +172,7 @@ namespace ai {struct PullStrategy { bool pending=false,started=false,target=fals
  bool Execute(Event&){++ai->pull->ended;ai->pull->started=false;ai->pull->target=false;return true;}};}
 using namespace ai;
 namespace ai::dpsfsm {struct BotMem{};BotMem* Mem(uint32){static BotMem m;return &m;}
- bool RouteAdmissionGate(Player*,BotMem*){return true;}bool PartyInCombat(Player*,bool=false);}
+ bool PullAdmissionGate(Player*,BotMem*){return true;}bool PartyInCombat(Player*,bool=false);}
 namespace dpsfsm=ai::dpsfsm;
 namespace partypos {bool mechanic=false,wall=false,spread=false,seat=false,positionAllowed=true;
  int positionCalls=0;bool MechanicOwnsPosition(Player*){return mechanic;}bool TankWallAssigned(Player*){return wall;}

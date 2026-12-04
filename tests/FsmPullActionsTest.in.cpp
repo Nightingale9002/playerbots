@@ -109,7 +109,7 @@ struct PullAction:Action {
 struct PullEndTrigger {PlayerbotAI* ai;explicit PullEndTrigger(PlayerbotAI* a):ai(a){}
     bool IsActive(){++ai->triggerCalls;return ai->end;}};
 struct WorldTimer {static uint32 getMSTime(){return 1000;}};
-namespace dungeonroute {struct State {uint32 manualPullbackUntil=0,manualPullbackMoveAt=0;}state;
+namespace ai::combatmovement {struct State {uint32 manualPullbackUntil=0,manualPullbackMoveAt=0;}state;
 State& StateOf(Player*){return state;}}
 namespace ai::pullback {void Started(Player*,Unit*){}}
 namespace ai::dpsfsm {

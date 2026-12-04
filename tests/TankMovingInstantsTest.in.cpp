@@ -211,7 +211,7 @@ bool CastCoverActive(Player*){return false;}
 }
 namespace aurahazard {bool Active(Player*){return false;}}
 namespace ai::pullback {bool Tick(PlayerbotAI*){return true;}}
-namespace dungeonroute {struct State{uint32 manualPullbackUntil=100;bool combatPushTarget=false;}state;
+namespace ai::combatmovement {struct State{uint32 manualPullbackUntil=100;bool combatPushTarget=false;}state;
 State& StateOf(Player*){return state;}}
 bool TickTankSidestep(BotMem*,Player*){return true;}
 struct PullStrategy {

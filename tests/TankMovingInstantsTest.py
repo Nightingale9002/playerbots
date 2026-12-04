@@ -61,9 +61,9 @@ def main():
     assert all(name not in moving for name in ('TickTankFsm(', 'TankChargeOpener(', 'TankApproach(', 'TankFocusTarget('))
     early = extract(source, 'if (playerPullMovement && TickPlayerPullback(ai))')
     late = extract(source, 'if (!spreadAssigned && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot)')
-    combat_return = extract(source, 'if (dungeonroute::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))')
+    combat_return = extract(source, 'if (ai::combatmovement::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))')
     survival_pullback = extract(source, 'if (!partypos::TankWallAssigned(bot) && !partypos::TacticalSpreadAssigned(bot)')
-    sidestep = extract(source, 'if (!dungeonroute::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))')
+    sidestep = extract(source, 'if (!ai::combatmovement::StateOf(bot).combatPushTarget && TickTankSidestep(m, bot))')
     helper_call = '(void)TickTankMovingInstants(ai, m, bot);'
     assert helper_call in early and helper_call in late
     action_begin = source.index('bool const acted=ai->DoSpecificAction(action,event,true);')

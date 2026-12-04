@@ -50,7 +50,7 @@ struct Player:Unit {
 };
 Creature* Map::GetCreature(ObjectGuid g){return boss&&boss->guid==g.value?boss:nullptr;}
 struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}static bool IsHeal(Player* p){return p->heal;}static bool IsTank(Player* p){return p->guid<=3;}};
-namespace dungeonroute {
+namespace ai::combatmovement {
 struct State {ai::tankcarry::State bossCarry;};std::map<Player*,State> states;
 State& StateOf(Player* p){return states[p];}
 }
@@ -129,7 +129,7 @@ int main(){try{
     Check(w.Attack(w.Main()),"main can acquire without initial threat");
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank automatic attack waits for main lead");
     ai::gruul::RefreshTankRoles(w.Main(),w.State());
-    dungeonroute::StateOf(w.Main()).bossCarry.spline=7;
+    ai::combatmovement::StateOf(w.Main()).bossCarry.spline=7;
     w.Threat(2000,1000);w.boss.victim=w.Off();
     Check(ai::gruul::Main(w.Main(),w.State())==w.Off(),"native holder immediately becomes main");
     Check(ai::gruul::Off(w.Main(),w.State(),w.Off())==w.Main(),"other bear becomes off before paladin reserve");
@@ -137,7 +137,7 @@ int main(){try{
     Check(w.Held(w.Main())&&!w.Attack(w.Main()),"former main is constrained as off-tank");
     ai::gruul::RefreshTankRoles(w.Off(),w.State());
     Check(w.State().mainTank==2&&w.State().offTank==1,"runtime main/off markers switch together");
-    Check(!dungeonroute::StateOf(w.Main()).bossCarry.spline&&w.Main()->motion.stops==1,"former carry movement released on transfer");
+    Check(!ai::combatmovement::StateOf(w.Main()).bossCarry.spline&&w.Main()->motion.stops==1,"former carry movement released on transfer");
     ai::gruul::Member member;w.ai.bot=w.Off();
     ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(encounterposition::calls==1&&encounterposition::driver==w.Off(),"actual holder executes central carry driver");
@@ -145,10 +145,10 @@ int main(){try{
     Check(encounterposition::calls==1,"former main cannot request stale carry movement");
     for(unsigned healer:{4u,6u,7u,8u})
         Check(ai::gruul::FullHealthPatient(&w.players[healer])==(healer<7?w.Main():w.Off()),"two dedicated healers remain on each physical tank after transfer");
-    w.State().scatter=true;dungeonroute::StateOf(w.Off()).bossCarry.spline=8;
+    w.State().scatter=true;ai::combatmovement::StateOf(w.Off()).bossCarry.spline=8;
     w.boss.victim=w.Main();ai::gruul::RefreshTankRoles(w.Main(),w.State());
-    Check(dungeonroute::StateOf(w.Off()).bossCarry.spline==8,"role change does not cancel active Shatter movement");
-    w.State().scatter=false;dungeonroute::StateOf(w.Off()).bossCarry={};
+    Check(ai::combatmovement::StateOf(w.Off()).bossCarry.spline==8,"role change does not cancel active Shatter movement");
+    w.State().scatter=false;ai::combatmovement::StateOf(w.Off()).bossCarry={};
     w.boss.victim=w.Main();w.Threat(1280,1000);
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank holds at lead boundary");
     w.Threat(1281,1000);

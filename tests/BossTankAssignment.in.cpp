@@ -52,7 +52,7 @@ namespace ai::spread
         return inner;
     }
 }
-namespace dungeonroute
+namespace ai::combatmovement
 {
     struct RouteState {unsigned bossCarry=1;bool bossCarryWasMoving=true;};
     std::map<unsigned,RouteState> states;
@@ -130,13 +130,13 @@ int main()
     Profile profile;boss.victim=&tank;
     require(Drives(&tank,&boss,profile) && !Drives(&off,&boss,profile),"only live tank drives fixed formation");
     require(!Drives(&dps,&boss,profile),"DPS never drives boss");
-    dungeonroute::StateOf(&off).bossCarry=7;
+    ai::combatmovement::StateOf(&off).bossCarry=7;
     RetireSeat(&off,profile,false);
-    require(!dungeonroute::StateOf(&off).bossCarry && !dungeonroute::StateOf(&off).bossCarryWasMoving,
+    require(!ai::combatmovement::StateOf(&off).bossCarry && !ai::combatmovement::StateOf(&off).bossCarryWasMoving,
         "outgoing tank retires carry even without a replacement seat");
-    dungeonroute::StateOf(&tank).bossCarry=8;
+    ai::combatmovement::StateOf(&tank).bossCarry=8;
     RetireSeat(&tank,profile,true);
-    require(dungeonroute::StateOf(&tank).bossCarry==8,"active tank retains its threat cadence");
+    require(ai::combatmovement::StateOf(&tank).bossCarry==8,"active tank retains its threat cadence");
     boss.victim=&off;require(Drives(&off,&boss,profile) && !Drives(&tank,&boss,profile),"executor changes with victim");
     profile.layout.slotFirst=false;require(Drives(&tank,&boss,profile),"unrelated tank anchors unchanged");
     boss.map=568;boss.entry=NPC_AKILZON;
@@ -145,12 +145,12 @@ int main()
     trip.returning=true;trip.healer={42};boss.victim=&tank;
     off.motion.mechanic=true;
     require(!mechanics::OwnsMaidenTrip(&off,&boss,trip),"old driver yields before incoming tick");
-    require(!off.motion.mechanic && dungeonroute::StateOf(&off).bossCarry==0,"old return movement stops");
+    require(!off.motion.mechanic && ai::combatmovement::StateOf(&off).bossCarry==0,"old return movement stops");
     require(mechanics::OwnsMaidenTrip(&tank,&boss,trip),"new actual tank inherits Maiden trip");
     require(trip.driver==tank.guid && same(trip.home,granted),"return uses transferred driver seat");
     require(trip.returning && trip.healer.value==42 && !trip.moveAt && !trip.pullLogAt,"phase and healer retained on transfer");
     // Reverse update order: outgoing movement must stop even after the shared driver changed.
-    off.motion.mechanic=true;dungeonroute::StateOf(&off).bossCarry=3;
+    off.motion.mechanic=true;ai::combatmovement::StateOf(&off).bossCarry=3;
     require(!mechanics::OwnsMaidenTrip(&off,&boss,trip) && !off.motion.mechanic,"old driver yields after incoming tick");
     boss.victim=&off;slotAvailable=false;
     require(!mechanics::OwnsMaidenTrip(&off,&boss,trip) && trip.driver==tank.guid,"no fabricated return seat on failed assignment");

@@ -22,8 +22,6 @@ def main():
     selection = attack[begin:end]
     defaults = '\n'.join(re.findall(r'    waitForAttackThreatLead\w* = [^\n]+', config))
     assert defaults.count('GetIntDefault(') == 3
-    trigger = (root / 'playerbot/strategy/triggers/DungeonRouteTriggers.cpp').read_text(encoding='utf-8-sig')
-    assert 'return AttackAction::WaitingForTankThreat(ai, bot, tgt);' in trigger
     assert 'TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))' in attack
     fixture = r'''
 #include <algorithm>
@@ -48,8 +46,7 @@ struct Unit {
     bool IsWorldBoss()const{return worldBoss;}
 };
 using Creature=Unit;
-namespace dungeonroute {
-    bool IsRouteBoss(uint32,uint32 guid){return guid==2;}
+namespace ai::combatcontrol {
     bool IsImmuneToTaunt(Creature* unit){return unit->immune;}
 }
 uint32 lead(Unit* target,bool hasThreatRule=false){
@@ -69,14 +66,14 @@ int main(){
     unlistedBoss.elite=true;unlistedBoss.worldBoss=true;
     check(lead(&normal)==200,"normal mob uses 200 cap");
     check(lead(&elite)==500,"elite trash uses 500 cap");
-    check(lead(&boss)==1500,"regular boss uses 1500");
+    check(lead(&boss)==500,"elite without native boss flag uses trash cap");
     check(lead(&immune)==3000,"taunt-immune boss uses 3000");
-    check(lead(&unlistedBoss)==1500,"world boss outside route retains 1500");
+    check(lead(&unlistedBoss)==1500,"native world boss retains 1500");
     check(lead(&normal,true)==1500,"explicit creature rule retains uncapped lead selection");
     check(lead(&elite,true)==1500,"explicit elite rule retains uncapped lead selection");
     sPlayerbotAIConfig.waitForAttackThreatLead=100;
     check(lead(&normal)==100&&lead(&elite)==100,"trash caps preserve smaller configured lead");
-    check(lead(&boss)==1500&&lead(&immune)==3000,"trash tuning preserves separate boss and immune config");
+    check(lead(&unlistedBoss)==1500&&lead(&immune)==3000,"trash tuning preserves separate boss and immune config");
     sPlayerbotAIConfig.Initialize();
     for(Unit* target:{&normal,&elite,&boss,&immune,&unlistedBoss})for(float pct:{100.0f,120.0f}){
         float const required=lead(target);

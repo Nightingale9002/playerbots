@@ -668,8 +668,6 @@ bool PlayerbotAIConfig::Initialize()
     waitForAttackTime = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackTime", 5);
     // [threat 2026-10-16 站长口径] 坦克离我 ≤ 这个距离且对该目标有仇恨 ⇒ 视为"已拉回来"，立刻开打
     waitForAttackTankBackDistance = config.GetFloatDefault("AiPlayerbot.WaitForAttackTankBackDistance", 12.0f);
-    // [2026-11-23 站长口径] 见敌即停距离：0 = 自动（目标怪实际 add/警戒半径 + 2 码）
-    pullEngageDistance = config.GetFloatDefault("AiPlayerbot.PullEngageDistance", 0.0f);
     // [threat 2026-10-16 站长口径] 等坦克时保持的安全距离（站长口径：一般 15 码合适）
     waitForAttackSafeDistance = config.GetFloatDefault("AiPlayerbot.WaitForAttackSafeDistance", 15.0f);
     // [pull-gate 2026-10-19 站长口径] "坦克乱开怪"：未进战斗时附近敌对达到这个数量就不主动开怪（0 = 关）
@@ -695,22 +693,12 @@ bool PlayerbotAIConfig::Initialize()
     pullPathCheckDistance = config.GetFloatDefault("AiPlayerbot.PullPathCheckDistance", 20.0f);
     // [BOSS 战策略 2026-10-16] 战斗中按队伍目标 BOSS entry 自动挂载 custom::boss_<entry>（数据 owner=0）
     bossStrategies = config.GetBoolDefault("AiPlayerbot.BossStrategies", true);
-    // [副本推进 2026-10-18] 运行期按波推进总开关（只对 route 表 verified=1 的图生效）
-    // [2026-10-18 站长口径] "bot 自动开怪应该做成开关，需要手动打开" ⇒ 默认 **false**。
-    //   运行时用 GM 命令 `.bot route on` 打开（不需要重启；reset = 回到跟配置）。
-    //   另外还有第二道闸：目标图的 `ai_playerbot_dungeon_route.verified=1`（实测通过才放行）。
-    dungeonRoute = config.GetBoolDefault("AiPlayerbot.DungeonRoute", false);
-    // [自动进本 2026-10-18] 目标副本列表（例 "543,542,547"）；空 = 不自动进本
-    autoDungeonRun = config.GetBoolDefault("AiPlayerbot.AutoDungeonRun", false);
-    autoDungeonMaps = config.GetStringDefault("AiPlayerbot.AutoDungeonMaps", "");
     // [仿真 2026-10-18] 可控场景注入：本地 WSL 仿真开 1，云端必须 0（默认 0）
     simMode = config.GetBoolDefault("AiPlayerbot.SimMode", false);
     if (simMode)
-        sLog.outError("[SIM] AiPlayerbot.SimMode = 1 —— 仿真模式开启（.bot sim start/stop/status；仅本地使用）");
-    // [2026-10-19] 水里也走 mmap 路径 / 移动自救（跳跃、升降台传送），默认关，本地仿真打开
+        sLog.outError("[SIM] AiPlayerbot.SimMode = 1 —— 仿真模式开启（.bot sim prepare/dummy/status；仅本地使用）");
+    // [2026-10-19] 水里也走 mmap 路径，默认关，本地仿真打开
     waterPath = config.GetBoolDefault("AiPlayerbot.WaterPath", false);
-    routeJumpAssist = config.GetBoolDefault("AiPlayerbot.RouteJumpAssist", true);
-    routeLiftAssist = config.GetBoolDefault("AiPlayerbot.RouteLiftAssist", true);
     randomBotRaidNearby = config.GetBoolDefault("AiPlayerbot.RandomBotRaidNearby", true);
     randomBotGuildNearby = config.GetBoolDefault("AiPlayerbot.RandomBotGuildNearby", true);
     inviteChat = config.GetBoolDefault("AiPlayerbot.InviteChat", true);

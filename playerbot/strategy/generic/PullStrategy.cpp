@@ -3,7 +3,7 @@
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatMovementState.h"
 #include "PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -398,7 +398,7 @@ void PullStrategy::ClearManualPull()
     // A cleared manual pull must also release the movement lease it took. Leaving
     // ManualPull active blocks the next manual order (both intents use 110).
     bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
-    auto& st = dungeonroute::StateOf(bot);
+    auto& st = ai::combatmovement::StateOf(bot);
     if (playerPullback || st.manualPullbackUntil)
     {
         playerPullback = false;
@@ -636,14 +636,12 @@ void PullStrategy::OnPullStarted()
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
         bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
         playerPullbackReturning = true;
-        auto& st = dungeonroute::StateOf(ai->GetBot());
+        auto& st = ai::combatmovement::StateOf(ai->GetBot());
         st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
         st.manualPullbackMoveAt = 0;
         sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=return-after-pull walkedPoints=%u",
             bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), uint32(playerPullbackTrail.Size()));
     }
-    if (openingMode == OpeningMode::Automatic)
-        ai::pullback::Started(ai->GetBot(), GetTarget());
     AiObjectContext* context = ai->GetAiObjectContext();
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;

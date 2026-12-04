@@ -58,7 +58,6 @@
 #include "generic/KarazhanDungeonStrategies.h"
 #include "generic/NaxxramasDungeonStrategies.h"
 #include "generic/MechanarDungeonStrategies.h"
-#include "generic/DungeonRouteStrategy.h"
 
 namespace ai
 {
@@ -180,8 +179,6 @@ namespace ai
 
             // Dungeon Strategies
             creators["dungeon"] = [](PlayerbotAI* ai) { return new DungeonStrategy(ai); };
-            // [副本推进 2026-10-18] 运行期按波推进（查 route 表，只对 verified=1 的图生效）
-            creators["dungeon route"] = [](PlayerbotAI* ai) { return new DungeonRouteStrategy(ai); };
             creators["onyxias lair"] = [](PlayerbotAI* ai) { return new OnyxiasLairDungeonStrategy(ai); };
             creators["molten core"] = [](PlayerbotAI* ai) { return new MoltenCoreDungeonStrategy(ai); };
             creators["blackwing lair"] = [](PlayerbotAI* ai) { return new BlackwingLairDungeonStrategy(ai); };

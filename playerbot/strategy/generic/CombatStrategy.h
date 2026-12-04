@@ -75,22 +75,6 @@ namespace ai
         float GetValue(Action* action) override;
     };
 
-    class PullEncounterBoostStrategy : public Strategy
-    {
-    public:
-        PullEncounterBoostStrategy(PlayerbotAI* ai) : Strategy(ai) {}
-        std::string getName() override { return "pull encounter boost"; }
-    private:
-        void InitCombatMultipliers(std::list<Multiplier*>& multipliers) override;
-    };
-
-    class PullEncounterBoostMultiplier : public Multiplier
-    {
-    public:
-        PullEncounterBoostMultiplier(PlayerbotAI* ai) : Multiplier(ai, "pull encounter boost") {}
-        float GetValue(Action* action) override;
-    };
-
     // [2026-10-22 站长口径] ④ 坦克拉怪护栏：已在战斗中/已有攻击者时，压低 pull 类动作
     //    （修"坦克一直救场"：拉怪动作反复触发，坦克不进入坦怪状态）
     class TankPullGuardStrategy : public Strategy

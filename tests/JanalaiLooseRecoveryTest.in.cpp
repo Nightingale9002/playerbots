@@ -207,7 +207,7 @@ namespace ThreatValue {
     float GetTankThreat(PlayerbotAI*, Unit* target, unsigned = 0) { return target->tankThreat; }
 }
 namespace partypos { enum { ROLE_MELEE = 1 }; int RoleOf(Player*, Unit*) { return 0; } }
-namespace dungeonroute {
+namespace ai::combatmovement {
     struct BotState { uint32 threatHolds = 0, threatLogAt = 0; } state;
     BotState& StateOf(Player*) { return state; }
     bool IsRouteBoss(uint32, uint32) { return false; }

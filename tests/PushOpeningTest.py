@@ -122,7 +122,7 @@ struct BotMem { int prepDriver=1, prepTarget=2; uint16 prepStage=0;
 BotMem* Mem(int) { return &memory; }
 bool prepActive=true, prepared=false, partyCombat=false, entryReady=false;
 int prepareCalls=0;
-bool RouteAdmissionGate(Player*,BotMem*) { return true; }
+bool PullAdmissionGate(Player*,BotMem*) { return true; }
 bool PartyInCombat(Player*,bool) { return partyCombat; }
 bool CombatPrepActive(Player*,BotMem*,uint32) { return prepActive; }
 bool PrepareForPull(PlayerbotAI*,Unit*,uint16) { ++prepareCalls; return prepared; }

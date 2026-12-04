@@ -46,7 +46,7 @@ struct Player:Unit {
 };
 struct PlayerbotAI {Player* bot=nullptr;Player* GetBot(){return bot;}};
 struct RouteState {ai::tankcarry::State bossCarry;};
-namespace dungeonroute {
+namespace ai::combatmovement {
     std::map<Player*,RouteState> routes;
     RouteState& StateOf(Player* p){return routes[p];}
 }
@@ -99,7 +99,7 @@ int main(){
     boss.victim=&main;
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==0);Check(!OwnsPosition(&main));
     // A native chase gap during our short carry step must not interrupt that step.
-    auto& carry=dungeonroute::StateOf(&main).bossCarry;carry.spline=7;
+    auto& carry=ai::combatmovement::StateOf(&main).bossCarry;carry.spline=7;
     Check(!AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));
     DriveMain(&ai,&boss,state,member);Check(encounterposition::calls==1);Check(carry.spline==7);
     carry.spline=0;carry.needsThreat=true;

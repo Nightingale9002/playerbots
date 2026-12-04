@@ -45,7 +45,7 @@ struct Player:Unit {
 struct PlayerbotAI {Player* bot;Player* GetBot(){return bot;}
     static bool IsTank(Player* p){return p->tank;}static bool IsHeal(Player* p){return p->heal;}};
 struct WorldTimer {static unsigned now;static unsigned getMSTime(){return now;}};unsigned WorldTimer::now=100;
-namespace dungeonroute {
+namespace ai::combatmovement {
 struct State {unsigned bossCarryUntil=0,bossCarryTarget=1,manualPullbackUntil=0;
     bool manualPullbackSet=false;unsigned manualPullbackMap=565,manualPullbackInstance=6;};
 std::map<Player*,State> states;State& StateOf(Player* p){return states[p];}
@@ -53,7 +53,7 @@ std::map<Player*,State> states;State& StateOf(Player* p){return states[p];}
 namespace ai::dpsfsm {unsigned suspended=0;void SuspendOffense(Player*){++suspended;}}
 namespace ai::pullback {
 bool HoldDps(Player*,Unit* =nullptr);
-bool automatic=false;bool Active(Player*){return automatic;}
+
 @HOLD@
 @POSITION@
 }
@@ -63,7 +63,7 @@ int main(){try {
     GroupReference ref{&tank};group.first=&ref;
     for(auto* p:{&tank,&dps,&heal,&hunter}){p->map=&map;p->group=&group;}
     boss.map=&map;map.units[1]=&boss;tank.tank=true;heal.heal=true;hunter.klass=CLASS_HUNTER;
-    auto& s=dungeonroute::StateOf(&tank);s.bossCarryUntil=2000;
+    auto& s=ai::combatmovement::StateOf(&tank);s.bossCarryUntil=2000;
     using ai::pullback::HoldDps;
     check(HoldDps(&dps),"active boss carry stops ordinary DPS");
     check(!HoldDps(&tank)&&!HoldDps(&heal),"tank and healing continue");
@@ -86,7 +86,6 @@ int main(){try {
     s.bossCarryUntil=2000;boss.alive=false;check(!HoldDps(&dps),"dead boss releases hold");boss.alive=true;
     tank.combat=false;check(!HoldDps(&dps),"out-of-combat owner releases hold");tank.combat=true;
     dps.group=&other;check(!HoldDps(&dps),"unrelated group remains unaffected");dps.group=&group;
-    s.bossCarryUntil=0;ai::pullback::automatic=true;check(HoldDps(&dps),"automatic pullback also stops DPS");
     check(!HoldDps(nullptr),"absent controller remains unaffected");
     std::cout<<checks<<" carry hold checks passed\n";return 0;
 }catch(std::exception const& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -39,7 +39,7 @@
 #include "Entities/DynamicObject.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 #include "playerbot/PullbackSafety.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatMovementState.h"
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -121,7 +121,7 @@ namespace ai
             };
             if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) { trace("owner-denied"); return false; }
             if (reserved) *reserved = true;
-            auto& routeState = dungeonroute::StateOf(bot);
+            auto& routeState = ai::combatmovement::StateOf(bot);
             auto& carry = routeState.bossCarry;
             routeState.bossCarryTarget = boss->GetObjectGuid();
             routeState.bossCarryUntil = goal.phase == BossPullPhase::Seat ? 0 : now + 2000;
@@ -655,7 +655,7 @@ namespace ai
                     if (trip.driver == bot->GetObjectGuid()
                         || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic))
                     {
-                        auto& route = dungeonroute::StateOf(bot);
+                        auto& route = ai::combatmovement::StateOf(bot);
                         ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Mechanic);
                         route.bossCarryWasMoving = false;
                         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Mechanic);
@@ -2084,7 +2084,7 @@ namespace ai
                 && ((!akilzon && !profile.layout.slotFirst) || (boss && boss->GetVictim() == bot));
             if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst && !drivesBoss)
             {
-                auto& route = dungeonroute::StateOf(bot);
+                auto& route = ai::combatmovement::StateOf(bot);
                 ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Seat);
                 route.bossCarryWasMoving = false;
             }
@@ -2113,7 +2113,7 @@ namespace ai
             };
             if (tank)
             {
-                auto& carry = dungeonroute::StateOf(bot).bossCarry;
+                auto& carry = ai::combatmovement::StateOf(bot).bossCarry;
                 if (!tankTarget || tankTarget->GetVictim() != bot)
                 {
                     ai::tankcarry::Stop(bot, carry, MovementOwner::Seat);
@@ -2127,7 +2127,7 @@ namespace ai
             {
                 trace("arrived");
                 if (drivesBoss)
-                    ai::tankcarry::Stop(bot, dungeonroute::StateOf(bot).bossCarry, MovementOwner::Seat);
+                    ai::tankcarry::Stop(bot, ai::combatmovement::StateOf(bot).bossCarry, MovementOwner::Seat);
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
                 bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Seat);
                 return false;
@@ -2164,7 +2164,7 @@ namespace ai
                 auto const step = BossCarryStep(path);
                 if (!ai::pullback::PathAllowed(bot, step)) {trace("step-denied");return false;}
                 if (!ai::tankcarry::Launch(bot, step, tankTarget, MovementOwner::Seat,
-                    dungeonroute::StateOf(bot).bossCarry, threatSequence, nullptr, true,
+                    ai::combatmovement::StateOf(bot).bossCarry, threatSequence, nullptr, true,
                     Movement::PathOrigin::Navmesh, false))
                     return false;
             }

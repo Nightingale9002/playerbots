@@ -10,7 +10,7 @@
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/DecisionWeights.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatControl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -502,36 +502,14 @@ float TankPullGuardMultiplier::GetValue(Action* action)
     if (!PlayerbotAI::IsTank(bot))
         return 1.0f;
 
-    // [2026-11-02 站长口径] **开新战斗的权威只有一个：`dungeon route pull`**。
-    //   实测：坦克在副本里脱战时会先被引擎的 `attack anything` / `pull my target` 拉进战斗，
-    //   于是 `ShouldDrive()` 立刻判 `combat` 而不放行，路线拉怪动作**一次都没执行**
-    //   （证据：整轮 `PULLWHY=0`、`PULLPHASE=0`，而 `[PULL]` 开拉记录照样有）。
-    //   ⇒ 副本推进中、坦克脱战时，把这两个"引擎先手"压到 0.1，让路给带准入闸的路线拉怪；
-    //     战斗中仍然只做原来的惩罚（下面那一段），救场由 `dungeon tank engage` 负责。
     if (!bot->IsInCombat())
-    {
-        std::string const nm = action->getName();
-        if (nm == "attack anything" || nm == "pull my target")
-        {
-            Map* map = bot->GetMap();
-            dungeonroute::MapRoute const* route = map ? dungeonroute::GetMapRoute(map->GetId()) : nullptr;
-            if (map && (map->IsDungeon() || map->IsRaid()) && route && route->loaded && route->verified)
-                return 0.1f;
-        }
         return 1.0f;
-    }
-    // [2026-11-05 r12 修] 降权的口径是"**队伍**还在挨打"，不是"坦克本人挨打"：
-    //   旧写法 `bot->getAttackers().empty()` 直接 return 1.0f ⇒ 坦克脱手、怪都在打治疗/DPS 时
-    //   整段降权被跳过，`pull my target` / `attack anything` / `pull action` / `pull start` 仍是满权重，
-    //   于是"现有战斗还没结束"时坦克就能起下一波（r12/r13 map543：PULLCHAIN request 远多于 started）。
-    //   复用 route 层现成的 `GroupUnderAttack()`（bot + 组内成员 + 各自宠物，任一有 attacker 即为真）：
-    //   不新增字段、不改 IsTank 判断、不改上面"脱战时引擎先手压到 0.1"的分支。
-    //   唯一行为差异：坦克无 attacker 但队友/宠物有 ⇒ 从 1.0 降到 pull.action.incombat_penalty（默认 0.05）。
-    if (!dungeonroute::GroupUnderAttack(bot))
+    // Avoid opening another fight while a party member or pet is under attack.
+    if (!ai::combatcontrol::GroupUnderAttack(bot))
         return 1.0f;
 
     std::string const name = action->getName();
-    if (name == "pull action" || name == "dungeon route pull" ||
+    if (name == "pull action" ||
         name == "pull my target" || name == "pull start" || name == "pull end")
         return dw::Get("pull.action.incombat_penalty");
     return 1.0f;
@@ -556,43 +534,4 @@ float DpsWaitThreatMultiplier::GetValue(Action* action)
     if (name == "dps assist" || name == "select new target" || name == "melee")
         return dw::Get("wait.attack.dps_penalty");
     return 1.0f;
-}
-
-// [2026-10-22 站长口径] ③ 路上遇到安全可拉的怪 ⇒ pull 权重上调（不加触发器）
-void PullEncounterBoostStrategy::InitCombatMultipliers(std::list<Multiplier*>& multipliers)
-{
-    multipliers.push_back(new PullEncounterBoostMultiplier(ai));
-}
-
-float PullEncounterBoostMultiplier::GetValue(Action* action)
-{
-    if (!action)
-        return 1.0f;
-
-    std::string const name = action->getName();
-    if (name != "dungeon route pull" && name != "pull my target")
-        return 1.0f;
-
-    if (!bot || !bot->IsInWorld() || !bot->GetMap())
-        return 1.0f;
-    if (!dungeonroute::BossFirstMode() || !dungeonroute::RouteEnabled())
-        return 1.0f;
-
-    dungeonroute::MapRoute const* route = dungeonroute::GetMapRoute(bot->GetMap()->GetId());
-    if (!route)
-        return 1.0f;
-
-    dungeonroute::Target t;
-    if (!dungeonroute::FindTargetNearest(bot, *route, t, false) || !t.hasPullPoint || !dungeonroute::HasIdentity(t))
-        return 1.0f;
-
-    Creature* c = dungeonroute::ResolveTarget(bot->GetMap(), t);
-    if (!c || !c->IsAlive())
-        return 1.0f;
-    if (bot->GetDistance(c) > dw::Get("pull.encounter.range"))
-        return 1.0f;
-    if (!dungeonroute::BossModePullSafe(bot, bot->GetMap(), *route, c))
-        return 1.0f;
-
-    return dw::Get("pull.encounter_boost");
 }

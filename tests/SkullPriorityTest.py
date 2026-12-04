@@ -194,7 +194,7 @@ struct RtiTargetValue {PlayerbotAI* ai=nullptr;
 // ACTUAL_TIER
 // ACTUAL_FOCUS_COMPARATOR
 // ACTUAL_RANK_CANDIDATES
-// ACTUAL_TANK_FOCUS
+
 // ACTUAL_DPS_STRATEGY
 struct TargetValue {static Unit* FindTarget(FindDpsThreatTargetStrategy* strategy){
  ThreatManager threat;for(Unit* u:strategy->ai->attackers)
@@ -239,7 +239,7 @@ int main(){
   check(PossibleAttackTargetsValue::ThreatTier(&f.skull,&f.bot)==5,"skull stays within legal 0..5 tier domain");
   check(PossibleAttackTargetsValue::CompareFocusPriority(&f.skull,&f.prio,&f.bot)>0,"independent skull condition outranks every legal DB rank");
   check(f.value()==&f.skull,"DPS value prefers skull over prio5");
-  check(FindTankFocusTarget(&f.bot)==&f.skull,"published tank focus prefers skull over prio5");
+
   check(!f.preempt()&&f.bot.victim==&f.skull,"prio5 cannot preempt an admitted skull");
   f.bot.victim=&f.prio;check(f.preempt()&&f.bot.victim==&f.skull,"skull preempts prio5");
   check(ControlKillTarget(&f.bot,nullptr)==&f.skull,"CC kill queue follows skull before DB rank");
@@ -319,13 +319,13 @@ int main(){
   }while(std::next_permutation(permutation.begin(),permutation.end()));
   f.bot.victim=&f.other;check(f.value()==&f.skull,"DPS selector follows same-tier script order before current-target stability");
   f.ai.mark=f.other.guid;check(f.value()==&f.skull,"RTI ordinary5 cannot override earlier same-tier walker");
-  f.other.health=1;check(FindTankFocusTarget(&f.bot)==&f.skull,"published tank focus follows script order before low health");
+  f.other.health=1;
   check(f.preempt()&&f.bot.victim==&f.skull,"FSM preemption follows same-tier script order");
   check(!f.preempt()&&f.bot.victim==&f.skull,"same-tier script order remains stable on later ticks");
  }
  {Fixture f;f.group.skull.Clear();f.skull.rank=f.prio.rank=f.other.rank=5;
   f.skull.health=80;f.prio.health=20;f.other.health=50;
-  check(FindTankFocusTarget(&f.bot)==&f.prio,"published tank focus retains low-health fallback when focus priorities tie");}
+  }
  {Fixture f;f.skull.immune=SPELL_SCHOOL_MASK_ALL;
   check(PossibleAttackTargetsValue::ThreatTier(&f.skull,&f.bot)==-1,"total immunity rejects skull before tier promotion");
   check(f.value()==&f.prio&&f.preempt()&&f.bot.victim==&f.prio,"immune skull falls back consistently");}
@@ -410,7 +410,6 @@ def generate(module, possible, manifest):
             .replace('// ACTUAL_TIER', actual(path, 'int PossibleAttackTargetsValue::ThreatTier('))
             .replace('// ACTUAL_FOCUS_COMPARATOR', actual(path, 'int PossibleAttackTargetsValue::CompareFocusPriority('))
             .replace('// ACTUAL_RANK_CANDIDATES', actual(path, 'void PossibleAttackTargetsValue::RankCandidates('))
-            .replace('// ACTUAL_TANK_FOCUS', actual('playerbot/DungeonRoute.h', '    inline Creature* FindTankFocusTarget('))
             .replace('// ACTUAL_DPS_STRATEGY', actual('playerbot/strategy/values/LeastHpTargetValue.h',
                                                      'class FindDpsThreatTargetStrategy :') + ';')
             .replace('// ACTUAL_DPS_VALUE', actual('playerbot/strategy/values/DpsTargetValue.cpp',

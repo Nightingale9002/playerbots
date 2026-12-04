@@ -204,7 +204,7 @@ namespace ai::gruul
             if(state.mainTank!=mainGuid && !state.scatter)
                 if(Player* previous=Resolve(scope,state.mainTank))
                 {
-                    tankcarry::Stop(previous,dungeonroute::StateOf(previous).bossCarry,MovementOwner::BossMechanic);
+                    tankcarry::Stop(previous,ai::combatmovement::StateOf(previous).bossCarry,MovementOwner::BossMechanic);
                     previous->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
                 }
             sLog.outString("[GRUUL-TANK] inst=%u raid=%u main=%u off=%u previous=%u",
@@ -352,7 +352,7 @@ namespace ai::gruul
         bool AcquiringMain(Player* bot,Creature* boss,State const& s)
         {
             if(bot!=Main(bot,s))return false;
-            auto const& carry=dungeonroute::StateOf(bot).bossCarry;
+            auto const& carry=ai::combatmovement::StateOf(bot).bossCarry;
             // A live carry may open a melee gap. Once paused for actual threat,
             // allow normal approach again instead of waiting out of skill range.
             return boss->GetVictim()!=bot || (!bot->CanReachWithMeleeAttack(boss) && !carry.spline);
@@ -362,7 +362,7 @@ namespace ai::gruul
             Player* bot=ai->GetBot();member.goal.valid=false;
             if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))
             {
-                tankcarry::Stop(bot,dungeonroute::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
+                tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
                 return;
             }
@@ -1217,7 +1217,7 @@ namespace ai::gruul
             // Generic hazard escape owns this tick regardless of formation or
             // shatter distances. Drop both reservations before its lower-priority
             // controller runs; never keep the tank carry's stale spline state.
-            tankcarry::Stop(bot,dungeonroute::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
+            tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
             motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
             motion.StopOwnedBotMovement(MovementOwner::Seat);
             member->scatterMove=false;member->goal.valid=false;

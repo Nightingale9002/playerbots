@@ -268,7 +268,7 @@ struct PossibleAttackTargetsValue {
 };
 namespace partypos {constexpr unsigned ROLE_MELEE=1;
 unsigned RoleOf(Player* bot,Unit*){return bot->melee?ROLE_MELEE:0;}}
-namespace dungeonroute {
+namespace ai::combatmovement {
 struct BotState{uint32 threatHolds=0,threatLogAt=0;};BotState state;
 BotState& StateOf(Player*){return state;}
 bool routeBoss=false;
@@ -372,13 +372,13 @@ int main(){
         mob.elite=true;mob.worldBoss=true;mob.tank=1500;
         check(holds(),"unlisted world boss retains original 1500 lead");
         mob.tank=1501;check(!holds(),"world boss releases above original lead");
-        mob.worldBoss=false;dungeonroute::routeBoss=true;mob.tank=1500;
+        mob.worldBoss=false;ai::combatmovement::routeBoss=true;mob.tank=1500;
         check(holds(),"route boss retains configured 1500 lead");
         mob.tank=1501;check(!holds(),"route boss releases above configured lead");
         mob.immune=true;mob.tank=3000;
         check(holds(),"taunt immune boss retains 3000 precedence");
         mob.tank=3001;check(!holds(),"taunt immune boss releases above configured lead");
-        dungeonroute::routeBoss=false;sPlayerbotAIConfig=originalConfig;
+        ai::combatmovement::routeBoss=false;sPlayerbotAIConfig=originalConfig;
     }
     Player bot;Creature target;PlayerbotAI ai;
     target.tank=1100;target.manager.mine=1000;
@@ -463,9 +463,9 @@ int main(){
     check(!allowed(),"legacy proof still includes white hits and unrelated spellbook");
     check(spellAllowed(400),"spell proof ignores white hits and unrelated extra threat spell");
     check(AttackAction::WaitingForTankThreat(&ai,&bot,&target),"ordinary lead gate holds the legacy action");
-    uint32 holds=dungeonroute::state.threatHolds;
+    uint32 holds=ai::combatmovement::state.threatHolds;
     check(!wait(400),"area cast releases with exact real multiplier budget");
-    check(dungeonroute::state.threatHolds==holds,"released area cast does not count a threat hold");
+    check(ai::combatmovement::state.threatHolds==holds,"released area cast does not count a threat hold");
     target.tank=1049;check(wait(400),"area cast below real threat budget holds");target.tank=1050;
     learn(402);sSpellMgr.entries[402].multiplier=0.1f;
     check(spellAllowed(402),"isolated single target damage fits arithmetic bound");

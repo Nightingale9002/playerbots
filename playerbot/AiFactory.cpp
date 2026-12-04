@@ -298,13 +298,11 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     combatEngine->addStrategy("dungeon");
     // [2026-10-24] 群拉：aoe 策略常开，由模块自带触发器按"附近怪多"决定是否放 AoE
     combatEngine->addStrategy("aoe");
-    // [2026-10-24] 战斗侧也要挂 dungeon route：漏怪补拉/低蓝过渡都是战斗触发器
-    combatEngine->addStrategy("dungeon route");
     combatEngine->addStrategy("avoid specific creatures");
     // [2026-10-18 站长口径] 爆发的独立策略：所有职业都挂（触发器按职业注册；嗜血/英勇=团队爆发）
     combatEngine->addStrategy("burst");
     // [2026-10-22] 战斗策略参数化：AoE 破控守卫 / 目标重选惩罚 / pull 遭遇权重（全部走 DB 权重）
-    combatEngine->addStrategies("aoe cc guard", "reselect penalty", "pull encounter boost",
+    combatEngine->addStrategies("aoe cc guard", "reselect penalty",
         "tank pull guard", "dps wait threat", "tank threat", "dps overaggro", NULL);
 
     if (!player->InBattleGround())
@@ -932,8 +930,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     nonCombatEngine->addStrategies("wbuff", NULL);
     nonCombatEngine->addStrategy("avoid mobs");
     nonCombatEngine->addStrategy("dungeon");
-    // [副本推进 2026-10-18] 运行期按波推进（只对 route 表 verified=1 的图 + 驱动坦克生效，见 DungeonRoute.h）
-    nonCombatEngine->addStrategy("dungeon route");
 
     if(sPlayerbotAIConfig.llmEnabled == 2)
         nonCombatEngine->addStrategy("ai chat");

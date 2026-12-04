@@ -135,7 +135,7 @@ namespace encountergroup {
     Player* Owner(Player*,Unit*){return nullptr;}
     bool AllowsTarget(Player*,Unit*){return true;}
 }
-namespace dungeonroute {struct State {
+namespace combatmovement {struct State {
     bool manualPullbackRecovering=false;bool manualPullbackSet=false; uint32 manualPullbackUntil=0,manualPullbackMap=0,manualPullbackInstance=0,manualPullbackMoveAt=0;
     ObjectGuid manualPullbackOwner,combatPushTarget;float manualPullbackX=20,manualPullbackY=0,manualPullbackZ=0,manualPullbackRadius=4;
     std::vector<ObjectGuid>manualPullbackHeld;
@@ -162,7 +162,7 @@ class PullStrategy {public:
     bool GetPlayerPullbackReturnPath(std::vector<pullback::Point>&out){out=route;return hasRoute;}
     bool HasTarget()const{return target!=nullptr;}bool HasPendingManualPull()const{return pending;}bool HasAcceptedPlayerPull()const{return accepted&&target;}bool HasPullStarted()const{return started;}bool IsPullPendingToStart()const{return pending;}
     OpeningMode GetOpeningMode()const{return opening;}void RequestPlayerPullback(){++pullbackRequests;playerPullback=true;}
-    void OnPullStarted(){boundAtStart=playerPullback;pending=false;started=true;if(playerPullback)dungeonroute::state.manualPullbackUntil=WorldTimer::getMSTime()+30000;}
+    void OnPullStarted(){boundAtStart=playerPullback;pending=false;started=true;if(playerPullback)ai::combatmovement::state.manualPullbackUntil=WorldTimer::getMSTime()+30000;}
     void ClearManualPull(){playerPullback=pending=accepted=started=false;}
 };PullStrategy*PullStrategy::installed=nullptr;
 bool TickPlayerPullback(PlayerbotAI*);
@@ -209,31 +209,31 @@ void reset(){world=Map();other=Map();other.instance=2;group=Group();bot=Player()
     for(Unit*u:std::vector<Unit*>{&bot,&owner,&mate,&enemy,&second}){u->map=&world;world.units[u->guid]=u;botAi.units[u->guid]=u;}
     for(Player*p:std::vector<Player*>{&bot,&owner,&mate}){world.players[p->guid]=p;ObjectAccessor::players[p->guid]=p;}
     enemy.victim=&bot;enemy.x=1;bot.victim=&enemy;bot.attackers.insert(&enemy);second.x=8;
-    dungeonroute::state=dungeonroute::State();auto&st=dungeonroute::state;st.manualPullbackSet=true;st.manualPullbackMap=st.manualPullbackInstance=1;st.manualPullbackOwner=owner.guid;
+    ai::combatmovement::state=ai::combatmovement::State();auto&st=ai::combatmovement::state;st.manualPullbackSet=true;st.manualPullbackMap=st.manualPullbackInstance=1;st.manualPullbackOwner=owner.guid;
     nowMs=100;navAllowed=true;navBend=false;navFlags=0;navCalls=0;Movement::launches=Movement::rejectLaunches=0;Movement::rejectAllLaunches=false;Movement::route.clear();Movement::walking=false;Movement::velocity=0;endCalls=pickupCalls=0;
     pullCalls=0;lastPullTarget.Clear();lastPullAssignee.Clear();
     pullback::hazardSafe=true;pullback::idleAdd=false;pullback::hazardCalls=0;kargath::bounded=false;bossarena::allowed=true;
     strategy=PullStrategy();strategy.target=&enemy;strategy.route={{0,0,0},{4,1,0},{17,1,0}};PullStrategy::installed=&strategy;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
 }
-bool start(){return Command(&botAi,&owner,"pullback go");}bool tick(){return TickPlayerPullback(&botAi);}bool active(){return dungeonroute::state.manualPullbackUntil!=0;}
+bool start(){return Command(&botAi,&owner,"pullback go");}bool tick(){return TickPlayerPullback(&botAi);}bool active(){return ai::combatmovement::state.manualPullbackUntil!=0;}
 void finishRoute(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.z=Movement::route.back().z;bot.spline.finalized=true;bot.spline.elapsed=1;nowMs+=600;}
-void afterPull(){strategy.playerPullback=true;strategy.opening=PullStrategy::OpeningMode::Ranged;dungeonroute::state.manualPullbackUntil=nowMs+30000;enemy.x=10;}
+void afterPull(){strategy.playerPullback=true;strategy.opening=PullStrategy::OpeningMode::Ranged;ai::combatmovement::state.manualPullbackUntil=nowMs+30000;enemy.x=10;}
 int main(){
     reset();owner.selection=enemy.guid;uint64 const assignedCommand=Event::NextCommandId();
     check(Command(&botAi,&owner,"pullback go",assignedCommand)&&tankorders::Owner(&bot,&enemy)==&bot
         &&tankorders::Orders().at(group.GetId()).size()==1,"single tank command registers a real target assignment");
-    tick();uint32 const assignedSpline=bot.spline.id,assignedUntil=dungeonroute::state.manualPullbackUntil,assignedMoveAt=dungeonroute::state.manualPullbackMoveAt;
+    tick();uint32 const assignedSpline=bot.spline.id,assignedUntil=ai::combatmovement::state.manualPullbackUntil,assignedMoveAt=ai::combatmovement::state.manualPullbackMoveAt;
     int const assignedEnds=endCalls,assignedStops=bot.motion.stopRequests;nowMs+=1000;
     // 2026-11-28: only copies of one delivery share an identity. A later human
     // command is a new order and may immediately replace the active route.
     check(Command(&botAi,&owner,"pullback go",assignedCommand)&&bot.spline.id==assignedSpline&&!bot.spline.finalized&&endCalls==assignedEnds
-        &&bot.motion.stopRequests==assignedStops&&dungeonroute::state.manualPullbackUntil==assignedUntil
-        &&dungeonroute::state.manualPullbackMoveAt==assignedMoveAt&&tankorders::Orders().at(group.GetId()).size()==1,
+        &&bot.motion.stopRequests==assignedStops&&ai::combatmovement::state.manualPullbackUntil==assignedUntil
+        &&ai::combatmovement::state.manualPullbackMoveAt==assignedMoveAt&&tankorders::Orders().at(group.GetId()).size()==1,
         "duplicate assigned command preserves active return without restarting");
-    check(start()&&dungeonroute::state.manualPullbackUntil==nowMs+30000
-        &&dungeonroute::state.manualPullbackUntil!=assignedUntil&&endCalls==assignedEnds+1
-        &&bot.motion.stopRequests==assignedStops+1&&dungeonroute::state.manualPullbackMoveAt==0
+    check(start()&&ai::combatmovement::state.manualPullbackUntil==nowMs+30000
+        &&ai::combatmovement::state.manualPullbackUntil!=assignedUntil&&endCalls==assignedEnds+1
+        &&bot.motion.stopRequests==assignedStops+1&&ai::combatmovement::state.manualPullbackMoveAt==0
         &&tankorders::Orders().at(group.GetId()).size()==1,
         "new command identity immediately replaces active return without waiting");
     int const previousLaunches=Movement::launches;
@@ -258,11 +258,11 @@ int main(){
     check(covered,"enemy stays in front at sampled route positions");
     int initialNav=navCalls;nowMs+=1000;check(!tick()&&Movement::launches==1&&navCalls==initialNav,"active route continues without replanning or relaunch");
     reset();navBend=true;start();tick();check(Movement::launches==1&&Movement::route.size()==3&&Movement::route[1].x==5&&Movement::route[1].y==2,"complete route retains native bend");
-    reset();enemy.threat.own=0;enemy.threat.rival=10000;start();tick();check(Movement::launches==0&&active()&&dungeonroute::state.manualPullbackRecovering,"a real threat deficit yields to tank recovery");
+    reset();enemy.threat.own=0;enemy.threat.rival=10000;start();tick();check(Movement::launches==0&&active()&&ai::combatmovement::state.manualPullbackRecovering,"a real threat deficit yields to tank recovery");
     reset();start();tick();enemy.victim=&mate;bot.attackers.erase(&enemy);nowMs+=600;tick();
-    check(Movement::launches==1&&bot.motion.stopped&&active()&&dungeonroute::state.manualPullbackRecovering,"saved carried enemy detects OT after attacker-list removal");
+    check(Movement::launches==1&&bot.motion.stopped&&active()&&ai::combatmovement::state.manualPullbackRecovering,"saved carried enemy detects OT after attacker-list removal");
     reset();start();tick();enemy.threat.own=0;enemy.threat.rival=1000;nowMs+=600;tick();check(bot.motion.stopped&&Movement::launches==1&&active(),"healing threat pressure pauses the route");
-    enemy.threat.own=2000;bot.spline.finalized=true;tick();check(Movement::launches==2&&!dungeonroute::state.manualPullbackRecovering,"recovered threat resumes immediately without a new spell sequence");
+    enemy.threat.own=2000;bot.spline.finalized=true;tick();check(Movement::launches==2&&!ai::combatmovement::state.manualPullbackRecovering,"recovered threat resumes immediately without a new spell sequence");
     for(int klass:{CLASS_WARRIOR,CLASS_DRUID,CLASS_PALADIN}){reset();bot.klass=klass;start();tick();check(!tick()&&Movement::launches==1&&tankcarry::PathLength(Movement::route)>5,"each tank class returns in one route without skill cadence");}
     reset();start();tick();finishRoute();bot.los=false;enemy.x=0;tick();check(active(),"tank arrival waits for the carried pack and LOS");
     bot.los=true;enemy.x=bot.x;tick();check(!active(),"return finishes once the pack is together with LOS");
@@ -287,7 +287,7 @@ int main(){
     reset();start();botAi.movable=false;tick();check(!Movement::launches&&active(),"physical cannot-move retains order without illegal movement");
     reset();start();second.victim=&bot;second.threat.own=0;bot.attackers.insert(&second);tick();check(Movement::launches==1,"new weak-threat add never blocks return");
     reset();start();enemy.victim=&mate;mate.attackers.insert(&enemy);mate.health=1;bot.health=1;tick();check(active()&&Movement::launches==0,"OT recovery preserves the return intent while prioritizing pickup");
-    reset();start();tick();check(Command(&botAi,&owner,"pullback cancel")&&!active()&&!dungeonroute::state.manualPullbackSet&&bot.motion.stopped==1,"cancel stops own route and clears command");
+    reset();start();tick();check(Command(&botAi,&owner,"pullback cancel")&&!active()&&!ai::combatmovement::state.manualPullbackSet&&bot.motion.stopped==1,"cancel stops own route and clears command");
     reset();start();tick();bot.motion.owned=MovementOwner::Hazard;bot.motion.allowed=false;++bot.spline.id;Command(&botAi,&owner,"pullback cancel");check(!active()&&bot.motion.owned==MovementOwner::Hazard&&!bot.motion.stopped,"cancel preserves superseding movement owner");
     reset();start();nowMs+=30000;check(!tick()&&!active(),"expired command ends");
     reset();start();owner.group=nullptr;check(!tick()&&!active(),"requester leaving party ends command");

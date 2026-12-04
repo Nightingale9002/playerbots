@@ -1,6 +1,5 @@
 #pragma once
 
-#include "playerbot/DungeonRoute.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/DelrissaTactics.h"
 #include "playerbot/BossHealPriority.h"
@@ -16,8 +15,8 @@ namespace ai::bosshealing
         uint32 const spawn = enemy->GetDbGuid();
         if (!spawn) return false;
         CreatureData const* data = sObjectMgr.GetCreatureData(spawn);
-        return dungeonroute::IsRouteBoss(enemy->GetMapId(), spawn)
-            || (data && data->id != enemy->GetEntry() && sObjectMgr.IsEncounter(data->id, enemy->GetMapId()));
+        // [2026-12-04] 副本自动推进废弃：不再用路线表判 boss。
+        return data && data->id != enemy->GetEntry() && sObjectMgr.IsEncounter(data->id, enemy->GetMapId());
     }
 
     inline float HealingThreat(Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)

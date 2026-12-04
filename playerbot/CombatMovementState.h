@@ -1,0 +1,57 @@
+#pragma once
+
+#include "playerbot/TankCarryPolicy.h"
+#include "playerbot/playerbot.h"
+#include "Util/Timer.h"
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <vector>
+
+// Shared by manual pulls, combat push and boss positioning. Route stages and
+// wave progression have been removed.
+namespace ai::combatmovement
+{
+    struct BotState
+    {
+        // Explicit in-combat push is independent of the noncombat opening queue.
+        ObjectGuid combatPushTarget, combatPushRequester;
+        std::vector<ObjectGuid> combatPushHeld;
+        uint32 combatPushAt = 0, combatPushMap = 0, combatPushInstance = 0, combatPushGroup = 0;
+        uint32 combatPushLogAt = 0;
+        ai::tankcarry::State combatPushCarry, bossCarry;
+        bool bossCarryWasMoving = false;
+        ObjectGuid bossCarryTarget;
+        uint32 bossCarryUntil = 0;
+        bool manualPullbackSet = false;
+        uint32 manualPullbackMap = 0, manualPullbackInstance = 0;
+        ObjectGuid manualPullbackOwner;
+        float manualPullbackX = 0, manualPullbackY = 0, manualPullbackZ = 0;
+        float manualPullbackRadius = 4.0f;
+        uint32 manualPullbackUntil = 0, manualPullbackMoveAt = 0;
+        bool manualPullbackRecovering = false;
+        std::vector<ObjectGuid> manualPullbackHeld;
+        uint32 combatPositionLogged = 0;
+        uint32 threatHolds = 0;
+        uint32 threatLogAt = 0;
+        uint32 lastSeenAt = 0;
+    };
+    inline std::mutex& StateMutex() { static std::mutex m; return m; }
+    inline std::map<Player*, BotState>& States() { static std::map<Player*, BotState> s; return s; }
+
+    inline BotState& StateOf(Player* bot)
+    {
+        std::scoped_lock lock(StateMutex());
+        uint32 now = WorldTimer::getMSTime();
+        auto& s = States();
+        if (s.size() > 1024)      // 僵尸清理：10 分钟没动过的 bot 记录丢掉
+        {
+            for (auto it = s.begin(); it != s.end();)
+                it = (it->second.lastSeenAt && WorldTimer::getMSTimeDiff(it->second.lastSeenAt, now) > 600000)
+                ? s.erase(it) : std::next(it);
+        }
+        BotState& st = s[bot];
+        st.lastSeenAt = now;
+        return st;
+    }
+}

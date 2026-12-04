@@ -5,7 +5,7 @@
 #include "PositionAction.h"
 #include "PullActions.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/TankCarryMovement.h"
@@ -51,7 +51,7 @@ bool PositionAction::Execute(Event& event)
             ai->TellPlayer(requester, "拉回需要同队、同副本内存活的坦克，并由主人或队长下令。");
             return false;
         }
-        auto& st = dungeonroute::StateOf(bot);
+        auto& st = ai::combatmovement::StateOf(bot);
         std::istringstream input(param);
         std::string command, action, radiusText, extra;
         input >> command >> action;
@@ -290,7 +290,7 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
     auto const rally = tankorders::GetRally(bot);
     Player* requester = tankorders::Requester(bot);
     if (!rally.set || !requester) return;
-    auto& st = dungeonroute::StateOf(bot);
+    auto& st = ai::combatmovement::StateOf(bot);
     st.manualPullbackSet = true;
     st.manualPullbackMap = bot->GetMapId();
     st.manualPullbackInstance = bot->GetInstanceId();
@@ -325,12 +325,12 @@ bool ai::TickCombatPlayerPullback(PlayerbotAI* ai)
 {
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot)
-        || !dungeonroute::StateOf(bot).manualPullbackUntil) return false;
+        || !ai::combatmovement::StateOf(bot).manualPullbackUntil) return false;
     PullStrategy* pull = PullStrategy::Get(ai);
     if (pull && pull->IsPlayerPullback()) return false;
     (void)TickPlayerPullback(ai);
-    return dungeonroute::StateOf(bot).manualPullbackUntil != 0
-        && !dungeonroute::StateOf(bot).manualPullbackRecovering && bot->IsMoving();
+    return ai::combatmovement::StateOf(bot).manualPullbackUntil != 0
+        && !ai::combatmovement::StateOf(bot).manualPullbackRecovering && bot->IsMoving();
 }
 
 bool ai::TickPlayerPullback(PlayerbotAI* ai)
@@ -338,7 +338,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::ManualPullback);
-    auto& st = dungeonroute::StateOf(bot);
+    auto& st = ai::combatmovement::StateOf(bot);
     if (!st.manualPullbackUntil) return false;
     PullStrategy* pull = PullStrategy::Get(ai);
     bool const afterPull = pull && pull->IsPlayerPullback();
@@ -528,8 +528,6 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
 
 bool MoveToPositionAction::Execute(Event& event)
 {
-    if (qualifier == "pull" && ai::pullback::Active(bot))
-        return ai::pullback::Tick(ai);
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
 	ai::PositionEntry pos = context->GetValue<ai::PositionMap&>("position")->Get()[qualifier];
     if (!pos.isSet())
@@ -641,7 +639,7 @@ bool ReturnToStayPositionAction::isPossible()
 
 bool ReturnToPullPositionAction::Execute(Event& event)
 {
-    if (ai::pullback::Active(bot) || !PlayerbotAI::IsTank(bot))
+    if (!PlayerbotAI::IsTank(bot))
         return MoveToPositionAction::Execute(event);
 
     PullStrategy* pull = PullStrategy::Get(ai);

@@ -176,7 +176,7 @@ namespace partypos
     bool Compute(Player* leader);
     void ComputeIfLeader(Player* bot);
 
-    // ===== 实现（header-only，与 DungeonRoute.h 同风格）=======================
+    // ===== 实现（header-only）=======================
     inline std::mutex& PlanMutex() { static std::mutex m; return m; }
     inline std::map<uint32, Plan>& Plans() { static std::map<uint32, Plan> p; return p; }
     inline std::map<uint8, std::set<uint32>>& ModeEntries() { static std::map<uint8, std::set<uint32>> e; return e; }

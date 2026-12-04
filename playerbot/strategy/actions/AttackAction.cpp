@@ -12,7 +12,8 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/generic/CombatStrategy.h"
 #include "playerbot/strategy/values/ThreatValues.h"
-#include "playerbot/DungeonRoute.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/CombatControl.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CreatureThreatRules.h"
 #include "playerbot/CuratorBurstPolicy.h"
@@ -996,12 +997,12 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         if (target->GetTypeId() == TYPEID_UNIT)
         {
             Creature* tc = static_cast<Creature*>(target);
-            if (dungeonroute::IsRouteBoss(target->GetMapId(), tc->GetGUIDLow()))
+            // [2026-12-04] 副本自动推进废弃：不再用路线表判 boss，boss 走既有世界 boss 判定。
+            if (tc->IsWorldBoss())
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
-            if (dungeonroute::IsImmuneToTaunt(tc))
+            if (ai::combatcontrol::IsImmuneToTaunt(tc))
                 absLead = sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
-            else if (!hasThreatRule && !tc->IsWorldBoss()
-                && !dungeonroute::IsRouteBoss(target->GetMapId(), tc->GetGUIDLow()))
+            else if (!hasThreatRule && !tc->IsWorldBoss())
                 absLead = std::min(absLead, tc->IsElite() ? 500u : 200u);
         }
 
@@ -1018,7 +1019,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         bool const finishAllowed = !eliteArea && ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
             IsDamageArea(damageSpell) ? damageSpell : nullptr);
         bool const hold = eliteHold || (ordinaryHold && !finishAllowed);
-        dungeonroute::BotState& state=dungeonroute::StateOf(bot);
+        ai::combatmovement::BotState& state=ai::combatmovement::StateOf(bot);
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
         if (finishAllowed && IsDamageArea(damageSpell) && PlayerbotAI::PullAdmissionTraceEnabled())

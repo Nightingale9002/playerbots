@@ -90,7 +90,7 @@ namespace ai::spread {
     }
 }
 namespace ai::dpsfsm {unsigned TankThreatSequence(Player*){return env::sequence;}}
-namespace ai::dungeonroute {
+namespace ai::combatmovement {
     struct RouteState {tankcarry::State bossCarry;bool bossCarryWasMoving=false;Unit::Guid bossCarryTarget;unsigned bossCarryUntil=0;};
     RouteState state;RouteState& StateOf(Player*){return state;}
 }
@@ -124,7 +124,7 @@ void Check(bool ok,char const* reason){++checks;if(!ok){std::fprintf(stderr,"che
 struct World {
     Player tank,other;Unit boss;PlayerbotAI ai{&tank};ChaseMovementGenerator chase;
     ai::spread::Profile profile;unsigned moved=0,logged=0;
-    World(){env::Reset();ai::dungeonroute::state={};tank.at={196.722f,368.984f,-3.63f};
+    World(){env::Reset();ai::combatmovement::state={};tank.at={196.722f,368.984f,-3.63f};
         boss.at={204.715f,364.470f,-5.516f};profile.center={237.403f,357.981f,-3.408f};profile.geometry.arrivalTolerance=.25f;
         tank.victim=&boss;boss.victim=&tank;chase.target=&tank;boss.motion.generator=&chase;}
     bool Drive(bool lead=false,bool steer=true,bool* reserved=nullptr){return ai::encounterposition::DriveBossToPoint(&ai,&tank,&boss,

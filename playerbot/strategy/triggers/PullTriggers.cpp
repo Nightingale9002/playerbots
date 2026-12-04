@@ -41,8 +41,6 @@ bool PullEndTrigger::IsActive()
         && (strategy->HasPendingManualPull()
             || strategy->GetOpeningMode() != PullStrategy::OpeningMode::Automatic))
         return false;
-    if (ai::pullback::Returning(bot))
-        return false;
     if (strategy && strategy->HasPullStarted())
     {
         Unit* target = strategy->GetTarget();
