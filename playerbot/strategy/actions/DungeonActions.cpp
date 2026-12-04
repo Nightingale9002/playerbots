@@ -11,6 +11,8 @@
 #include "Movement/MoveSpline.h"
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotMovementPrimitives.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -66,6 +68,10 @@ namespace
             return false;
         };
         if (path.size() < 2 || !std::isfinite(length)) return reject("points");
+        std::vector<hazard::Hazard> obstacles;
+        for (auto const& value : hazards)
+            if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
+        if (!botmove::HazardPathSafe(bot, obstacles, path)) return reject("hazard-route");
         auto const& start = path.front();
         auto const& end = path.back();
         for (HazardPosition const& hazard : hazards)
@@ -74,8 +80,8 @@ namespace
             uint32 const remaining = PendingExplosionRemaining(bot, hazard);
             if (hazard::HazardBlocks(bot, hazard.info, end.x, end.y, end.z))
                 return reject("endpoint-hazard", &hazard, remaining);
-            // Judge only the destination and arrival time for hazards covering us.
-            // Normal navigation supplies the route; do not inspect its segments.
+            // The route must leave current hazards without crossing another;
+            // the live warning clock additionally limits its travel time.
             if (remaining && hazard::HazardBlocks(bot, hazard.info, start.x, start.y, start.z)
                 && !EscapeBeforeExplosion(bot, hazard, length))
                 return reject("deadline", &hazard, remaining);
@@ -280,8 +286,12 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         {
                             Movement::PointsArray path = finder.getPath();
                             if (!path.empty()) path.front() = origin.getVector3();
+                            std::vector<hazard::Hazard> obstacles;
+                            for (auto const& value : hazards)
+                                if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
                             if (gate(PathSize, path.size() >= 2)
                                 && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
+                                && botmove::RouteAroundHazards(bot, obstacles, path, true)
                                 && gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                             {
                                 if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
@@ -310,7 +320,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     continue;
                                 }
                                 if (traceEscape) splineBefore = bot->movespline->GetId();
-                                bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                                if (!botmove::MoveAlongPath(bot, path))
+                                { failureStage = "movepath-no-spline"; return false; }
                                 if (traceEscape) splineAfter = bot->movespline->GetId();
                                 if (!gate(MovePath, !bot->movespline->Finalized()))
                                 {

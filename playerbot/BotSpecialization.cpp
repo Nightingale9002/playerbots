@@ -1291,6 +1291,36 @@ namespace
     }
 }
 
+namespace
+{
+    using FixedGearRefreshStamp = std::array<uint32,4+EQUIPMENT_SLOT_END*(MAX_GEM_SOCKETS+2)>;
+    std::mutex fixedGearRefreshMutex;
+    std::map<uint32,FixedGearRefreshStamp> fixedGearRefresh;
+
+    bool FixedGearRefreshSnapshot(Player* bot,uint32 weight,uint32 loadout,FixedGearRefreshStamp& stamp)
+    {
+        stamp={};stamp[0]=weight;stamp[1]=loadout;stamp[2]=bot->GetLevel();
+        stamp[3]=bool(sRandomPlayerbotMgr.GetValue(bot,"metaGemColorsPlanned"));
+        bool complete=true;
+        for(uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
+        {
+            if(slot==EQUIPMENT_SLOT_BODY || slot==EQUIPMENT_SLOT_TABARD)continue;
+            if(Item* item=bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot))
+            {
+                size_t const offset=4+slot*(MAX_GEM_SOCKETS+2);
+                stamp[offset]=item->GetEntry();stamp[offset+1]=item->IsBroken();
+                for(uint32 i=0;i<MAX_GEM_SOCKETS;++i)
+                {
+                    uint32 const gem=item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT+i));
+                    stamp[offset+2+i]=gem;
+                    if(!item->IsBroken() && item->GetProto()->Socket[i].Color && !gem)complete=false;
+                }
+            }
+        }
+        return complete;
+    }
+}
+
 bool UpdateFixedBotGear(Player* bot, std::string& error)
 {
     error.clear();
@@ -1306,25 +1336,40 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     uint8 const tab = FixedEquipmentTab(bot, *spec);
     auto const loadout=FindFixedGearLoadout(phase,spec->classId,tab);
     if (!loadout) { error="缺少固定装备套装"; return false; }
+    uint32 const weight=sRandomItemMgr.GetSpecId(spec->classId,spec->gearName);
+    if (!weight) { error="缺少固定专精权重"; return false; }
+    uint32 const key=FixedGearCacheKey(phase,spec->classId,tab);
+    bool const replanMeta=!sRandomPlayerbotMgr.GetValue(bot,"metaGemColorsPlanned");
+    FixedGearRefreshStamp stamp;
+    bool const complete=FixedGearRefreshSnapshot(bot,weight,key,stamp);
     bool matches = true;
     for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
     {
         if (slot==EQUIPMENT_SLOT_BODY || slot==EQUIPMENT_SLOT_TABARD) continue;
         int32 const entry=loadout->items[slot];
-        Item* actual=bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot);
-        if (entry < 0 || uint32(entry) != (actual ? actual->GetEntry() : 0)) matches=false;
+        if (entry < 0 || uint32(entry) != stamp[4+slot*(MAX_GEM_SOCKETS+2)]) matches=false;
     }
-    uint32 const weight=sRandomItemMgr.GetSpecId(spec->classId,spec->gearName);
-    if (!weight) { error="缺少固定专精权重"; return false; }
+    if(matches && complete && !replanMeta)
+    {
+        std::lock_guard<std::mutex> lock(fixedGearRefreshMutex);
+        auto const previous=fixedGearRefresh.find(bot->GetGUIDLow());
+        if(previous!=fixedGearRefresh.end() && previous->second==stamp)return talentsChanged;
+    }
     if (matches)
     {
         RandomItemMgr::SpecScope const scope(bot, weight);
-        bool const replanMeta = !sRandomPlayerbotMgr.GetValue(bot, "metaGemColorsPlanned");
         bool const changed = PlayerbotFactory::FillGems(bot, true, replanMeta) != 0;
         if (changed)
             bot->SaveToDB();
         if (replanMeta)
             sRandomPlayerbotMgr.SetValue(bot, "metaGemColorsPlanned", 1, "", INT32_MAX);
+        // Missing sockets keep the existing retry behavior. A settled loadout
+        // needs only an input comparison on subsequent ready checks.
+        if((changed || replanMeta)?FixedGearRefreshSnapshot(bot,weight,key,stamp):complete)
+        {
+            std::lock_guard<std::mutex> lock(fixedGearRefreshMutex);
+            fixedGearRefresh[bot->GetGUIDLow()]=stamp;
+        }
         return changed || talentsChanged;
     }
     SpecializationTransaction transaction(bot,*spec,weight,"");

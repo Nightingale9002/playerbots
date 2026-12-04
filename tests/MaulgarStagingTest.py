@@ -32,11 +32,12 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     production = root / 'playerbot/MaulgarMovement.h'
     source = production.read_text(encoding='utf-8-sig')
+    routing_file = root / 'playerbot/strategy/values/HazardsValue.cpp'
+    routing = routing_file.read_text(encoding='utf-8-sig')
     template = (root / 'tests/MaulgarStagingTest.in.cpp').read_text(encoding='utf-8')
     manifest = []
-    # Hazard now comes from the shared HazardModel. The fixture keeps a minimal
-    # circle stub and swaps the two shared entry points, so the production path
-    # sampling / detour logic still runs verbatim.
+    # Map/native navigation remain doubles; execute the common bot planner
+    # now used by the encounter's thin route adapters.
     hazard_stub = '''struct Hazard
 {
     float x=0,y=0,z=0,radius=0;
@@ -47,6 +48,14 @@ inline bool TestHazardBlocks(Player*,Hazard const& value,float x,float y,float)
     float const dx=x-value.x,dy=y-value.y;
     return dx*dx+dy*dy<=value.radius*value.radius;
 }
+namespace G3D {using Vector3=::Point;}
+namespace hazard {
+using Hazard=::Hazard;
+inline float Reach(Hazard const& h){return TestReach(h);}
+inline bool HazardBlocks(Player* p,Hazard const& h,float x,float y,float z){return TestHazardBlocks(p,h,x,y,z);}
+}
+using HazardRouteQuery=std::function<bool(Point const&,Point const&,Movement::PointsArray&)>;
+inline bool RouteHazardBlocks(Player* p,Hazard const& h,float x,float y,float z){return TestHazardBlocks(p,h,x,y,z);}
 '''
     for name, marker, suffix in [
             ('HAZARD', '    struct Hazard', ';'),
@@ -57,12 +66,16 @@ inline bool TestHazardBlocks(Player*,Hazard const& value,float x,float y,float)
             ('STAGING', '    inline bool RangedStagingRoute(', '')]:
         if name == 'HAZARD':
             excerpt = hazard_stub
+        elif name == 'SAFE':
+            excerpt = '\n'.join(block(routing, m) for m in [
+                'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray HazardWaypoints(', 'bool HazardPathSafe('])
+            excerpt = excerpt.replace('HazardPathSafe', 'Safe').replace('bool allowExit)', 'bool allowExit=true)')
+        elif name == 'DETOUR':
+            excerpt = block(routing, 'bool RouteAroundHazards(').replace('HazardPathSafe', 'Safe')
+            excerpt = excerpt.replace('bool escape,HazardRouteQuery const& query)', 'bool escape=false,HazardRouteQuery const& query={})')
         else:
             excerpt = block(source, marker)
-            if name in ('SAFE', 'DETOUR'):
-                excerpt = excerpt.replace('hazard::HazardBlocks', 'TestHazardBlocks')
-                excerpt = excerpt.replace('hazard::Reach', 'TestReach')
-        manifest.append(dict(file=str(production), symbol=marker,
+        manifest.append(dict(file=str(routing_file if name in ('SAFE', 'DETOUR') else production), symbol=marker,
                              sha256=hashlib.sha256(excerpt.encode()).hexdigest()))
         token = '@' + name + '@'
         assert template.count(token) == 1, token

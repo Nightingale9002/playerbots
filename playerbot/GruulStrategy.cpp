@@ -7,6 +7,7 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/HazardModel.h"
+#include "playerbot/BotHazardPath.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/ServerFacade.h"
@@ -234,37 +235,7 @@ namespace ai::gruul
         // Complete polylines: allow an actor caught inside a new cave-in to exit,
         // but never move deeper, re-enter, or traverse another cave-in.
         bool Safe(Player* bot,Movement::PointsArray const& path,std::vector<hazard::Hazard> const& hazards)
-        {
-            if(path.empty())return false;
-            for(auto const& zone:hazards)
-            {
-                float const reach=hazard::Reach(zone)+1.5f;
-                bool outside=!hazard::HazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);
-                for(size_t i=1;i<path.size();++i)
-                {
-                    Point a{path[i-1].x,path[i-1].y,path[i-1].z},b{path[i].x,path[i].y,path[i].z};
-                    float const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
-                    float const length2=dx*dx+dy*dy;
-                    float const t=length2>0.000001f?std::clamp(((zone.x-a.x)*dx+(zone.y-a.y)*dy)/length2,0.0f,1.0f):0.0f;
-                    float const nx=a.x+t*dx,ny=a.y+t*dy;
-                    if(std::hypot(nx-zone.x,ny-zone.y)>reach){outside=true;continue;}
-                    int const samples=std::max(1,int(std::ceil(std::sqrt(length2)/0.5f)));
-                    for(int s=1;s<=samples;++s)
-                    {
-                        float const f=float(s)/float(samples),pf=float(s-1)/float(samples);
-                        float const px=a.x+dx*f,py=a.y+dy*f,pz=a.z+dz*f;
-                        bool const inside=hazard::HazardBlocks(bot,zone,px,py,pz);
-                        if(!inside){outside=true;continue;}
-                        if(outside)return false;
-                        float const qx=a.x+dx*pf,qy=a.y+dy*pf;
-                        if(std::hypot(px-zone.x,py-zone.y)+0.01f<std::hypot(qx-zone.x,qy-zone.y))return false;
-                    }
-                    outside=!hazard::HazardBlocks(bot,zone,b.x,b.y,b.z);
-                }
-                if(!outside)return false;
-            }
-            return true;
-        }
+        {return botmove::HazardPathSafe(bot,hazards,path);}
         bool SafeNativePrefix(Player* bot,State const& state,Movement::PointsArray* remaining=nullptr)
         {
             if(Controlled(bot) || bot->movespline->Finalized() || !bot->movespline->HasNavmeshPath()
@@ -360,7 +331,17 @@ namespace ai::gruul
             if(length>maxLength+0.001f)return reject("distance-budget");
             // Judge only the executable native prefix that will actually be
             // walked. The projected endpoint is rescored by the scatter plan.
-            if(!Safe(bot,path,state.hazards))return reject("hazard");
+            auto const query=[&](G3D::Vector3 const& start,G3D::Vector3 const& end,Movement::PointsArray& leg)
+            {
+                if(pathCount>=4){++state.denied;return false;}
+                ++pathCount;++state.paths;
+                PathFinder detour(bot,true);
+                if(!detour.calculate(start,end,false) || !detour.IsPathExecutable() || !detour.IsPathComplete())return false;
+                leg=detour.getPath();return true;
+            };
+            if(!botmove::RouteAroundHazards(bot,state.hazards,path,false,query))return reject("hazard");
+            length=0;for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
+            if(length>maxLength+0.001f)return reject("detour-distance-budget");
             goal={point,path,true};goal.repair=repair;
             if(repair)++state.repairCandidates;
             // The budget pays when Solve commits this candidate, not for a
@@ -778,7 +759,7 @@ namespace ai::gruul
                         || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
                     auto path=finder.getPath();
                     if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
-                        || !Safe(bot,path,s.hazards))continue;
+                        || !botmove::RouteAroundHazards(bot,s.hazards,path))continue;
                     goal={point,path,true};assigned=true;
                     sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=near-slot sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),
@@ -819,7 +800,7 @@ namespace ai::gruul
                             G3D::Vector3(point.x,point.y,point.z),false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
                         auto path=finder.getPath();
                         if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
-                            || !Safe(bot,path,s.hazards)){reason="route-safety";return false;}
+                            || !botmove::RouteAroundHazards(bot,s.hazards,path)){reason="route-safety";return false;}
                         goal={point,path,true};return true;
                     });
                     if(chosen<0)
@@ -985,7 +966,7 @@ namespace ai::gruul
                         (movingPrefix || Safe(p,member.goal.path,s.hazards));
                     bool const withinBudget=member.goal.spell
                         || scatter::Distance(Position(p),member.goal.point)<=actor.distance;
-                    if(member.goal.valid && actor.movable && routeSafe && withinBudget)
+                    if(member.goal.valid && actor.movable && routeSafe && (movingPrefix || withinBudget))
                     {
                         actor.point=member.goal.point;
                         actor.movable=scatter::Distance(Position(p),member.goal.point)<=0.75f;

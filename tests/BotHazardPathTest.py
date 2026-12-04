@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Exercise shared production obstacle planning and point-route continuation.
+
+Map navigation, units and native spline execution are controlled doubles.
+Query counts check that accepted movement does not plan again on every tick.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from TankPullOrdersTest import extract
+
+
+def production(root):
+    source = (root / 'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
+    functions = '\n'.join(extract(source, marker) for marker in [
+        'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
+        'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray HazardWaypoints(',
+        'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
+        'bool PlanGroundRoute('])
+    movement = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
+    point = extract(movement, 'inline bool MoveToPoint(')
+    header = (root / 'playerbot/BotHazardPath.h').read_text()
+    start = header.index('namespace ai::botmove')
+    return header[start:], functions, point
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--output-dir', type=Path)
+    args = ap.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    out = args.output_dir or Path(tempfile.mkdtemp(prefix='bot-hazard-path-'))
+    out.mkdir(parents=True, exist_ok=True)
+    header, functions, point = production(root)
+    template = Path(__file__).with_suffix('.in.cpp').read_text()
+    code = template.replace('@HEADER@', header).replace('@ROUTING@', functions).replace('@POINT@', point)
+    cases = {
+        'production': code,
+        'negative_normal_origin': code.replace('if(!escape && !OutsideHazards(bot,hazards,path.front()))return false;', 'escape=true;'),
+        'negative_detour': code.replace('path=std::move(route);return true;', 'return true;'),
+        'negative_escape_resume': code.replace('if(cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
+        'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
+        'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),
+        'negative_invalid_route_stop': code.replace('botmove::Stop(bot);', ''),
+    }
+    results = {}
+    for name, body in cases.items():
+        assert name == 'production' or body != code
+        cpp, binary = out / (name + '.cpp'), out / name
+        cpp.write_text(body)
+        build = subprocess.run(['g++', '-std=c++17', '-O1', '-g', '-fsanitize=address,undefined',
+                                '-fno-omit-frame-pointer', '-no-pie', str(cpp), '-o', str(binary)], capture_output=True, text=True)
+        if build.returncode:
+            raise RuntimeError(build.stderr)
+        run = subprocess.run([str(binary)], capture_output=True, text=True)
+        results[name] = {'returncode': run.returncode, 'output': (run.stdout + run.stderr).strip()}
+        assert (run.returncode == 0) == (name == 'production'), (name, results[name])
+    receipt = {'passed': True, 'production_sha256': hashlib.sha256((header + functions + point).encode()).hexdigest(),
+               'scope': __doc__, 'results': results}
+    (out / 'REGRESSION.json').write_text(json.dumps(receipt, indent=2))
+    print(json.dumps(receipt))
+
+
+if __name__ == '__main__':
+    main()

@@ -6,11 +6,18 @@ from TankPullOrdersTest import extract
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output-dir',type=Path);args=ap.parse_args()
     root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
-    functions='\n'.join(extract(source,m) for m in ['bool Safe(','bool Route('])
+    shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
+    shared_safe=extract(shared,'bool HazardPathSafe(').replace('bool allowExit)','bool allowExit=true)')
+    functions='namespace botmove {\nusing Point=G3D::Vector3;\n'+'''
+bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
+'''+shared_safe+'''
+template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
+    Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
+}\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool Route('])
     code=Path(__file__).with_suffix('.in.cpp').read_text().replace('// INSERT_PRODUCTION',functions)
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-route-'));out.mkdir(parents=True,exist_ok=True)
     cases={'production':code,'negative_native':code.replace(' || !finder.IsPathExecutable()',''),
-        'negative_hazard':code.replace('if(!Safe(bot,path,state.hazards))','if(false)'),
+        'negative_hazard':code.replace('if(!botmove::RouteAroundHazards(bot,state.hazards,path,false,query))','if(false)'),
         'negative_full_route':code.replace('if(!shortStep && !finder.IsPathComplete())','if(!finder.IsPathComplete())'),
         'negative_repair_rejection':code.replace('++pathCount;++state.paths;',
             'if(repair)--state.repairsLeft;++pathCount;++state.paths;')}
@@ -22,6 +29,6 @@ def main():
         run=subprocess.run([str(binary)],capture_output=True,text=True)
         results[name]={'returncode':run.returncode,'output':(run.stdout+run.stderr).strip()}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
-    receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'scope':'Actual Safe/Route; hazard predicate, native pathfinder, height and time are doubles, not live mmaps.','results':results}
+    receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'scope':'Actual shared Safe and Gruul Route; detour search, hazard predicate, native pathfinder, height and time are doubles. Shared detours are covered by BotHazardPathTest.','results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt))
 if __name__=='__main__':main()

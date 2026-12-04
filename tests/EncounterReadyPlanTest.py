@@ -52,6 +52,7 @@ def main():
     pieces = {
         'STATE': state,
         'READY': ready,
+        'EQUIPMENT': take(root / 'playerbot/BotSpecialization.cpp', 'static uint8 FixedEquipmentTab('),
         'ROLE': take(root / 'playerbot/PartyPositionCoordinator.h', '    inline uint8 RoleOf('),
         'NATIVE': take(root.parents[1] / 'game/Groups/GroupHandler.cpp',
                        'void WorldSession::HandleRaidReadyCheckOpcode('),

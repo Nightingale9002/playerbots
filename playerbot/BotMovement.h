@@ -66,20 +66,6 @@ namespace ai::botmove
             bot->GetPositionZ());
     }
 
-    inline bool Stop(Player* bot)
-    {
-        if (!bot)
-            return false;
-        auto& motion = *bot->GetMotionMaster();
-        if (!motion.CanChangeMovement())
-            return false;
-        if (PlayerbotAI* ai = bot->GetPlayerbotAI())
-            ai->StopMoving();
-        motion.Clear(false, true);
-        motion.MoveIdle();
-        return true;
-    }
-
     inline bool Reserve(Player* bot, MovementOwner owner)
     {
         return bot && bot->GetMotionMaster()->ReserveBotMovement(owner);

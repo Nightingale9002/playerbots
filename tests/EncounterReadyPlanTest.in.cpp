@@ -74,7 +74,9 @@ struct PlayerbotAI
     static bool IsTank(Player*);
     static bool IsHeal(Player*);
 };
-struct SpecInfo {std::string key;};
+enum Role {Damage,Tank};
+struct SpecInfo {std::string key;unsigned classId=8;uint8 talentTab=2;Role role=Damage;};
+using BotSpecialization=SpecInfo;
 struct Player:Unit
 {
     unsigned klass=1,subgroup=0,roles=0;
@@ -86,6 +88,7 @@ struct Player:Unit
     std::array<int,3> talents{{0,0,61}};
     std::set<unsigned> spells;
     SpecInfo spec{"test"};
+    unsigned gearCalls=0;uint8 gearTab=2;bool gearFailure=false;
     std::string name;
     bool IsBeingTeleported()const{return teleported;}
     bool IsGameMaster()const{return false;}
@@ -174,6 +177,8 @@ namespace playerbot
 {
     SpecInfo* PlayerSpecialization(Player* p){return &p->spec;}
     SpecInfo* GearSpecialization(Player* p){return &p->spec;}
+    uint8 FixedBotGearPhase(Player*){return 0;}
+    bool UpdateFixedBotGear(Player*,std::string&);
 }
 struct ChatHandler
 {
@@ -218,6 +223,19 @@ namespace ai::encountergroup
     @READY@
 }
 namespace partypos { @ROLE@ }
+namespace playerbot {
+@EQUIPMENT@
+// Inventory transactions are a double; select the actual production loadout
+// from the ready snapshot and assert that no ready-state lock is held.
+bool UpdateFixedBotGear(Player* p,std::string& error) {
+    ++p->gearCalls;
+    if(!ai::encountergroup::mutex.try_lock())throw std::runtime_error("gear refresh holds ready mutex");
+    ai::encountergroup::mutex.unlock();
+    if(p->gearFailure){error="test gear transaction rejected";return false;}
+    auto profile=p->spec;profile.classId=p->klass;
+    p->gearTab=FixedEquipmentTab(p,profile);return true;
+}
+}
 @NATIVE@
 
 namespace readytest
@@ -334,7 +352,27 @@ int main()
             if(dead)w.Boss()->alive=false;else w.map.store.creatures.erase(w.Boss()->guid);
             Need(!w.Locked(),"bound actor cannot be inherited");}});
         Run("combat ready does not change current duties",[]{World w;w.Request();auto v=w.Version();
-            w.players[0]->combat=true;w.Request();Need(w.Version()==v&&w.Says("战斗中保持"),"no combat reassignment");});
+            auto calls=w.players[0]->gearCalls;
+            w.players[0]->combat=true;w.Request();Need(w.Version()==v&&w.Says("战斗中保持"),"no combat reassignment");
+            Need(w.players[0]->gearCalls==calls,"no combat equipment change");});
+        Run("each ready request refreshes bot gear after locked duties",[]{World w;w.Request();
+            Plan plan;Need(ReadyPlan(w.Leader(),plan),"new duties are available to gear selector");
+            unsigned mage=plan.owners.at(18832);
+            Need(w.map.players.at(mage)->gearTab==3,"Krosh tank uses locked stamina equipment");
+            for(auto const& p:w.players)Need(p->gearCalls==(p.get()==w.Leader()?0u:1u),"all bots refreshed once and human skipped");
+            w.Request();Need(w.map.players.at(mage)->gearCalls==2,"unchanged duties still refresh equipment");
+            w.Answer(w.players[0].get());Need(w.map.players.at(mage)->gearCalls==2,"bot answers do not repeat refresh");});
+        Run("next Boss ready restores prior mage tank equipment",[]{World w;w.Request();Plan plan;ReadyPlan(w.Leader(),plan);
+            Player* mage=w.map.players.at(plan.owners.at(18832));Need(mage->gearTab==3,"starts with stamina set");
+            for(auto& p:w.players)if(!(p->roles&(BOT_ROLE_TANK|BOT_ROLE_HEALER)))p->klass=8;
+            w.Boss()->entry=19044;w.Request();Need(ReadyPlan(w.Leader(),plan)&&plan.owners.count(19044),"new Gruul duties locked");
+            Need(mage->gearTab==2&&mage->gearCalls==2,"next ready restores normal set without changing talents");});
+        Run("ordinary raid ready also refreshes gear",[]{World w;w.Request();Plan plan;ReadyPlan(w.Leader(),plan);
+            Player* mage=w.map.players.at(plan.owners.at(18832));w.map.id=530;w.Request();
+            Need(mage->gearCalls==2&&mage->gearTab==2,"raid without duty planner uses normal loadout");});
+        Run("equipment rejection is reported and other bots still refresh",[]{World w;w.players[0]->gearFailure=true;w.Request();
+            Need(w.Says("换装未完成")&&w.Says("test gear transaction rejected"),"transaction error is visible");
+            Need(w.players[1]->gearCalls==1,"remaining bots still refresh");});
         Run("10 no ready retains dynamic roles",[]{World w(true);Need(ReadyPullAllowed(w.Leader(),w.Boss()),"legacy auto pull allowed");
             Need(partypos::RoleOf(w.players[0].get(),w.Boss())==partypos::ROLE_TANK,"existing role detection");
             Need(ReadyForCheck(w.Leader()),"unbound checks keep legacy checks");});

@@ -263,11 +263,23 @@ namespace ai::encountergroup
         if(!Eligible(requester) || !Human(requester) || !requester->GetGroup()->IsRaidGroup())return;
         Group* group=requester->GetGroup();
         bool const ten=requester->GetMapId()!=565 && group->GetMembersCount()==10;
-        if(!ten && requester->GetMapId()!=565)return;
         if(!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid()))return;
         for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
             if(Player* p=ref->getSource();p && p->IsInCombat())
             {RaidSay(requester,"战斗中保持本次职责，就位确认不重新分工。");return;}
+        // The role-dependent loadout reads ReadyPlan, so refresh only after the
+        // new duties are stored and the ready-state mutex has been released.
+        auto refreshGear=[&]()
+        {
+            for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
+                if(Player* member=ref->getSource();Eligible(member) && member->IsInMap(requester) && !Human(member))
+                {
+                    std::string error;
+                    playerbot::UpdateFixedBotGear(member,error);
+                    if(!error.empty())RaidSay(requester,MemberName(requester,member->GetGUIDLow())+"换装未完成："+error);
+                }
+        };
+        if(!ten && requester->GetMapId()!=565){refreshGear();return;}
         (void)spread::Profiles();
         ReadyState next;
         next.ten=ten;
@@ -351,6 +363,7 @@ namespace ai::encountergroup
         // The next preparation must use the newly advertised tank and role set.
         // Never acquire the spread lock while holding the ready-state lock.
         spread::ResetPlan(requester);
+        refreshGear();
         if(!next.duties.error.empty())RaidSay(requester,"职责未锁定："+next.duties.error);
         else
         {

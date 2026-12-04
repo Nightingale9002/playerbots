@@ -16,6 +16,9 @@
 //   收集器需要 PartyPositionCoordinator / CastAvoidance / AuraHazardRules 的既有实现，
 //   放在 .cpp 才不会引出"头文件互相包含"的环。
 #include "playerbot/HazardModel.h"
+#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/CombatMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/AuraHazardRules.h"
@@ -717,6 +720,232 @@ namespace hazard
             if (HazardBlocks(bot, h, x, y, z))
                 return false;
         }
+        return true;
+    }
+}
+
+
+namespace ai::botmove
+{
+    using Point=G3D::Vector3;
+    bool HazardPathCache::Unchanged(Player* bot,std::vector<hazard::Hazard> const& current) const
+    {
+        if(spline!=bot->movespline->GetId() || bot->movespline->Finalized()
+            || map!=bot->GetMapId() || instance!=bot->GetInstanceId())return false;
+        size_t index=0;auto const now=time(nullptr);
+        for(auto const& zone:current)
+        {
+            if(!hazard::Dodges(bot,zone) || (zone.expiresAt && now>time_t(zone.expiresAt)))continue;
+            // These predicates also depend on live facing, cover or projected
+            // vortex motion, beyond the stored center/radius snapshot.
+            if(zone.kind==hazard::HazardKind::FrontCone || zone.kind==hazard::HazardKind::CastAoe
+                || (zone.kind==hazard::HazardKind::SelfAuraAoe && zone.spell==43120))return false;
+            if(index==hazards.size())return false;
+            auto const& old=hazards[index++];
+            if(zone.kind!=old.kind || !(zone.source==old.source) || zone.spell!=old.spell
+                || zone.x!=old.x || zone.y!=old.y || zone.z!=old.z || zone.radius!=old.radius)return false;
+        }
+        return index==hazards.size();
+    }
+    void HazardPathCache::Remember(Player* bot,std::vector<hazard::Hazard> const& current)
+    {
+        hazards.clear();auto const now=time(nullptr);
+        for(auto const& zone:current)
+            if(hazard::Dodges(bot,zone) && (!zone.expiresAt || now<=time_t(zone.expiresAt)))hazards.push_back(zone);
+        spline=bot->movespline->GetId();map=bot->GetMapId();instance=bot->GetInstanceId();
+    }
+    bool RouteHazardBlocks(Player* bot,hazard::Hazard const& zone,float x,float y,float z)
+    {
+        if(!hazard::HazardBlocks(bot,zone,x,y,z))return false;
+        if(zone.kind==hazard::HazardKind::CastAoe)
+            for(auto const& rule:castavoid::Rules(bot->GetMapId()))
+                if(rule.spell==zone.spell && rule.cover)
+                    if(Unit* source=bot->GetPlayerbotAI()->GetUnit(zone.source))
+                        if(castavoid::SpellCovered(bot,{source,rule},x,y,z))return false;
+        return true;
+    }
+    bool OutsideHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Point const& point)
+    {
+        for(auto const& zone:hazards)
+            if(RouteHazardBlocks(bot,zone,point.x,point.y,point.z))return false;
+        return true;
+    }
+    namespace
+    {
+        bool NativeHazardLeg(Player* bot,Point const& start,Point const& end,Movement::PointsArray& path)
+        {
+            PathFinder finder(bot,true);
+            if(!finder.calculate(start,end,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
+            path=finder.getPath();return true;
+        }
+        Movement::PointsArray HazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
+        {
+            Movement::PointsArray nodes;
+            for(auto const& zone:hazards)
+                for(unsigned i=0;i<16;++i)
+                {
+                    float const angle=float(i)*2.0f*M_PI_F/16.0f;
+                    float const radius=(hazard::Reach(zone)+0.5f)/std::cos(M_PI_F/16.0f);
+                    Point point(zone.x+radius*std::cos(angle),zone.y+radius*std::sin(angle),zone.z);
+                    if(partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
+                        && OutsideHazards(bot,hazards,point))nodes.push_back(point);
+                }
+            return nodes;
+        }
+    }
+    bool HazardPathSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,bool allowExit)
+    {
+        if(path.empty())return false;
+        for(hazard::Hazard const& zone:hazards)
+        {
+            float const reach=hazard::Reach(zone)+1.5f;
+            bool outside=!RouteHazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);
+            if(!outside && !allowExit)return false;
+            for(size_t i=1;i<path.size();++i)
+            {
+                Point const& a=path[i-1]; Point const& b=path[i];
+                float const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
+                float const length2=dx*dx+dy*dy;
+                float const t=length2>0.000001f?std::clamp(((zone.x-a.x)*dx+(zone.y-a.y)*dy)/length2,0.0f,1.0f):0.0f;
+                float const nx=a.x+t*dx,ny=a.y+t*dy;
+                // 粗剔除：整段都在有效半径外就不必采样。
+                if(std::hypot(nx-zone.x,ny-zone.y)>reach){outside=true;continue;}
+                int const samples=std::max(1,int(std::ceil(std::sqrt(length2)/0.5f)));
+                for(int s=1;s<=samples;++s)
+                {
+                    float const f=float(s)/float(samples), pf=float(s-1)/float(samples);
+                    float const px=a.x+dx*f,py=a.y+dy*f,pz=a.z+dz*f;
+                    bool const inside=RouteHazardBlocks(bot,zone,px,py,pz);
+                    if(!inside){outside=true;continue;}
+                    if(outside)return false;
+                    float const qx=a.x+dx*pf,qy=a.y+dy*pf;
+                    // 已在危险内：只允许远离中心，不允许向里走。
+                    if(std::hypot(px-zone.x,py-zone.y)+0.01f<std::hypot(qx-zone.x,qy-zone.y))return false;
+                }
+                outside=!RouteHazardBlocks(bot,zone,b.x,b.y,b.z);
+            }
+            if(!outside)return false;
+        }
+        return true;
+    }
+    bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray& path,bool escape,HazardRouteQuery const& query)
+    {
+        if(path.size()<2)return false;
+        if(!escape && !OutsideHazards(bot,hazards,path.front()))return false;
+        if(hazards.empty() || HazardPathSafe(bot,hazards,path,escape))return true;
+        for(hazard::Hazard const& zone:hazards)
+            if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
+        // A visibility graph supplies detour waypoints; every selected edge is
+        // then generated by the native navmesh and rechecked as a full polyline.
+        Movement::PointsArray nodes{path.front(),path.back()};
+        auto waypoints=HazardWaypoints(bot,hazards);
+        nodes.insert(nodes.end(),waypoints.begin(),waypoints.end());
+        std::set<std::pair<size_t,size_t>> blocked;
+        for(unsigned attempt=0;attempt<3;++attempt)
+        {
+            std::vector<float> costs(nodes.size(),std::numeric_limits<float>::max());
+            std::vector<size_t> previous(nodes.size(),nodes.size()); std::vector<bool> used(nodes.size(),false);
+            costs[0]=0.0f;
+            for(size_t step=0;step<nodes.size();++step)
+            {
+                size_t pick=nodes.size();
+                for(size_t i=0;i<nodes.size();++i)if(!used[i] && (pick==nodes.size() || costs[i]<costs[pick]))pick=i;
+                if(pick==nodes.size() || costs[pick]==std::numeric_limits<float>::max() || pick==1)break;
+                used[pick]=true;
+                for(size_t next=1;next<nodes.size();++next)
+                {
+                    if(used[next] || next==pick || blocked.count({pick,next}) || !HazardPathSafe(bot,hazards,{nodes[pick],nodes[next]},escape && pick==0))continue;
+                    float const cost=costs[pick]+(nodes[next]-nodes[pick]).length();
+                    if(cost<costs[next]){costs[next]=cost;previous[next]=pick;}
+                }
+            }
+            if(previous[1]==nodes.size())break;
+            std::vector<size_t> order{1};
+            while(order.back()!=0)order.push_back(previous[order.back()]);
+            std::reverse(order.begin(),order.end());
+            Movement::PointsArray route{nodes[0]}; bool valid=true;
+            for(size_t i=1;i<order.size();++i)
+            {
+                Movement::PointsArray leg;
+                bool const calculated=query?query(route.back(),nodes[order[i]],leg)
+                    :NativeHazardLeg(bot,route.back(),nodes[order[i]],leg);
+                if(!calculated || leg.size()<2 || (leg.front()-route.back()).length()>1.0f
+                    || (leg.back()-nodes[order[i]]).length()>1.0f
+                    || !HazardPathSafe(bot,hazards,leg,escape && i==1))
+                {blocked.insert({order[i-1],order[i]});valid=false;break;}
+                route.insert(route.end(),leg.begin()+1,leg.end());
+            }
+            if(!valid || !HazardPathSafe(bot,hazards,route,escape))continue;
+            path=std::move(route);return true;
+        }
+        return false;
+    }
+    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards)
+    {
+        if(!bot)return HazardEscape::NotNeeded;
+        auto& cached=combatmovement::StateOf(bot).escapeHazards;
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::Escape);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::Escape))
+        {
+            if(cached.Unchanged(bot,hazards))return HazardEscape::Moving;
+            auto const& spline=bot->movespline->_Spline();
+            Movement::PointsArray remaining{bot->movespline->ComputePosition()};
+            for(int32 i=bot->movespline->GetRawPathIndex()+1;i<=spline.last();++i)remaining.push_back(spline.getPoint(i));
+            // A valid escape finishes before the original request resumes. This
+            // is validation of the issued suffix, with no new path query.
+            if(HazardPathSafe(bot,hazards,remaining))
+            {cached.Remember(bot,hazards);return HazardEscape::Moving;}
+            motion.StopOwnedBotMovement(MovementOwner::Escape);
+        }
+        Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;
+        if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
+        auto nodes=HazardWaypoints(bot,hazards);
+        std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
+            {return (a-start).squaredLength()<(b-start).squaredLength();});
+        for(auto const& end:nodes)
+        {
+            Movement::PointsArray path;
+            if(!NativeHazardLeg(bot,start,end,path) || path.size()<2 || (path.back()-end).length()>1.0f
+                || !HazardPathSafe(bot,hazards,path))continue;
+            bot->InterruptNonMeleeSpells(false);
+            PathOptions options;
+            options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points);};
+            if(MoveAlongPath(bot,path,options))
+            {cached.Remember(bot,hazards);return HazardEscape::Moving;}
+        }
+        return HazardEscape::Blocked;
+    }
+    std::vector<hazard::Hazard> RouteHazards(Player* bot)
+    {
+        std::list<hazard::Hazard> hazards;
+        // Idle pull admission remains with PullbackSafety; the encounter may
+        // supply its idle staging obstacles through the same planning module.
+        hazard::BuildHazards(bot,hazards,hazard::HAZARD_KIND_ALL & ~hazard::KindBit(hazard::HazardKind::IdleMobCircle));
+        std::vector<hazard::Hazard> result(hazards.begin(),hazards.end());
+        if(auto provider=ExtraRouteHazards())
+        {
+            auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
+        }
+        return result;
+    }
+    bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
+    {
+        Player* bot=unit.IsPlayer()?static_cast<Player*>(&unit):nullptr;
+        if(!bot || !bot->GetPlayerbotAI() || bot->isRealPlayer()
+            || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
+            || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
+        auto const hazards=RouteHazards(bot);
+        MovementOwner const owner=bot->GetMotionMaster()->RequestedBotMovementOwner();
+        bool const escape=owner==MovementOwner::Escape || owner==MovementOwner::CastAvoidance
+            || owner==MovementOwner::AuraSeparation || owner==MovementOwner::MeleeEscape
+            || owner==MovementOwner::TrackedCone;
+        if(hazards.empty() || HazardPathSafe(bot,hazards,args.path,escape))return true;
+        if(!RouteAroundHazards(bot,hazards,args.path,escape))return false;
+        args.pathOrigin=Movement::PathOrigin::Navmesh;
+        args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;
+        args.flags.cyclic=false;args.flags.enter_cycle=false;
         return true;
     }
 }

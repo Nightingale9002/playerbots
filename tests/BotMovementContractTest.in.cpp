@@ -50,12 +50,15 @@ struct Spline
     bool Finalized() const { return finalized; }
     G3D::Vector3 FinalDestination() const { return destination; }
 };
+struct PlayerbotAI {unsigned stops=0;void StopMoving(){++stops;}};
 struct Player : WorldObject
 {
     MotionMaster motion;
     Spline spline;
     Spline* movespline=&spline;
     unsigned stateClears=0, faces=0;
+    PlayerbotAI ai;
+    PlayerbotAI* GetPlayerbotAI(){return &ai;}
     MotionMaster* GetMotionMaster() { return &motion; }
     void clearUnitState(unsigned) { ++stateClears; }
     float GetSpeed(unsigned) const { return 4.5f; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/BotHazardPath.h"
 
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/playerbot.h"
@@ -32,6 +33,14 @@ namespace ai::combatmovement
         bool manualPullbackRecovering = false;
         std::vector<ObjectGuid> manualPullbackHeld;
         uint32 combatPositionLogged = 0;
+        // A point request retains its accepted native spline until arrival,
+        // interruption, a changed goal, or an obstacle invalidates the suffix.
+        uint32 pointRouteSpline = 0, pointRouteMap = 0, pointRouteInstance = 0;
+        float pointRouteX = 0, pointRouteY = 0, pointRouteZ = 0;
+        bool pointRouteBackpedal = false;
+        uint8 pointRouteEnd = 0;
+        ObjectGuid pointRouteFace;
+        botmove::HazardPathCache pointHazards, escapeHazards;
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
         uint32 lastSeenAt = 0;

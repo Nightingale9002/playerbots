@@ -1,0 +1,229 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <functional>
+#include <list>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+using uint8=unsigned char; using uint32=unsigned; using int32=int;
+constexpr float M_PI_F=3.14159265358979323846f;
+struct ObjectGuid {unsigned value=0; bool operator==(ObjectGuid b)const{return value==b.value;}};
+namespace G3D {
+struct Vector3 {
+ float x=0,y=0,z=0;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}
+ Vector3 operator+(Vector3 b)const{return {x+b.x,y+b.y,z+b.z};}
+ Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}
+ Vector3 operator*(float f)const{return {x*f,y*f,z*f};}
+ float squaredLength()const{return x*x+y*y+z*z;}float length()const{return std::sqrt(squaredLength());}
+}; }
+using Point=G3D::Vector3;
+namespace Movement {
+using PointsArray=std::vector<Point>;
+enum class PathOrigin {Navmesh};
+struct MoveSplineInitArgs {
+ PointsArray path;PathOrigin pathOrigin=PathOrigin::Navmesh;std::vector<int> pathPointIds;
+ unsigned pathCycleSize=0,cyclicPathStart=1;
+ struct {bool cyclic=false,enter_cycle=false;} flags;
+}; }
+struct Map {unsigned paths=0;bool route=true,complete=true,terrain=true;float snap=0;};
+struct Player;
+struct WorldObject {ObjectGuid guid;ObjectGuid GetObjectGuid()const{return guid;}};
+struct Unit : WorldObject {virtual bool IsPlayer()const{return true;}};
+struct Spline {
+ bool finalized=true;unsigned id=1;Point position;Movement::PointsArray path;
+ bool Finalized()const{return finalized;}unsigned GetId()const{return id;}
+ Point ComputePosition()const{return position;}
+ int GetRawPathIndex()const{return 0;}Spline const& _Spline()const{return *this;}
+ int last()const{return int(path.size())-1;}Point getPoint(int i)const{return path[i];}
+ Point FinalDestination()const{return path.back();}
+};
+enum class MovementOwner {Ordinary,Escape,CastAvoidance,AuraSeparation,MeleeEscape,TrackedCone};
+struct MotionMaster {
+ MovementOwner requested=MovementOwner::Ordinary,owned=MovementOwner::Ordinary;bool allowed=true;
+ struct MovementScope {MotionMaster& m;MovementOwner old;MovementScope(MotionMaster& m,MovementOwner o):m(m),old(m.requested){m.requested=o;}~MovementScope(){m.requested=old;}};
+ bool CanChangeMovement()const{return allowed;}bool OwnsBotMovement(MovementOwner o)const{return owned==o;}
+ MovementOwner RequestedBotMovementOwner()const{return requested;}
+ void StopOwnedBotMovement(MovementOwner o){if(owned==o)owned=MovementOwner::Ordinary;}
+};
+constexpr unsigned UNIT_STAT_CONFUSED=1,UNIT_STAT_FLEEING=2,UNIT_STAT_PROPELLED=4;
+struct AI {bool movable=true;Unit source;bool CanMove()const{return movable;}Unit* GetUnit(ObjectGuid){return &source;}};
+struct Player : Unit {
+ Map map;AI ai;Spline spline;Spline* movespline=&spline;MotionMaster motion;unsigned mapId=565,instance=1;Point at;
+ bool real=false;unsigned state=0;
+ float GetPositionX()const{return at.x;}float GetPositionY()const{return at.y;}float GetPositionZ()const{return at.z;}
+ Map* GetMap(){return &map;}AI* GetPlayerbotAI(){return &ai;}MotionMaster* GetMotionMaster(){return &motion;}
+ unsigned GetMapId()const{return mapId;}unsigned GetInstanceId()const{return instance;}bool isRealPlayer()const{return real;}
+ bool hasUnitState(unsigned bits)const{return (state&bits)!=0;}void InterruptNonMeleeSpells(bool){}
+};
+namespace hazard {
+enum class HazardKind {GroundAoe,CastAoe,FrontCone,SelfAuraAoe};
+struct Hazard {float x=0,y=0,z=0,radius=0;bool dodge=true;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;ObjectGuid source;unsigned expiresAt=0;};
+unsigned geometryChecks=0;
+bool Dodges(Player*,Hazard const& h){return h.dodge;}
+float Reach(Hazard const& h){return h.radius;}
+bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){++geometryChecks;return h.dodge&&std::hypot(x-h.x,y-h.y)<=h.radius;}
+}
+namespace partypos {
+bool TerrainOK(Map* map,float,float,float,float&){return map->terrain;}
+std::list<Unit*> ScanHostiles(Player*,float){return {};}
+}
+namespace castavoid {
+struct Rule {unsigned spell;bool cover;};struct Threat {Unit* source;Rule rule;};
+std::vector<Rule> Rules(unsigned){return {{42,true},{43,false}};}
+bool SpellCovered(Player*,Threat const&,float,float y,float){return y>0;}
+}
+struct PathFinder {
+ Player* bot;Movement::PointsArray path;PathFinder(Player* b,bool):bot(b){}
+ bool calculate(Point start,Point end,bool){++bot->map.paths;end.x+=bot->map.snap;path={start,end};return bot->map.route;}
+ bool IsPathExecutable()const{return bot->map.route;}bool IsPathComplete()const{return bot->map.complete;}
+ Movement::PointsArray const& getPath()const{return path;}
+};
+@HEADER@
+namespace ai::combatmovement {
+struct Cache {
+ unsigned pointRouteSpline=0,pointRouteMap=0,pointRouteInstance=0;
+ float pointRouteX=0,pointRouteY=0,pointRouteZ=0;bool pointRouteBackpedal=false;uint8 pointRouteEnd=0;ObjectGuid pointRouteFace;
+ botmove::HazardPathCache pointHazards,escapeHazards;
+} cache;
+Cache& StateOf(Player*){return cache;}
+}
+namespace ai::botmove {
+using Point=G3D::Vector3;
+std::vector<hazard::Hazard> obstacles;
+std::vector<hazard::Hazard> RouteHazards(Player*){return obstacles;}
+struct PathOptions {
+ std::function<bool(Movement::PointsArray const&)> admits;WorldObject* face=nullptr;char const** failure=nullptr;
+ bool complete=true,backpedal=false,continueEscape=false;
+};
+unsigned launches=0;
+unsigned stops=0;
+void Stop(Player* bot){++stops;bot->spline.finalized=true;}
+bool MoveAlongPath(Player* bot,Movement::PointsArray const& path,PathOptions const& options) {
+ if(options.admits&&!options.admits(path))return false;
+ Movement::MoveSplineInitArgs args;args.path=path;
+ if(!PlanGroundRoute(*bot,args))return false;
+ ++launches;bot->spline.path=args.path;bot->spline.position=bot->at;bot->spline.finalized=false;++bot->spline.id;
+ bot->motion.owned=bot->motion.requested;return true;
+}
+@ROUTING@
+}
+namespace ai {
+namespace spread {
+struct Point {float x,y,z;};enum class RouteEnd {Exact,Advance};
+bool Route(Player* bot,Point const& end,Movement::PointsArray& path,float&,float,char const**,RouteEnd,bool*) {
+ PathFinder finder(bot,true);if(!finder.calculate(bot->at,{end.x,end.y,end.z},false))return false;path=finder.getPath();return true;
+}
+}
+namespace shareddamage {
+struct Choice {spread::Point slot;ObjectGuid source;};
+bool GetChoice(Player*,Choice&){return false;}
+bool Route(Player*,Unit*,spread::Point const&,Movement::PointsArray&,float&,std::list<Unit*> const&){return false;}
+void TrackRoute(Player*,Movement::PointsArray const&){}
+}
+namespace encounterposition {
+unsigned unstuck=0;
+bool UnstuckStep(Player*,spread::Point const&,Unit*){++unstuck;return false;}
+@POINT@
+}
+}
+unsigned checks=0;
+void Check(bool ok,char const* reason){++checks;if(!ok){std::fprintf(stderr,"FAIL %u %s\n",checks,reason);std::abort();}}
+int main(){
+ using namespace ai::botmove;
+ Player bot;Movement::PointsArray path{{-10,0,0},{10,0,0}};
+ Check(RouteAroundHazards(&bot,{},path),"clear route");Check(bot.map.paths==0,"no native query for accepted path");
+ obstacles={{0,0,0,3}};
+ Check(RouteAroundHazards(&bot,obstacles,path),"obstacle participates in route selection");
+ Check(path.size()>2&&HazardPathSafe(&bot,obstacles,path,false),"full detour is safe");
+ Check((path.back()-Point(10,0,0)).length()<.01f,"detour retains destination");
+ unsigned count=bot.map.paths;
+ path={{0,0,0},{10,0,0}};
+ Check(!RouteAroundHazards(&bot,obstacles,path),"normal goal must wait for escape");Check(bot.map.paths==count,"unsafe origin never starts goal navigation");
+ bot.at={0,0,0};
+ Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"escape starts");
+ Check(bot.spline.path.back().length()<5&&OutsideHazards(&bot,obstacles,bot.spline.path.back()),"escape ends just outside danger");
+ count=bot.map.paths;unsigned spline=bot.spline.id;
+ unsigned geometry=hazard::geometryChecks;
+ for(unsigned i=0;i<50;++i)Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"continue accepted escape");
+ Check(bot.map.paths==count&&bot.spline.id==spline,"escape does not recalculate or relaunch during movement");
+ Check(hazard::geometryChecks==geometry,"unchanged escape skips geometry sampling");
+ bot.at=bot.spline.path.back();bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
+ Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::NotNeeded,"separate escape completed");
+ // Drive the actual common point controller from the initial dangerous point.
+ bot.at={0,0,0};bot.map.paths=0;launches=0;ai::combatmovement::cache={};char const* failure=nullptr;
+ ai::spread::Point goal{30,0,0};
+ Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"point request first escapes");
+ Check(std::string(failure)=="escaping-hazard"&&bot.spline.path.back().length()<5,"original point is deferred");
+ count=bot.map.paths;spline=bot.spline.id;
+ for(unsigned i=0;i<50;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"point waits for active escape");
+ Check(bot.map.paths==count&&bot.spline.id==spline,"original point is not replanned during escape");
+ bot.at=bot.spline.path.back();bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
+ Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"plan original goal after escape");
+ Check((bot.spline.path.back()-Point(30,0,0)).length()<.01f,"original destination reached by plan");
+ count=bot.map.paths;spline=bot.spline.id;
+ geometry=hazard::geometryChecks;
+ for(unsigned i=0;i<50;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"continue planned goal");
+ Check(bot.map.paths==count&&bot.spline.id==spline,"normal movement queries and spline remain unchanged");
+ Check(hazard::geometryChecks==geometry,"unchanged goal skips geometry sampling");
+ Check(std::string(failure)=="continuing","cached route continuation reported");
+ goal={35,0,0};Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"changed goal plans again");
+ Check(bot.map.paths>count&&bot.spline.id!=spline,"goal change replaces previous plan");
+ count=bot.map.paths;bot.spline.finalized=true;bot.at=bot.spline.path.back();
+ goal={40,0,0};Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"arrival permits next route");
+ Check(bot.map.paths>count,"arrival ends plan reuse");
+ count=bot.map.paths;spline=bot.spline.id;
+ obstacles.push_back({38,0,0,1});
+ Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"new obstacle replans remaining route");
+ Check(bot.map.paths>count&&bot.spline.id!=spline&&HazardPathSafe(&bot,obstacles,bot.spline.path,false),"replacement detours around new obstacle");
+ count=bot.map.paths;spline=bot.spline.id;
+ for(unsigned i=0;i<10;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"continue replacement route");
+ Check(bot.map.paths==count&&bot.spline.id==spline,"replacement route is reused");
+ ++bot.spline.id;
+ Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"interrupted movement plans again");
+ Check(bot.map.paths>count,"spline replacement invalidates cached plan");
+ obstacles.push_back({40,0,0,1});unsigned stopped=stops;
+ Check(!ai::encounterposition::MoveToPoint(&bot,goal,{}),"new obstacle can make destination unreachable");
+ Check(stops==stopped+1&&bot.spline.finalized,"invalid old route stops even when replanning fails");
+ obstacles.clear();Movement::MoveSplineInitArgs args;args.path={{0,0,0},{1,0,0}};args.flags.cyclic=true;args.pathCycleSize=2;
+ Check(PlanGroundRoute(bot,args)&&args.flags.cyclic&&args.pathCycleSize==2,"unchanged route preserves native cyclic metadata");
+ obstacles={{0,0,0,3}};path={{-10,0,0},{10,0,0}};bot.map.complete=false;
+ Check(!RouteAroundHazards(&bot,obstacles,path),"incomplete native detour rejected");bot.map.complete=true;bot.map.snap=5;
+ Check(!RouteAroundHazards(&bot,obstacles,path),"snapped detour endpoint rejected");bot.map.snap=0;
+ unsigned budget=0;
+ Check(!RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){if(budget<2)++budget;return false;}),"exhausted native detour budget rejects");
+ Check(budget==2,"caller owns native query budget");
+ hazard::Hazard cast{0,0,0,3};cast.kind=hazard::HazardKind::CastAoe;cast.spell=42;
+ Check(OutsideHazards(&bot,{cast},{0,1,0}),"existing LOS cover is safe inside cast radius");
+ Check(!OutsideHazards(&bot,{cast},{0,-1,0}),"exposed cast radius remains blocked");
+ cast.spell=43;Check(!OutsideHazards(&bot,{cast},{0,1,0}),"non-cover spell cannot use LOS exemption");
+ obstacles={cast};args.path={{0,0,0},{5,0,0}};
+ for(auto owner:{MovementOwner::CastAvoidance,MovementOwner::AuraSeparation,MovementOwner::MeleeEscape,MovementOwner::TrackedCone}) {
+  MotionMaster::MovementScope request(bot.motion,owner);
+  Check(PlanGroundRoute(bot,args),"existing escape controller retains unsafe-origin admission");
+ }
+ Check(!PlanGroundRoute(bot,args),"ordinary request cannot inherit prior escape admission");
+ Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
+ bot.spline.finalized=false;obstacles={{0,0,0,3}};HazardPathCache cached;cached.Remember(&bot,obstacles);
+ Check(cached.Unchanged(&bot,obstacles),"stable obstacle snapshot reused");
+ obstacles[0].x=1;Check(!cached.Unchanged(&bot,obstacles),"moving hazard invalidates snapshot");obstacles[0].x=0;
+ obstacles[0].radius=4;Check(!cached.Unchanged(&bot,obstacles),"radius change invalidates snapshot");obstacles[0].radius=3;
+ obstacles[0].dodge=false;Check(!cached.Unchanged(&bot,obstacles),"role exemption updates active obstacles");
+ cached.Remember(&bot,obstacles);obstacles[0].x=5;
+ Check(cached.Unchanged(&bot,obstacles),"irrelevant hazard movement does not cause route work");
+ obstacles[0].dodge=true;Check(!cached.Unchanged(&bot,obstacles),"newly active role constraint invalidates snapshot");
+ cached.Remember(&bot,obstacles);obstacles[0].expiresAt=unsigned(time(nullptr)-1);
+ Check(!cached.Unchanged(&bot,obstacles),"expiration invalidates prior active obstacle");cached.Remember(&bot,obstacles);
+ Check(cached.Unchanged(&bot,obstacles),"expired obstacle needs no repeated route work");
+ obstacles[0].expiresAt=0;obstacles[0].kind=hazard::HazardKind::FrontCone;cached.Remember(&bot,obstacles);
+ Check(!cached.Unchanged(&bot,obstacles),"live facing geometry retains validation");
+ obstacles[0].kind=hazard::HazardKind::GroundAoe;cached.Remember(&bot,obstacles);++bot.instance;
+ Check(!cached.Unchanged(&bot,obstacles),"instance change invalidates obstacle cache");--bot.instance;
+ ++bot.spline.id;Check(!cached.Unchanged(&bot,obstacles),"new native spline requires fresh admission");
+ std::printf("PASS %u shared obstacle/escape/continuation checks; native navigation and game objects are doubles\n",checks);
+}

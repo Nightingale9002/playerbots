@@ -9,6 +9,7 @@
 #include "playerbot/ZuljinTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotHazardPath.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -459,6 +460,37 @@ namespace ai
         {
             auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
             if (!bot) return reject("no-bot");
+            auto const hazards = botmove::RouteHazards(bot);
+            auto& motion = *bot->GetMotionMaster();
+            auto& saved = combatmovement::StateOf(bot);
+            ObjectGuid const facing = face ? face->GetObjectGuid() : ObjectGuid();
+            bool const continueRequest = saved.pointRouteSpline == bot->movespline->GetId() && !bot->movespline->Finalized()
+                && saved.pointRouteMap == bot->GetMapId() && saved.pointRouteInstance == bot->GetInstanceId()
+                && saved.pointRouteBackpedal == backpedal && saved.pointRouteFace == facing
+                && saved.pointRouteEnd == uint8(end)
+                && std::hypot(goal.x-saved.pointRouteX, goal.y-saved.pointRouteY) <= 0.25f
+                && std::fabs(goal.z-saved.pointRouteZ) <= 0.25f;
+            bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);
+            if (unchanged && !pathAdmit && motion.CanChangeMovement())
+            { if (failure) *failure = "continuing"; return true; }
+            auto const escaping = botmove::EscapeFromHazards(bot, hazards);
+            if (escaping != botmove::HazardEscape::NotNeeded)
+            {
+                if (failure) *failure = escaping == botmove::HazardEscape::Moving ? "escaping-hazard" : "hazard-escape-blocked";
+                return escaping == botmove::HazardEscape::Moving;
+            }
+            if (!motion.CanChangeMovement()) return reject("movement-owner");
+            if (continueRequest)
+            {
+                auto const& spline = bot->movespline->_Spline();
+                Movement::PointsArray remaining{bot->movespline->ComputePosition()};
+                for (int32 i=bot->movespline->GetRawPathIndex()+1; i<=spline.last(); ++i)
+                    remaining.push_back(spline.getPoint(i));
+                if ((unchanged || botmove::HazardPathSafe(bot, hazards, remaining, false))
+                    && (!pathAdmit || pathAdmit(remaining)))
+                { if (!unchanged) saved.pointHazards.Remember(bot, hazards); if (failure) *failure = "continuing"; return true; }
+                botmove::Stop(bot);
+            }
             Movement::PointsArray path;
             bool complete = true;
             float cost = 0.0f;
@@ -481,6 +513,7 @@ namespace ai
                 }
                 return false;
             }
+            if (!botmove::RouteAroundHazards(bot, hazards, path)) return reject("hazard-route");
             G3D::Vector3 const destination = path.back();
             botmove::PathOptions options;
             options.admits = pathAdmit;
@@ -490,6 +523,12 @@ namespace ai
             options.backpedal = backpedal;
             options.continueEscape = end == ai::spread::RouteEnd::Advance;
             if (!botmove::MoveAlongPath(bot, path, options)) return false;
+            saved.pointRouteSpline = bot->movespline->GetId();
+            saved.pointRouteMap = bot->GetMapId(); saved.pointRouteInstance = bot->GetInstanceId();
+            saved.pointRouteX = goal.x; saved.pointRouteY = goal.y; saved.pointRouteZ = goal.z;
+            saved.pointRouteBackpedal = backpedal; saved.pointRouteFace = facing;
+            saved.pointRouteEnd = uint8(end);
+            saved.pointHazards.Remember(bot, hazards);
             if (sharing) ai::shareddamage::TrackRoute(bot, path);
             if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
                 > routeTolerance * routeTolerance)

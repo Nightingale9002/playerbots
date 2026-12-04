@@ -191,7 +191,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     static bool const movementLockRegistered = []()
     {
         MotionMaster::BotMovementLockProvider() = &ai::encounterlock::Active;
-        Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::maulgarmovement::PlanGroundRoute;
+        ai::botmove::ExtraRouteHazards() = &ai::maulgarmovement::Hazards;
+        Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::botmove::PlanGroundRoute;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
         Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
         Spell::BotSpellLaunchObserverProvider() = [](Unit* caster,SpellEntry const* spell,Unit* target) {

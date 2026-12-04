@@ -14,6 +14,20 @@
 // 服务器计算的击退；不做 bot 侧自算轨迹。
 namespace ai::botmove
 {
+    inline bool Stop(Player* bot)
+    {
+        if (!bot)
+            return false;
+        auto& motion = *bot->GetMotionMaster();
+        if (!motion.CanChangeMovement())
+            return false;
+        if (PlayerbotAI* ai = bot->GetPlayerbotAI())
+            ai->StopMoving();
+        motion.Clear(false, true);
+        motion.MoveIdle();
+        return true;
+    }
+
     inline bool MovePointTo(Player* bot, float x, float y, float z,
         ForcedMovement forced = FORCED_MOVEMENT_RUN, bool generatePath = true)
     {
