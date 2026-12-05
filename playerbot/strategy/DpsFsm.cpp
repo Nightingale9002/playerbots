@@ -17700,8 +17700,20 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
             || !PlayerbotAI::IsTank(bot)) return false;
-        if (CombatPushTarget(ai)) return true;
         auto const& state = ai::combatmovement::StateOf(bot);
+        // Hand an opening over only to a live tank in this group. A healer
+        // taking aggro is not a completed pickup; explicit return orders survive.
+        if (PullStrategy* stale = PullStrategy::Get(ai);
+            stale && !stale->IsPlayerPullback() && !state.manualPullbackUntil)
+            if (Unit* target = stale->GetTarget(); target && target->IsAlive()
+                && target->IsInWorld() && target->IsInMap(bot) && target->IsInCombat())
+                if (Unit* victim = target->GetVictim(); victim && victim != bot
+                    && victim->GetTypeId() == TYPEID_PLAYER && victim->IsAlive()
+                    && victim->IsInWorld() && victim->IsInMap(bot) && bot->GetGroup()
+                    && bot->GetGroup()->IsMember(victim->GetObjectGuid())
+                    && PlayerbotAI::IsTank(static_cast<Player*>(victim)))
+                    stale->OnPullEnded();
+        if (CombatPushTarget(ai)) return true;
         if (state.manualPullbackUntil) return !state.manualPullbackRecovering;
         PullStrategy* pull = PullStrategy::Get(ai);
         return pull && (pull->HasPendingManualPull() || pull->HasAcceptedPlayerPull());
