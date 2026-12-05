@@ -8111,10 +8111,12 @@ namespace ai
     }
 
     // Maintain 动作表（顺序，命中即停）：
-    //   1 杀戮命令（兽王）→ 2 auto_remain <= autoshot_land → 奥射/否则 Hold
+    //   1 杀戮命令（兽王）
+    //   2 auto_remain <= autoshot_land → 多重 → 奥射 → 否则 Hold（只打瞬发，绝不读稳固）
     //   3 autoshot_land < auto_remain < steady_window → 多重 → 奥射 → 否则 Hold
     //   4 auto_remain >= steady_window → 多重 → 稳固 → 5 兜底 Hold
-    //   [2026-12-05] 多重同时出现在 3/4：见 4) 的注释（慢速武器进不了 step 3）。
+    //   [2026-12-05 站长口径] 多重的每秒/每 GCD 伤害都高于稳固与奥射，所以**每一档都先试多重**；
+    //     它只是 10 秒 CD 的瞬发，不占读条，先放不会牺牲平射（瞬发施法不挂起平射，见第 4 档注释）。
     ai::dpsfsm::TickResult TickHunterMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8139,10 +8141,15 @@ namespace ai
                 return TickResult::Acted;
         }
 
-        // 2) 平射马上落地：只能打瞬发；奥射没好就**空着等这一发**（读稳固等于白送平射）
+        // 2) 平射马上落地：只能打瞬发；**多重 → 奥射**，都没有就空着等这一发（读稳固等于白送平射）
         //    [2026-11-01 站长口径] 登记为有意等（平射时间轴窗口）：这一手的价值就是"什么都别放"。
+        //    [2026-12-05 站长口径] 多重是瞬发且每 GCD 伤害最高，这一档也要先试它；
+        //      瞬发施法不会挂起平射（`Unit::_UpdateSpells()` 先跑 `_UpdateAutoRepeatSpell()`，
+        //      此时瞬发法术已是 FINISHED，不触发 m_AutoRepeatFirstCast），所以没有平射代价。
         if (s.autoRemainMs <= land)
         {
+            if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
+                return TickResult::Acted;
             if (s.arcaneReady && TryCast(ai, m, s, "arcane shot", s.target))
                 return TickResult::Acted;
             return HoldWait(m, "autoshot-window");
