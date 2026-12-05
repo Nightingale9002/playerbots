@@ -36,7 +36,7 @@ namespace ai::gruul::formation
     inline std::array<LayoutPoint,5> PartyPoints(unsigned sector,bool occupiedInner)
     {
         float const center=BearingOffset+sector*2*Pi/Sectors;
-        std::array<float,5> const radius{{12,21,21,29.5f,29.5f}};
+        std::array<float,5> const radius{{25,21,21,33,33}};
         std::array<float,5> const offset{{0,-22*Pi/180,22*Pi/180,-12*Pi/180,12*Pi/180}};
         std::array<LayoutPoint,5> out{};
         for(unsigned i=0;i<out.size();++i)

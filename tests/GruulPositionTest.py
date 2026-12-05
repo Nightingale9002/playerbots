@@ -14,9 +14,9 @@ def main():
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
     source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
-    bodies='\n'.join(extract(source,marker) for marker in (
-        'bool BindCenter(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalSeparated(', 'bool NormalArrived(',
-        'float NormalRadius(', 'Point NormalPoint(', 'bool Inside(', 'bool NormalEndpoint(',
+    bodies='\n'.join(extract(source[source.index(marker,source.index(marker)+1):] if marker=='Point NormalPoint(' else source,marker) for marker in (
+        'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalSeparated(', 'bool NormalArrived(',
+        'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
         'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
     drive_normal=extract(source,'void DriveNormal(')
     gate=extract(drive_normal,'if(!NormalPositionAllowed(bot,s))')
@@ -25,6 +25,9 @@ def main():
     assert '!NormalSeparated(p,point,s,false)' in extract(source,'bool NormalEndpoint(')
     assert 'bool const arrived=NormalArrived(bot,member,s);' in drive_normal
     assert 'member.normalArrived=arrived;return;' in drive_normal
+    assert 'EscapeFromHazards(bot,zones)' in drive_normal
+    assert drive_normal.count('RouteAroundHazards(bot,zones,path)')==2
+    assert 'Safe(bot,path,zones)' in drive_normal
     assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
     terrain=(root/'playerbot/PartyPositionCoordinator.h').read_text(encoding='utf-8-sig')
@@ -34,7 +37,14 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     cases={
         'production':code,
-        'negative_premature_carry':code.replace('if(bot!=Main(bot,s) || AcquiringMain(bot,boss,s))','if(false)'),
+        'negative_hurtful_boundary':code.replace('<=HurtfulClearance(p,boss)', '<=0'),
+        'negative_moving_melee_leeway':code.replace('GetCombinedCombatReach(p,true,MELEE_LEEWAY)', 'GetCombinedCombatReach(p,true,0)'),
+        'negative_no_ranged_route_circle':code.replace('zones.push_back(zone);', ''),
+        'negative_stale_off_anchor':code.replace('boss->GetPositionX()+7,boss->GetPositionY(),boss->GetPositionZ()', 's.center.x+7,s.center.y,s.center.z'),
+        'negative_allow_other_off_slots':code.replace('std::hypot(point.x-(sight.x+7),point.y-sight.y)>formation::ArrivalTolerance','false'),
+        'negative_off_seat_excluded':code.replace('return bot!=main && !Controlled(bot)', 'return bot!=main && bot!=Off(bot,s,main) && !Controlled(bot)'),
+
+        'negative_premature_carry':code.replace('if(bot!=main || AcquiringMain(bot,boss,s))','if(false)'),
         'negative_melee_reacquire':code.replace(' && !carry.spline',''),
         'negative_threat_range_lock':code.replace('&& !carry.spline);', '&& !carry.spline && !carry.needsThreat);'),
         'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s))',''),
@@ -47,9 +57,9 @@ def main():
         'negative_missing_ground_projection':code.replace('if(partypos::TerrainOK(boss->GetMap(),center.z,center.x,center.y,center.z))return true;', 'return true;'),
         'negative_keep_stale_binding':code.replace('if(previous)previous->invalid=true;', ''),
         'negative_ignore_vertical_distance':code.replace('std::sqrt(x*x+y*y+z*z)', 'std::sqrt(x*x+y*y)'),
-        'negative_live_boss_range':code.replace('float const distance=scatter::Distance(point,s.center);', 'float const distance=scatter::Distance(point,Position(boss));'),
-        'negative_live_boss_los':code.replace('s.center.x,s.center.y,s.center.z+1.5f,false))return false;', 'boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()+1.5f,false))return false;'),
-        'negative_unplanned_references':code.replace('other.normalPlanned?other.normalPlanPoint:Position(p)', 'Position(p)'),
+        'negative_fixed_center_range':code.replace('float const distance=scatter::Distance(point,base);', 'float const distance=scatter::Distance(point,Position(boss));'),
+        'negative_ignore_live_los':code.replace('sight.x,sight.y,sight.z+1.5f,false))return false;', 's.center.x,s.center.y,s.center.z+1.5f,false))return false;'),
+        'negative_unplanned_references':code.replace('other.normalPlanned?NormalPoint(p,other,boss,s):Position(p)', 'Position(p)'),
         'negative_live_primary_radius':code.replace(primary_plan,''),
     }
     results={}
@@ -66,7 +76,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Actual BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalSeparated, NormalArrived, NormalRadius, NormalPoint, Inside, NormalEndpoint, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, horizontal 8-yard separation and 3D carry distance. Map height/LOS returns, native role ranges, NormalCovered, boss driver/executors, common hazard cache and game objects are doubles; not a live map or encounter validation.',
+        'scope':'Actual HurtfulClearance, NormalHazards, NormalSlots, ReassignNearestSlots plus BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalSeparated, NormalArrived, NormalRadius, NormalPoint, NormalEndpoint, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, horizontal 8-yard separation and 3D carry distance. Map height/LOS returns, native role ranges, NormalCovered, boss driver/executors, common hazard cache and game objects are doubles; not a live map or encounter validation.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))

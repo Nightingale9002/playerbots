@@ -40,7 +40,7 @@ def main():
     assert 'Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;' in (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
     tick=take(source,'bool Tick(')
     assert tick.index('RefreshTankRoles(bot,*s);')<tick.index('if(Controlled(bot))')
-    assert 'if((bot==mainTank || bot==Off(bot,*s,mainTank)) && !InHazard(bot,*s))DriveMain(' in tick
+    assert 'if(bot==mainTank && !InHazard(bot,*s))DriveMain(' in tick
     generated=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     for name,body in pieces.items():
         generated=generated.replace('@'+name+'@',body)
@@ -52,7 +52,7 @@ def main():
         'negative_md_exemption':generated.replace('if(actor==main && main)return true;', 'if(actor!=bot || (actor==main && main))return true;'),
         'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),
         'negative_wrong_second_tank':generated.replace(pieces['OFF'],pieces['OFF'].replace('{0u,1u,2u}','{1u,2u,0u}')),
-        'negative_stale_carry':generated.replace('(bot!=main && bot!=Off(bot,s,main)) || AcquiringMain(bot,boss,s)','AcquiringMain(bot,boss,s)'),
+        'negative_stale_carry':generated.replace('bot!=main || AcquiringMain(bot,boss,s)','AcquiringMain(bot,boss,s)'),
         'negative_old_carry_owner':generated.replace('tankcarry::Stop(previous,ai::combatmovement::StateOf(previous).bossCarry,MovementOwner::BossMechanic);',''),
         'negative_old_damage_radius':generated.replace(damage_gate,
             '(std::hypot(target->GetPositionX()-s->center.x,target->GetPositionY()-s->center.y)>0.5f)'),
