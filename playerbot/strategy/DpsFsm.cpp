@@ -8160,11 +8160,13 @@ namespace ai
 
         // 4) 窗口够：多重 → 稳固填充（移动中读条会被取消 ⇒ 不读稳固）
         //   [2026-12-05 站长口径] **多重是单体循环的一部分**（瞬发、10 秒 CD 的伤害 shot），
-        //   旧表只在"平射窗口"（step 3）里放它 ⇒ 本核心每次施法都会把平射的剩余时间
-        //   钳到 500ms（`Unit::_UpdateAutoRepeatSpell()` 的 m_AutoRepeatFirstCast），慢速武器
-        //   （兽王 2.6~3.0 + 稳固 1.5s）施法结束后 autoRemain 直接回到整段武器速度 ⇒
-        //   永远落在 steadyWindow 之上、进不了 step 3，实测单体战多重整场 0~1 发。
-        //   这里在"这一手能塞进去"的大窗口同样先多重再稳固；多重是瞬发，不占读条、不丢平射。
+        //   旧表只在第 3 档（平射窗口）里放它，而那一档完全取决于决策 tick 上 `autoRemainMs` 的落点：
+        //   核心 `Unit::_UpdateAutoRepeatSpell()` 在施法/移动期间挂起平射（`m_AutoRepeatFirstCast`），
+        //   而 `Unit::GetAutoRepeatRemainingMs()` 在这段时间**直接返回 500**（不是真实剩余）；
+        //   施法结束后平射冷却已经走掉一截，只剩"装填 ≥500ms"这条约束 ⇒ 同样的稳固读条
+        //   下一个决策 tick 可能读到 500（第 2 档）、也可能读到真实剩余落进第 3 档。
+        //   慢武器/平射窗口边缘时第 3 档很少出现，云端 2026-12-05 的兽王单体战多重只有 0~1 发。
+        //   这里让第 4 档也先试多重再读稳固：多重是瞬发，不占读条、不丢平射，按 10 秒 CD 进入循环。
         if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
             return TickResult::Acted;
         if (!s.moving && TryCast(ai, m, s, "steady shot", s.target))
