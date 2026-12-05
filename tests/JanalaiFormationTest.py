@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ def main():
         ('    inline bool IsHatcher(', False),
         ('    inline instance_zulaman* ActiveInstance(', False),
         ('    inline bool Center(', False),
+        ('    inline std::vector<Creature*> ArenaCreatures(', False),
         ('    inline bool OnPlatform(', False),
         ('    inline bool EntryPoint(', False),
         ('    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {', False),
@@ -67,6 +69,9 @@ def main():
         '            inline bool ZulAmanSlot(',
         '            inline bool ZulAmanMayInterrupt(',
     ))
+    # The complete dispatcher also owns Nalorakk's fixed platform geometry.
+    positioning = '\n'.join(re.findall(r'^\s*inline constexpr float Nalorakk\w+ = [^;]+;',
+        sources['EncounterPositioning'], re.MULTILINE)) + '\n' + positioning
     replacements = {
         '// @TACTICS@': tactics,
         '// @SLOWS@': '\n\n'.join(body('JanalaiSlows', marker) for marker in (

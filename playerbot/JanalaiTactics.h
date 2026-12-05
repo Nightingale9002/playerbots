@@ -1,5 +1,9 @@
 #pragma once
 
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+
 #include "playerbot/playerbot.h"
 #include "playerbot/ServerFacade.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -42,6 +46,22 @@ namespace ai::janalai
         // Stay inside the native encounter leash, on the center's floor.
         return Center(bot, x, y, z) && bot->GetPositionX() >= -56.0f
             && bot->GetPositionX() <= -9.0f && std::abs(bot->GetPositionZ() - z) <= 3.0f;
+    }
+
+    inline std::vector<Creature*> ArenaCreatures(Player* bot)
+    {
+        float x, y, z;
+        if (!Center(bot, x, y, z)) return {};
+        CreatureList creatures;
+        auto check = [=](Creature* creature)
+        {
+            return creature && creature->IsInWorld()
+                && creature->GetDistance(x, y, z, DIST_CALC_NONE) <= 60.0f * 60.0f;
+        };
+        MaNGOS::CreatureListSearcher<decltype(check)> searcher(creatures, check);
+        // Query the encounter's loaded cells, without loading distant grids.
+        Cell::VisitAllObjects(x, y, bot->GetMap(), searcher, 60.0f, true);
+        return {creatures.begin(), creatures.end()};
     }
 
     inline bool EntryPoint(Player* bot, float& x, float& y, float& z)
@@ -127,10 +147,8 @@ namespace ai::janalai
         std::vector<Creature*> walls;
         float x, y, z;
         if (!ActiveInstance(bot) || !Center(bot, x, y, z)) return walls;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        for (Creature* wall : ArenaCreatures(bot))
         {
-            Creature* wall = it->second;
             // These are the same sources used by DoCreateFireWall(), including
             // before their first pulse and without requiring a covered player.
             if (wall && wall->GetEntry() == 21252 && wall->IsInWorld() && wall->IsAlive()
@@ -292,9 +310,8 @@ namespace ai::janalai
     {
         if (bot->getClass() != CLASS_WARLOCK || !ActiveInstance(bot)) return WarlockPhase::None;
         if (!Hatchlings(bot).empty()) return WarlockPhase::Hatchlings;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            if (Creature* hatcher = it->second; hatcher && IsHatcher(hatcher)
+        for (Creature* hatcher : ArenaCreatures(bot))
+            if (hatcher && IsHatcher(hatcher)
                 && hatcher->IsInWorld() && hatcher->IsAlive()) return WarlockPhase::Hatcher;
         return WarlockPhase::Boss;
     }
@@ -302,9 +319,8 @@ namespace ai::janalai
     inline bool CollectorRecovering(Player* bot)
     {
         if (!CollectorAwaitingHatchlings(bot)) return false;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            if (Creature* hatcher = it->second; hatcher && IsHatcher(hatcher)
+        for (Creature* hatcher : ArenaCreatures(bot))
+            if (hatcher && IsHatcher(hatcher)
                 && hatcher->IsInWorld() && hatcher->IsAlive()) return false;
         return true;
     }
@@ -331,10 +347,8 @@ namespace ai::janalai
         std::vector<Creature*> adds;
         float x, y, z;
         if (!Center(bot, x, y, z)) return adds;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        for (Creature* add : ArenaCreatures(bot))
         {
-            Creature* add = it->second;
             if (add && add->GetEntry() == NPC_HATCHLING && add->IsAlive() && add->IsInCombat()
                 && bot->CanAttack(add) && add->GetDistance(x, y, z, DIST_CALC_NONE) < 60.0f * 60.0f)
                 adds.push_back(add);

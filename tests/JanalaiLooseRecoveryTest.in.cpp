@@ -162,6 +162,7 @@ struct WorldTimer {
 };
 struct Log { template<class... Args> void outError(char const*, Args...) {} } sLog;
 struct SpellMgr { uint32 GetFirstSpellInChain(uint32 id) { return id; } } sSpellMgr;
+#include "tests/JanalaiArenaQueryFixture.h"
 namespace ai::dpsfsm { bool SkipEngine(uint32) { return false; } }
 namespace AttackAction {
     bool control = true, finish = false;

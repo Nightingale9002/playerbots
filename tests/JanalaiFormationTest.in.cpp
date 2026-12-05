@@ -108,6 +108,7 @@ struct PlayerbotAI {Player* bot=nullptr;bool resurrecting=false;
 namespace ai::dpsfsm {bool emergency=false;bool HasPendingEmergencyHeal(PlayerbotAI*){return emergency;}}
 namespace ai {struct PossibleAttackTargetsValue {
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return targetpolicy::IgnoreMode::None;}};}
+#include "tests/JanalaiArenaQueryFixture.h"
 namespace ai::janalai {constexpr uint32 HatcherRight=23818,HatcherLeft=24504;
 // @TACTICS@
 constexpr uint32 FrostTrapSpell=13809;constexpr unsigned MinSlowTargets=2;
@@ -316,6 +317,24 @@ int main(){
      check("inside damage circle inward step rejected",!j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{bot.x-1,bot.y,19},{cx,cy,19}}));
      check("active empty path rejected",!j::FirewallPathSafe(&bot,Path{}));
      f.instance.state=0;check("inactive encounter does not seize route",j::FirewallPathSafe(&bot,Path{}));}
+    {Fixture f;auto& bot=f.players[1];float cx,cy,cz;j::Center(&bot,cx,cy,cz);
+     f.add.alive=false;f.hatcher.x=cx+61;
+     check("distant hatcher cannot block collector recovery",j::CollectorRecovering(&bot));
+     f.hatcher.x=cx+59;
+     check("local hatcher blocks collector recovery immediately",!j::CollectorRecovering(&bot));
+     f.add.alive=true;f.add.x=cx+61;
+     check("distant hatchling excluded",j::Hatchlings(&bot).empty());
+     f.add.x=cx+59;
+     check("local hatchling included immediately",j::Hatchlings(&bot).size()==1);
+     Creature extra=f.walls[0];extra.guid=999;extra.x=cx+61;extra.y=cy;extra.z=cz;f.map.store.creatures[999]=&extra;
+     check("distant firewall excluded",j::Firewalls(&bot).size()==4);
+     extra.x=cx+60;
+     check("firewall at exact arena boundary included",j::Firewalls(&bot).size()==5);
+     extra.world=false;
+     check("despawned firewall excluded",j::Firewalls(&bot).size()==4);
+     bot.x=cx+1000;j::ArenaCreatures(&bot);
+     check("spatial query uses arena center instead of bot position",near(arenaqueryfixture::x,cx)&&near(arenaqueryfixture::y,cy));
+     check("spatial query bounded and never loads grids",arenaqueryfixture::radius==60&&arenaqueryfixture::dontLoad);}
     std::cout<<"{\"checks\":"<<checks<<",\"failed\":"<<failures.size()<<",\"failures\":[";
     for(size_t i=0;i<failures.size();++i){if(i)std::cout<<',';std::cout<<'\"'<<failures[i]<<'\"';}
     std::cout<<"],\"scope\":\"production formation, complete dispatcher, cast admission, periodic firewall and paths; explicit world data\"}\n";

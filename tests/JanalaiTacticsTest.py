@@ -176,6 +176,7 @@ struct GameObjectInfo
     uint32 GetLockId()const{return 0;}
 } trapInfo;
 struct ObjectMgr{static GameObjectInfo const* GetGameObjectInfo(uint32){return &trapInfo;}};
+#include "tests/JanalaiArenaQueryFixture.h"
 namespace ai
 {
 namespace janalai
@@ -489,7 +490,8 @@ def main():
         raise AssertionError('Do not leave the Janalai actions in the bypassed legacy scheduler')
     position_branch = extract(extract(positioning, '            inline bool ZulAmanSlot('), 'if (dragonhawk)\n')
     generated = STUBS.replace('// TACTICS', '\n'.join(extract(tactics, name) for name in
-        ('    inline bool Center(', '    inline bool SecondFormation(', '    inline bool ReceivingPoint(',
+        ('    inline bool Center(', '    inline std::vector<Creature*> ArenaCreatures(',
+         '    inline bool SecondFormation(', '    inline bool ReceivingPoint(',
          '    inline float FormationAngle(', '    inline bool PickupPoint(',
          '    inline bool HunterPoint(', '    inline bool HunterTrapPoint(', '    inline bool AtPickupPoint(',
          '    inline bool CollectorAwaitingHatchlings(', '    inline bool CollectorRecovering(',
@@ -516,7 +518,7 @@ def main():
         cpp.write_text(generated, encoding='utf-8')
         compiled = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
             '-g', '-O1', '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
-            str(cpp), '-o', str(binary)], text=True, stdout=subprocess.PIPE,
+            '-I' + str(module), str(cpp), '-o', str(binary)], text=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=60)
         if compiled.returncode:
             print(compiled.stdout, end='')

@@ -180,6 +180,7 @@ struct ServerFacade { SpellEntry seed,explosion; SpellEntry const* LookupSpellIn
 namespace ai::spelladmission { bool CanAffect(Player*,SpellEntry const*,Unit*){return true;} }
 struct Log { template<class... Args> void outDebug(char const*, Args...) {} template<class... Args> void outError(char const*,Args...){} } sLog;
 
+#include "tests/JanalaiArenaQueryFixture.h"
 namespace ai::janalai
 {
 struct Tanks { Player* main=nullptr; Player* adds=nullptr; };
@@ -380,6 +381,10 @@ int main()
         check("warlock_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
         f.add.entry=24504;
         check("warlock_left_hatcher_refill_window",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
+        f.add.x+=61;
+        check("warlock_ignores_hatcher_outside_arena",WarlockWork(&f.caster)==WarlockPhase::Boss);
+        f.add.x-=61;
+        check("warlock_rechecks_returning_hatcher_immediately",WarlockWork(&f.caster)==WarlockPhase::Hatcher);
         f.add.entry=23598;
         check("warlock_hatchlings_override_refill",WarlockWork(&f.caster)==WarlockPhase::Hatchlings);
         f.add2.entry=23818; f.map.store.creatures.emplace(f.add2.guid,&f.add2);
@@ -588,6 +593,7 @@ int main()
         f.collector.x=f.add.x;f.collector.y=f.add.y;f.collector.z=f.add.z;
         auto* memory=Mem(f.collector.GetGUIDLow());
         std::vector<Creature> adds(10);f.map.store.creatures.clear();
+        memory->params["janalai_aoe_entry_count"]=10;
         for(unsigned i=0;i<adds.size();++i){auto& add=adds[i];
             add.guid=1000+i;add.entry=NPC_HATCHLING;add.map=&f.map;
             add.x=f.collector.x;add.y=f.collector.y;add.z=f.collector.z;
@@ -633,6 +639,7 @@ int main()
         f.collector.x=x;f.collector.y=y;f.collector.z=z;
         auto* memory=Mem(f.caster.GetGUIDLow());
         std::vector<Creature> adds(10);
+        Mem(f.collector.GetGUIDLow())->params["janalai_aoe_entry_count"]=adds.size();
         f.map.store.creatures.clear();
         for(unsigned i=0;i<adds.size();++i)
         {

@@ -36,6 +36,7 @@ def main():
         '    inline bool IsHatcher(',
         '    inline instance_zulaman* ActiveInstance(',
         '    inline bool Center(',
+        '    inline std::vector<Creature*> ArenaCreatures(',
         '    inline bool OnPlatform(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline bool SecondFormation(',

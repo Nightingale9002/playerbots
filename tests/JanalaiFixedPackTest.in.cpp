@@ -184,6 +184,7 @@ unsigned areaCalls=0;
 bool CanStartDamageArea(Player*, SpellEntry const*, float, float, float)
 { ++areaCalls; return areaAllowed; }
 }
+#include "tests/JanalaiArenaQueryFixture.h"
 namespace ai::janalai
 {
 constexpr uint32 HatcherRight=23818, HatcherLeft=24504;

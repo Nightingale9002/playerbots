@@ -64,6 +64,14 @@ constexpr uint32 HatcherRight=23818,HatcherLeft=24504;
 // @SHARED@
 Instance*ActiveInstance(Player*b){return b&&b->active&&b->alive&&b->world?&instance:nullptr;}
 std::vector<Creature*>Hatchlings(Player*b){std::vector<Creature*>v;for(auto p:b->map->store.items)if(p.second->entry==NPC_HATCHLING&&p.second->alive)v.push_back(p.second);return v;}
+// Spatial query is doubled here; production query geometry is covered by FormationTest.
+std::vector<Creature*>ArenaCreatures(Player*b)
+{
+ std::vector<Creature*>v;
+ for(auto p:b->map->store.items)
+  if(p.second&&p.second->GetDistance(instance.boss,true,DIST_CALC_NONE)<=60*60)v.push_back(p.second);
+ return v;
+}
 bool LooseHatchling(Player*,Unit*u){return u->loose;}bool UnslowedHatchling(Unit*u){return u->unslowed;}
 bool AtPickupPoint(Player*,Unit*u,float){return u->pickup;}bool AllowsTarget(Player*,Unit*u){return u->allowed;}
 }

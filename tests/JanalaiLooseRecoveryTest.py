@@ -56,6 +56,7 @@ def main():
         '    inline bool IsHatcher(',
         '    inline instance_zulaman* ActiveInstance(',
         '    inline Tanks AssignTanks(',
+        '    inline std::vector<Creature*> ArenaCreatures(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline bool LooseHatchling(',
         '    inline bool CollectorRecovering(',

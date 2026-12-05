@@ -22412,22 +22412,29 @@ namespace ai
                         distance, add->GetObjectGuid());
                 };
                 auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
-                auto& store=bot->GetMap()->GetObjectsStore();
-                for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
+                auto consider = [&](Unit* add)
                 {
-                    Unit* add=i->second;
                     auto const range=inspect(add);
                     if (!range.urgent || range.anchor!=boss || !bot->CanAttack(add)
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
-                        || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) continue;
-                    if (dragonhawks && !reachable(add)) continue;
+                        || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) return;
+                    if (dragonhawks && !reachable(add)) return;
                     auto const candidate = rank(add, range.distance);
                     if (!pick || candidate < best)
                     {
                         pick = add;
                         best = candidate;
                     }
+                };
+                if (dragonhawks)
+                {
+                    for (Creature* add : janalai::ArenaCreatures(bot)) consider(add);
+                }
+                else
+                {
+                    auto& store=bot->GetMap()->GetObjectsStore();
+                    for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i) consider(i->second);
                 }
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
             }

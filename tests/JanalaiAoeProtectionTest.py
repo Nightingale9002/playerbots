@@ -49,6 +49,7 @@ def main():
         '    inline bool IsHatcher(',
         '    inline instance_zulaman* ActiveInstance(',
         '    inline bool Center(',
+        '    inline std::vector<Creature*> ArenaCreatures(',
         '    inline std::vector<Creature*> Hatchlings(Player* bot)\n    {',
         '    inline WarlockPhase WarlockWork(',
         '    inline bool ReceivingPoint(',
@@ -78,6 +79,8 @@ def main():
 
     def require(name, condition):
         static_checks.append({'name': name, 'passed': bool(condition)})
+
+    require('janalai_forbids_full_map_creature_scan', 'GetObjectsStore(' not in tactics)
 
     sites = (
         ('area_footprint', '    bool FsmAreaCanAffect('),
@@ -183,7 +186,7 @@ def main():
     require('janalai_focus_rescores_current_target', 'if (aran || dragonhawks || !oldReachable)' in focus)
     require('janalai_focus_enforces_current_reachability',
             'if (dragonhawks) { inRangeOnly = true; priorityAdd = 0; }' in focus and
-            'if (dragonhawks && !reachable(add)) continue;' in focus)
+            'if (dragonhawks && !reachable(add)) return;' in focus)
     require('janalai_focus_hatcher_priority_respects_pack_work',
             re.search(r'unsigned const hatchPriority = !dragonhawks \? 0u\s*'
                       r': janalai::IsHatcher\(add\) \? \(packWork \? 4u : 0u\)\s*'
