@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/strategy/actions/GenericActions.h"
+#include "playerbot/strategy/DpsFsm.h"
 
 namespace ai
 {
@@ -88,6 +89,16 @@ namespace ai
 		CastRebirthAction(PlayerbotAI* ai) : CastSpellTargetAction(ai, "rebirth", "revive targets") {}
         std::string GetReachActionName() override { return "reach party member to heal"; }
         std::string GetTargetName() override { return "party member to resurrect"; }
+
+        // [2026-12-05 站长口径] 非 boss 战斗不用战复：小怪/野外战斗里把复生的 CD 留给 boss。
+        //   脱战复活与 boss 战保持原样；判据是 `DpsFsm.cpp → InBossFight()`。
+        //   放在 isUseful：执行器先问 isUseful 再展开 reach 前置，所以连走向尸体的路线也不会起。
+        bool isUseful() override
+        {
+            if (bot->IsInCombat() && !ai::dpsfsm::InBossFight(bot))
+                return false;
+            return CastSpellTargetAction::isUseful();
+        }
 	};
 
 	BUFF_ACTION(CastMarkOfTheWildAction, "mark of the wild");

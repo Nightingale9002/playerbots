@@ -20445,6 +20445,39 @@ namespace ai
         return false;
     }
 
+    // [2026-12-05 站长口径] 非 boss 战斗不用战复：给"这一场是不是 boss 战"一个共用判据。
+    //   boss 判定复用 `BossHealingThreat.h → ai::bosshealing::IsBoss()`（世界 boss / 副本 encounter），
+    //   只查 bot 与队友的直接目标/攻击者，不做范围扫描（不做全图/全场遍历）。
+    bool InBossFight(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsInCombat())
+            return false;
+        auto isBoss = [](Unit* unit)
+        {
+            return unit && unit->IsInWorld() && unit->IsAlive() && unit->IsInCombat()
+                && unit->GetTypeId() == TYPEID_UNIT
+                && ai::bosshealing::IsBoss(static_cast<Creature*>(unit));
+        };
+        auto fightsBoss = [&](Player* member)
+        {
+            if (!member || !member->IsInWorld() || !member->IsInMap(bot))
+                return false;
+            if (isBoss(member->GetVictim()))
+                return true;
+            for (Unit* attacker : member->getAttackers())
+                if (isBoss(attacker))
+                    return true;
+            return false;
+        };
+        if (fightsBoss(bot))
+            return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (fightsBoss(ref->getSource()))
+                    return true;
+        return false;
+    }
+
     bool IsNonCombatRecovery(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
