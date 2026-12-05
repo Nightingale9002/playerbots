@@ -48,6 +48,8 @@ namespace ai::gruul
             bool returnChargePending=false,knockbackSeen=false;
             uint32 carryAt=0,carryLogAt=0;
             uint32 meleeTryAt=0;
+            uint32 jumpTryAt=0;
+            bool navigationFailed=false,jumpFailed=false;
             bool scatterMove=false;
             Point proposalPoint;
             bool proposalMade=false,proposalValid=false;
@@ -270,7 +272,8 @@ namespace ai::gruul
             if(!motion.CanChangeMovement())return true;
             PathFinder finder(bot,true);
             if(!finder.calculate(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ())
-                || !finder.IsPathExecutable() || !finder.IsPathComplete())return true;
+                || !finder.IsPathExecutable() || !finder.IsPathComplete())
+            {m.navigationFailed=true;return true;}
             auto path=finder.getPath();
             float const reach=bot->GetCombinedCombatReach(boss,true)*0.8f;
             for(size_t i=1;i<path.size();++i)
@@ -278,10 +281,48 @@ namespace ai::gruul
                 {path.resize(i+1);break;}
             if(path.size()<2 || !botmove::RouteAroundHazards(bot,s.hazards,path)
                 || !TankMeleePath(bot,s,path))return true;
+            m.navigationFailed=false;
             botmove::PathOptions options;
             options.admits=[&](Movement::PointsArray const& p){return TankMeleePath(bot,s,p) && Safe(bot,p,s.hazards);};
             botmove::MoveAlongPath(bot,path,options);
             return true;
+        }
+        bool RecoverNavigation(PlayerbotAI* ai,Creature* boss,State& s,Member& member,uint32 now)
+        {
+            if(!member.navigationFailed)return false;
+            Player* bot=ai->GetBot();
+            if(ai->IsJumping())return true;
+            if(!bot->movespline->Finalized())return false;
+            if(member.jumpFailed && member.jumpTryAt && now-member.jumpTryAt<1000)return false;
+            MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Escape);
+            ProbeFrame();if(pathCount>=4)return false;
+            ++pathCount;++s.paths;
+            PathFinder finder(bot,true);
+            if(finder.calculate(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),false)
+                && finder.IsPathExecutable() && finder.IsPathComplete())
+            {member.navigationFailed=member.jumpFailed=false;return false;}
+            member.jumpTryAt=now?now:1;
+            G3D::Vector3 const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+            // Reuse the ordinary bot jump. A landing may still be off mesh:
+            // retry ground navigation at every landing, otherwise jump toward
+            // the Boss again. Native jump failure alone is rate limited.
+            bool const jumped=botmove::JumpTo(bot,boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),false,
+                [&](WorldPosition const& landing,std::vector<WorldPosition> const& arc)
+                {
+                    Movement::PointsArray path{start};
+                    for(auto const& point:arc)path.emplace_back(point.getX(),point.getY(),point.getZ());
+                    path.emplace_back(landing.getX(),landing.getY(),landing.getZ());
+                    return Safe(bot,path,s.hazards) && TankMeleePath(bot,s,path);
+                });
+            member.jumpFailed=!jumped;
+            if(jumped)
+            {
+                member.goal.valid=member.normalGoal.valid=member.normalActive=member.normalArrived=false;
+                member.proposalMade=member.proposalValid=false;
+                sLog.outString("[GRUUL-RECOVERY-JUMP] guid=%u from=%.3f,%.3f,%.3f boss=%.3f,%.3f,%.3f",
+                    bot->GetGUIDLow(),start.x,start.y,start.z,boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
+            }
+            return jumped;
         }
         bool SafeNativePrefix(Player* bot,State const& state,Movement::PointsArray* remaining=nullptr)
         {
@@ -344,6 +385,8 @@ namespace ai::gruul
             ProbeFrame();
             auto reject=[&](char const* reason)
             {
+                if(std::strcmp(reason,"no-path")==0)
+                    for(auto& member:state.members)if(member.role.member.guid==bot->GetGUIDLow())member.navigationFailed=true;
                 TraceMemberRoute(state,bot,"route-reject",reason,&point,maxLength);
                 return false;
             };
@@ -391,6 +434,7 @@ namespace ai::gruul
             length=0;for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
             if(length>maxLength+0.001f)return reject("detour-distance-budget");
             goal={point,path,true};goal.repair=repair;
+            for(auto& member:state.members)if(member.role.member.guid==bot->GetGUIDLow())member.navigationFailed=false;
             if(repair)++state.repairCandidates;
             // The budget pays when Solve commits this candidate, not for a
             // rejected probe or a safe candidate rejected by the joint score.
@@ -818,7 +862,7 @@ namespace ai::gruul
             if(!botmove::OutsideHazards(bot,zones,G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())))
             {
                 release();
-                botmove::EscapeFromHazards(bot,zones);
+                if(botmove::EscapeFromHazards(bot,zones)==botmove::HazardEscape::Blocked)member.navigationFailed=true;
                 member.normalActive=true;
                 return;
             }
@@ -830,6 +874,7 @@ namespace ai::gruul
                 if(!botmove::Reserve(bot,MovementOwner::Seat))return;
                 botmove::Hold(bot,MovementOwner::Seat);
                 member.normalGoal={Position(bot),{},true};
+                member.navigationFailed=false;
                 member.normalActive=member.normalArrived=true;
                 return;
             }
@@ -885,11 +930,12 @@ namespace ai::gruul
                     PathFinder finder(bot,true);
                     if(!finder.calculate(G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()),
                         G3D::Vector3(point.x,point.y,point.z),false)
-                        || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
+                        || !finder.IsPathExecutable() || !finder.IsPathComplete())
+                    {member.navigationFailed=true;continue;}
                     auto path=finder.getPath();
                     if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
                         || !botmove::RouteAroundHazards(bot,zones,path) || !TankMeleePath(bot,s,path))continue;
-                    goal={point,path,true};assigned=true;
+                    goal={point,path,true};assigned=true;member.navigationFailed=false;
                     sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=near-slot sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),
                         point.x,point.y,point.z,scatter::Distance(Position(bot),point));
@@ -927,11 +973,12 @@ namespace ai::gruul
                     {
                         PathFinder finder(bot,true);
                         if(!finder.calculate(G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()),
-                            G3D::Vector3(point.x,point.y,point.z),false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
+                            G3D::Vector3(point.x,point.y,point.z),false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
+                        {member.navigationFailed=true;return false;}
                         auto path=finder.getPath();
                         if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
                             || !botmove::RouteAroundHazards(bot,zones,path) || !TankMeleePath(bot,s,path)){reason="route-safety";return false;}
-                        goal={point,path,true};return true;
+                        goal={point,path,true};member.navigationFailed=false;return true;
                     });
                     if(chosen<0)
                     {
@@ -1568,13 +1615,15 @@ namespace ai::gruul
         auto& motion=*bot->GetMotionMaster();
         if(BearReturnCharge(ai,boss,*s,*member))return true;
         Hazards(ai,*s);
+        if(RecoverNavigation(ai,boss,*s,*member,now))return true;
         if(RecoverTankMelee(ai,boss,*s,*member,now))return true;
         if(AssignedTank(bot,*s) && (!partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()) || InHazard(bot,*s)))
         {
             tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
             botmove::StopOwned(bot,MovementOwner::BossMechanic);
             botmove::StopOwned(bot,MovementOwner::Seat);
-            botmove::EscapeFromHazards(bot,s->hazards,[&](Movement::PointsArray const& path){return TankMeleePath(bot,*s,path);});
+            if(botmove::EscapeFromHazards(bot,s->hazards,[&](Movement::PointsArray const& path){return TankMeleePath(bot,*s,path);})==botmove::HazardEscape::Blocked)
+                member->navigationFailed=true;
             member->goal.valid=member->normalGoal.valid=false;
             member->normalActive=member->normalArrived=false;
             return true;
@@ -1591,7 +1640,9 @@ namespace ai::gruul
             member->normalGoal.valid=member->normalActive=member->normalArrived=false;
             member->proposalMade=member->proposalValid=false;member->scatterCandidate=0;
             TraceMemberRoute(*s,bot,"goal-invalid","generic-hazard-yield");
-            return false;
+            auto const escape=botmove::EscapeFromHazards(bot,s->hazards);
+            if(escape==botmove::HazardEscape::Blocked)member->navigationFailed=true;
+            return escape==botmove::HazardEscape::Moving;
         }
         if(!s->updated || now-s->updated>=(s->scatter?50u:200u))
         {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}

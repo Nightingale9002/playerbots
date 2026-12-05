@@ -11,7 +11,7 @@
 
 namespace ai::janalai::bombgrid
 {
-    struct Point { float x, y, z; bool safe = true, checked = false, terrainSafe = true; };
+    struct Point { float x, y, z; bool safe = true, checked = false, terrainSafe = true, arenaSafe = true; };
     struct Circle { float x, y, radius; };
 
     // The grid is shared by the encounter, without occupancy reservations.
@@ -19,6 +19,7 @@ namespace ai::janalai::bombgrid
     {
         for (auto& point : points)
         {
+            if (!point.safe) continue;
             float const dx = point.x - danger.x, dy = point.y - danger.y;
             if (dx * dx + dy * dy <= danger.radius * danger.radius) point.safe = false;
         }
@@ -66,7 +67,9 @@ namespace ai::janalai::bombgrid
         uint32 tick = 0, touched = 0;
         size_t cursor = 0;
         bool active = false, throwing = false;
+        bool firewallReady = false;
         float x = 0, y = 0, z = 0, margin = 1.0f;
+        float bombRadius = 0, wallRadius = 0;
     };
     inline float Radius(uint32 spell)
     {
@@ -80,6 +83,8 @@ namespace ai::janalai::bombgrid
     inline void Begin(Player* bot, State& state)
     {
         auto points = std::move(state.points);
+        bool const firewallReady = state.firewallReady;
+        float const previousWallRadius = state.wallRadius;
         state = State{};
         state.points = std::move(points);
         state.active = true;
@@ -87,6 +92,9 @@ namespace ai::janalai::bombgrid
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); member && member->IsInMap(bot))
                 state.margin = std::max(state.margin, 1.0f + member->GetObjectBoundingRadius());
+        state.bombRadius = Radius(42630) + state.margin;
+        state.wallRadius = Radius(43114) + state.margin;
+        state.firewallReady = firewallReady && state.wallRadius <= previousWallRadius;
         if (state.points.empty())
         {
             constexpr float spacing = 3.0f;
@@ -94,7 +102,8 @@ namespace ai::janalai::bombgrid
                 for (float y = state.y - 30.0f; y <= state.y + 30.0f; y += spacing)
                     state.points.push_back({x, y, state.z});
         }
-        else for (auto& point : state.points) point.safe = true;
+        else for (auto& point : state.points)
+            point.safe = (!point.checked || point.terrainSafe) && point.arenaSafe;
     }
     inline void Update(Player* bot, Creature* boss, State& state, bool throwing)
     {
@@ -104,18 +113,30 @@ namespace ai::janalai::bombgrid
         state.touched = WorldTimer::getMSTime();
         for (uint32 entry : {23920u, 21252u})
         {
+            if (entry == 21252 && state.firewallReady) continue;
             CreatureList objects;
             GetCreatureListWithEntryInGrid(objects, boss, entry, 60.0f);
-            float const radius = Radius(entry == 23920 ? 42630 : 43114) + state.margin;
+            float const radius = entry == 23920 ? state.bombRadius : state.wallRadius;
             for (Creature* object : objects)
                 if (object->IsAlive() && object->IsInWorld() && state.seen.insert(object->GetObjectGuid()).second)
+                {
                     Exclude(state.points, {object->GetPositionX(), object->GetPositionY(), radius});
-            if (entry == 21252)
+                }
+            // Firewall triggers are permanent fixed spawns, not wave summons.
+            // Cache their exclusion mask once, including across bomb waves.
+            if (entry == 21252 && !objects.empty())
             {
+                state.firewallReady = true;
                 std::vector<Creature*> walls(objects.begin(), objects.end());
                 auto const bounds = FirewallBounds(bot, walls, radius);
                 for (auto& point : state.points)
-                    if (!Inside(bounds, point.x, point.y)) point.safe = false;
+                {
+                    point.arenaSafe = Inside(bounds, point.x, point.y);
+                    for (Creature* wall : walls)
+                        if (std::hypot(point.x-wall->GetPositionX(),point.y-wall->GetPositionY()) <= radius)
+                            point.arenaSafe = false;
+                    if (!point.arenaSafe) point.safe = false;
+                }
             }
         }
         // Bound navigation work across the throw ticks, once per map update,

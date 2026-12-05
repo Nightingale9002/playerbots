@@ -41,9 +41,9 @@ struct Group{GroupReference ref;GroupReference* GetFirstMember(){return &ref;}};
 struct NativeAI{bool active=true,charge=false;unsigned remaining=3500,started=0;
  bool GetSpellCastForecast(unsigned,unsigned& value){unsigned spent=charge?clockNow-started:0;value=remaining>spent?remaining-spent:0;return active;}};
 using ScriptedAI=NativeAI;
-struct Creature{unsigned entry=23920,guid=10;float x=0,y=0;bool alive=true,throwing=true;NativeAI native;
+struct Creature{unsigned entry=23920,guid=10,positionReads=0;float x=0,y=0;bool alive=true,throwing=true;NativeAI native;
  bool IsAlive(){return alive;}bool IsInWorld(){return true;}unsigned GetObjectGuid(){return guid;}
- float GetPositionX(){return x;}float GetPositionY(){return y;}bool HasAura(unsigned){return throwing;}NativeAI* AI(){return &native;}};
+ float GetPositionX(){++positionReads;return x;}float GetPositionY(){++positionReads;return y;}bool HasAura(unsigned){return throwing;}NativeAI* AI(){return &native;}};
 using CreatureList=std::list<Creature*>;std::vector<Creature*> objects;
 void GetCreatureListWithEntryInGrid(CreatureList& found,Creature*,unsigned entry,float){for(auto* c:objects)if(c->entry==entry)found.push_back(c);}
 struct Instance{Creature boss;Creature* GetSingleCreatureFromStorage(unsigned,bool){return &boss;}}instance;
@@ -60,7 +60,8 @@ namespace ai::botmove{struct PathOptions{};unsigned launches=0;bool ExecutePath(
 namespace ai::janalai{
  Instance* ActiveInstance(Player* bot){return bot?&instance:nullptr;}bool Center(Player*,float& x,float& y,float& z){x=-32;y=100;z=0;return true;}
  struct ArenaBounds{float left=-56,right=-9,bottom=70,top=130;};
- ArenaBounds FirewallBounds(Player*,std::vector<Creature*> const&,float){return {};}
+ unsigned boundsQueries=0;
+ ArenaBounds FirewallBounds(Player*,std::vector<Creature*> const&,float){++boundsQueries;return {};}
  bool Inside(ArenaBounds const& b,float x,float y){return x>=b.left&&x<=b.right&&y>=b.bottom&&y<=b.top;}}
 @PRODUCTION@
 unsigned checks=0;
@@ -78,8 +79,25 @@ int main(){
  std::set<size_t> rejected;auto first=Nearest(state.points,-32,100,rejected);CHECK(first<state.points.size());
  CHECK(first==Nearest(state.points,-32,100,rejected));rejected.insert(first);CHECK(Nearest(state.points,-32,100,rejected)!=first);
  CHECK(state.points[first].safe);CHECK(Nearest(state.points,-32,100,{})==first);
+ // Stable waves do no old-source geometry or repeated firewall-grid work.
+ unsigned const reads=bomb.positionReads,boundsQueries=ai::janalai::boundsQueries,preparedPaths=map.paths;
+ auto const oldPoints=state.points;
+ for(unsigned i=0;i<50;++i){++tickNow;clockNow+=100;Update(&bot,&instance.boss,state,true);}
+ CHECK(bomb.positionReads==reads);CHECK(ai::janalai::boundsQueries==boundsQueries);CHECK(map.paths==preparedPaths);
+ Creature fresh;fresh.guid=11;fresh.x=state.points[first].x;fresh.y=state.points[first].y;objects.push_back(&fresh);
+ ++tickNow;Update(&bot,&instance.boss,state,true);CHECK(fresh.positionReads==2);CHECK(bomb.positionReads==reads);
+ CHECK(!state.points[first].safe);
+ for(size_t i=0;i<oldPoints.size();++i)CHECK(oldPoints[i].safe||!state.points[i].safe);
+ Creature wall;wall.entry=21252;wall.guid=12;objects.push_back(&wall);
+ ++tickNow;Update(&bot,&instance.boss,state,true);CHECK(ai::janalai::boundsQueries==boundsQueries+1);
+ unsigned const wallReads=wall.positionReads;
+ auto fixedMask=state.points;Begin(&bot,state);CHECK(state.firewallReady);
+ ++tickNow;Update(&bot,&instance.boss,state,true);CHECK(ai::janalai::boundsQueries==boundsQueries+1);CHECK(wall.positionReads==wallReads);
+ for(size_t i=0;i<fixedMask.size();++i)CHECK(fixedMask[i].arenaSafe||!state.points[i].safe);
+ ++tickNow;Update(&bot,&instance.boss,state,true);CHECK(ai::janalai::boundsQueries==boundsQueries+1);
  objects.clear();Map blocked;blocked.blocked=true;Player stuck{&blocked};stuck.group=&group;State unreachable;Begin(&stuck,unreachable);
  ++tickNow;clockNow+=100;Update(&stuck,&instance.boss,unreachable,true);CHECK(!unreachable.points[0].safe);
+ Begin(&stuck,unreachable);CHECK(!unreachable.points[0].safe);CHECK(unreachable.points[0].checked);
  Begin(&bot,state);CHECK(state.seen.empty());CHECK(state.members.empty());CHECK(state.points[20].safe);
  bot.x=-31;bot.y=101;PlayerbotAI ai{&bot};objects={&bomb};instance.boss.throwing=true;
  ++tickNow;clockNow+=100;CHECK(Tick(&ai));CHECK(bot.mm.holds>0);CHECK(ai::botmove::launches==0);

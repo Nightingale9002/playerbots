@@ -16,6 +16,7 @@ using uint32=std::uint32_t;using uint64=std::uint64_t;using int32=std::int32_t;
 struct ObjectGuid
 {
     uint32 value=0;
+    ObjectGuid()=default;ObjectGuid(uint32 value):value(value){}ObjectGuid(int,uint32 value):value(value){}
     explicit operator bool()const{return value!=0;}bool IsEmpty()const{return value==0;}
     bool operator==(ObjectGuid b)const{return value==b.value;}bool operator!=(ObjectGuid b)const{return value!=b.value;}
     bool operator<(ObjectGuid b)const{return value<b.value;}
@@ -25,6 +26,7 @@ struct WorldTimer{static uint32 getMSTime(){return now;}static uint32 getMSTimeD
 enum{TYPEID_UNIT=1,TYPEID_PLAYER=2,CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11,TRIGGERED_NONE=0,DIST_CALC_NONE=0,
      FORCED_MOVEMENT_RUN=0,UNIT_STAT_FOLLOW=1,UNIT_STAT_CHASE=2,INVENTORY_SLOT_BAG_0=0,EQUIPMENT_SLOT_RANGED=17,REACT_PASSIVE=0};
 constexpr int UNIT_STAT_STUNNED=4,CHAT_MSG_WHISPER=0;
+constexpr int HIGHGUID_PLAYER=0,NPC_JANALAI=23578;
 enum {CHAT_MSG_SAY=1,CHAT_MSG_YELL=2,CHAT_MSG_GUILD=3,CHAT_MSG_PARTY=4,CHAT_MSG_RAID=5,CHAT_MSG_RAID_LEADER=6,
       CHAT_MSG_RAID_WARNING=7,LANG_ADDON=99,LANG_UNIVERSAL=0};
 using Team=int;constexpr int TEAM_BOTH_ALLOWED=-1;
@@ -85,6 +87,7 @@ struct Group
 {
     GroupReference refs[2];uint32 id=1;ObjectGuid leader{9};
     GroupReference*GetFirstMember(){return &refs[0];}ObjectGuid GetLeaderGuid()const{return leader;}uint32 GetId()const{return id;}
+    bool IsLeader(ObjectGuid guid)const{return guid==leader;}
 };
 struct Map
 {
@@ -241,11 +244,28 @@ namespace ai::akilzon
 Player*assigned=nullptr;bool GauntletActive(Player*){return false;}Player*GauntletAssignedTank(Player*,Unit*){return assigned;}
 Player*GauntletTank(Player*){return nullptr;}void*GauntletConsecration(Player*){return nullptr;}bool InsideConsecration(Unit*,void*){return false;}
 }
+namespace ai::janalai
+{
+    struct Tanks{Player* main=nullptr;Player* adds=nullptr;};
+// INSERT_JANALAI_TANKS
+}
 namespace ai::encountergroup
 {
     static Unit* target=nullptr;static std::set<Player*> owners;static Player* planned=nullptr;
     bool HasAssignedOwner(Player*,Unit* mob){return mob==target;}
-    Player* PlannedOwner(Player*,uint32){return planned;}
+    std::mutex mutex;
+    struct Runtime{};struct Plan{bool valid=false;std::map<uint32,uint32> owners;};
+    bool Eligible(Player* bot){return bot&&bot->IsInWorld()&&bot->GetMap()&&bot->GetGroup()&&!bot->IsBeingTeleported();}
+    Runtime const* Current(Player*){return nullptr;}
+    Player* ResolveOwner(Player*,Runtime const&,uint32){return nullptr;}
+    bool ReadyPlan(Player* bot,Plan& plan)
+    {
+        if(!planned)return false;
+        plan.valid=true;
+        for(auto const& pair:bot->GetMap()->units)plan.owners[pair.second->GetEntry()]=planned->GetGUIDLow();
+        return true;
+    }
+// INSERT_PLANNED_OWNER
     Player* Owner(Player* bot,Unit*){return owners.count(bot)?bot:nullptr;}
     bool AllowsTarget(Player* bot,Unit* mob){return !HasAssignedOwner(bot,mob)||owners.count(bot);}
 }
@@ -414,6 +434,20 @@ int main()
     check(request(palAI)&&warAI.kickCount==1&&palAI.kickCount==1,"new ready duties supersede an old off tank order");
     reset();encountergroup::target=&mobs[0];encountergroup::planned=&war;war.alive=false;
     check(!request(palAI)&&!kicks,"unavailable ready main tank does not silently delegate to off tank");
+    for(bool reverse:{false,true})
+    {
+        reset();war.x=0;pal.x=20;encountergroup::planned=&war;
+        Event first("pull","",&requester);first.SetPullTarget(mobs[0].guid);first.SetCommandIdentity(Event::NextCommandId());Event second=first;
+        check(request(reverse?palAI:warAI,first)&&request(reverse?warAI:palAI,second),"pre-pull ready duties accept either delivery order without combat runtime");
+        check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount,"pre-pull ready duties override nearest tank before combat");
+        reset();war.cls=CLASS_DRUID;war.x=0;pal.x=20;
+        war.mapId=pal.mapId=requester.mapId=mobs[0].unitMapId=568;mobs[0].entryId=NPC_JANALAI;
+        group.leader=pal.guid;
+        Event bossPull("pull","",&requester);bossPull.SetPullTarget(mobs[0].guid);bossPull.SetCommandIdentity(Event::NextCommandId());Event copy=bossPull;
+        check(request(reverse?palAI:warAI,bossPull)&&request(reverse?warAI:palAI,copy),"Janalai pull follows encounter duties without ready check");
+        check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount,"Janalai bear opens while nearer paladin leader keeps adds duty");
+        check(janalai::AssignTanks(&pal).adds==&pal,"Janalai pull keeps the existing paladin collector assignment");
+    }
     // Every combination of zero, one and several held mobs; delivery order is independent.
     for(char const*verb:{"pull","push"})for(int ownHeld:{0,1,3})for(int peerHeld:{0,1,3})for(bool reverse:{false,true})
     {

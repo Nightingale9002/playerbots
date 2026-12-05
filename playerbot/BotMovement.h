@@ -46,7 +46,8 @@ namespace ai::botmove
     }
 
     // 朝一个点跳；jumpBackward=true 为后退跳。跳跃只做位移，不锁定朝向。
-    bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward = false);
+    bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward = false,
+        std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits = {});
     bool JumpTo(Player* bot, Unit* toward, float maxDistance = 4.0f, bool jumpBackward = false);
     // 没有目标点时原地跳（jumpBackward: 后退起跳）。
     bool JumpInPlace(Player* bot, bool jumpBackward = false);

@@ -3882,7 +3882,8 @@ bool JumpAction::CanJumpTo(const WorldPosition& src, const WorldPosition& dest, 
     return false;
 }
 
-bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPosition &dest, Unit* jumper, float jumpSpeed, bool preSetLanding, bool jumpBackward)
+bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPosition &dest, Unit* jumper, float jumpSpeed, bool preSetLanding, bool jumpBackward,
+    std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
 {
     if (src.getMapId() != dest.getMapId())
         return false;
@@ -3901,6 +3902,7 @@ bool JumpAction::JumpTowards(const ai::WorldPosition &src, const ai::WorldPositi
     sLog.outDebug("%s: JumpTowards attempt! Jump speed: %f", bot->GetName(), jumpSpeed);
     if (jumpLanding && goodLanding)
     {
+        if (admits && !admits(preSetLanding ? dest : jumpLanding,path)) return false;
         // set highest jump point to relocate
         WorldPosition highestPoint = dest;
         for (auto& point : path)
@@ -4230,10 +4232,11 @@ namespace ai
         return action.JumpTowardsTo(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward);
     }
 
-    bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward)
+    bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward,
+        std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
     {
         WorldPosition src(bot);
-        return JumpTowards(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward);
+        return JumpTowards(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward, admits);
     }
 
     bool JumpAction::JumpInPlace(bool jumpBackward)
@@ -4251,12 +4254,13 @@ namespace ai
 
     namespace botmove
     {
-        bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward)
+        bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward,
+            std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
         {
             if (!bot || !bot->GetPlayerbotAI())
                 return false;
             JumpAction action(bot->GetPlayerbotAI());
-            return action.JumpToPoint(WorldPosition(bot->GetMapId(), x, y, z), jumpBackward);
+            return action.JumpToPoint(WorldPosition(bot->GetMapId(), x, y, z), jumpBackward, admits);
         }
 
         bool JumpTo(Player* bot, Unit* toward, float maxDistance, bool jumpBackward)

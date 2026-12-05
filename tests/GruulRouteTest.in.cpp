@@ -1,3 +1,4 @@
+#include <cstring>
 #include "playerbot/GruulScatter.h"
 #include <cassert>
 #include <cstdio>
@@ -23,7 +24,8 @@ bool HazardBlocks(Player* bot,Hazard const& h,float x,float y,float z)
 {return std::hypot(x-h.x,y-h.y)<h.radius+bot->GetCombatReach();}
 }
 Point Position(Creature* u){return u->at;}Point Position(Player* u){return u->at;}
-struct State {unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4,repairCandidates=0,boss=1;bool scatter=true;std::vector<hazard::Hazard> hazards;struct{std::vector<unsigned>gruulTanks;}duties;};
+struct RouteMember {struct{struct{unsigned guid=1;}member;}role;bool navigationFailed=false;};
+struct State {std::vector<RouteMember> members{RouteMember{}};unsigned denied=0,routeLogAt=0,paths=0,repairsLeft=4,repairCandidates=0,boss=1;bool scatter=true;std::vector<hazard::Hazard> hazards;struct{std::vector<unsigned>gruulTanks;}duties;};
 struct Goal {Point point;Movement::PointsArray path;bool valid=false;unsigned spell=0;bool repair=false;};
 void TraceMemberRoute(State&,Player*,char const*,char const*,Point const* =nullptr,float=-1.0f);
 unsigned pathCount=0;void ProbeFrame(){}
@@ -40,8 +42,8 @@ void Reset(){pathCount=0;clockAt+=1000;ground=0;calculated=executable=complete=t
 int main(){Player bot;State state;Goal goal;Point p;
  Reset();complete=false;nativePath.back()={8,0,0};p={20,0,0};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-8)<.001f);Check(goal.valid);
  Reset();complete=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal));
- Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));
- Reset();calculated=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));
+ Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
+ Reset();calculated=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
  Reset();p={20,0,0};state.hazards={{16,0,0,3}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
  Reset();p={20,0,0};state.hazards={{5,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));state.hazards.clear();
  Reset();ground=10;nativePath.back()={10,0,10};p={10,0,0};Check(Route(&bot,p,state,30,goal,true));Check(std::fabs(p.z-10)<.001f);

@@ -137,9 +137,10 @@ namespace ai::tankorders
             || !InContext(requester, bot->GetGroup()->GetId(), bot->GetMapId(), bot->GetInstanceId())) return {};
         uint32 const groupId = bot->GetGroup()->GetId(), now = WorldTimer::getMSTime();
         Unit* assignedTarget = target ? bot->GetMap()->GetUnit(target) : nullptr;
-        // Ready-check duties take precedence over proximity. Resolve before the
+        // Encounter duties take precedence over proximity, including before
+        // combat has created an active group runtime. Resolve before the
         // order mutex: encounter queries may consult the order registry.
-        Player* planned = assignedTarget && encountergroup::HasAssignedOwner(bot, assignedTarget)
+        Player* planned = assignedTarget
             ? encountergroup::PlannedOwner(bot, assignedTarget->GetEntry()) : nullptr;
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(now);

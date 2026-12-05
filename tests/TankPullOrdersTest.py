@@ -56,6 +56,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     paths = {
         'orders': root / 'playerbot/TankPullOrders.h',
+        'runtime': root / 'playerbot/EncounterGroupRuntime.cpp',
+        'janalai': root / 'playerbot/JanalaiTactics.h',
         'split': root / 'playerbot/strategy/TankSplit.h',
         'dps': root / 'playerbot/strategy/DpsFsm.cpp',
         'control': root / 'playerbot/CombatControl.h',
@@ -81,6 +83,8 @@ def main():
     # Keep every production helper definition verbatim; engine includes are replaced by fixture interfaces.
     orders = re.sub(r'^\s*#(?:include|pragma)[^\n]*\n', '', sources['orders'], flags=re.MULTILINE)
     generated = generated.replace('// INSERT_ORDERS', orders)
+    generated = generated.replace('// INSERT_PLANNED_OWNER', extract(sources['runtime'], 'Player* PlannedOwner('))
+    generated = generated.replace('// INSERT_JANALAI_TANKS', extract(sources['janalai'], 'inline Tanks AssignTanks('))
     plans = '\n\n'.join(extract(sources['split'], marker) for marker in [
         'struct PullPlan', 'inline std::mutex& PullPlanMutex(', 'inline std::map<uint32, PullPlan>& PullPlans(',
         'inline PullPlan GetPullPlan(', 'inline void SetPullPlan(', 'inline Player* PullOwner(',
@@ -169,6 +173,9 @@ def main():
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:
         mutations = [
+            ('prepull_duties_ignored', 'Player* planned = assignedTarget\n',
+             'Player* planned = assignedTarget && encountergroup::HasAssignedOwner(bot, assignedTarget)\n',
+             'pre-pull ready duties override nearest tank before combat'),
             ('immune_taunt_cast', '|| combatcontrol::IsImmuneToTaunt(enemy)', '',
              'taunt immune target never enters a cast path'),
             ('console_opening_legacy',

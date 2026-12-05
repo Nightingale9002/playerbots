@@ -193,7 +193,8 @@ namespace ai
             float jumpSpeed, bool preSetLanding = false, bool jumpBackward = false)
         { return JumpTowards(src, dest, jumper, jumpSpeed, preSetLanding, jumpBackward); }
         // 朝一个点跳（前进/后退可调）；没有点时用 JumpInPlace。
-        bool JumpToPoint(const WorldPosition& dest, bool jumpBackward = false);
+        bool JumpToPoint(const WorldPosition& dest, bool jumpBackward = false,
+            std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits = {});
         // 原地跳；跳跃是位移，不锁定朝向，空中仍可 Face。
         bool JumpInPlace(bool jumpBackward = false);
         bool Execute(Event& event) override;
@@ -203,7 +204,8 @@ namespace ai
 
     private:
         bool DoJump(const WorldPosition& dest, const WorldPosition& highestPoint, float angle, float vSpeed, float hSpeed, float timeToLand, float distanceToLand, float maxHeight, bool goodLanding, bool jumpInPlace, bool jumpBackward, bool showOnly);
-        bool JumpTowards(const WorldPosition& src, const WorldPosition& dest, Unit* jumper, float jumpSpeed, bool preSetLanding = false, bool jumpBackward = false);
+        bool JumpTowards(const WorldPosition& src, const WorldPosition& dest, Unit* jumper, float jumpSpeed, bool preSetLanding = false, bool jumpBackward = false,
+            std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits = {});
         static float CalculateJumpTime(float srcZ, float destZ, float vSpeed, float hSpeed, float distance);
         static float CalculateJumpTime(float z_diff, float vSpeed, bool ascending);
 

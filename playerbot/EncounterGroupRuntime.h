@@ -32,6 +32,7 @@ namespace ai::encountergroup
     bool IsAssignedTank(Player* bot,Unit* patient);
     // The two Krosh healers keep their assigned mage at full health.
     Player* FullHealthPatient(Player* bot);
+    // Also resolves pre-pull encounter duties; callers need no active combat runtime.
     Player* PlannedOwner(Player* bot, uint32 entry);
     bool PlannedTank(Player* bot, Player* patient);
 }

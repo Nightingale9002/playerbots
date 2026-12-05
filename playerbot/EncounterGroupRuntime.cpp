@@ -4,6 +4,7 @@
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/JanalaiTactics.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/PlayerbotAI.h"
@@ -648,10 +649,16 @@ namespace ai::encountergroup
             if (Runtime const* state = Current(bot)) return ResolveOwner(bot, *state, entry);
         }
         Plan plan;
-        if(!ReadyPlan(bot,plan))return nullptr;
-        auto const owner = plan.owners.find(entry);
-        return plan.valid && owner != plan.owners.end()
-            ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, owner->second)) : nullptr;
+        if(ReadyPlan(bot,plan))
+        {
+            auto const owner = plan.owners.find(entry);
+            if(plan.valid && owner != plan.owners.end())
+                return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, owner->second));
+        }
+        // The pull command runs before ActiveInstance/engaged runtimes exist.
+        // Reuse the same main/adds assignment that the encounter uses in combat.
+        if(bot->GetMapId()==568 && entry==NPC_JANALAI)return janalai::AssignTanks(bot).main;
+        return nullptr;
     }
 
     bool PlannedTank(Player* bot, Player* patient)
