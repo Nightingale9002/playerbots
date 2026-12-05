@@ -39,6 +39,7 @@
 #include "playerbot/strategy/values/AoeValues.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/JanalaiBombGrid.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/AkilzonTactics.h"
@@ -24064,6 +24065,12 @@ namespace ai
                 return true;
             }
             return false;
+        }
+        if (janalai::bombgrid::Tick(ai))
+        {
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
         }
         if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
         // Escape is a combat decision, not ordinary formation maintenance.

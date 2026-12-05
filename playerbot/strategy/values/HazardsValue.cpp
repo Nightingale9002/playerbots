@@ -936,8 +936,13 @@ namespace ai::botmove
         if(!bot || !bot->GetPlayerbotAI() || bot->isRealPlayer()
             || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
             || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
-        auto const hazards=RouteHazards(bot);
         MovementOwner const owner=bot->GetMotionMaster()->RequestedBotMovementOwner();
+        auto hazards=RouteHazards(bot);
+        // Janalai's bomb grid admits the destination. Crossing an un-exploded
+        // bomb on the way there is allowed; all other hazard rules remain.
+        if(bot->GetMapId()==568 && owner==MovementOwner::BossMechanic)
+            hazards.erase(std::remove_if(hazards.begin(),hazards.end(),[](hazard::Hazard const& zone)
+                {return zone.spell==42630;}),hazards.end());
         bool const escape=owner==MovementOwner::Escape || owner==MovementOwner::CastAvoidance
             || owner==MovementOwner::AuraSeparation || owner==MovementOwner::MeleeEscape
             || owner==MovementOwner::TrackedCone;

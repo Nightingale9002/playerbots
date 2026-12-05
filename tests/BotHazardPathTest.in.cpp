@@ -43,7 +43,7 @@ struct Spline {
  int last()const{return int(path.size())-1;}Point getPoint(int i)const{return path[i];}
  Point FinalDestination()const{return path.back();}
 };
-enum class MovementOwner {Ordinary,Escape,CastAvoidance,AuraSeparation,MeleeEscape,TrackedCone};
+enum class MovementOwner {Ordinary,Escape,CastAvoidance,AuraSeparation,MeleeEscape,TrackedCone,BossMechanic};
 struct MotionMaster {
  MovementOwner requested=MovementOwner::Ordinary,owned=MovementOwner::Ordinary;bool allowed=true;
  struct MovementScope {MotionMaster& m;MovementOwner old;MovementScope(MotionMaster& m,MovementOwner o):m(m),old(m.requested){m.requested=o;}~MovementScope(){m.requested=old;}};
@@ -209,6 +209,16 @@ int main(){
  }
  Check(!PlanGroundRoute(bot,args),"ordinary request cannot inherit prior escape admission");
  Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
+ {
+  bot.mapId=568;hazard::Hazard bomb{0,0,0,3};bomb.spell=42630;obstacles={bomb};args.path={{-8,0,0},{8,0,0}};
+  MotionMaster::MovementScope request(bot.motion,MovementOwner::BossMechanic);
+  auto const straight=args.path;
+  Check(PlanGroundRoute(bot,args)&&args.path.size()==straight.size(),"Janalai grid route may cross un-exploded bombs");
+  obstacles[0].spell=43114;args.path={{0,0,0},{8,0,0}};
+  Check(!PlanGroundRoute(bot,args),"grid route retains non-bomb hazard checks");
+  bot.mapId=565;obstacles[0].spell=42630;
+  Check(!PlanGroundRoute(bot,args),"bomb exemption is limited to Janalai's map");
+ }
  bot.spline.finalized=false;obstacles={{0,0,0,3}};HazardPathCache cached;cached.Remember(&bot,obstacles);
  Check(cached.Unchanged(&bot,obstacles),"stable obstacle snapshot reused");
  obstacles[0].x=1;Check(!cached.Unchanged(&bot,obstacles),"moving hazard invalidates snapshot");obstacles[0].x=0;
