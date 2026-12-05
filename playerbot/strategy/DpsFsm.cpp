@@ -8113,7 +8113,8 @@ namespace ai
     // Maintain 动作表（顺序，命中即停）：
     //   1 杀戮命令（兽王）→ 2 auto_remain <= autoshot_land → 奥射/否则 Hold
     //   3 autoshot_land < auto_remain < steady_window → 多重 → 奥射 → 否则 Hold
-    //   4 auto_remain >= steady_window → 稳固 → 5 兜底 Hold
+    //   4 auto_remain >= steady_window → 多重 → 稳固 → 5 兜底 Hold
+    //   [2026-12-05] 多重同时出现在 3/4：见 4) 的注释（慢速武器进不了 step 3）。
     ai::dpsfsm::TickResult TickHunterMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8157,7 +8158,15 @@ namespace ai
             return HoldWait(m, "autoshot-window");
         }
 
-        // 4) 窗口够：稳固填充（移动中读条会被取消 ⇒ 空着走位）
+        // 4) 窗口够：多重 → 稳固填充（移动中读条会被取消 ⇒ 不读稳固）
+        //   [2026-12-05 站长口径] **多重是单体循环的一部分**（瞬发、10 秒 CD 的伤害 shot），
+        //   旧表只在"平射窗口"（step 3）里放它 ⇒ 本核心每次施法都会把平射的剩余时间
+        //   钳到 500ms（`Unit::_UpdateAutoRepeatSpell()` 的 m_AutoRepeatFirstCast），慢速武器
+        //   （兽王 2.6~3.0 + 稳固 1.5s）施法结束后 autoRemain 直接回到整段武器速度 ⇒
+        //   永远落在 steadyWindow 之上、进不了 step 3，实测单体战多重整场 0~1 发。
+        //   这里在"这一手能塞进去"的大窗口同样先多重再稳固；多重是瞬发，不占读条、不丢平射。
+        if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
+            return TickResult::Acted;
         if (!s.moving && TryCast(ai, m, s, "steady shot", s.target))
             return TickResult::Acted;
 
