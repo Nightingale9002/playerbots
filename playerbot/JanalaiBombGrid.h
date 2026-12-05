@@ -35,7 +35,29 @@ namespace ai::janalai::bombgrid
         }
         return best;
     }
-    struct Member { std::set<size_t> rejected; size_t goal = size_t(-1); uint32 spline = 0; };
+    inline float PathLength(Movement::PointsArray const& path)
+    {
+        float length = 0;
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            float const dx = path[i].x - path[i - 1].x, dy = path[i].y - path[i - 1].y, dz = path[i].z - path[i - 1].z;
+            length += std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        return length;
+    }
+    inline bool CanArrive(float length, float speed, uint32 remaining)
+    {
+        return std::isfinite(length) && length >= 0 && std::isfinite(speed) && speed > 0
+            && std::ceil(double(length) * 1000.0 / speed) < remaining;
+    }
+    struct Member
+    {
+        std::set<size_t> rejected, late;
+        size_t goal = size_t(-1);
+        uint32 spline = 0;
+        float speed = 0;
+        bool blockedLogged = false;
+    };
     struct State
     {
         std::vector<Point> points;
@@ -44,7 +66,7 @@ namespace ai::janalai::bombgrid
         uint32 tick = 0, touched = 0;
         size_t cursor = 0;
         bool active = false, throwing = false;
-        float x = 0, y = 0, z = 0, margin = 2.0f;
+        float x = 0, y = 0, z = 0, margin = 1.0f;
     };
     inline float Radius(uint32 spell)
     {
@@ -64,7 +86,7 @@ namespace ai::janalai::bombgrid
         Center(bot, state.x, state.y, state.z);
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); member && member->IsInMap(bot))
-                state.margin = std::max(state.margin, 2.0f + member->GetObjectBoundingRadius());
+                state.margin = std::max(state.margin, 1.0f + member->GetObjectBoundingRadius());
         if (state.points.empty())
         {
             constexpr float spacing = 3.0f;
@@ -158,13 +180,31 @@ namespace ai::janalai::bombgrid
         if (!ai->CanMove() || !motion.CanChangeMovement()) return true;
         if (throwing) { motion.HoldBotPosition(MovementOwner::BossMechanic); return true; }
         Member& member = state.members[bot->GetObjectGuid()];
+        float const speed = bot->GetSpeed(MOVE_RUN);
+        if (std::abs(speed - member.speed) > 0.01f)
+        {
+            for (size_t index : member.late) member.rejected.erase(index);
+            member.late.clear();
+            member.speed = speed;
+            member.blockedLogged = false;
+        }
         if (member.goal < state.points.size() && state.points[member.goal].safe)
         {
             Point const& point = state.points[member.goal];
             if (std::hypot(bot->GetPositionX() - point.x, bot->GetPositionY() - point.y) <= 0.5f)
             { motion.HoldBotPosition(MovementOwner::BossMechanic); return true; }
             if (member.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
-                && motion.OwnsBotMovement(MovementOwner::BossMechanic)) return true;
+                && motion.OwnsBotMovement(MovementOwner::BossMechanic))
+            {
+                auto const& spline = bot->movespline->_Spline();
+                Movement::PointsArray path{bot->movespline->ComputePosition()};
+                for (int32 i = bot->movespline->GetRawPathIndex() + 1; i <= spline.last(); ++i) path.push_back(spline.getPoint(i));
+                if (script->GetSpellCastForecast(42630, remaining) && CanArrive(PathLength(path), speed, remaining)) return true;
+                member.rejected.insert(member.goal);
+                member.late.insert(member.goal);
+                motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
+                member.goal = size_t(-1);
+            }
         }
         bot->InterruptNonMeleeSpells(false);
         // Reachability is individual: a failure for one player never removes a
@@ -174,17 +214,44 @@ namespace ai::janalai::bombgrid
             size_t const index = Nearest(state.points, bot->GetPositionX(), bot->GetPositionY(), member.rejected);
             if (index == state.points.size()) break;
             Point const& point = state.points[index];
+            if (std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()) <= 0.5f)
+            {
+                member.goal = index;
+                motion.HoldBotPosition(MovementOwner::BossMechanic);
+                return true;
+            }
+            // Native forecast already charges this map update and all planning
+            // time spent in it. Refresh it after navigation as well.
+            if (!script->GetSpellCastForecast(42630, remaining)
+                || !CanArrive(std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()), speed, remaining)) break;
             PathFinder finder(bot, true);
             if (!finder.calculate(point.x, point.y, point.z, false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
             { member.rejected.insert(index); continue; }
             auto const& end = finder.getPath().back();
             if (std::hypot(end.x - point.x, end.y - point.y) > 0.5f)
             { member.rejected.insert(index); continue; }
+            float const length = PathLength(finder.getPath());
+            if (!script->GetSpellCastForecast(42630, remaining) || !CanArrive(length, speed, remaining))
+            { member.rejected.insert(index); member.late.insert(index); continue; }
             if (botmove::ExecutePath(bot, finder.getPath(), {}))
-            { member.goal = index; member.spline = bot->movespline->GetId(); return true; }
+            {
+                member.goal = index;
+                member.spline = bot->movespline->GetId();
+                member.blockedLogged = false;
+                sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=move speed=%.3f length=%.3f travel_ms=%.0f remaining_ms=%u",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), speed, length, std::ceil(double(length) * 1000.0 / speed), remaining);
+                return true;
+            }
             member.rejected.insert(index);
         }
         motion.HoldBotPosition(MovementOwner::BossMechanic);
+        if (!member.blockedLogged)
+        {
+            member.blockedLogged = true;
+            script->GetSpellCastForecast(42630, remaining);
+            sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=blocked speed=%.3f remaining_ms=%u rejected=%u",
+                bot->GetInstanceId(), bot->GetGUIDLow(), speed, remaining, uint32(member.rejected.size()));
+        }
         return true;
     }
 }

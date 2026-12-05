@@ -8,10 +8,10 @@
 #include <mutex>
 #include <set>
 #include <vector>
-using uint32=std::uint32_t;using uint8=std::uint8_t;using ObjectGuid=unsigned;
+using uint32=std::uint32_t;using uint8=std::uint8_t;using int32=std::int32_t;using ObjectGuid=unsigned;
 unsigned clockNow=100,tickNow=1;
 struct WorldTimer{static unsigned getMSTime(){return clockNow;}static unsigned tickTime(){return tickNow;}static unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}};
-constexpr unsigned NPC_JANALAI=23578,MAX_EFFECT_INDEX=3;
+constexpr unsigned NPC_JANALAI=23578,MAX_EFFECT_INDEX=3,MOVE_RUN=1;
 struct SpellEntry {unsigned EffectRadiusIndex[3]{};};
 struct SpellRadiusEntry {float radius=5;};
 struct SpellStore{SpellEntry info;template<class T>T const* LookupEntry(unsigned id){info.EffectRadiusIndex[0]=id;return &info;}}sSpellTemplate;
@@ -20,21 +20,26 @@ float GetSpellRadius(SpellRadiusEntry const* entry){return entry->radius;}
 namespace G3D{struct Vector3{float x,y,z;Vector3(float x,float y,float z):x(x),y(y),z(z){}};}
 namespace Movement{using PointsArray=std::vector<G3D::Vector3>;}
 enum class MovementOwner{Native,BossMechanic};
-struct Spline{unsigned id=1;bool done=true;unsigned GetId(){return id;}bool Finalized(){return done;}};
+struct Spline{unsigned id=1;bool done=true;Movement::PointsArray path;G3D::Vector3 position{0,0,0};
+ unsigned GetId(){return id;}bool Finalized(){return done;}Spline const& _Spline(){return *this;}
+ G3D::Vector3 ComputePosition(){return position;}int GetRawPathIndex(){return 0;}
+ int last()const{return int(path.size())-1;}G3D::Vector3 getPoint(int i)const{return path[i];}};
 struct MotionMaster{Spline* spline;MovementOwner requested=MovementOwner::Native,active=MovementOwner::Native;unsigned holds=0;
  struct MovementScope{MotionMaster& mm;MovementOwner old;MovementScope(MotionMaster& mm,MovementOwner next):mm(mm),old(mm.requested){mm.requested=next;}~MovementScope(){mm.requested=old;}};
  bool CanChangeMovement(){return true;}void HoldBotPosition(MovementOwner){++holds;spline->done=true;}
  void StopOwnedBotMovement(MovementOwner who){if(who==active){active=MovementOwner::Native;spline->done=true;}}
  bool OwnsBotMovement(MovementOwner who){return who==active;}};
-struct Map{unsigned paths=0,terrain=0;bool blocked=false,failed=false;};
+struct Map{unsigned paths=0,terrain=0,queryCost=0;bool blocked=false,failed=false;float detour=0;};
 struct Group;
-struct Player{Map* map;Group* group=nullptr;unsigned guid=1,instance=123;float x=-32,y=100,z=0;Spline spline;Spline* movespline=&spline;MotionMaster mm{&spline};
+struct Player{Map* map;Group* group=nullptr;unsigned guid=1,instance=123;float x=-32,y=100,z=0,speed=7;Spline spline;Spline* movespline=&spline;MotionMaster mm{&spline};
  Group* GetGroup(){return group;}bool IsInMap(Player*){return true;}float GetObjectBoundingRadius(){return .5f;}
  Map* GetMap(){return map;}MotionMaster* GetMotionMaster(){return &mm;}unsigned GetInstanceId(){return instance;}unsigned GetObjectGuid(){return guid;}
+ unsigned GetGUIDLow(){return guid;}float GetSpeed(unsigned){return speed;}
  float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return z;}void InterruptNonMeleeSpells(bool){}};
 struct GroupReference{Player* player;GroupReference* nextRef=nullptr;Player* getSource(){return player;}GroupReference* next(){return nextRef;}};
 struct Group{GroupReference ref;GroupReference* GetFirstMember(){return &ref;}};
-struct NativeAI{bool active=true;bool GetSpellCastForecast(unsigned,unsigned& remaining){remaining=3500;return active;}};
+struct NativeAI{bool active=true,charge=false;unsigned remaining=3500,started=0;
+ bool GetSpellCastForecast(unsigned,unsigned& value){unsigned spent=charge?clockNow-started:0;value=remaining>spent?remaining-spent:0;return active;}};
 using ScriptedAI=NativeAI;
 struct Creature{unsigned entry=23920,guid=10;float x=0,y=0;bool alive=true,throwing=true;NativeAI native;
  bool IsAlive(){return alive;}bool IsInWorld(){return true;}unsigned GetObjectGuid(){return guid;}
@@ -45,11 +50,13 @@ struct Instance{Creature boss;Creature* GetSingleCreatureFromStorage(unsigned,bo
 struct PlayerbotAI{Player* bot;Player* GetBot(){return bot;}bool CanMove(){return true;}};
 struct Logger{template<class... T>void outError(char const*,T...){}}sLog;
 struct PathFinder{Player* bot;Movement::PointsArray path;PathFinder(Player* bot,bool):bot(bot){}
- bool calculate(G3D::Vector3 start,G3D::Vector3 end,bool){++bot->map->paths;path={start,end};return !bot->map->failed;}
+ bool calculate(G3D::Vector3 start,G3D::Vector3 end,bool){++bot->map->paths;clockNow+=bot->map->queryCost;path={start};
+  if(bot->map->detour>0)path.push_back({start.x,start.y+bot->map->detour,start.z});path.push_back(end);return !bot->map->failed;}
  bool calculate(float x,float y,float z,bool){return calculate({bot->x,bot->y,bot->z},{x,y,z},false);}
  bool IsPathExecutable(){return !bot->map->failed;}bool IsPathComplete(){return !bot->map->failed;}Movement::PointsArray const& getPath(){return path;}};
 namespace ai::partypos{bool TerrainOK(Map* map,float,float,float,float&){++map->terrain;return !map->blocked;}}
-namespace ai::botmove{struct PathOptions{};unsigned launches=0;bool ExecutePath(Player* bot,Movement::PointsArray const&,PathOptions){++launches;++bot->spline.id;bot->spline.done=false;bot->mm.active=MovementOwner::BossMechanic;return true;}}
+namespace ai::botmove{struct PathOptions{};unsigned launches=0;bool ExecutePath(Player* bot,Movement::PointsArray const& path,PathOptions){++launches;++bot->spline.id;
+ bot->spline.path=path;bot->spline.position={bot->x,bot->y,bot->z};bot->spline.done=false;bot->mm.active=MovementOwner::BossMechanic;return true;}}
 namespace ai::janalai{
  Instance* ActiveInstance(Player* bot){return bot?&instance:nullptr;}bool Center(Player*,float& x,float& y,float& z){x=-32;y=100;z=0;return true;}
  struct ArenaBounds{float left=-56,right=-9,bottom=70,top=130;};
@@ -74,17 +81,45 @@ int main(){
  objects.clear();Map blocked;blocked.blocked=true;Player stuck{&blocked};stuck.group=&group;State unreachable;Begin(&stuck,unreachable);
  ++tickNow;clockNow+=100;Update(&stuck,&instance.boss,unreachable,true);CHECK(!unreachable.points[0].safe);
  Begin(&bot,state);CHECK(state.seen.empty());CHECK(state.members.empty());CHECK(state.points[20].safe);
- PlayerbotAI ai{&bot};objects={&bomb};instance.boss.throwing=true;
+ bot.x=-31;bot.y=101;PlayerbotAI ai{&bot};objects={&bomb};instance.boss.throwing=true;
  ++tickNow;clockNow+=100;CHECK(Tick(&ai));CHECK(bot.mm.holds>0);CHECK(ai::botmove::launches==0);
  for(unsigned i=0;i<90;++i){++tickNow;clockNow+=100;CHECK(Tick(&ai));}
  instance.boss.throwing=false;++tickNow;clockNow+=100;CHECK(Tick(&ai));CHECK(ai::botmove::launches==1);
  CHECK(Tick(&ai));CHECK(ai::botmove::launches==1);
- Player other{&map};other.guid=2;other.group=&group;PlayerbotAI second{&other};CHECK(Tick(&second));CHECK(ai::botmove::launches==2);
+ Player other{&map};other.guid=2;other.group=&group;other.x=bot.x;other.y=bot.y;PlayerbotAI second{&other};CHECK(Tick(&second));CHECK(ai::botmove::launches==2);
  instance.boss.native.active=false;++tickNow;clockNow+=100;CHECK(!Tick(&ai));CHECK(!Tick(&second));CHECK(bot.spline.done&&other.spline.done);
  Map warmMap;Player warm{&warmMap};warm.group=&group;warm.instance=124;PlayerbotAI warmAI{&warm};objects.clear();
  for(unsigned i=0;i<90;++i){++tickNow;clockNow+=100;CHECK(!Tick(&warmAI));}
  unsigned const prepared=warmMap.paths;CHECK(prepared==336);
  instance.boss.native.active=true;instance.boss.throwing=true;++tickNow;clockNow+=100;CHECK(Tick(&warmAI));
  CHECK(warmMap.paths==prepared);
+ CHECK(CanArrive(14,7,2001));CHECK(!CanArrive(14,7,2000));
+ CHECK(!CanArrive(14,3.5f,3500));CHECK(CanArrive(14,10,2000));
+ CHECK(!CanArrive(1,0,3500));CHECK(!CanArrive(1,7,0));
+ CHECK(PathLength({{0,0,0},{0,0,3},{0,4,3}})==7);
+ CHECK(!CanArrive(PathLength({{0,0,0},{0,0,3},{0,4,3}}),3.5f,2000));
+ // Full navigation cost must be charged before launch admission.
+ Map expensive;Player late{&expensive};late.group=&group;late.instance=125;late.x=-31;late.y=101;PlayerbotAI lateAI{&late};
+ instance.boss.native.active=false;
+ for(unsigned i=0;i<90;++i){++tickNow;clockNow+=100;Tick(&lateAI);}
+ instance.boss.native.active=true;instance.boss.throwing=true;++tickNow;clockNow+=100;Tick(&lateAI);
+ instance.boss.throwing=false;instance.boss.native.charge=true;instance.boss.native.started=clockNow;
+ instance.boss.native.remaining=1000;expensive.queryCost=1000;unsigned const prior=ai::botmove::launches;
+ ++tickNow;CHECK(Tick(&lateAI));CHECK(ai::botmove::launches==prior);instance.boss.native.charge=false;
+ // A short endpoint distance cannot admit a long detouring native path.
+ Map detour;Player around{&detour};around.group=&group;around.instance=126;around.x=-31;around.y=101;PlayerbotAI aroundAI{&around};
+ instance.boss.native.active=false;
+ for(unsigned i=0;i<90;++i){++tickNow;clockNow+=100;Tick(&aroundAI);}
+ instance.boss.native.active=true;instance.boss.throwing=true;++tickNow;Tick(&aroundAI);
+ detour.detour=20;instance.boss.throwing=false;instance.boss.native.remaining=3500;
+ unsigned const beforeDetour=ai::botmove::launches;++tickNow;CHECK(Tick(&aroundAI));CHECK(ai::botmove::launches==beforeDetour);
+ // Recheck an in-flight route after slowing; clear only time rejections on speed recovery.
+ instance.boss.native.remaining=3500;bot.speed=7;++tickNow;CHECK(Tick(&ai));CHECK(!bot.spline.done);
+ bot.speed=.1f;instance.boss.native.remaining=100;++tickNow;CHECK(Tick(&ai));CHECK(bot.spline.done);
+ bot.speed=7;instance.boss.native.remaining=3500;++tickNow;CHECK(Tick(&ai));CHECK(!bot.spline.done);
+ // Actual spell radius + body + exactly one yard; equality is dangerous.
+ State margin;Begin(&bot,margin);CHECK(margin.margin==1.5f);
+ std::vector<Point> boundary{{6.5f,0,0,true,true},{6.51f,0,0,true,true}};
+ Exclude(boundary,{0,0,Radius(42630)+margin.margin});CHECK(!boundary[0].safe);CHECK(boundary[1].safe);
  std::cout<<checks<<" bomb grid checks passed\n";
 }
