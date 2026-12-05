@@ -45,6 +45,8 @@ struct Unit {
     float x = 0, y = 0, z = 0, facing = 0, reach = 0;
     bool alive = true, world = true, friendly = false, attackable = true;
     bool fear = false, stun = false, longControl = false, root = false;
+    // [2026-12-05] "打了会破控"的控制（复用生产 HasBreakableCC 的口径）：变形/冰冻/闷棍/凿击/束缚亡灵。
+    bool polymorph = false, frozen = false, sap = false, gouge = false, shackle = false;
     bool immune = false, ignoreLos = false, banished = false, executingControl = false;
     Player* owner = nullptr;
     Unit* secondary = nullptr;
@@ -52,6 +54,7 @@ struct Unit {
     std::set<int> blockedLos;
     bool IsAlive() const { return alive; }
     bool IsInWorld() const { return world; }
+    bool IsPlayer() const { return type == TYPEID_PLAYER; }
     uint32 GetMapId() const { return map; }
     uint32 GetEntry() const { return 0; }
     bool HasAura(uint32) const { return false; }
@@ -155,6 +158,16 @@ bool HasLongControl(Unit* unit) { return unit->longControl; }
 bool HasBanish(Unit* unit) { return unit && unit->banished; }
 bool ObserveLongControl(Player*, Unit* unit) { return unit && unit->executingControl; }
 } }
+// [2026-12-05] 生产 chaincc::Controlled() 复用 PossibleAttackTargetsValue::HasBreakableCC()。
+//   这里按同一份"会被伤害打破"的清单做替身：变形/冰冻/闷棍/凿击/束缚亡灵。
+namespace ai {
+struct PossibleAttackTargetsValue {
+    static bool HasBreakableCC(Unit* target, Player*) {
+        return target && (target->polymorph || target->frozen || target->sap
+            || target->gouge || target->shackle);
+    }
+};
+}
 // ACTUAL_CHAIN_CC_HEADER
 
 // These wrappers execute the real entry prefixes through their chain-CC guard.
@@ -164,8 +177,15 @@ namespace encountergroup {
 bool Active(Player*) { return false; }
 bool HasAssignedOwner(Player*,Unit*) { return false; }
 Player* Owner(Player*,Unit*) { return nullptr; }
+Player* PlannedTank(Player*,Player*) { return nullptr; }
 bool AllowsHealing(Player*,Unit*) { return true; }
 bool AllowsTarget(Player*,Unit*) { return true; }
+}
+namespace pullback { bool HoldDps(Player*, Unit*) { return false; } }
+namespace maulgaropening {
+bool Salvation(SpellEntry const*) { return false; }
+bool AllowsSpell(Player*, Unit*, SpellEntry const*, Unit*) { return true; }
+bool Reserved(Player*, Unit*, SpellEntry const*, Unit*) { return false; }
 }
 namespace zuljin { bool AllowsEagleSpell(Player*, SpellEntry const*) { return true; } }
 namespace dispelpolicy { bool AllowsCast(Player*, SpellEntry const*, Unit*) { return true; } }
@@ -174,6 +194,7 @@ bool manual = false, reserved = true, utility = true;
 Unit* authorized = nullptr;
 Player* controller = nullptr;
 Player* Controller(Unit*) { return controller; }
+bool AllowsMaulgarTarget(Player*, Unit*, Unit*) { return true; }
 bool AllowsAoePrimary(Player*, SpellEntry const*, Unit*) { return true; }
 bool AllowsUtility(Player*, SpellEntry const*, Unit*, uint8) { return utility; }
 bool IsManualOpening(Player*, Unit*, SpellEntry const*, Unit* target) { return manual && target == authorized; }
@@ -233,7 +254,7 @@ struct Fixture {
     Fixture() {
         primary.id = 1; primary.x = 20;
         relay.id = 2; relay.x = 29;
-        held.id = 3; held.x = 38; held.fear = true;
+        held.id = 3; held.x = 38; held.polymorph = true;
         spare.id = 4; spare.x = 100;
         chain.Effect[0] = SPELL_EFFECT_SCHOOL_DAMAGE;
         chain.EffectImplicitTargetA[0] = TARGET_UNIT_ENEMY;
@@ -279,21 +300,31 @@ int main() {
     {
         Fixture f;
         f.held.x = 29;
-        f.held.fear = false; f.held.longControl = true; f.held.immune = true; f.held.attackable = false;
-        check(!f.allowed(), "other immune controlled enemies remain protected");
+        f.held.immune = true; f.held.attackable = false;
+        check(!f.allowed(), "immune breakable-CC enemy is still protected");
         f.held.banished = true;
-        check(f.allowed(), "active banish does not block chain damage");
-        f.held.banished = false;
-        check(!f.allowed(), "banish ending restores protection for remaining control");
-        f.held.longControl = false;
-        check(f.allowed(), "control disappearing immediately releases chain");
-        f.held.executingControl = true;
-        check(!f.allowed(), "real control cast or recovery window blocks chain damage");
-        f.held.executingControl = false;
-        f.held.root = true;
-        check(!f.allowed(), "root alone protects collateral enemy");
+        check(!f.allowed(), "banish does not bypass breakable-CC protection");
+        f.held.banished = false; f.held.immune = false; f.held.attackable = true;
+        f.held.polymorph = false;
+        f.held.longControl = true;
+        check(f.allowed(), "long-control bookkeeping alone does not block chain");
+        f.held.longControl = false; f.held.executingControl = true;
+        check(f.allowed(), "executing control without breakable aura does not block chain");
+        f.held.executingControl = false; f.held.root = true;
+        check(!f.allowed(), "rooted collateral still protects chain");
         f.held.root = false; f.held.stun = true;
-        check(!f.allowed(), "stun alone protects collateral enemy");
+        check(f.allowed(), "stun alone does not block chain");
+        f.held.stun = false; f.held.fear = true;
+        check(f.allowed(), "fear alone does not block chain");
+        f.held.fear = false; f.held.frozen = true;
+        check(!f.allowed(), "frozen collateral protects chain");
+        f.held.frozen = false; f.held.sap = true;
+        check(!f.allowed(), "sap collateral protects chain");
+        f.held.sap = false; f.held.gouge = true;
+        check(!f.allowed(), "gouge collateral protects chain");
+        f.held.gouge = false; f.held.shackle = true;
+        check(!f.allowed(), "shackle collateral protects chain");
+        f.held.shackle = false; f.held.polymorph = true;
         f.held.friendly = true;
         check(f.allowed(), "controlled friendly does not block enemy chain");
         f.held.friendly = false; f.held.alive = false;
@@ -309,12 +340,12 @@ int main() {
         Fixture f;
         SpellEntry flurry;
         flurry.Id = 13877;
-        f.held.x = 2; f.held.banished = true;
+        f.held.x = 2; f.held.polymorph = false; f.held.stun = true;
         check(ai::chaincc::Allows(&f.caster, &flurry, &f.primary),
-            "banish does not block melee extra-target skills");
-        f.held.banished = false;
+            "stun does not block melee extra-target skills");
+        f.held.stun = false; f.held.polymorph = true;
         check(!ai::chaincc::Allows(&f.caster, &flurry, &f.primary),
-            "other nearby control still blocks melee extra-target skills");
+            "breakable control still blocks melee extra-target skills");
     }
     {
         Fixture f;
@@ -453,8 +484,8 @@ int main() {
     }
     {
         Fixture f;
-        f.primary.fear = true;
-        check(!f.allowed(), "controlled hostile primary blocks chain");
+        f.primary.polymorph = true;
+        check(!f.allowed(), "breakable-controlled hostile primary blocks chain");
         f.primary.friendly = true; f.held.x = 100;
         check(f.allowed(), "friendly primary control is not mistaken for enemy control");
         f.primary.friendly = false; f.primary.alive = false;
@@ -494,7 +525,7 @@ int main() {
         check(f.allowed(), "extra-target attack respects native LOS");
         f.caster.blockedLos.clear(); f.held.friendly = true;
         check(f.allowed(), "friendly CC does not suppress extra-target activation");
-        f.held.friendly = false; f.held.fear = false; f.held.root = true; f.held.immune = true;
+        f.held.friendly = false; f.held.polymorph = false; f.held.root = true; f.held.immune = true;
         check(!f.allowed(), "immune rooted enemy still suppresses extra-target activation");
         f.held.root = false;
         check(f.allowed(), "extra-target activation immediately resumes after control ends");
@@ -531,7 +562,7 @@ int main() {
         check(!targetadmission::Allows(&f.caster, &f.chain, &f.primary, 7, true),
               "manual target retains preceding utility admission");
         targetadmission::manual = false; targetadmission::utility = true;
-        f.held.fear = false;
+        f.held.polymorph = false; f.held.root = false;
         check(bossburst::AllowCast(&f.caster, &f.chain, nullptr, &f.primary),
               "safe automatic cast passes actual admission prefix");
         check(targetadmission::Allows(&f.caster, &f.chain, &f.primary, 7, true),
@@ -540,7 +571,7 @@ int main() {
     {
         for (uint32 id : {13877u, 33735u, 12328u, 18765u, 35429u}) {
             Fixture f;
-            f.chain = SpellEntry{}; f.chain.Id = id; f.held.x = 4; f.held.fear = false;
+            f.chain = SpellEntry{}; f.chain.Id = id; f.held.x = 4; f.held.polymorph = false;
             bool const blade = id == 13877 || id == 33735;
             auto proc = [&]() { return blade ? f.caster.HastePrefix(&f.chain, &f.primary)
                                              : f.caster.DummyPrefix(&f.chain, &f.primary); };
@@ -551,15 +582,15 @@ int main() {
                   "active buff native proc selects extra target before CC: " + std::to_string(id));
             check(GateAudit::calls == 1 && GateAudit::exact,
                   "native proc invokes provider with original buff and victim: " + std::to_string(id));
-            f.held.fear = true; GateAudit::calls = 0; f.caster.selectionCalls = 0;
+            f.held.polymorph = true; GateAudit::calls = 0; f.caster.selectionCalls = 0;
             check(proc() == SPELL_AURA_PROC_FAILED && f.caster.selectionCalls == 0,
                   "CC appearing during active buff vetoes before native random selection: " + std::to_string(id));
             check(GateAudit::calls == 1 && GateAudit::exact,
                   "unsafe active proc actually calls wholecast admission: " + std::to_string(id));
-            f.held.fear = false;
+            f.held.polymorph = false;
             check(proc() == SPELL_AURA_PROC_OK && f.caster.selectionCalls == 1,
                   "active buff native proc resumes as soon as CC expires: " + std::to_string(id));
-            f.held.fear = true; Spell::BotTargetGateProvider() = nullptr;
+            f.held.polymorph = true; Spell::BotTargetGateProvider() = nullptr;
             check(proc() == SPELL_AURA_PROC_OK && f.caster.selectionCalls == 2,
                   "unregistered bot provider preserves native proc: " + std::to_string(id));
         }

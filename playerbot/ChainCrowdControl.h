@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/PartyControl.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Spells/SpellMgr.h"
 #include "Spells/SpellTargets.h"
 #include "Grids/GridNotifiers.h"
@@ -11,12 +12,22 @@
 #include <vector>
 
 namespace ai { namespace chaincc {
+    // [2026-12-05 站长口径] 链式/群体伤害**只给"打了会破控"的目标让路**：
+    //   变形、冰冻、定身、闷棍、凿击、束缚亡灵 —— 这些会被伤害解除；
+    //   昏迷、恐惧这类伤害**不会**解除的控制不再拦。
+    //   旧实现用 `IsCrowdControlled()`（含 UNIT_FLAG_STUNNED）+ partycontrol 的长控记账，
+    //   把昏迷也算成"保护"，导致多重射击这种链式技能在昏迷目标上整场放不出来
+    //   （2026-12-05 假人实测：`AllowCast → chaincc::Allows` 拦下全部多重，假人带 STUNNED 标记）。
+    //   判定口径直接复用 `PossibleAttackTargetsValue::HasBreakableCC()`（同一条"伤害会打破"的清单），
+    //   再补上定身（根须类，伤害有几率打破）——这是本次唯一保留的旧保护项。
     inline bool Controlled(Unit* unit, Unit* caster)
     {
-        bool const executing = bool(partycontrol::ObserveLongControl(caster->GetSpellModOwner(), unit));
-        return !partycontrol::HasBanish(unit)
-            && (unit->IsCrowdControlled() || partycontrol::HasLongControl(unit)
-                || unit->HasAuraType(SPELL_AURA_MOD_ROOT) || executing);
+        if (!unit || !caster) return false;
+        Unit* owner = caster->GetSpellModOwner();
+        Player* player = owner && owner->GetTypeId() == TYPEID_PLAYER
+            ? static_cast<Player*>(owner) : nullptr;
+        if (player && PossibleAttackTargetsValue::HasBreakableCC(unit, player)) return true;
+        return unit->HasAuraType(SPELL_AURA_MOD_ROOT);
     }
 
     inline bool MeleeExtraTargets(uint32 spellId)
