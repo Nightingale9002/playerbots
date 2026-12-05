@@ -91,7 +91,7 @@ namespace ai::spread {
 }
 namespace ai::dpsfsm {unsigned TankThreatSequence(Player*){return env::sequence;}}
 namespace ai::combatmovement {
-    struct RouteState {tankcarry::State bossCarry;bool bossCarryWasMoving=false;Unit::Guid bossCarryTarget;unsigned bossCarryUntil=0;};
+    struct RouteState {tankcarry::State bossCarry;bool bossCarryWasMoving=false;Unit::Guid bossCarryTarget;ai::spread::Point bossCarryCenter;unsigned bossCarryUntil=0;};
     RouteState state;RouteState& StateOf(Player*){return state;}
 }
 namespace ai::tankcarry {

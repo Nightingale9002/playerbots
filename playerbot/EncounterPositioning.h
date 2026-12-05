@@ -129,6 +129,7 @@ namespace ai
             auto& routeState = ai::combatmovement::StateOf(bot);
             auto& carry = routeState.bossCarry;
             routeState.bossCarryTarget = boss->GetObjectGuid();
+            routeState.bossCarryCenter = profile.center;
             routeState.bossCarryUntil = goal.phase == BossPullPhase::Seat ? 0 : now + 2000;
             if (goal.phase == BossPullPhase::Wait)
             {
@@ -242,7 +243,7 @@ namespace ai
         {
             Unit* boss = nullptr;
             ai::spread::Point center, seat;
-            float tolerance = 0.5f;
+            float tolerance = ai::spread::BossCarryTolerance;
             bool requireThreatLead = true, steerHazards = false;
         };
 
@@ -2121,7 +2122,7 @@ namespace ai
             out.boss = fight.boss;
             out.center = {x, y, z};
             out.seat = {seat.x, seat.y, seat.z};
-            out.tolerance = 0.5f;
+            out.tolerance = ai::spread::BossCarryTolerance;
             return true;
         }
 

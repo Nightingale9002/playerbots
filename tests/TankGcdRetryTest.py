@@ -52,16 +52,19 @@ def main():
     source_path = module / 'playerbot/strategy/DpsFsm.cpp'
     raw = source_path.read_bytes()
     source = raw.decode('utf-8-sig').replace('\r\n', '\n')
-    markers = ['    bool NoGcd(', '    bool Ready(', '    bool CastChecked(', '    bool TryCast(']
+    markers = ['    bool Ready(', '    bool CastChecked(', '    bool TryCast(']
     production = '\n\n'.join(block(source, marker) for marker in markers)
     fixture = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_PRODUCTION', production)
     assert generated != fixture and '// INSERT_PRODUCTION' not in generated
-    # Only the new cache exclusions are removed. Each control retains a complete
-    # compiling production CastChecked body and follows the same timeline tests.
+    # Each control removes one admission/cache decision from the complete body.
     controls = [
-        ('old_gcd_cache', ' || waitingGcd', '',
-         'GCD retry admits filler at 1.55 without integer-second wait'),
+        ('old_gcd_preflight', 's.bot->HasGCD(info) || ', '',
+         'active GCD skips native preflight'),
+        ('old_cooldown_bypass', 'if (!Ready(s.bot, id))', 'if (!id || !s.bot->HasSpell(id))',
+         'real spell cooldown blocks before transient handling'),
+        ('old_strategy_retry', 'if (!ai::targetadmission::Allows(s.bot, info, tgt, EFFECT_MASK_ALL, true)) return false;', '',
+         'strategy rejection skips preflight and native emission'),
         ('old_revenge_cache', ' || waitingRevenge', '',
          'revenge retries immediately when native reactive state appears'),
     ]
@@ -70,7 +73,7 @@ def main():
         assert production.count(before) == 1, (name, production.count(before))
         variants.append((name, generated.replace(before, after, 1), failure))
     report = {
-        'scope': 'Complete production NoGcd, Ready, CastChecked, TryCast; deterministic time and native interface doubles.',
+        'scope': 'Complete production Ready, CastChecked, TryCast; deterministic time, strategy and native interface doubles.',
         'source': {'path': str(source_path), 'sha256': hashlib.sha256(raw).hexdigest()},
         'functions': {marker: hashlib.sha256(block(source, marker).encode()).hexdigest() for marker in markers},
         'limitations': [
@@ -98,14 +101,12 @@ def main():
         report['runs'][name] = {'compile_exit': build.returncode, 'exit': run.returncode, 'output': log}
         if expected_failure:
             assert run.returncode != 0 and 'FAIL ' + expected_failure in log, (name, log)
-            if name == 'old_gcd_cache':
-                assert 'old-cache next admission at 102050 ms' in log, log
             print('PASS negative control ' + name + ': compiled and detected original delay')
         else:
             print(log, end='')
             assert run.returncode == 0, log
     (output / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
-    print('PASS complete production helper, ASan/UBSan, two compiling negative controls')
+    print('PASS complete production helper, ASan/UBSan, four compiling negative controls')
 
 
 if __name__ == '__main__':

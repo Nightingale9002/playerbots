@@ -58,6 +58,7 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
 #include "playerbot/SpellTargetAdmission.h"
+#include "playerbot/CombatControl.h"
 #include "playerbot/PartySupply.h"
 #include "playerbot/HealCastEstimate.h"
 #include "playerbot/PaladinBossRecoveryPolicy.h"
@@ -1265,23 +1266,6 @@ namespace
         return cur;
     }
 
-    // [2026-10-29 站长口径] **有些技能不吃 GCD**（下一个平砍附带 / 无 GCD 的爆发技），
-    //   不能因为"公共冷却没转完"就把它们跳过。命中这些名字时绕过 GCD 检查。
-    bool NoGcd(char const* name)
-    {
-        static char const* kNOCD[] = {
-            "heroic strike", "cleave", "maul", "swipe", "thunder clap",       // 下一次平砍附带
-            "auto shot",                                                       // 自动射击
-            "cold blood", "presence of mind", "arcane power", "icy veins",     // 法师/盗贼爆发
-            "tiger's fury", "berserk", "kill command", "shamanistic rage",     // 德/猎/萨爆发
-            "bloodlust", "heroism", "use trinket",
-        };
-        for (char const* k : kNOCD)
-            if (strcmp(name, k) == 0)
-                return true;
-        return false;
-    }
-
     // 自身 buff 的**剩余时间**（毫秒）：圣印 / 切割 / 节能施法这类都靠它做状态
     int AuraRemain(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name)
     {
@@ -1297,7 +1281,7 @@ namespace
 
     bool Ready(Player* bot, uint32 id)
     {
-        // IsSpellReady 同时覆盖：技能自身冷�?/ 分类冷却 / 公共冷却 / 沉默封锁
+        // Native spell/category cooldown and lockout; HasGCD is checked separately.
         return id && bot->HasSpell(id) && bot->IsSpellReady(id);
     }
 
@@ -3295,9 +3279,8 @@ namespace
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
-        if (partycontrol::Effects(spell) && target
-            && !ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
-            return traceResult(SPELL_FAILED_NOT_READY, "control-target-admission");
+        if (!ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
+            return traceResult(SPELL_FAILED_NOT_READY, "target-admission");
         if (!ai::spelladmission::CanAffect(bot, spell, target)
             || !dpsfsm::CanStartDamageArea(bot, spell, target))
             return traceResult(SPELL_FAILED_IMMUNE, "effect-or-area-admission");
@@ -3344,12 +3327,7 @@ namespace
         uint32 const id = knownSpell ? knownSpell : SpellId(ai, s.bot, m, name);
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
-        if (NoGcd(name))
-        {
-            if (!id || !s.bot->HasSpell(id))      // 不吃 GCD，但仍必须会这个技能
-                return false;
-        }
-        else if (!Ready(s.bot, id))
+        if (!Ready(s.bot, id))
             return false;
 
         time_t const now = time(nullptr);
@@ -3360,8 +3338,9 @@ namespace
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-        if (!info || !TankMovingSpellAllowed(s.bot, info)
+        if (!info || s.bot->HasGCD(info) || !TankMovingSpellAllowed(s.bot, info)
             || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
+        if (!ai::targetadmission::Allows(s.bot, info, tgt, EFFECT_MASK_ALL, true)) return false;
         bool channelPrepared = false;
         if (!PrepareHealingChannel(ai, m, s, id, channelPrepared)) return channelPrepared;
         if (s.bot->getClass() == CLASS_MAGE
@@ -16334,7 +16313,7 @@ namespace ai
         for (std::string const& name : spells->second)
         {
             uint32 const id = SpellId(ai,s.bot,m,name.c_str(),false);
-            // Explicit readiness is mandatory even for NoGcd() candidates.
+            // Every candidate must pass native spell and category cooldowns.
             if (!Ready(s.bot,id) || TargetAuraRemain(ai,s.bot,m,name.c_str(),s.bot) > 0) continue;
             if (TryCastSelf(ai,m,s,name.c_str()))
             {
@@ -17286,7 +17265,7 @@ namespace ai
     {
         if (!m || !enemy || !enemy->IsAlive())
             return false;
-        if (kaelthas::PhoenixBoss(enemy)) return false;
+        if (kaelthas::PhoenixBoss(enemy) || combatcontrol::IsImmuneToTaunt(enemy)) return false;
 
         // ① 站长口径：直接对敌人放
         if (PalCastOnEnemyRaw(ai, m, s, "righteous defense", enemy))
@@ -17517,7 +17496,8 @@ namespace ai
                 ? enemy->GetCombatReach() : 0.0f);
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->CanHaveThreatList()
                 || !bot->CanAttack(enemy) || bot->GetDistance(enemy, true, DIST_CALC_NONE) > effectiveRadius * effectiveRadius
-                || !bot->IsWithinLOSInMap(enemy, true) || enemy->IsImmuneToSpell(spell, false, tauntEffects, bot))
+                || !bot->IsWithinLOSInMap(enemy, true) || enemy->IsImmuneToSpell(spell, false, tauntEffects, bot)
+                || combatcontrol::IsImmuneToTaunt(enemy))
                 continue;
             if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()
                 || !partypos::EngagedByParty(bot, enemy) || ai::kargath::DeferRearPickup(bot, enemy))
@@ -18569,7 +18549,8 @@ namespace ai
 
     static bool TryHandoffTaunt(PlayerbotAI* ai, BotMem* m, Snapshot& s, TankKind kind, Unit* enemy)
     {
-        if (!enemy || !enemy->GetVictim() || ai->SkillIssuedThisTick()) return false;
+        if (!enemy || !enemy->GetVictim() || ai->SkillIssuedThisTick()
+            || combatcontrol::IsImmuneToTaunt(enemy)) return false;
         if (kind != TankKind::PaladinProt)
             return TryCast(ai, m, s, kind == TankKind::WarriorProt ? "taunt" : "growl", enemy);
         // Righteous Defense targets the friendly tank. It needs no facing
@@ -19084,7 +19065,8 @@ namespace ai
         // The same admission also rejects an off-duty tank's ordinary taunt.
         if (!needPrep && !survivalNeeded)
             if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss && boss->GetVictim()
-                && boss->GetVictim() != bot && !ai::nalorakk::DeferPickup(bot, boss))
+                && boss->GetVictim() != bot && !ai::nalorakk::DeferPickup(bot, boss)
+                && !combatcontrol::IsImmuneToTaunt(boss))
             {
                 bool const cast = kind == TankKind::PaladinProt ? PalTaunt(ai, m, s, boss, nullptr)
                     : CastFirst(ai, m, s, { kind == TankKind::WarriorProt ? "taunt" : "growl" }, boss);
@@ -19219,7 +19201,7 @@ namespace ai
                 if (kind == TankKind::WarriorProt && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE
                     && TryCastSelf(ai,m,s,"defensive stance")) { acted=true; break; }
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
-                if (!kaelthas::PhoenixBoss(pick)
+                if (!kaelthas::PhoenixBoss(pick) && !combatcontrol::IsImmuneToTaunt(pick)
                     && pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
                     // [2026-11-01 站长口径] 防骑没有 taunt/growl：走 `PalTaunt()` 的三档（rd 优先）
@@ -19305,7 +19287,7 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
-                if (lostDist <= float(TP(m, "tank_taunt_range", 28.0))
+                if (!combatcontrol::IsImmuneToTaunt(lost) && lostDist <= float(TP(m, "tank_taunt_range", 28.0))
                     && CastFirst(ai, m, s, { tauntName }, lost))
                 {
                     ++m->tankTaunts;

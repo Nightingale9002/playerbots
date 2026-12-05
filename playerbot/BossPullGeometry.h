@@ -3,6 +3,16 @@
 #include "SpreadGeometry.h"
 
 namespace ai { namespace spread {
+    inline constexpr float BossCarryTolerance = 2.0f;
+    inline constexpr float BossDamageTolerance = 5.0f;
+    static_assert(BossDamageTolerance > BossCarryTolerance,
+        "Damage must resume before the tank finishes positioning the boss");
+
+    inline bool BossDamagePending(Point boss, Point center)
+    {
+        return Distance(boss, center) > BossDamageTolerance;
+    }
+
     enum class BossPullPhase { Wait, Guide, Settle, Seat };
     struct BossPullGoal
     {

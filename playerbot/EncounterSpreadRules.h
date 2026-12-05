@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/BossPullGeometry.h"
 #include "playerbot/EncounterGroups.h"
 #include "playerbot/PullHere.h"
 #include "Database/DatabaseEnv.h"
@@ -17,7 +18,7 @@ namespace ai { namespace spread {
         Point center;
         bool centerSet=false;
         uint32 mainTank=0; // live melee tank or the current fixed-formation driver
-        float tankBearing=0, bossTolerance=2;
+        float tankBearing=0, bossTolerance=BossCarryTolerance;
         float dpsBossRangeMax=0, healerMemberRangeMax=0;
         bool local=false, pairLos=false;
         float preferredRadius=20, replanDistance=3, sampleStep=2;

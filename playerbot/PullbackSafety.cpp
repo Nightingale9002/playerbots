@@ -257,7 +257,9 @@ namespace ai { namespace pullback
             auto const& state = ai::combatmovement::StateOf(tank);
             if (state.bossCarryUntil && int32(now - state.bossCarryUntil) < 0 && tank->IsInCombat())
                 if (Unit* boss = tank->GetMap()->GetUnit(state.bossCarryTarget);
-                    boss && boss->IsAlive() && boss->IsInCombat()) return true;
+                    boss && boss->IsAlive() && boss->IsInCombat()
+                    && ai::spread::BossDamagePending(
+                        {boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()}, state.bossCarryCenter)) return true;
             if (state.manualPullbackSet && state.manualPullbackUntil
                 && tank->GetMapId() == state.manualPullbackMap
                 && tank->GetInstanceId() == state.manualPullbackInstance

@@ -6,6 +6,7 @@
 #include <ctime>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 using uint32 = uint32_t;
@@ -25,6 +26,8 @@ struct SpellEntry {
 };
 std::map<uint32, SpellEntry> spells;
 std::map<std::string, uint32> ids;
+std::set<uint32> strategyDenied;
+constexpr unsigned EFFECT_MASK_ALL=7;
 uint32 nowMs=100050;
 time_t deterministicTime(time_t* result) {
     time_t value=nowMs/1000;
@@ -120,6 +123,8 @@ SpellCastResult FsmCast(Player* bot,char const*,Unit*,uint32 id,uint32){
     return forcedEmission;
 }
 namespace ai {
+namespace targetadmission {bool Allows(Player*,SpellEntry const* spell,Unit*,unsigned,bool){return !strategyDenied.count(spell->Id);}}
+namespace partycontrol {bool IsLongControl(SpellEntry const*){return false;}}
 namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player*,Unit*){}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}
@@ -133,7 +138,7 @@ void check(bool ok,char const* message){++checks;if(!ok){++failures;std::cerr<<"
 struct Fixture {
     Player bot; Unit target; PlayerbotAI ai{&bot}; BotMem mem; Snapshot snap{&bot,&target};
     Fixture(){nowMs=100050;spells.clear();ids.clear();events.clear();
-        forcedPreflight=forcedEmission=SPELL_CAST_OK;}
+        forcedPreflight=forcedEmission=SPELL_CAST_OK;strategyDenied.clear();}
     uint32 learn(char const* name,uint32 id,uint32 first=0){
         ids[name]=id;spells[id]={id,first?first:id};return id;
     }
@@ -145,6 +150,7 @@ void gcdTimeline(){
     check(f.cast("devastate",100050),"first filler admitted at .05");
     for(uint32 at=100150;at<=101450;at+=100)
         check(!f.cast("devastate",at),"native GCD keeps filler unavailable");
+    check(f.count("preflight")==1,"active GCD skips native preflight");
     check(f.mem.failUntil.empty(),"ordinary GCD never leaves failure cache");
     bool const admitted=f.cast("devastate",101550);
     check(admitted,"GCD retry admits filler at 1.55 without integer-second wait");
@@ -169,7 +175,16 @@ void revengeTimeline(){
     }
 }
 void nativeBoundaries(){
-    for(char const* name:{"shield slam","revenge","devastate","sunder armor"}) {
+    {
+        Fixture f;uint32 const id=f.learn("growl",6795);f.learn("mangle (bear)",33987);
+        strategyDenied.insert(id);
+        for(uint32 at:{100150u,100250u,100350u})
+            check(!f.cast("growl",at)&&f.count("preflight")==0&&f.count("emission")==0,
+                  "strategy rejection skips preflight and native emission");
+        check(!f.bot.issued&&f.mem.failUntil.empty(),"strategy rejection consumes no skill budget or failure cache");
+        check(f.cast("mangle (bear)",100350),"strategy-rejected candidate allows a different threat skill immediately");
+    }
+    for(char const* name:{"shield slam","revenge","devastate","sunder armor","maul","growl","taunt","arcane power"}) {
         Fixture f;uint32 const id=f.learn(name,9000);spells[id].first=std::strcmp(name,"revenge")==0?6572:9000;
         f.bot.cooldownUntil[id]=100550;
         check(!f.cast(name,100150)&&f.count("preflight")==0&&f.mem.failUntil.empty(),"real spell cooldown blocks before transient handling");
@@ -186,7 +201,7 @@ void nativeBoundaries(){
     }
     {
         Fixture f;f.learn("thunder clap",25264);f.bot.gcdUntil=101550;
-        check(!f.cast("thunder clap",100150)&&f.count("emission")==0,"NoGcd name list cannot bypass native GCD");
+        check(!f.cast("thunder clap",100150)&&f.count("preflight")==0,"spell metadata skips thunder clap during native GCD");
         check(f.mem.failUntil.empty(),"whitelisted name GCD rejection remains transient");
     }
     {

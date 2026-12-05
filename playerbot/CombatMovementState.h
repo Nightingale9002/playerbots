@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/BotHazardPath.h"
+#include "playerbot/BossPullGeometry.h"
 
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/playerbot.h"
@@ -23,6 +24,7 @@ namespace ai::combatmovement
         ai::tankcarry::State combatPushCarry, bossCarry;
         bool bossCarryWasMoving = false;
         ObjectGuid bossCarryTarget;
+        ai::spread::Point bossCarryCenter;
         uint32 bossCarryUntil = 0;
         bool manualPullbackSet = false;
         uint32 manualPullbackMap = 0, manualPullbackInstance = 0;

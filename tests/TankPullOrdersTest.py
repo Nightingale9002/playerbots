@@ -49,6 +49,7 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--source-root', type=Path, help='Optional candidate source overlay; missing files use repository sources.')
     parser.add_argument('--skip-negative-controls', action='store_true')
+    parser.add_argument('--taunt-only', action='store_true', help='Run production and only the immunity negative control.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-pull-orders-'))
@@ -57,6 +58,7 @@ def main():
         'orders': root / 'playerbot/TankPullOrders.h',
         'split': root / 'playerbot/strategy/TankSplit.h',
         'dps': root / 'playerbot/strategy/DpsFsm.cpp',
+        'control': root / 'playerbot/CombatControl.h',
         'actions': root / 'playerbot/strategy/actions/PullActions.cpp',
         'position': root / 'playerbot/strategy/actions/PositionAction.cpp',
         'movement': root / 'playerbot/strategy/actions/MovementActions.cpp',
@@ -95,7 +97,10 @@ def main():
     generated = generated.replace('// INSERT_SYNC_RETURN', extract(sources['position'], 'void ai::SyncAssignedPullback('))
     generated = generated.replace('// INSERT_REACH_USEFUL', extract(actions, 'bool ReachPullAction::isUseful('))
     generated = generated.replace('// INSERT_START', extract(actions, 'bool PullStartAction::Execute('))
+    generated = generated.replace('// INSERT_TAUNT_IMMUNITY', extract(sources['control'], 'inline bool IsImmuneToTaunt('))
     generated = generated.replace('// INSERT_TAUNT', extract(sources['dps'], 'static bool TryHandoffTaunt('))
+    pal_taunt = extract(sources['dps'], 'bool PalTaunt(')
+    assert pal_taunt.index('combatcontrol::IsImmuneToTaunt(enemy)') < pal_taunt.index('PalCastOnEnemyRaw(')
     queued_branches = '\n'.join(extract(sources['ai_source'], marker) for marker in [
         'else if (command == "pullback"', 'else if (command == "pull" ||'])
     generated = generated.replace('// INSERT_QUEUE_PROCESS', '''void PlayerbotAI::ProcessQueued(ChatCommandHolder holder)
@@ -164,6 +169,8 @@ def main():
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:
         mutations = [
+            ('immune_taunt_cast', '|| combatcontrol::IsImmuneToTaunt(enemy)', '',
+             'taunt immune target never enters a cast path'),
             ('console_opening_legacy',
              'ai->HandleCommand(CHAT_MSG_WHISPER, sPlayerbotAIConfig.commandPrefix + param, *master);',
              'helper.ParseChatCommand(param, master);',
@@ -188,6 +195,7 @@ def main():
              'actual chat queue and Event preserve target snapshot and deduplicate broadcast'),
         ]
         for name, before, after, expected in mutations:
+            if args.taunt_only and name != 'immune_taunt_cast': continue
             if generated.count(before) != 1:
                 raise RuntimeError('Negative control requires one production anchor: ' + name)
             variants.append((name, generated.replace(before, after, 1), expected))

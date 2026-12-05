@@ -169,7 +169,8 @@ struct SpellEntry{};
 // This fixture exercises threat/buff spells, which have no crowd-control effects.
 constexpr unsigned EFFECT_MASK_ALL=7;
 namespace ai::partycontrol {unsigned Effects(SpellEntry const*){return 0;}}
-namespace ai::targetadmission {bool Allows(Player*,SpellEntry const*,Unit*,unsigned,bool){return true;}}
+static bool strategyAllowed=true;static unsigned nativeCastCalls=0;
+namespace ai::targetadmission {bool Allows(Player*,SpellEntry const*,Unit*,unsigned,bool){return strategyAllowed;}}
 struct Spell {Spell(Player*,SpellEntry const*,bool){}};
 struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 static SpellEntry spell;
@@ -179,7 +180,7 @@ struct Facade{SpellEntry const*LookupSpellInfo(uint32){return &spell;}}sServerFa
 bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEntry const*,Player*,Spell* =nullptr){return spellCastTime;}
 bool IsChanneledSpell(SpellEntry const*){return spellChanneled;}bool IsNextMeleeSwingSpell(SpellEntry const*){return spellNextMelee;}
 namespace ai::spelladmission{bool CanAffect(Player*,SpellEntry const*,Unit*){return spellAffects;}}
-namespace ai::bottrace{SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){return castResult;}}
+namespace ai::bottrace{SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){++nativeCastCalls;return castResult;}}
 namespace ai::targetadmission{bool IsManualOpening(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace ai::interrupts{bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return true;}}
 namespace ai::nalorakk{bool AllowsPainSuppression(Player*,Unit*){return true;}}
@@ -226,6 +227,7 @@ static int checks=0,failures=0;
 void check(bool yes,char const*label){++checks;if(!yes){++failures;std::cout<<"FAIL "<<label<<"\n";}}
 void reset()
 {
+    strategyAllowed=true;nativeCastCalls=0;
     world=Map();other=Map();other.instance=2;group=Group();bot=Player();requester=Player();friendPlayer=Player();target=Unit();old=Unit();
     bot.movespline=&bot.spline;requester.movespline=&requester.spline;friendPlayer.movespline=&friendPlayer.spline;
     bot.guid={1};requester.guid={2};friendPlayer.guid={3};target.guid={4};old.guid={5};
@@ -388,6 +390,9 @@ int main()
     reset();start();tick();++bot.spline.id;bot.motion.owned=MovementOwner::ManualPull;PullStrategy sameOwner;sameOwner.ai=&botAi;sameOwner.ClearManualPull();
     check(!active()&&bot.motion.stopped==1&&bot.motion.owned==MovementOwner::Native,
         "manual command cleanup releases the current manual movement lease");
+    reset();strategyAllowed=false;
+    check(ai::dpsfsm::FsmCast(&bot,"rejected",&old,100,0)==SPELL_FAILED_NOT_READY
+        && nativeCastCalls==0 && !ai::dpsfsm::TankThreatSequence(&bot),"strategy refusal prevents native spell attempts");
     reset();spellPositive=true;ai::dpsfsm::FsmCast(&bot,"buff",&bot,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"positive spell cannot pay threat beat");
     reset();castResult=SPELL_FAILED_OTHER;ai::dpsfsm::FsmCast(&bot,"failed",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"failed spell cannot pay threat beat");
     reset();spellCastTime=1000;ai::dpsfsm::FsmCast(&bot,"cast-time",&old,100,0);check(!ai::dpsfsm::TankThreatSequence(&bot),"cast-time start cannot pay threat beat");

@@ -34,10 +34,12 @@ enum class PlayerbotSecurityLevel{PLAYERBOT_SECURITY_ALLOW_ALL};
 class Player;class PlayerbotAI;class ChatCommandHolder;struct Group;struct Map;struct PlayerbotMgr;
 namespace ai{class Event;}using ai::Event;
 struct WorldPacket{template<class T>WorldPacket&operator<<(T const&){return *this;}};
+struct SpellEntry;
 struct Unit
 {
     ObjectGuid guid;Map*map=nullptr;Unit*victim=nullptr;bool alive=true,world=true,los=true,combat=false;float x=0,y=0,z=0,lead=1000;
-    uint32 entryId=0,unitMapId=1;
+    uint32 entryId=0,unitMapId=1;bool tauntImmune=false;
+    bool IsImmuneToSpellEffect(SpellEntry const*,int,bool){return tauntImmune;}
     uint32 GetEntry()const{return entryId;}uint32 GetMapId()const{return unitMapId;}
     virtual ~Unit()=default;bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}
     bool IsInMap(Unit const*u)const{return u&&map&&map==u->map;}bool IsWithinLOSInMap(Unit const*,bool)const{return los;}
@@ -93,6 +95,11 @@ struct Map
 };
 namespace ObjectAccessor{static std::map<ObjectGuid,Player*>players;Player*FindPlayer(ObjectGuid guid){auto it=players.find(guid);return it==players.end()?nullptr:it->second;}}
 struct SpellEntry{};static SpellEntry entry;
+constexpr int EFFECT_INDEX_0=0;
+struct SpellTemplate {template<class T>T const* LookupEntry(unsigned id){return id==355?&entry:nullptr;}}sSpellTemplate;
+namespace ai::combatcontrol {
+// INSERT_TAUNT_IMMUNITY
+}
 struct Facade{SpellEntry const*LookupSpellInfo(uint32 id){return id?&entry:nullptr;}float GetDistance2d(Unit*a,Unit*b){return a->GetDistance(b);}}sServerFacade;
 enum SpellCastResult{SPELL_CAST_OK,SPELL_FAILED_IMMUNE};
 static bool ready=true,canCast=true,castAccepted=true,issued=false,partyCombat=true,pushAccepted=true;
@@ -509,6 +516,11 @@ int main()
     reset();request(warAI);mobs[0].x=29;ReachPullAction reach(&warAI);check(reach.isUseful(),"ranged reach above shortened maximum remains useful");
     mobs[0].x=28;check(!reach.isUseful(),"ranged exact shortened maximum keeps position");mobs[0].x=4;check(reach.isUseful(),"ranged below minimum still repositions");
     reset();held(mobs[0],war);dpsfsm::Snapshot snapshot{&pal};dpsfsm::BotMem memory;castAccepted=false;
+    mobs[0].tauntImmune=true;
+    for(auto kind:{dpsfsm::TankKind::WarriorProt,dpsfsm::TankKind::Bear,dpsfsm::TankKind::PaladinProt})
+        check(!dpsfsm::TryHandoffTaunt(&palAI,&memory,snapshot,kind,&mobs[0])&&!castCalls,
+              "taunt immune target never enters a cast path");
+    mobs[0].tauntImmune=false;
     check(!dpsfsm::TryHandoffTaunt(&palAI,&memory,snapshot,dpsfsm::TankKind::PaladinProt,&mobs[0])&&!recorded,"native taunt failure never records success");
     castAccepted=true;ready=false;check(!dpsfsm::TryHandoffTaunt(&palAI,&memory,snapshot,dpsfsm::TankKind::PaladinProt,&mobs[0]),"native taunt cooldown respected");
     ready=true;pal.gcd=true;check(!dpsfsm::TryHandoffTaunt(&palAI,&memory,snapshot,dpsfsm::TankKind::PaladinProt,&mobs[0]),"native taunt global cooldown respected");

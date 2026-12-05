@@ -19,10 +19,13 @@ code = r'''
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include "playerbot/BossPullGeometry.h"
 using uint32=unsigned;using int32=std::int32_t;
 enum {CLASS_HUNTER=3};enum class MovementOwner {Opening};
 struct Player;struct Group;struct Map;
 struct Unit {
+    float x=0,y=0,z=0;
+    float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return z;}
     bool alive=true,combat=true;Map* map=nullptr;Player* player=nullptr;
     bool IsPlayer(){return player;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}
     bool IsInMap(Unit* u){return map==u->map;}
@@ -47,6 +50,7 @@ struct PlayerbotAI {Player* bot;Player* GetBot(){return bot;}
 struct WorldTimer {static unsigned now;static unsigned getMSTime(){return now;}};unsigned WorldTimer::now=100;
 namespace ai::combatmovement {
 struct State {unsigned bossCarryUntil=0,bossCarryTarget=1,manualPullbackUntil=0;
+    ai::spread::Point bossCarryCenter;
     bool manualPullbackSet=false;unsigned manualPullbackMap=565,manualPullbackInstance=6;};
 std::map<Player*,State> states;State& StateOf(Player* p){return states[p];}
 }
@@ -63,7 +67,7 @@ int main(){try {
     GroupReference ref{&tank};group.first=&ref;
     for(auto* p:{&tank,&dps,&heal,&hunter}){p->map=&map;p->group=&group;}
     boss.map=&map;map.units[1]=&boss;tank.tank=true;heal.heal=true;hunter.klass=CLASS_HUNTER;
-    auto& s=ai::combatmovement::StateOf(&tank);s.bossCarryUntil=2000;
+    auto& s=ai::combatmovement::StateOf(&tank);s.bossCarryUntil=2000;s.bossCarryCenter={10,0,0};
     using ai::pullback::HoldDps;
     check(HoldDps(&dps),"active boss carry stops ordinary DPS");
     check(!HoldDps(&tank)&&!HoldDps(&heal),"tank and healing continue");
@@ -77,6 +81,11 @@ int main(){try {
     hunter.refs.receiver=&tank;hunter.md=false;check(HoldDps(&hunter),"expired misdirection resumes hold");
     PlayerbotAI ai{&dps};ai::pullback::HoldDpsPosition(&ai);
     check(ai::dpsfsm::suspended==1&&dps.motion.held==1,"active phase suspends existing offense and positioning");
+    boss.x=5.0f;check(!HoldDps(&dps),"five-yard boundary releases DPS during an active carry");
+    boss.x=5.01f;check(!HoldDps(&dps),"DPS continues while tank completes two-yard positioning");
+    boss.x=4.99f;check(HoldDps(&dps),"outside five yards still holds DPS");
+    boss.x=10;boss.z=5.01f;check(HoldDps(&dps),"vertical displacement uses the same three-dimensional radius");
+    boss.z=0;boss.x=0;
     s.bossCarryUntil=0;check(!HoldDps(&dps),"completed boss arrival releases hold");
     s.manualPullbackSet=true;s.manualPullbackUntil=2000;
     check(HoldDps(&dps),"manual return holds through a stationary threat pause");
@@ -97,12 +106,13 @@ assert 'if (bot && pullback::HoldDps(bot, caster)) return false;' in extract(adm
 assert 'if (!bot->IsFriend(target) && pullback::HoldDps(bot, caster)) return false;' in extract(admission, 'inline bool Allows(')
 cases = {'production': code,
     'negative_no_md': code.replace('if ((!caster || caster == bot)', 'if (false && (!caster || caster == bot)'),
-    'negative_spline_only': code.replace('if (state.bossCarryUntil &&', 'if (false && state.bossCarryUntil &&')}
+    'negative_spline_only': code.replace('if (state.bossCarryUntil &&', 'if (false && state.bossCarryUntil &&'),
+    'negative_active_carry_always_holds': code.replace('&& ai::spread::BossDamagePending(\n                        {boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()}, state.bossCarryCenter)', '')}
 for name, text in cases.items():
     cpp = out/(name+'.cpp');binary = out/name
     cpp.write_text(text, encoding='utf-8')
     subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                    '-fno-pie', '-no-pie', str(cpp), '-o', str(binary)], check=True)
+                    '-fno-pie', '-no-pie', '-I'+str(root), str(cpp), '-o', str(binary)], check=True)
     result = subprocess.run([str(binary)], capture_output=True, text=True)
     (out/(name+'.log')).write_text(result.stdout+result.stderr, encoding='utf-8')
     assert (result.returncode == 0) == (name == 'production'), (name, result.stdout, result.stderr)

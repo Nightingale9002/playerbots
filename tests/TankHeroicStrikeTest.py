@@ -54,7 +54,7 @@ def main():
     source_path = module / 'playerbot/strategy/DpsFsm.cpp'
     raw = source_path.read_bytes()
     source = raw.decode('utf-8-sig').replace('\r\n', '\n')
-    markers = ['    bool NoGcd(', '    bool Ready(', '    bool CastChecked(',
+    markers = ['    bool Ready(', '    bool CastChecked(',
                '    bool TryCast(', '    bool CastFirst(', '    int SpellCost(',
                '    bool TrySwing(', '    bool CastSelfCentered(', '    static bool TankMaintain(']
     functions = {marker: block(source, marker) for marker in markers}

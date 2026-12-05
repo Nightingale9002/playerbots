@@ -1266,10 +1266,11 @@ namespace ai::gruul
         if(actor==off && off){hold=target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
         if(actor!=bot){hold=!main || target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
         // Keep MD above this gate: its damage belongs to the receiving tank.
-        // Cover the first frame as well, before the main tank renews its lease.
+        // DPS resumes inside five yards while the tank continues centering.
+        // A moving Boss inside that radius does not extend the damage hold.
         if (!PlayerbotAI::IsTank(bot) && !s->scatter
-            && (std::hypot(target->GetPositionX()-s->center.x,target->GetPositionY()-s->center.y) > 0.5f
-                || (target->IsMoving() && !target->movespline->Finalized())))
+            && spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},
+                {s->center.x,s->center.y,s->center.z}))
         {hold=true;return true;}
         bool melee=target->CanReachWithMeleeAttack(bot);
         float ceiling=melee?(off && target->CanReachWithMeleeAttack(off)?target->getThreatManager().getThreat(off):0):mt;

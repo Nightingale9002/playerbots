@@ -12,6 +12,7 @@
 #include <vector>
 using uint32 = uint32_t;
 using uint8 = uint8_t;
+constexpr unsigned EFFECT_MASK_ALL=7;
 enum {CLASS_WARRIOR=1, CLASS_MAGE=8, CLASS_DRUID=11, TRIGGERED_NONE=0, UNIT_STAT_CHASE=1,
     UNIT_STAT_FOLLOW=2, UNIT_STAT_CHASE_MOVE=4, UNIT_STAT_FOLLOW_MOVE=8,
     UNIT_STAND_STATE_STAND=0, CURRENT_MELEE_SPELL=0, MAX_EFFECT_INDEX=3};
@@ -164,6 +165,8 @@ SpellCastResult FsmCast(Player* bot,char const*,Unit*,uint32 id,uint32){
     return result;
 }
 namespace ai {
+namespace targetadmission {bool Allows(Player*,SpellEntry const*,Unit*,unsigned,bool){return true;}}
+namespace partycontrol {bool IsLongControl(SpellEntry const*){return false;}}
 namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player*,Unit*){}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}
@@ -371,7 +374,7 @@ void nativeRejections(){
     }
     {
         Fixture f;f.queuePhase();f.bot.cooldownUntil[HS]=nowMs+1000;
-        check(!f.maintain()&&f.count("preflight",HS)==1,"NoGcd does not bypass native spell cooldown");
+        check(!f.maintain()&&f.count("preflight",HS)==0,"native spell cooldown skips queued-swing preflight");
         f.noSuccess("cooldown rejection cannot manufacture queued success");
     }
     {
@@ -432,7 +435,7 @@ void bearMangle(){
         if(rejection==SPELL_FAILED_NOT_READY)f.bot.gcdUntil=nowMs+1500;
         if(rejection==SPELL_FAILED_LINE_OF_SIGHT)f.bot.los=false;
         if(rejection==SPELL_FAILED_OUT_OF_RANGE)f.bot.inRange=false;
-        check(!f.maintainBear()&&f.count("preflight",BEAR_MANGLE)==1&&f.count("emission")==0,
+        check(!f.maintainBear()&&f.count("preflight",BEAR_MANGLE)==(rejection==SPELL_FAILED_NOT_READY?0u:1u)&&f.count("emission")==0,
             "bear Mangle obeys native resource GCD LOS and range rejection before emission");
         f.noSuccess("rejected bear Mangle never manufactures successful-cast bookkeeping");
         check(!f.bot.cooldownUntil.count(BEAR_MANGLE),"rejected bear Mangle never starts a cooldown");

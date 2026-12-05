@@ -11,6 +11,8 @@
 #include <utility>
 #include "game/MotionGenerators/MovementOwnership.h"
 #include "playerbot/TankCarryPolicy.h"
+#include "playerbot/GruulStrategy.h"
+#include "playerbot/BossPullGeometry.h"
 using uint32=unsigned;
 enum {HIGHGUID_PLAYER=1,CLASS_HUNTER=3};
 struct ObjectGuid {
@@ -29,8 +31,8 @@ struct ThreatManager {std::map<Unit*,float> values;float getThreat(Unit* u){retu
 struct HostileRefs {Unit* receiver=nullptr;Unit* GetThreatRedirectionTarget(){return receiver;}};
 struct Unit {
     unsigned guid=0,entry=19044;Map* map=nullptr;bool alive=true,reach=true;Unit* victim=nullptr;
-    Player* controller=nullptr;ThreatManager threat;float x=0,y=0;bool moving=false;struct Spline {bool Finalized(){return true;}}spline;Spline* movespline=&spline;
-    float GetPositionX(){return x;}float GetPositionY(){return y;}bool IsMoving(){return moving;}
+    Player* controller=nullptr;ThreatManager threat;float x=0,y=0;bool moving=false;struct Spline {bool finalized=true;bool Finalized(){return finalized;}}spline;Spline* movespline=&spline;
+    float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return 0;}bool IsMoving(){return moving;}
     virtual ~Unit()=default;
     unsigned GetGUIDLow(){return guid;}ObjectGuid GetObjectGuid(){return guid;}unsigned GetEntry(){return entry;}
     bool IsAlive(){return alive;}bool IsInMap(Unit* u){return map==u->map;}
@@ -57,11 +59,15 @@ State& StateOf(Player* p){return states[p];}
 namespace ai::tankcarry {
 void Stop(Player*,State& s,MovementOwner){s=State();}
 }
-namespace encounterposition {
-struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;bool requireThreatLead=true,steerHazards=false;};
-unsigned calls=0;Player* driver=nullptr;
-bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const&,MovementOwner,uint32&,uint32&){++calls;driver=p;return false;}
+namespace ai::botmove {
+void StopOwned(Player* p,MovementOwner owner){p->GetMotionMaster()->StopOwnedBotMovement(owner);}
 }
+namespace encounterposition {
+struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;float tolerance=ai::spread::BossCarryTolerance;bool requireThreatLead=true,steerHazards=false;};
+unsigned calls=0;Player* driver=nullptr;float tolerance=0;
+bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const& point,MovementOwner,uint32&,uint32&){++calls;driver=p;tolerance=point.tolerance;return false;}
+}
+struct WorldTimer {static unsigned getMSTime(){return 1;}};
 struct Logger {template<class... T>void outString(char const*,T...){}}sLog;
 struct PossibleAttackTargetsValue {static bool AllowsDamageTarget(Unit*,Player*){return true;}};
 namespace ai {
@@ -80,7 +86,7 @@ struct State {
     struct {std::array<unsigned,3> gruulTanks{};std::map<unsigned,unsigned> gruulHealers;
         struct {std::map<unsigned,int> membership;std::set<unsigned> healers;}plan;}duties;
 };
-struct Member {struct {bool valid=true;}goal;uint32 carryAt=0,carryLogAt=0;};
+struct Member {struct {bool valid=true;}goal;uint32 carryAt=0,carryLogAt=0,recenterLogAt=0;};
 std::map<Key,State> states;
 std::recursive_mutex mutex;
 @ELIGIBLE@
@@ -94,7 +100,6 @@ void AssignNormalSectors(Player*,State&){}
 @REFRESH@
 @ACQUIRING@
 @DRIVE@
-bool ThreatHold(Player*,Unit*,bool&,bool* = nullptr);
 @THREAT@
 @PATIENT@
 }
@@ -141,8 +146,12 @@ int main(){try{
     ai::gruul::Member member;w.ai.bot=w.Off();
     ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(encounterposition::calls==1&&encounterposition::driver==w.Off(),"actual holder executes central carry driver");
+    Check(encounterposition::tolerance==2.0f && ai::spread::BossDamageTolerance>encounterposition::tolerance,
+          "tank uses shared two-yard centering while damage has a wider release radius");
     w.ai.bot=w.Main();ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
-    Check(encounterposition::calls==1,"former main cannot request stale carry movement");
+    Check(encounterposition::calls==1,"off-tank waits for native aggro before requesting carry movement");
+    w.ai.bot=w.Dps();ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
+    Check(encounterposition::calls==1,"unassigned damage role cannot request tank carry movement");
     for(unsigned healer:{4u,6u,7u,8u})
         Check(ai::gruul::FullHealthPatient(&w.players[healer])==(healer<7?w.Main():w.Off()),"two dedicated healers remain on each physical tank after transfer");
     w.State().scatter=true;ai::combatmovement::StateOf(w.Off()).bossCarry.spline=8;
@@ -179,6 +188,15 @@ int main(){try{
     Check(!w.Held(w.Hunter())&&w.Attack(w.Hunter()),"carry does not suppress main-tank misdirection");
     w.Hunter()->md=false;Check(w.Held(w.Hunter()),"hunter returns to carry hold when misdirection expires");
     w.boss.x=0;Check(!w.Held(w.Dps()),"actual boss arrival releases carry DPS hold");
+    w.boss.x=5.0f;w.boss.moving=true;w.boss.spline.finalized=false;
+    Check(!w.Held(w.Dps())&&w.Attack(w.Dps()),"moving boss at five yards releases low-threat ranged damage");
+    w.boss.x=4.99f;
+    Check(!w.Held(w.Dps()),"damage stays enabled inside five yards during final centering");
+    w.boss.x=5.01f;
+    Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"damage holds outside five yards");
+    w.boss.x=4.0f;w.boss.threat.values[w.Dps()]=4000;
+    Check(w.Held(w.Dps()),"five-yard release preserves ordinary threat ceiling");
+    w.boss.x=0;w.boss.moving=false;w.boss.spline.finalized=true;
     w.Main()->alive=false;
     Check(w.Attack(w.Off()),"living second bear acquires before reserve after main death");
     w.Off()->alive=false;Check(w.Attack(&w.players[2]),"reserve acquires when both planned bears die");

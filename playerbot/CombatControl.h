@@ -30,7 +30,7 @@ namespace ai::combatcontrol
         return out;
     }
 
-    inline bool IsImmuneToTaunt(Creature* c)
+    inline bool IsImmuneToTaunt(Unit* c)
     {
         if (!c)
             return false;

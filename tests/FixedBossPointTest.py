@@ -29,6 +29,7 @@ fixture = r'''
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include "playerbot/BossPullGeometry.h"
 using uint32=std::uint32_t;
 constexpr int NPC_JANALAI=23578,DIST_CALC_NONE=0;
 struct Spline {bool done=true;bool Finalized()const{return done;}};
@@ -47,9 +48,9 @@ struct Player:Unit {Map map;bool casting=false;
  Map* GetMap(){return &map;}bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}
  float GetDistance(float a,float b,float c,int=0)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}};
 struct PlayerbotAI{Player* bot;Player* GetBot()const{return bot;}};enum class MovementOwner{Mechanic};
-namespace ai::spread {struct Point {float x=0,y=0,z=0;};
+namespace ai::spread {
  struct Profile {Point center;bool centerSet=false;float bossTolerance=2;struct{float arrivalTolerance=.5f;}geometry;};
- Point At(Unit* u){return {u->x,u->y,u->z};}float Distance(Point a,Point b){return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));}}
+ Point At(Unit* u){return {u->x,u->y,u->z};}}
 namespace partypos {struct Slot{float x=0,y=0,z=0;};Slot slot;bool safe=true,assigned=true,active=true;
  bool SafeFromHazards(Player*,float,float){return safe;}
  using MechanicActiveFn=bool(*)(Player*);using MechanicInterruptFn=bool(*)(Player*);
@@ -80,11 +81,11 @@ int main(){int checks=0;auto require=[&](bool v){++checks;if(!v)throw std::runti
  partypos::slot={-3.7f,0,0};tank.x=-3.7f;boss.x=-2.338f;boss.ground=0;
  encounterposition::FixedBossPoint point;
  require(encounterposition::MechanicFixedBossPoint(&tank,partypos::slot,point));
- require(point.center.z==0&&point.tolerance==.5f); // DBC Z .36 must be grounded
+ require(point.center.z==0&&point.tolerance==2.0f); // DBC Z .36 must be grounded
  require(encounterposition::FixedBossPointPending(point));
  MoveToPartySlotAction action{&tank,&ai};require(action.isPossible()); // tank seated, boss displaced
  boss.x=0;require(!encounterposition::FixedBossPointPending(point));require(!action.isPossible());
- boss.x=.501f;require(action.isPossible());boss.x=.499f;require(!action.isPossible());
+ boss.x=2.001f;require(action.isPossible());boss.x=1.999f;require(!action.isPossible());
  boss.moving=true;boss.spline.done=false;require(action.isPossible());boss.moving=false;boss.spline.done=true;
  tank.x=-3.4f;require(action.isPossible());tank.x=-3.7f;
  require(!encounterposition::MechanicFixedBossPoint(&adds,partypos::slot,point));
@@ -98,7 +99,7 @@ int main(){int checks=0;auto require=[&](bool v){++checks;if(!v)throw std::runti
  require(encounterposition::MechanicFixedBossPoint(&tank,partypos::slot,point));
  uint32 move=0,log=0;require(encounterposition::DriveBossToPoint(&ai,&tank,point,MovementOwner::Mechanic,move,log));
  require(encounterposition::delegated&&encounterposition::receivedBoss==&boss);
- require(encounterposition::received.bossTolerance==.5f&&encounterposition::received.geometry.arrivalTolerance==.25f);
+ require(encounterposition::received.bossTolerance==2.0f&&encounterposition::received.geometry.arrivalTolerance==.25f);
  require(!encounterposition::DriveBossToPoint(&ai,&adds,point,MovementOwner::Mechanic,move,log));
  boss.x=2.338f;tank.casting=true;require(!action.isPossible());tank.casting=false;
  partypos::assigned=false;require(!action.isPossible());
@@ -109,7 +110,7 @@ generated = fixture.replace('// FUNCTIONS', '\n'.join(parts)).replace('// POSSIB
 a.output_dir.mkdir(parents=True, exist_ok=True)
 cpp=a.output_dir/'FixedBossPointTest.cpp';binary=a.output_dir/'FixedBossPointTest'
 cpp.write_text(generated)
-build=subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined','-fno-pie','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+build=subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined','-fno-pie','-no-pie','-I'+str(root),str(cpp),'-o',str(binary)],capture_output=True,text=True)
 (a.output_dir/'compile.log').write_text(build.stdout+build.stderr)
 if build.returncode: print(build.stderr);raise SystemExit(build.returncode)
 run=subprocess.run([str(binary)],capture_output=True,text=True)

@@ -53,10 +53,12 @@ def main():
 #include <cstdint>
 #include <iostream>
 #include "MotionGenerators/MovementOwnership.h"
+#include "playerbot/BossPullGeometry.h"
 using uint32=uint32_t; using int32=int32_t;
 constexpr unsigned CLASS_HUNTER=3;
 struct Player;
 struct Unit {bool ignoreThreat=false,alive=true,world=true,sameMap=true,attackable=true;
+ float GetPositionX(){return 0;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Player*){return sameMap;}bool IsPlayer(){return false;}bool IsInCombat(){return false;}};
 struct SpellEntry {bool longControl=true;};
 struct Spell {SpellEntry* m_spellInfo=nullptr;struct Targets {Unit* target=nullptr;Unit* getUnitTarget(){return target;}} m_targets;};
@@ -119,7 +121,7 @@ struct PlayerbotAI {
 };
 namespace WorldTimer {uint32 now=1000;uint32 getMSTime(){return now;}}
 namespace ai::combatmovement {
-struct State {uint32 bossCarryUntil=0;ObjectGuid bossCarryTarget;bool manualPullbackSet=false;uint32 manualPullbackUntil=0,manualPullbackMap=1,manualPullbackInstance=2;};
+struct State {uint32 bossCarryUntil=0;ObjectGuid bossCarryTarget;ai::spread::Point bossCarryCenter;bool manualPullbackSet=false;uint32 manualPullbackUntil=0,manualPullbackMap=1,manualPullbackInstance=2;};
 Player* owner=nullptr;State state,other;
 State& StateOf(Player* p){return p==owner?state:other;}
 }
@@ -206,7 +208,7 @@ int main(){
     (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     binary = output / 'test'
     subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-no-pie', '-fsanitize=address,undefined',
-                    '-I', str(core), str(cpp), '-o', str(binary)], check=True, timeout=60)
+                    '-I', str(core), '-I', str(module), str(cpp), '-o', str(binary)], check=True, timeout=60)
     result = subprocess.run([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
     (output / 'result.log').write_text(result.stdout, encoding='utf-8')
     print(result.stdout, end='')
