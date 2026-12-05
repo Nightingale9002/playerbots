@@ -243,10 +243,14 @@ namespace tanksplit
             v.why  = "taken-by-peer";
             return v;
         }
-        if(mob->GetMapId()==565 && mob->GetEntry()==19044 && ai::encountergroup::HasAssignedOwner(bot,mob))
+        // Combat duties (including co-owners) supersede the one-tank opening
+        // order. Otherwise the puller's old claim suppresses assigned tanks.
+        if (ai::encountergroup::HasAssignedOwner(bot, mob))
         {
-            v.owner=ai::encountergroup::Owner(bot,mob);v.take=v.owner==bot;
-            v.why="gruul-shared-tank";return v;
+            v.owner = ai::encountergroup::Owner(bot, mob);
+            v.take = v.owner == bot;
+            v.why = "encounter-group-assigned";
+            return v;
         }
         if (Player* assigned = PullOwner(bot, mob))
         {
@@ -254,13 +258,6 @@ namespace tanksplit
             v.take = assigned == bot;
             v.owner = assigned;
             v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
-            return v;
-        }
-        if (ai::encountergroup::HasAssignedOwner(bot, mob))
-        {
-            v.owner = ai::encountergroup::Owner(bot, mob);
-            v.take = v.owner == bot;
-            v.why = "encounter-group-assigned";
             return v;
         }
         if (Player* assigned = ai::akilzon::GauntletAssignedTank(bot, mob))
@@ -322,11 +319,9 @@ namespace tanksplit
     inline bool AllowsPullAttack(Player* bot, Unit* mob)
     {
         if (!bot || !PlayerbotAI::IsTank(bot)) return true;
-        if(mob && mob->GetMapId()==565 && mob->GetEntry()==19044 && ai::encountergroup::HasAssignedOwner(bot,mob))
-            return ai::encountergroup::Owner(bot,mob)==bot;
+        if (mob && ai::encountergroup::HasAssignedOwner(bot, mob))
+            return ai::encountergroup::Owner(bot, mob) == bot;
         Player* owner = PullOwner(bot, mob);
-        if (!owner && ai::encountergroup::HasAssignedOwner(bot, mob))
-            return ai::encountergroup::AllowsTarget(bot, mob);
         return !owner || owner == bot;
     }
 

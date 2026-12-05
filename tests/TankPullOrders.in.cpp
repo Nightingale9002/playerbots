@@ -420,6 +420,18 @@ int main()
     encountergroup::owners.erase(&pal);
     check(!tanksplit::Decide(&pal,&mobs[0]).take && !tanksplit::AllowsPullAttack(&pal,&mobs[0]),
         "Gruul shared ownership does not admit an unassigned tank");
+    reset();request(warAI);held(mobs[0],war);
+    encountergroup::target=&mobs[0];encountergroup::owners={&war,&pal};
+    check(tanksplit::Decide(&pal,&mobs[0]).take && tanksplit::AllowsPullAttack(&pal,&mobs[0]),
+        "encounter co-owner supersedes manual opening claim without boss-specific IDs");
+    encountergroup::owners={&pal};
+    check(!tanksplit::Decide(&war,&mobs[0]).take && !tanksplit::AllowsPullAttack(&war,&mobs[0])
+        && tanksplit::Decide(&pal,&mobs[0]).take && tanksplit::AllowsPullAttack(&pal,&mobs[0]),
+        "encounter handoff supersedes the old puller in both selection and pursuit");
+    Unit* assignedFocus=&mobs[0];ProductionFsmGuard(&war,assignedFocus);
+    check(!assignedFocus,"old puller stops combat target after encounter duty handoff");
+    assignedFocus=&mobs[0];ProductionFsmGuard(&pal,assignedFocus);
+    check(assignedFocus==&mobs[0],"assigned tank retains combat target despite another tank opening");
     for(bool reverse:{false,true})
     {
         reset();war.x=0;pal.x=20;

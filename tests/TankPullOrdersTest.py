@@ -173,6 +173,14 @@ def main():
     variants = [('fixed', generated, None)]
     if not args.skip_negative_controls:
         mutations = [
+            ('encounter_duties_ignored',
+             'if (ai::encountergroup::HasAssignedOwner(bot, mob))\n        {\n            v.owner = ai::encountergroup::Owner(bot, mob);',
+             'if (false)\n        {\n            v.owner = ai::encountergroup::Owner(bot, mob);',
+             'encounter co-owner supersedes manual opening claim without boss-specific IDs'),
+            ('encounter_pursuit_ignored',
+             'if (mob && ai::encountergroup::HasAssignedOwner(bot, mob))\n            return ai::encountergroup::Owner(bot, mob) == bot;',
+             'if (false) return false;',
+             'encounter co-owner supersedes manual opening claim without boss-specific IDs'),
             ('prepull_duties_ignored', 'Player* planned = assignedTarget\n',
              'Player* planned = assignedTarget && encountergroup::HasAssignedOwner(bot, assignedTarget)\n',
              'pre-pull ready duties override nearest tank before combat'),
