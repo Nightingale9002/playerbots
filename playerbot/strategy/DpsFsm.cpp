@@ -9414,7 +9414,8 @@ namespace ai
     //   只把"单体输出表"换成 DoT 续期表、把群架档换个打法：
     //
     //   痛苦：**没有心爆式锚点 ⇒ 不需要时间轮**
-    //     DoT 到期续期（剩余 < refresh_dot 就补）+ 剩余 GCD 用 drain life / shadow bolt 填。
+    //     DoT 到期续期（剩余 < refresh_dot 就补）+ 剩余 GCD 用 shadow bolt 填
+    //     [2026-12-05 站长口径] 痛苦术的填充技就是暗影箭；吸取生命是引导治疗，不当填充。
     //     顺序：诅咒位（无诅咒 ⇒ 元素诅咒）→ 腐蚀 → 吸血（siphon life）→ 痛苦无常（UA）→ 填充。
     //     每条 DoT 都要过"每 GCD 预期收益 > 填充技"的简化判据：目标预期存活 > dot_min_lifetime(8s)
     //     （存活用血量斜率估，读不到就当长命）。生命分流 = 资源填充。
@@ -9579,8 +9580,9 @@ namespace ai
     }
 
     // [2026-11-01 站长口径] 痛苦 / 恶魔的**单体输出表**（两系共用一份骨架，只差 DoT 清单与填充技）：
-    //   痛苦：诅咒位 → 腐蚀 → 吸血 → 痛苦无常 → drain life 填充（shadow bolt 兜底）；
+    //   痛苦：诅咒位 → 腐蚀 → 吸血 → 痛苦无常 → 暗影箭填充；
     //   恶魔：诅咒位 → 腐蚀 → 暗影箭填充。
+    //   [2026-12-05 站长口径] 两系填充技统一是暗影箭，痛苦不再拿吸取生命当填充。
     //   每条 DoT 走**同一个续期判据**：`TargetAuraRemain() < refresh_dot(3000ms)` 就补，
     //   不是"没挂才补"—— 这才是站长要的"到期续期"，旧口径会让 DoT 在到期的那一刻才想起来补。
     // [2026-11-01 实测修正] 诅咒位：用 TargetAuraRemain（任意 rank）判"有没有"，
@@ -9870,17 +9872,15 @@ namespace ai
         }
 
         // ④ 资源填充：填充技都放不起时，用一个 GCD 换蓝（血够 + 蓝缺口 > 阈值）
-        char const* fill = aff ? "drain life" : "shadow bolt";
-        if (!AffordSpell(ai, m, s, fill)
+        //   [2026-12-05 站长口径] 痛苦的填充技是暗影箭（不是吸取生命），两系同一条判据。
+        if (!AffordSpell(ai, m, s, "shadow bolt")
             && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
 
-        // ⑤ 填充：痛苦用吸取生命（引导，顺带回血），恶魔用暗影箭
+        // ⑤ 填充：两系都用暗影箭（痛苦不再拿吸取生命当填充）
         m->wlDots = WarlockDotCount(ai, s.bot, m, s.target);
-        if (aff)
-            return FsmResult(CastFirst(ai, m, s, { "drain life", "shadow bolt" }));
         return FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
     }
 
@@ -10106,7 +10106,7 @@ namespace ai
                 //   上一颗 ⇒ 白读一个 GCD）+ 暗影箭兜底。
                 CommandPetAttack(s);
                 // [2026-11-01 站长口径] 痛苦进不了这一档（EvalWarlockDots 不给它 Aoe），这里只是防御：
-                //   真的走到就把"前 multidot_max 个铺腐蚀"当群架，铺完用吸取生命填充。
+                //   真的走到就把"前 multidot_max 个铺腐蚀"当群架，铺完用暗影箭填充。
                 if (dotSpec && m->spec == Spec::Affliction && !akilzon::GauntletActive(s.bot))
                 {
                     int multi = 1;
@@ -10115,7 +10115,7 @@ namespace ai
                     if (spread)
                         result = TickResult::Acted;
                     else
-                        result = FsmResult(CastFirst(ai, m, s, { "drain life", "shadow bolt" }));
+                        result = FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
                     break;
                 }
                 if (CastWarlockPackSeed(ai, m, s))
