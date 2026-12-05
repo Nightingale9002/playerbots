@@ -3015,6 +3015,8 @@ std::string PlayerbotHolder::HandleBotReagents(Player* bot, Player* master, cons
 
 std::string PlayerbotHolder::HandleBotPrepare(Player* bot, Player* master, const std::string param)
 {
+    if (!bot)
+        return "prepare requires an online bot";
     uint32 level = master ? master->GetLevel() : bot->GetLevel();
     PlayerbotFactory factory(bot, level, ITEM_QUALITY_NORMAL);
     factory.Refresh();
