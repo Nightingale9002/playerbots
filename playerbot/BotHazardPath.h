@@ -22,7 +22,9 @@ namespace ai::botmove
     bool RouteAroundHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray& path, bool escape = false, HazardRouteQuery const& query = {});
     enum class HazardEscape { NotNeeded, Moving, Blocked };
-    HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards);
+    using HazardPathAdmission = std::function<bool(Movement::PointsArray const&)>;
+    HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
+        HazardPathAdmission const& admits = {});
     using ExtraHazardsFn = std::vector<hazard::Hazard> (*)(Player*);
     inline ExtraHazardsFn& ExtraRouteHazards() { static ExtraHazardsFn provider = nullptr; return provider; }
     std::vector<hazard::Hazard> RouteHazards(Player* bot);

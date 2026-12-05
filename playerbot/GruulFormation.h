@@ -33,14 +33,14 @@ namespace ai::gruul::formation
         }};
         return {0,sector,0,points[sector][0],points[sector][1]};
     }
-    inline std::array<LayoutPoint,5> PartyPoints(unsigned sector,bool occupiedInner)
+    inline std::array<LayoutPoint,5> PartyPoints(unsigned sector,bool occupiedInner,float outward=0)
     {
         float const center=BearingOffset+sector*2*Pi/Sectors;
         std::array<float,5> const radius{{25,21,21,33,33}};
         std::array<float,5> const offset{{0,-22*Pi/180,22*Pi/180,-12*Pi/180,12*Pi/180}};
         std::array<LayoutPoint,5> out{};
         for(unsigned i=0;i<out.size();++i)
-            out[i]={0,sector,i,radius[i]*std::cos(center+offset[i]),radius[i]*std::sin(center+offset[i])};
+            out[i]={0,sector,i,(radius[i]+outward)*std::cos(center+offset[i]),(radius[i]+outward)*std::sin(center+offset[i])};
         if(occupiedInner)out[0]=InnerPoint(sector);
         return out;
     }
@@ -49,6 +49,16 @@ namespace ai::gruul::formation
         // Assign the whole board before anybody moves. A failed assignment
         // publishes no partial layout and cannot strand the remaining members.
         if(members.size()!=Sectors*5)return {};
+        // Growth expands native melee reach. Preserve the board's spacing
+        // while keeping its middle ring outside every outer actor's minimum.
+        float outward=0;
+        for(unsigned sector=0;sector<Sectors;++sector)
+        {
+            std::vector<float> minimums;
+            for(auto const& m:members)if(m.sector==sector && !m.inner)minimums.push_back(m.minimum);
+            std::sort(minimums.begin(),minimums.end());
+            if(minimums.size()>1)outward=std::max(outward,minimums[1]-21.0f+0.01f);
+        }
         std::vector<LayoutPoint> out;
         for(unsigned sector=0;sector<Sectors;++sector)
         {
@@ -58,7 +68,7 @@ namespace ai::gruul::formation
             unsigned inner=0;
             for(auto const& m:party)inner+=m.inner;
             if(inner>1)return {};
-            auto const points=PartyPoints(sector,inner!=0);
+            auto const points=PartyPoints(sector,inner!=0,outward);
             // Support occupies an inner/middle seat. Among DPS, shorter native
             // output intervals are assigned first, leaving outer seats to the
             // members whose sustained rotation can use them.

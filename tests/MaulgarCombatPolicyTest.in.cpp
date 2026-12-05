@@ -228,7 +228,10 @@ void OpeningRolesAndNativeEdges()
     auto const initialTime=WorldTimer::now;
     WorldTimer::now+=7000;
     encounterpull::Tick(driver); encounterpull::Tick(driver);
-    Check(encountergroup::announcements==std::vector<unsigned>({10,3}), "shared countdown announces each remaining threshold once");
+    Check(encountergroup::announcements==std::vector<unsigned>({10,9,8,7,6,5,4,3}), "shared countdown fills every elapsed second once");
+    WorldTimer::now=initialTime+12000;
+    encounterpull::Tick(driver); encounterpull::Tick(driver);
+    Check(encountergroup::announcements==std::vector<unsigned>({10,9,8,7,6,5,4,3,2,1}), "late final tick fills two and one without zero or duplicate");
     WorldTimer::now=initialTime;
     Check(state->steps.at(201).begin==0 && state->steps.at(102).begin==state->mageCombatAt-2500,
         "scheduled hunter waits for launch while mage retains native cast lead");

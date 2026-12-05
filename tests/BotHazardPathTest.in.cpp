@@ -153,6 +153,13 @@ int main(){
  for(unsigned i=0;i<50;++i)Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"continue accepted escape");
  Check(bot.map.paths==count&&bot.spline.id==spline,"escape does not recalculate or relaunch during movement");
  Check(hazard::geometryChecks==geometry,"unchanged escape skips geometry sampling");
+ // A caller's melee constraint also applies to already cached movement.
+ auto const allowed=[](Movement::PointsArray const& p){return p.back().x>1;};
+ Check(EscapeFromHazards(&bot,obstacles,allowed)==HazardEscape::Moving,"bounded escape finds another native route");
+ Check(bot.spline.path.back().x>1,"bounded escape does not reuse a forbidden cached endpoint");
+ Check(EscapeFromHazards(&bot,obstacles,[](Movement::PointsArray const&){return false;})==HazardEscape::Blocked,"no legal melee escape reports blocked");
+ Check(bot.motion.owned==MovementOwner::Ordinary,"forbidden cached route releases its owner");
+ Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"ordinary escape remains available after bounded rejection");
  bot.at=bot.spline.path.back();bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
  Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::NotNeeded,"separate escape completed");
  // Drive the actual common point controller from the initial dangerous point.

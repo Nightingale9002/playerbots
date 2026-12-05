@@ -41,7 +41,7 @@ def main():
         'production': code,
         'negative_normal_origin': code.replace('if(!escape && !OutsideHazards(bot,hazards,path.front()))return false;', 'escape=true;'),
         'negative_detour': code.replace('path=std::move(route);return true;', 'return true;'),
-        'negative_escape_resume': code.replace('if(cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
+        'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
         'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),
         'negative_invalid_route_stop': code.replace('botmove::Stop(bot);', ''),

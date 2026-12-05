@@ -92,7 +92,10 @@ int main(){
     {World w;w.ai.los=false;Check(!w.Return()&&!w.ai.casts,"native LOS refusal never casts");}
     {World w;ai::gruul::routeAllowed=false;Check(!w.Return()&&!w.ai.casts,"unsafe or missing navigation route never casts");}
     {World w;w.bear.motion.allowed=false;Check(!w.Return()&&!w.ai.casts,"higher movement owner prevents return");}
-    {World w;w.ai.nativeSuccess=false;Check(!w.Return()&&w.ai.casts==1,"native launch failure is recorded once");
-        Check(!w.Return()&&w.ai.casts==1,"native launch failure is not retried every tick");}
+    {World w;w.ai.nativeSuccess=false;Check(!w.Return()&&w.ai.casts==1&&w.member.returnChargePending,"native failure retains knockback intent");
+        w.bear.ready=false;Check(!w.Return()&&w.ai.casts==1,"retry never casts while cooldown is active");
+        w.bear.ready=true;w.ai.policy=false;Check(!w.Return()&&w.ai.casts==1,"retry never casts after policy refusal");
+        w.ai.policy=true;w.ai.nativeSuccess=true;Check(w.Return()&&w.ai.casts==2,"next eligible tick retries the native charge immediately");
+        Check(!w.Return()&&w.ai.casts==2,"successful retry consumes this knockback intent");}
     std::printf("%u charge checks passed\n",checks);
 }

@@ -31,7 +31,7 @@ fixture = r'''
 #include <stdexcept>
 #include "playerbot/BossPullGeometry.h"
 using uint32=std::uint32_t;
-constexpr int NPC_JANALAI=23578,DIST_CALC_NONE=0;
+constexpr int NPC_JANALAI=23578,NPC_NALORAKK=23576,DIST_CALC_NONE=0;
 struct Spline {bool done=true;bool Finalized()const{return done;}};
 struct Unit {float x=0,y=0,z=0,ground=0;bool moving=false,channel=false,marked=false,alive=true,world=true;
  int entry=NPC_JANALAI;Spline spline;Spline* movespline=&spline;
@@ -41,13 +41,13 @@ struct Unit {float x=0,y=0,z=0,ground=0;bool moving=false,channel=false,marked=f
  bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}
  void UpdateGroundPositionZ(float,float,float& value)const{value=ground;}
 };
-struct Creature:Unit{};
+struct Creature:Unit{Unit* GetVictim(){return nullptr;}};
 struct Store {std::map<int,Creature*> objects;template<class T>auto begin(){return objects.begin();}template<class T>auto end(){return objects.end();}};
 struct Map {Store store;Store& GetObjectsStore(){return store;}};
 struct Player:Unit {Map map;bool casting=false;
  Map* GetMap(){return &map;}bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}
  float GetDistance(float a,float b,float c,int=0)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}};
-struct PlayerbotAI{Player* bot;Player* GetBot()const{return bot;}};enum class MovementOwner{Mechanic};
+struct PlayerbotAI{Player* bot;Player* GetBot()const{return bot;}static bool IsTank(Player*){return true;}};enum class MovementOwner{Mechanic};
 namespace ai::spread {
  struct Profile {Point center;bool centerSet=false;float bossTolerance=2;struct{float arrivalTolerance=.5f;}geometry;};
  Point At(Unit* u){return {u->x,u->y,u->z};}}
@@ -66,7 +66,7 @@ namespace ai::gruul {bool OwnsPosition(Player*){return false;}}
 namespace ai::encounterposition {
  bool delegated=false;spread::Profile received;Unit* receivedBoss=nullptr;
  bool DriveBossToPoint(PlayerbotAI*,Player*,Unit* boss,spread::Point const&,spread::Profile const& profile,MovementOwner,uint32&,uint32&,bool*,bool,bool){delegated=true;received=profile;receivedBoss=boss;return true;}
- namespace mechanics {struct Fight{Creature* boss;};Creature* boss=nullptr;
+ namespace mechanics {constexpr float NalorakkPlatformZ=40,NalorakkFightX=0,NalorakkFightY=0,NalorakkFightZ=0;struct Fight{Creature* boss;};Creature* boss=nullptr;
  Fight FindZulAmanFight(Player*){return {boss};}
  bool ZulAmanSlot(Player*,Fight const&,partypos::Slot& out){out=partypos::slot;return true;}}
  bool SlotMayInterruptCast(PlayerbotAI*){return false;}
@@ -100,6 +100,9 @@ int main(){int checks=0;auto require=[&](bool v){++checks;if(!v)throw std::runti
  uint32 move=0,log=0;require(encounterposition::DriveBossToPoint(&ai,&tank,point,MovementOwner::Mechanic,move,log));
  require(encounterposition::delegated&&encounterposition::receivedBoss==&boss);
  require(encounterposition::received.bossTolerance==2.0f&&encounterposition::received.geometry.arrivalTolerance==.25f);
+ point.tolerance=4;point.arrivalTolerance=2;
+ require(encounterposition::DriveBossToPoint(&ai,&tank,point,MovementOwner::Mechanic,move,log));
+ require(encounterposition::received.bossTolerance==4&&encounterposition::received.geometry.arrivalTolerance==2);
  require(!encounterposition::DriveBossToPoint(&ai,&adds,point,MovementOwner::Mechanic,move,log));
  boss.x=2.338f;tank.casting=true;require(!action.isPossible());tank.casting=false;
  partypos::assigned=false;require(!action.isPossible());

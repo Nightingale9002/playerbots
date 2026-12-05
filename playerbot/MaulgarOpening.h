@@ -318,7 +318,7 @@ namespace ai::maulgaropening
         if(trace)state->traceAt=now;
         if(!Member(driver,driver->GetGUIDLow())){Finish(driver,*state,"driver-unavailable");return;}
         if(WorldTimer::getMSTimeDiff(state->started,now)>25000){state->failed=true;Finish(driver,*state,"opening-timeout");return;}
-        // 通用倒数：10/5/3/2/1 的播报与时钟由 encounterpull 统一维护。
+        // 通用倒数：逐秒播报与时钟由 encounterpull 统一维护。
         encounterpull::Tick(driver);
         if(!state->scheduled)
         {

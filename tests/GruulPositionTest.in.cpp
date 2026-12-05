@@ -9,6 +9,7 @@
 #include <vector>
 #include <cmath>
 #include <limits>
+#include <functional>
 using uint8=unsigned char;
 using uint32=unsigned;
 namespace tankcarry=ai::tankcarry;
@@ -65,7 +66,7 @@ namespace ai::tankcarry {
     void Stop(Player*,State& state,MovementOwner){++stops;state=State();}
 }
 namespace encounterposition {
-    struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;bool requireThreatLead=true,steerHazards=false;};
+    struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;float tolerance=2,arrivalTolerance=.25f;bool requireThreatLead=true,steerHazards=false;};
     unsigned calls=0;FixedBossPoint last;
     bool DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const& point,MovementOwner owner,uint32&,uint32&){
         assert(owner==MovementOwner::BossMechanic && !point.requireThreatLead && point.steerHazards);++calls;last=point;return false;
@@ -83,7 +84,7 @@ namespace hazard {
  bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){return std::hypot(x-h.x,y-h.y)<=h.radius+HAZARD_MARGIN;}
 }
 
-struct State {Player* main=nullptr;Player* off=nullptr;bool normalLayoutReady=true;unsigned boss=1;Point center;bool scatter=false,invalid=false;std::vector<Member> members;std::vector<hazard::Hazard> hazards;struct {std::map<unsigned,unsigned> gruulHealers;}duties;};
+struct State {Player* main=nullptr;Player* off=nullptr;bool normalLayoutReady=true;unsigned boss=1;Point center;bool scatter=false,invalid=false,initialPositioned=false;std::vector<Member> members;std::vector<hazard::Hazard> hazards;struct {std::map<unsigned,unsigned> gruulHealers;}duties;};
 bool Controlled(Player* p){return p->controlled;}
 bool InHazard(Player* p,State const&){return p->hazard;}
 namespace scatter {float Distance(Point a,Point b){float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return std::sqrt(x*x+y*y+z*z);}}
@@ -166,31 +167,23 @@ int main(){
     ownership.Commit(MovementOwner::Seat);ownership.BeginUpdate();Check(!ownership.MaySubmit(MovementOwner::Opening));
     ownership.Release(MovementOwner::Seat);Check(ownership.Reserve(MovementOwner::Seat));
     Check(!ownership.MaySubmit(MovementOwner::Opening));Check(ownership.MaySubmit(MovementOwner::BossMechanic));
-    // Planned seats include both arrival tolerances; actual arrival uses live
-    // peers, even when their reserved destination is safely farther away.
+    // Normal combat is a sector/range policy, not a pairwise eight-yard gate.
     Player walker,peer;walker.guid=10;peer.guid=20;players[20]=&peer;
     State spacing;spacing.main=&main;Member neighbor;neighbor.role.member.guid=20;spacing.members.push_back(neighbor);
-    walker.at={0,0,0};peer.at={8,0,100};
-    Check(NormalSeparated(&walker,walker.at,spacing,true));Check(!NormalSeparated(&walker,walker.at,spacing,false));
-    peer.at={9.5f,0,0};Check(NormalSeparated(&walker,walker.at,spacing,false));
-    peer.at={7.999f,0,100};Check(!NormalSeparated(&walker,walker.at,spacing,true));
-    spacing.members[0].normalGoal={Point{20,0,0},true};peer.at={4,0,0};
-    Check(NormalSeparated(&walker,walker.at,spacing,false));Check(!NormalSeparated(&walker,walker.at,spacing,true));
-    spacing.members[0].role.human=true;Check(!NormalSeparated(&walker,walker.at,spacing,false));
-    spacing.members[0].role.human=false;spacing.main=&peer;Check(NormalSeparated(&walker,walker.at,spacing,false));
-    spacing.main=&main;spacing.members[0].normalGoal.valid=false;Check(!NormalSeparated(&walker,walker.at,spacing,false));
-    spacing.members[0].normalPlanned=true;spacing.members[0].normalPlanPoint={20,0,0};
-    Check(NormalSeparated(&walker,walker.at,spacing,false),"planned board references precede current positions");
-    Check(!NormalSeparated(&walker,walker.at,spacing,true),"arrival still checks actual positions");
-    spacing.members[0].role.human=true;Check(!NormalSeparated(&walker,walker.at,spacing,false),"human position remains live");
-    spacing.members[0].role.human=false;spacing.members[0].normalPlanned=false;
-    peer.alive=false;Check(NormalSeparated(&walker,walker.at,spacing,true));
-    Member reached;reached.normalGoal={walker.at,true};peer.alive=true;peer.at={8,0,0};
+    walker.at={0,0,0};Member reached;reached.normalGoal={walker.at,true};peer.at={8,0,0};
     Check(NormalArrived(&walker,reached,spacing));
-    peer.at={7.999f,0,0};Check(!NormalArrived(&walker,reached,spacing));
+    peer.at={1,0,0};Check(NormalArrived(&walker,reached,spacing),"nearby peer cannot invalidate normal arrival");
     peer.at={8,0,0};reached.normalGoal.point.x=1;Check(!NormalArrived(&walker,reached,spacing));
     reached.normalGoal.point=walker.at;reached.normalGoal.valid=false;Check(!NormalArrived(&walker,reached,spacing));
-    // The boss is still being carried. Future range/LOS use the agreed center,
+    for(unsigned sector=0;sector<formation::Sectors;++sector)
+    {
+        reached.sector=sector;float a=formation::Angle(sector,0,1);
+        Point point{25*std::cos(a),25*std::sin(a),0};
+        Check(NormalSectorAllowed(point,spacing,&boss,reached),"current valid sector is enough to stay");
+        reached.sector=(sector+1)%formation::Sectors;
+        Check(!NormalSectorAllowed(point,spacing,&boss,reached),"wrong sector still requires relocation");
+    }
+    // The boss is still being carried. Output range/LOS use the live boss,
     // while the immutable board supplies references before anyone has arrived.
     State endpoint;endpoint.main=&main;endpoint.center={0,0,0};
     Player ranged,tank,healer;ranged.guid=101;tank.guid=102;healer.guid=103;
@@ -206,7 +199,11 @@ int main(){
     Check(scatter::Distance(far,Position(&boss))>ranged.range,"far endpoint is outside temporary live boss range");
     ranged.map.blockBossSight=true;
     Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"live boss LOS remains required");
-    ranged.map.blockBossSight=false;Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"range uses final center while LOS uses live boss");
+    ranged.map.blockBossSight=false;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"nominal center cannot admit an out-of-range live boss");
+    boss.at={0,0,0};Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"in-range final position remains usable");boss.at={25,0,0};
+    boss.at={1,0,0};ranged.map.blockBossSight=true;
+    Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"in-range endpoint still requires LOS to the live boss");
+    ranged.map.blockBossSight=false;boss.at={25,0,0};
     Member tankSeat;tankSeat.role.member.guid=tank.guid;tankSeat.inner=true;tankSeat.normalPlanned=true;tankSeat.normalPlanPoint={7,0,0};
     Point tankPoint=NormalPoint(&tank,tankSeat,&boss,endpoint);
     endpoint.off=&tank;
@@ -215,13 +212,15 @@ int main(){
     Point wrongTankPoint{boss.at.x-7,0,0};Check(!NormalEndpoint(&tank,wrongTankPoint,endpoint,&boss,tankSeat),"off tank rejects other melee slots");
     Check(NormalPositionAllowed(&tank,endpoint) && NormalEndpoint(&tank,tankPoint,endpoint,&boss,tankSeat),"off-tank seven-yard center slot is assignable during carry");
     Point outside{-34.5f,0,0};Check(!NormalEndpoint(&ranged,outside,endpoint,&boss,rangedSeat),"final maximum range still blocks endpoint");
+    boss.at={0,0,0};boss.combinedReach=4;
     ranged.klass=CLASS_HUNTER;Point tooClose{7.5f,0,0};
     Check(!NormalEndpoint(&ranged,tooClose,endpoint,&boss,rangedSeat),"hunter native minimum range still blocks endpoint");
     Point shot{8.5f,0,0};Check(NormalEndpoint(&ranged,shot,endpoint,&boss,rangedSeat),"hunter minimum-range boundary remains usable");ranged.klass=8;
+    boss.combinedReach=8;
     ranged.hazard=true;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"common hazard cache still blocks endpoint");ranged.hazard=false;
     endpoint.hazards.push_back({far,4});Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"native cave-in circle still blocks endpoint");endpoint.hazards.clear();
     endpoint.members[0].normalPlanPoint={far.x+7.999f,0,0};
-    Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"planned peer inside eight yards still blocks endpoint");
+    Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"planned peer inside eight yards does not block normal output");
     endpoint.members[0].normalPlanPoint=support.normalPlanPoint;
     ranged.map.lineOfSight=false;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"live boss LOS still blocks endpoint");ranged.map.lineOfSight=true;
     Point healerSeat=support.normalPlanPoint;covered=false;
@@ -250,7 +249,7 @@ int main(){
     Check(NormalHazards(&tank,&boss,endpoint,tankSeat).empty(),"melee tanks do not flee the boss");
     // Preserve all 22 outer seats across Shatter, and both fixed tank anchors.
     State board;std::vector<Player> raid(25);std::vector<formation::LayoutMember> roster;
-    for(unsigned i=0;i<25;++i){raid[i].guid=200+i;players[200+i]=&raid[i];Member m;m.role.member.guid=200+i;m.sector=i/5;m.inner=(i==0||i==5||i==10);m.role.member.healer=(i%5==1);board.members.push_back(m);roster.push_back({200+i,i/5,m.inner,m.role.member.healer,m.inner?0.0f:20.0f,40});}
+    for(unsigned i=0;i<25;++i){raid[i].guid=200+i;raid[i].range=40;raid[i].combinedReach=14;players[200+i]=&raid[i];Member m;m.role.member.guid=200+i;m.sector=i/5;m.inner=(i==0||i==5||i==10);m.role.member.healer=(i%5==1);board.members.push_back(m);roster.push_back({200+i,i/5,m.inner,m.role.member.healer,m.inner?0.0f:20.0f,40});}
     auto layout=formation::Layout(roster);Check(layout.size()==25,"safe board supports all 25 members");
     for(auto const& seat:layout)for(auto& m:board.members)if(m.role.member.guid==seat.guid){m.normalPlanned=true;m.normalPlanPoint={seat.x,seat.y,0};players[seat.guid]->at=m.normalPlanPoint;}
     board.main=&raid[10];board.off=&raid[0];
@@ -260,6 +259,12 @@ int main(){
     auto after=NormalSlots(&raid[1],&boss,board,board.members[1]);Check(after.size()==22,"Shatter reassignment retains all outer seats");
     for(unsigned i=0;i<after.size();++i)for(unsigned j=i+1;j<after.size();++j)Check(scatter::Distance(after[i],after[j])>=9.5f,"no duplicated outer slots");
     Check(board.members[10].normalPlanPoint.x==mainSeat.x && board.members[0].normalPlanPoint.x==offSeat.x,"fixed tank anchors excluded from nearest reassignment");
+    raid[2].range=24;raid[2].at=board.members[3].normalPlanPoint;raid[3].at=board.members[2].normalPlanPoint;
+    ReassignNearestSlots(&raid[1],&boss,board);
+    Check(scatter::Distance(board.members[2].normalPlanPoint,Position(&boss))<23.5f,"post-Slam nearest assignment respects short sustained spell range");
+    auto usableSlots=NormalSlots(&raid[2],&boss,board,board.members[2]);
+    Check(!usableSlots.empty() && usableSlots.size()<22,"short caster filters out unusable slots before the two-route limit");
+    for(auto const& point:usableSlots)Check(NormalRangeAllowed(&raid[2],point,&boss,board.members[2]));
     auto offSlots=NormalSlots(board.off,&boss,board,board.members[0]);Check(offSlots.size()==1 && offSlots[0].x==boss.at.x+7,"off tank pursues its single fixed anchor");
     std::printf("%u checks passed\n",checks);
 }

@@ -880,7 +880,8 @@ namespace ai::botmove
         }
         return false;
     }
-    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards)
+    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
+        HazardPathAdmission const& admits)
     {
         if(!bot)return HazardEscape::NotNeeded;
         auto& cached=combatmovement::StateOf(bot).escapeHazards;
@@ -888,13 +889,13 @@ namespace ai::botmove
         MotionMaster::MovementScope owner(motion,MovementOwner::Escape);
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::Escape))
         {
-            if(cached.Unchanged(bot,hazards))return HazardEscape::Moving;
+            if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;
             auto const& spline=bot->movespline->_Spline();
             Movement::PointsArray remaining{bot->movespline->ComputePosition()};
             for(int32 i=bot->movespline->GetRawPathIndex()+1;i<=spline.last();++i)remaining.push_back(spline.getPoint(i));
             // A valid escape finishes before the original request resumes. This
             // is validation of the issued suffix, with no new path query.
-            if(HazardPathSafe(bot,hazards,remaining))
+            if(HazardPathSafe(bot,hazards,remaining) && (!admits || admits(remaining)))
             {cached.Remember(bot,hazards);return HazardEscape::Moving;}
             motion.StopOwnedBotMovement(MovementOwner::Escape);
         }
@@ -908,10 +909,10 @@ namespace ai::botmove
         {
             Movement::PointsArray path;
             if(!NativeHazardLeg(bot,start,end,path) || path.size()<2 || (path.back()-end).length()>1.0f
-                || !HazardPathSafe(bot,hazards,path))continue;
+                || !HazardPathSafe(bot,hazards,path) || (admits && !admits(path)))continue;
             bot->InterruptNonMeleeSpells(false);
             PathOptions options;
-            options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points);};
+            options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points) && (!admits || admits(points));};
             if(MoveAlongPath(bot,path,options))
             {cached.Remember(bot,hazards);return HazardEscape::Moving;}
         }

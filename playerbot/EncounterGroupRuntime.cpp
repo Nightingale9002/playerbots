@@ -742,16 +742,19 @@ namespace encounterpull
     void Tick(Player* scope)
     {
         uint32 const now=WorldTimer::getMSTime();
-        uint32 remaining=0;
+        uint32 remaining=0,previous=0;
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto const clock=Find(scope);
-            if(!clock || !clock->end || now>=clock->end)return;
-            remaining=(clock->end-now+999)/1000;
-            // 10 秒由 Begin() 播；此处只补 5/3/2/1，且每档一次。
-            if(remaining>=clock->announced || !(remaining==5 || remaining<=3))return;
+            if(!clock || !clock->end)return;
+            remaining=now<clock->end?(clock->end-now+999)/1000:0;
+            previous=clock->announced;
+            if(remaining>=previous)return;
             clock->announced=remaining;
         }
-        ai::encountergroup::AnnounceCountdown(scope,remaining);
+        // Begin() announces the first number. Emit every crossed second in
+        // order, including a delayed final tick, once for the whole group.
+        while(previous>remaining)
+            if(--previous)ai::encountergroup::AnnounceCountdown(scope,previous);
     }
 }

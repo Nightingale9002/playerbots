@@ -20,7 +20,7 @@ assert 'member.returnChargePending=std::find(s.duties.gruulTanks.begin()' in nat
 assert 'member.knockbackSeen=false;' in native
 assert tick.index('member->knockbackSeen=true;') < tick.index('if(Controlled(bot))')
 assert tick.index('if(member->skill)') < tick.index('if(Controlled(bot))')
-assert tick.index('generic-hazard-yield') < tick.index('if(BearReturnCharge(') < tick.index('Solve(ai,*s,boss,now)')
+assert tick.index('if(Controlled(bot))') < tick.index('if(BearReturnCharge(') < tick.index('generic-hazard-yield')
 assert tick.index('if(BearReturnCharge(') < tick.index('DriveMain(ai,boss,*s,*member)')
 code = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
 for key, marker in [('CAST','bool Cast(PlayerbotAI* ai,'), ('GOAL','bool ChargeGoal('),
@@ -34,8 +34,9 @@ cases = {
     'negative_cast_on_cooldown': code.replace(' || !p->IsSpellReady(id)', '').replace(' && bot->IsSpellReady(id)', ''),
     'negative_skip_policy': code.replace('&& ai->CanCastSpell(id,target,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result)', '')
         .replace('|| !ai->CanCastSpell(id,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result)', ''),
-    'negative_retry_native_failure': code.replace('            member.returnChargePending=false;', ''),
-    'negative_ignore_route': code.replace('if(!Route(p,point,state,budget,candidate,false,true))return false;', ''),
+    'negative_abandon_native_failure': code.replace('if(!Cast(ai,goal.spell,boss))return false;',
+        'member.returnChargePending=false;\n            if(!Cast(ai,goal.spell,boss))return false;'),
+    'negative_ignore_route': code.replace('if(!Route(p,point,state,budget,candidate,false,seconds>=0))return false;', ''),
 }
 results = {}
 for name, body in cases.items():

@@ -13,7 +13,7 @@ bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z
 '''+shared_safe+'''
 template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
     Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
-}\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool Route('])
+}\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool AssignedTank(','bool TankMeleePath(','bool Route('])
     code=Path(__file__).with_suffix('.in.cpp').read_text().replace('// INSERT_PRODUCTION',functions)
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-route-'));out.mkdir(parents=True,exist_ok=True)
     cases={'production':code,'negative_native':code.replace(' || !finder.IsPathExecutable()',''),

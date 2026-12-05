@@ -63,9 +63,10 @@ namespace ai::botmove {
 void StopOwned(Player* p,MovementOwner owner){p->GetMotionMaster()->StopOwnedBotMovement(owner);}
 }
 namespace encounterposition {
-struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;float tolerance=ai::spread::BossCarryTolerance;bool requireThreatLead=true,steerHazards=false;};
+struct FixedBossPoint {Unit* boss=nullptr;Point center,seat;float tolerance=ai::spread::BossCarryTolerance,arrivalTolerance=.25f;bool requireThreatLead=true,steerHazards=false;};
 unsigned calls=0;Player* driver=nullptr;float tolerance=0;
-bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const& point,MovementOwner,uint32&,uint32&){++calls;driver=p;tolerance=point.tolerance;return false;}
+bool seated=false;float arrivalTolerance=0;
+bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const& point,MovementOwner,uint32&,uint32&){++calls;driver=p;tolerance=point.tolerance;arrivalTolerance=point.arrivalTolerance;return seated;}
 }
 struct WorldTimer {static unsigned getMSTime(){return 1;}};
 struct Logger {template<class... T>void outString(char const*,T...){}}sLog;
@@ -81,7 +82,7 @@ namespace malacrass {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace gruul {
 using Key=std::pair<unsigned,unsigned>;
 struct State {
-    bool invalid=false,scatter=false,started=true;ObjectGuid boss;Point center;
+    bool invalid=false,scatter=false,started=true,initialPositioned=false;ObjectGuid boss;Point center;
     unsigned mainTank=0,offTank=0;
     struct {std::array<unsigned,3> gruulTanks{};std::map<unsigned,unsigned> gruulHealers;
         struct {std::map<unsigned,int> membership;std::set<unsigned> healers;}plan;}duties;
@@ -146,8 +147,9 @@ int main(){try{
     ai::gruul::Member member;w.ai.bot=w.Off();
     ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(encounterposition::calls==1&&encounterposition::driver==w.Off(),"actual holder executes central carry driver");
-    Check(encounterposition::tolerance==2.0f && ai::spread::BossDamageTolerance>encounterposition::tolerance,
-          "tank uses shared two-yard centering while damage has a wider release radius");
+    Check(encounterposition::tolerance==4.0f && encounterposition::arrivalTolerance==2.0f
+          && ai::spread::BossDamageTolerance>encounterposition::tolerance,
+          "Gruul accepts four-yard boss error and two-yard tank arrival below damage radius");
     w.ai.bot=w.Main();ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(encounterposition::calls==1,"off-tank waits for native aggro before requesting carry movement");
     w.ai.bot=w.Dps();ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
@@ -196,6 +198,18 @@ int main(){try{
     Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"damage holds outside five yards");
     w.boss.x=4.0f;w.boss.threat.values[w.Dps()]=4000;
     Check(w.Held(w.Dps()),"five-yard release preserves ordinary threat ceiling");
+    w.boss.x=0;w.boss.threat.values[w.Dps()]=1;w.ai.bot=w.Main();
+    encounterposition::seated=true;ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
+    Check(w.State().initialPositioned,"shared carry completion records first arrival");
+    w.boss.x=20;
+    Check(!w.Held(w.Dps())&&w.Attack(w.Dps()),"cave-in displacement after first arrival never reopens position damage hold");
+    auto calls=encounterposition::calls;encounterposition::seated=false;
+    ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
+    Check(encounterposition::calls==calls+1,"tank continues carrying after the damage position hold expires");
+    w.boss.threat.values[w.Dps()]=4000;
+    Check(w.Held(w.Dps()),"first-arrival latch retains ordinary threat protection");
+    w.State().initialPositioned=false;w.boss.threat.values[w.Dps()]=1;
+    Check(w.Held(w.Dps()),"fresh encounter state restores initial position hold");
     w.boss.x=0;w.boss.moving=false;w.boss.spline.finalized=true;
     w.Main()->alive=false;
     Check(w.Attack(w.Off()),"living second bear acquires before reserve after main death");

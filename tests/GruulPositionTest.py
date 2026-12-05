@@ -11,18 +11,21 @@ from TankPullOrdersTest import extract
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir',type=Path)
+    parser.add_argument('--case',action='append',help='Run only named cases after a fixture-only correction')
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
     source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     bodies='\n'.join(extract(source[source.index(marker,source.index(marker)+1):] if marker=='Point NormalPoint(' else source,marker) for marker in (
-        'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalSeparated(', 'bool NormalArrived(',
-        'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
+        'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalArrived(', 'bool NormalSectorAllowed(',
+        'bool NormalRangeAllowed(', 'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
         'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
     drive_normal=extract(source,'void DriveNormal(')
     gate=extract(drive_normal,'if(!NormalPositionAllowed(bot,s))')
     assert ''.join(gate.split())=='if(!NormalPositionAllowed(bot,s)){release();return;}'
-    assert drive_normal.index('if(!BuildNormalLayout(bot,boss,s,now))return;')<drive_normal.index('Goal& goal=')
-    assert '!NormalSeparated(p,point,s,false)' in extract(source,'bool NormalEndpoint(')
+    assert drive_normal.index('NormalSectorAllowed(current,s,boss,member) && NormalEndpoint(bot,current,s,boss,member)')<drive_normal.index('BuildNormalLayout(bot,boss,s,now);')<drive_normal.index('Goal& goal=')
+    assert 'if(!BuildNormalLayout' not in drive_normal
+    assert 'NormalSeparated' not in source
+    assert drive_normal.index('slots.erase(')<drive_normal.index('unsigned const slotLimit=')
     assert 'bool const arrived=NormalArrived(bot,member,s);' in drive_normal
     assert 'member.normalArrived=arrived;return;' in drive_normal
     assert 'EscapeFromHazards(bot,zones)' in drive_normal
@@ -49,21 +52,19 @@ def main():
         'negative_threat_range_lock':code.replace('&& !carry.spline);', '&& !carry.spline && !carry.needsThreat);'),
         'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s))',''),
         'negative_carry_blocks_movement':code.replace('if(!NormalPositionAllowed(bot,s))return false;', 'if(!NormalPositionAllowed(bot,s) || bot->GetMap()->boss->IsMoving() || scatter::Distance(Position(bot->GetMap()->boss),s.center)>0.5f)return false;'),
-        'negative_missing_spacing':code.replace('return formation::Separated(point,references,formation::MinimumSpacing\n                +(actualPositions?0.0f:2*formation::ArrivalTolerance));', 'return true;'),
-        'negative_no_arrival_slack':code.replace('2*formation::ArrivalTolerance','0.0f'),
-        'negative_arrival_uses_reserved_positions':code.replace('references.push_back(actualPositions ||','references.push_back(false ||'),
-        'negative_stale_arrival':code.replace('&& NormalSeparated(bot,Position(bot),s,true);',';'),
+        'negative_wrong_sector':code.replace('return formation::SectorAt(std::atan2(point.y-base.y,point.x-base.x))==member.sector;', 'return true;'),
+        'negative_stale_arrival':code.replace('scatter::Distance(Position(bot),member.normalGoal.point)<=formation::ArrivalTolerance','true'),
         'negative_low_carry_priority':code.replace('MovementOwner::BossMechanic,member.carryAt','MovementOwner::Mechanic,member.carryAt'),
         'negative_missing_ground_projection':code.replace('if(partypos::TerrainOK(boss->GetMap(),center.z,center.x,center.y,center.z))return true;', 'return true;'),
         'negative_keep_stale_binding':code.replace('if(previous)previous->invalid=true;', ''),
         'negative_ignore_vertical_distance':code.replace('std::sqrt(x*x+y*y+z*z)', 'std::sqrt(x*x+y*y)'),
-        'negative_fixed_center_range':code.replace('float const distance=scatter::Distance(point,base);', 'float const distance=scatter::Distance(point,Position(boss));'),
+        'negative_ignore_live_range':code.replace('if(distance+0.5f>=partypos::UsableCombatCenterRange(p,boss,partypos::RoleOf(p,boss)))return false;', ''),
         'negative_ignore_live_los':code.replace('sight.x,sight.y,sight.z+1.5f,false))return false;', 's.center.x,s.center.y,s.center.z+1.5f,false))return false;'),
-        'negative_unplanned_references':code.replace('other.normalPlanned?NormalPoint(p,other,boss,s):Position(p)', 'Position(p)'),
         'negative_live_primary_radius':code.replace(primary_plan,''),
     }
     results={}
     for name,body in cases.items():
+        if args.case and name not in args.case:continue;
         if name!='production':assert body!=code,name
         cpp=out/(name+'.cpp');binary=out/name
         cpp.write_text(body,encoding='utf8')
@@ -76,7 +77,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Actual HurtfulClearance, NormalHazards, NormalSlots, ReassignNearestSlots plus BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalSeparated, NormalArrived, NormalRadius, NormalPoint, NormalEndpoint, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, horizontal 8-yard separation and 3D carry distance. Map height/LOS returns, native role ranges, NormalCovered, boss driver/executors, common hazard cache and game objects are doubles; not a live map or encounter validation.',
+        'scope':'Actual HurtfulClearance, NormalHazards, NormalSlots, ReassignNearestSlots plus BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalArrived, NormalSectorAllowed, NormalRadius, NormalPoint, NormalEndpoint, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, sector membership without pairwise normal spacing and 3D carry distance. Map height/LOS returns, native role ranges, NormalCovered, boss driver/executors, common hazard cache and game objects are doubles; not a live map or encounter validation.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))

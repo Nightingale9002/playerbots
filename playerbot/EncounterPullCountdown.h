@@ -13,6 +13,6 @@ namespace encounterpull
     bool Active(Player* scope);
     std::uint32_t EndsAt(Player* scope);
     std::uint32_t Remaining(Player* scope);
-    // 每 tick 调用一次：按 5/3/2/1 秒播报；起始剩余秒数由 Begin() 播。
+    // 每 tick 调用：逐秒播报，延迟跨过的数字依次补齐；起始秒数由 Begin() 播。
     void Tick(Player* scope);
 }

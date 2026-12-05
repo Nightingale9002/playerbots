@@ -200,6 +200,26 @@ int main()
         roster[0].maximum=1;assert(Layout(roster).empty()); // no partial board
     }
     std::vector<Seat> configured;
+    // Native Growth reaches can invalidate the fixed 21-yard middle ring.
+    // Rebuild an entire spaced board, retaining short casters inside their
+    // usable interval rather than leaving a partially assigned raid.
+    for(unsigned growth=0;growth<=11;++growth)
+    {
+        std::vector<LayoutMember> roster;
+        for(unsigned sector=0;sector<Sectors;++sector)for(unsigned i=0;i<5;++i)
+        {
+            bool const inner=i==0 && sector<3;
+            float const minimum=inner?0.0f:16.0f+growth;
+            float const maximum=inner?14.0f: i==1?35.0f:i==2?30.0f+growth:40.0f+growth;
+            roster.push_back({sector*5+i+1,sector,inner,i==1,minimum,maximum});
+        }
+        auto const points=Layout(roster);assert(points.size()==25);
+        for(auto const& p:points)
+        {
+            auto const& m=roster[p.guid-1];float const r=std::hypot(p.x,p.y);
+            assert(r+0.001f>=m.minimum && r<=m.maximum+0.001f);
+        }
+    }
     for(unsigned i=0;i<25;++i){Seat s;s.guid=i+1;s.subgroup=i/5;s.requestedSector=(i/5+2)%5;configured.push_back(s);}
     for(auto const& s:Assign(configured,1,2))assert(s.sector==s.requestedSector);
     std::printf("Gruul formation geometry passed (%u balanced and stable 25-member rosters)\n",assignmentCases);

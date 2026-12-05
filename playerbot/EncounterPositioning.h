@@ -244,6 +244,7 @@ namespace ai
             Unit* boss = nullptr;
             ai::spread::Point center, seat;
             float tolerance = ai::spread::BossCarryTolerance;
+            float arrivalTolerance = 0.25f;
             bool requireThreatLead = true, steerHazards = false;
         };
 
@@ -261,7 +262,7 @@ namespace ai
             profile.center = point.center;
             profile.centerSet = true;
             profile.bossTolerance = point.tolerance;
-            profile.geometry.arrivalTolerance = 0.25f;
+            profile.geometry.arrivalTolerance = point.arrivalTolerance;
             return DriveBossToPoint(ai, bot, point.boss, point.seat, profile, owner, moveAt, logAt,
                 nullptr, point.requireThreatLead, point.steerHazards);
         }
