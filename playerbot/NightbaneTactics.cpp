@@ -8,6 +8,7 @@
 #include "Groups/Group.h"
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 namespace ai::nightbane
 {
@@ -26,6 +27,7 @@ namespace ai::nightbane
             Player* adds = nullptr;
             Phase phase = Phase::Intro;
             float groundX=GroundX,groundY=GroundY;
+            uint64 generation=0;
             std::vector<Player*> members;
             std::vector<uint32> roster; // Frozen pull order, including fallen members.
         };
@@ -44,7 +46,7 @@ namespace ai::nightbane
             Creature* boss = instance ? instance->GetSingleCreatureFromStorage(Boss) : nullptr;
             if (!boss || !boss->IsAlive() || !boss->AI()) return out;
             encountergroup::Plan plan;
-            if (!encountergroup::ReadyPlan(bot, plan) || !plan.owners.count(Boss)) return out;
+            if (!encountergroup::ReadyPlan(bot, plan,nullptr,nullptr,&out.generation) || !plan.owners.count(Boss)) return out;
             for (auto const& member:plan.membership) out.roster.push_back(member.first);
             std::vector<Player*> tanks;
             for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
@@ -69,6 +71,118 @@ namespace ai::nightbane
             return out;
         }
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
+        size_t SeatIndex(Player* member,Fight const& f)
+        {
+            return size_t(std::find(f.roster.begin(),f.roster.end(),member->GetGUIDLow())-f.roster.begin());
+        }
+        float SeatRadius(Player* member,Fight const& f)
+        {
+            bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
+                && !PlayerbotAI::IsHeal(member);
+            return member==f.main?5.0f:melee?8.0f:12.0f;
+        }
+        float SeatBearing(Player* member,Fight const& f,float head)
+        {
+            if (member==f.main) return head;
+            size_t const index=SeatIndex(member,f);
+            return head+((index%2)?M_PI_F/2:-M_PI_F/2)+float(int(index/2)%3-1)*0.22f;
+        }
+        // Terrace centre fitted from the native floor boundary (terrainprobe).
+        // The tank's two seats lie on the inner/outer radial, never on the
+        // dragon's live heading or another member's current position.
+        constexpr float TerraceX=-11126.0f,TerraceY=-1923.7f;
+        constexpr float LocalRadius=36.0f; // Margin inside the 40-yard work area.
+        struct GroundLayout
+        {
+            ObjectGuid boss;
+            uint64 generation=0;
+            float baseX=0,baseY=0,head=0;
+            G3D::Vector3 center,seats[2];
+            unsigned side=0;
+            uint32 movedAt=0;
+            bool valid=false;
+        };
+        bool GroundPoints(Fight const& f,G3D::Vector3 center,GroundLayout& out)
+        {
+            Map* map=f.main->GetMap();
+            // Both-blocked carries stay in the original local terrace section.
+            if (std::hypot(center.x-f.groundX,center.y-f.groundY)>18.0f) return false;
+            if (!partypos::TerrainOK(map,center.z,center.x,center.y,center.z)) return false;
+            float const radial=std::atan2(center.y-TerraceY,center.x-TerraceX);
+            G3D::Vector3 seats[2];
+            for (unsigned side=0;side<2;++side)
+            {
+                float const angle=radial+float(side)*M_PI_F;
+                auto& point=seats[side];
+                point={center.x+5.0f*std::cos(angle),center.y+5.0f*std::sin(angle),center.z};
+                if (f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
+                    point.y-f.boss->GetPositionY())>LocalRadius) return false;
+                if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
+                    || !map->IsInLineOfSight(center.x,center.y,center.z+1.5f,point.x,point.y,point.z+1.5f,false)
+                    || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z)) return false;
+            }
+            out.center=center;out.head=radial;out.seats[0]=seats[0];out.seats[1]=seats[1];
+            return true;
+        }
+        bool GroundPlan(Player* bot,Fight const& f,GroundLayout& out)
+        {
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,GroundLayout> layouts;
+            std::lock_guard<std::mutex> lock(mutex);
+            auto& layout=layouts[{f.main->GetInstanceId(),f.main->GetGroup()->GetId()}];
+            bool changed=false;
+            if (layout.boss!=f.boss->GetObjectGuid() || layout.generation!=f.generation
+                || layout.baseX!=f.groundX || layout.baseY!=f.groundY)
+            {
+                layout=GroundLayout{};layout.boss=f.boss->GetObjectGuid();layout.generation=f.generation;
+                layout.baseX=f.groundX;layout.baseY=f.groundY;
+                // Midway between the two terrace boundaries gives both seats
+                // five yards of radial room, including after native landings.
+                float const radial=std::atan2(f.groundY-TerraceY,f.groundX-TerraceX);
+                G3D::Vector3 center(TerraceX+38.0f*std::cos(radial),TerraceY+38.0f*std::sin(radial),f.main->GetPositionZ());
+                layout.valid=GroundPoints(f,center,layout);changed=true;
+            }
+            if (!layout.valid) return false;
+            auto safe=[&](G3D::Vector3 const& point)
+            { return partypos::SafeFromHazards(f.main,point.x,point.y); };
+            if (!safe(layout.seats[layout.side]))
+            {
+                unsigned const other=1-layout.side;
+                if (safe(layout.seats[other])) {layout.side=other;changed=true;}
+                else if (bot==f.main && bot->IsInCombat())
+                {
+                    uint32 const now=WorldTimer::getMSTime();
+                    if (!layout.movedAt || WorldTimer::getMSTimeDiff(layout.movedAt,now)>=1000)
+                    {
+                        layout.movedAt=now?now:1;
+                        // Only when both seats burn: carry along the terrace,
+                        // choosing the tangent away from the living raid.
+                        float tx=-std::sin(layout.head),ty=std::cos(layout.head),gx=0,gy=0;
+                        unsigned count=0;
+                        for (Player* p:f.members) if (p!=f.main)
+                        {gx+=p->GetPositionX();gy+=p->GetPositionY();++count;}
+                        if (count && tx*(gx/count-layout.center.x)+ty*(gy/count-layout.center.y)>0)
+                        {tx=-tx;ty=-ty;}
+                        for (float distance:{6.0f,10.0f,14.0f})
+                        {
+                            GroundLayout next=layout;
+                            auto const center=layout.center+G3D::Vector3(tx*distance,ty*distance,0);
+                            if (!GroundPoints(f,center,next)) continue;
+                            if (!safe(next.seats[next.side])) next.side=1-next.side;
+                            if (!safe(next.seats[next.side])) continue;
+                            layout=next;changed=true;break;
+                        }
+                    }
+                }
+            }
+            if (changed)
+                sLog.outError("[NIGHTBANE-GROUND] inst=%u group=%u generation=%llu x=%.3f y=%.3f facing=%.4f side=%u tankX=%.3f tankY=%.3f valid=1",
+                    f.main->GetInstanceId(),f.main->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
+                    layout.center.x,layout.center.y,layout.head+float(layout.side)*M_PI_F,layout.side,
+                    layout.seats[layout.side].x,layout.seats[layout.side].y);
+            out=layout;return true;
+        }
+        bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out);
         void Trace(Player* bot,Fight const& f)
         {
             if (bot!=f.main || !std::getenv("BOT_KARA_AUDIT")) return;
@@ -86,10 +200,17 @@ namespace ai::nightbane
                 cast?cast->m_targets.getUnitTargetGuid().GetCounter():0,
                 f.boss->GetChannelObject()?f.boss->GetChannelObject()->GetGUIDLow():0);
             for (Player* p:f.members)
+            {
                 sLog.outError("[NIGHTBANE-MEMBER] tick=%u inst=%u guid=%u hp=%u mana=%u combat=%u threat=%.1f x=%.3f y=%.3f z=%.3f fear=%u tankLos=%u",
                     now,bot->GetInstanceId(),p->GetGUIDLow(),p->GetHealth(),p->GetPower(POWER_MANA),uint32(p->IsInCombat()),
                     f.boss->getThreatManager().getThreat(p),p->GetPositionX(),p->GetPositionY(),p->GetPositionZ(),
                     uint32(p->HasAuraType(SPELL_AURA_MOD_FEAR)),uint32(p->IsWithinLOSInMap(f.main,true)));
+                partypos::Slot slot;
+                bool const valid=MakeSlot(p,f,slot);
+                sLog.outError("[NIGHTBANE-SEAT] tick=%u inst=%u guid=%u valid=%u x=%.3f y=%.3f error=%.3f",
+                    now,bot->GetInstanceId(),p->GetGUIDLow(),uint32(valid),valid?slot.x:0,valid?slot.y:0,
+                    valid?std::hypot(p->GetPositionX()-slot.x,p->GetPositionY()-slot.y):-1.0f);
+            }
         }
         bool AddsPresent(Player* bot)
         {
@@ -120,27 +241,17 @@ namespace ai::nightbane
         }
         bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point)
         {
+            // One-way dependency: terrain/hazards constrain the main tank;
+            // the tank constrains everyone else. Teammates and the current
+            // head must never veto the tank's recovery or carry route.
+            float const dx=point.x-f.boss->GetPositionX(),dy=point.y-f.boss->GetPositionY();
+            // Native far-target checks are planar; flying height must not make
+            // the entire terrace invalid. Recovery may leave an unsafe origin.
+            if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return false;
+            if (bot==f.main || bot==f.adds) return true;
             if (!Covered(bot,f,point)) return false;
             if (!bot->IsInCombat()) return true;
-            float const dx=point.x-f.boss->GetPositionX(),dy=point.y-f.boss->GetPositionY();
-            float const dz=point.z-f.boss->GetPositionZ();
-            // Keep well inside the native 60-yard Fireball Barrage threshold.
-            if (dx*dx+dy*dy+dz*dz>50.0f*50.0f) return false;
             if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
-            if (bot==f.main)
-            {
-                // Evaluate the head direction produced by each tank waypoint.
-                // A tank route cannot sweep the breath across the living raid.
-                float const length=std::hypot(dx,dy);
-                if (length<1.0f) return false;
-                for (Player* p:f.members) if (p!=bot)
-                {
-                    float const px=p->GetPositionX()-f.boss->GetPositionX(),py=p->GetPositionY()-f.boss->GetPositionY();
-                    float const d=std::hypot(px,py);
-                    if (d>1.0f && d<30.0f && (px*dx+py*dy)/(d*length)>0.5f) return false;
-                }
-                return true;
-            }
             // Side sectors leave a margin around both the 82-degree breath
             // cone and the rear sweep; the live facing, not a player's facing.
             float const d=std::hypot(dx,dy);
@@ -156,29 +267,25 @@ namespace ai::nightbane
             if (it==f.roster.end()) return false;
             size_t const index=size_t(it-f.roster.begin());
             float cx=f.groundX,cy=f.groundY;
-            float bearing=tank?-M_PI_F/2:((index%2)?0.0f:M_PI_F);
-            bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
-            float radius=tank?5.0f:melee?8.0f:12.0f;
-            if (bot->IsInCombat() && f.phase==Phase::Ground && f.boss->GetVictim()==f.main)
+            GroundLayout layout;
+            if (!air && !GroundPlan(bot,f,layout)) return false;
+            if (!air) {cx=layout.center.x;cy=layout.center.y;}
+            float bearing=SeatBearing(bot,f,air?0.0f:layout.head);
+            if (!air && tank)
             {
-                // Follow the live head after a fear or tank displacement. Fixed
-                // world-axis slots can all fall inside the rejected head/tail
-                // sectors once the dragon turns. Preserve the tank head angle.
-                bearing=f.boss->GetOrientation();
-                if (!tank)
-                {
-                    cx=f.boss->GetPositionX();cy=f.boss->GetPositionY();
-                    bearing+=(index%2)?M_PI_F/2:-M_PI_F/2;
-                }
+                auto const& point=layout.seats[layout.side];
+                if (!partypos::SafeFromHazards(bot,point.x,point.y)) return false;
+                out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
+                out.x=point.x;out.y=point.y;out.z=point.z;return true;
             }
+            bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
+            float radius=SeatRadius(bot,f);
             if (air)
             {
                 cx=StackX;cy=StackY;
                 bearing=float(index)*2*M_PI_F/float(std::max(size_t(1),f.roster.size()));
                 radius=f.boss->GetChannelObject()==bot?13.0f:2.0f;
             }
-            else if (!tank)
-                bearing+=float(int(index/2)%3-1)*0.22f;
             // This is destination selection only. Every issued route uses the
             // public navigation, hazard escape and movement ownership pipeline.
             for (float extra:{0.0f,3.0f,6.0f})
@@ -259,7 +366,9 @@ namespace ai::nightbane
         if (bot==f.main && f.phase==Phase::Ground && f.boss->GetVictim()==bot)
         {
             encounterposition::FixedBossPoint drive;
-            drive.boss=f.boss;drive.center={f.groundX,f.groundY,slot.z};drive.seat=goal;
+            GroundLayout layout;
+            if (!GroundPlan(bot,f,layout)) return true;
+            drive.boss=f.boss;drive.center={layout.center.x,layout.center.y,layout.center.z};drive.seat=goal;
             drive.steerHazards=true;
             encounterposition::DriveBossToPoint(ai,bot,drive,MovementOwner::Mechanic,
                 encounterposition::SeatAdjustAt()[bot->GetGUIDLow()],encounterposition::SeatLogAt()[bot->GetGUIDLow()]);
