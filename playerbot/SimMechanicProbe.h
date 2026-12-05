@@ -1,4 +1,6 @@
 #pragma once
+#include "playerbot/NightbaneTactics.h"
+#include "playerbot/EncounterGroupRuntime.h"
 
 // Console-only SIM fixture for native encounter tests and explicit staging.
 // Public-map probes isolate recognition/priority; they are not dungeon acceptance.
@@ -523,13 +525,14 @@ namespace simmechanic
         // Aran's original blizzard target and eight teleport/berserk actors.
         return (boss == 16524 && (entry == 17161 || (entry >= 17168 && entry <= 17175)))
             || (boss == 15690 && entry == 17645)
-            || (boss == 15688 && entry == 17229);
+            || (boss == 15688 && entry == 17229)
+            || (boss == 17225 && entry == 17260);
     }
 
     inline std::string Stage(std::vector<Player*> const& members, uint32 map, Difficulty difficulty, float x, float y, float z, uint32 onlyBoss = 0, uint32 savedInstance = 0)
     {
         MapEntry const* mapEntry = sMapStore.LookupEntry(map);
-        bool const karazhan = map == 532 && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688);
+        bool const karazhan = map == 532 && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688 || onlyBoss == 17225);
         // The Zul'Aman gauntlets depend on their original spawns and instance callbacks.
         bool const zulAman = map == 568 && !onlyBoss;
         bool const raid = (karazhan || zulAman) && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL;
@@ -583,7 +586,7 @@ namespace simmechanic
                 if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
             group->SetDifficulty(difficulty);
         }
-        if (onlyBoss == 15690 || zulAman)
+        if (onlyBoss == 15690 || onlyBoss == 17225 || zulAman)
             for (size_t i = 0; i < members.size(); ++i)
                 group->ChangeMembersGroup(members[i], uint8(i / 5), true);
         if (zulAman)
@@ -687,6 +690,9 @@ namespace simmechanic
     // Dynamic event children are found by their actual normal/heroic identity.
     inline Creature* NativeCreature(Player* observer, uint32 entry)
     {
+        if (auto* instance=dynamic_cast<ScriptedInstance*>(observer->GetInstanceData()))
+            if (Creature* stored=instance->GetSingleCreatureFromStorage(entry,true);
+                stored && stored->IsInWorld() && stored->IsAlive()) return stored;
         uint32 heroic = 0;
         if (auto t = WorldDatabase.PQuery("SELECT HeroicEntry FROM creature_template WHERE Entry=%u", entry))
             heroic = t->Fetch()[0].GetUInt32();
@@ -834,6 +840,17 @@ namespace simmechanic
             bot->GetSession()->HandleAreaTriggerOpcode(packet);
             sLog.outError("[BOSS-SCENE-TRIGGER] leader=%u trigger=%u map=%u inst=%u coreDistanceChecked=1", bot->GetGUIDLow(), entry, bot->GetMapId(), bot->GetInstanceId());
             return "native scene original area trigger request processed";
+        }
+        if (mode == "nativeprepare")
+        {
+            if (bot->IsInCombat() || bot->GetGroup()->GetLeaderGuid()!=bot->GetObjectGuid())
+                return "native preparation requires the idle native raid leader";
+            Creature* boss=NativeCreature(bot,entry);
+            if (!boss) return "native preparation requires the original boss";
+            bot->SetSelectionGuid(boss->GetObjectGuid());
+            ai::encountergroup::OnReadyCheck(bot,true);
+            for (Player* member:members) member->GetPlayerbotAI()->SetScenarioPreparationHold(false);
+            return "native preparation requested through ordinary ready-check planner";
         }
         if (mode == "nativeuse")
         {
@@ -1259,7 +1276,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             sLog.outError("[BOSS-SCENE-FRESH] guid=%u unbound=%u inCombat=0 outside=1", bot->GetGUIDLow(), count);
             return "fresh scene core instance bindings released";
         }
-        if (mode == "nativeboss" || mode == "nativepull" || mode == "nativewatch" || mode == "nativeengage" || mode == "nativeuse" || mode == "nativetrigger")
+        if (mode == "nativeboss" || mode == "nativepull" || mode == "nativewatch" || mode == "nativeengage" || mode == "nativeuse" || mode == "nativetrigger" || mode == "nativeprepare")
             return NativeScene(bot, args);
         if (mode == "motionstage" && args.size() == 7)
         {

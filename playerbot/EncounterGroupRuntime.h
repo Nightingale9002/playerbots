@@ -10,7 +10,7 @@ namespace ai::encountergroup
 {
     struct Plan;
     // Called once by the native ready-check request, never by each bot's answer.
-    void OnReadyCheck(Player* requester);
+    void OnReadyCheck(Player* requester, bool nativeScenario = false);
     // The advertised snapshot is the only source of Maulgar duties until the pull ends.
     bool ReadyPlan(Player* scope,Plan& plan,std::map<unsigned,unsigned>* misdirection=nullptr,
         bool* automatic=nullptr,std::uint64_t* generation=nullptr,bool notify=false);

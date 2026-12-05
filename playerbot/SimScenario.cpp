@@ -3473,7 +3473,7 @@ namespace simscenario
                     || (args[4] != "normal" && args[4] != "heroic")
                     || (zulAman && (args[3] != "568" || args[4] != "normal"))
                     || (karazhan && (args[3] != "532" || args[4] != "normal"
-                        || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688"))))
+                        || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688" && args[end] != "17225"))))
                     messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean map normal|heroic x y z remaining_members [boss; raidstage: saved_instance]");
                 else
                 {

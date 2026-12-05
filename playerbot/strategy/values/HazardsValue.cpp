@@ -1,3 +1,4 @@
+#include "playerbot/NightbaneTactics.h"
 
 #include "playerbot/playerbot.h"
 #include "HazardsValue.h"
@@ -730,6 +731,8 @@ namespace ai::botmove
     using Point=G3D::Vector3;
     bool HazardPathCache::Unchanged(Player* bot,std::vector<hazard::Hazard> const& current) const
     {
+        // Healing coverage and the tank's projected facing depend on live units.
+        if(nightbane::MainTank(bot))return false;
         if(spline!=bot->movespline->GetId() || bot->movespline->Finalized()
             || map!=bot->GetMapId() || instance!=bot->GetInstanceId())return false;
         size_t index=0;auto const now=time(nullptr);
@@ -815,7 +818,7 @@ namespace ai::botmove
     }
     bool HazardPathSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,bool allowExit)
     {
-        if(path.empty())return false;
+        if(path.empty() || !nightbane::RouteAllowed(bot,path))return false;
         for(hazard::Hazard const& zone:hazards)
         {
             float const reach=hazard::Reach(zone)+1.5f;

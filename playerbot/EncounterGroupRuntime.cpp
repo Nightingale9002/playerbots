@@ -1,3 +1,5 @@
+#include "playerbot/NightbaneTactics.h"
+#include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -373,9 +375,10 @@ namespace ai::encountergroup
         }
     }
 
-    void OnReadyCheck(Player* requester)
+    void OnReadyCheck(Player* requester, bool nativeScenario)
     {
-        if(!Eligible(requester) || !Human(requester) || !requester->GetGroup()->IsRaidGroup())return;
+        if(!Eligible(requester) || (!Human(requester) && !(nativeScenario && sPlayerbotAIConfig.simMode))
+            || !requester->GetGroup()->IsRaidGroup())return;
         Group* group=requester->GetGroup();
         bool const ten=requester->GetMapId()!=565 && group->GetMembersCount()==10;
         if(!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid()))return;
@@ -534,6 +537,7 @@ namespace ai::encountergroup
     bool ReadyPullAllowed(Player* scope,Unit* boss)
     {
         if(!Eligible(scope) || !boss)return true;
+        if(scope->GetMapId()==532 && boss->GetEntry()==17225 && !nightbane::FormationReady(scope))return false;
         if(scope->GetMapId()==565 && boss->GetEntry()==19044)
         {
             Plan plan;return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true) && plan.owners.count(19044)
@@ -712,6 +716,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
+        if(nightbane::Handles(bot,target))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target && GruulReady(bot,target))return true;
         return state && target && target->IsInMap(bot) && state->actors.count(target->GetEntry())
@@ -719,6 +724,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target);
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
         {
@@ -732,6 +738,7 @@ namespace ai::encountergroup
     }
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target)==bot;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
             return ready->duties.plan.coOwners.at(19044).count(bot->GetGUIDLow());
@@ -752,6 +759,7 @@ namespace ai::encountergroup
     }
     bool IsAssignedTank(Player* bot,Unit* patient)
     {
+        if(nightbane::IsTank(bot,patient))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(patient && patient->GetTypeId()==TYPEID_PLAYER && patient->IsInMap(bot))
             if(ReadyState const* ready=GruulReady(bot))return ready->duties.plan.coOwners.at(19044).count(patient->GetGUIDLow());

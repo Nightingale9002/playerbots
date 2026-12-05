@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/strategy/DpsFsm.h"
 
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/actions/ChangeStrategyAction.h"
@@ -197,6 +198,7 @@ namespace ai
     {
     public:
         CastTremorTotemAction(PlayerbotAI* ai) : CastTotemAction(ai, "tremor totem") {}
+        bool Execute(Event& event) override { return dpsfsm::TickFearProtection(ai); }
     };
 
     class CastTranquilAirTotemAction : public CastTotemAction

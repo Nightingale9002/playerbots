@@ -1,3 +1,4 @@
+#include "playerbot/NightbaneTactics.h"
 #pragma once
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -2071,6 +2072,7 @@ namespace ai
 
             inline bool MechanicActive(Player* bot)
             {
+                if (nightbane::Active(bot)) return true;
                 FixedBossPoint cc;
                 if (TankCrowdControlPoint(bot, cc)) return true;
                 if (akilzon::GauntletPositionActive(bot)) return true;
@@ -2104,6 +2106,7 @@ namespace ai
 
             inline bool MechanicSlot(Player* bot, partypos::Slot& out)
             {
+                if (nightbane::Slot(bot, out)) return true;
                 FixedBossPoint cc;
                 if (TankCrowdControlPoint(bot, cc))
                 {
@@ -2758,6 +2761,12 @@ namespace ai
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
+            bool nightbaneMoving = false;
+            if (nightbane::Tick(ai, nightbaneMoving))
+            {
+                result.ownsPosition = result.allowsSupport = true;
+                return result;
+            }
             FixedBossPoint cc;
             if (TankCrowdControlPoint(bot, cc))
             {

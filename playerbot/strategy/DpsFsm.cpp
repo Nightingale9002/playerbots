@@ -42,6 +42,7 @@
 #include "playerbot/JanalaiBombGrid.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/FearTotemTiming.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/MalacrassTactics.h"
@@ -573,6 +574,9 @@ namespace
         uint32 shTotemThreatInstance = 0;
         bool shFearFoe = false;
         bool shFearCasting = false;
+        ObjectGuid shFearCaster, shTremorCaster;
+        uint32 shFearSpell = 0, shFearEnds = 0, shTremorSpell = 0, shTremorEnds = 0;
+        uint32 shTremorHoldUntil = 0;
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
@@ -4609,7 +4613,7 @@ namespace
             || bot->IsNonMeleeSpellCasted(false, false, true)
             || ai->SkillIssuedThisTick() || m->castThisTick) return false;
         auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
-        bool const bossFight = std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
+        bool const bossFight = nightbane::MainTank(bot) || std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
         {
             Creature* enemy = ai->GetCreature(guid);
             return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
@@ -6083,6 +6087,8 @@ namespace ai
             m->shTotemThreatAt = 0;
             m->shTotemThreatMap = m->shTotemThreatInstance = 0;
             m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+            m->shFearCaster.Clear(); m->shTremorCaster.Clear();
+            m->shFearSpell = m->shFearEnds = m->shTremorSpell = m->shTremorEnds = m->shTremorHoldUntil = 0;
             m->shEarthRescue = m->shFireBurst = false;
             m->twistPhase = 0;
             m->twistNextAt = 0;
@@ -11349,6 +11355,8 @@ namespace ai
         m->shTotemThreatMap = bot->GetMapId();
         m->shTotemThreatInstance = bot->GetInstanceId();
         m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+        m->shFearCaster.Clear();
+        m->shFearSpell = m->shFearEnds = 0;
         m->shEarthRescue = m->shFireBurst = false;
         if (!bot->IsInCombat() && !s.target) return;
         struct FearData
@@ -11419,8 +11427,20 @@ namespace ai
                 for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
                     fear = fear || spell->EffectApplyAuraName[e] == SPELL_AURA_MOD_FEAR
                         || spell->EffectApplyAuraName[e] == SPELL_AURA_MOD_CHARM
-                        || spell->EffectMechanic[e] == MECHANIC_SLEEP;
-                m->shFearCasting = m->shFearCasting || fear;
+                        || spell->EffectMechanic[e] == MECHANIC_SLEEP
+                        || spell->EffectMechanic[e] == MECHANIC_FEAR
+                        || spell->EffectMechanic[e] == MECHANIC_CHARM;
+                if (fear && cast->GetCastedTime() && foe->IsWithinLOSInMap(bot, true))
+                {
+                    uint32 const ends = now + cast->GetCastedTime();
+                    if (!m->shFearCasting || int32(ends - m->shFearEnds) < 0)
+                    {
+                        m->shFearCasting = true;
+                        m->shFearCaster = foe->GetObjectGuid();
+                        m->shFearSpell = spell->Id;
+                        m->shFearEnds = ends;
+                    }
+                }
             }
             Unit* victim = foe->GetVictim();
             Player* member = victim && victim->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(victim) : nullptr;
@@ -11517,20 +11537,21 @@ namespace ai
             if (s.bot->IsInCombat() && manaTideId && Ready(s.bot, manaTideId) && ShManaTideWanted(ai, m, s.bot))
                 return "mana tide totem";
         }
-        if (slot == TOTEM_SLOT_EARTH && m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem"))
-            return "tremor totem";
+        // Castable control belongs to ShTickFearProtection. Do not pre-place or
+        // refresh Tremor from a creature's has_fear flag, or overwrite its pulse.
+        if (slot == TOTEM_SLOT_EARTH && (m->shFearCasting
+            || (m->shTremorHoldUntil && int32(m->shTremorHoldUntil - WorldTimer::getMSTime()) > 0))) return nullptr;
         if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
             return "grounding totem";
         if (slot == TOTEM_SLOT_FIRE && ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
             return "fire elemental totem";
         if (ShElementalTotemActive(ai, m, s, slot, "earth elemental totem") && slot == TOTEM_SLOT_EARTH
-            && !(s.bot->IsInCombat() && m->shFearFoe))
+            && !(s.bot->IsInCombat() && m->shFearCasting))
             return "earth elemental totem";
         if (!c.preparing && s.bot->IsInCombat())
         {
             if (slot == TOTEM_SLOT_EARTH)
             {
-                if (m->shFearFoe && ShHasTotem(ai, m, s, "tremor totem")) return "tremor totem";
                 if (ShElementalTotemActive(ai, m, s, slot, "earth elemental totem")
                     || (m->shEarthRescue && Ready(s.bot, SpellId(ai, s.bot, m, "earth elemental totem", false))))
                     return "earth elemental totem";
@@ -11808,22 +11829,56 @@ namespace ai
     bool ShTickFearProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
     {
         ShUpdateTotemThreat(ai, m, s, now);
-        if (!m->shFearFoe) return false;
+        if (!m->shFearCasting) return false;
         uint32 const id = SpellId(ai, s.bot, m, "tremor totem", false);
-        bool const refreshForCast = m->shFearCasting && (!m->totemCastAt[TOTEM_SLOT_EARTH]
-            || WorldTimer::getMSTimeDiff(m->totemCastAt[TOTEM_SLOT_EARTH], now) >= 1000);
-        if ((!refreshForCast && !ShTotemNeed(ai, m, s, TOTEM_SLOT_EARTH, id, now))
-            || !Ready(s.bot, id)) return false;
+        SpellEntry const* auraInfo = sSpellTemplate.LookupEntry<SpellEntry>(8145);
+        uint32 const period = auraInfo ? auraInfo->EffectAmplitude[EFFECT_INDEX_0] : 0;
+        if (!id || !period || int32(m->shFearEnds - now) <= 0) return false;
+        uint32 const remaining = m->shFearEnds - now;
+        // A successfully handled cast must not restart the three-second clock.
+        // The observed deadline can vary by one map update, so compare its key
+        // with a bounded tolerance rather than the Spell pointer's lifetime.
+        if (m->shTremorCaster == m->shFearCaster && m->shTremorSpell == m->shFearSpell
+            && std::abs(int32(m->shTremorEnds - m->shFearEnds)) <= 500) return false;
+        Totem* totem = s.bot->GetTotem(TOTEM_SLOT_EARTH);
+        Aura* pulse = totem && totem->IsAlive() && totem->GetCreatedBySpellId() == id
+            ? totem->GetAura(8145, EFFECT_INDEX_0) : nullptr;
+        bool const covered = pulse && totem->GetTotemDuration() > remaining + period
+            && totem->IsWithinDistInMap(s.bot, 30.0f);
+        auto const window = feartotem::Plan(remaining, period, covered,
+            pulse ? uint32(std::max(0, pulse->GetPeriodicTimer())) : 0);
+        if (window.wait) return false;
+        if (window.keepExisting)
+        {
+            m->shTremorHoldUntil = m->shFearEnds + period + 500;
+            return false;
+        }
+        if (!Ready(s.bot, id)) return false;
         if (s.bot->IsNonMeleeSpellCasted(false, false, true))
         {
-            // Do not cancel a heal for routine maintenance. A hostile fear cast
-            // may preempt an offensive cast so the protection lands before fear.
             Spell* cast = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (!cast) cast = s.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-            if (!m->shFearCasting || !cast || IsPositiveSpell(cast->m_spellInfo)) return false;
+            if (!cast || IsPositiveSpell(cast->m_spellInfo)) return false;
             s.bot->InterruptNonMeleeSpells(false);
         }
-        return ShCastTotem(ai, m, s, TOTEM_SLOT_EARTH, "tremor totem", now);
+        if (!ShCastTotem(ai, m, s, TOTEM_SLOT_EARTH, "tremor totem", now)) return false;
+        m->shTremorCaster = m->shFearCaster;
+        m->shTremorSpell = m->shFearSpell;
+        m->shTremorEnds = m->shFearEnds;
+        m->shTremorHoldUntil = m->shFearEnds + period + 500;
+        sLog.outError("[TREMOR-TIMING] bot=%u caster=%u spell=%u remaining=%u period=%u breakDelay=%u",
+            s.bot->GetGUIDLow(), m->shFearCaster.GetCounter(), m->shFearSpell,
+            remaining, period, window.breakDelay);
+        return true;
+    }
+
+    bool TickFearProtection(PlayerbotAI* ai)
+    {
+        Player* bot=ai?ai->GetBot():nullptr;
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->getClass()!=CLASS_SHAMAN) return false;
+        Snapshot support;support.bot=bot;support.target=bot->GetVictim();
+        uint32 const now=WorldTimer::getMSTime();
+        return ShTickFearProtection(ai,Mem(bot->GetGUIDLow()),support,now?now:1);
     }
 
     bool ShTickGroundingProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
@@ -12720,7 +12775,7 @@ namespace ai
         {
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(s.bot) || !s.bot->CanAttack(enemy)
                 || !partypos::EngagedByParty(s.bot, enemy)
-                || PossibleAttackTargetsValue::IsImmuneToDamage(enemy, s.bot)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(enemy, s.bot)
                 || !s.bot->IsWithinLOSInMap(enemy, true))
                 return;
             float const distance = s.bot->GetDistance(enemy, true, DIST_CALC_COMBAT_REACH);
@@ -21816,6 +21871,38 @@ namespace ai
         bool playerPull = false, bool skipSpread = false);
 
     static ai::encounterposition::Result MechanicPosition(PlayerbotAI*, BotMem*, bool playerPull);
+    static bool TickNightbaneSupport(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        Player* tank = nightbane::MainTank(bot);
+        if (!tank || bot->IsNonMeleeSpellCasted(false,false,true) || ai->SkillIssuedThisTick()) return false;
+        if (Group* group=bot->GetGroup())
+            for (GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
+                if (Player* p=ref->getSource();p && p->IsAlive() && p->IsInMap(bot)
+                    && p->GetHealthPercent()<40.0f) return false;
+        Snapshot support;
+        support.bot=bot;support.target=bot->GetVictim();
+        if (bot->getClass()==CLASS_PRIEST)
+        {
+            uint32 const ward=SpellId(ai,bot,m,"fear ward",false);
+            if (ward && !tank->HasAura(ward) && Ready(bot,ward)
+                && TryCast(ai,m,support,"fear ward",tank)) return true;
+        }
+        // Healer self recovery, mana potions and Mana Tide retain their normal
+        // public paths. A non-healing druid can donate Innervate to a healer.
+        if (bot->getClass()==CLASS_DRUID && !PlayerbotAI::IsHeal(bot))
+        {
+            Player* recipient=nullptr;
+            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+                if (Player* p=ref->getSource();p && p->IsAlive() && p->IsInMap(bot) && PlayerbotAI::IsHeal(p)
+                    && p->GetPowerPercent(POWER_MANA)<25.0f
+                    && (!recipient || p->GetPowerPercent(POWER_MANA)<recipient->GetPowerPercent(POWER_MANA))) recipient=p;
+            uint32 const innervate=SpellId(ai,bot,m,"innervate",false);
+            if (recipient && innervate && Ready(bot,innervate) && !recipient->HasAura(innervate)
+                && TryCast(ai,m,support,"innervate",recipient)) return true;
+        }
+        return false;
+    }
+
     static bool TickPriorityProtection(PlayerbotAI*, BotMem*, Player*);
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
 
@@ -26239,6 +26326,16 @@ namespace ai
             return result;
         }
         if (playerPull) return result;
+        if (!bot->IsInCombat() && (phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic))
+        {
+            bool moving=false;
+            if (nightbane::Tick(ai,moving))
+            {
+                result.ownsPosition=result.allowsSupport=true;
+                result.consumesTick=moving;
+                return result;
+            }
+        }
         bool executeSlot = false;
         bool urgent = false;
         // [2026-12-04] 只要 boss 策略已经为这个 bot 安排站位（格鲁尔专属，
@@ -26379,6 +26476,7 @@ namespace ai
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
         if (TickPriorityProtection(ai, m, bot)) return true;
         if (UseBossManaPotion(ai, m, bot)) return true;
+        if (TickNightbaneSupport(ai,m,bot)) return true;
         auto const mechanic = MechanicPosition(ai, m, false);
         if (mechanic.consumesTick)
         {

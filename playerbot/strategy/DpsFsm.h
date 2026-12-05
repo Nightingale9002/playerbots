@@ -337,6 +337,7 @@ namespace ai
         bool TickUrgentPosition(PlayerbotAI* ai);
         // Boss rules precede ordinary reactions and rotation sleeps in the same FSM.
         bool TickBossStrategy(PlayerbotAI* ai);
+        bool TickFearProtection(PlayerbotAI* ai);
         bool TickSurvival(PlayerbotAI* ai);
         // Ordinary tank instants while a manual movement command owns the update.
         bool TickTankMovingInstants(PlayerbotAI* ai);

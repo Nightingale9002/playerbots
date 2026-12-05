@@ -1,3 +1,4 @@
+#include "playerbot/NightbaneTactics.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/MalacrassTactics.h"
@@ -1095,7 +1096,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
 bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
-    if (!encountergroup::AllowsTarget(bot, target)) return false;
+    if (!encountergroup::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot,target)) return false;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
     if (!kaelthas::AllowsTarget(bot, target)) return false;
@@ -1673,6 +1674,7 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // Keep a marked focus eligible for priority consumers; its precedence is
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
+    if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
     int const gauntletPriority = akilzon::GauntletDamagePriority(bot, target);
     if (gauntletPriority >= 0) return gauntletPriority;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
