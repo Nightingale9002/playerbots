@@ -13,6 +13,7 @@ from KaelthasPhoenixPolicyTest import block
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path)
 parser.add_argument('--negative-control', action='store_true')
+parser.add_argument('--negative-spread', action='store_true')
 args = parser.parse_args()
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='zuljin-layout-'))
 out.mkdir(parents=True, exist_ok=True)
@@ -20,6 +21,8 @@ source = (Path(__file__).resolve().parents[1] / 'playerbot/EncounterPositioning.
 planner = block(source, '            inline bool ZuljinEagleSlot(')
 if args.negative_control:
     planner = planner.replace('if (aSpread && a.radius != b.radius) return a.radius > b.radius;', '')
+if args.negative_spread:
+    planner = planner.replace('if (separation < spread) continue;', '')
 template = Path(__file__).with_suffix('.in.cpp').read_text()
 fixture = template.replace('@PLANNER@', planner)
 (out / 'fixture.cpp').write_text(fixture)

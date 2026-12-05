@@ -1590,8 +1590,29 @@ namespace ai
                 return std::max(0.0f, (dotRange ? dotRange : maximum) - 0.75f);
             }
 
-            inline bool ZuljinEagleRoom(Player* member, partypos::Slot const& slot)
+            inline float ZuljinEagleKnockbackRoom(Player* member, Creature* boss)
             {
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(zuljin::VortexDamage);
+                if (!spell) return 0.0f;
+                float room = 0.0f;
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    if (spell->Effect[i] == SPELL_EFFECT_KNOCK_BACK)
+                    {
+                        // Use the core's maximum spell roll and ballistic wheel;
+                        // the old eight-yard margin covered only the shortest roll.
+                        float const vertical = boss->CalculateSpellEffectValue(member, spell,
+                            SpellEffectIndex(i), nullptr, true) * 0.1f;
+                        auto const landing = Movement::TraceKnockbackLanding(0, 0, 0, 0,
+                            spell->EffectMiscValue[i] * 0.1f, vertical,
+                            [](Movement::KnockbackLanding const&, Movement::KnockbackLanding const&) { return 1.0f; });
+                        room = std::max(room, std::hypot(landing.x, landing.y));
+                    }
+                return room > 0.0f ? room + 1.0f : 0.0f;
+            }
+
+            inline bool ZuljinEagleRoom(Player* member, partypos::Slot const& slot, float room)
+            {
+                if (!std::isfinite(room) || room <= 0.0f) return false;
                 Map* map = member->GetMap();
                 auto const body = Movement::GetMovementBodySize(*member);
                 float const radius = 0.5f * std::min(body.width, body.height);
@@ -1601,7 +1622,6 @@ namespace ai
                 if (!floor) return false;
                 // A reachable seat at a wall or a concave corner can trap a
                 // knocked-back player inside the next cyclone pulse.
-                float constexpr room = 8.0f;
                 for (uint32 i = 0; i < 32; ++i)
                 {
                     float const angle = float(i) * float(M_PI) / 16;
@@ -1634,7 +1654,8 @@ namespace ai
                     float const angle = 2.0f * float(M_PI) * float(seat - tanks.begin()) / float(tanks.size());
                     float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
                     return ZulAmanGround(bot, boss, boss->GetPositionX() + radius * std::cos(angle),
-                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out);
+                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out)
+                        && ZuljinEagleRoom(bot, out, ZuljinEagleKnockbackRoom(bot, boss));
                 }
                 if (!zuljin::EagleSoaks(bot) && !PlayerbotAI::IsHeal(bot)) return false;
                 auto& plan = plans[key];
@@ -1653,6 +1674,8 @@ namespace ai
                         bool const healer = PlayerbotAI::IsHeal(member);
                         if (!zuljin::EagleSoaks(member) && !healer) continue;
                         float const maximum = healer ? 12.0f : ZuljinEagleRange(member, boss);
+                        float const room = ZuljinEagleKnockbackRoom(member, boss);
+                        float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
                         struct Candidate { partypos::Slot slot; float separation, radius, travel; };
                         std::vector<Candidate> candidates;
                         for (float radius = maximum; radius >= (healer ? 8.0f : 12.0f); radius -= 2)
@@ -1663,16 +1686,15 @@ namespace ai
                                 float const x = boss->GetPositionX() + radius * std::cos(angle);
                                 float const y = boss->GetPositionY() + radius * std::sin(angle);
                                 partypos::Slot slot;
-                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)
-                                    || !ZuljinEagleRoom(member, slot)) continue;
+                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)) continue;
                                 float separation = 100;
                                 for (auto const& other : plan.slots)
                                     separation = std::min(separation, std::hypot(slot.x - other.second.x, slot.y - other.second.y));
+                                if (separation < spread) continue;
                                 candidates.push_back({slot, separation, radius,
                                     std::hypot(slot.x - member->GetPositionX(), slot.y - member->GetPositionY())});
                             }
                         }
-                        float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
                         std::stable_sort(candidates.begin(), candidates.end(), [spread](Candidate const& a, Candidate const& b)
                         {
                             // Once there is room between seats, preserve damage
@@ -1685,6 +1707,9 @@ namespace ai
                         });
                         for (auto const& candidate : candidates)
                         {
+                            // Check expensive collision clearance only after the
+                            // cheap range/separation ranking, once per assignment.
+                            if (!ZuljinEagleRoom(member, candidate.slot, room)) continue;
                             PathFinder path(member);
                             if (!path.calculate(candidate.slot.x, candidate.slot.y, candidate.slot.z) || !path.IsPathComplete()) continue;
                             plan.slots[member->GetGUIDLow()] = candidate.slot; break;

@@ -8,11 +8,13 @@
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellStacking.h"
 #include "Movement/MoveSpline.h"
+#include "playerbot/EscapePathSafety.h"
 #include "Grids/CellImpl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -136,6 +138,10 @@ namespace ai { namespace zuljin {
         if (speed <= 0) return false;
         float elapsed = 0;
         uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
+        std::vector<bool> outside;
+        for (Creature* vortex : vortexes)
+            outside.push_back(std::hypot(path.front().x - vortex->GetPositionX(),
+                path.front().y - vortex->GetPositionY()) > radius);
         for (size_t i = 1; i < path.size(); ++i)
         {
             auto const step = path[i] - path[i - 1];
@@ -145,14 +151,22 @@ namespace ai { namespace zuljin {
                 float const t = float(j) / float(samples);
                 auto const point = path[i - 1] + step * t;
                 uint32 const horizon = uint32((elapsed + step.length() * t / speed) * 1000) + margin;
-                for (Creature* vortex : vortexes)
-                    // Returning is voluntary: even our own chasing vortex
-                    // must not be crossed to reach the assigned seat.
-                    if (VortexPathNear(vortex, point.x, point.y, radius, horizon)) return false;
+                for (size_t k = 0; k < vortexes.size(); ++k)
+                {
+                    Creature* vortex = vortexes[k];
+                    if (!VortexPathNear(vortex, point.x, point.y, radius, horizon))
+                    { outside[k] = true; continue; }
+                    // A knockback may leave us touching the chasing wind. Let
+                    // the assigned return route leave it, never go deeper or
+                    // enter/re-enter a wind from outside.
+                    auto const previous = path[i - 1] + step * (j ? float(j - 1) / float(samples) : 0.0f);
+                    if (outside[k] || !pathsafety::NonIntrudingSegment2D(previous.x, previous.y,
+                        point.x, point.y, vortex->GetPositionX(), vortex->GetPositionY(), radius)) return false;
+                }
             }
             elapsed += step.length() / speed;
         }
-        return true;
+        return std::all_of(outside.begin(), outside.end(), [](bool clear) { return clear; });
     }
 
     inline bool CastWindow(Player* bot, uint32 castMs)

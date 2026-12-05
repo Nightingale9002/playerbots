@@ -21,6 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--negative-control', action='store_true', help='Restore unverified knockback admission.')
+    parser.add_argument('--negative-return', action='store_true', help='Reject every route beginning inside a wind.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='zuljin-vortex-movement-'))
@@ -36,6 +37,10 @@ def main():
     sources = {key: path.read_text(encoding='utf-8-sig') for key, path in paths.items()}
     replacements = {name: block(sources['tactics'], '    inline bool ' + name + '(')
                     for name in ('VortexPathNear', 'EagleReturnSafe', 'CastWindow')}
+    if args.negative_return:
+        replacements['EagleReturnSafe'] = replacements['EagleReturnSafe'].replace(
+            'if (outside[k] || !pathsafety::NonIntrudingSegment2D',
+            'if (true || !pathsafety::NonIntrudingSegment2D')
     replacements['MOVE_BY_PATH'] = '\n'.join(block(sources['init_h'], signature) for signature in (
         '    inline void MoveSplineInit::MovebyPath(const PointsArray& controls, int32 path_offset)',
         '    inline void MoveSplineInit::MovebyPath(const PointsArray& controls, PathOrigin origin,'))
@@ -58,6 +63,7 @@ def main():
     for marker, code in replacements.items():
         template = template.replace('@' + marker + '@', code)
     api, tests = template.split('// END_API', 1)
+    api = '#include "playerbot/EscapePathSafety.h"\n' + api
     (out / 'observations.h').write_text(api, encoding='utf-8')
     (out / 'fixture.cpp').write_text('#include "observations.h"\n' + tests, encoding='utf-8')
     (out / 'Common.h').write_text('''#pragma once
@@ -90,7 +96,8 @@ inline TestLog sLog;
                '-Wno-error=maybe-uninitialized',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie', '-no-pie',
-               '-I' + str(out), '-I' + str(root / 'src/game'), '-I' + str(root / 'dep/g3dlite'),
+               '-I' + str(out), '-I' + str(root / 'src/modules/PlayerBots'),
+               '-I' + str(root / 'src/game'), '-I' + str(root / 'dep/g3dlite'),
                str(out / 'fixture.cpp'), str(root / 'src/game/Movement/MoveSpline.cpp'),
                str(root / 'src/game/Movement/spline.cpp'), '/root/nb-build/dep/g3dlite/libg3dlite.a',
                '-lz', '-pthread', '-o', str(out / 'fixture')]

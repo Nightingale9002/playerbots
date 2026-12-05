@@ -46,14 +46,16 @@ struct PathFinder {
     bool IsPathComplete() const { return true; }
 };
 std::vector<Player*> members;
-bool concave = false;
+bool concave = false, cramped = false;
 std::vector<Player*> ZulAmanMembers(Player*) { return members; }
 float ZuljinEagleRange(Player* p, Creature*) { return p->range; }
 bool ZulAmanGround(Player* p, Creature*, float x, float y, float z, partypos::Slot& s) {
     s = {p->guid, x, y, z}; return true;
 }
-bool ZuljinEagleRoom(Player*, partypos::Slot const& s) {
-    return !concave || !(s.x > 12 && s.y > 705);
+float ZuljinEagleKnockbackRoom(Player*, Creature*) { return 13.856f; }
+bool ZuljinEagleRoom(Player*, partypos::Slot const& s, float room = 13.856f) {
+    return room > 13 && (!cramped || std::hypot(s.x - 20, s.y - 700) < 1)
+        && (!concave || !(s.x > 12 && s.y > 705));
 }
 struct ZuljinEaglePlan {
     ObjectGuid boss = 0;
@@ -108,6 +110,11 @@ int main() {
                 "seat remains inside that member's range");
         }
     }
+    ++group.id;concave=false;cramped=true;
+    Player first{90}, second{91};first.range=second.range=20;
+    members={&first,&second};
+    check(ZuljinEagleSlot(&first,&boss,slot), "first member can use the only open pocket");
+    check(!ZuljinEagleSlot(&second,&boss,slot), "never assign overlapping seats when spread cannot fit");
     boss.eagle = false;
     check(!ZuljinEagleSlot(&bear, &boss, slot), "tank assignment ends with Eagle form");
     check(!ZuljinEagleSlot(&damage[0], &boss, slot), "ranged assignment ends with Eagle form");
