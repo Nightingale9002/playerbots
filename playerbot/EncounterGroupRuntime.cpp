@@ -19,6 +19,7 @@
 #include "Maps/Map.h"
 #include "Combat/ThreatManager.h"
 #include "Util/Timer.h"
+#include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <tuple>
 
 namespace ai::encountergroup
@@ -42,9 +43,10 @@ namespace ai::encountergroup
             std::vector<ReadyMember> roster;
             std::map<uint32,ObjectGuid> actors;
             std::uint64_t generation=0;
-            uint32 checked=0;
+            uint32 checked=0,combatChecked=0;
             bool started=false,stale=false,notified=false;
-            bool ten=false,gruul=false;
+            bool single=false,gruul=false,temporary=false;
+            std::string combatRejected;
         };
         std::map<Key,ReadyState> readyStates;
         std::uint64_t readyGeneration=0;
@@ -117,8 +119,9 @@ namespace ai::encountergroup
         void PublishReady(Player* scope,ReadyState const& state)
         {
             auto const& plan=state.duties.plan;
-            std::string const encounter=(state.ten || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
-            RaidSay(scope,"就位确认："+encounter+"职责已锁定，第"+std::to_string(state.generation)
+            std::string const encounter=(state.single || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
+            RaidSay(scope,(state.temporary?"意外开怪：":"就位确认：")+encounter
+                +(state.temporary?"本场临时职责已锁定，第":"职责已锁定，第")+std::to_string(state.generation)
                 +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
             if(state.gruul)
             {
@@ -157,7 +160,7 @@ namespace ai::encountergroup
             for(unsigned healer:plan.healers)
             {
                 std::set<unsigned> patients;
-                if(state.ten)patients=tanks;
+                if(state.single)patients=tanks;
                 for(uint32 entry:plan.specs[plan.membership.at(healer)].targets)
                 {
                     patients.insert(plan.owners.at(entry));
@@ -189,7 +192,7 @@ namespace ai::encountergroup
                 }
                 if(line!=prefix)RaidSay(scope,line+"；目标顺序："+targets+"。");
             }
-            if(!state.ten)RaidSay(scope,"坦克取消拯救祝福；近战及猎人宠物禁攻法师和萨满Boss；盲眼先破盾再打断群疗，术士保持语言诅咒。");
+            if(!state.single)RaidSay(scope,"坦克取消拯救祝福；近战及猎人宠物禁攻法师和萨满Boss；盲眼先破盾再打断群疗，术士保持语言诅咒。");
             if(!state.duties.automatic)
                 RaidSay(scope,"本次有真人承担起手施法：请按分工手动开怪，bot沿用锁定职责协作；不自动操控真人。");
         }
@@ -204,13 +207,124 @@ namespace ai::encountergroup
                 for(auto const& actor:state.actors)
                     if(Creature* p=scope->GetMap()->GetCreature(actor.second);!p || !p->IsAlive())state.stale=true;
             }
-            if(state.ten || state.gruul)
+            if(state.single || state.gruul || state.temporary)
             {
-                auto const leader=state.actors.find(state.duties.plan.specs.front().encounterEntry);
-                Creature* boss=leader==state.actors.end()?nullptr:scope->GetMap()->GetCreature(leader->second);
-                if(boss && partypos::EngagedByParty(scope,boss))state.started=true;
-                else if(boss && state.started)state.stale=true;
+                bool engaged=false,observed=false;
+                for(auto const& actor:state.actors)
+                    if(Creature* boss=scope->GetMap()->GetCreature(actor.second))
+                    {observed=true;engaged|=partypos::EngagedByParty(scope,boss);}
+                if(engaged)state.started=true;
+                else if(observed && state.started)state.stale=true;
             }
+        }
+        void EnsureCombatReady(Player* scope)
+        {
+            if(!Eligible(scope) || !scope->GetMap()->IsDungeon())return;
+            Key const key=Scope(scope);
+            uint32 const now=WorldTimer::getMSTime();
+            std::uint64_t previous=0;
+            std::map<uint32,ObjectGuid> known;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                ReadyState& state=readyStates[key];
+                RefreshReady(scope,state);
+                if(state.duties.plan.valid && !state.stale && state.started)return;
+                // One probe per raid, including absent/idle Bosses and rejected
+                // compositions. Individual bot ticks cannot multiply the work.
+                if(state.combatChecked && WorldTimer::getMSTimeDiff(state.combatChecked,now)<250)return;
+                state.combatChecked=now?now:1;
+                previous=state.generation;
+                known=state.actors;
+            }
+            partypos::EnsureRegisteredBosses();
+            auto engagedBoss=[&](Unit* unit)
+            {return partypos::EngagedByParty(scope,unit) && partypos::IsBossLike(unit);};
+            Creature* boss=nullptr;
+            // Follow this raid's live targets first, then reuse the shared
+            // bounded hostile-grid query. Selection is not a combat signal.
+            for(auto const& actor:known)
+                if(Creature* p=scope->GetMap()->GetCreature(actor.second);engagedBoss(p)){boss=p;break;}
+            if(!boss)
+                for(GroupReference* ref=scope->GetGroup()->GetFirstMember();ref;ref=ref->next())
+                    if(Player* member=ref->getSource();Eligible(member) && member->IsInMap(scope))
+                        if(Unit* p=member->GetVictim();engagedBoss(p)){boss=static_cast<Creature*>(p);break;}
+            if(!boss)
+                for(Unit* p:partypos::ScanHostiles(scope,120.0f))
+                    if(engagedBoss(p)){boss=static_cast<Creature*>(p);break;}
+            if(!boss)return;
+
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                ReadyState& state=readyStates[key];
+                auto const actor=state.actors.find(boss->GetEntry());
+                if(state.duties.plan.valid && !state.stale && actor!=state.actors.end()
+                    && actor->second==boss->GetObjectGuid())
+                {state.started=true;return;}
+            }
+
+            ReadyState next;
+            next.gruul=scope->GetMapId()==565 && boss->GetEntry()==19044;
+            next.temporary=next.started=true;
+            next.roster=ReadyRoster(scope);
+            // Deaths at the pull do not change the agreed role pool. Reuse the
+            // same planner as ready check, without combat gear swaps or a countdown.
+            if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
+            else
+            {
+                auto specs=scope->GetMapId()==565?spread::EncounterGroups(565,18831)
+                    :std::vector<spread::EncounterGroupSpec>{};
+                bool council=boss->GetEntry()==18831;
+                for(auto const& spec:specs)
+                    council|=std::find(spec.targets.begin(),spec.targets.end(),boss->GetEntry())!=spec.targets.end();
+                if(!specs.empty() && council)
+                {
+                    next.duties=BuildReadyDuties(specs,next.roster);
+                    std::set<uint32> entries{18831};
+                    for(auto const& spec:specs)entries.insert(spec.targets.begin(),spec.targets.end());
+                    for(uint32 entry:entries)
+                        if(Creature* actor=GetClosestCreatureWithEntry(boss,entry,120.0f))
+                            next.actors.emplace(entry,actor->GetObjectGuid());
+                    if(next.actors.size()!=entries.size())
+                    {next.duties.plan.valid=false;next.duties.error="Boss或助手不齐，不能锁定本次职责。";}
+                }
+                else
+                {
+                    next.single=true;
+                    spread::EncounterGroupSpec spec;
+                    spec.map=scope->GetMapId();spec.encounterEntry=boss->GetEntry();
+                    spec.name="raid";spec.targets={boss->GetEntry()};
+                    next.duties=BuildRaidReadyDuties(spec,next.roster);
+                }
+            }
+            if(!next.duties.plan.valid)
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                ReadyState& state=readyStates[key];
+                if(state.generation==previous && state.combatRejected!=next.duties.error)
+                {
+                    state.combatRejected=next.duties.error;
+                    sLog.outError("[ENCOUNTER-COMBAT-PLAN] map=%u instance=%u raid=%u encounter=%u phase=rejected reason=%s",
+                        scope->GetMapId(),scope->GetInstanceId(),scope->GetGroup()->GetId(),boss->GetEntry(),next.duties.error.c_str());
+                }
+                return;
+            }
+            next.actors.emplace(boss->GetEntry(),boss->GetObjectGuid());
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                // A native ready request or another update may have published a
+                // newer generation while we were describing the roster.
+                if(readyStates[key].generation!=previous)return;
+                next.generation=++readyGeneration;
+                readyStates[key]=next;
+                states.erase(key);
+            }
+            // Bind outside the ready mutex: Gruul's role lookup reads ReadyPlan.
+            spread::ResetPlan(scope);
+            if(next.gruul)gruul::Bind(scope,boss,next.duties,next.roster,next.generation);
+            sLog.outString("[ENCOUNTER-COMBAT-PLAN] map=%u instance=%u raid=%u encounter=%u phase=temporary generation=%llu members=%u",
+                scope->GetMapId(),scope->GetInstanceId(),scope->GetGroup()->GetId(),
+                boss->GetEntry(),static_cast<unsigned long long>(next.generation),unsigned(next.roster.size()));
+            PublishReady(scope,next);
         }
         Runtime const* Current(Player* bot)
         {
@@ -283,7 +397,7 @@ namespace ai::encountergroup
         if(!ten && requester->GetMapId()!=565){refreshGear();return;}
         (void)spread::Profiles();
         ReadyState next;
-        next.ten=ten;
+        next.single=ten;
         next.roster=ReadyRoster(requester);
         auto const specs=ten?std::vector<spread::EncounterGroupSpec>{}:spread::EncounterGroups(565,18831);
         Creature* selected=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
@@ -314,10 +428,9 @@ namespace ai::encountergroup
             if(!selected && !ambiguousPending)
             {
                 Creature* unique=nullptr;bool ambiguous=false;
-                auto& objects=requester->GetMap()->GetObjectsStore();
-                for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
-                    if(Creature* p=it->second;isBoss(p) && requester->IsWithinDistInMap(p,80.0f))
-                    {if(unique)ambiguous=true;else unique=p;}
+                for(Unit* unit:partypos::ScanHostiles(requester,80.0f))
+                    if(unit->GetTypeId()==TYPEID_UNIT && isBoss(unit))
+                    {if(unique)ambiguous=true;else unique=static_cast<Creature*>(unit);}
                 if(!ambiguous)selected=unique;
             }
         }
@@ -346,12 +459,12 @@ namespace ai::encountergroup
                 else if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
                 else next.duties=BuildReadyDuties(specs,next.roster);
             }
-            auto& objects=requester->GetMap()->GetObjectsStore();
-            for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
-                if(Creature* actor=it->second;actor && actor->IsInWorld() && actor->IsAlive()
-                    && !actor->IsInCombat() && actor->IsInMap(requester) && entries.count(actor->GetEntry())
-                    && (!(ten || next.gruul) || actor==selected))
-                    next.actors.emplace(actor->GetEntry(),actor->GetObjectGuid());
+            for(uint32 entry:entries)
+            {
+                Creature* actor=(ten || next.gruul)?selected:GetClosestCreatureWithEntry(requester,entry,120.0f);
+                if(actor && actor->IsInWorld() && actor->IsAlive() && !actor->IsInCombat() && actor->IsInMap(requester))
+                    next.actors.emplace(entry,actor->GetObjectGuid());
+            }
             if(next.actors.size()!=entries.size())
             {next.duties.plan.valid=false;next.duties.error="Boss或助手不齐，不能锁定本次职责。";}
         }
@@ -404,7 +517,7 @@ namespace ai::encountergroup
         if(!Eligible(member) || !boss || !boss->IsInMap(member))return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto const found=readyStates.find(Scope(member));
-        if(found==readyStates.end() || !(found->second.ten || found->second.gruul))return false;
+        if(found==readyStates.end() || !(found->second.single || found->second.gruul))return false;
         ReadyState& state=found->second;
         auto const actor=state.actors.find(boss->GetEntry());
         if(actor==state.actors.end() || actor->second!=boss->GetObjectGuid())return false;
@@ -429,7 +542,7 @@ namespace ai::encountergroup
         {
             std::lock_guard<std::mutex> lock(mutex);
             auto const it=readyStates.find(Scope(scope));
-            if(it==readyStates.end() || !it->second.ten)return true;
+            if(it==readyStates.end() || !it->second.single)return true;
             auto const actor=it->second.actors.find(boss->GetEntry());
             if(it->second.duties.plan.valid && (actor==it->second.actors.end()
                 || actor->second!=boss->GetObjectGuid()))return true;
@@ -465,6 +578,13 @@ namespace ai::encountergroup
     void Update(Player* bot)
     {
         if(!Eligible(bot))return;
+        EnsureCombatReady(bot);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            // Gruul has its own shared-boss runtime; council discovery cannot
+            // supply or replace this pull's duties.
+            if(GruulReady(bot))return;
+        }
         // No spread profile is needed: its cache loader also reads group specs.
         (void)spread::Profiles();
         auto const configured=spread::EncounterGroupSnapshot();
@@ -493,6 +613,7 @@ namespace ai::encountergroup
         std::vector<spread::EncounterGroupSpec> specs;
         std::map<uint32,ObjectGuid> actors;
         ObjectGuid leader;
+        auto const nearby=partypos::ScanHostiles(bot,120.0f);
         for(auto const& item:configured)
         {
             if(item.first.first!=bot->GetMapId())continue;
@@ -500,10 +621,10 @@ namespace ai::encountergroup
             for(auto const& spec:item.second)entries.insert(spec.targets.begin(),spec.targets.end());
             std::map<uint32,ObjectGuid> candidates;
             bool engaged=false;
-            auto& objects=bot->GetMap()->GetObjectsStore();
-            for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+            for(Unit* unit:nearby)
             {
-                Creature* actor=it->second;
+                if(unit->GetTypeId()!=TYPEID_UNIT)continue;
+                Creature* actor=static_cast<Creature*>(unit);
                 if(!actor || !actor->IsInWorld() || !actor->IsInMap(bot) || !entries.count(actor->GetEntry()))continue;
                 candidates[actor->GetEntry()]=actor->GetObjectGuid();
                 if(!actor->IsAlive() || !actor->IsInCombat() || actor->GetCombatManager().IsInEvadeMode())continue;

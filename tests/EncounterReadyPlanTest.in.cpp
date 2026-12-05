@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -49,12 +50,15 @@ struct Group;struct Map;struct Player;struct PlayerbotAI;struct WorldSession;
 struct Unit
 {
     Map* map=nullptr;
+    Group* engagedGroup=nullptr;
+    Unit* victim=nullptr;
     unsigned guid=0,entry=0;
     bool alive=true,world=true,combat=false,boss=true,near=true;
     virtual ~Unit()=default;
     bool IsAlive()const{return alive;}
     bool IsInWorld()const{return world;}
     bool IsInCombat()const{return combat;}
+    Unit* GetVictim()const{return victim;}
     bool IsInMap(Unit const* p)const{return map==p->map;}
     unsigned GetEntry()const{return entry;}
     ObjectGuid GetObjectGuid()const{return ObjectGuid(guid);}
@@ -147,7 +151,22 @@ struct Map
     Player* GetPlayer(ObjectGuid guid){auto p=players.find(guid.value);return p==players.end()?nullptr:p->second;}
     Creature* GetCreature(ObjectGuid guid){auto p=store.creatures.find(guid.value);return p==store.creatures.end()?nullptr:p->second;}
     Objects& GetObjectsStore(){return store;}
+    bool IsDungeon()const{return id!=0 && id!=530;}
 };
+// Spatial lookup and native threat are explicit doubles, not a world/grid test.
+unsigned spatialQueries=0;
+Creature* GetClosestCreatureWithEntry(Unit* source,unsigned entry,float)
+{
+    ++spatialQueries;
+    for(auto const& item:source->map->store.creatures)
+        if(Creature* p=item.second;p->entry==entry && p->near && p->alive)return p;
+    return nullptr;
+}
+struct TestLog
+{
+    template<class... T> void outString(char const*,T... ){}
+    template<class... T> void outError(char const*,T... ){}
+} sLog;
 unsigned Player::GetMapId()const{return map->id;}
 unsigned Player::GetInstanceId()const{return map->instance;}
 unsigned Group::GetMemberGroup(ObjectGuid guid)const
@@ -197,7 +216,16 @@ namespace partypos
     enum {ROLE_TANK=0,ROLE_MELEE=1,ROLE_MID=2,ROLE_RANGED=3,ROLE_HEALER=4,ROLE_NONE=6};
     void EnsureRegisteredBosses(){}
     bool IsBossLike(Unit* u){return u->boss;}
-    bool EngagedByParty(Player*,Unit* u){return u->combat&&u->alive;}
+    bool EngagedByParty(Player* scope,Unit* u)
+    {return u && u->combat && u->alive && u->IsInMap(scope)
+        && (!u->engagedGroup || u->engagedGroup==scope->GetGroup());}
+    std::list<Unit*> ScanHostiles(Player* scope,float)
+    {
+        ++spatialQueries;std::list<Unit*> result;
+        for(auto const& item:scope->map->store.creatures)
+            if(item.second->near)result.push_back(item.second);
+        return result;
+    }
 }
 namespace ai::spread
 {
@@ -208,9 +236,11 @@ namespace ai::spread
 namespace ai::gruul
 {
     bool formationReady=true;
+    unsigned binds=0;
+    std::uint64_t boundGeneration=0;
     bool FormationReady(Player*){return formationReady;}
     void Bind(Player*,Unit*,ai::encountergroup::ReadyDuties const&,
-        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t){}
+        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t);
 }
 namespace ai::encountergroup
 {
@@ -221,6 +251,19 @@ namespace ai::encountergroup
     std::map<Key,ReadyState> readyStates;
     std::uint64_t readyGeneration=0;
     @READY@
+}
+namespace ai::gruul
+{
+    void Bind(Player* scope,Unit*,ai::encountergroup::ReadyDuties const&,
+        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t generation)
+    {
+        if(!ai::encountergroup::mutex.try_lock())throw std::runtime_error("Bind holds ready mutex");
+        ai::encountergroup::mutex.unlock();
+        ai::encountergroup::Plan plan;std::uint64_t published=0;
+        if(!ai::encountergroup::ReadyPlan(scope,plan,nullptr,nullptr,&published) || published!=generation)
+            throw std::runtime_error("Bind cannot observe its published generation");
+        ++binds;boundGeneration=generation;
+    }
 }
 namespace partypos { @ROLE@ }
 namespace playerbot {
@@ -267,6 +310,7 @@ namespace readytest
         explicit World(bool ten=false)
         {
             readyStates.clear();states.clear();ai::gruul::formationReady=true;
+            ai::gruul::binds=0;ai::gruul::boundGeneration=0;spatialQueries=0;
             map.id=ten?532:565;
             auto roster=Roster();
             if(ten)roster.resize(10);
@@ -292,6 +336,11 @@ namespace readytest
         Player* Leader(){return players[9].get();}
         Creature* Boss(){return bosses.front().get();}
         void Request(){WorldPacket p;Leader()->session->HandleRaidReadyCheckOpcode(p);}
+        void Gruul()
+        {
+            for(auto& p:players)if(!(p->roles&(BOT_ROLE_TANK|BOT_ROLE_HEALER)))p->klass=8;
+            Boss()->entry=19044;Leader()->selected=Boss()->GetObjectGuid();
+        }
         void Answer(Player* p){WorldPacket a;a<<uint8(1);p->session->HandleRaidReadyCheckOpcode(a);}
         std::uint64_t Version(){return readyStates.at(Scope(Leader())).generation;}
         bool Locked(){Plan p;WorldTimer::now+=300;return ReadyPlan(Leader(),p);}
@@ -416,6 +465,86 @@ int main()
             ai::gruul::formationReady=true;
             Need(ReadyPullAllowed(w.Leader(),w.Boss()),"complete Gruul board permits pull with valid duties");
             Need(w.Says("痛苦打击"),"published actual duties");});
+        Run("unprepared Gruul pull binds one shared temporary plan",[]{World w;w.Gruul();
+            w.Leader()->selected={};w.Boss()->combat=true;
+            for(auto const& p:w.players)EnsureCombatReady(p.get());
+            Plan plan;Need(ReadyPlan(w.Leader(),plan)&&plan.membership.size()==25,"pull automatically gets full duties");
+            auto const& state=readyStates.at(Scope(w.Leader()));
+            Need(state.temporary&&state.started&&ai::gruul::binds==1,"one frozen binding for all bot ticks");
+            Need(ai::gruul::boundGeneration==w.Version()&&w.Says("本场临时职责"),"published generation reaches movement binding");
+            for(auto const& p:w.players)Need(!p->gearCalls,"emergency plan never swaps combat gear");});
+        Run("valid formal Gruul plan is retained on accidental contact",[]{World w;w.Gruul();w.Request();
+            auto version=w.Version();w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());
+            Need(w.Version()==version&&ai::gruul::binds==1,"formal roles and layout are reused");
+            Need(!readyStates.at(Scope(w.Leader())).temporary,"no false temporary publication");});
+        Run("roster replacement before pull rebuilds expired Gruul duties",[]{World w;w.Gruul();w.Request();
+            auto version=w.Version();Player* replacement=w.players[14].get();unsigned old=replacement->guid;
+            w.map.players.erase(old);replacement->guid+=1000;w.map.players[replacement->guid]=replacement;
+            w.group.slots[14].guid=replacement->GetObjectGuid();
+            Need(!w.Locked(),"old roster is rejected before combat");
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.Leader(),plan)&&w.Version()>version,"expired plan rebuilt at combat start");
+            Need(plan.membership.count(replacement->guid)&&!plan.membership.count(old),"actual replacement gets a duty");
+            Need(ai::gruul::binds==2,"new generation replaces the obsolete layout");});
+        Run("temporary Gruul duties expire at evade and regenerate next pull",[]{World w;w.Gruul();
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());auto version=w.Version();
+            w.Boss()->combat=false;Need(!w.Locked(),"evade expires this pull's temporary plan");
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());
+            Need(w.Locked()&&w.Version()>version&&ai::gruul::binds==2,"next actual pull gets its own generation");});
+        Run("temporary plan freezes roles through combat deaths and edits",[]{World w;w.Gruul();
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());auto version=w.Version();
+            w.players[14]->alive=false;w.players[14]->subgroup=4;WorldTimer::now+=1000;
+            EnsureCombatReady(w.players[0].get());Need(w.Locked()&&w.Version()==version&&ai::gruul::binds==1,"no combat reshuffle");});
+        Run("early casualty does not suppress emergency role planning",[]{World w;w.Gruul();
+            w.players[14]->alive=false;w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.Leader(),plan)&&plan.membership.size()==25,"retain role pool including a pull casualty");});
+        Run("idle and foreign Gruul fights do not create duties",[]{for(bool foreign:{false,true}){World w;w.Gruul();
+            Group other;w.Boss()->combat=foreign;w.Boss()->engagedGroup=&other;
+            for(auto const& p:w.players)EnsureCombatReady(p.get());
+            Plan plan;
+            Need(!ReadyPlan(w.Leader(),plan)&&!ai::gruul::binds,"only actual contact by this raid admits planning");
+            Need(spatialQueries==1,"absent or unrelated fight probes are shared and throttled");}});
+        Run("missing Boss and invalid composition never publish partial duties",[]{for(bool absent:{false,true}){World w;w.Gruul();
+            w.Boss()->combat=true;if(absent)w.Boss()->near=false;
+            else for(auto& p:w.players)p->roles&=~BOT_ROLE_HEALER;
+            for(auto const& p:w.players)EnsureCombatReady(p.get());
+            Plan plan;
+            Need(!ReadyPlan(w.Leader(),plan)&&!ai::gruul::binds,"invalid plan cannot reach movement binding");
+            Need(spatialQueries==1,"failed planning does not repeat for every bot");}});
+        Run("failed emergency composition can recover on a later update",[]{World w;w.Gruul();
+            std::vector<unsigned> roles;for(auto& p:w.players){roles.push_back(p->roles);p->roles&=~BOT_ROLE_HEALER;}
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());
+            for(unsigned i=0;i<w.players.size();++i)w.players[i]->roles=roles[i];
+            WorldTimer::now+=300;EnsureCombatReady(w.players[0].get());Need(w.Locked()&&ai::gruul::binds==1,"new complete roster gets a plan");});
+        Run("old council duties cannot suppress accidental Gruul planning",[]{World w;w.Request();auto version=w.Version();
+            w.Gruul();w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.Leader(),plan)&&w.Version()>version&&plan.owners.count(19044),"actual encounter replaces council snapshot");
+            Need(!plan.owners.count(18832)&&ai::gruul::binds==1,"no council tanks or old layout inherited");});
+        Run("unprepared ten-player Boss uses the public temporary planner",[]{World w(true);
+            w.Leader()->selected={};w.Boss()->combat=true;
+            for(auto const& p:w.players)EnsureCombatReady(p.get());
+            Plan plan;Need(ReadyPlan(w.Leader(),plan)&&plan.membership.size()==10,"other Boss gets the same combat plan lifecycle");
+            Need(plan.owners.count(w.Boss()->entry)&&!ai::gruul::binds,"public duties do not bind a Gruul layout");
+            Need(readyStates.at(Scope(w.Leader())).single&&w.Says("本场临时职责"),"single Boss roles published");
+            bool tank=false,healer=false;int tab=-1;
+            Need(ReadyRole(w.players[0].get(),w.Boss(),tank,healer,tab),"existing role/position consumer sees combat duties");});
+        Run("ordinary 25-player Boss uses generic duties",[]{World w;w.map.id=548;
+            w.Boss()->entry=21216;w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.Leader(),plan)&&plan.membership.size()==25&&plan.owners.count(21216),"not limited to ten or Gruul");
+            Need(!ai::gruul::binds&&readyStates.at(Scope(w.Leader())).single,"generic encounter keeps existing mechanic execution");});
+        Run("accidental council pull retains its specialized public duties",[]{World w;w.Boss()->combat=true;
+            EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.Leader(),plan)&&plan.owners.count(18832)&&plan.coOwners.at(18835).size()==2,"full council assignment reused");
+            Need(readyStates.at(Scope(w.Leader())).actors.size()==5&&!ai::gruul::binds,"all council actors bound without Gruul state");
+            auto version=w.Version();w.Boss()->combat=false;w.bosses[1]->combat=true;
+            Need(w.Locked()&&w.Version()==version,"one surviving engaged council actor retains the pull");});
+        Run("ordinary trash and outdoor combat cannot create Boss duties",[]{for(bool outdoor:{false,true}){World w(true);
+            if(outdoor)w.map.id=530;else w.Boss()->boss=false;
+            w.Boss()->combat=true;EnsureCombatReady(w.players[0].get());Plan plan;
+            Need(!ReadyPlan(w.Leader(),plan),"only dungeon Boss contact admits the planner");}});
+        Run("live group victim discovers Boss without a spatial query",[]{World w(true);
+            w.Boss()->combat=true;w.players[0]->victim=w.Boss();EnsureCombatReady(w.players[1].get());
+            Need(w.Locked()&&!spatialQueries,"reuse actual group target before scanning loaded cells");});
         Run("25 Gruul prioritizes two bear bots and preserves published support",[]{auto roster=Roster();for(auto& m:roster)if(GruulInnerRole(m)&&!m.member.tank)m.member.classId=8;
             std::set<unsigned> bears;
             unsigned reserve=0;

@@ -43,7 +43,7 @@ def main():
                'spread::GroupMember DescribeGroupMember(', 'ReadyMember DescribeReadyMember(',
                'std::vector<ReadyMember> ReadyRoster(', 'void RaidSay(',
                'std::string MemberName(', 'std::string ActorName(',
-               'void PublishReady(', 'void RefreshReady(']
+               'void PublishReady(', 'void RefreshReady(', 'void EnsureCombatReady(']
     public = ['void OnReadyCheck(', 'bool ReadyPlan(', 'bool ReadyRole(',
               'bool ReadyPullAllowed(', 'bool ReadyForCheck(']
     state = take(runtime, 'struct ReadyState') + ';'

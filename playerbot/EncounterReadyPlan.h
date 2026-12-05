@@ -45,10 +45,10 @@ namespace ai::encountergroup
         bool automatic=true;
         std::string error;
     };
-    inline ReadyDuties BuildTenReadyDuties(spread::EncounterGroupSpec spec,std::vector<ReadyMember> roster)
+    inline ReadyDuties BuildRaidReadyDuties(spread::EncounterGroupSpec spec,std::vector<ReadyMember> roster)
     {
         ReadyDuties out;
-        if(roster.size()!=10){out.error="十人团职责需要全团共10人。";return out;}
+        if(roster.empty() || roster.size()>40){out.error="本次Boss的参战名单无效。";return out;}
         std::set<unsigned> identities;
         for(auto const& m:roster)
             if(!m.member.guid || !spread::IsPlayerClassId(m.member.classId)
@@ -75,8 +75,13 @@ namespace ai::encountergroup
         if(!tank || !spec.healers){out.error="缺少本次Boss的坦克或治疗。";return out;}
         spec.composition.assign(classes.begin(),classes.end());
         out.plan=BuildAssigned({spec},members,assignment);
-        if(!out.plan.valid)out.error="无法生成完整的十人团职责。";
+        if(!out.plan.valid)out.error="无法生成完整的团队职责。";
         return out;
+    }
+    inline ReadyDuties BuildTenReadyDuties(spread::EncounterGroupSpec spec,std::vector<ReadyMember> roster)
+    {
+        if(roster.size()!=10){ReadyDuties out;out.error="十人团职责需要全团共10人。";return out;}
+        return BuildRaidReadyDuties(std::move(spec),std::move(roster));
     }
     inline bool GruulInnerRole(ReadyMember const& m)
     {
