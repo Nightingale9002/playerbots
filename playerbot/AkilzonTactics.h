@@ -22,12 +22,19 @@ namespace ai::akilzon
     constexpr uint32 GauntletEagle = 24159;
     constexpr uint32 GauntletWarrior = 24225;
     inline std::set<Unit*> GauntletEnemies(Player* bot);
+    inline bool GauntletSpawnDead(Player* bot, uint32 guid);
+    inline bool GauntletFinished(Player* bot);
 
     inline bool GauntletActive(Player* bot)
     {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return false;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         if (!instance || instance->GetData(TYPE_AKILZON) != NOT_STARTED) return false;
+        // The Tempest (阿曼尼暴徒) is the road's last actor. Once it is down the
+        // gauntlet is over even while summoned eagles/warriors are still being
+        // cleaned up: keeping the road slots alive here sent the casters back to
+        // the road seat after the stage had already ended.
+        if (GauntletFinished(bot)) return false;
         uint32 const phase = instance->GetData(TYPE_AKILZON_GAUNTLET);
         if (phase == IN_PROGRESS) return true;
         if (phase != SPECIAL) return false;
@@ -117,6 +124,13 @@ namespace ai::akilzon
         // An unloaded grid is not a kill. A live respawn overrides its old timer.
         if (Creature* creature = bot->GetMap()->GetCreature(guid)) return !creature->IsAlive();
         return bot->GetMap()->GetPersistentState()->GetCreatureRespawnTime(guid) > time(nullptr);
+    }
+
+    // The road ended when the Tempest died. Remaining spawned adds are ordinary
+    // combat targets from then on, not a reason to keep walking road seats.
+    inline bool GauntletFinished(Player* bot)
+    {
+        return GauntletSpawnDead(bot, GauntletTempest);
     }
 
     struct GauntletProgress

@@ -182,7 +182,10 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSp
                     continue;
 
                 PullStrategy* pulling = PullStrategy::Get(memberAi);
-                if (pulling && pulling->HasTarget())
+                // Only an actual pending manual pull or an explicit pull-and-return
+                // may hold the group. A finished/latched "pull target" must not,
+                // otherwise one stale target holds every DPS for the whole fight.
+                if (pulling && (pulling->HasPendingManualPull() || pulling->IsPlayerPullback()))
                     return true;
             }
         }

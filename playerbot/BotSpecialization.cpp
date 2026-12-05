@@ -794,8 +794,25 @@ private:
             else if (spec.talentTab == 0 && bot->HasSpell(24858)) form = 24858;
             else if (spec.talentTab == 2 && bot->HasSpell(33891)) form = 33891;
             bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
-            if (form && (!bot->HasSpell(form) || bot->CastSpell(bot,form,TRIGGERED_OLD_TRIGGERED) != SPELL_CAST_OK || !bot->HasAura(form)))
-            { error = "目标专精姿态或形态未准备完成"; return false; }
+            if (form)
+            {
+                // [2026-12-05] 专精位决定姿态；技能栏缺失直接补学，不能因技能栏/当前姿态
+                // 拒绝候选（狂暴战 2458 在公共 bot 角色库里经常没学）。
+                if (!bot->HasSpell(form))
+                    bot->learnSpell(form, false);
+                bool ready = false;
+                for (int attempt = 0; attempt < 3 && !ready; ++attempt)
+                {
+                    if (!bot->HasSpell(form)) break;
+                    SpellCastResult result = bot->CastSpell(bot, form, TRIGGERED_OLD_TRIGGERED);
+                    if (result == SPELL_CAST_OK || bot->HasAura(form)) ready = true;
+                }
+                if (!ready)
+                {
+                    error = !bot->HasSpell(form) ? "目标专精姿态技能缺失" : "目标专精姿态或形态未准备完成";
+                    return false;
+                }
+            }
         }
         if (spec.classId == CLASS_PALADIN)
         {

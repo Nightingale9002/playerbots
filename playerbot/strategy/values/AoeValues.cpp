@@ -7,6 +7,7 @@
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/EnemyBuffGround.h"
+#include "playerbot/GroundHazardRules.h"
 #include "HazardsValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "AI/BaseAI/CreatureAI.h"
@@ -471,13 +472,9 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
 
     // [dodge 2026-10-17] 召唤型地面技：这类法术是 SUMMON 一个触发生物（不是 DynamicObject），
     //   上面的 CollectHostileAoeCircles 只看 DynamicObject ⇒ 永远看不到它们。
-    //   这里按"召唤物 entry"补扫一遍，登记成同样的 Hazard，喂给既有的 move away from hazard。
-    //   实测：27810 Shadow Fissure → Effect1=28 SUMMON → 召唤 16129 Shadow Fissure（HP 8）。
-    //   半径：27810 的 EffectRadiusIndex1=16，对应 DBC 约 8 码；以后加同类地板技往表里追加即可。
-    struct SummonHazard { uint32 entry; float radius; };
-    static const SummonHazard kSummonHazards[] = {
-        { 16129, 8.0f },   // 27810 暗影裂隙的召唤物
-    };
+    //   [2026-12-04 危险源表] 条目改为数据：`ai_playerbot_ground_hazard`（见下面的
+    //   GroundHazardRules.h），不再在这里写死 entry/半径；"要躲 / 不躲 / 只有哪些角色躲"
+    //   都由表行表达，新 Boss 不再需要改这段代码。
     // 用网格搜索找召唤物。
     //   [crash-fix 2026-10-19] 原来这里取的是 `GetValue<std::list<Unit*>>("nearest units")`，
     //   但 `"nearest units"` 这个**名字从来没有被注册**（NearestUnitsValue 只是基类，
@@ -572,28 +569,55 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         }
     }
 
-    // Prince's stationary infernals arm a few seconds after landing. Register
-    // each live summon, including those not yet channeling and not attackable.
-    if (summonBot->GetMapId() == 532)
-        if (SpellEntry const* hellfire = sSpellTemplate.LookupEntry<SpellEntry>(30860))
+    // [2026-12-04 危险源表] `ai_playerbot_ground_hazard`：召唤物本身就是危险源
+    //   （暗影裂隙 / 地狱火 / 门努堕落新星图腾……）。一行数据表达 entry、法术、
+    //   半径（0=从法术推导）、必带光环、扫描半径、是否要躲、只有哪些角色躲。
+    //   一次性按最大 scan_range 扫描，再按 entry 分发；guid 绑定 ⇒ 召唤物消失即失效。
+    //   avoid=0 的行不登记（"该打掉/该站住吃"），并在下面的自光环循环里压掉通用推断。
+    std::vector<groundhazard::Rule> groundRules;
+    groundhazard::Load(groundRules);
+    if (!groundRules.empty())
+    {
+        float groundScanRange = 0.0f;
+        for (groundhazard::Rule const& rule : groundRules)
+            groundScanRange = std::max(groundScanRange, rule.scanRange);
+
+        std::list<Unit*> groundSources;
+        MaNGOS::AnyUnitInObjectRangeCheck groundCheck(summonBot, groundScanRange);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> groundSearch(groundSources, groundCheck);
+        Cell::VisitAllObjects(summonBot, groundSearch, groundScanRange);
+
+        for (groundhazard::Rule const& rule : groundRules)
         {
-            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(hellfire->EffectRadiusIndex[0]));
-            if (radius > 0.0f)
+            if (!rule.avoid) continue;
+            float radius = rule.radius;
+            if (radius <= 0.0f && rule.spell)
+                if (SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(rule.spell))
+                    for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                    {
+                        if (damage->Effect[effect] != SPELL_EFFECT_SCHOOL_DAMAGE) continue;
+                        if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(damage->EffectRadiusIndex[effect]))
+                            radius = std::max(radius, GetSpellRadius(entry));
+                    }
+            if (radius <= 0.0f) continue;
+
+            for (Unit* source : groundSources)
             {
-                auto& store = summonBot->GetMap()->GetObjectsStore();
-                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                {
-                    Creature* infernal = it->second;
-                    if (!infernal || infernal->GetEntry() != 17646 || !infernal->IsInWorld() || !infernal->IsAlive()
-                        || !summonBot->IsWithinDistInMap(infernal, 80.0f)) continue;
-                    Hazard hazard(infernal->GetObjectGuid(), 2, radius);
-                    hazard.SetKind(hazard::HazardKind::GroundAoe);
-                    hazard.SetSpell(30860);
-                    ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
-                    ++registered;
-                }
+                if (!source || source->GetEntry() != rule.entry || !source->IsAlive()
+                    || !source->IsInWorld() || !source->IsInMap(summonBot)) continue;
+                if (rule.map && source->GetMapId() != rule.map) continue;
+                if (summonBot->GetDistance(source) > rule.scanRange) continue;
+                Hazard value(source->GetObjectGuid(), 20, radius, rule.requiredAura);
+                value.SetKind(hazard::HazardKind::GroundAoe);
+                value.SetDodgeRoles(rule.dodgeRoles);
+                if (rule.spell) value.SetSpell(rule.spell);
+                if (rule.requiredAura && rule.warningClock == 1)
+                    value.SetWarning({hazard::WarningClock::AuraExpiry, ObjectGuid(), rule.requiredAura});
+                ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+                ++registered;
             }
         }
+    }
 
     // Shadowmoon Technician: 30846/32784 create GO 181877/182607,
     // not a DynamicObject. Notice the bomb before its four-second arming delay.
@@ -626,28 +650,6 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
             bombHazard.SetKind(hazard::HazardKind::GroundAoe);
             ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", bombHazard);
             ++registered;
-        }
-    }
-
-    for (SummonHazard const& h : kSummonHazards)
-    {
-        std::list<Unit*> nearby;
-        MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck u_check(summonBot, summonScanRange);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(nearby, u_check);
-        Cell::VisitAllObjects(summonBot, searcher, summonScanRange);
-
-        for (Unit* u : nearby)
-        {
-            if (!u || !u->IsCreature() || u->GetEntry() != h.entry)
-                continue;
-            if (summonBot->GetDistance(u) > summonScanRange)
-                continue;
-
-            Hazard hazard(WorldPosition(u), 15, h.radius);
-            hazard.SetKind(hazard::HazardKind::GroundAoe);
-            ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", hazard);
-            ++registered;
-            break;
         }
     }
 
@@ -684,6 +686,10 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     ++registered;
                 }
             }
+            // [2026-12-04 危险源表] avoid=0 的条目是"已知但不要躲"：该打掉的图腾
+            //   或需要站住吃/坦克 soak 的光环。通用自光环推断看到它就跳过，
+            //   免得"该站住的地方"被赶出去。
+            if (groundhazard::Exempt(enemy->GetMapId(), enemy->GetEntry(), aura->Id)) continue;
             float const radius = ActiveSelfAuraDamageRadius(enemy, *holder);
             if (radius <= 0.0f) continue;
             // [统一危险模型 2026-11-20] 这是"怪身上的自光环 AoE"（Disease Cloud/Whirlwind 这类）：

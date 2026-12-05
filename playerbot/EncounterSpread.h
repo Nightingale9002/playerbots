@@ -1616,7 +1616,14 @@ namespace ai { namespace spread {
     // 座位只提供目标点，移动统一由 MoveToPartySlotAction → ExecuteSeatMove() 执行。
     inline bool SeatActive(Player* bot)
     {
-        return OwnsPosition(bot);
+        if (OwnsPosition(bot)) return true;
+        // A boss engagement owns the fixed layout no matter what started it: the
+        // pull command or a direct attack. Asking Slot() here builds the plan on
+        // demand (it is cached once solved), so a fight without a pull order
+        // still seats the raid instead of leaving everyone in place.
+        Point seat;
+        Profile profile;
+        return Slot(bot, seat, profile);
     }
 
     inline bool SeatSlot(Player* bot, partypos::Slot& out)

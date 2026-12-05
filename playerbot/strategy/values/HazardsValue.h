@@ -34,6 +34,10 @@ namespace ai
         void SetSpell(uint32 value) { spell = value; }
         hazard::Warning const& GetWarning() const { return warning; }
         void SetWarning(hazard::Warning const& value) { warning = value; }
+        // [2026-12-04 危险源表] 0 = 全部角色都要躲；置位 = 只对这些角色生效
+        //   （位定义见 hazard::DodgeBits）。来源：ai_playerbot_ground_hazard.dodge_roles。
+        uint8 GetDodgeRoles() const { return dodgeRoles; }
+        void SetDodgeRoles(uint8 value) { dodgeRoles = value; }
 
     private:
         const WorldObject* GetObject(PlayerbotAI* ai) const;
@@ -48,6 +52,7 @@ namespace ai
         uint32 instanceId = 0;
         hazard::HazardKind kind = hazard::HazardKind::GroundAoe;
         uint32 spell = 0;
+        uint8 dodgeRoles = 0;
         hazard::Warning warning;
 
         uint32 hazardNavmeshArea;

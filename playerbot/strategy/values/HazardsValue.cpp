@@ -230,7 +230,7 @@ std::list<HazardPosition> HazardsValue::Calculate()
                 entry.info.z = hazardPosition.getZ();
                 entry.info.radius = centerRadius;
                 entry.info.expiresAt = 0;
-                entry.info.dodgeRoles = 0;
+                entry.info.dodgeRoles = hazard.GetDodgeRoles();
                 hazards.push_back(entry);
                 validHazard = true;
             }

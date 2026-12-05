@@ -1846,6 +1846,18 @@ namespace ai
 
             inline constexpr float AkilzonStormArrival = 1.0f;
 
+            // Nalorakk（阿曼尼熊）：固定朝向 + 台上固定战斗点。
+            //   熊道事件把首领带到 z≈48 的台上（aBearEventInfo 第 4 点 = 平台点），
+            //   台面朝西侧内部展开（Tanzar 的笼子在同一台面），所以固定朝向取
+            //   刷新朝向（≈正东）：首领背朝台面，大团在台后扇区展开。
+            //   首领还没上到台上时回落到它当前位置，避免把大团送错地方。
+            inline constexpr float NalorakkFightX = -79.59927f;
+            inline constexpr float NalorakkFightY = 1300.431f;
+            inline constexpr float NalorakkFightZ = 48.5325f;
+            inline constexpr float NalorakkFixedFacing = 0.0f;
+            inline constexpr float NalorakkRearRadius = 24.0f;
+            inline constexpr float NalorakkPlatformZ = 30.0f;
+
             inline Player* AkilzonStormTarget(Creature* boss)
             {
                 Spell const* storm = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
@@ -1992,15 +2004,24 @@ namespace ai
                     return ZulAmanGround(bot, boss, bx, by, bz, out);
                 }
 
-                // Use the tank side to orient the rear fan independently of spell facing.
+                // Nalorakk keeps one fixed bearing and, once the bear event has
+                // carried him onto the upper platform, one fixed fight point: the
+                // layout never rotates with the live tank spot. Before he is on
+                // the platform the live position is used so nobody is sent away.
+                bool const bear = boss->GetEntry() == NPC_NALORAKK;
+                bool const bearPlatform = bear && boss->GetPositionZ() > NalorakkPlatformZ;
                 Unit* victim = boss->GetVictim();
-                float const front = victim ? boss->GetAngle(victim) : boss->GetOrientation();
+                float const front = bear ? NalorakkFixedFacing
+                    : victim ? boss->GetAngle(victim) : boss->GetOrientation();
+                float const cx = bearPlatform ? NalorakkFightX : x;
+                float const cy = bearPlatform ? NalorakkFightY : y;
+                float const cz = bearPlatform ? NalorakkFightZ : z;
                 if (tank)
                 {
                     float const offset = victim == bot ? 0.0f : 0.25f;
                     float const reach = bot->GetCombinedCombatReach(boss, true) * 0.70f;
-                    return ZulAmanGround(bot, boss, x + reach * std::cos(front + offset),
-                        y + reach * std::sin(front + offset), z, out);
+                    return ZulAmanGround(bot, boss, cx + reach * std::cos(front + offset),
+                        cy + reach * std::sin(front + offset), cz, out);
                 }
 
                 members.erase(std::remove_if(members.begin(), members.end(), [melee, boss](Player* member)
@@ -2011,11 +2032,12 @@ namespace ai
                 auto const seat = std::find(members.begin(), members.end(), bot);
                 if (seat == members.end()) return false;
                 float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
-                float const arc = dragonhawk && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
+                float const arc = bear ? (melee ? 1.8f : 2.8f)
+                    : dragonhawk && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
                 float const angle = (dragonhawk && !melee ? 0.0f : front) + float(M_PI) + (fraction - 0.5f) * arc;
                 float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-                    : dragonhawk ? 16.0f : 21.0f;
-                return ZulAmanGround(bot, boss, x + radius * std::cos(angle), y + radius * std::sin(angle), z, out);
+                    : bear ? NalorakkRearRadius : dragonhawk ? 16.0f : 21.0f;
+                return ZulAmanGround(bot, boss, cx + radius * std::cos(angle), cy + radius * std::sin(angle), cz, out);
             }
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
@@ -2132,6 +2154,26 @@ namespace ai
                 return true;
             }
             auto const fight = mechanics::FindZulAmanFight(bot);
+            if (fight.boss && fight.boss->GetEntry() == NPC_NALORAKK
+                && fight.boss->GetPositionZ() > mechanics::NalorakkPlatformZ)
+            {
+                // On the upper platform the held aggro tank drags the bear to the
+                // fixed fight point, whether a pull command or a direct engage
+                // started the fight. Seat geometry stays in ZulAmanSlot.
+                if (!PlayerbotAI::IsTank(bot) || fight.boss->GetVictim() != bot) return false;
+                partypos::Slot fixed;
+                if (!mechanics::ZulAmanSlot(bot, fight, fixed)) return false;
+                if (std::abs(seat.x - fixed.x) > 0.01f || std::abs(seat.y - fixed.y) > 0.01f
+                    || std::abs(seat.z - fixed.z) > 0.01f) return false;
+                float cx = mechanics::NalorakkFightX, cy = mechanics::NalorakkFightY;
+                float cz = mechanics::NalorakkFightZ;
+                fight.boss->UpdateGroundPositionZ(cx, cy, cz);
+                out.boss = fight.boss;
+                out.center = {cx, cy, cz};
+                out.seat = {seat.x, seat.y, seat.z};
+                out.tolerance = ai::spread::BossCarryTolerance;
+                return true;
+            }
             if (!fight.boss || fight.boss->GetEntry() != NPC_JANALAI
                 || janalai::AssignTanks(bot).main != bot || !janalai::OnPlatform(bot)
                 || fight.boss->HasAura(42621)

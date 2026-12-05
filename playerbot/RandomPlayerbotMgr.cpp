@@ -4242,6 +4242,26 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player * const bot)
     }
 
     ApplyActionHistorySize(bot);
+
+    // [park 2026-12-04 站长口径] 定点停放的常在线 bot 禁止乱跑：
+    //   Boss/副本测试把它们留在各地图后，登录会沿旧 travel target 步行出去（实测 150 秒走 150~200 码），
+    //   每走进一个新区域就加载一片网格 → mangosd 内存持续爬升到 1.5GB 后 OOM。
+    //   这里在登录完成时清空旅行目标、长期冷却，并移除会驱动移动的策略，只保留 stay。
+    if (sPlayerbotAIConfig.fixedSpawnEnabled &&
+        GetEventValue(bot->GetGUIDLow(), "always") == (uint32)BotAlwaysOnline::ACTIVE)
+    {
+        if (PlayerbotAI* ai = bot->GetPlayerbotAI())
+        {
+            if (AiObjectContext* context = ai->GetAiObjectContext())
+            {
+                TravelTarget* target = context->GetValue<TravelTarget*>("travel target")->Get();
+                sTravelMgr.SetNullTravelTarget(target);
+                target->SetStatus(TravelStatus::TRAVEL_STATUS_COOLDOWN);
+                target->SetExpireIn(365 * DAY * IN_MILLISECONDS);
+            }
+            ai->ChangeStrategy("-rpg,-travel,-grind,+stay", BotState::BOT_STATE_ALL);
+        }
+    }
 	//if (loginProgressBar && playerBots.size() < sRandomPlayerbotMgr.GetMaxAllowedBotCount()) { loginProgressBar->step(); }
 	//if (loginProgressBar && playerBots.size() >= sRandomPlayerbotMgr.GetMaxAllowedBotCount() - 1) {
     //if (loginProgressBar && playerBots.size() + 1 >= sRandomPlayerbotMgr.GetMaxAllowedBotCount()) {
