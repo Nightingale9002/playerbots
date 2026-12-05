@@ -40,6 +40,9 @@ struct State {
 };
 State* bound=nullptr;std::recursive_mutex mutex;
 State* Find(Player*){return bound;}
+Player* mainTank=nullptr;Player* offTank=nullptr;
+Player* Main(Player*,State const&){return mainTank;}
+Player* Off(Player*,State const&,Player*){return offTank;}
 unsigned clockAt=1000;
 namespace WorldTimer {
 unsigned getMSTime(){return clockAt;}
@@ -81,6 +84,9 @@ int main(){
     Player healer;healer.guid=1;Player patient;Player outsider;outsider.guid=3;
     PlayerbotAI ai{&healer};State state;bound=&state;
     assert(HealthGoal(&healer,&patient)==90);
+    offTank=&patient;assert(HealthGoal(&healer,&patient)==100);
+    mainTank=&patient;offTank=nullptr;assert(HealthGoal(&healer,&patient)==90);
+    mainTank=nullptr;
     clockAt=27999;assert(!PreparingShatter(&healer));
     clockAt=28000;assert(PreparingShatter(&healer));assert(HealthGoal(&healer,&patient)==100);
     state.phaseAt=40000;clockAt=101999;assert(!PreparingShatter(&healer));

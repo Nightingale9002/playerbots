@@ -1357,6 +1357,8 @@ namespace ai::gruul
         if(!s || !s->started || !patient || !patient->IsPlayer() || !patient->IsAlive()
             || !patient->IsInMap(healer) || !s->duties.plan.healers.count(healer->GetGUIDLow())
             || !s->duties.plan.membership.count(patient->GetGUIDLow()))return 0;
+        // Hurtful Strike must land on a topped-up off tank between Shatters too.
+        if(patient==Off(healer,*s,Main(healer,*s)))return 100.0f;
         return PreparingShatter(healer)?100.0f:90.0f;
     }
     bool Tick(PlayerbotAI* ai)

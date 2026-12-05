@@ -34,6 +34,7 @@ def main():
         'negative_moving_heal': code.replace(' || bot->IsMoving()', ''),
         'negative_no_scatter_heals': code.replace('!dpsfsm::TickStationaryEncounterHealing(ai)', 'true'),
         'negative_no_preheal': code.replace('PreparingShatter(healer)?100.0f:90.0f', '90.0f'),
+        'negative_no_off_topup': code.replace('if(patient==Off(healer,*s,Main(healer,*s)))return 100.0f;', ''),
     }
     results = {}
     for name, content in cases.items():
