@@ -9,6 +9,7 @@ namespace ai::botmove
     {
         std::vector<hazard::Hazard> hazards;
         uint32 spline = 0, map = 0, instance = 0;
+        uint32 searchCursor = 0;
         bool Unchanged(Player* bot, std::vector<hazard::Hazard> const& current) const;
         void Remember(Player* bot, std::vector<hazard::Hazard> const& current);
     };
@@ -23,8 +24,13 @@ namespace ai::botmove
         Movement::PointsArray& path, bool escape = false, HazardRouteQuery const& query = {});
     enum class HazardEscape { NotNeeded, Moving, Blocked };
     using HazardPathAdmission = std::function<bool(Movement::PointsArray const&)>;
+    struct HazardEscapeSearch
+    {
+        bool localDirections = false;
+        uint32 maxQueries = 0; // zero retains the ordinary complete search
+    };
     HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
-        HazardPathAdmission const& admits = {});
+        HazardPathAdmission const& admits = {}, HazardEscapeSearch const& search = {});
     using ExtraHazardsFn = std::vector<hazard::Hazard> (*)(Player*);
     inline ExtraHazardsFn& ExtraRouteHazards() { static ExtraHazardsFn provider = nullptr; return provider; }
     std::vector<hazard::Hazard> RouteHazards(Player* bot);

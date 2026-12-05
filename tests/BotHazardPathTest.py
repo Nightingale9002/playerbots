@@ -17,7 +17,7 @@ def production(root):
     source = (root / 'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
     functions = '\n'.join(extract(source, marker) for marker in [
         'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
-        'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray HazardWaypoints(',
+        'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray LocalHazardWaypoints(', 'Movement::PointsArray HazardWaypoints(',
         'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
         'bool PlanGroundRoute('])
     movement = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
@@ -30,6 +30,7 @@ def production(root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output-dir', type=Path)
+    ap.add_argument('--production-only', action='store_true')
     args = ap.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='bot-hazard-path-'))
@@ -39,6 +40,9 @@ def main():
     code = template.replace('@HEADER@', header).replace('@ROUTING@', functions).replace('@POINT@', point)
     cases = {
         'production': code,
+        'negative_local_budget': code.replace('queries<search.maxQueries','true'),
+        'negative_moving_circle_cull': code.replace('if(!movingVortex && std::hypot(nx-zone.x,ny-zone.y)>reach)',
+                                                   'if(std::hypot(nx-zone.x,ny-zone.y)>reach)'),
         'negative_normal_origin': code.replace('if(!escape && !OutsideHazards(bot,hazards,path.front()))return false;', 'escape=true;'),
         'negative_detour': code.replace('path=std::move(route);return true;', 'return true;'),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
@@ -48,6 +52,8 @@ def main():
     }
     results = {}
     for name, body in cases.items():
+        if args.production_only and name != 'production':
+            continue
         assert name == 'production' or body != code
         cpp, binary = out / (name + '.cpp'), out / name
         cpp.write_text(body)

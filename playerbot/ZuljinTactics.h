@@ -8,6 +8,11 @@
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellStacking.h"
 #include "Movement/MoveSpline.h"
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -52,12 +57,19 @@ namespace ai { namespace zuljin {
     inline std::vector<Creature*> Vortexes(Player* bot)
     {
         std::vector<Creature*> result;
-        if (!bot || !bot->IsInWorld()) return result;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            if (Creature* c = it->second; c && c->GetEntry() == Vortex && c->IsAlive()
-                && c->IsInWorld() && c->HasAura(VortexAura)) result.push_back(c);
-        return result;
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568) return result;
+        auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
+        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_ZULJIN) : nullptr;
+        if (!boss) return result;
+        CreatureList creatures;
+        auto check = [boss](Creature* c)
+        {
+            return c && c->GetEntry() == Vortex && c->IsAlive() && c->IsInWorld()
+                && c->HasAura(VortexAura) && c->GetDistance(boss, true, DIST_CALC_NONE) <= 60.0f * 60.0f;
+        };
+        MaNGOS::CreatureListSearcher<decltype(check)> searcher(creatures, check);
+        Cell::VisitAllObjects(boss, searcher, 60.0f, true);
+        return {creatures.begin(), creatures.end()};
     }
 
     inline bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs)

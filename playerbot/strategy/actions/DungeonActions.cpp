@@ -156,6 +156,20 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
     if (closestHazard)
     {
+        // A moving vortex is not a static circle to route around. Reuse the
+        // bounded public escape planner instead of running a visibility graph
+        // for every point on every legacy search ring.
+        bool const movingVortex = std::any_of(hazards.begin(), hazards.end(), [](HazardPosition const& value)
+        {
+            return value.info.kind == hazard::HazardKind::SelfAuraAoe && value.info.spell == 43120;
+        });
+        if (movingVortex)
+        {
+            std::vector<hazard::Hazard> obstacles;
+            for (auto const& value : hazards)
+                if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
+            return botmove::EscapeFromHazards(bot, obstacles, {}, {true, 4}) == botmove::HazardEscape::Moving;
+        }
         // HazardBlocks already includes predicted moving hazards. A current
         // circle-distance check here would suppress their advance warning.
         const float hazardRadius = hazard::Reach(closestHazard->info);

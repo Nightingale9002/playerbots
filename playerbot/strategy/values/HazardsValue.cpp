@@ -778,6 +778,26 @@ namespace ai::botmove
             if(!finder.calculate(start,end,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
             path=finder.getPath();return true;
         }
+        Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
+        {
+            Movement::PointsArray nodes;
+            // Sample where this player can run in half/one second. Ground
+            // and live hazard checks are cheap; only shortlisted points
+            // enter native navigation below.
+            float const speed=bot->GetSpeed(MOVE_RUN);
+            if(!std::isfinite(speed) || speed<=0.0f)return nodes;
+            for(unsigned step=1;step<=2;++step)
+                for(unsigned i=0;i<16;++i)
+                {
+                    float const angle=float(i)*2.0f*M_PI_F/16.0f;
+                    float const distance=speed*0.5f*float(step);
+                    Point point(bot->GetPositionX()+distance*std::cos(angle),
+                        bot->GetPositionY()+distance*std::sin(angle),bot->GetPositionZ());
+                    if(partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
+                        && OutsideHazards(bot,hazards,point))nodes.push_back(point);
+                }
+            return nodes;
+        }
         Movement::PointsArray HazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
         {
             Movement::PointsArray nodes;
@@ -809,7 +829,10 @@ namespace ai::botmove
                 float const t=length2>0.000001f?std::clamp(((zone.x-a.x)*dx+(zone.y-a.y)*dy)/length2,0.0f,1.0f):0.0f;
                 float const nx=a.x+t*dx,ny=a.y+t*dy;
                 // 粗剔除：整段都在有效半径外就不必采样。
-                if(std::hypot(nx-zone.x,ny-zone.y)>reach){outside=true;continue;}
+                // The vortex's predicted spline can cross this leg even when
+                // its current center is far away. Sample that live corridor.
+                bool const movingVortex=zone.kind==hazard::HazardKind::SelfAuraAoe && zone.spell==43120;
+                if(!movingVortex && std::hypot(nx-zone.x,ny-zone.y)>reach){outside=true;continue;}
                 int const samples=std::max(1,int(std::ceil(std::sqrt(length2)/0.5f)));
                 for(int s=1;s<=samples;++s)
                 {
@@ -881,7 +904,7 @@ namespace ai::botmove
         return false;
     }
     HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
-        HazardPathAdmission const& admits)
+        HazardPathAdmission const& admits,HazardEscapeSearch const& search)
     {
         if(!bot)return HazardEscape::NotNeeded;
         auto& cached=combatmovement::StateOf(bot).escapeHazards;
@@ -902,11 +925,18 @@ namespace ai::botmove
         Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
-        auto nodes=HazardWaypoints(bot,hazards);
+        auto nodes=search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
         std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
             {return (a-start).squaredLength()<(b-start).squaredLength();});
-        for(auto const& end:nodes)
+        if(nodes.empty())return HazardEscape::Blocked;
+        size_t const first=search.maxQueries?cached.searchCursor%nodes.size():0;
+        uint32 queries=0;
+        for(size_t i=0;i<nodes.size() && (!search.maxQueries || queries<search.maxQueries);++i)
         {
+            size_t const index=(first+i)%nodes.size();
+            auto const& end=nodes[index];
+            if(search.maxQueries)cached.searchCursor=uint32((index+1)%nodes.size());
+            ++queries;
             Movement::PointsArray path;
             if(!NativeHazardLeg(bot,start,end,path) || path.size()<2 || (path.back()-end).length()>1.0f
                 || !HazardPathSafe(bot,hazards,path) || (admits && !admits(path)))continue;

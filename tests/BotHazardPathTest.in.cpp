@@ -52,6 +52,7 @@ struct MotionMaster {
  void StopOwnedBotMovement(MovementOwner o){if(owned==o)owned=MovementOwner::Ordinary;}
 };
 constexpr unsigned UNIT_STAT_CONFUSED=1,UNIT_STAT_FLEEING=2,UNIT_STAT_PROPELLED=4;
+constexpr unsigned MOVE_RUN=1;
 struct AI {bool movable=true;Unit source;bool CanMove()const{return movable;}Unit* GetUnit(ObjectGuid){return &source;}};
 struct Player : Unit {
  Map map;AI ai;Spline spline;Spline* movespline=&spline;MotionMaster motion;unsigned mapId=565,instance=1;Point at;
@@ -59,6 +60,7 @@ struct Player : Unit {
  float GetPositionX()const{return at.x;}float GetPositionY()const{return at.y;}float GetPositionZ()const{return at.z;}
  Map* GetMap(){return &map;}AI* GetPlayerbotAI(){return &ai;}MotionMaster* GetMotionMaster(){return &motion;}
  unsigned GetMapId()const{return mapId;}unsigned GetInstanceId()const{return instance;}bool isRealPlayer()const{return real;}
+ float GetSpeed(unsigned)const{return 7.0f;}
  bool hasUnitState(unsigned bits)const{return (state&bits)!=0;}void InterruptNonMeleeSpells(bool){}
 };
 namespace hazard {
@@ -67,7 +69,15 @@ struct Hazard {float x=0,y=0,z=0,radius=0;bool dodge=true;HazardKind kind=Hazard
 unsigned geometryChecks=0;
 bool Dodges(Player*,Hazard const& h){return h.dodge;}
 float Reach(Hazard const& h){return h.radius;}
-bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){++geometryChecks;return h.dodge&&std::hypot(x-h.x,y-h.y)<=h.radius;}
+bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){
+ ++geometryChecks;
+ // Explicit moving-hazard double: its future corridor crosses y=0, while
+ // the current center remains ten yards away. Native spline geometry is
+ // covered separately by ZuljinVortexMovementTest.
+ if(h.kind==HazardKind::SelfAuraAoe&&h.spell==43120)
+  return h.dodge&&std::hypot(x-std::clamp(x,0.0f,20.0f),y)<=h.radius;
+ return h.dodge&&std::hypot(x-h.x,y-h.y)<=h.radius;
+}
 }
 namespace partypos {
 bool TerrainOK(Map* map,float,float,float,float&){return map->terrain;}
@@ -216,6 +226,31 @@ int main(){
  }
  Check(!PlanGroundRoute(bot,args),"ordinary request cannot inherit prior escape admission");
  Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
+ {
+  hazard::Hazard vortex{0,10,0,2};vortex.kind=hazard::HazardKind::SelfAuraAoe;vortex.spell=43120;
+  Check(!HazardPathSafe(&bot,{vortex},{{8,-5,0},{8,5,0}},false),
+   "moving vortex corridor blocks crossing far from current circle");
+  Check(HazardPathSafe(&bot,{vortex},{{8,-5,0},{18,-5,0}},false),
+   "moving vortex corridor retains clear parallel route");
+  bot.spline.finalized=true;bot.at={0,0,0};bot.map.route=false;
+  unsigned before=bot.map.paths;
+  Check(EscapeFromHazards(&bot,{{0,0,0,2},{1,0,0,2},{0,1,0,2},{-1,0,0,2}})==HazardEscape::Blocked,
+   "blocked multi-hazard escape returns without a ring search");
+  Check(bot.map.paths-before<=64,"four hazards make at most 64 native escape queries");
+  auto local=LocalHazardWaypoints(&bot,{{0,0,0,2}});
+  Check(local.size()==32,"local search checks sixteen directions at two speed-based steps");
+  for(auto const& point:local)Check((point-bot.at).length()<=7.01f,"local candidate lies within one second of run speed");
+  auto& cached=ai::combatmovement::StateOf(&bot).escapeHazards;
+  cached.searchCursor=0;before=bot.map.paths;
+  Check(EscapeFromHazards(&bot,{{0,0,0,2}},{},{true,4})==HazardEscape::Blocked,
+   "local search rejects blocked navigation without graph fallback");
+  Check(bot.map.paths-before==4&&cached.searchCursor==4,"local search honors four-query budget");
+  before=bot.map.paths;
+  Check(EscapeFromHazards(&bot,{{0,0,0,2}},{},{true,4})==HazardEscape::Blocked,
+   "blocked local search continues next tick");
+  Check(bot.map.paths-before==4&&cached.searchCursor==8,"next tick advances to untried candidates");
+  bot.map.route=true;
+ }
  {
   bot.mapId=568;hazard::Hazard bomb{0,0,0,3};bomb.spell=42630;obstacles={bomb};args.path={{-8,0,0},{8,0,0}};
   MotionMaster::MovementScope request(bot.motion,MovementOwner::BossMechanic);
