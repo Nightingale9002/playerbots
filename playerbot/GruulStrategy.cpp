@@ -44,6 +44,7 @@ namespace ai::gruul
             unsigned stack=99;
             float speed=-1;
             uint32 skill=0;
+            bool returnChargePending=false,knockbackSeen=false;
             uint32 carryAt=0,carryLogAt=0;
             bool scatterMove=false;
             Point proposalPoint;
@@ -380,8 +381,8 @@ namespace ai::gruul
             encounterposition::FixedBossPoint point;
             point.boss=boss;point.center={s.center.x,s.center.y,s.center.z};
             point.seat={s.center.x-7,s.center.y,s.center.z};
-            // The shared driver owns short navigation steps and their native
-            // threat-renewal pauses; retain its live carry margin here.
+            // The shared driver keeps carrying while the Boss targets this
+            // tank; DPS admission owns the numeric threat margin.
             point.requireThreatLead=false;point.steerHazards=true;
             encounterposition::DriveBossToPoint(ai,bot,point,MovementOwner::BossMechanic,member.carryAt,member.carryLogAt);
         }
@@ -935,28 +936,66 @@ namespace ai::gruul
             sLog.outString("[GRUUL-MD] phase=cast hunter=%u receiver=%u",bot->GetGUIDLow(),duty->second);
             return true;
         }
-        bool SkillGoal(Player* p,Creature* boss,State& state,float seconds,Goal& goal)
+        bool ChargeGoal(Player* p,Creature* boss,State& state,char const* name,float seconds,Goal& goal)
         {
             PlayerbotAI* ai=p->GetPlayerbotAI();
-            if(!ai || p->getClass()!=CLASS_WARRIOR || seconds<=0 || p->HasGCD(nullptr))return false;
+            if(!ai || p->HasGCD(nullptr))return false;
+            uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+            SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(id);
+            bool charge=false;if(spell)for(unsigned k=0;k<MAX_EFFECT_INDEX;++k)charge|=spell->Effect[k]==SPELL_EFFECT_CHARGE;
+            SpellCastResult result=SPELL_CAST_OK;
+            if(!charge || !p->HasSpell(id) || !p->IsSpellReady(id)
+                || !ai->CanCastSpell(id,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result))return false;
+            // Match MotionMaster::MoveCharge(Unit&): collision endpoint and
+            // native navmesh route, never a manufactured leap to the center.
+            ::Position landing;boss->GetFirstCollisionPosition(landing,boss->GetCombatReach(),boss->GetAngle(p));
+            Point point{landing.x,landing.y,landing.z+1};Goal candidate;
+            float speed=spell->speed>0?spell->speed:BASE_CHARGE_SPEED;
+            float cast=float(GetSpellCastTime(spell,p))*0.001f;
+            if(seconds>=0 && seconds<=cast)return false;
+            // Direct return uses native charge travel; scatter proposals keep
+            // their existing deadline rather than borrowing a walking budget.
+            float budget=seconds<0?std::numeric_limits<float>::max():(seconds-cast)*speed;
+            if(!Route(p,point,state,budget,candidate,false,true))return false;
+            candidate.spell=id;goal=std::move(candidate);return true;
+        }
+        bool SkillGoal(Player* p,Creature* boss,State& state,float seconds,Goal& goal)
+        {
+            if(p->getClass()!=CLASS_WARRIOR || seconds<=0)return false;
             for(char const* name:{"charge","intercept"})
-            {
-                uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
-                SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(id);
-                bool charge=false;if(spell)for(unsigned k=0;k<MAX_EFFECT_INDEX;++k)charge|=spell->Effect[k]==SPELL_EFFECT_CHARGE;
-                SpellCastResult result=SPELL_CAST_OK;
-                if(!charge || !p->HasSpell(id) || !p->IsSpellReady(id)
-                    || !ai->CanCastSpell(id,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result))continue;
-                // Match MotionMaster::MoveCharge(Unit&): collision endpoint and
-                // native navmesh route, never a manufactured leap to the center.
-                ::Position landing;boss->GetFirstCollisionPosition(landing,boss->GetCombatReach(),boss->GetAngle(p));
-                Point point{landing.x,landing.y,landing.z+1};Goal candidate;
-                float speed=spell->speed>0?spell->speed:BASE_CHARGE_SPEED;
-                float cast=float(GetSpellCastTime(spell,p))*0.001f;
-                if(seconds<=cast || !Route(p,point,state,(seconds-cast)*speed,candidate,false,true))continue;
-                candidate.spell=id;goal=std::move(candidate);return true;
-            }
+                if(ChargeGoal(p,boss,state,name,seconds,goal))return true;
             return false;
+        }
+        bool BearReturnCharge(PlayerbotAI* ai,Creature* boss,State& state,Member& member)
+        {
+            Player* bot=ai->GetBot();
+            if(!member.returnChargePending || !member.knockbackSeen || bot->getClass()!=CLASS_DRUID
+                || !PlayerbotAI::IsTank(bot)
+                || (bot->GetShapeshiftForm()!=FORM_BEAR && bot->GetShapeshiftForm()!=FORM_DIREBEAR))return false;
+            Goal goal;
+#ifdef MANGOSBOT_TWO
+            char const* name="feral charge - bear";
+#else
+            char const* name="feral charge";
+#endif
+            Hazards(ai,state);
+            if(!ChargeGoal(bot,boss,state,name,-1.0f,goal))return false;
+            auto& motion=*bot->GetMotionMaster();
+            MotionMaster::MovementScope owner(motion,MovementOwner::BossMechanic);
+            if(!motion.CanChangeMovement())return false;
+            tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
+            botmove::StopOwned(bot,MovementOwner::Seat);
+            if(!botmove::Reserve(bot,MovementOwner::BossMechanic))return false;
+            // One native launch per knockback; a failed launch does not become
+            // an every-tick retry. Cooldown/policy rejection above never casts.
+            member.returnChargePending=false;
+            if(!Cast(ai,goal.spell,boss))return false;
+            member.skill=goal.spell;member.goal.valid=false;
+            member.proposalMade=member.proposalValid=false;member.scatterCandidate=0;
+            state.repairPending=true;state.updated=0;
+            sLog.outString("[GRUUL-RETURN-SKILL] inst=%u guid=%u spell=%u phase=knockback-return",
+                bot->GetInstanceId(),bot->GetGUIDLow(),goal.spell);
+            return true;
         }
         void Solve(PlayerbotAI* ai,State& s,Creature* boss,uint32 now)
         {
@@ -1244,6 +1283,8 @@ namespace ai::gruul
                 s.jointMade=false;s.repairsLeft=4;s.repairPending=true;
                 for(auto& member:s.members)
                 {member.goal.valid=false;member.normalGoal.valid=false;member.normalActive=member.normalArrived=false;
+                    member.returnChargePending=std::find(s.duties.gruulTanks.begin(),s.duties.gruulTanks.end(),member.role.member.guid)!=s.duties.gruulTanks.end();
+                    member.knockbackSeen=false;
                     member.stack=99;member.proposalMade=member.proposalValid=false;member.scatterCandidate=0;}
             }
             else s.resolved=true;
@@ -1401,8 +1442,6 @@ namespace ai::gruul
                 Report(*s,bot,"shatter-settled");
             }
         }
-        if(!s->updated || now-s->updated>=(s->scatter?50u:200u))
-        {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}
         auto member=std::find_if(s->members.begin(),s->members.end(),[&](auto const& m){return m.role.member.guid==bot->GetGUIDLow();});
         if(member==s->members.end())return false;
         // [2026-12-04] 格鲁尔战斗中输出职业不得因没有 victim 空转：
@@ -1426,6 +1465,18 @@ namespace ai::gruul
                 sLog.outString("[GRUUL-BUFF] phase=cancel-salvation tank=%u spell=%u",bot->GetGUIDLow(),id);
             }
         }
+        if(member->returnChargePending && s->scatter
+            && (bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling()
+                || bot->m_movementInfo.HasMovementFlag(MovementFlags(MOVEFLAG_FALLING|MOVEFLAG_FALLINGFAR))))
+            member->knockbackSeen=true;
+        // Native charge movement keeps ownership until the effect has ended.
+        if(member->skill)
+        {
+            if(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()==EFFECT_MOTION_TYPE)return true;
+            member->skill=0;member->goal.valid=false;
+            member->proposalMade=member->proposalValid=false;
+            TraceMemberRoute(*s,bot,"proposal-retry","native-skill-ended");
+        }
         if(Controlled(bot))return s->scatter;
         auto& motion=*bot->GetMotionMaster();
         if(!partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
@@ -1442,6 +1493,9 @@ namespace ai::gruul
             TraceMemberRoute(*s,bot,"goal-invalid","generic-hazard-yield");
             return false;
         }
+        if(BearReturnCharge(ai,boss,*s,*member))return true;
+        if(!s->updated || now-s->updated>=(s->scatter?50u:200u))
+        {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}
         if(!s->scatter)
         {
             if(member->scatterMove)
@@ -1453,14 +1507,6 @@ namespace ai::gruul
             return SupportThreat(ai,*s,boss);
         }
         member->scatterMove=true;
-        // A previous native charge retains its movement until the effect ends.
-        if(member->skill)
-        {
-            if(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()==EFFECT_MOTION_TYPE)return true;
-            member->skill=0;member->goal.valid=false;
-            member->proposalMade=member->proposalValid=false;
-            TraceMemberRoute(*s,bot,"proposal-retry","native-skill-ended");
-        }
         MovementOwner owner=s->scatter?MovementOwner::BossMechanic:MovementOwner::Mechanic;
         MotionMaster::MovementScope movementOwner(motion,owner);
         if(!botmove::Reserve(bot,owner))return s->scatter;

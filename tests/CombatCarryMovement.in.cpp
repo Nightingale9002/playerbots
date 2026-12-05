@@ -258,6 +258,24 @@ void validCase(char const*label){check(ai::dpsfsm::CombatPushTarget(&botAi)==&ta
 int main()
 {
     {
+        reset();old.threat.rival=10000.0f;
+        old.threat.own=1.0f;
+        auto const held=ai::tankcarry::CollectThreat(&bot);
+        check(ai::tankcarry::BasicThreatSecured(&bot,held),"native holder carries without a numeric threat margin");
+        old.victim=&friendPlayer;
+        check(!ai::tankcarry::BasicThreatSecured(&bot,held),"numeric threat alone cannot carry a boss attacking another player");
+        for (TankKind kind : {TankKind::WarriorProt,TankKind::Bear,TankKind::Paladin})
+        {
+            reset();bot.kind=kind;old.threat.rival=10000.0f;old.threat.own=1.0f;
+            ai::tankcarry::State carry;
+            check(ai::tankcarry::Launch(&bot,{{0,0,0},{0,5,0}},&old,MovementOwner::ManualPull,carry,0,
+                nullptr,false,Movement::PathOrigin::Navmesh,false,true),"each tank class carries on native aggro without numeric threat gating");
+            finish();
+            check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Ready,
+                "each tank class continues after arrival with unchanged hostile cast sequence");
+        }
+    }
+    {
         reset();old.x=100;
         std::vector<ai::pullback::Point> const checked{{0,0,0},{0,1,0},{-3,1,0}};
         ai::tankcarry::State carry;
@@ -459,11 +477,10 @@ int main()
         check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Ready,"continuous arrival does not require another hostile instant");
         check(ai::tankcarry::Launch(&bot,path,&old,MovementOwner::ManualPull,carry,0,nullptr,false,Movement::PathOrigin::Navmesh,true,true),"continuous next leg launches without an extra spell");
         old.threat.rival=500;
-        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Threat&&bot.motion.stopped,"rival threat pressure stops a live carry");
-        old.threat.own=2000;
-        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Ready,"a restored live margin unlocks movement without sequence changes");
+        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Moving&&!bot.motion.stopped,"rival threat pressure does not stop the native holder's live carry");
         old.victim=&friendPlayer;bot.attackers.erase(&old);
         check(!ai::tankcarry::BasicThreatSecured(&bot,carry.threatBaseline),"saved enemy remains guarded after OT removes the attacker");
+        check(ai::tankcarry::Poll(&bot,carry,MovementOwner::ManualPull,0,nullptr,false,true)==ai::tankcarry::Progress::Threat&&bot.motion.stopped,"actual victim change stops the live carry");
     }
     std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }

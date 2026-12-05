@@ -50,14 +50,9 @@ namespace ai::tankcarry
 
     inline bool BasicThreatSecured(Player* bot, std::vector<ThreatSample> const& samples)
     {
-        for (ThreatSample const& sample : samples)
-            if (Unit* enemy = ThreatEnemy(bot, sample))
-            {
-                float const own = enemy->getThreatManager().getThreat(bot);
-                float const rival = std::max(0.0f, own - tanksplit::ThreatLead(*enemy, *bot));
-                if (enemy->GetVictim() != bot || (rival > 0 && own <= rival * 1.08f + 200.0f)) return false;
-            }
-        return true;
+        // DPS admission owns the numeric threat margin. A continuous carry only
+        // requires that the held enemies still attack this tank.
+        return ThreatSecured(bot, samples, false);
     }
 
     inline Progress Poll(Player* bot, State& state, MovementOwner owner, uint32 threatSequence,
@@ -150,8 +145,8 @@ namespace ai::tankcarry
         for (ThreatSample const& sample : CollectThreat(bot, approaching))
             if (std::none_of(carried.begin(), carried.end(), [&](ThreatSample const& old) { return old.enemy == sample.enemy; }))
                 carried.push_back(sample);
-        // Explicit combat merges may advance while the carried enemies still
-        // target this tank. Automatic positioning keeps the full threat lead.
+        // Continuous carries advance while the held enemies target this tank;
+        // other callers retain their existing threat-lead policy.
         if (continuous ? !BasicThreatSecured(bot, carried) : !ThreatSecured(bot, carried, requireThreatLead)) return false;
 
         // The core replaces spline point zero with the mover's actual position.
@@ -161,7 +156,7 @@ namespace ai::tankcarry
 
         // Use pullback's native spline, facing and movement handoff. The
         // caller supplies the admitted route; continuous carries only pause
-        // when the live threat margin actually needs replenishing.
+        // for an actual change of the held enemies' victim.
         if (!ai::pullback::MoveFacingEnemy(bot, checkedPath, preferred, true, origin, complete)) return false;
         if (!motion.OwnsBotMovement(owner)) return false;
         state = State();

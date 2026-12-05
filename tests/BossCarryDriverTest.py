@@ -38,7 +38,7 @@ def main():
     cases = {
         'production': code,
         'negative_missing_scope': code.replace('MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);', ''),
-        'negative_skipped_beat': code.replace('nullptr, requireThreatLead);', 'nullptr, requireThreatLead, true);'),
+        'negative_forced_beat': code.replace('nullptr, requireThreatLead, true);', 'nullptr, requireThreatLead);'),
         'negative_no_steering': code.replace('if (steerHazards && floorBlocked)', 'if (false)'),
         'negative_ignore_admission': code.replace('if (!admitted) { trace(failure);hold();return false; }', ''),
     }

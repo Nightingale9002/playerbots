@@ -157,9 +157,9 @@ namespace ai
                 if (BossCarryStepMovesAway(At(bot), {end.x, end.y, end.z}, destination))
                     ai::tankcarry::FinishEarlyForThreat(bot, carry, owner, threatSequence);
             }
-            // Every completed short step gets a stationary threat action.
-            // Release movement while waiting so normal pickup/rotation can act.
-            auto const progress = ai::tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, requireThreatLead);
+            // The native holder keeps carrying. DPS admission owns threat
+            // margins; no extra hostile cast is required between short steps.
+            auto const progress = ai::tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, requireThreatLead, true);
             if (progress != ai::tankcarry::Progress::Ready)
             {
                 if (progress == ai::tankcarry::Progress::Threat)
@@ -227,7 +227,7 @@ namespace ai
             trace(detour ? "detour" : goal.phase == BossPullPhase::Seat ? "to-seat"
                 : goal.phase == BossPullPhase::Settle ? "settle" : "guide");
             if (ai::tankcarry::Launch(bot, step, boss, owner, carry, threatSequence, nullptr, requireThreatLead,
-                Movement::PathOrigin::Navmesh, false))
+                Movement::PathOrigin::Navmesh, false, true))
                 moveAt = now ? now : 1;
             else
             {

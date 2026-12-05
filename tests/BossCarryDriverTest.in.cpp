@@ -97,7 +97,7 @@ namespace ai::combatmovement {
 namespace ai::tankcarry {
     Progress Poll(Player* bot,State& s,MovementOwner owner,uint32 seq,Unit* =nullptr,bool lead=true,bool continuous=false){
         MotionMaster::MovementScope scope(bot->motion,owner);
-        bool secured=bot->victim && bot->victim->victim==bot && (continuous ? env::lead>200 : (!lead || env::lead>=1000));
+        bool secured=bot->victim && bot->victim->victim==bot && (continuous || !lead || env::lead>=1000);
         if(continuous && !secured){bot->motion.StopOwnedBotMovement(owner);s.spline=0;s.needsThreat=true;return Progress::Threat;}
         return Advance(s,{bot->spline.id,bot->spline.finalized,true,bot->motion.OwnsBotMovement(owner),bot->motion.CanChangeMovement()},seq,!continuous,secured);
     }
@@ -107,7 +107,7 @@ namespace ai::tankcarry {
     }
     bool Launch(Player* p,std::vector<ai::pullback::Point> const& step,Unit*,MovementOwner owner,State& s,
         unsigned seq,Unit*,bool lead,Movement::PathOrigin origin,bool,bool continuous=false){
-        if(p->victim->victim!=p || (continuous ? env::lead<=200 : (lead && env::lead<1000)))return false;
+        if(p->victim->victim!=p || (!continuous && lead && env::lead<1000))return false;
         assert(p->motion.CanChangeMovement() && origin==Movement::PathOrigin::Navmesh && step.size()>=2);
         ++env::launches;env::launched=step;p->spline.finalized=false;++p->spline.id;
         p->spline.end={step.back().x,step.back().y,step.back().z};p->motion.m_movementOwnership.Commit(owner);
@@ -172,16 +172,18 @@ int main(){
         Check(env::queries==1,"straight carry requires one admitted route");
         Check(ai::tankcarry::PathLength(env::launched)<=5.001f,"movement retains the short-step limit");
         w.Drive();Check(env::launches==1,"live step is not restarted");
-        w.tank.spline.finalized=true;w.Drive();Check(env::launches==1,"arrival waits for a new stationary threat action");
-        Check(!w.tank.motion.OwnsBotMovement(MovementOwner::BossMechanic),"threat wait releases movement for ordinary tank pickup");
-        w.Drive();Check(env::launches==1,"unchanged sequence cannot pay for the next step");
-        ++env::sequence;w.Drive();Check(env::launches==2,"new successful threat action admits the next short step");
+        w.tank.spline.finalized=true;w.Drive();Check(env::launches==2,"secured arrival immediately admits the next step without a new spell");
+        Check(w.tank.motion.OwnsBotMovement(MovementOwner::BossMechanic),"continuous carry retains its movement owner");
         w.Drive();Check(env::launches==2,"new running step is not restarted");
+        env::lead=-100;w.tank.spline.finalized=true;w.Drive();
+        Check(env::launches==3,"native holder continues even below the numeric threat lead");
+        w.boss.victim=&w.other;w.Drive();Check(env::launches==3,"actual victim change stops carry");
+        Check(!w.tank.motion.OwnsBotMovement(MovementOwner::BossMechanic),"victim change releases the carry owner");
     }
     {World w;w.boss.victim=&w.other;w.Drive();Check(!env::launches,"lost native aggro blocks carry");}
     {World w;w.tank.state=UNIT_STAT_CAN_NOT_MOVE;w.Drive();Check(!env::launches,"native root blocks carry");}
     {World w;MovementGenerator effect;effect.kind=EFFECT_MOTION_TYPE;w.tank.motion.generator=&effect;w.Drive();Check(!env::launches,"native effect cannot be overwritten");}
-    {World w;bool reserved=true;env::lead=100;w.Drive(true,true,&reserved);Check(!env::launches,"actual threat deficit blocks another carry step");Check(!reserved,"threat recovery releases the position reservation for normal tank approach");}
+    {World w;bool reserved=false;env::lead=0;w.Drive(true,true,&reserved);Check(env::launches==1,"boss positioning ignores the caller's old numeric lead requirement");Check(reserved,"native holder retains its position reservation");}
     {
         World w;env::hazard=true;float dx=w.profile.center.x-w.tank.at.x,dy=w.profile.center.y-w.tank.at.y,d=std::hypot(dx,dy);
         env::circle={w.tank.at.x+11*dx/d,w.tank.at.y+11*dy/d,w.tank.at.z};
