@@ -523,6 +523,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (bot->HasCharmer())
         return;
 
+    ai::movementplanning::Frame movementPlanning(m_movementPlanningCadence.Begin(
+        WorldTimer::getMSTime(), bot->GetMapId(), bot->GetInstanceId()));
+
     // [2026-10-25 站长口径] OT 后停手已**搬到策略里**（`dungeon dps hold fire`，优先级 95）：
     //   统一由"坦克仇恨 + 聚怪是否完成"决定是否开打，不再在这个函数里硬编码。
 

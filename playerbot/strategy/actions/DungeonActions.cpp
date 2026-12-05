@@ -168,7 +168,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
             std::vector<hazard::Hazard> obstacles;
             for (auto const& value : hazards)
                 if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
-            return botmove::EscapeFromHazards(bot, obstacles, {}, {true, 4}) == botmove::HazardEscape::Moving;
+            auto const escape = botmove::EscapeFromHazards(bot, obstacles, {}, {true, 4});
+            return escape == botmove::HazardEscape::Moving || escape == botmove::HazardEscape::Deferred;
         }
         // HazardBlocks already includes predicted moving hazards. A current
         // circle-distance check here would suppress their advance warning.
@@ -274,6 +275,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 lastMove.hazardEscapeAuraSpell = 0;
             }
 
+            // The active escape was checked above. Keep its spline while a new
+            // destination waits for this bot's next planning frame.
+            if (!ai::movementplanning::Frame::Allowed()) return true;
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {

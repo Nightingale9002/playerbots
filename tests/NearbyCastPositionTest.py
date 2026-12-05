@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--baseline', help='Git revision for the old solver cost comparison')
     parser.add_argument('--performance-only', action='store_true')
+    parser.add_argument('--cadence-only', action='store_true', help='Run movement cadence integration independently of legacy world stubs')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='nearby-cast-'))
@@ -44,7 +45,7 @@ def main():
                          'sha256': hashlib.sha256(block.encode()).hexdigest()})
         return block
 
-    parts = [r'''
+    parts = [read('playerbot/MovementPlanningTick.h').replace('#pragma once', ''), r'''
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -326,10 +327,50 @@ int main(){
     reset();ownerActive=true;patrolKnown=false;
     check("player-directed route retains its native-only safety contract",
         FindNearestCombatPosition(&bot,&target,0,12,x,y,z,false,false,false,true)&&stats.navigation==1);
+    reset();x=y=z=999;
+    {
+        ai::movementplanning::Frame deferred(false);
+        check("nearby search defers without navigation or candidate scans",!solve()
+            &&stats.navigation==0&&stats.height==0&&stats.scan==0&&std::string(reason)=="planning-deferred");
+        check("nearest search defers without navigation",!FindNearestCombatPosition(&bot,&target,0,12,x,y,z)
+            &&stats.navigation==0&&stats.scan==0);
+        check("around search defers without navigation",!FindCombatPositionAroundTarget(&bot,&target,0,12,x,y,z)
+            &&stats.navigation==0&&stats.scan==0);
+        check("deferred planning keeps output coordinates untouched",x==999&&y==999&&z==999);
+    }
+    reset();int batches=0;ai::movementplanning::Cadence cadence;
+    for(unsigned now=1000;now<2000;now+=10)
+    {
+        ai::movementplanning::Frame frame(cadence.Begin(now,565,2));
+        if(FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z))++batches;
+    }
+    check("100 decision ticks run only two actual position searches",batches==2&&stats.navigation==2);
     std::cout<<"checks="<<checks<<"; extracted production functions; controlled geometry/navigation; not gameplay\n";
 }
 ''')
     generated = '\n'.join(parts)
+    if args.cadence_only:
+        generated = generated[:generated.index('int main(){')] + r'''
+int main(){using namespace partypos;Player bot;Unit target;float x=999,y=999,z=999;
+char const* reason=nullptr;
+reset();
+{
+    ai::movementplanning::Frame deferred(false);
+    if(FindNearbyCastPosition(&bot,&target,0,12,x,y,z,&reason) || stats.navigation || stats.height || stats.scan
+        || !reason || std::string(reason)!="planning-deferred")return 1;
+    if(FindNearestCombatPosition(&bot,&target,0,12,x,y,z) || stats.navigation || stats.scan)return 2;
+    if(FindCombatPositionAroundTarget(&bot,&target,0,12,x,y,z) || stats.navigation || stats.scan)return 3;
+    if(x!=999 || y!=999 || z!=999)return 4;
+}
+reset();int batches=0,decisions=0;ai::movementplanning::Cadence cadence;
+for(unsigned now=1000;now<2000;now+=10){
+    ai::movementplanning::Frame frame(cadence.Begin(now,565,2));++decisions;
+    if(FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z))++batches;
+}
+if(decisions!=100 || batches!=2 || stats.navigation!=2)return 5;
+std::cout<<"PASS actual position solver: 100 decision ticks / 2 native route calculations; deferred queries do no geometry or scans\n";
+}
+'''
     if args.performance_only:
         generated = generated[:generated.index('int main(){')] + r'''
 int main(){using namespace partypos;Player bot;Unit target;float x=999,y=999,z=999;

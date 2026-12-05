@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/SkillTickBudget.h"
+#include "playerbot/MovementPlanningTick.h"
 #include "strategy/FsmStrategyActions.h"
 #include "playerbot/BotMovementState.h"
 #include "PlayerbotMgr.h"
@@ -902,6 +903,7 @@ protected:
     bool isWaiting = false;
     // Shared per-tick skill budget records native casts from the single decision path.
     ai::SkillTickBudget m_skillTick;
+    ai::movementplanning::Cadence m_movementPlanningCadence;
     // A short-lived player request, never an automatic combat cooldown.
     time_t m_manualPartyHasteUntil = 0;
     ObjectGuid m_manualPartyHasteOwner;

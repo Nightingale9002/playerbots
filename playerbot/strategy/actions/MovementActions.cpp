@@ -1375,6 +1375,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
 {
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary, true);
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+    if (!ai::movementplanning::Frame::Allowed()) return bot->IsMoving();
     if (endPos.getMapId() == bot->GetMapId()
         && !ai::pullback::MoveAllowed(bot, endPos.getX(), endPos.getY(), endPos.getZ()))
         return false;

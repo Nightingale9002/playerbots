@@ -382,6 +382,7 @@ namespace ai::gruul
         }
         bool Route(Player* bot,Point& point,State& state,float maxLength,Goal& goal,bool shortStep=false,bool repair=false)
         {
+            if(!ai::movementplanning::Frame::Allowed())return false;
             ProbeFrame();
             auto reject=[&](char const* reason)
             {
@@ -892,6 +893,7 @@ namespace ai::gruul
             if(!motion.CanChangeMovement())return;
             if(!goal.valid)
             {
+                if(!movementplanning::Frame::Allowed())return;
                 // Normal formation has its own raid-wide throttle. It never
                 // spends the Ground Slam geometry/path/repair budgets.
                 if((member.normalTryAt && now-member.normalTryAt<1000) || (s.normalPathAt && now-s.normalPathAt<100))return;
@@ -1103,6 +1105,8 @@ namespace ai::gruul
             if(!member.returnChargePending || !member.knockbackSeen || bot->getClass()!=CLASS_DRUID
                 || !PlayerbotAI::IsTank(bot)
                 || (bot->GetShapeshiftForm()!=FORM_BEAR && bot->GetShapeshiftForm()!=FORM_DIREBEAR))return false;
+            // Knockback return is a native skill request, kept immediate.
+            movementplanning::Frame chargePlanning(true);
             Goal goal;
 #ifdef MANGOSBOT_TWO
             char const* name="feral charge - bear";
@@ -1642,9 +1646,10 @@ namespace ai::gruul
             TraceMemberRoute(*s,bot,"goal-invalid","generic-hazard-yield");
             auto const escape=botmove::EscapeFromHazards(bot,s->hazards);
             if(escape==botmove::HazardEscape::Blocked)member->navigationFailed=true;
-            return escape==botmove::HazardEscape::Moving;
+            return escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred;
         }
-        if(!s->updated || now-s->updated>=(s->scatter?50u:200u))
+        if((!s->scatter || movementplanning::Frame::Allowed())
+            && (!s->updated || now-s->updated>=(s->scatter?50u:200u)))
         {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}
         if(!s->scatter)
         {

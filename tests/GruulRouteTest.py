@@ -15,6 +15,7 @@ template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Haz
     Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
 }\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool AssignedTank(','bool TankMeleePath(','bool Route('])
     code=Path(__file__).with_suffix('.in.cpp').read_text().replace('// INSERT_PRODUCTION',functions)
+    code='#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+code
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-route-'));out.mkdir(parents=True,exist_ok=True)
     cases={'production':code,'negative_native':code.replace(' || !finder.IsPathExecutable()',''),
         'negative_hazard':code.replace('if(!botmove::RouteAroundHazards(bot,state.hazards,path,false,query))','if(false)'),

@@ -479,6 +479,7 @@ namespace castavoid
             if (endSafe && routeSafe && (!groupCover || (end-groupDestination).squaredLength()<=0.0625f)) return true;
         }
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::CastAvoidance);
+        if (!ai::movementplanning::Frame::Allowed()) return true;
         if (state->lastSearch && WorldTimer::getMSTimeDiff(state->lastSearch, now) < 200) return false;
         state->lastSearch = now ? now : 1;
         Movement::PointsArray path;

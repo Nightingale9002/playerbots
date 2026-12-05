@@ -925,6 +925,7 @@ namespace ai::botmove
         Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
+        if(!movementplanning::Frame::Allowed())return HazardEscape::Deferred;
         auto nodes=search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
         std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
             {return (a-start).squaredLength()<(b-start).squaredLength();});

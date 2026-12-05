@@ -478,8 +478,9 @@ namespace ai
             auto const escaping = botmove::EscapeFromHazards(bot, hazards);
             if (escaping != botmove::HazardEscape::NotNeeded)
             {
-                if (failure) *failure = escaping == botmove::HazardEscape::Moving ? "escaping-hazard" : "hazard-escape-blocked";
-                return escaping == botmove::HazardEscape::Moving;
+                if (failure) *failure = escaping == botmove::HazardEscape::Moving ? "escaping-hazard"
+                    : escaping == botmove::HazardEscape::Deferred ? "planning-deferred" : "hazard-escape-blocked";
+                return escaping == botmove::HazardEscape::Moving || escaping == botmove::HazardEscape::Deferred;
             }
             if (!motion.CanChangeMovement()) return reject("movement-owner");
             if (continueRequest)
@@ -493,6 +494,7 @@ namespace ai
                 { if (!unchanged) saved.pointHazards.Remember(bot, hazards); if (failure) *failure = "continuing"; return true; }
                 botmove::Stop(bot);
             }
+            if (!movementplanning::Frame::Allowed()) return reject("planning-deferred");
             Movement::PointsArray path;
             bool complete = true;
             float cost = 0.0f;

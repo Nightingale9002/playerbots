@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/MovementPlanningTick.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterTactics.h"
@@ -1687,6 +1688,7 @@ namespace partypos
         auto fail = [&](char const* reason)
         { if (failure) *failure = reason; return false; };
         if (failure) *failure = nullptr;
+        if (!ai::movementplanning::Frame::Allowed()) return fail("planning-deferred");
         if (!member || !target || !member->IsInMap(target) || !member->GetMap())
             return fail("invalid-target");
         if (!std::isfinite(minCenterRange) || !std::isfinite(maxCenterRange)
@@ -1800,6 +1802,7 @@ namespace partypos
         bool playerDirected, bool ignoreIdleAdds, std::list<Unit*> const& hostiles,
         ai::pullback::Point& endpoint)
     {
+        if (!ai::movementplanning::Frame::Allowed()) return false;
         std::vector<ai::pullback::Point> path;
         ai::updateperf::Scope::PositionRoute();
         if (playerDirected)
@@ -1835,6 +1838,7 @@ namespace partypos
         bool admittedPullTarget = false, bool playerDirected = false, bool ignoreIdleAdds = false,
         std::function<bool(float, float, float)> const& positionAllowed = {})
     {
+        if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
         CombatPositionDiagnostic observations;
         CombatPositionDiagnostic* diagnostic = !playerDirected && PlayerbotAI::IsTank(member)
@@ -1983,6 +1987,7 @@ namespace partypos
         bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic,
         std::function<bool(float, float, float)> const& positionAllowed)
     {
+        if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
         float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
         std::list<Unit*> hostiles;

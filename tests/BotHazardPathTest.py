@@ -38,6 +38,7 @@ def main():
     header, functions, point = production(root)
     template = Path(__file__).with_suffix('.in.cpp').read_text()
     code = template.replace('@HEADER@', header).replace('@ROUTING@', functions).replace('@POINT@', point)
+    code = '#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+code
     cases = {
         'production': code,
         'negative_local_budget': code.replace('queries<search.maxQueries','true'),

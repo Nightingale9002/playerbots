@@ -250,6 +250,22 @@ int main(){
    "blocked local search continues next tick");
   Check(bot.map.paths-before==4&&cached.searchCursor==8,"next tick advances to untried candidates");
   bot.map.route=true;
+  bot.spline.finalized=true;before=bot.map.paths;
+  {
+   ai::movementplanning::Frame deferred(false);
+   Check(EscapeFromHazards(&bot,{{0,0,0,2}},{},{true,4})==HazardEscape::Deferred,
+    "off-frame escape waits rather than claiming navigation failure");
+   Check(bot.map.paths==before,"off-frame escape makes no native path query");
+  }
+  Check(EscapeFromHazards(&bot,{{0,0,0,2}},{},{true,4})==HazardEscape::Moving,
+   "next planning frame can launch the deferred escape");
+  before=bot.map.paths;unsigned const running=bot.spline.id;
+  {
+   ai::movementplanning::Frame deferred(false);
+   Check(EscapeFromHazards(&bot,{{0,0,0,2}},{},{true,4})==HazardEscape::Moving,
+    "safe issued escape continues between planning frames");
+   Check(bot.map.paths==before&&bot.spline.id==running,"deferred frame preserves accepted escape spline");
+  }
  }
  {
   bot.mapId=568;hazard::Hazard bomb{0,0,0,3};bomb.spell=42630;obstacles={bomb};args.path={{-8,0,0},{8,0,0}};

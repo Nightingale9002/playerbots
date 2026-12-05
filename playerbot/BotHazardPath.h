@@ -22,7 +22,7 @@ namespace ai::botmove
     // may leave an unsafe origin; it never also pursues the original goal.
     bool RouteAroundHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray& path, bool escape = false, HazardRouteQuery const& query = {});
-    enum class HazardEscape { NotNeeded, Moving, Blocked };
+    enum class HazardEscape { NotNeeded, Moving, Blocked, Deferred };
     using HazardPathAdmission = std::function<bool(Movement::PointsArray const&)>;
     struct HazardEscapeSearch
     {

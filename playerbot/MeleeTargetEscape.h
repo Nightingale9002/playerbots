@@ -166,6 +166,7 @@ namespace ai::meleeescape
             return true;
         };
         holdEscape();
+        if (!ai::movementplanning::Frame::Allowed()) return true;
         // Actual pursuit must bring the mob back to a receiving tank rather
         // than repeatedly moving the melee-clearance circle farther outward.
         if (pursuer)

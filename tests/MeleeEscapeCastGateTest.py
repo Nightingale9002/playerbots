@@ -199,7 +199,7 @@ int main(){
 }
 '''
 cpp = out / 'fixture.cpp'
-cpp.write_text(stub + '\n' + production + integration + test)
+cpp.write_text('#include "'+str(module/'playerbot/MovementPlanningTick.h')+'"\n'+stub + '\n' + production + integration + test)
 binary = out / 'fixture'
 subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                 '-Wno-misleading-indentation', '-O1', '-g', '-fsanitize=address,undefined',

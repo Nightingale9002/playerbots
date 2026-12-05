@@ -40,6 +40,7 @@ def main():
         '@AROUND@': extract_function(party, '    inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,\n        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,'),
     }
     template = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
+    template = '#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+template
     for marker, code in parts.items():
         template = template.replace(marker, code)
     cpp = output / 'FsmBehindPositionTest.generated.cpp'

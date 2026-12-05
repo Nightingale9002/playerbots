@@ -23,6 +23,7 @@ assert tick.index('if(member->skill)') < tick.index('if(Controlled(bot))')
 assert tick.index('if(Controlled(bot))') < tick.index('if(BearReturnCharge(') < tick.index('generic-hazard-yield')
 assert tick.index('if(BearReturnCharge(') < tick.index('DriveMain(ai,boss,*s,*member)')
 code = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
+code = '#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+code
 for key, marker in [('CAST','bool Cast(PlayerbotAI* ai,'), ('GOAL','bool ChargeGoal('),
                     ('SKILL','bool SkillGoal('), ('RETURN','bool BearReturnCharge(')]:
     code = code.replace('@'+key+'@', extract(source, marker))

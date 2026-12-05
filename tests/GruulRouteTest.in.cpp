@@ -18,7 +18,8 @@ struct Player {Map map;Point at;float GetPositionX(){return at.x;}float GetPosit
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
 namespace hazard {
-struct Hazard {float x,y,z,radius;};
+enum class HazardKind {GroundAoe,SelfAuraAoe};
+struct Hazard {float x,y,z,radius;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;};
 float Reach(Hazard const& h){return h.radius;}
 bool HazardBlocks(Player* bot,Hazard const& h,float x,float y,float z)
 {return std::hypot(x-h.x,y-h.y)<h.radius+bot->GetCombatReach();}
@@ -40,6 +41,9 @@ unsigned checks=0;
 void Check(bool ok){++checks;if(!ok){std::fprintf(stderr,"failed check %u\n",checks);std::abort();}}
 void Reset(){pathCount=0;clockAt+=1000;ground=0;calculated=executable=complete=true;nativePath={{0,0,0},{20,0,0}};}
 int main(){Player bot;State state;Goal goal;Point p;
+ {Reset();p={20,0,0};state.members[0].navigationFailed=false;unsigned before=state.paths;
+  ai::movementplanning::Frame deferred(false);
+  Check(!Route(&bot,p,state,30,goal));Check(state.paths==before && pathCount==0 && !state.members[0].navigationFailed);}
  Reset();complete=false;nativePath.back()={8,0,0};p={20,0,0};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-8)<.001f);Check(goal.valid);
  Reset();complete=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);

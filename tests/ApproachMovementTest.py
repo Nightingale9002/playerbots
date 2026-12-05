@@ -42,7 +42,7 @@ def main():
     # Common.h is the only core include needed by the production geometry header.
     (output / 'Common.h').write_text('#pragma once\n#include <cstdint>\n'
         'using uint32=uint32_t; using uint64=uint64_t;\n')
-    parts = [r'''
+    parts = ['#include "'+str(module/'playerbot/MovementPlanningTick.h')+'"', r'''
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

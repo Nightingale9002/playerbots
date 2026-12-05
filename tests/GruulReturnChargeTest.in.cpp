@@ -70,6 +70,9 @@ struct World {
     bool Return(){return ai::gruul::BearReturnCharge(&ai,&boss,state,member);}
 };
 int main(){
+    {World w;ai::movementplanning::Frame deferred(false);
+        Check(w.Return()&&w.ai.casts==1,"knockback charge remains immediate between movement planning frames");
+        Check(!ai::movementplanning::Frame::Allowed(),"native skill restores the ordinary movement cadence");}
     for(unsigned form:{FORM_BEAR,FORM_DIREBEAR}){
         World w;w.bear.form=form;
         Check(w.Return(),"both bear forms return even when the boss still attacks this tank");
