@@ -56,7 +56,7 @@ namespace ai::janalai::bombgrid
         size_t goal = size_t(-1);
         uint32 spline = 0;
         float speed = 0;
-        bool blockedLogged = false;
+        bool blockedLogged = false, controlled = false;
     };
     struct State
     {
@@ -168,8 +168,15 @@ namespace ai::janalai::bombgrid
             if (state.points.empty()) Begin(bot, state);
             state.active = false;
             Update(bot, boss, state, false);
-            // Every member releases its own route after the shared snapshot ends.
-            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+            // BossMechanic is shared with ordinary encounter positioning. Release
+            // only this member's grid route, preserving a newer mechanic spline.
+            auto const member = state.members.find(bot->GetObjectGuid());
+            if (member != state.members.end())
+            {
+                if (member->second.controlled && member->second.spline == bot->movespline->GetId())
+                    bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+                state.members.erase(member);
+            }
             return false;
         }
         bool const throwing = boss->HasAura(42621);
@@ -178,8 +185,16 @@ namespace ai::janalai::bombgrid
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
         if (!ai->CanMove() || !motion.CanChangeMovement()) return true;
-        if (throwing) { motion.HoldBotPosition(MovementOwner::BossMechanic); return true; }
         Member& member = state.members[bot->GetObjectGuid()];
+        auto const hold = [&]()
+        {
+            if (motion.HoldBotPosition(MovementOwner::BossMechanic))
+            {
+                member.controlled = true;
+                member.spline = bot->movespline->GetId();
+            }
+        };
+        if (throwing) { hold(); return true; }
         float const speed = bot->GetSpeed(MOVE_RUN);
         if (std::abs(speed - member.speed) > 0.01f)
         {
@@ -192,7 +207,7 @@ namespace ai::janalai::bombgrid
         {
             Point const& point = state.points[member.goal];
             if (std::hypot(bot->GetPositionX() - point.x, bot->GetPositionY() - point.y) <= 0.5f)
-            { motion.HoldBotPosition(MovementOwner::BossMechanic); return true; }
+            { hold(); return true; }
             if (member.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
                 && motion.OwnsBotMovement(MovementOwner::BossMechanic))
             {
@@ -203,6 +218,7 @@ namespace ai::janalai::bombgrid
                 member.rejected.insert(member.goal);
                 member.late.insert(member.goal);
                 motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
+                member.controlled = false;
                 member.goal = size_t(-1);
             }
         }
@@ -217,7 +233,7 @@ namespace ai::janalai::bombgrid
             if (std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()) <= 0.5f)
             {
                 member.goal = index;
-                motion.HoldBotPosition(MovementOwner::BossMechanic);
+                hold();
                 return true;
             }
             // Native forecast already charges this map update and all planning
@@ -237,6 +253,7 @@ namespace ai::janalai::bombgrid
             {
                 member.goal = index;
                 member.spline = bot->movespline->GetId();
+                member.controlled = true;
                 member.blockedLogged = false;
                 sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=move speed=%.3f length=%.3f travel_ms=%.0f remaining_ms=%u",
                     bot->GetInstanceId(), bot->GetGUIDLow(), speed, length, std::ceil(double(length) * 1000.0 / speed), remaining);
@@ -244,7 +261,7 @@ namespace ai::janalai::bombgrid
             }
             member.rejected.insert(index);
         }
-        motion.HoldBotPosition(MovementOwner::BossMechanic);
+        hold();
         if (!member.blockedLogged)
         {
             member.blockedLogged = true;

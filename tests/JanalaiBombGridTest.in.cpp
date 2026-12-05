@@ -24,10 +24,10 @@ struct Spline{unsigned id=1;bool done=true;Movement::PointsArray path;G3D::Vecto
  unsigned GetId(){return id;}bool Finalized(){return done;}Spline const& _Spline(){return *this;}
  G3D::Vector3 ComputePosition(){return position;}int GetRawPathIndex(){return 0;}
  int last()const{return int(path.size())-1;}G3D::Vector3 getPoint(int i)const{return path[i];}};
-struct MotionMaster{Spline* spline;MovementOwner requested=MovementOwner::Native,active=MovementOwner::Native;unsigned holds=0;
+struct MotionMaster{Spline* spline;MovementOwner requested=MovementOwner::Native,active=MovementOwner::Native,reserved=MovementOwner::Native;unsigned holds=0,stops=0;
  struct MovementScope{MotionMaster& mm;MovementOwner old;MovementScope(MotionMaster& mm,MovementOwner next):mm(mm),old(mm.requested){mm.requested=next;}~MovementScope(){mm.requested=old;}};
- bool CanChangeMovement(){return true;}void HoldBotPosition(MovementOwner){++holds;spline->done=true;}
- void StopOwnedBotMovement(MovementOwner who){if(who==active){active=MovementOwner::Native;spline->done=true;}}
+ bool CanChangeMovement(){return true;}bool HoldBotPosition(MovementOwner who){++holds;if(who==active){active=MovementOwner::Native;spline->done=true;}reserved=who;return true;}
+ void StopOwnedBotMovement(MovementOwner who){++stops;if(who==active){active=MovementOwner::Native;spline->done=true;}if(who==reserved)reserved=MovementOwner::Native;}
  bool OwnsBotMovement(MovementOwner who){return who==active;}};
 struct Map{unsigned paths=0,terrain=0,queryCost=0;bool blocked=false,failed=false;float detour=0;};
 struct Group;
@@ -121,5 +121,21 @@ int main(){
  State margin;Begin(&bot,margin);CHECK(margin.margin==1.5f);
  std::vector<Point> boundary{{6.5f,0,0,true,true},{6.51f,0,0,true,true}};
  Exclude(boundary,{0,0,Radius(42630)+margin.margin});CHECK(!boundary[0].safe);CHECK(boundary[1].safe);
+ // Inactive bomb logic must leave ordinary BossMechanic positioning alone.
+ Map ownershipMap;Player normal{&ownershipMap};normal.group=&group;normal.instance=130;PlayerbotAI normalAI{&normal};
+ instance.boss.native.active=false;objects.clear();
+ ai::botmove::ExecutePath(&normal,{{-32,100,0},{-20,100,0}},{});
+ ++tickNow;CHECK(!Tick(&normalAI));CHECK(!normal.spline.done);CHECK(normal.mm.stops==0);
+ // A throw-only hold is still grid control and must be released exactly once.
+ instance.boss.native.active=true;instance.boss.throwing=true;++tickNow;CHECK(Tick(&normalAI));
+ CHECK(normal.spline.done);CHECK(normal.mm.reserved==MovementOwner::BossMechanic);
+ instance.boss.native.active=false;++tickNow;CHECK(!Tick(&normalAI));CHECK(normal.mm.stops==1);
+ CHECK(normal.mm.reserved==MovementOwner::Native);
+ ai::botmove::ExecutePath(&normal,{{-32,100,0},{-20,100,0}},{});
+ ++tickNow;CHECK(!Tick(&normalAI));CHECK(!normal.spline.done);CHECK(normal.mm.stops==1);
+ // Another mechanic may replace the grid spline before phase cleanup.
+ instance.boss.native.active=true;++tickNow;CHECK(Tick(&normalAI));CHECK(normal.spline.done);
+ ai::botmove::ExecutePath(&normal,{{-32,100,0},{-10,100,0}},{});
+ instance.boss.native.active=false;++tickNow;CHECK(!Tick(&normalAI));CHECK(!normal.spline.done);CHECK(normal.mm.stops==1);
  std::cout<<checks<<" bomb grid checks passed\n";
 }
