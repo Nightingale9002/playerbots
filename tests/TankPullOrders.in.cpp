@@ -106,7 +106,7 @@ namespace ai::combatcontrol {
 struct Facade{SpellEntry const*LookupSpellInfo(uint32 id){return id?&entry:nullptr;}float GetDistance2d(Unit*a,Unit*b){return a->GetDistance(b);}}sServerFacade;
 enum SpellCastResult{SPELL_CAST_OK,SPELL_FAILED_IMMUNE};
 static bool ready=true,canCast=true,castAccepted=true,issued=false,partyCombat=true,pushAccepted=true;
-static bool targetValid=true,openerAvailable=true,preparedAllowed=true;
+static bool targetValid=true,openerAvailable=true,preparedAllowed=true,manualPullSeen=false;
 static float spellMaximum=30,spellMinimum=5;
 static Unit*castTarget=nullptr;static std::string castName,lastReply;
 static int castCalls=0,recorded=0,replies=0,starts=0,requests=0,pickups=0,ordinaryAttacks=0,foodStops=0,kicks=0;
@@ -227,7 +227,8 @@ struct PossibleTargetsValue{static bool IsValid(Unit*,Player*,bool,bool){return 
 struct AttackersValue{static bool IsValid(Unit*,Player*,void*,bool,bool=true){return targetValid;}};
 struct PossibleAttackTargetsValue
 {
-    static bool IsPossibleTarget(Unit*,Player*,float,bool){return targetValid;}
+    // [2026-12-06 站长口径] 第五个参数是 manualPull：真人 pull 命令要能拉 idle 的 ignore-threat 目标。
+    static bool IsPossibleTarget(Unit*,Player*,float,bool,bool manualPull=false){manualPullSeen=manualPull;return targetValid;}
     static bool CanReachTarget(Unit*,Player*){return true;}
 };
 void ClearStalePartyCombat(Player*){}bool IsTankCombatPickup(PlayerbotAI*){return partyCombat;}
@@ -472,6 +473,7 @@ int main()
         ai::combatmovement::StateOf(&pal).manualPullbackUntil=900;ai::combatmovement::StateOf(&pal).combatPushTarget=mobs[6].guid;
         Event first(verb,"",&requester);first.SetPullTarget(mobs[0].guid);first.SetCommandIdentity(Event::NextCommandId());Event second=first;
         check(request(reverse?palAI:warAI,first)&&request(reverse?warAI:palAI,second),"same chat broadcast is acknowledged in either delivery order");
+        check(manualPullSeen,"manual pull admission carries the ignore-threat exemption");
         check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount&&warAI.updateResets==1&&!starts&&!pickups,
             "each new command immediately kicks one tank regardless of combat load and old orders");
         check(PullStrategy::Get(&warAI)->target==&mobs[0]&&PullStrategy::Get(&warAI)->mode==(std::string(verb)=="push"?Mode::Push:Mode::Ranged)

@@ -13,7 +13,7 @@ namespace ai
         PossibleAttackTargetsValue(PlayerbotAI* ai) : ObjectGuidListCalculatedValue(ai, "possible attack targets", 2), Qualified() {}
         std::list<ObjectGuid> Calculate() override;
         static bool IsValid(Unit* target, Player* player, float range = sPlayerbotAIConfig.sightDistance, bool ignoreCC = false, bool checkAttackerValid = true);
-        static bool IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC);
+        static bool IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC, bool manualPull = false);
         static bool HasBreakableCC(Unit* target, Player* player);
         static bool HasUnBreakableCC(Unit* target, Player* player);
         static bool IsImmuneToDamage(Unit* target, Player* player);
@@ -75,10 +75,12 @@ namespace ai
         // DB opt-in for idle mechanic targets during an existing fight.
         // Does not grant priority or bypass role, threat, CC or attackability rules.
         static bool AllowsIdleTarget(Unit* target, Player* bot);
-        static bool AllowsTarget(Unit* target, Player* bot);
-        static bool AllowsTargetWithoutControl(Unit* target, Player* bot);
+        static bool AllowsTarget(Unit* target, Player* bot, bool manualPull = false);
+        static bool AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull = false);
+        // AllowsDamageTarget also carries the manual-pull exemption so a player's
+        // explicit `pull` can take an idle ignore-threat mechanic target.
+        static bool AllowsDamageTarget(Unit* target, Player* bot, bool manualPull = false);
         // Damage selection excludes total immunity; control/interrupt admission stays separate.
-        static bool AllowsDamageTarget(Unit* target, Player* bot);
         static bool ProtectBreakableCC(Unit* target, Player* bot);
         static bool CanStartCrowdControl(Unit* target, Player* bot, Unit* caster = nullptr);
         static bool ShouldProtectCrowdControl(Unit* target, Player* bot);

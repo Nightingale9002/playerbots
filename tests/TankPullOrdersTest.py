@@ -57,7 +57,7 @@ def main():
     paths = {
         'orders': root / 'playerbot/TankPullOrders.h',
         'runtime': root / 'playerbot/EncounterGroupRuntime.cpp',
-        'janalai': root / 'playerbot/JanalaiTactics.h',
+        'janalai': root / 'playerbot/encounters/janalai/janalai.cpp',
         'split': root / 'playerbot/strategy/TankSplit.h',
         'dps': root / 'playerbot/strategy/DpsFsm.cpp',
         'control': root / 'playerbot/CombatControl.h',
@@ -84,7 +84,7 @@ def main():
     orders = re.sub(r'^\s*#(?:include|pragma)[^\n]*\n', '', sources['orders'], flags=re.MULTILINE)
     generated = generated.replace('// INSERT_ORDERS', orders)
     generated = generated.replace('// INSERT_PLANNED_OWNER', extract(sources['runtime'], 'Player* PlannedOwner('))
-    generated = generated.replace('// INSERT_JANALAI_TANKS', extract(sources['janalai'], 'inline Tanks AssignTanks('))
+    generated = generated.replace('// INSERT_JANALAI_TANKS', extract(sources['janalai'], 'Tanks AssignTanks('))
     plans = '\n\n'.join(extract(sources['split'], marker) for marker in [
         'struct PullPlan', 'inline std::mutex& PullPlanMutex(', 'inline std::map<uint32, PullPlan>& PullPlans(',
         'inline PullPlan GetPullPlan(', 'inline void SetPullPlan(', 'inline Player* PullOwner(',

@@ -1076,14 +1076,14 @@ bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
     return targetpolicy::IgnoresCombat(IgnoreModeOf(target));
 }
 
-bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot)
+bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool manualPull)
 {
     // Keep existing controls protected until their target reaches the kill queue.
-    return AllowsTargetWithoutControl(target, bot)
+    return AllowsTargetWithoutControl(target, bot, manualPull)
         && !ProtectStar(target, bot) && !ProtectBreakableCC(target, bot);
 }
 
-bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot)
+bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     if (!encountergroup::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot,target)) return false;
@@ -1113,7 +1113,10 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
     auto const ignore = IgnoreModeOf(target);
     // Threat exemption alone does not authorize a pull. Idle mechanic targets
     // require an explicit DB opt-in during an existing fight, or a manual pull.
-    if (targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat())
+    // [2026-12-06 站长口径] 真人 `pull` 命令本身就是显式授权：manualPull=true 时跳过这条，
+    //   否则坦克永远拉不动"ignore threat 且还没进战斗"的怪（PullRequestAction 的准入检查
+    //   发生在 AllowManualPull 之前，拿不到 IsManualPullTarget）。
+    if (!manualPull && targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat())
     {
         PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
         if (!AllowsIdleTarget(target, bot)
@@ -1126,11 +1129,11 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
     return true;
 }
 
-bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot)
+bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot, bool manualPull)
 {
     return target && bot && maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
         bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot), false)
-        && AllowsTarget(target, bot) && !IsImmuneToDamage(target, bot);
+        && AllowsTarget(target, bot, manualPull) && !IsImmuneToDamage(target, bot);
 }
 
 bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
@@ -2037,9 +2040,9 @@ bool PossibleAttackTargetsValue::IsValid(Unit* target, Player* player, float ran
     return false;
 }
 
-bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC)
+bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, float range, bool ignoreCC, bool manualPull)
 {
-    if (!AllowsDamageTarget(target, player)) return false;
+    if (!AllowsDamageTarget(target, player, manualPull)) return false;
     if (wizardofoz::ReservedLion(player, target)) return false;
     if(target)
     {

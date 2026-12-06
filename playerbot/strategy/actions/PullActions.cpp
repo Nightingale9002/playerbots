@@ -434,10 +434,12 @@ bool PullRequestAction::Execute(Event& event)
 
     bool const manualOpening = manualTank && (push || ranged);
     // Explicit commands use the same attack admission before and during combat.
+    // [2026-12-06 站长口径] manualPull=true：真人 `pull` 命令本身就授权拉"ignore threat 且未进战斗"的怪，
+    //   否则这条准入在 AllowManualPull() 之前执行，坦克永远拿不到该目标。
     bool const validTarget = manualOpening
         ? PossibleTargetsValue::IsValid(target, bot, false, true)
             && AttackersValue::IsValid(target, bot, nullptr, false, false)
-            && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false)
+            && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false, true)
         : AttackersValue::IsValid(target, bot, nullptr, false);
     if (!validTarget)
     {
