@@ -39,6 +39,8 @@ stub = r'''
 #include <set>
 #include <string>
 using uint32=uint32_t;
+using int32=int32_t;
+struct WorldTimer{ static uint32 getMSTime(){ return 1000; } };
 enum { CLASS_HUNTER=3, TOTEM_SLOT_FIRE=0, TOTEM_SLOT_EARTH=1,
        TOTEM_SLOT_WATER=2, TOTEM_SLOT_AIR=3 };
 struct Group;
@@ -57,7 +59,7 @@ struct Group {
 };
 struct PlayerbotAI { bool IsMelee(Player* p,bool){return p->melee;} };
 struct Facade { bool IsAlive(Player* p){return p->alive;} } sServerFacade;
-struct BotMem {bool shFearFoe=false,shSpellFoe=false,shEarthRescue=false,shFireBurst=false,shAoeNova=false;};
+struct BotMem {bool shFearFoe=false,shFearCasting=false,shSpellFoe=false,shEarthRescue=false,shFireBurst=false,shAoeNova=false;uint32 shTremorHoldUntil=0;};
 struct Snapshot {Player* bot=nullptr;};
 namespace partypos { bool EncounterPoisonTotem(Player*){return false;} }
 std::set<std::string> known;
@@ -102,6 +104,12 @@ int main(){
  check(!c.restoPhysical,"caster subgroup stays caster");
  check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_AIR))=="wrath of air totem","caster selects wrath");
  check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_EARTH))=="stoneskin totem","caster earth choice");
+ // [2026-12-06 站长口径] 交战范围有已知恐惧怪时，大地槽必须换成战栗图腾（瞬发恐惧无法靠读条预判）。
+ mem.shFearFoe=true;
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_EARTH))=="tremor totem","fear source switches earth slot to tremor");
+ mem.shFearCasting=true;
+ check(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_EARTH)==nullptr,"active fear cast keeps tremor timing ownership");
+ mem.shFearCasting=false;mem.shFearFoe=false;
  h1.melee=h2.melee=true;c.restoPhysical=ShTotemPartyCount(&ai,&shaman,true)>=2;
  check(c.restoPhysical&&ShMeleeInParty(&ai,&shaman)==2,"existing melee group unchanged");
  shaman.group=nullptr;

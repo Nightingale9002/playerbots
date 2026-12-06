@@ -578,6 +578,9 @@ namespace
         uint32 shTotemThreatInstance = 0;
         bool shFearFoe = false;
         bool shFearCasting = false;
+        // [2026-12-06] 瞬发恐惧（破胆怒吼 5246）没有读条可预判：自己/队友身上已有 MOD_FEAR 时置位，
+        //   走"已落地"分支立即补战栗图腾（见 ShUpdateTotemThreat / ShTickFearProtection）。
+        bool shFearApplied = false;
         ObjectGuid shFearCaster, shTremorCaster;
         uint32 shFearSpell = 0, shFearEnds = 0, shTremorSpell = 0, shTremorEnds = 0;
         uint32 shTremorHoldUntil = 0;
@@ -6136,7 +6139,7 @@ namespace ai
             }
             m->shTotemThreatAt = 0;
             m->shTotemThreatMap = m->shTotemThreatInstance = 0;
-            m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+            m->shFearFoe = m->shFearCasting = m->shFearApplied = m->shSpellFoe = false;
             m->shFearCaster.Clear(); m->shTremorCaster.Clear();
             m->shFearSpell = m->shFearEnds = m->shTremorSpell = m->shTremorEnds = m->shTremorHoldUntil = 0;
             m->shEarthRescue = m->shFireBurst = false;
@@ -11438,7 +11441,7 @@ namespace ai
         m->shTotemThreatAt = now;
         m->shTotemThreatMap = bot->GetMapId();
         m->shTotemThreatInstance = bot->GetInstanceId();
-        m->shFearFoe = m->shFearCasting = m->shSpellFoe = false;
+        m->shFearFoe = m->shFearCasting = m->shFearApplied = m->shSpellFoe = false;
         m->shFearCaster.Clear();
         m->shFearSpell = m->shFearEnds = 0;
         m->shEarthRescue = m->shFireBurst = false;
@@ -11539,6 +11542,23 @@ namespace ai
                 && (bot->HasAura(2825) || bot->HasAura(32182) || fireTarget->GetHealthPercent() <= BurstHp(m));
             m->shFireBurst = firePack >= int(TP(m, "aoe_pack", 3.0)) || burst;
         }
+        // [2026-12-06 站长口径] 破胆怒吼(5246)/Intimidating Shout 是**瞬发**恐惧，没有读条可预判：
+        //   自己或同队成员身上已经挂着 MOD_FEAR 时，标记"已落地"，由 ShTickFearProtection 立即补战栗。
+        //   （线上打 Fel Overseer(18796) 全程 0 次 TREMOR：旧逻辑只认 getCastedTime() 的读条。）
+        m->shFearApplied = s.bot->HasAuraType(SPELL_AURA_MOD_FEAR);
+        if (!m->shFearApplied && s.bot->GetGroup())
+            for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || member == s.bot || !member->IsInWorld() || !member->IsInMap(s.bot)
+                    || !member->IsAlive()) continue;
+                if (member->HasAuraType(SPELL_AURA_MOD_FEAR))
+                {
+                    m->shFearApplied = true;
+                    break;
+                }
+            }
+        m->shFearFoe = m->shFearFoe || m->shFearApplied;
         m->shFearFoe = m->shFearFoe || m->shFearCasting;
     }
 
@@ -11621,10 +11641,14 @@ namespace ai
             if (s.bot->IsInCombat() && manaTideId && Ready(s.bot, manaTideId) && ShManaTideWanted(ai, m, s.bot))
                 return "mana tide totem";
         }
-        // Castable control belongs to ShTickFearProtection. Do not pre-place or
-        // refresh Tremor from a creature's has_fear flag, or overwrite its pulse.
+        // Castable control belongs to ShTickFearProtection. Do not refresh an
+        // actively pulsing Tremor, or overwrite its pulse.
         if (slot == TOTEM_SLOT_EARTH && (m->shFearCasting
             || (m->shTremorHoldUntil && int32(m->shTremorHoldUntil - WorldTimer::getMSTime()) > 0))) return nullptr;
+        // [2026-12-06 站长口径] 交战范围里有已知恐惧怪（`ai_playerbot_cc_creature.has_fear=1`）⇒
+        //   大地槽改插战栗图腾。破胆怒吼 5246 是瞬发，等不到读条；不提前插就永远没有战栗。
+        //   上面那条 guard 仍优先：正在读条/保持窗口内由 ShTickFearProtection 按脉冲定时重插。
+        if (slot == TOTEM_SLOT_EARTH && m->shFearFoe) return "tremor totem";
         if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
             return "grounding totem";
         if (slot == TOTEM_SLOT_FIRE && ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
@@ -11913,6 +11937,20 @@ namespace ai
     bool ShTickFearProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
     {
         ShUpdateTotemThreat(ai, m, s, now);
+        // [2026-12-06 站长口径] 瞬发恐惧（破胆怒吼 5246）已经落地：跳过读条预判，
+        //   立刻补战栗图腾；一个脉冲周期内的保持交给 shTremorHoldUntil，避免反复重插。
+        if (m->shFearApplied && !m->shFearCasting)
+        {
+            uint32 const appliedId = SpellId(ai, s.bot, m, "tremor totem", false);
+            SpellEntry const* appliedAura = sSpellTemplate.LookupEntry<SpellEntry>(8145);
+            uint32 const appliedPeriod = appliedAura ? appliedAura->EffectAmplitude[EFFECT_INDEX_0] : 0;
+            if (!appliedId || !Ready(s.bot, appliedId)) return false;
+            if (s.bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            if (!ShCastTotem(ai, m, s, TOTEM_SLOT_EARTH, "tremor totem", now)) return false;
+            m->shTremorHoldUntil = now + appliedPeriod + 500;
+            sLog.outError("[TREMOR-FEAR] bot=%u applied=1 period=%u", s.bot->GetGUIDLow(), appliedPeriod);
+            return true;
+        }
         if (!m->shFearCasting) return false;
         uint32 const id = SpellId(ai, s.bot, m, "tremor totem", false);
         SpellEntry const* auraInfo = sSpellTemplate.LookupEntry<SpellEntry>(8145);
