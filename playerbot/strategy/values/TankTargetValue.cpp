@@ -6,9 +6,59 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include <cstring>
 
 using namespace ai;
+
+namespace
+{
+    // [2026-12-06 站长口径] 两坦各拉着不同的怪、又没有特殊职责时，把怪**拉到一起**：
+    //   非主坦改打主坦的目标，自己那只怪会跟过来 ⇒ 几只怪自然并到主坦位置（便于顺劈/AOE）。
+    //   主坦 = 组里正在拉 boss 的坦；没有 boss 时取 GUID 最小者（确定性）。
+    //   特殊职责高于并怪：机制走位（partypos 机制槽）、encountergroup 指派、
+    //   自己拉的是 boss（两个 boss 分拉）、目标过远（不跨房间拖怪）时都不并。
+    Unit* StackAnchorVictim(Player* bot, Unit* own)
+    {
+        if (!bot || !own || !bot->GetGroup()) return nullptr;
+        if (partypos::MechanicActiveFn active = partypos::MechanicActiveProvider())
+            if (active(bot)) return nullptr;
+        if (encountergroup::Active(bot) && encountergroup::HasAssignedOwner(bot, own)) return nullptr;
+
+        Creature* ownCreature = own->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(own) : nullptr;
+        bool const ownBoss = ownCreature && ownCreature->IsWorldBoss();
+
+        Player* anchor = nullptr;
+        Unit* anchorVictim = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mate = ref->getSource();
+            if (!mate || mate == bot || !mate->IsInWorld() || !mate->IsAlive() || mate->IsBeingTeleported()
+                || !mate->IsInMap(bot) || !PlayerbotAI::IsTank(mate)) continue;
+            Unit* victim = mate->GetVictim();
+            if (!victim || victim == own || !victim->IsAlive() || !victim->IsInWorld() || !victim->IsInMap(bot)) continue;
+            Creature* creature = victim->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(victim) : nullptr;
+            if (creature && creature->IsWorldBoss())
+            {
+                anchor = mate;
+                anchorVictim = victim;
+                break;
+            }
+            if (!anchor || mate->GetGUIDLow() < anchor->GetGUIDLow())
+            {
+                anchor = mate;
+                anchorVictim = victim;
+            }
+        }
+        if (!anchorVictim || !anchor) return nullptr;
+        // 两个 boss 各自拉：保持分开，不并。
+        if (ownBoss) return nullptr;
+        if (bot->GetDistance(anchorVictim) > 40.0f) return nullptr;
+        if (!PossibleAttackTargetsValue::AllowsTarget(anchorVictim, bot)) return nullptr;
+        return anchorVictim;
+    }
+}
 
 // [pull 2026-10-18 站长口径] 坦克"拿正在打队友的怪"的排序（FindTargetForTankStrategy::CheckAttacker）：
 //   1) 真正在交战（有仇恨 / 正在打自己或队友）的怪优先于"只是被塞进 attackers 的远处目标"
@@ -159,6 +209,12 @@ ObjectGuid TankTargetValue::Calculate()
     Unit* marked = ai->GetUnit(rti);
     if (marked && PossibleAttackTargetsValue::AllowsTarget(marked, ai->GetBot())
         && !kargath::DeferRearPickup(ai->GetBot(), marked)) return rti;
+    // [2026-12-06 站长口径] 并怪优先于"各打各的"：两坦各持不同目标、又没有特殊职责时，
+    //   非主坦改打主坦的目标；自己那只怪有仇恨会跟过来 ⇒ 几只怪并到主坦位置，便于顺劈/AOE。
+    //   pickup 职责（上面 NeedsPickup）优先，不抢拉；RTI/骷髅标记优先。
+    if (Unit* own = ai->GetBot()->GetVictim() ? ai->GetBot()->GetVictim() : target)
+        if (Unit* anchor = StackAnchorVictim(ai->GetBot(), own))
+            return anchor->GetObjectGuid();
     if (target) return target->GetObjectGuid();
     // [2026-12-06 站长口径] 双坦同目标兜底：没有自己的目标时，以**攻击**方式加入队友坦拉着的怪，
     //   不改拉怪归属（NeedsPickup 仍为 false ⇒ 不触发抢拉/让位），只保证非持有坦不整场罚站。
