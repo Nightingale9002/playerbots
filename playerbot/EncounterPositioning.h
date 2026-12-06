@@ -490,13 +490,6 @@ namespace ai
             bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);
             if (unchanged && !pathAdmit && motion.CanChangeMovement())
             { if (failure) *failure = "continuing"; return true; }
-            auto const escaping = botmove::EscapeFromHazards(bot, hazards);
-            if (escaping != botmove::HazardEscape::NotNeeded)
-            {
-                if (failure) *failure = escaping == botmove::HazardEscape::Moving ? "escaping-hazard"
-                    : escaping == botmove::HazardEscape::Deferred ? "planning-deferred" : "hazard-escape-blocked";
-                return escaping == botmove::HazardEscape::Moving || escaping == botmove::HazardEscape::Deferred;
-            }
             if (!motion.CanChangeMovement()) return reject("movement-owner");
             if (continueRequest)
             {
@@ -663,9 +656,6 @@ namespace ai
                     float const radius = rule.radius + bot->GetCombatReach() + rule.margin;
                     float const x = holder->GetPositionX(), y = holder->GetPositionY();
                     if (std::hypot(path.back().x - x, path.back().y - y) <= radius) return false;
-                    for (size_t i = 1; i < path.size(); ++i)
-                        if (!ai::pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y,
-                            path[i].x, path[i].y, x, y, radius)) return false;
                 }
                 return true;
             }

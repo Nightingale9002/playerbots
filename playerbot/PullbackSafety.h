@@ -104,19 +104,18 @@ namespace ai { namespace pullback
     bool HoldDps(Player* bot, Unit* caster = nullptr);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
-    // In live combat, validate the requested endpoint and its navigation path against
-    // nearby idle hostiles using the current world state.
+    // In live combat, validate requested/actual endpoints against nearby idle hostiles.
+    // Native PathFinder/MoveSpline own route walkability and physical collision.
     // A nonempty output is the exact executable PathFinder path; complete reports
     // whether it reaches the requested navigation destination. Do not rewrite it.
     // A permitted idle target exempts only that legal target and its proven spawn group;
-    // protected/controlled members and all other idle hostiles still block the route.
+    // protected/controlled members and all other idle hostiles still exclude endpoints.
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
         bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr,
         bool* complete = nullptr);
     bool PathAllowed(Player* bot, std::vector<Point> const& path);
     // Explicit returns admit idle packs, retaining arena and hazard checks.
-    // They may leave an occupied hazard, must finish outside every hazard,
-    // and must not intrude farther on any path segment.
+    // They may leave an occupied hazard and must finish outside every hazard.
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path);
     // Omitted origin value-initializes PathOrigin to Unverified. Only an executable
     // generated route (or a prefix of its unchanged segments) may supply Navmesh.

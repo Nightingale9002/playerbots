@@ -18,8 +18,8 @@ namespace ai::botmove
     bool OutsideHazards(Player* bot, std::vector<hazard::Hazard> const& hazards, G3D::Vector3 const& point);
     bool HazardPathSafe(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray const& path, bool allowExit = true);
-    // Normal navigation starts outside hazards. Only a separate escape route
-    // may leave an unsafe origin; it never also pursues the original goal.
+    // Tactical safety admits the actual endpoint. Native navigation owns the route.
+    // Legacy escape/query arguments remain compatible; no hazard detour is generated.
     bool RouteAroundHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray& path, bool escape = false, HazardRouteQuery const& query = {});
     enum class HazardEscape { NotNeeded, Moving, Blocked, Deferred };

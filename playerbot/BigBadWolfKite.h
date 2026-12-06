@@ -64,28 +64,10 @@ namespace ai
             return std::hypot(a.x - b.x, a.y - b.y);
         }
 
-        // Evaluate the actual entry polyline, not just its endpoint. Do not cut
-        // through the wolf to join a more distant part of the track. Among safe
-        // entries prefer gaining separation over the next two seconds.
+        // Prefer separation over the next two seconds without vetoing transit points.
         inline float EntryScore(std::vector<Point> const& path, Point const& wolf, float speed, float entryLength)
         {
             if (path.size() < 2 || !(speed > 0.0f)) return -std::numeric_limits<float>::infinity();
-            float const initial = Distance(path.front(), wolf);
-            float const floor = std::min(initial, 12.0f) - 0.5f;
-            // Check the entire entry, even when reaching the track takes longer
-            // than the scoring horizon. Later laps necessarily pass the wolf's
-            // old position, so only the entry is subject to this static test.
-            float entryLeft = entryLength;
-            for (size_t i = 1; i < path.size() && entryLeft > 0.01f; ++i)
-            {
-                Point const& a = path[i-1];
-                Point const& b = path[i];
-                float const dx = b.x-a.x, dy = b.y-a.y, squared = dx*dx+dy*dy;
-                float const t = squared > 0 ? std::clamp(((wolf.x-a.x)*dx+(wolf.y-a.y)*dy)/squared, 0.0f, 1.0f) : 0;
-                if (Distance({a.x+t*dx,a.y+t*dy,a.z},wolf) < floor)
-                    return -std::numeric_limits<float>::infinity();
-                entryLeft -= std::sqrt(squared);
-            }
             float left = speed * RenewSeconds;
             Point end = path.front();
             for (size_t i = 1; i < path.size() && left > 0; ++i)
@@ -94,11 +76,6 @@ namespace ai
                 float const length = Distance(start, path[i]);
                 float const fraction = length > 0 ? std::min(1.0f, left / length) : 1.0f;
                 end = {start.x + (path[i].x-start.x)*fraction, start.y + (path[i].y-start.y)*fraction, start.z};
-                float const dx = end.x-start.x, dy = end.y-start.y;
-                float const squared = dx*dx + dy*dy;
-                float const t = squared > 0 ? std::clamp(((wolf.x-start.x)*dx + (wolf.y-start.y)*dy)/squared, 0.0f, 1.0f) : 0;
-                if (Distance({start.x + t*dx, start.y + t*dy, start.z}, wolf) < floor)
-                    return -std::numeric_limits<float>::infinity();
                 left -= length;
             }
             return Distance(end, wolf) - 0.25f * entryLength;

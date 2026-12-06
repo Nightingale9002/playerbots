@@ -42,47 +42,15 @@ namespace ai { namespace pullback
         bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
             bool checkHazards = true, FailureDetails* failure = nullptr)
         {
-            if (path.size() < 2) return false;
-            Point const start = At(bot);
-            Point low = start, high = start;
-            for (auto const& point : path)
+            if (path.empty()) return false;
+            auto const& end = path.back();
+            if (!Clear({end.x, end.y, end.z}, obstacles, failure)) return false;
+            if (checkHazards && !partypos::SafeFromHazards(bot, end.x, end.y))
             {
-                low.x = std::min(low.x, point.x); high.x = std::max(high.x, point.x);
-                low.y = std::min(low.y, point.y); high.y = std::max(high.y, point.y);
-                low.z = std::min(low.z, point.z); high.z = std::max(high.z, point.z);
+                if (failure && !failure->reason)
+                { failure->reason = "hazard-endpoint"; failure->probe = {end.x, end.y, end.z}; }
+                return false;
             }
-            for (Obstacle const& obstacle : obstacles)
-            {
-                if (obstacle.bounded && (high.x < obstacle.low.x - obstacle.radius || low.x > obstacle.high.x + obstacle.radius
-                    || high.y < obstacle.low.y - obstacle.radius || low.y > obstacle.high.y + obstacle.radius
-                    || high.z < obstacle.low.z - obstacle.radius || low.z > obstacle.high.z + obstacle.radius)) continue;
-                float floor = std::min(obstacle.radius, ObstacleDistance(start, obstacle));
-                for (size_t i = 1; i < path.size(); ++i)
-                {
-                    Point const a{path[i - 1].x, path[i - 1].y, path[i - 1].z};
-                    Point const b{path[i].x, path[i].y, path[i].z};
-                    uint32 const steps = std::max(1u, uint32(std::ceil(Distance(a, b) * 2.0f)));
-                    for (uint32 n = 0; n <= steps; ++n)
-                    {
-                        float const t = float(n) / steps;
-                        Point const p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
-                        // If already too close, escape without approaching it further.
-                        float const clearance = ObstacleDistance(p, obstacle);
-                        if (clearance + 0.05f < floor)
-                        { RecordObstacleFailure(failure, "idle-route", p, obstacle, clearance); return false; }
-                        floor = std::max(floor, std::min(obstacle.radius, clearance));
-                    }
-                }
-            }
-            if (checkHazards)
-                for (size_t i = 1; i < path.size(); ++i)
-                    if (!partypos::PathSafeFromHazards(bot, path[i - 1].x, path[i - 1].y, path[i - 1].z,
-                        path[i].x, path[i].y, path[i].z))
-                    {
-                        if (failure && !failure->reason)
-                        { failure->reason = "hazard-route"; failure->probe = {path[i].x, path[i].y, path[i].z}; }
-                        return false;
-                    }
             return true;
         }
         bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
@@ -116,21 +84,6 @@ namespace ai { namespace pullback
                         break;
                     }
                 return false;
-            }
-            for (auto const& hazard : hazards)
-            {
-                if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info))
-                    continue;
-                for (size_t i = 1; i < path.size(); ++i)
-                    if (!pathsafety::NonIntrudingSegment2D(path[i-1].x, path[i-1].y, path[i].x, path[i].y,
-                        hazard.first.getX(), hazard.first.getY(), hazard::Reach(hazard.info)))
-                    {
-                        record("hazard-route", {path[i].x, path[i].y, path[i].z},
-                            {hazard.first.getX(), hazard.first.getY(), hazard.info.z}, hazard.info,
-                            SegmentDistance({hazard.first.getX(), hazard.first.getY(), 0},
-                                {path[i-1].x, path[i-1].y, 0}, {path[i].x, path[i].y, 0}));
-                        return false;
-                    }
             }
             return true;
         }
@@ -347,7 +300,7 @@ namespace ai { namespace pullback
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
         if (!janalai::FirewallPathSafe(bot, path)) return fail("janalai-firewall-route");
-        if (bounds && std::any_of(path.begin(), path.end(), [&](auto const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
+        if (bounds && !bossarena::Inside(*bounds, path.back().x, path.back().y))
             return fail("arena-route");
         if (ignoreIdleAdds)
         {
@@ -381,7 +334,7 @@ namespace ai { namespace pullback
         if (!bot || points.size() < 2) return false;
         if (!janalai::FirewallPathSafe(bot, points)) return false;
         auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p) { return !bossarena::Inside(*bounds, p.x, p.y); }))
+        if (bounds && !bossarena::Inside(*bounds, points.back().x, points.back().y))
             return false;
         Unit* const approachTarget = AdmittedApproachTarget(bot);
         if (!approachTarget && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
@@ -399,8 +352,7 @@ namespace ai { namespace pullback
         // An explicit player return admits idle packs, like combat pull/push.
         // Its caller supplies the complete native navmesh route.
         auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && std::any_of(points.begin(), points.end(), [&](Point const& p)
-            { return !bossarena::Inside(*bounds, p.x, p.y); })) return false;
+        if (bounds && !bossarena::Inside(*bounds, points.back().x, points.back().y)) return false;
         Movement::PointsArray path;
         for (Point const& point : points) path.emplace_back(point.x, point.y, point.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());

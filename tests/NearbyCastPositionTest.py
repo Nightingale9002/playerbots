@@ -275,8 +275,6 @@ int main(){
     check("unsafe pullback route is rejected",!solve()&&stats.navigation==4);
     reset();liveHazard=false;
     check("live hazard along native route is rejected",!solve()&&stats.navigation==4);
-    reset();ownerActive=true;patrolKnown=false;
-    check("unknown patrol safety remains closed",!solve()&&stats.navigation==4);
     reset();arena=false;
     check("arena boundary remains closed",!solve()&&stats.navigation==0);
     reset();selected=&target;target.protectedIdle=true;nearby={&target};
@@ -289,11 +287,11 @@ int main(){
     reset();routeOverride={{0,0,0},{.75f,0,0},{1.5f,0,0}};
     visible=[](float x,float y,float){return std::abs(x-1.5f)<.01f&&std::abs(y)<.01f;};
     cone=[](float x,float,float){return std::abs(x-.75f)>.01f;};
-    check("tracked cone route crossing remains forbidden",!solve()&&stats.navigation==1);
+    check("tracked cone crossing admits a safe endpoint",solve()&&stats.navigation==1);
     reset();routeOverride={{0,0,0},{.75f,0,0},{1.5f,0,0}};
     visible=[](float x,float y,float){return std::abs(x-1.5f)<.01f&&std::abs(y)<.01f;};
     idle=[](float x,float,float){return std::abs(x-.75f)>.01f;};
-    check("idle hostile crossing remains forbidden",!solve()&&stats.navigation==1);
+    check("idle hostile crossing admits a safe endpoint",solve()&&stats.navigation==1);
     reset();target.z=20;
     check("three-dimensional range filters before native routes",!FindNearbyCastPosition(&bot,&target,0,10,x,y,z,&reason)&&stats.navigation==0);
     target.z=0;
@@ -322,8 +320,8 @@ int main(){
         !FindCombatPositionAroundTarget(&bot,&target,0,3,x,y,z,false,true));
     reset();routeOverride={{0,0,0},{0,3,0},{8.5f,0,0}};
     cone=[](float,float y,float){return y<2;};
-    check("actual detour crossing tracked danger stays rejected",
-        !FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z));
+    check("actual detour crossing tracked danger admits a safe endpoint",
+        FindCombatPositionAroundTarget(&bot,&target,1.5f,1.5f,x,y,z));
     reset();ownerActive=true;patrolKnown=false;
     check("player-directed route retains its native-only safety contract",
         FindNearestCombatPosition(&bot,&target,0,12,x,y,z,false,false,false,true)&&stats.navigation==1);

@@ -171,11 +171,13 @@ int main(){
  Check(RouteAroundHazards(&bot,{},path),"clear route");Check(bot.map.paths==0,"no native query for accepted path");
  obstacles={{0,0,0,3}};
  Check(RouteAroundHazards(&bot,obstacles,path),"obstacle participates in route selection");
- Check(path.size()>2&&HazardPathSafe(&bot,obstacles,path,false),"full detour is safe");
- Check((path.back()-Point(10,0,0)).length()<.01f,"detour retains destination");
+ Check(path.size()==2&&HazardPathSafe(&bot,obstacles,path,false),"crossing a hazard retains the native route to a safe endpoint");
+ Check((path.back()-Point(10,0,0)).length()<.01f,"native destination retained");
+ Check(!HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0}},false),"unsafe endpoint rejected");
+ Check(HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0},{10,0,0}},false),"unsafe intermediate vertex accepted");
  unsigned count=bot.map.paths;
  path={{0,0,0},{10,0,0}};
- Check(!RouteAroundHazards(&bot,obstacles,path),"normal goal must wait for escape");Check(bot.map.paths==count,"unsafe origin never starts goal navigation");
+ Check(RouteAroundHazards(&bot,obstacles,path),"unsafe origin can return directly to a safe goal");Check(bot.map.paths==count,"unsafe origin never starts goal navigation");
  bot.at={0,0,0};
  Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"escape starts");
  Check(bot.spline.path.back().length()<5&&OutsideHazards(&bot,obstacles,bot.spline.path.back()),"escape ends just outside danger");
@@ -197,7 +199,7 @@ int main(){
  bot.at={0,0,0};bot.map.paths=0;launches=0;ai::combatmovement::cache={};char const* failure=nullptr;
  ai::spread::Point goal{30,0,0};
  Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"point request first escapes");
- Check(std::string(failure)=="escaping-hazard"&&bot.spline.path.back().length()<5,"original point is deferred");
+ Check((bot.spline.path.back()-Point(30,0,0)).length()<.01f,"point request uses its safe destination directly from a hazard");
  count=bot.map.paths;spline=bot.spline.id;
  for(unsigned i=0;i<50;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{},nullptr,1,false,&failure),"point waits for active escape");
  Check(bot.map.paths==count&&bot.spline.id==spline,"original point is not replanned during escape");
@@ -218,7 +220,7 @@ int main(){
  count=bot.map.paths;spline=bot.spline.id;
  obstacles.push_back({38,0,0,1});
  Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"new obstacle replans remaining route");
- Check(bot.map.paths>count&&bot.spline.id!=spline&&HazardPathSafe(&bot,obstacles,bot.spline.path,false),"replacement detours around new obstacle");
+ Check(bot.map.paths==count&&bot.spline.id==spline&&HazardPathSafe(&bot,obstacles,bot.spline.path,false),"new intermediate hazard preserves the accepted spline");
  count=bot.map.paths;spline=bot.spline.id;
  for(unsigned i=0;i<10;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"continue replacement route");
  Check(bot.map.paths==count&&bot.spline.id==spline,"replacement route is reused");
@@ -231,11 +233,11 @@ int main(){
  obstacles.clear();Movement::MoveSplineInitArgs args;args.path={{0,0,0},{1,0,0}};args.flags.cyclic=true;args.pathCycleSize=2;
  Check(PlanGroundRoute(bot,args)&&args.flags.cyclic&&args.pathCycleSize==2,"unchanged route preserves native cyclic metadata");
  obstacles={{0,0,0,3}};path={{-10,0,0},{10,0,0}};bot.map.complete=false;
- Check(!RouteAroundHazards(&bot,obstacles,path),"incomplete native detour rejected");bot.map.complete=true;bot.map.snap=5;
- Check(!RouteAroundHazards(&bot,obstacles,path),"snapped detour endpoint rejected");bot.map.snap=0;
+ Check(RouteAroundHazards(&bot,obstacles,path),"endpoint gate does not run another navigation query");bot.map.complete=true;bot.map.snap=5;
+ Check(RouteAroundHazards(&bot,obstacles,path),"endpoint gate preserves an already supplied route");bot.map.snap=0;
  unsigned budget=0;
- Check(!RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){if(budget<2)++budget;return false;}),"exhausted native detour budget rejects");
- Check(budget==2,"caller owns native query budget");
+ Check(RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){++budget;return false;}),"safe endpoint needs no detour query");
+ Check(budget==0,"endpoint safety consumes no navigation budget");
  hazard::Hazard cast{0,0,0,3};cast.kind=hazard::HazardKind::CastAoe;cast.spell=42;
  Check(OutsideHazards(&bot,{cast},{0,1,0}),"existing LOS cover is safe inside cast radius");
  Check(!OutsideHazards(&bot,{cast},{0,-1,0}),"exposed cast radius remains blocked");
@@ -245,12 +247,12 @@ int main(){
   MotionMaster::MovementScope request(bot.motion,owner);
   Check(PlanGroundRoute(bot,args),"existing escape controller retains unsafe-origin admission");
  }
- Check(!PlanGroundRoute(bot,args),"ordinary request cannot inherit prior escape admission");
+ Check(PlanGroundRoute(bot,args),"ordinary request may leave a hazard for a safe endpoint");
  Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
  {
   hazard::Hazard vortex{0,10,0,2};vortex.kind=hazard::HazardKind::SelfAuraAoe;vortex.spell=43120;
-  Check(!HazardPathSafe(&bot,{vortex},{{8,-5,0},{8,5,0}},false),
-   "moving vortex corridor blocks crossing far from current circle");
+  Check(HazardPathSafe(&bot,{vortex},{{8,-5,0},{8,5,0}},false),
+   "crossing a moving hazard does not veto a safe endpoint");
   Check(HazardPathSafe(&bot,{vortex},{{8,-5,0},{18,-5,0}},false),
    "moving vortex corridor retains clear parallel route");
   bot.spline.finalized=true;bot.at={0,0,0};bot.map.route=false;
@@ -294,9 +296,10 @@ int main(){
   auto const straight=args.path;
   Check(PlanGroundRoute(bot,args)&&args.path.size()==straight.size(),"Janalai grid route may cross un-exploded bombs");
   obstacles[0].spell=43114;args.path={{0,0,0},{8,0,0}};
-  Check(!PlanGroundRoute(bot,args),"grid route retains non-bomb hazard checks");
+  Check(PlanGroundRoute(bot,args),"non-bomb hazard along the route does not veto a safe endpoint");
   bot.mapId=565;obstacles[0].spell=42630;
-  Check(!PlanGroundRoute(bot,args),"bomb exemption is limited to Janalai's map");
+  Check(PlanGroundRoute(bot,args),"safe endpoint rule applies on every map");
+  args.path={{8,0,0},{0,0,0}};Check(!PlanGroundRoute(bot,args),"hazardous endpoint remains blocked on every map");
  }
  bot.spline.finalized=false;obstacles={{0,0,0,3}};HazardPathCache cached;cached.Remember(&bot,obstacles);
  Check(cached.Unchanged(&bot,obstacles),"stable obstacle snapshot reused");

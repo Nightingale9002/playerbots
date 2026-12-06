@@ -8,9 +8,9 @@ def main():
     root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
     shared_safe=extract(shared,'bool HazardPathSafe(').replace('bool allowExit)','bool allowExit=true)')
-    functions='namespace botmove {\nusing Point=G3D::Vector3;\n'+'''
+    functions='namespace nightbane {bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
 bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
-'''+shared_safe+'''
+'''+extract(shared,'bool OutsideHazards(')+shared_safe+'''
 template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
     Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
 }\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool AssignedTank(','bool TankMeleePath(','bool Route('])
@@ -30,6 +30,6 @@ template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Haz
         run=subprocess.run([str(binary)],capture_output=True,text=True)
         results[name]={'returncode':run.returncode,'output':(run.stdout+run.stderr).strip()}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
-    receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'scope':'Actual shared Safe and Gruul Route; detour search, hazard predicate, native pathfinder, height and time are doubles. Shared detours are covered by BotHazardPathTest.','results':results}
+    receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'scope':'Actual shared endpoint admission and Gruul Route; hazard predicate, native pathfinder, height and time are doubles. Shared movement continuation is covered by BotHazardPathTest.','results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt))
 if __name__=='__main__':main()

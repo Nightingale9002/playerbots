@@ -44,10 +44,8 @@ def main():
     cases = {
         'production': code,
         'negative_local_budget': code.replace('queries<search.maxQueries','true'),
-        'negative_moving_circle_cull': code.replace('if(!movingVortex && std::hypot(nx-zone.x,ny-zone.y)>reach)',
-                                                   'if(std::hypot(nx-zone.x,ny-zone.y)>reach)'),
-        'negative_normal_origin': code.replace('if(!escape && !OutsideHazards(bot,hazards,path.front()))return false;', 'escape=true;'),
-        'negative_detour': code.replace('path=std::move(route);return true;', 'return true;'),
+        'negative_endpoint': code.replace('OutsideHazards(bot,hazards,path.back())','true'),
+        'negative_origin': code.replace('OutsideHazards(bot,hazards,path.back())','OutsideHazards(bot,hazards,path.front()) && OutsideHazards(bot,hazards,path.back())'),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
         'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),

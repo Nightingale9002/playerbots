@@ -139,11 +139,11 @@ namespace
     void Entry()
     {
         Point const wolf=At(0,0);
-        Check(!std::isfinite(kite::EntryScore({At(10,0),At(-10,0)},wolf,10.5f,20)),"direct entry cannot cross wolf");
-        Check(!std::isfinite(kite::EntryScore({At(10,0),At(10,4),At(-10,4)},wolf,10.5f,24)),"entry checks segment interior");
+        Check(std::isfinite(kite::EntryScore({At(10,0),At(-10,0)},wolf,10.5f,20)),"safe entry endpoint admits transit near wolf");
+        Check(std::isfinite(kite::EntryScore({At(10,0),At(10,4),At(-10,4)},wolf,10.5f,24)),"entry scoring does not veto intermediate points");
         // First two seconds are safe; crossing the wolf only occurs later.
         std::vector<Point> delayed{At(30,0),At(30,30),At(-30,-30)};
-        Check(!std::isfinite(kite::EntryScore(delayed,wolf,10.5f,Length(delayed))),"late entry cannot cross wolf after score horizon");
+        Check(std::isfinite(kite::EntryScore(delayed,wolf,10.5f,Length(delayed))),"late transit does not veto endpoint admission");
         Check(!std::isfinite(kite::EntryScore({},wolf,10.5f,0)),"empty entry rejected");
         Check(!std::isfinite(kite::EntryScore({At(10,0),At(18,0)},wolf,0,8)),"zero movement speed rejected");
 

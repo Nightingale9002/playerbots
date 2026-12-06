@@ -37,23 +37,15 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
             if (!bounds.tank && source->GetDistance(x, y, z) < sourceDistance+1.0f) continue;
             std::vector<pullback::Point> checked;
             if (!pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2) continue;
-            // Bounds are fixed for this decision; the pursuer never supplies
-            // the next origin. Navigation still owns all hazard/idle-add rules.
-            bool bounded = true;
-            for (auto const& point : checked)
-                if (bounds.Distance(point.x, point.y, point.z) > std::max(start, bounds.radius)+0.001f)
-                { bounded = false; break; }
+            // Admit the actual destination; native navigation owns intermediate points.
+            auto const& end = checked.back();
+            bool bounded = bounds.Distance(end.x, end.y, end.z) <= std::max(start, bounds.radius)+0.001f;
             if (!bounds.tank)
                 for (Unit* enemy : bot->getAttackers())
                 {
                     if (!fleerules::Pursuing(bot, enemy) || fleerules::Ignored(bot, enemy)) continue;
-                    for (size_t i = 1; i < checked.size(); ++i)
-                    {
-                        float const sx=checked[i-1].x-enemy->GetPositionX(), sy=checked[i-1].y-enemy->GetPositionY();
-                        float const vx=checked[i].x-checked[i-1].x, vy=checked[i].y-checked[i-1].y, length2=vx*vx+vy*vy;
-                        float const t=length2>0 ? std::clamp(-(sx*vx+sy*vy)/length2,0.0f,1.0f) : 0;
-                        if (std::hypot(sx+vx*t,sy+vy*t)+0.001f < std::hypot(sx,sy)) bounded=false;
-                    }
+                    if (std::hypot(end.x-enemy->GetPositionX(),end.y-enemy->GetPositionY())+0.001f
+                        < std::hypot(bx-enemy->GetPositionX(),by-enemy->GetPositionY())) bounded=false;
                 }
             if (!bounded) continue;
             for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);

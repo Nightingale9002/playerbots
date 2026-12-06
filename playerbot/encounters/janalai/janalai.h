@@ -106,24 +106,7 @@ template<class Points> inline bool FirewallPathSafe(Player* bot, Points const& p
     {
         if (!ActiveInstance(bot)) return true;
         if (points.empty()) return false;
-        auto const walls = Firewalls(bot);
-        float const radius = FirewallRadius(bot);
-        auto const bounds = FirewallBounds(bot, walls, radius);
-        if (!Inside(bounds, points.back().x, points.back().y)) return false;
-        float ax = bot->GetPositionX(), ay = bot->GetPositionY();
-        for (size_t i = 1; i < points.size(); ++i)
-        {
-            float const bx = points[i].x, by = points[i].y;
-            // Late arrivals may enter the inner rectangle; a member already
-            // inside cannot leave it. Never make an outside start move farther out.
-            if (bx < std::min(ax, bounds.left) || bx > std::max(ax, bounds.right)
-                || by < std::min(ay, bounds.bottom) || by > std::max(ay, bounds.top)) return false;
-            for (Creature* wall : walls)
-                if (!pathsafety::NonIntrudingSegment2D(ax, ay, bx, by,
-                        wall->GetPositionX(), wall->GetPositionY(), radius)) return false;
-            ax = bx; ay = by;
-        }
-        return true;
+        return FirewallPointSafe(bot, points.back().x, points.back().y);
     }
 
 } // ai::janalai

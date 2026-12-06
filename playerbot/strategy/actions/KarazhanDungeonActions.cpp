@@ -217,28 +217,12 @@ namespace
         auto const& path = finder.getPath();
         if (path.size() < 2 || (path.front()-from).length() > 0.5f || (path.back()-to).length() > 0.5f)
             return false;
-        // The envelope is convex, so admitting every navigation vertex also
-        // admits the complete linear segments, including obstacle detours.
-        float outside = ai::bigbadwolfkite::OutsideDistance({from.x,from.y,from.z});
-        for (auto const& point : path)
-        {
-            Point const p{point.x,point.y,point.z};
-            if (!ai::bigbadwolfkite::Inside(p))
-            {
-                // A marked member near a wall may start outside the inset box.
-                // Its entry must stay on the stage floor and only move inward.
-                float const next = ai::bigbadwolfkite::OutsideDistance(p);
-                if (!entering || outside <= 0 || next > outside+0.01f || p.z < 89.5f || p.z > 91.5f)
-                    return false;
-                outside = next;
-            }
-            else outside = 0;
-        }
+        (void)entering;
         if (!ai::bigbadwolfkite::Inside({path.back().x,path.back().y,path.back().z})) return false;
+        if (!castavoid::SegmentSafe(bot, from, path.back())) return false;
         if (route.empty()) route.push_back(from);
         for (size_t i = 1; i < path.size(); ++i)
         {
-            if (!castavoid::SegmentSafe(bot, route.back(), path[i])) return false;
             if ((route.back()-path[i]).squaredLength() > 0.0f) route.push_back(path[i]);
         }
         return true;

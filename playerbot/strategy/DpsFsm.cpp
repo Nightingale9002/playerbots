@@ -23769,38 +23769,10 @@ namespace ai
     static bool TrackedConePathSafe(Player* bot, Unit* boss, Movement::PointsArray const& path, encounterstrategy::Rule const& rule)
     {
         if (path.size() < 2) return false;
-        G3D::Vector3 current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        size_t next = 1;
-        float nearest = std::numeric_limits<float>::max();
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            G3D::Vector3 const delta = path[i]-path[i-1];
-            float const length = delta.squaredLength();
-            float const t = length > 0 ? std::max(0.0f,std::min(1.0f,(current-path[i-1]).dot(delta)/length)) : 0.0f;
-            float const distance = (current-(path[i-1]+delta*t)).squaredLength();
-            if (distance < nearest) { nearest = distance; next = i; }
-        }
-        Spell* channel = partypos::TrackedConeChannel(boss, rule);
-        bool const selected = channel && channel->m_targets.getUnitTarget() == bot;
-        float const bx = boss->GetPositionX(), by = boss->GetPositionY();
-        float const bearing = atan2f(current.y-by,current.x-bx);
-        bool reachedSafe = !partypos::TrackedConeUnsafe(bot,boss,current.x,current.y,current.z,rule);
-        for (size_t i = next; i < path.size(); ++i)
-        {
-            G3D::Vector3 const end = path[i];
-            if (selected && !quagmirran::RadialSegment(current.x-bx,current.y-by,end.x-bx,end.y-by,bearing,rule.radialDegrees * float(M_PI) / 180.0f)) return false;
-            uint32 const samples = std::max(1u,uint32(ceilf((end-current).length()/0.5f)));
-            for (uint32 sample = 1; sample <= samples; ++sample)
-            {
-                G3D::Vector3 const point = current+(end-current)*(float(sample)/float(samples));
-                bool const unsafe = partypos::TrackedConeUnsafe(bot,boss,point.x,point.y,point.z,rule);
-                if (reachedSafe && unsafe) return false;
-                reachedSafe = reachedSafe || !unsafe;
-            }
-            current = end;
-        }
+        auto const& end = path.back();
+        if (partypos::TrackedConeUnsafe(bot,boss,end.x,end.y,end.z,rule)) return false;
         auto const idle = partypos::ScanHostiles(bot,80.0f);
-        return reachedSafe && castavoid::RemainingPathSafe(bot,path,nullptr,&idle);
+        return castavoid::RemainingPathSafe(bot,path,nullptr,&idle);
     }
 
     // [2026-11-17] 新模式（锥容量 / 点名临时跑位）的执行器：局部持位 + spline 所有权。
@@ -24171,34 +24143,6 @@ namespace ai
             if (path.size()<2 || !castavoid::RemainingPathSafe(bot,path,nullptr,&idle)) return false;
             auto const& end=path.back();
             if (!safeEnd(end.x,end.y,end.z)) return false;
-            // Leaving an active source-area cast may start unsafe; do not re-enter
-            // after reaching safety. Party proximity itself is a delayed explosion,
-            // so crossing closer before it detonates is not continuous damage.
-            G3D::Vector3 from(cx,cy,cz);
-            bool outside=castavoid::SafeAt(bot,casts,cx,cy,cz);
-            size_t next=1;
-            float nearest=std::numeric_limits<float>::max();
-            for (size_t i=1;i<path.size();++i)
-            {
-                G3D::Vector3 const delta=path[i]-path[i-1];
-                float const length=delta.squaredLength();
-                float const t=length>0 ? std::max(0.0f,std::min(1.0f,(from-path[i-1]).dot(delta)/length)) : 0;
-                float const distance=(from-(path[i-1]+delta*t)).squaredLength();
-                if (distance<nearest) { nearest=distance; next=i; }
-            }
-            for (size_t i=next;i<path.size();++i)
-            {
-                auto const& to=path[i];
-                uint32 const samples=std::max(1u,uint32(ceilf((to-from).length()/0.5f)));
-                for (uint32 n=1;n<=samples;++n)
-                {
-                    G3D::Vector3 const p=from+(to-from)*(float(n)/float(samples));
-                    bool const safe=castavoid::SafeAt(bot,casts,p.x,p.y,p.z);
-                    if (outside && !safe) return false;
-                    outside=outside || safe;
-                }
-                from=to;
-            }
             return true;
         };
         uint32 const expectedSpline = state.spline;
@@ -26314,32 +26258,6 @@ namespace ai
             if(path.empty())return false;
             if(!maulgarmovement::Safe(bot,hazards,path)){++rejected.hazard;return false;}
             if(!maulgarmovement::Safe(bot,raid,path)){++rejected.raid;return false;}
-            // Lost coverage must not forbid moving back toward the healers.
-            // An uncovered prefix may only close the gap; after coverage is
-            // regained, the rest of the route must retain it.
-            bool recovering=tank && !covered(path.front());
-            auto gap=[&](G3D::Vector3 const& point)
-            {
-                float value=std::numeric_limits<float>::max();
-                for(Player* healer:healers)
-                    value=std::min(value,std::max(0.0f,(point-G3D::Vector3(healer->GetPositionX(),
-                        healer->GetPositionY(),healer->GetPositionZ())).length()
-                        -std::max(1.0f,HealingTargetRange(healer)-3.0f)));
-                return value;
-            };
-            float previous=gap(path.front());
-            auto coverageSafe=[&](G3D::Vector3 const& point)
-            {
-                if(covered(point)){recovering=false;return true;}
-                float const next=gap(point);
-                if(!recovering || next>previous+0.01f)return false;
-                previous=next;return true;
-            };
-            for(size_t i=0;i<path.size();++i)
-            {
-                if(i && !coverageSafe((path[i-1]+path[i])*0.5f)){++rejected.coverage;return false;}
-                if(!coverageSafe(path[i])){++rejected.coverage;return false;}
-            }
             if(!covered(path.back())){++rejected.coverage;return false;}
             if(tank)
             {
@@ -26464,18 +26382,7 @@ namespace ai
                 Movement::PointsArray path; float cost = 0.0f;
                 if (!spread::Route(bot, goal, path, cost, 0.5f) || path.size() < 2
                     || unsafe(path.back().x, path.back().y)) continue;
-                // The starting point may be unsafe; an escape may never reenter
-                // the front after first reaching safety along its native route.
-                bool safe = false, valid = true;
-                for (size_t i = 1; i < path.size() && valid; ++i)
-                    for (float step = 0.0f; step <= 1.0f; step += 0.1f)
-                    {
-                        auto const p = path[i-1] + (path[i] - path[i-1]) * step;
-                        bool const danger = unsafe(p.x, p.y);
-                        if (safe && danger) { valid = false; break; }
-                        safe |= !danger;
-                    }
-                if (valid && partypos::SafeFromHazards(bot, goal.x, goal.y) && cost < bestCost)
+                if (partypos::SafeFromHazards(bot, path.back().x, path.back().y) && cost < bestCost)
                 { best = std::move(path); bestCost = cost; }
             }
         sLog.outError("[MAULGAR-FRONT] bot=%u boss=%u phase=%s path=%.1f",

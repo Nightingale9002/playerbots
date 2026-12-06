@@ -446,10 +446,10 @@ int main(){
     {Scene s;s.other.x=5;s.bot.attackers.insert(&s.other);check("opposed pursuers find side escape",s.tick());
       check("multi-threat short step stays inside local bound without approaching either pursuer",
         !s.bot.motion.path.empty() && std::hypot(s.bot.motion.path.back().x,s.bot.motion.path.back().y)<=8
-          && noDeeper(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
+          && ClearAt(&s.bot,{&s.enemy,&s.other},s.bot.motion.path.back()));}
     {Scene s;s.other.x=12;s.bot.attackers.insert(&s.other);check("escape never moves toward another pursuer",s.tick());
-      check("whole bounded short path has no deeper melee intrusion",noDeeper(&s.bot,{&s.enemy,&s.other},s.bot.motion.path));}
-    {Scene s;ai::pullback::detour=true;check("detour that first approaches attacker is rejected",!s.tick() && !s.bot.interrupts);}
+      check("bounded short path has a safe melee endpoint",ClearAt(&s.bot,{&s.enemy,&s.other},s.bot.motion.path.back()));}
+    {Scene s;ai::pullback::detour=true;check("detour through attacker admits a safe endpoint",s.tick() && !s.bot.motion.path.empty());}
     {Scene s;ai::pullback::empty=true;check("empty checked path rejected",!s.tick());}
     {Scene s;ai::partypos::terrain=false;check("invalid terrain rejected",!s.tick());}
     {Scene s;ai::pullback::navigable=false;check("no path rejected",!s.tick() && !s.bot.interrupts);}
@@ -467,8 +467,8 @@ int main(){
     {Scene s;Player tank;tank.tank=true;tank.x=40;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       s.enemy.x=-5;s.enemy.victim=&tank;ai::partypos::hostiles={&s.enemy};ai::partypos::engaged={&s.enemy};
       ai::partypos::workingCandidates={{10,0,0}};ai::pullback::detour=true;ai::dpsfsm::BotMem m;
-      check("working correction rejects route that cuts through melee",!ai::dpsfsm::CorrectHealerWorkingPosition(&s.ai,&m,&s.bot)
-        && s.bot.motion.submissions==0);}
+      check("working correction admits safe endpoint through melee",ai::dpsfsm::CorrectHealerWorkingPosition(&s.ai,&m,&s.bot)
+        && s.bot.motion.submissions>0);}
     {Scene s;Player tank;tank.tank=true;tank.x=40;Group group;group.first.member=&tank;s.bot.group=&group;s.bot.heal=true;
       s.enemy.x=20;s.enemy.victim=nullptr;ai::partypos::hostiles={&s.enemy};
       ai::partypos::workingCandidates={{14,0,0}};ai::dpsfsm::BotMem m;

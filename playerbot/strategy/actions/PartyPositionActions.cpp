@@ -139,15 +139,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         goal.x = slot.x; goal.y = slot.y; goal.z = slot.z;
         if (!ai::spread::Route(bot, goal, path, cost, 0.25f)) return false;
         auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            uint32 const samples = std::max(1u, uint32(std::ceil((path[i] - path[i-1]).length() / 0.5f)));
-            for (uint32 j = 0; j <= samples; ++j)
-            {
-                auto const point = path[i-1] + (path[i] - path[i-1]) * (float(j) / float(samples));
-                if (!partypos::SafeFromIdleHostiles(bot, point.x, point.y, hostiles)) return false;
-            }
-        }
+        if (!partypos::SafeFromIdleHostiles(bot, path.back().x, path.back().y, hostiles)) return false;
         bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         if (!bot->movespline->Finalized() && encounterposition::SlotMayInterruptCast(ai))
             encounterposition::InterruptSlotCast(ai, bot);

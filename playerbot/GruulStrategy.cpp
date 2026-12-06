@@ -237,8 +237,7 @@ namespace ai::gruul
                 if(hazard::HazardBlocks(p,h,p->GetPositionX(),p->GetPositionY(),p->GetPositionZ()))return true;
             return false;
         }
-        // Complete polylines: allow an actor caught inside a new cave-in to exit,
-        // but never move deeper, re-enter, or traverse another cave-in.
+        // Shared tactical admission checks the destination of the native route.
         bool Safe(Player* bot,Movement::PointsArray const& path,std::vector<hazard::Hazard> const& hazards)
         {return botmove::HazardPathSafe(bot,hazards,path);}
         bool AssignedTank(Player* bot,State const& s)
@@ -249,14 +248,10 @@ namespace ai::gruul
             Creature* boss=bot->GetMap()->GetCreature(s.boss);
             if(!boss || path.empty())return false;
             float const reach=std::max(0.0f,bot->GetCombinedCombatReach(boss,true)-0.5f);
-            float limit=std::max(reach,scatter::Distance(Position(bot),Position(boss)));
-            for(auto const& point:path)
-            {
-                float const distance=scatter::Distance({point.x,point.y,point.z},Position(boss));
-                if(!std::isfinite(distance) || distance>limit+0.05f)return false;
-                limit=std::max(reach,distance);
-            }
-            return true;
+            float const limit=std::max(reach,scatter::Distance(Position(bot),Position(boss)));
+            auto const& end=path.back();
+            float const distance=scatter::Distance({end.x,end.y,end.z},Position(boss));
+            return std::isfinite(distance) && distance<=limit+0.05f;
         }
         bool RecoverTankMelee(PlayerbotAI* ai,Creature* boss,State& s,Member& m,uint32 now)
         {

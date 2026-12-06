@@ -98,44 +98,19 @@ bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizon
     }
 
 bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
-        if (!Eagle(bot)) return true;
-        if (path.size() < 2) return false;
-        auto const vortexes = Vortexes(bot);
-        float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
-        float const speed = bot->GetSpeed(MOVE_RUN);
-        if (speed <= 0) return false;
-        float elapsed = 0;
-        uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
-        std::vector<bool> outside;
-        for (Creature* vortex : vortexes)
-            outside.push_back(std::hypot(path.front().x - vortex->GetPositionX(),
-                path.front().y - vortex->GetPositionY()) > radius);
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            auto const step = path[i] - path[i - 1];
-            uint32 const samples = std::max(1u, uint32(std::ceil(step.length() / 0.5f)));
-            for (uint32 j = 0; j <= samples; ++j)
-            {
-                float const t = float(j) / float(samples);
-                auto const point = path[i - 1] + step * t;
-                uint32 const horizon = uint32((elapsed + step.length() * t / speed) * 1000) + margin;
-                for (size_t k = 0; k < vortexes.size(); ++k)
-                {
-                    Creature* vortex = vortexes[k];
-                    if (!VortexPathNear(vortex, point.x, point.y, radius, horizon))
-                    { outside[k] = true; continue; }
-                    // A knockback may leave us touching the chasing wind. Let
-                    // the assigned return route leave it, never go deeper or
-                    // enter/re-enter a wind from outside.
-                    auto const previous = path[i - 1] + step * (j ? float(j - 1) / float(samples) : 0.0f);
-                    if (outside[k] || !pathsafety::NonIntrudingSegment2D(previous.x, previous.y,
-                        point.x, point.y, vortex->GetPositionX(), vortex->GetPositionY(), radius)) return false;
-                }
-            }
-            elapsed += step.length() / speed;
-        }
-        return std::all_of(outside.begin(), outside.end(), [](bool clear) { return clear; });
-    }
+    if (!Eagle(bot)) return true;
+    if (path.size() < 2) return false;
+    float const speed = bot->GetSpeed(MOVE_RUN);
+    if (speed <= 0) return false;
+    float length = 0;
+    for (size_t i = 1; i < path.size(); ++i) length += (path[i] - path[i-1]).length();
+    uint32 const horizon = uint32(length / speed * 1000) + 1000 + bot->GetMap()->GetCurrentUpdateDiff();
+    float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
+    auto const& end = path.back();
+    for (Creature* vortex : Vortexes(bot))
+        if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
+    return true;
+}
 
 bool CastWindow(Player* bot, uint32 castMs) {
         float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;

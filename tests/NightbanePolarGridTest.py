@@ -43,7 +43,8 @@ bool TerrainOK(Map*,float,float x,float y,float& z){z=91;return floorAllowed(x,y
 bool SafeFromHazards(Player*,float x,float y){return hazardFree(x,y);}
 bool PathLooksWalkable(Map*,float,float,float,float x,float y,float){++navCalls;return navAllowed(x,y);}
 }
-bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p){
+bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nullptr){
+if(failure)*failure="test-admission";
 float dx=p.x-f.boss->pos.x,dy=p.y-f.boss->pos.y,d=std::hypot(dx,dy);
 return visible(p.x,p.y) && (f.phase==Phase::Intro || (d<=36 && d>1 && std::fabs(dy/d)<.5f));}
 '''

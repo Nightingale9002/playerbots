@@ -75,20 +75,7 @@ namespace ai::meleeescape
     inline bool RouteClear(Player* bot, std::vector<Unit*> const& threats,
         std::vector<G3D::Vector3> const& path)
     {
-        if (path.size() < 2 || !ClearAt(bot, threats, path.back())) return false;
-        for (size_t i = 1; i < path.size(); ++i)
-            for (Unit* enemy : threats)
-            {
-                float const sx=path[i-1].x-enemy->GetPositionX(), sy=path[i-1].y-enemy->GetPositionY();
-                float const vx=path[i].x-path[i-1].x, vy=path[i].y-path[i-1].y;
-                float const length2=vx*vx+vy*vy;
-                float const t=length2>0 ? std::clamp(-(sx*vx+sy*vy)/length2,0.0f,1.0f) : 0;
-                float const closest=std::hypot(sx+vx*t,sy+vy*t);
-                // Perpendicular escape between opposing pursuers has zero dot
-                // product; tolerate only float roundoff, not a deeper incursion.
-                if (closest+0.001f<std::min(Radius(bot,enemy),std::hypot(sx,sy))) return false;
-            }
-        return true;
+        return path.size() >= 2 && ClearAt(bot, threats, path.back());
     }
 
     inline void Release(Player* bot, BotMeleeEscapeMovement& state)

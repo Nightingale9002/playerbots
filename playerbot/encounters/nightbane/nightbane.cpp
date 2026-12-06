@@ -278,33 +278,34 @@ namespace ai::nightbane
             for (Player* p:f.members) if (PlayerbotAI::IsHeal(p) && Los(p,point,bot)) return true;
             return false;
         }
-        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point)
+        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr)
         {
+            auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
             // One-way dependency: terrain/hazards constrain the main tank;
             // the tank constrains everyone else. Teammates and the current
             // head must never veto the tank's recovery or carry route.
             float const dx=point.x-f.boss->GetPositionX(),dy=point.y-f.boss->GetPositionY();
             // Native far-target checks are planar; flying height must not make
             // the entire terrace invalid. Recovery may leave an unsafe origin.
-            if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return false;
+            if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return reject("range");
             // Escape destinations use this same admission through HazardPathSafe.
             // Seeing a healer does not imply that the boss is visible across the
             // concave terrace edge. Do not use the flying intro as a floor target.
             if (f.phase==Phase::Ground && !bot->GetMap()->IsInLineOfSight(
                 f.boss->GetPositionX(),f.boss->GetPositionY(),f.boss->GetPositionZ()+f.boss->GetCollisionHeight(),
-                point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
+                point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
             if (bot==f.main || bot==f.adds) return true;
             GroundLayout layout;
             if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
-                || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return false;
-            if (!Covered(bot,f,point)) return false;
+                || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
+            if (!Covered(bot,f,point)) return reject("coverage");
             if (!bot->IsInCombat()) return true;
             if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
             // Side sectors leave a margin around both the 82-degree breath
             // cone and the rear sweep; the live facing, not a player's facing.
             float const d=std::hypot(dx,dy);
-            return d>1.0f && std::fabs((dx*std::cos(f.boss->GetOrientation())
-                +dy*std::sin(f.boss->GetOrientation()))/d)<0.5f;
+            return (d>1.0f && std::fabs((dx*std::cos(f.boss->GetOrientation())
+                +dy*std::sin(f.boss->GetOrientation()))/d)<0.5f) || reject("heading");
         }
         bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out)
         {
@@ -345,13 +346,15 @@ namespace ai::nightbane
             std::stable_sort(candidates.begin(),candidates.end(),
                 [](Candidate const& a,Candidate const& b){return a.score<b.score;});
             unsigned terrain=0,hazard=0,admission=0,navigation=0;
+            std::map<std::string,unsigned> rejected;
             for (auto candidate:candidates)
             {
                 auto& p=candidate.point;
                 if (!partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
                     || std::fabs(p.z-layout.center.z)>3.0f) {++terrain;continue;}
                 if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
-                if (!PointAllowed(bot,f,p)) {++admission;continue;}
+                char const* cause="";
+                if (!PointAllowed(bot,f,p,&cause)) {++admission;++rejected[cause];continue;}
                 if (!partypos::PathLooksWalkable(bot->GetMap(),layout.center.x,layout.center.y,layout.center.z,p.x,p.y,p.z))
                     {++navigation;continue;}
                 out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
@@ -365,8 +368,9 @@ namespace ai::nightbane
                 if (!at[bot->GetGUIDLow()] || WorldTimer::getMSTimeDiff(at[bot->GetGUIDLow()],now)>=2000)
                 {
                     at[bot->GetGUIDLow()]=now?now:1;
-                    sLog.outError("[NIGHTBANE-GRID] tick=%u guid=%u candidates=%u terrain=%u hazard=%u admission=%u navigation=%u",
-                        now,bot->GetGUIDLow(),unsigned(candidates.size()),terrain,hazard,admission,navigation);
+                    sLog.outError("[NIGHTBANE-GRID] tick=%u guid=%u candidates=%u terrain=%u hazard=%u admission=%u navigation=%u bossLos=%u coverage=%u heading=%u range=%u layout=%u",
+                        now,bot->GetGUIDLow(),unsigned(candidates.size()),terrain,hazard,admission,navigation,
+                        rejected["boss-los"],rejected["coverage"],rejected["heading"],rejected["range"],rejected["layout"]);
                 }
             }
             return false;
@@ -457,18 +461,6 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);if (!f.boss) return true;
         if (path.empty()) return false;
-        bool admitted=PointAllowed(bot,f,path.front());
-        for (size_t i=1;i<path.size();++i)
-        {
-            auto const delta=path[i]-path[i-1];
-            unsigned const samples=std::max(1u,unsigned(std::ceil(delta.length()/1.0f)));
-            for (unsigned step=1;step<=samples;++step)
-            {
-                bool const safe=PointAllowed(bot,f,path[i-1]+delta*(float(step)/samples));
-                if (admitted && !safe) return false;
-                admitted|=safe;
-            }
-        }
         return PointAllowed(bot,f,path.back());
     }
     bool Tick(PlayerbotAI* ai,bool& moving)

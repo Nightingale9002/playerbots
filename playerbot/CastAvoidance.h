@@ -174,50 +174,19 @@ namespace castavoid
 
     inline bool SegmentSafe(Player* bot, G3D::Vector3 const& a, G3D::Vector3 const& b, char const** failure = nullptr, std::list<Unit*> const* idle = nullptr)
     {
-        if (idle)
-            for (Unit* unit : *idle)
-            {
-                if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
-                    || !ai::pullback::NeedsAggroClearance(unit)) continue;
-                if (!ai::pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
-                    unit->GetPositionX(), unit->GetPositionY(), unit->GetCombatReach() + partypos::IDLE_MOB_MARGIN))
-                { if (failure) *failure = "idle-add"; return false; }
-            }
-        if (!partypos::PathSafeFromHazards(bot, a.x, a.y, a.z, b.x, b.y, b.z))
+        (void)a;
+        if (idle && !partypos::SafeFromIdleHostiles(bot, b.x, b.y, *idle))
+        { if (failure) *failure = "idle-add"; return false; }
+        if (!partypos::SafeFromHazards(bot, b.x, b.y))
         { if (failure) *failure = "hazard"; return false; }
-        // Walkability and physical collision belong to PathFinder/MoveSpline.
         return true;
     }
 
     inline bool RemainingPathSafe(Player* bot, Movement::PointsArray const& path, char const** failure = nullptr, std::list<Unit*> const* idle = nullptr)
     {
         if (path.size() < 2) return false;
-        G3D::Vector3 current(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-        size_t segment = 0;
-        float nearest = std::numeric_limits<float>::max();
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            G3D::Vector3 const v = path[i] - path[i - 1];
-            float const vv = v.squaredLength();
-            float const f = vv > 0 ? std::max(0.0f, std::min(1.0f, (current - path[i - 1]).dot(v) / vv)) : 0;
-            float const d = (current - (path[i - 1] + v * f)).squaredLength();
-            if (d < nearest) { nearest = d; segment = i; }
-        }
-        G3D::Vector3 from = current;
-        for (size_t i = segment; i < path.size(); ++i)
-        {
-            if (!SegmentSafe(bot, from, path[i], failure, idle))
-            {
-                if (failure)
-                    sLog.outError("[CAST-AVOID-SEGMENT] bot=%s reason=%s segment=%u from=%.3f,%.3f,%.3f to=%.3f,%.3f,%.3f aiJump=%u motionJump=%u falling=%u",
-                        bot->GetName(), *failure, uint32(i), from.x, from.y, from.z,
-                        path[i].x, path[i].y, path[i].z, uint32(bot->GetPlayerbotAI()->IsJumping()),
-                        uint32(bot->GetPlayerbotAI()->IsJumping()), uint32(bot->IsFalling()));
-                return false;
-            }
-            from = path[i];
-        }
-        return true;
+        G3D::Vector3 const current(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        return SegmentSafe(bot, current, path.back(), failure, idle);
     }
 
     inline bool FindPath(Player* bot, std::vector<Threat> const& threats, Movement::PointsArray& best, float& bestLength, std::list<Unit*> const* idle = nullptr)

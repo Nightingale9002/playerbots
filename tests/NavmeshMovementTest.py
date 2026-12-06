@@ -75,6 +75,7 @@ namespace ai::pathsafety {bool NonIntrudingSegment2D(float,float,float,float,flo
 namespace partypos {constexpr float IDLE_MOB_MARGIN=8;
 bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return !env::hazard;}
 bool SafeFromHazards(Player*,float,float){return !env::endHazard;}
+bool SafeFromIdleHostiles(Player*,float,float,std::list<Unit*>const&){return false;}
 bool TerrainOK(Map*,float,float,float,float&){++env::geometryQueries;return false;}}
 namespace castavoid {
 @SEGMENT@
@@ -99,7 +100,7 @@ check(ai::spread::Route(&bot,goal,path,cost,.5f,nullptr,ai::spread::RouteEnd::Ad
 env::retainedPrefix=true;env::type|=PATHFIND_SHORT;
 check(ai::spread::Route(&bot,goal,path,cost,.5f,nullptr,ai::spread::RouteEnd::Advance),"retained point-limit prefix uses generation evidence instead of rejecting SHORT flags");
 env::retainedPrefix=false;env::type=PATHFIND_INCOMPLETE;
-env::hazard=true;check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure,ai::spread::RouteEnd::Advance),"hazard on a partial route still blocks movement");
+env::hazard=true;check(ai::spread::Route(&bot,goal,path,cost,.5f,&failure,ai::spread::RouteEnd::Advance),"intermediate hazard cannot veto a safe partial-route endpoint");
 env::hazard=false;env::endHazard=true;
 check(!ai::spread::Route(&bot,goal,path,cost,.5f,&failure,ai::spread::RouteEnd::Advance),"projected endpoint inside a hazard still blocks movement");
 env::endHazard=false;Unit idle;std::list<Unit*> units{&idle};

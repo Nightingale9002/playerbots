@@ -682,22 +682,11 @@ namespace partypos
         return false;
     }
 
-    // 路径 hazard 校验（给 MoveToPartySlotAction 用）
+    // 战术安全只检查实际落点；路径通行性由原生寻路/碰撞负责。
     inline bool PathSafeFromHazards(Player* bot, float x1, float y1, float z1,
                                     float x2, float y2, float z2)
     {
-        if (!SafeFromHazards(bot, x1, y1) || !SafeFromHazards(bot, x2, y2))
-            return false;
-        const int steps = 8;
-        for (int i = 1; i < steps; ++i)
-        {
-            float f = float(i) / float(steps);
-            float x = x1 + (x2 - x1) * f;
-            float y = y1 + (y2 - y1) * f;
-            if (!SafeFromHazards(bot, x, y))
-                return false;
-        }
-        return true;
+        return SafeFromHazards(bot, x2, y2);
     }
 
     inline std::list<Unit*> ScanHostiles(Player* leader, float radius)
@@ -1763,26 +1752,9 @@ namespace partypos
                 // A prefix or mmap projection can still restore casting range
                 // and LOS. Choose its actual endpoint, never the requested point.
                 if (!castable(end.x, end.y, end.z) || !safeSlot(end.x, end.y, end.z)) continue;
-                bool safe = true;
-                for (size_t i = 1; i < path.size() && safe; ++i)
-                {
-                    auto const& a = path[i - 1];
-                    auto const& b = path[i];
-                    if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z))
-                    { fail("route-hazard"); safe = false; break; }
-                    float const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-                    unsigned const samples = std::max(1u, unsigned(std::ceil(std::sqrt(dx*dx + dy*dy + dz*dz) * 2.0f)));
-                    for (unsigned n = 0; n <= samples; ++n)
-                    {
-                        float const t = float(n) / float(samples);
-                        float const sx = a.x + dx * t, sy = a.y + dy * t, sz = a.z + dz * t;
-                        if (!SafeFromIdleHostiles(member, sx, sy, hostiles))
-                        { fail("route-idle"); safe = false; break; }
-                        if (!TcMayMoveTo(member, sx, sy, sz))
-                        { fail("route-tracked-cone"); safe = false; break; }
-                    }
-                }
-                if (!safe) continue;
+                if (!SafeFromHazards(member, end.x, end.y)) { fail("endpoint-hazard"); continue; }
+                if (!SafeFromIdleHostiles(member, end.x, end.y, hostiles)) { fail("endpoint-idle"); continue; }
+                if (!TcMayMoveTo(member, end.x, end.y, end.z)) { fail("endpoint-tracked-cone"); continue; }
                 x = end.x; y = end.y; z = end.z;
                 if (failure) *failure = nullptr;
                 return true;
@@ -1813,22 +1785,10 @@ namespace partypos
         }
         else if (!ai::pullback::MoveAllowed(member, x, y, z, &path, ignoreIdleAdds)) return false;
         if (path.size() < 2) return false;
-        if (!playerDirected)
-            for (size_t i = 1; i < path.size(); ++i)
-            {
-                auto const& a = path[i - 1];
-                auto const& b = path[i];
-                if (!PathSafeFromHazards(member, a.x, a.y, a.z, b.x, b.y, b.z)) return false;
-                unsigned const samples = std::max(1u, unsigned(std::ceil(std::sqrt(
-                    (b.x-a.x)*(b.x-a.x) + (b.y-a.y)*(b.y-a.y) + (b.z-a.z)*(b.z-a.z)) * 2.0f)));
-                for (unsigned n = 0; n <= samples; ++n)
-                {
-                    float const t = float(n) / float(samples);
-                    float const sx = a.x + (b.x-a.x)*t, sy = a.y + (b.y-a.y)*t, sz = a.z + (b.z-a.z)*t;
-                    if ((!ignoreIdleAdds && !SafeFromIdleHostiles(member, sx, sy, hostiles))
-                        || !TcMayMoveTo(member, sx, sy, sz)) return false;
-                }
-            }
+        auto const& end = path.back();
+        if (!playerDirected && (!SafeFromHazards(member, end.x, end.y)
+            || (!ignoreIdleAdds && !SafeFromIdleHostiles(member, end.x, end.y, hostiles))
+            || !TcMayMoveTo(member, end.x, end.y, end.z))) return false;
         endpoint = path.back();
         return true;
     }
@@ -3291,8 +3251,8 @@ namespace partypos
             if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             auto const& points = path.getPath();
             if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.25f) return false;
-            for (auto const& p : points)
-                if (!SafeFromIdleHostiles(tank, p.x, p.y, hostiles) || !SafeFromHazards(tank, p.x, p.y)) return false;
+            auto const& end = points.back();
+            if (!SafeFromIdleHostiles(tank, end.x, end.y, hostiles) || !SafeFromHazards(tank, end.x, end.y)) return false;
             return true;
         };
         float z = cz;
@@ -3423,17 +3383,9 @@ namespace partypos
                     if (!path.calculate(x,y,z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return reject(5);
                     auto const& points = path.getPath();
                     if (points.size() < 2 || (points.back()-G3D::Vector3(x,y,z)).squaredLength() > 0.0625f) return reject(5);
-                    for (size_t i=1; i<points.size(); ++i)
-                    {
-                        if (!PathSafeFromHazards(member,points[i-1].x,points[i-1].y,points[i-1].z,
-                            points[i].x,points[i].y,points[i].z)) return false;
-                        uint32 const samples = std::max(1u,uint32(std::ceil((points[i]-points[i-1]).length()/0.5f)));
-                        for (uint32 j=0;j<=samples;++j)
-                        {
-                            auto const p = points[i-1]+(points[i]-points[i-1])*(float(j)/float(samples));
-                            if (!SafeFromIdleHostiles(leader,p.x,p.y,hostiles)) return false;
-                        }
-                    }
+                    auto const& end = points.back();
+                    if (!SafeFromHazards(member,end.x,end.y)
+                        || !SafeFromIdleHostiles(leader,end.x,end.y,hostiles)) return false;
                 }
                 return true;
             };

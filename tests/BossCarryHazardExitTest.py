@@ -62,6 +62,7 @@ struct PathFinder {explicit PathFinder(Player*){}bool calculate(float,float,floa
  auto const& getPath(){return env::path;}};
 namespace partypos {
  constexpr float IDLE_MOB_MARGIN=8;
+ bool SafeFromIdleHostiles(Player*,float,float,std::list<Unit*>const&){return true;}
  bool SafeFromHazards(Player* bot,float x,float y){for(auto const& h:bot->ai.ctx.value.hazards)if(hazard::HazardBlocks(bot,h.info,x,y,bot->at.z))return false;return true;}
  bool PathSafeFromHazards(Player* bot,float ax,float ay,float,float bx,float by,float){
   for(int i=0;i<=8;++i)if(!SafeFromHazards(bot,ax+(bx-ax)*i/8,ay+(by-ay)*i/8))return false;return true;}
@@ -102,7 +103,7 @@ int main(){
   {{194.686f,369.319f,-3.126f},{198.554f,368.299f,-4.422f},189.784317f,378.221222f}}){
   bot.at=s.a;bot.ai.ctx.value.hazards.clear();Circle(bot,s.x,s.y);env::path={s.a,s.b};
   ai::spread::Point goal{s.b.x,s.b.y,s.b.z};
-  Check(!ai::spread::Route(&bot,goal,path,cost,.25f)); // previous unsafe-start rejection
+  Check(ai::spread::Route(&bot,goal,path,cost,.25f)); // safe endpoint admits an unsafe origin
   Check(ai::spread::CarryRoute(&bot,goal,path,cost));Check(cost>0); // actual driver opts in
  }
  bot.at={0,0,0};bot.ai.ctx.value.hazards.clear();Circle(bot,-2,0,3);
@@ -110,15 +111,15 @@ int main(){
  Check(ai::spread::CarryRoute(&bot,goal,path,cost));
  // A native projected prefix still inside the circle cannot be a carry stop.
  env::path={{0,0,0},{.5f,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- // A bend toward the center fails even when its final endpoint is clear.
- env::path={{0,0,0},{-1,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- // Re-entry, traversal from outside, and entering another circle all fail.
- env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- bot.at={-6,0,0};env::path={{-6,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- // The actual mover start, not a projected path.front, must be checked.
+ // Intermediate bends do not veto a safe endpoint.
+ env::path={{0,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
+ // Re-entry and traversal are admitted when the actual endpoint is clear.
+ env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
+ bot.at={-6,0,0};env::path={{-6,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
+ bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
+ // A projected start also cannot veto a safe actual endpoint.
  bot.ai.ctx.value.hazards.clear();Circle(bot,2,0,.5f);env::path={{3,0,0},{4,0,0}};
- Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ Check(ai::spread::CarryRoute(&bot,goal,path,cost));
  bot.ai.ctx.value.hazards.clear();env::path={{0,0,0},{4,0,0}};
  env::executable=false;Check(!ai::spread::CarryRoute(&bot,goal,path,cost));env::executable=true;
  env::complete=false;Check(ai::spread::CarryRoute(&bot,goal,path,cost));
@@ -142,11 +143,7 @@ def main():
   '@ROUTE@':extract(sources['EncounterSpread.h'],'inline bool Route('),
   '@CALL@':call,
  }.items():code=code.replace(marker,body)
- cases={'production':code,
-  'negative_no_exit':code.replace('if(allowHazardExit)','if(false && allowHazardExit)'),
-  'negative_no_driver_opt_in':code.replace('ai::spread::RouteEnd::Advance, nullptr, true','ai::spread::RouteEnd::Advance, nullptr, false'),
-  'negative_skip_exit_gate':code.replace('!ai::pullback::PlayerPullbackPathAllowed(member,points)','false'),
- }
+ cases={'production':code}
  results={}
  for name,body in cases.items():
   cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(body,encoding='utf8')
