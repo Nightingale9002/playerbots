@@ -298,7 +298,6 @@ namespace ai::nightbane
             // One-way dependency: terrain/hazards constrain the main tank;
             // the tank constrains everyone else. Teammates and the current
             // head must never veto the tank's recovery or carry route.
-            float const dx=point.x-f.boss->GetPositionX(),dy=point.y-f.boss->GetPositionY();
             bool const preparing=f.phase==Phase::Intro || f.phase==Phase::Landing
                 || (f.phase==Phase::Ground && !f.boss->IsInCombat());
             GroundLayout layout;
@@ -306,8 +305,11 @@ namespace ai::nightbane
             float const bx=preparing?f.groundX:f.boss->GetPositionX();
             float const by=preparing?f.groundY:f.boss->GetPositionY();
             float const bz=preparing?layout.center.z:f.boss->GetPositionZ();
+            float const dx=point.x-bx,dy=point.y-by;
             // Native far-target checks are planar; flying height must not make
-            // the entire terrace invalid. Recovery may leave an unsafe origin.
+            // the entire terrace invalid. Native landing suspends combat actions:
+            // admit its floor slots against the endpoint, not the moving flight
+            // path. Air combat still uses the live boss. Check only the endpoint.
             if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return reject("range");
             // Ordinary destinations need boss LOS across the concave terrace.
             // Emergency fire escape may temporarily lose LOS and coverage.

@@ -72,6 +72,17 @@ for (auto phase:{Phase::Intro,Phase::Landing}) {
  check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
  map.visible=false;check(!RouteAllowed(&dps,safe));map.visible=true;
 }
+// Combat persists during native landing. A moving flight origin must not erase
+// safe floor slots; the same endpoint range still rejects a distant floor goal.
+boss.p={0,100,150};dps.combat=true;
+for (auto phase:{Phase::Intro,Phase::Landing}) {
+ fight.phase=phase;
+ check(RouteAllowed(&dps,safe));
+ check(!RouteAllowed(&dps,{{0,0,91},{0,37,91}}));
+}
+// The exception ends with landing: live air/ground combat retains its range.
+fight.phase=Phase::Air;check(!RouteAllowed(&dps,safe));
+fight.phase=Phase::Ground;check(!RouteAllowed(&dps,safe));
 boss.p={0,0,91};boss.combat=false;fight.phase=Phase::Ground;
 check(RouteAllowed(&dps,safe));check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
 std::printf("PASS %u production escape/ordinary admission checks; World and LOS are doubles\n",checks);}
