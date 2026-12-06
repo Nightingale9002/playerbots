@@ -1,8 +1,8 @@
 #pragma once
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/MaulgarOpening.h"
-#include "playerbot/MaulgarTargetPolicy.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/CreatureThreatRules.h"

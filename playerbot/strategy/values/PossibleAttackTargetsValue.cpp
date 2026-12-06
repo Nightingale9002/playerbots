@@ -10,7 +10,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/MaulgarTargetPolicy.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "PossibleAttackTargetsValue.h"
