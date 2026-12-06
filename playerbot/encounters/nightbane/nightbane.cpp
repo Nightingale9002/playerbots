@@ -306,6 +306,71 @@ namespace ai::nightbane
             return d>1.0f && std::fabs((dx*std::cos(f.boss->GetOrientation())
                 +dy*std::sin(f.boss->GetOrientation()))/d)<0.5f;
         }
+        bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out)
+        {
+            bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
+                && !PlayerbotAI::IsHeal(bot);
+            float const bx=f.phase==Phase::Ground?f.boss->GetPositionX():layout.center.x;
+            float const by=f.phase==Phase::Ground?f.boss->GetPositionY():layout.center.y;
+            float const radius=SeatRadius(bot,f),bearing=SeatBearing(bot,f,layout.head);
+            float const preferredX=layout.center.x+radius*std::cos(bearing);
+            float const preferredY=layout.center.y+radius*std::sin(bearing);
+            float const radial=std::hypot(bx-TerraceX,by-TerraceY);
+            float const angle0=std::atan2(by-TerraceY,bx-TerraceX),step=M_PI_F/60.0f;
+            struct Candidate {G3D::Vector3 point;float score;};
+            std::vector<Candidate> candidates;
+            // The sampled floor spans radii 14.8..51.1 around the terrace
+            // centre. This envelope is only a search bound: terrain, collision
+            // and the core navmesh still decide which grid points are usable.
+            // Intersect each polar ring with the local 36-yard work area.
+            for (float r=14.0f;r<=52.0f;r+=2.0f)
+            {
+                float const cosine=radial>0.01f?(r*r+radial*radial-LocalRadius*LocalRadius)/(2*r*radial):-1.0f;
+                if (cosine>1.0f) continue;
+                float const span=std::acos(std::max(-1.0f,std::min(1.0f,cosine)));
+                int const first=int(std::ceil((angle0-span)/step)),last=int(std::floor((angle0+span)/step));
+                for (int a=first;a<=last;++a)
+                {
+                    G3D::Vector3 p(TerraceX+r*std::cos(a*step),TerraceY+r*std::sin(a*step),layout.center.z);
+                    float const distance=std::hypot(p.x-bx,p.y-by);
+                    if (distance>LocalRadius || distance<(melee?3.0f:18.0f) || (melee && distance>11.0f)
+                        || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
+                    // The old flank is a preference, never a search boundary.
+                    float const score=4.0f*std::fabs(distance-radius)
+                        +0.05f*std::hypot(p.x-preferredX,p.y-preferredY)
+                        +0.02f*std::hypot(p.x-bot->GetPositionX(),p.y-bot->GetPositionY());
+                    candidates.push_back({p,score});
+                }
+            }
+            std::stable_sort(candidates.begin(),candidates.end(),
+                [](Candidate const& a,Candidate const& b){return a.score<b.score;});
+            unsigned terrain=0,hazard=0,admission=0,navigation=0;
+            for (auto candidate:candidates)
+            {
+                auto& p=candidate.point;
+                if (!partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
+                    || std::fabs(p.z-layout.center.z)>3.0f) {++terrain;continue;}
+                if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
+                if (!PointAllowed(bot,f,p)) {++admission;continue;}
+                if (!partypos::PathLooksWalkable(bot->GetMap(),layout.center.x,layout.center.y,layout.center.z,p.x,p.y,p.z))
+                    {++navigation;continue;}
+                out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
+                    melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
+                out.x=p.x;out.y=p.y;out.z=p.z;return true;
+            }
+            if (std::getenv("BOT_KARA_AUDIT"))
+            {
+                static thread_local std::map<uint32,uint32> at;
+                uint32 const now=WorldTimer::getMSTime();
+                if (!at[bot->GetGUIDLow()] || WorldTimer::getMSTimeDiff(at[bot->GetGUIDLow()],now)>=2000)
+                {
+                    at[bot->GetGUIDLow()]=now?now:1;
+                    sLog.outError("[NIGHTBANE-GRID] tick=%u guid=%u candidates=%u terrain=%u hazard=%u admission=%u navigation=%u",
+                        now,bot->GetGUIDLow(),unsigned(candidates.size()),terrain,hazard,admission,navigation);
+                }
+            }
+            return false;
+        }
         bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out)
         {
             if (!f.boss || FreeToCollect(bot,f)) return false;
@@ -326,6 +391,7 @@ namespace ai::nightbane
                 out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
                 out.x=point.x;out.y=point.y;out.z=point.z;return true;
             }
+            if (!air) return GroundGridSlot(bot,f,layout,out);
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
             float radius=SeatRadius(bot,f);
             if (air)
