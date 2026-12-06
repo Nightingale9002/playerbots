@@ -1,63 +1,40 @@
-#pragma once
-#include "playerbot/playerbot.h"
-#include "playerbot/PlayerbotAI.h"
-#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
-#include "playerbot/DelrissaControlPolicy.h"
-#include "Groups/Group.h"
-#include "Maps/Map.h"
-#include "Spells/Spell.h"
-#include "Spells/SpellMgr.h"
-#include <algorithm>
-#include <cstdlib>
-#include <map>
-#include <mutex>
-#include <tuple>
+// Migrated from playerbot/DelrissaTactics.h + DelrissaControlPolicy.h (file-architecture move only).
+#include "playerbot/encounters/delrissa/delrissa.h"
 
-namespace ai::delrissa
-{
-    constexpr uint32 MapId = 585, Boss = 24560, FakeDeath = 29266;
-    inline int Rank(uint32 entry)
-    {
+namespace ai::delrissa {
+
+int Rank(uint32 entry) {
         static uint32 const order[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
         for (unsigned i=0; i<9; ++i) if (order[i]==entry) return int(i);
         return -1;
     }
-    inline bool Member(Player* member, Player* bot)
-    {
+
+bool Member(Player* member, Player* bot) {
         return member && member->IsAlive() && member->IsInWorld() && !member->IsBeingTeleported()
             && member->IsInMap(bot) && member->GetGroup()==bot->GetGroup();
     }
-    inline Creature* Leader(Unit* actor)
-    {
+
+Creature* Leader(Unit* actor) {
         if (!actor || actor->GetTypeId()!=TYPEID_UNIT || actor->GetMapId()!=MapId || Rank(actor->GetEntry())<0)
             return nullptr;
         if (actor->GetEntry()==Boss) return static_cast<Creature*>(actor);
         Creature* boss=actor->GetMap()->GetCreature(actor->GetSpawnerGuid());
         return boss && boss->GetEntry()==Boss ? boss : nullptr;
     }
-    inline bool RandomThreat(Unit* actor)
-    {
+
+bool RandomThreat(Unit* actor) {
         Creature* boss=Leader(actor);
         return boss && boss->IsAlive() && actor->IsAlive() && actor->IsInCombat();
     }
-    inline bool Attackable(Creature* actor)
-    {
+
+bool Attackable(Creature* actor) {
         return actor && actor->IsInWorld() && actor->IsAlive() && !actor->HasAura(FakeDeath)
             && !actor->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_UNINTERACTIBLE|UNIT_FLAG_IMMUNE_TO_PLAYER)
             && !actor->HasAuraType(SPELL_AURA_SCHOOL_IMMUNITY)
             && !actor->HasAuraType(SPELL_AURA_DAMAGE_IMMUNITY);
     }
-    struct Task { ObjectGuid owner, target; uint32 spell=0; char const* name=""; };
-    struct Plan
-    {
-        ObjectGuid boss, focus;
-        std::vector<ObjectGuid> actors;
-        std::vector<Task> controls;
-        bool active=false;
-    };
-    struct Slot { Player* owner; uint32 spell; char const* name; int quality; };
-    inline uint32 Known(Player* player, char const* name)
-    {
+
+uint32 Known(Player* player, char const* name) {
         PlayerbotAI* ai=player->GetPlayerbotAI();
         if (!ai) return 0;
         uint32 id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
@@ -65,8 +42,8 @@ namespace ai::delrissa
             if(player->HasSpell(next)) id=next;
         return id && player->HasSpell(id) ? id : 0;
     }
-    inline bool ControlEffect(SpellEntry const* spell, uint32 index)
-    {
+
+bool ControlEffect(SpellEntry const* spell, uint32 index) {
         if (spell->Effect[index]!=SPELL_EFFECT_APPLY_AURA) return false;
         switch(spell->EffectApplyAuraName[index])
         {
@@ -76,8 +53,8 @@ namespace ai::delrissa
             default: return false;
         }
     }
-    inline bool Eligible(Slot const& slot, Creature* actor)
-    {
+
+bool Eligible(Slot const& slot, Creature* actor) {
         auto const ignore=PossibleAttackTargetsValue::IgnoreModeOf(actor);
         if(!targetpolicy::Allows(ignore,PlayerbotAI::IsTank(slot.owner))
             && !(PossibleAttackTargetsValue::ProtectStar(actor,slot.owner) && !targetpolicy::IgnoresAll(ignore))) return false;
@@ -95,8 +72,8 @@ namespace ai::delrissa
             || slot.owner->GetSpellCooldownLeftMs(*spell)>0) return false;
         return !actor->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE);
     }
-    inline Plan Build(Player* bot, Plan const& previous)
-    {
+
+Plan Build(Player* bot, Plan const& previous) {
         Plan plan;
         std::vector<Creature*> actors;
         auto& store=bot->GetMap()->GetObjectsStore();
@@ -200,8 +177,8 @@ namespace ai::delrissa
             }
         return plan;
     }
-    inline Plan Current(Player* bot)
-    {
+
+Plan Current(Player* bot) {
         if(!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId()!=MapId || !bot->GetGroup()) return {};
         struct State { uint32 at=0, logged=0; Plan plan; };
         static std::mutex mutex;
@@ -235,22 +212,22 @@ namespace ai::delrissa
         }
         return state.plan;
     }
-    inline bool Reserved(Player* bot,Unit* target)
-    {
+
+bool Reserved(Player* bot, Unit* target) {
         if(!target || !Leader(target)) return false;
         Plan const plan=Current(bot);
         for(Task const& task:plan.controls) if(task.target==target->GetObjectGuid()) return true;
         return false;
     }
-    inline bool ReleasedFocus(Player* bot,Unit* target)
-    {
+
+bool ReleasedFocus(Player* bot, Unit* target) {
         Creature* boss=Leader(target);
         if(!boss || !boss->HasAura(FakeDeath) || target==boss) return false;
         Plan const plan=Current(bot);
         return plan.active && plan.focus==target->GetObjectGuid();
     }
-    inline bool AllowsDamage(Player* bot,Unit* target)
-    {
+
+bool AllowsDamage(Player* bot, Unit* target) {
         if(!target || !Leader(target)) return true;
         Plan const plan=Current(bot);
         if(!plan.active) return true;
@@ -259,11 +236,38 @@ namespace ai::delrissa
         if(target->GetObjectGuid()!=plan.focus && target->IsCrowdControlled()) return false;
         return PlayerbotAI::IsTank(bot) || target->GetObjectGuid()==plan.focus;
     }
-    inline bool AssignedControl(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target)
-    {
+
+bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target) {
         if(caster!=bot || !spell || !target || !Leader(target)) return false;
         for(Task const& task:Current(bot).controls)
             if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id) return true;
         return false;
     }
-}
+
+std::array<int, 4> MatchControls(std::array<std::vector<ControlEdge>, 4> const& edges, unsigned slots) {
+        std::array<int, 4> best{{-1,-1,-1,-1}}, current = best;
+        std::vector<bool> used(slots, false);
+        int bestCount = -1, bestQuality = -1;
+        std::function<void(unsigned,int,int)> visit = [&](unsigned target, int count, int quality)
+        {
+            if (target == 4)
+            {
+                if (count > bestCount || (count == bestCount && quality > bestQuality))
+                { best = current; bestCount = count; bestQuality = quality; }
+                return;
+            }
+            for (auto const& edge : edges[target])
+                if (edge.slot < slots && !used[edge.slot])
+                {
+                    used[edge.slot] = true; current[target] = int(edge.slot);
+                    visit(target + 1, count + 1, quality + edge.quality);
+                    used[edge.slot] = false;
+                }
+            current[target] = -1;
+            visit(target + 1, count, quality);
+        };
+        visit(0, 0, 0);
+        return best;
+    }
+
+} // ai::delrissa

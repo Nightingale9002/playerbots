@@ -5,7 +5,7 @@
 #include "Groups/Group.h"
 #include "Maps/Map.h"
 #include "playerbot/EncounterSpreadPolicy.h"
-#include "playerbot/DelrissaTactics.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "Spells/Spell.h"

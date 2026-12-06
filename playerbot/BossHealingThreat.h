@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Spells/SpellMgr.h"
-#include "playerbot/DelrissaTactics.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include <cstdlib>

@@ -1,5 +1,5 @@
 #pragma once
-#include "playerbot/DelrissaTactics.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/PartyControl.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
