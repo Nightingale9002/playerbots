@@ -15,6 +15,7 @@
 #include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
+#include "playerbot/AiFactory.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/FleeTargetPolicy.h"
@@ -273,6 +274,8 @@ namespace
         uint32 guid = 0;
         State state = State::Idle;
         Spec spec = Spec::Unknown;
+        Spec tabSpec = Spec::Unknown;      // 天赋页算出的专精（SpecFromTalentTabs 缓存，60 秒）
+        time_t tabSpecAt = 0;
         time_t specCheckedAt = 0;
         ObjectGuid vexWandTarget;
         uint32 vexWandStarted = 0, vexWandRested = 0;
@@ -4577,6 +4580,44 @@ namespace
         return Spec::Unknown;
     }
 
+    // [2026-12-06] 专精判定的**兜底判据**：按"天赋点最多的那一页"定，不再按职业写死默认。
+    //   实测证据：Aaraik（guid 11779，70 法师）逐条核对 DBC 后是 **0 火 / 21 奥 / 25 冰**，
+    //   但策略与标志技能都没解析出来时，旧代码走"法师默认 Fire" ⇒ 整场按火法循环打：
+    //   只放火球、从不补灼烧（它根本没学强化灼烧），线上日志就是
+    //   `灼烧轴关闭：Improved Scorch=0 … ⇒ 改纯火球填充`。
+    //   页序与 `AiFactory::GetPlayerSpecTab()` 的映射一致（同一条"天赋页→专精"口径，不另立新说）。
+    Spec SpecFromTalentTabs(Player* bot)
+    {
+        if (!bot || bot->GetLevel() < 10)
+            return Spec::Unknown;
+        std::map<uint32, int32> const tabs = AiFactory::GetPlayerSpecTabs(bot);
+        int tab = -1, max = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (tab < 0 || max < tabs.at(uint32(i)))
+            {
+                tab = i;
+                max = tabs.at(uint32(i));
+            }
+        }
+        if (tab < 0 || max <= 0)
+            return Spec::Unknown;
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE:    return tab == 0 ? Spec::Arcane : (tab == 1 ? Spec::Fire : Spec::Frost);
+            case CLASS_WARRIOR: return tab == 2 ? Spec::Protection : (tab == 0 ? Spec::Arms : Spec::Fury);
+            case CLASS_ROGUE:   return tab == 0 ? Spec::Assassination : (tab == 2 ? Spec::Subtlety : Spec::Combat);
+            case CLASS_HUNTER:  return tab == 0 ? Spec::BeastMastery : (tab == 2 ? Spec::Survival : Spec::Marksmanship);
+            case CLASS_WARLOCK: return tab == 0 ? Spec::Affliction : (tab == 1 ? Spec::Demonology : Spec::Destruction);
+            case CLASS_SHAMAN:  return tab == 0 ? Spec::Elemental : (tab == 2 ? Spec::Restoration : Spec::Enhancement);
+            case CLASS_DRUID:   return tab == 1 ? Spec::Feral : (tab == 2 ? Spec::Restoration : Spec::Balance);
+            case CLASS_PALADIN: return tab == 1 ? Spec::Protection : (tab == 0 ? Spec::Holy : Spec::Retribution);
+            case CLASS_PRIEST:  return tab == 0 ? Spec::Discipline : (tab == 1 ? Spec::Holy : Spec::Shadow);
+            default: break;
+        }
+        return Spec::Unknown;
+    }
+
     // Fixed Super Mana Potion; share native admission/item-cheat execution with reactions.
     // Bypass isUseful's combat trigger so the existing dummy/FSM entry remains usable.
     bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride, int32 deficitOverride)
@@ -6482,11 +6523,41 @@ namespace ai
                 }
             }
             if (enabled == 1)
+            {
+                // [2026-12-06] 法师三系都是 DPS：策略锁定的专精与**实际天赋点所在页**冲突时按天赋页跑。
+                //   线上证据：Aaraik（guid 11779，70 法师）引擎策略是 fire，但逐条核对 DBC 的天赋是
+                //   **0 火 / 21 奥 / 25 冰** ⇒ 火法循环整场只放火球、从不补灼烧
+                //   （日志 `灼烧轴关闭：Improved Scorch=0 … 改纯火球填充`）。
+                //   只对法师放开这条覆盖：其它职业的"强制单专精策略"（假人/副本点名）仍按策略走。
+                if (bot->getClass() == CLASS_MAGE)
+                {
+                    BotMem* mem = Mem(bot->GetGUIDLow());
+                    time_t const nowT = time(nullptr);
+                    if (!mem->tabSpecAt || nowT - mem->tabSpecAt >= 60)
+                    {
+                        mem->tabSpecAt = nowT;
+                        mem->tabSpec = SpecFromTalentTabs(bot);
+                    }
+                    if (mem->tabSpec != Spec::Unknown && mem->tabSpec != onlyEnabled)
+                    {
+                        if (mem->flags.insert("spec-tab-override").second)
+                            sLog.outError("[DPSFSM-SPEC] %s 策略专精=%s 与天赋页=%s 冲突 ⇒ 按天赋页跑（法师三系均 DPS）",
+                                bot->GetName(), ai::dpsfsm::SpecName(onlyEnabled),
+                                ai::dpsfsm::SpecName(mem->tabSpec));
+                        return mem->tabSpec;
+                    }
+                }
                 return onlyEnabled;
+            }
 
             Spec const byTalent = DetectSpecByTalents(ai, Mem(bot->GetGUIDLow()));
             if (byTalent != Spec::Unknown)
                 return byTalent;
+
+            // [2026-12-06] 天赋页兜底（见 `SpecFromTalentTabs()`）：策略与标志技能都判不出时，
+            //   按**实际天赋点所在页**给专精；旧的"按职业写死默认"会把 0 火的奥/冰法师当火法跑。
+            if (Spec const byTab = SpecFromTalentTabs(bot); byTab != Spec::Unknown)
+                return byTab;
 
             if (enabled > 1)
                 return onlyEnabled;
