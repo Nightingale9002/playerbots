@@ -14,7 +14,8 @@ time_t clockNow=100;
 time_t PullTime(time_t*){return clockNow;}
 #define time PullTime
 struct Unit {
-    bool alive=true,world=true,sameMap=true,evade=false;
+    bool alive=true,world=true,sameMap=true,evade=false,combat=false;
+    bool IsInCombat()const{return combat;}
     ObjectGuid guid{2};bool IsAlive()const{return alive;}bool IsInWorld()const{return world;}
     bool IsInMap(Unit*)const{return sameMap;}ObjectGuid GetObjectGuid()const{return guid;}
     int GetTypeId()const{return TYPEID_UNIT;}
@@ -137,6 +138,19 @@ struct Fixture {
     bool tick(){return ai::dpsfsm::TickPull(&ai);}
 };
 int main(){
+    {Fixture f;ai::gruul::FinishOpening(&f.ai,&f.target);
+         check(!f.pull.ends,"Gruul preparation retains the pending native opener");
+         f.target.combat=true;f.pull.playerPullback=true;f.pull.saved=true;
+         f.bot.motion.owner=MovementOwner::Mechanic;
+         ai::gruul::FinishOpening(&f.ai,&f.target);
+         check(f.pull.ends==1&&!f.pull.target&&!f.pull.pendingToStart,"combat handoff retires pending pull and rally target immediately");
+         check(!f.ai.context.positions.count("pull")&&f.bot.pet.creatureAI.reaction==REACT_DEFENSIVE,
+               "combat handoff executes the public pull cleanup and restores pet state");
+         check(f.bot.motion.owner==MovementOwner::Mechanic,"combat handoff preserves encounter movement owner");
+         ai::gruul::FinishOpening(&f.ai,&f.target);
+         check(f.pull.ends==1,"combat handoff is idempotent");}
+    {Fixture f;Unit other;other.combat=true;ai::gruul::FinishOpening(&f.ai,&other);
+         check(!f.pull.ends,"encounter handoff preserves a pull for another target");}
     {Fixture f;f.ai.pull=nullptr;check(!f.tick(),"no strategy continues FSM");}
     {Fixture f;f.pull.pendingToStart=f.pull.started=false;check(!f.tick(),"idle strategy continues FSM");}
     {Fixture f;f.bot.alive=false;check(!f.tick()&&!f.ai.pulls,"dead bot does not pump");}

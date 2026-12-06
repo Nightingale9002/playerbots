@@ -10,6 +10,7 @@ namespace ai::encountergroup
     {
         spread::GroupMember member;
         bool human=false;
+        bool mainTank=false; // native raid assignment, independent of subgroup order
         unsigned subgroup=0,abilities=0;
         std::array<int,3> talents{};
         std::string specialization;
@@ -19,7 +20,7 @@ namespace ai::encountergroup
             // Stances and forms can change after ready check without changing the
             // agreed duty. Respecialization, membership and subgroup edits cannot.
             return member.guid==other.member.guid && member.classId==other.member.classId
-                && human==other.human && subgroup==other.subgroup && talents==other.talents
+                && human==other.human && mainTank==other.mainTank && subgroup==other.subgroup && talents==other.talents
                 && abilities==other.abilities && (human || specialization==other.specialization);
         }
     };
@@ -34,6 +35,7 @@ namespace ai::encountergroup
         Plan plan;
         std::map<unsigned,unsigned> misdirection; // hunter -> physical tank
         std::array<unsigned,3> gruulTanks{}; // main, Hurtful Strike, reserve
+        unsigned manualMainTank=0;
         std::map<unsigned,unsigned> gruulHealers; // healer -> primary patient; zero = raid
         // Gruul formation is a combat layout agreed at ready-check time.  Each
         // combat party gets one 72-degree sector, while the three tanks keep
@@ -58,7 +60,9 @@ namespace ai::encountergroup
             return a.human!=b.human?!a.human:a.member.guid<b.member.guid;
         });
         std::stable_sort(roster.begin(),roster.end(),[](auto const& a,auto const& b) {
-            return a.member.tank>b.member.tank;
+            if(a.member.tank!=b.member.tank)return a.member.tank>b.member.tank;
+            return a.member.tank && !a.member.healer && a.mainTank
+                && !(b.member.tank && !b.member.healer && b.mainTank);
         });
         std::vector<spread::GroupMember> members;
         spread::GroupAssignment assignment;
@@ -111,6 +115,11 @@ namespace ai::encountergroup
         for(unsigned slot=0;slot<3;++slot)
         {
             ReadyMember const* selected=nullptr;
+            if(slot==0)
+                for(auto const& m:roster)if(m.mainTank && m.member.tank && !m.member.healer
+                    && (m.member.classId==1 || m.member.classId==2 || m.member.classId==11))
+                {selected=&m;out.manualMainTank=m.member.guid;break;}
+            if(!selected)
             for(auto const& m:roster)if(m.member.tank && !m.member.healer
                 && (m.member.classId==1 || m.member.classId==2 || m.member.classId==11) && !used.count(m.member.guid))
             {
@@ -236,10 +245,11 @@ namespace ai::encountergroup
                 {used.insert(m.member.guid);assignment.membersPerGroup[group].push_back(m.member.guid);return &m;}
             return nullptr;
         };
+        auto tank=[](auto const& m){return m.member.tank && !m.member.healer;};
+        auto const* mainTank=take(main,[&](auto const& m){return m.mainTank && tank(m);});
         auto const* bear=take(raid,[](auto const& m){return m.member.tank && m.member.classId==11;});
         if(!bear)return fail("缺少负责盲眼的熊坦。");
-        auto tank=[](auto const& m){return m.member.tank && !m.member.healer;};
-        if(!take(main,tank) || !take(raid,tank))return fail("缺少莫加尔或奥尔姆的坦克。");
+        if((!mainTank && !take(main,tank)) || !take(raid,tank))return fail("缺少莫加尔或奥尔姆的坦克。");
         auto const* mageTank=take(mage,[](auto const& m){return !m.member.healer && !m.member.tank
             && m.member.classId==8 && (m.abilities&ReadySpellsteal);});
         if(!mageTank)return fail("缺少会法术偷取的法师坦。");

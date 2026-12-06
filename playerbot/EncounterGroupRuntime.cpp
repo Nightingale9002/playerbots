@@ -74,6 +74,7 @@ namespace ai::encountergroup
             ReadyMember out;
             out.human=Human(player);
             out.member=DescribeGroupMember(player);
+            out.mainTank=player->GetGroup()->GetMainTankGuid()==player->GetObjectGuid();
             out.subgroup=player->GetGroup()->GetMemberGroup(player->GetObjectGuid());
             auto const tabs=AiFactory::GetPlayerSpecTabs(player);
             for(unsigned i=0;i<3;++i)out.talents[i]=tabs.at(i);

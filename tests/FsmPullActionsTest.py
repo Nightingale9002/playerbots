@@ -30,6 +30,10 @@ def main():
                    extract(actions, 'bool PullStartAction::Execute('),
                    extract(actions, 'bool PullEndAction::Execute('),
                    extract(pump, 'bool ai::dpsfsm::TickPull(')]
+    gruul = (root / 'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
+    definitions.append('namespace ai::gruul {\n' + extract(gruul, 'void FinishOpening(') + '\n}')
+    tick = extract(gruul, 'bool Tick(PlayerbotAI* ai)')
+    assert tick.index('if(!boss->IsInCombat())return false;') < tick.index('FinishOpening(ai,boss);') < tick.index('RefreshTankRoles(bot,*s);')
     # The raid-opening countdown is an external clock; this fixture covers the pull pump.
     definitions = [d.replace('RaidOpeningCountdownHeld(bot, countdown->GetTarget())', 'false')
                    for d in definitions]

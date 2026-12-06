@@ -84,7 +84,7 @@ using Key=std::pair<unsigned,unsigned>;
 struct State {
     bool invalid=false,scatter=false,started=true,initialPositioned=false;ObjectGuid boss;Point center;
     unsigned mainTank=0,offTank=0;
-    struct {std::array<unsigned,3> gruulTanks{};std::map<unsigned,unsigned> gruulHealers;
+    struct {std::array<unsigned,3> gruulTanks{};unsigned manualMainTank=0;std::map<unsigned,unsigned> gruulHealers;
         struct {std::map<unsigned,int> membership;std::set<unsigned> healers;}plan;}duties;
 };
 struct Member {struct {bool valid=true;}goal;uint32 carryAt=0,carryLogAt=0,recenterLogAt=0;};
@@ -131,6 +131,15 @@ struct World {
     auto& State(){return ai::gruul::states[{6,1}];}
 };
 int main(){try{
+    {
+        World manual;manual.State().duties.manualMainTank=1;manual.boss.victim=manual.Off();
+        Check(ai::gruul::Main(manual.Main(),manual.State())==manual.Main(),"manual MT survives temporary off-tank aggro");
+        Check(manual.Attack(manual.Main()),"manual MT can acquire without waiting for off-tank threat");
+        manual.Main()->alive=false;
+        Check(ai::gruul::Main(manual.Off(),manual.State())==manual.Off(),"dead manual MT releases duty to live holder");
+        manual.Main()->alive=true;manual.Main()->world=false;
+        Check(ai::gruul::Main(manual.Off(),manual.State())==manual.Off(),"absent manual MT releases duty");
+    }
     World w;w.Threat(0,0);
     Check(w.Attack(w.Main()),"main can acquire without initial threat");
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank automatic attack waits for main lead");

@@ -48,6 +48,7 @@ def main():
     assert damage_gate in generated
     candidates={
         'production':generated,
+        'negative_ignore_manual_mt':generated.replace('if(Player* tank=Resolve(scope,state.duties.manualMainTank);tank && tank->IsAlive())return tank;', ''),
         'negative_auto_attack_bypass':generated.replace('if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;', ''),
         'negative_md_exemption':generated.replace('if(actor==main && main)return true;', 'if(actor!=bot || (actor==main && main))return true;'),
         'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),

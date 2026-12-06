@@ -122,11 +122,12 @@ struct GroupReference
 struct Group
 {
     struct Slot {ObjectGuid guid;};
-    unsigned id=1,leader=0,assistant=0,confirms=0,offline=0;
+    unsigned id=1,leader=0,assistant=0,mainTank=0,confirms=0,offline=0;
     std::vector<Slot> slots;
     std::vector<GroupReference> refs;
     std::vector<std::string> messages;
     unsigned GetId()const{return id;}
+    ObjectGuid GetMainTankGuid()const{return ObjectGuid(mainTank);}
     bool IsRaidGroup()const{return true;}
     bool IsLeader(ObjectGuid guid)const{return guid.value==leader;}
     bool IsAssistant(ObjectGuid guid)const{return guid.value==assistant;}
@@ -242,6 +243,8 @@ namespace ai::gruul
     void Bind(Player*,Unit*,ai::encountergroup::ReadyDuties const&,
         std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t);
 }
+struct {bool simMode=false;} sPlayerbotAIConfig;
+namespace ai::nightbane {bool FormationReady(Player*){return true;}}
 namespace ai::encountergroup
 {
     using Key=std::tuple<uint32,uint32,uint32>;
@@ -580,6 +583,33 @@ int main()
             auto plan=BuildGruulReadyDuties(roster);Need(plan.plan.valid,"cat/ranged substitutions accepted");
             for(auto& m:roster)m.member.tank=false;
             Need(!BuildGruulReadyDuties(roster).plan.valid,"missing both tanks rejected");});
+        Run("manual MT wins raid duties for bots and humans",[]{for(bool human:{false,true}){
+            World w(true);w.group.mainTank=10;auto* mt=w.players[9].get();
+            mt->roles=BOT_ROLE_TANK;mt->ai->human=human;
+            // The requester remains a human leader; the assigned MT can be a bot.
+            w.group.leader=1;w.players[0]->ai->human=true;w.players[0]->selected=w.Boss()->GetObjectGuid();
+            OnReadyCheck(w.players[0].get());Plan plan;
+            Need(ReadyPlan(w.players[0].get(),plan)&&plan.owners.at(15550)==10,"native MT precedes default tank order");
+            w.group.mainTank=1;WorldTimer::now+=300;
+            Need(!ReadyPlan(w.players[0].get(),plan),"changing MT before pull expires old duties");
+        }});
+        Run("manual MT wins Gruul class preference and owns support",[]{for(bool human:{false,true}){
+            auto roster=Roster();for(auto& m:roster){if(GruulInnerRole(m)&&!m.member.tank)m.member.classId=8;
+                if(m.member.guid==12){m.mainTank=true;m.human=human;}}
+            auto d=BuildGruulReadyDuties(roster);
+            Need(d.plan.valid&&d.gruulTanks[0]==12&&d.manualMainTank==12,"manual paladin precedes automatic bear");
+            Need(d.plan.owners.at(19044)==12&&d.gruulInnerSlots[2]==12,"published owner and carry seat follow MT");
+            unsigned healers=0;for(auto const& h:d.gruulHealers)healers+=h.second==12;
+            Need(healers==2,"two dedicated healers follow assigned MT");
+            for(auto& m:roster)if(m.mainTank){m.mainTank=false;m.member.tank=false;}
+            for(auto& m:roster)if(m.member.guid==4)m.mainTank=true;
+            d=BuildGruulReadyDuties(roster);
+            Need(d.plan.valid&&!d.manualMainTank&&d.gruulTanks[0]!=4,"non-tank raid mark cannot create a tank duty");
+        }});
+        Run("manual MT reserved before council helper tanks",[]{auto roster=Roster();
+            for(auto& m:roster)if(m.member.guid==12){m.mainTank=true;m.human=true;}
+            auto d=BuildReadyDuties(MaulgarSpecs(),roster);
+            Need(d.plan.valid&&d.plan.owners.at(18831)==12,"council main respects native MT before helper allocation");});
         Run("25 Gruul rejects a sixth melee slot",[]{auto roster=Roster();
             for(auto& m:roster)if(!m.member.tank&&!m.member.healer)m.member.classId=1;
             auto d=BuildGruulReadyDuties(roster);Need(!d.plan.valid && !d.error.empty(),"five-slot capacity enforced before pull");});

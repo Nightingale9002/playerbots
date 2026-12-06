@@ -10,6 +10,7 @@
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/ServerFacade.h"
 #include "Combat/HostileRefManager.h"
 #include "Combat/ThreatManager.h"
@@ -160,8 +161,10 @@ namespace ai::gruul
         }
         Player* Main(Player* scope,State const& state)
         {
-            // Ready check fixes the tank pool. Native aggro decides who carries
-            // the Boss; never wait for a different advertised tank to take over.
+            // An explicit raid MT keeps the agreed duty across temporary aggro
+            // changes. A dead/absent MT releases it to the existing live tank pool.
+            if(Player* tank=Resolve(scope,state.duties.manualMainTank);tank && tank->IsAlive())return tank;
+            // Without an explicit MT, preserve the native holder preference.
             if(Creature* boss=scope->GetMap()->GetCreature(state.boss);boss && boss->IsAlive())
                 if(Unit* victim=boss->GetVictim();victim && victim->IsAlive())
                     for(unsigned guid:state.duties.gruulTanks)
@@ -175,6 +178,16 @@ namespace ai::gruul
             for(unsigned slot:{0u,1u,2u})
                 if(Player* p=Resolve(scope,state.duties.gruulTanks[slot]);p && p!=main && p->IsAlive())return p;
             return nullptr;
+        }
+        void FinishOpening(PlayerbotAI* ai,Unit* boss)
+        {
+            PullStrategy* pull=PullStrategy::Get(ai);
+            if(!boss || !boss->IsInCombat() || !pull || pull->GetTarget()!=boss)return;
+            // The bound encounter now owns the carry destination. Retire the
+            // ranged opener's return through its public cleanup path so its old
+            // rally point cannot hold every DPS until the 30-second timeout.
+            PullEndAction finish(ai);Event event("Gruul combat positioning");
+            finish.Execute(event);
         }
         void AssignNormalSectors(Player* scope,State& s)
         {
@@ -1566,6 +1579,7 @@ namespace ai::gruul
         // Ready check freezes combat duties, not pre-pull positions. Leave the
         // native tank pull and out-of-combat preparation free to run.
         if(!boss->IsInCombat())return false;
+        FinishOpening(ai,boss);
         RefreshTankRoles(bot,*s);
         if(boss->IsInCombat() && !s->started)
         {s->started=true;s->combatAt=WorldTimer::getMSTime();}
