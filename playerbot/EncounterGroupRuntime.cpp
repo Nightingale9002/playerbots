@@ -6,7 +6,7 @@
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/GruulStrategy.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/PlayerbotAI.h"

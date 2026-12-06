@@ -2,8 +2,8 @@
 #pragma once
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
-#include "playerbot/JanalaiTactics.h"
-#include "playerbot/JanalaiSlows.h"
+#include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/MalacrassTactics.h"
@@ -63,7 +63,8 @@
 namespace ai
 {
     // 复用既有 JumpAction 的跳跃参数做遭遇脱困（实现在 MovementActions.cpp）。
-    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward = false);
+    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward = false,
+        std::function<bool(Movement::PointsArray const&)> const& admits = {});
 
     namespace encounterposition
     {
@@ -404,13 +405,20 @@ namespace ai
 
         // 被击飞/卡墙导致无路径时的公共脱困：优先朝 boss 方向跳跃，落点必须
         // 可站立、无危险、可见；跳跃不可行才退回朝 boss 方向的短距步进。
-        inline bool UnstuckStep(Player* bot, ai::spread::Point const& goal, Unit* toward = nullptr)
+        inline bool UnstuckStep(Player* bot, ai::spread::Point const& goal, Unit* toward = nullptr,
+            std::function<bool(Movement::PointsArray const&)> const& pathAdmit = nullptr)
         {
             if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
                 return false;
+            auto const hazards = botmove::RouteHazards(bot);
+            auto admit = [&](Movement::PointsArray const& path)
+            {
+                return botmove::HazardPathSafe(bot, hazards, path, false)
+                    && (!pathAdmit || pathAdmit(path));
+            };
             Unit* target = toward ? toward : bot->GetVictim();
             // 复用已有跳跃实现：朝 boss/victim 方向跳一次（落点/高度由 JumpAction 既有参数计算）。
-            if (target && TryStuckJump(bot, target, 4.0f))
+            if (target && TryStuckJump(bot, target, 4.0f, false, admit))
                 return true;
             // 跳跃不可用：朝目标方向的短距 MovePoint 兜底，至少先离开墙边。
             Map* map = bot->GetMap();
@@ -444,8 +452,14 @@ namespace ai
                         continue;
                     if (!motion.CanChangeMovement())
                         return false;
-                    motion.MovePoint(bot->GetMapId(), x, y, z, FORCED_MOVEMENT_NONE, true);
-                    return true;
+                    std::vector<ai::pullback::Point> checked;
+                    if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2)
+                        continue;
+                    Movement::PointsArray path;
+                    for (auto const& p : checked) path.emplace_back(p.x, p.y, p.z);
+                    botmove::PathOptions options;
+                    options.admits = admit;
+                    if (botmove::MoveAlongPath(bot, path, options)) return true;
                 }
             return false;
         }
@@ -511,7 +525,7 @@ namespace ai
             else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
             {
                 // 击飞落点卡墙/无路径：先做短距脱困步，不要原地不动。
-                if (bot->movespline->Finalized() && UnstuckStep(bot, goal, toward))
+                if (bot->movespline->Finalized() && UnstuckStep(bot, goal, toward, pathAdmit))
                 {
                     if (failure) *failure = "unstuck-step";
                     return true;

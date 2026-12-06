@@ -11,7 +11,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/AuraHazardRules.h"
 #include "playerbot/CastAvoidance.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include <sstream>
 #include <limits>
 #include "Groups/Group.h"

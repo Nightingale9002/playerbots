@@ -27,7 +27,7 @@
 #include "Server/DBCStores.h"
 #include "Globals/ObjectAccessor.h"
 #include "playerbot/SpellTargetAdmission.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include <map>
 #include <cmath>
 #include <limits>

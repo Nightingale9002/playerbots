@@ -3,7 +3,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
 #include "Entities/DynamicObject.h"

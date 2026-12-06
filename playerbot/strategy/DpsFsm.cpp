@@ -39,7 +39,7 @@
 #include "playerbot/strategy/values/AoeValues.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/JanalaiBombGrid.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/FearTotemTiming.h"

@@ -11,7 +11,7 @@
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"

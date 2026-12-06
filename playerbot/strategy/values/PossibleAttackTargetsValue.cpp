@@ -3,7 +3,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/MalacrassTactics.h"
 #include "playerbot/KargathArena.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/VexallusTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"

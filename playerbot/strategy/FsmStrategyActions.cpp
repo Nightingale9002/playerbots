@@ -7,7 +7,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterAddRange.h"
-#include "playerbot/JanalaiTactics.h"
+#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/GenericSpellActions.h"
