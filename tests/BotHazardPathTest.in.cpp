@@ -68,7 +68,7 @@ struct Player : Unit {
  bool hasUnitState(unsigned bits)const{return (state&bits)!=0;}void InterruptNonMeleeSpells(bool){}
 };
 namespace hazard {
-enum class HazardKind {GroundAoe,CastAoe,FrontCone,SelfAuraAoe};
+enum class HazardKind {GroundAoe,CastAoe,FrontCone,SelfAuraAoe,ScriptPoint,IdleMobCircle,PlayerAura,EnemyBuffGround};
 struct Hazard {float x=0,y=0,z=0,radius=0;bool dodge=true;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;ObjectGuid source;unsigned expiresAt=0;};
 unsigned geometryChecks=0;
 bool Dodges(Player*,Hazard const& h){return h.dodge;}
@@ -171,10 +171,10 @@ int main(){
  Check(RouteAroundHazards(&bot,{},path),"clear route");Check(bot.map.paths==0,"no native query for accepted path");
  obstacles={{0,0,0,3}};
  Check(RouteAroundHazards(&bot,obstacles,path),"obstacle participates in route selection");
- Check(path.size()==2&&HazardPathSafe(&bot,obstacles,path,false),"crossing a hazard retains the native route to a safe endpoint");
+ Check(path.size()>2&&HazardPathSafe(&bot,obstacles,path,false),"continuous hazard uses safe native detour");
  Check((path.back()-Point(10,0,0)).length()<.01f,"native destination retained");
  Check(!HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0}},false),"unsafe endpoint rejected");
- Check(HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0},{10,0,0}},false),"unsafe intermediate vertex accepted");
+ Check(!HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0},{10,0,0}},false),"continuous hazard blocks unsafe intermediate vertex");
  unsigned count=bot.map.paths;
  path={{0,0,0},{10,0,0}};
  Check(RouteAroundHazards(&bot,obstacles,path),"unsafe origin can return directly to a safe goal");Check(bot.map.paths==count,"unsafe origin never starts goal navigation");
@@ -220,7 +220,7 @@ int main(){
  count=bot.map.paths;spline=bot.spline.id;
  obstacles.push_back({38,0,0,1});
  Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"new obstacle replans remaining route");
- Check(bot.map.paths==count&&bot.spline.id==spline&&HazardPathSafe(&bot,obstacles,bot.spline.path,false),"new intermediate hazard preserves the accepted spline");
+ Check(bot.map.paths>count&&bot.spline.id!=spline&&HazardPathSafe(&bot,obstacles,bot.spline.path,false),"new continuous hazard replans accepted spline");
  count=bot.map.paths;spline=bot.spline.id;
  for(unsigned i=0;i<10;++i)Check(ai::encounterposition::MoveToPoint(&bot,goal,{}),"continue replacement route");
  Check(bot.map.paths==count&&bot.spline.id==spline,"replacement route is reused");
@@ -233,11 +233,11 @@ int main(){
  obstacles.clear();Movement::MoveSplineInitArgs args;args.path={{0,0,0},{1,0,0}};args.flags.cyclic=true;args.pathCycleSize=2;
  Check(PlanGroundRoute(bot,args)&&args.flags.cyclic&&args.pathCycleSize==2,"unchanged route preserves native cyclic metadata");
  obstacles={{0,0,0,3}};path={{-10,0,0},{10,0,0}};bot.map.complete=false;
- Check(RouteAroundHazards(&bot,obstacles,path),"endpoint gate does not run another navigation query");bot.map.complete=true;bot.map.snap=5;
- Check(RouteAroundHazards(&bot,obstacles,path),"endpoint gate preserves an already supplied route");bot.map.snap=0;
+ Check(!RouteAroundHazards(&bot,obstacles,path),"incomplete native detour is rejected");bot.map.complete=true;bot.map.snap=5;
+ Check(!RouteAroundHazards(&bot,obstacles,path),"detour with wrong actual endpoint is rejected");bot.map.snap=0;
  unsigned budget=0;
- Check(RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){++budget;return false;}),"safe endpoint needs no detour query");
- Check(budget==0,"endpoint safety consumes no navigation budget");
+ Check(!RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){++budget;return false;}),"failed native detour query rejects crossing");
+ Check(budget>0,"continuous hazard uses existing native detour query");
  hazard::Hazard cast{0,0,0,3};cast.kind=hazard::HazardKind::CastAoe;cast.spell=42;
  Check(OutsideHazards(&bot,{cast},{0,1,0}),"existing LOS cover is safe inside cast radius");
  Check(!OutsideHazards(&bot,{cast},{0,-1,0}),"exposed cast radius remains blocked");
@@ -248,11 +248,23 @@ int main(){
   Check(PlanGroundRoute(bot,args),"existing escape controller retains unsafe-origin admission");
  }
  Check(PlanGroundRoute(bot,args),"ordinary request may leave a hazard for a safe endpoint");
+ for(auto kind:{hazard::HazardKind::CastAoe,hazard::HazardKind::PlayerAura,hazard::HazardKind::FrontCone,hazard::HazardKind::EnemyBuffGround}) {
+  hazard::Hazard zone{0,0,0,3};zone.kind=kind;
+  Check(HazardPathSafe(&bot,{zone},{{-8,0,0},{8,0,0}}),"position-only hazard does not constrain transit");
+  Check(!HazardPathSafe(&bot,{zone},{{-8,0,0},{0,0,0}}),"position-only hazard still rejects unsafe destination");
+ }
+ for(auto kind:{hazard::HazardKind::GroundAoe,hazard::HazardKind::SelfAuraAoe,hazard::HazardKind::ScriptPoint,hazard::HazardKind::IdleMobCircle}) {
+  hazard::Hazard zone{0,0,0,3};zone.kind=kind;
+  Check(!HazardPathSafe(&bot,{zone},{{-8,0,0},{8,0,0}}),"continuous or aggro hazard checks route");
+  Check(HazardPathSafe(&bot,{zone},{{1,0,0},{0,1,0},{8,1,0}},false),"unsafe origin may leave without monotonic distance lock");
+  Check(!HazardPathSafe(&bot,{zone},{{0,0,0},{8,0,0},{0,0,0},{8,0,0}}),"escaped route cannot re-enter hazard");
+ }
+
  Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
  {
   hazard::Hazard vortex{0,10,0,2};vortex.kind=hazard::HazardKind::SelfAuraAoe;vortex.spell=43120;
-  Check(HazardPathSafe(&bot,{vortex},{{8,-5,0},{8,5,0}},false),
-   "crossing a moving hazard does not veto a safe endpoint");
+  Check(!HazardPathSafe(&bot,{vortex},{{8,-5,0},{8,5,0}},false),
+   "moving vortex corridor blocks crossing");
   Check(HazardPathSafe(&bot,{vortex},{{8,-5,0},{18,-5,0}},false),
    "moving vortex corridor retains clear parallel route");
   bot.spline.finalized=true;bot.at={0,0,0};bot.map.route=false;

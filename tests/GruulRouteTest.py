@@ -10,7 +10,7 @@ def main():
     shared_safe=extract(shared,'bool HazardPathSafe(').replace('bool allowExit)','bool allowExit=true)')
     functions='namespace nightbane {bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
 bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
-'''+extract(shared,'bool OutsideHazards(')+shared_safe+'''
+'''+extract(shared,'bool OutsideHazards(')+extract(shared,'bool HazardChecksRoute(')+extract(shared,'bool HazardRouteSafe(')+shared_safe+'''
 template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
     Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
 }\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool AssignedTank(','bool TankMeleePath(','bool Route('])

@@ -18,7 +18,7 @@ def production(root):
     functions = '\n'.join(extract(source, marker) for marker in [
         'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
         'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray LocalHazardWaypoints(', 'Movement::PointsArray HazardWaypoints(',
-        'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
+        'bool HazardChecksRoute(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
         'bool PlanGroundRoute('])
     movement = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
     point = extract(movement, 'inline bool UnstuckStep(') + '\n' + extract(movement, 'inline bool MoveToPoint(')
@@ -44,8 +44,8 @@ def main():
     cases = {
         'production': code,
         'negative_local_budget': code.replace('queries<search.maxQueries','true'),
-        'negative_endpoint': code.replace('OutsideHazards(bot,hazards,path.back())','true'),
-        'negative_origin': code.replace('OutsideHazards(bot,hazards,path.back())','OutsideHazards(bot,hazards,path.front()) && OutsideHazards(bot,hazards,path.back())'),
+        'negative_route_kind': code.replace('if(!HazardChecksRoute(zone))continue;', 'if(true)continue;'),
+        'negative_origin': code.replace('bool outside=!RouteHazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);', 'bool outside=true;'),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
         'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),

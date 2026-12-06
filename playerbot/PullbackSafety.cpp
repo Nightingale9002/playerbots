@@ -13,6 +13,7 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
 #include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotHazardPath.h"
 #include "MotionGenerators/PathFinder.h"
 #include "MotionGenerators/WaypointManager.h"
 #include "MotionGenerators/WaypointMovementGenerator.h"
@@ -51,6 +52,27 @@ namespace ai { namespace pullback
                 { failure->reason = "hazard-endpoint"; failure->probe = {end.x, end.y, end.z}; }
                 return false;
             }
+            for (auto const& obstacle : obstacles)
+            {
+                if (obstacle.points.empty()) continue;
+                auto const& start = path.front();
+                bool outside = ObstacleDistance({start.x, start.y, start.z}, obstacle) > obstacle.radius;
+                for (size_t i = 1; i < path.size(); ++i)
+                {
+                    auto const& a = path[i-1]; auto const delta = path[i]-a;
+                    unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length()/0.5f)));
+                    for (unsigned n = 1; n <= samples; ++n)
+                    {
+                        auto const p = a+delta*(float(n)/float(samples));
+                        Point const probe{p.x,p.y,p.z};
+                        float const distance = ObstacleDistance(probe, obstacle);
+                        bool const inside = distance <= obstacle.radius;
+                        if (inside && outside)
+                        { RecordObstacleFailure(failure, "idle-route", probe, obstacle, distance); return false; }
+                        outside = outside || !inside;
+                    }
+                }
+            }
             return true;
         }
         bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
@@ -83,6 +105,15 @@ namespace ai { namespace pullback
                             std::hypot(end.x - info.x, end.y - info.y));
                         break;
                     }
+                return false;
+            }
+            std::vector<hazard::Hazard> routeHazards;
+            for (auto const& entry : hazards)
+                if (entry.first.getMapId() == bot->GetMapId()) routeHazards.push_back(entry.info);
+            if (!botmove::HazardRouteSafe(bot, routeHazards, path))
+            {
+                if (failure && !failure->reason)
+                { failure->reason = "hazard-route"; failure->probe = {path.back().x,path.back().y,path.back().z}; }
                 return false;
             }
             return true;

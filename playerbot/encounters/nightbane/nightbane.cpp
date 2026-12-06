@@ -431,6 +431,13 @@ namespace ai::nightbane
     }
     bool Airborne(Player* bot) { auto const f=Find(bot);return f.boss && Air(f); }
     Player* MainTank(Player* bot) { return Find(bot).main; }
+    Creature* CollectorRecoveryBoss(Player* bot)
+    {
+        auto const f=Find(bot);
+        return f.boss && f.boss->IsInCombat() && f.phase==Phase::Ground
+            && bot->getClass()==CLASS_PALADIN && bot==f.adds && bot!=f.main
+            && !AddsPresent(bot) ? f.boss : nullptr;
+    }
     bool Slot(Player* bot,partypos::Slot& out) { return MakeSlot(bot,Find(bot),out); }
     bool Handles(Player* bot,Unit* target)
     {

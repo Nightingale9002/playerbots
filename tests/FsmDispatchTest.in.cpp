@@ -16,6 +16,10 @@ enum class MovementOwner { Native, Ordinary, Stay, Combat, Reaction };
 enum { CLASS_SHAMAN = 7 };
 enum class Spec { Unknown, Known };
 namespace ai { namespace encounterposition { struct Result { bool ownsPosition = false, consumesTick = false, allowsSupport = false; }; } }
+namespace ai::updateperf {
+enum class Stage {Encounter,Mechanics,Survival,Decision,Fsm,Tail};
+struct Scope {static void Mark(Stage) {}};
+}
 enum class BotState { BOT_STATE_NON_COMBAT, BOT_STATE_COMBAT, BOT_STATE_DEAD };
 enum class DecisionMode { Fsm };
 struct Guid { bool empty = true; bool IsEmpty() const { return empty; } };
@@ -197,6 +201,7 @@ int Hatchlings(Player*) { return 0; }
 bool TryPickup(PlayerbotAI*, instance_zulaman*, int) { note("pickup"); return env::pickup; }
 }
 namespace bossarena { void Tick(PlayerbotAI*) { note("bossarena"); } }
+namespace nightbane { Creature* CollectorRecoveryBoss(Player*) { return nullptr; } }
 namespace akilzon {
 Creature* ActiveBoss(Player*) { return env::akilzon ? &boss : nullptr; }
 bool RecoverBoss(PlayerbotAI*, Creature*) { note("recover-boss"); return env::recoverBoss; }
@@ -246,6 +251,7 @@ bool PlayerPullMovement(PlayerbotAI*) { return env::playerPull; }
 bool HasPendingEmergencyHeal(PlayerbotAI*) { return env::rescue; }
 // The selector/admission behavior is exercised by BossManaPotionTest.
 bool UseBossManaPotion(PlayerbotAI*, BotMem*, Player*) { return false; }
+bool TickNightbaneSupport(PlayerbotAI*, BotMem*, Player*) { return false; }
 bool TickEmergencySkills(PlayerbotAI*, BotMem*, Player*) { note("priority-protection"); return env::protection; }
 bool ShTickFearProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("fear-protection"); return env::fearProtection; }
 bool ShTickGroundingProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("grounding-protection"); return env::groundingProtection; }

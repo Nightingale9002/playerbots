@@ -18024,16 +18024,14 @@ namespace ai
         return bot->Attack(tgt, true);
     }
 
-    // Only the assigned Jan'alai collector owns this quiet window. Keep its
-    // mana for the next wave; native item/spell admission and cooldowns remain.
-    static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    // Assigned collectors keep mana for the next wave through the same public
+    // potion, Wisdom seal/judgement and white-swing recovery used at Jan'alai.
+    static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
+        Creature* boss, char const* intent)
     {
-        if (!janalai::CollectorAwaitingHatchlings(bot)) return false;
         m->holdThisTick = true;
-        m->holdIntent = "janalai-collector-recovery";
+        m->holdIntent = intent;
         m->state = State::Recover;
-        auto* instance = janalai::ActiveInstance(bot);
-        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
         if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInMap(bot) || !bot->CanAttack(boss))
             return true;
 
@@ -18045,6 +18043,20 @@ namespace ai
         if (!PalProtJudgementUp(boss, true) && PalBuffUp(ai, bot, m, "seal of wisdom"))
             (void)TryCast(ai, m, s, "judgement", boss);
         return true; // Wisdom seal/judgement and white swings only, including the final gap.
+    }
+
+    static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!janalai::CollectorAwaitingHatchlings(bot)) return false;
+        auto* instance = janalai::ActiveInstance(bot);
+        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
+        return TickCollectorManaRecovery(ai, m, bot, boss, "janalai-collector-recovery");
+    }
+
+    static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        Creature* boss = nightbane::CollectorRecoveryBoss(bot);
+        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery");
     }
 
 #ifdef MANGOSBOT_TWO
@@ -25286,7 +25298,8 @@ namespace ai
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
-                && !janalai::CollectorAwaitingHatchlings(bot) && TryBossMechanicDecision(ai, m))
+                && !janalai::CollectorAwaitingHatchlings(bot) && !nightbane::CollectorRecoveryBoss(bot)
+                && TryBossMechanicDecision(ai, m))
                 return true;
 
             if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
@@ -25365,7 +25378,8 @@ namespace ai
             // Survival and encounter positioning above retain priority. This
             // owns the quiet collector tick before upkeep or the tank rotation.
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
-                && TickJanalaiCollectorRecovery(ai, m, bot)) return true;
+                && (TickJanalaiCollectorRecovery(ai, m, bot)
+                    || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
 
             // Hold fire independently of range recovery, including a party
             // fight that has not yet put this distant DPS in combat.
@@ -26568,7 +26582,7 @@ namespace ai
             return true;
         }
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || janalai::CollectorAwaitingHatchlings(bot)) return false;
+            || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
         // support movement; tracked hazards and explicit commands remain higher.

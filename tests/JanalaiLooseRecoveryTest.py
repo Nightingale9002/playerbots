@@ -42,6 +42,7 @@ def main():
         '    bool WarlockThreatOk(',
         '    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride)\n',
         '    bool PalProtJudgementUp(',
+        '    static bool TickCollectorManaRecovery(',
         '    static bool TickJanalaiCollectorRecovery(',
         '    static bool KeepJanalaiSeedCast(',
         '    static bool TryEncounterAddAoe(',

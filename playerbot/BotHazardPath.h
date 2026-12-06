@@ -16,10 +16,13 @@ namespace ai::botmove
     using HazardRouteQuery = std::function<bool(G3D::Vector3 const&, G3D::Vector3 const&, Movement::PointsArray&)>;
     bool RouteHazardBlocks(Player* bot, hazard::Hazard const& zone, float x, float y, float z);
     bool OutsideHazards(Player* bot, std::vector<hazard::Hazard> const& hazards, G3D::Vector3 const& point);
+    bool HazardChecksRoute(hazard::Hazard const& zone);
+    bool HazardRouteSafe(Player* bot, std::vector<hazard::Hazard> const& hazards,
+        Movement::PointsArray const& path);
     bool HazardPathSafe(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray const& path, bool allowExit = true);
-    // Tactical safety admits the actual endpoint. Native navigation owns the route.
-    // Legacy escape/query arguments remain compatible; no hazard detour is generated.
+    // Position requirements check the destination; continuous damage and aggro
+    // also check the route. Reuse native navigation to go around those hazards.
     bool RouteAroundHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray& path, bool escape = false, HazardRouteQuery const& query = {});
     enum class HazardEscape { NotNeeded, Moving, Blocked, Deferred };

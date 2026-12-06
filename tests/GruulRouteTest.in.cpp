@@ -18,7 +18,7 @@ struct Player {Map map;Point at;float GetPositionX(){return at.x;}float GetPosit
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
 namespace hazard {
-enum class HazardKind {GroundAoe,SelfAuraAoe};
+enum class HazardKind {GroundAoe,SelfAuraAoe,CastAoe,PlayerAura,FrontCone,ScriptPoint,IdleMobCircle,EnemyBuffGround};
 struct Hazard {float x,y,z,radius;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;};
 float Reach(Hazard const& h){return h.radius;}
 bool HazardBlocks(Player* bot,Hazard const& h,float x,float y,float z)
@@ -49,7 +49,7 @@ int main(){Player bot;State state;Goal goal;Point p;
  Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
  Reset();calculated=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
  Reset();p={20,0,0};state.hazards={{16,0,0,3}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
- Reset();p={20,0,0};state.hazards={{5,0,0,2}};Check(Route(&bot,p,state,10,goal,true));
+ Reset();p={20,0,0};state.hazards={{5,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));
  Reset();p={20,0,0};state.hazards={{10,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));state.hazards.clear();
  Reset();ground=10;nativePath.back()={10,0,10};p={10,0,0};Check(Route(&bot,p,state,30,goal,true));Check(std::fabs(p.z-10)<.001f);
  Reset();ground=10;p={10,0,0};Check(!Route(&bot,p,state,30,goal));
@@ -78,5 +78,5 @@ int main(){Player bot;State state;Goal goal;Point p;
   Reset();bot.at={20,0,0};nativePath={{20,0,0},{16,0,0},{7,0,0}};p={7,0,0};Check(Route(&bot,p,state,30,goal));
   Reset();nativePath={{20,0,0},{21,0,0},{7,0,0}};p={7,0,0};Check(Route(&bot,p,state,30,goal));bot.at={};
  }
- std::printf("PASS %u route checks: native executable prefix, actual endpoint, path budget, slope, unsafe endpoint rejection, intermediate hazard admitted\n",checks);
+ std::printf("PASS %u route checks: native executable prefix, actual endpoint, path budget, slope, continuous hazard route rejection\n",checks);
 }

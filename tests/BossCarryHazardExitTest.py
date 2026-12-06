@@ -38,7 +38,8 @@ namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 struct Player;
 namespace hazard {
  struct Guid {unsigned long long GetRawValue()const{return 0;}};
- struct Hazard {float x=0,y=0,z=0,radius=10.5f;Guid source;};
+ enum class HazardKind {GroundAoe,SelfAuraAoe,ScriptPoint,IdleMobCircle,CastAoe,PlayerAura,FrontCone,EnemyBuffGround};
+ struct Hazard {float x=0,y=0,z=0,radius=10.5f;Guid source;HazardKind kind=HazardKind::GroundAoe;uint32 spell=0;};
  float Reach(Hazard const& h){return h.radius;}
  bool Dodges(Player*,Hazard const&){return true;}
  bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){return std::hypot(x-h.x,y-h.y)<=h.radius;}
@@ -66,6 +67,10 @@ namespace partypos {
  bool SafeFromHazards(Player* bot,float x,float y){for(auto const& h:bot->ai.ctx.value.hazards)if(hazard::HazardBlocks(bot,h.info,x,y,bot->at.z))return false;return true;}
  bool PathSafeFromHazards(Player* bot,float ax,float ay,float,float bx,float by,float){
   for(int i=0;i<=8;++i)if(!SafeFromHazards(bot,ax+(bx-ax)*i/8,ay+(by-ay)*i/8))return false;return true;}
+}
+namespace ai::botmove {
+ bool RouteHazardBlocks(Player* bot,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(bot,h,x,y,z);}
+ @HAZARD@
 }
 namespace ai::pullback {
  struct Point {float x,y,z;};struct FailureDetails {char const* reason=nullptr;Point probe,obstacle;float distance=0,radius=0;unsigned long long sourceGuid=0;};
@@ -111,15 +116,15 @@ int main(){
  Check(ai::spread::CarryRoute(&bot,goal,path,cost));
  // A native projected prefix still inside the circle cannot be a carry stop.
  env::path={{0,0,0},{.5f,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- // Intermediate bends do not veto a safe endpoint.
+ // Unsafe origins may bend toward the center before leaving.
  env::path={{0,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
- // Re-entry and traversal are admitted when the actual endpoint is clear.
- env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
- bot.at={-6,0,0};env::path={{-6,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
- bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
- // A projected start also cannot veto a safe actual endpoint.
+ // Continuous damage rejects re-entry, traversal and another fire on escape.
+ env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ bot.at={-6,0,0};env::path={{-6,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ // A projected start cannot hide fire between the bot and that prefix.
  bot.ai.ctx.value.hazards.clear();Circle(bot,2,0,.5f);env::path={{3,0,0},{4,0,0}};
- Check(ai::spread::CarryRoute(&bot,goal,path,cost));
+ Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
  bot.ai.ctx.value.hazards.clear();env::path={{0,0,0},{4,0,0}};
  env::executable=false;Check(!ai::spread::CarryRoute(&bot,goal,path,cost));env::executable=true;
  env::complete=false;Check(ai::spread::CarryRoute(&bot,goal,path,cost));
@@ -131,11 +136,12 @@ int main(){
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output-dir',type=Path);args=parser.parse_args()
  root=Path(__file__).resolve().parents[1];out=args.output_dir or Path(tempfile.mkdtemp(prefix='boss-carry-exit-'));out.mkdir(parents=True,exist_ok=True)
- sources={name:(root/'playerbot'/name).read_text(encoding='utf-8-sig') for name in ('EncounterSpread.h','EncounterPositioning.h','CastAvoidance.h','PullbackSafety.cpp')}
+ sources={name:(root/'playerbot'/name).read_text(encoding='utf-8-sig') for name in ('EncounterSpread.h','EncounterPositioning.h','CastAvoidance.h','PullbackSafety.cpp','strategy/values/HazardsValue.cpp')}
  driver=sources['EncounterPositioning.h'];start=driver.index('if (!Route(bot, candidate,');stop=driver.index('auto const endpoint=path.back();',start)
  call=driver[start:stop].strip().replace('candidate, path', 'probe, path')
  code=TEMPLATE
  for marker,body in {
+  '@HAZARD@':'\n'.join(extract(sources['strategy/values/HazardsValue.cpp'],'bool '+name+'(') for name in ('HazardChecksRoute','HazardRouteSafe')),
   '@LIVE@':extract(sources['PullbackSafety.cpp'],'bool LiveHazardRouteSafe('),
   '@PLAYER@':extract(sources['PullbackSafety.cpp'],'bool PlayerPullbackPathAllowed('),
   '@SEGMENT@':extract(sources['CastAvoidance.h'],'inline bool SegmentSafe('),
