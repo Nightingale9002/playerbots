@@ -3,6 +3,8 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterGroupPlan.h"
+#include "playerbot/BotHazardPath.h"
+#include "playerbot/MovementPlanningTick.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Groups/Group.h"
@@ -307,6 +309,23 @@ namespace ai::nightbane
             return (d>1.0f && std::fabs((dx*std::cos(f.boss->GetOrientation())
                 +dy*std::sin(f.boss->GetOrientation()))/d)<0.5f) || reject("heading");
         }
+        bool EvadeFront(Player* bot,Fight const& f,bool& moving)
+        {
+            if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main || bot==f.adds) return false;
+            hazard::Hazard front;
+            if (!hazard::FrontConeHazard(bot,f.boss,front)
+                || !hazard::HazardBlocks(bot,front,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())) return false;
+            auto hazards=botmove::RouteHazards(bot);
+            if (std::none_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& h)
+                {return h.kind==hazard::HazardKind::FrontCone && h.source==front.source;})) hazards.push_back(front);
+            // Actual frontal danger outranks the ordinary slot and its planning
+            // cadence. Keep all navigation, damage and native control checks.
+            movementplanning::Frame urgent(true);
+            G3D::Vector3 const towards(f.main->GetPositionX(),f.main->GetPositionY(),f.main->GetPositionZ());
+            auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
+            moving=escape==botmove::HazardEscape::Moving;
+            return true;
+        }
         bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out)
         {
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
@@ -492,6 +511,7 @@ namespace ai::nightbane
                 uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
                 uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
         };
+        if (EvadeFront(bot,f,moving)) {trace(moving?"front-escape":"front-blocked");return true;}
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         partypos::Slot slot;
