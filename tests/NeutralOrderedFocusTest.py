@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run extracted focus admission and both production FSM filtering loops.
+"""Run extracted ordered/party-engaged admission and both FSM filtering loops.
 
 Run in WSL with g++; --output-dir preserves the generated fixture and results.
 World scans, faction/flags, database ranks, roles and threat answers are explicit
@@ -167,9 +167,12 @@ bool PreemptCombatGate(Player* bot,BotMem* m){
 }
 // ACTUAL_DISCOVERY
 // OLD_DISCOVERY
+// BEFORE_PARTY_DISCOVERY
 // ACTUAL_SELECTION
 // OLD_DISCOVERY_SELECTION
 // OLD_RECHECK_SELECTION
+// BEFORE_PARTY_DISCOVERY_SELECTION
+// BEFORE_PARTY_RECHECK_SELECTION
 int checks=0;
 void check(bool result,char const* name){
     ++checks;
@@ -185,6 +188,39 @@ struct Fixture {
     void prio(){target.priority=5;}
 };
 int main(){
+    {Fixture f;f.bot.tank=true;f.bot.victim=nullptr;f.target.combat=true;f.target.partyEngaged=true;
+     f.target.priority=3;f.target.ignore=targetpolicy::ToStorage(targetpolicy::IgnoreMode::Flee);
+     check(f.count(false,true)==1,"tank discovery includes engaged neutral Midnight with flee-only mask");
+     check(f.count()==1,"ordinary combat count includes party-engaged neutral");
+     check(f.pick()==&f.target,"tank can select engaged neutral without skull or prio5");
+     check(CountHostilesNearBeforeParty(&f.bot.playerAI,&f.bot,60,nullptr,true)==0,
+           "pre-fix discovery loses engaged neutral tank target");
+     check(SelectBeforePartyDiscovery(&f.bot.playerAI,&f.bot)==nullptr,
+           "pre-fix discovery blocks engaged neutral selection");
+     check(SelectBeforePartyRecheck(&f.bot.playerAI,&f.bot)==nullptr,
+           "pre-fix recheck blocks engaged neutral selection");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;
+     check(f.pick()==&f.target,"DPS can select party-engaged neutral priority target");
+     check(SelectCandidate(&f.bot.playerAI,&f.bot,true)==nullptr,"engagement does not invent explicit focus order");}
+    {Fixture f;f.bot.victim=nullptr;f.target.combat=true;f.target.partyEngaged=true;
+     check(f.pick()==&f.target,"unranked party-engaged neutral can be reacquired");}
+    {Fixture f;f.target.combat=true;f.target.freeAttack=true;f.target.priority=3;
+     check(f.count()==0,"unrelated neutral combat stays outside party discovery");
+     check(f.pick()==nullptr,"unrelated neutral combat cannot preempt");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;f.target.attackable=false;
+     check(f.count()==0,"engaged neutral still requires CanAttack");check(f.pick()==nullptr,"unattackable engaged neutral rejected");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;f.target.friendly=true;
+     check(f.count()==0,"friendly engaged unit rejected");}
+    {Fixture f;f.bot.tank=true;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;
+     f.target.ignore=targetpolicy::ToStorage(targetpolicy::IgnoreMode::Tank);
+     check(f.pick()==nullptr,"engaged neutral respects tank ignore mask");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;
+     f.target.ignore=targetpolicy::ToStorage(targetpolicy::IgnoreMode::Dps);
+     check(f.pick()==nullptr,"engaged neutral respects DPS ignore mask");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;f.target.protectedControl=true;
+     check(f.pick()==nullptr,"engaged neutral respects control protection");}
+    {Fixture f;f.target.combat=true;f.target.partyEngaged=true;f.target.priority=3;f.target.threatHold=true;
+     check(f.pick()==nullptr,"engaged neutral respects threat waiting");}
     {Fixture f;f.skull();check(f.pick()==&f.target,"neutral player skull selected");
      check(f.count()==0,"default AOE excludes neutral skull");
      check(SelectOldDiscovery(&f.bot.playerAI,&f.bot)==nullptr,"old discovery blocks neutral skull");
@@ -238,7 +274,7 @@ int main(){
     {Player bot,enemy;bot.arena=enemy.arena=true;enemy.friendly=true;enemy.bgTeam=1;
      check(!PossibleTargetsValue::IsFriendly(&enemy,&bot),"TBC enemy arena team friendship override retained");
      enemy.bgTeam=0;check(PossibleTargetsValue::IsFriendly(&enemy,&bot),"TBC same arena team remains friendly");}
-    std::cout<<"PASS "<<checks<<" extracted production checks (4 old-filter negatives; 2 hostile controls)\n";
+    std::cout<<"PASS "<<checks<<" extracted production checks (4 old-order negatives; 3 pre-fix engagement negatives; 2 hostile controls)\n";
 }
 '''
 
@@ -257,9 +293,12 @@ def generate(module):
     if len(opt_ins) != 2 or not all(call in preempt or call in single for call in opt_ins):
         raise ValueError('Only priority preemption and the single-target layer may discover ordered neutrals')
     tail = count[count.index('        int n = 0;'):count.rfind('}')]
-    recheck = '!sServerFacade.IsHostileTo(bot, u) && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot)'
+    party_filter = '                && !partypos::EngagedByParty(bot, u)\n'
+    recheck = ('!sServerFacade.IsHostileTo(bot, u)\n' + party_filter
+               + '                && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot)')
     discovery = ('!sServerFacade.IsHostileTo(bot, u)\n'
-                 '                && !(includeOrderedFocus && PossibleAttackTargetsValue::IsOrderedFocus(u, bot))')
+                 + party_filter
+                 + '                && !(includeOrderedFocus && PossibleAttackTargetsValue::IsOrderedFocus(u, bot))')
     if tail.count(discovery) != 1 or preempt.count(recheck) != 1:
         raise ValueError('Expected exactly one ordered-neutral filter at each production stage')
     scan = '''
@@ -273,6 +312,8 @@ def generate(module):
     discovery_fn = signature + '{\n' + scan + tail + '}\n'
     old_discovery = discovery_fn.replace('CountHostilesNear(', 'CountHostilesNearOld(', 1).replace(
         discovery, '!sServerFacade.IsHostileTo(bot, u)').replace('(void)ai;', '(void)ai; (void)includeOrderedFocus;')
+    before_party_discovery = discovery_fn.replace('CountHostilesNear(', 'CountHostilesNearBeforeParty(', 1).replace(
+        party_filter, '')
     candidate_start = preempt.index('        std::vector<Unit*> cands;')
     candidate_loop = block(preempt, '        for (Unit* u : cands)')
     candidate_end = preempt.index(candidate_loop) + len(candidate_loop)
@@ -291,6 +332,10 @@ def generate(module):
         'CountHostilesNear(', 'CountHostilesNearOld(')
     old_selection_recheck = selection.replace('SelectCandidate(', 'SelectOldRecheck(', 1).replace(
         recheck, '!sServerFacade.IsHostileTo(bot, u)')
+    before_party_selection_scan = selection.replace('SelectCandidate(', 'SelectBeforePartyDiscovery(', 1).replace(
+        'CountHostilesNear(', 'CountHostilesNearBeforeParty(')
+    before_party_selection_recheck = selection.replace('SelectCandidate(', 'SelectBeforePartyRecheck(', 1).replace(
+        recheck, recheck.replace(party_filter, ''))
     functions = ['AllowsIdleTarget', 'IsFocusEligible', 'IsSkullMarked', 'IsPlayerSkullMarked', 'IsOrderedFocus']
     focus_functions = '\n\n'.join(block(focus, 'bool PossibleAttackTargetsValue::' + name + '(') for name in functions)
     focus_functions += '\n\n' + block(focus, 'int PossibleAttackTargetsValue::CompareFocusPriority(')
@@ -302,9 +347,12 @@ def generate(module):
             .replace('// ACTUAL_COMBAT_GATE', combat_gate)
             .replace('// ACTUAL_DISCOVERY', discovery_fn)
             .replace('// OLD_DISCOVERY\n', old_discovery)
+            .replace('// BEFORE_PARTY_DISCOVERY\n', before_party_discovery)
             .replace('// ACTUAL_SELECTION', selection)
             .replace('// OLD_DISCOVERY_SELECTION', old_selection_scan)
-            .replace('// OLD_RECHECK_SELECTION', old_selection_recheck))
+            .replace('// OLD_RECHECK_SELECTION', old_selection_recheck)
+            .replace('// BEFORE_PARTY_DISCOVERY_SELECTION', before_party_selection_scan)
+            .replace('// BEFORE_PARTY_RECHECK_SELECTION', before_party_selection_recheck))
 
 
 def main():

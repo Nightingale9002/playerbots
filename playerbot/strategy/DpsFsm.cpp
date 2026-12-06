@@ -1594,6 +1594,7 @@ namespace
             if (bot->GetDistance(u) > range)
                 continue;
             if (!sServerFacade.IsHostileTo(bot, u)
+                && !partypos::EngagedByParty(bot, u)
                 && !(includeOrderedFocus && PossibleAttackTargetsValue::IsOrderedFocus(u, bot)))
                 continue;
             // [2026-11-02 修] engagedOnly = 只数"已经进战"的怪。假人场景
@@ -22975,8 +22976,8 @@ namespace ai
             victim = nullptr;
 
         std::vector<Unit*> cands;
-        // Neutral encounter objects are attackable after activation. Admit only
-        // legal ordered focus here; ordinary pack/AOE counts stay hostile-only.
+        // Party-engaged neutral enemies belong to ordinary combat discovery.
+        // Explicit orders may also admit eligible idle encounter objects.
         CountHostilesNear(ai, bot, kScanRange, &cands, false, true);
 
         Unit* pick = nullptr;
@@ -22988,7 +22989,9 @@ namespace ai
         {
             if (!u || u == victim || !u->IsInWorld() || !u->IsAlive())
                 continue;
-            if (!sServerFacade.IsHostileTo(bot, u) && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot))
+            if (!sServerFacade.IsHostileTo(bot, u)
+                && !partypos::EngagedByParty(bot, u)
+                && !PossibleAttackTargetsValue::IsOrderedFocus(u, bot))
                 continue;
             if (!PossibleAttackTargetsValue::IsFocusEligible(u, bot))
                 continue;
