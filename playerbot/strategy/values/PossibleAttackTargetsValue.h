@@ -89,7 +89,6 @@ namespace ai
         // [2026-11-23 站长口径] "有人明确点名"：真人摆的骷髅标记（playerSet=true）
         //   或人工表 priority>=5；2026-11-25 起同样受 IsFocusEligible() 限制。
         static bool IsOrderedFocus(Unit* target, Player* bot);
-        static bool NoThreatWait(Unit* target);
         static bool SetPriorityRank(uint32 entry, int32 priority, char const* source = "gm");
         static bool SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore);
 

@@ -86,7 +86,6 @@ namespace
 
     std::mutex priorityMutex;
     std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
-    std::map<uint32, bool> noThreatWaitByEntry;
     std::map<uint32, targetpolicy::IgnoreMode> ignoreByEntry;
     time_t priorityLoadedAt = 0;
     bool priorityLoadTried = false;
@@ -398,45 +397,40 @@ namespace
         priorityLoadTried = true;
 
         // Aggregate always returns a row: distinguish missing/legacy schema from query failure.
+        // [2026-12-06 站长口径] 旧的 `no_threat_wait` / `attack_unengaged` 列已并入 `ignore_mode`
+        //   的 Threat(4) / Combat(8) 位（见 `20261206_ignore_threat_unify.sql`），代码不再读取旧列。
         auto schema = CharacterDatabase.Query(
-            "SELECT COUNT(*),COALESCE(SUM(column_name='no_threat_wait'),0),"
-            "COALESCE(SUM(column_name='ignore_mode'),0) "
+            "SELECT COUNT(*),COALESCE(SUM(column_name='ignore_mode'),0) "
             "FROM information_schema.columns WHERE table_schema=DATABASE() "
             "AND table_name='ai_playerbot_priority_target'");
         if (!schema || !schema->Fetch()[0].GetUInt32()) return; // retain the last good snapshot
-        bool const hasThreatColumn = schema->Fetch()[1].GetUInt32() != 0;
         std::string sql = "SELECT entry,priority,";
-        sql += hasThreatColumn ? "no_threat_wait" : "0";
-        sql += schema->Fetch()[2].GetUInt32() ? ",ignore_mode" : ",0";
-        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0,0";
+        sql += schema->Fetch()[1].GetUInt32() ? "ignore_mode" : "0";
+        sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0";
         auto results = CharacterDatabase.Query(sql.c_str());
         if (!results)
             return;
 
         std::map<uint32, int32> loaded;
-        std::map<uint32, bool> loadedThreat;
         std::map<uint32, targetpolicy::IgnoreMode> loadedIgnore;
         do
         {
             Field* fields = results->Fetch();
             uint32 entry = fields[0].GetUInt32();
             int32 priority = fields[1].GetInt32();
-            bool const legacySix = priority == 6;
-            if (legacySix) priority = 5;
+            if (priority == 6) priority = 5;   // retired rank, kept as rank 5
             if (!entry) continue; // successful empty table sentinel
-            uint32 ignore = fields[3].GetUInt32();
+            uint32 ignore = fields[2].GetUInt32();
             // Keep the old admission on databases awaiting migration.
             if (priority == -1 || priority == -2)
                 ignore = std::max(ignore, uint32(-priority));
             if ((!targetpolicy::ValidPriority(priority) && priority != -1 && priority != -2)
-                || fields[2].GetUInt32() > 1
                 || !targetpolicy::ValidIgnore(ignore))
             {
                 sLog.outError("[PRIO-DB] invalid rule entry=%u; keeping previous snapshot", entry);
                 return;
             }
             loaded[entry] = std::max(0, priority);
-            loadedThreat[entry] = fields[2].GetBool() || legacySix;
             if (ignore)
                 loadedIgnore[entry] = targetpolicy::FromStorage(ignore);
         } while (results->NextRow());
@@ -462,9 +456,6 @@ namespace
                     i->first, PriorityObsCreatureName(i->first).c_str(), i->second);
         }
 
-        for (auto const& rule : loadedThreat)
-            if (noThreatWaitByEntry[rule.first] != rule.second)
-                sLog.outString("[PRIO-THREAT] entry=%u no_threat_wait=%u", rule.first, uint32(rule.second));
         for (auto const& rule : loadedIgnore)
             if (ignoreByEntry.find(rule.first) == ignoreByEntry.end() || ignoreByEntry[rule.first] != rule.second)
                 sLog.outString("[PRIO-IGNORE] entry=%u mask=%u", rule.first, unsigned(rule.second));
@@ -472,7 +463,6 @@ namespace
             if (loadedIgnore.find(rule.first) == loadedIgnore.end())
                 sLog.outString("[PRIO-IGNORE] entry=%u mask=0 source=table(removed)", rule.first);
         priorityByEntry.swap(loaded);
-        noThreatWaitByEntry.swap(loadedThreat);
         ignoreByEntry.swap(loadedIgnore);
         sLog.outError("[priority] loaded %u entries", (uint32)priorityByEntry.size());
     }
@@ -1177,23 +1167,6 @@ bool PossibleAttackTargetsValue::IsOrderedFocus(Unit* target, Player* bot)
     if (!IsFocusEligible(target, bot)) return false;
     if (IsPlayerSkullMarked(target, bot)) return true;
     return PriorityTargetRank(target) >= 5;
-}
-
-bool PossibleAttackTargetsValue::NoThreatWait(Unit* target)
-{
-    if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
-    if (target->GetMapId() == 568 && target->GetEntry() == 24858) return true;
-    if (target->GetMapId() == 568 && janalai::IsHatcher(target))
-    {
-        auto* instance = dynamic_cast<instance_zulaman*>(target->GetMap()->GetInstanceData());
-        if (instance && instance->GetData(TYPE_JANALAI) == IN_PROGRESS) return true;
-    }
-    if (encountertactics::IgnoresThreat(target)) return true;
-    // Same refresh and authoritative snapshot as signed target priority.
-    PriorityTargetRank(target);
-    std::scoped_lock lock(priorityMutex);
-    auto const found = noThreatWaitByEntry.find(target->GetEntry());
-    return found != noThreatWaitByEntry.end() && found->second;
 }
 
 // [2026-10-18 站长口径] 观测表里该 entry 的有效优先级原值（0 = 证据不足 / 不在观测表里）

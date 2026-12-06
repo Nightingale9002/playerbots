@@ -430,8 +430,6 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!strictEliteArea && target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
         && bossburst::CuratorBurnPhase(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
-    if (!strictEliteArea && PossibleAttackTargetsValue::NoThreatWait(target)
-        && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;
     Group* group = bot->GetGroup();
@@ -991,6 +989,11 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
         uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
         float const pct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
+        // [2026-12-06 站长口径] ranked ceiling（"第 N 个坦克仇恨基准"）也要吃数据里的 `dps_pct`：
+        //   表里写 90 就是"DPS 到基准的 90% 提前停手"，原来这里固定 100（到 100% 才停）⇒ 数据形同虚设。
+        //   `TankThreatHolds` 的判据是 `self*pct/100 >= baseline`，所以 90% 要换写成 100*100/90。
+        float const rankedPct = hasThreatRule && threatRule.dpsPct > 0.0f
+            ? 10000.0f / threatRule.dpsPct : 100.0f;
         // [2026-12-02] Trash lead caps: ordinary 200, elite 500. Bosses and
         // taunt-immune or explicitly configured targets retain their configured lead.
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
@@ -1009,13 +1012,13 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         // Ranged: self*1.2 < tank; melee: self < tank.
         // Both also require self+absLead < tank, with equality held.
         bool const ordinaryHold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
-            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, 100.0f);
+            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, rankedPct);
         float const extra = eliteArea ? AreaDamageThreat(bot, target, damageSpell, seedExplosions) : 0.0f;
         float const predicted = selfThreat + extra;
         bool const eliteHold = eliteArea && (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(predicted)
             || !std::isfinite(tankThreat) || !std::isfinite(rankedTankThreat) || !std::isfinite(selfThreat)
             || dpsfsm::policy::TankThreatHolds(true, tankThreat, predicted, pct, float(absLead))
-            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, predicted, 100.0f));
+            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, predicted, rankedPct));
         bool const finishAllowed = !eliteArea && ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
             IsDamageArea(damageSpell) ? damageSpell : nullptr);
         bool const hold = eliteHold || (ordinaryHold && !finishAllowed);
