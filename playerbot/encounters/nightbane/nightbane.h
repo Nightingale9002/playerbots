@@ -17,6 +17,8 @@ namespace ai::nightbane
     bool Handles(Player* bot, Unit* target);
     Player* Owner(Player* bot, Unit* target);
     Player* MainTank(Player* bot);
+    Player* FullHealthPatient(Player* bot);
+    bool HealingActive(Player* bot);
     bool SoaksCharredEarth(Player* bot);
     bool MayCrossCharredEarth(Player* bot);
     Creature* CollectorRecoveryBoss(Player* bot);

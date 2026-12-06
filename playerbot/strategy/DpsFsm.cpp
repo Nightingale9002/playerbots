@@ -14239,6 +14239,7 @@ namespace ai
     {
         HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
         if(Player* tank=gruul::FullHealthPatient(bot))return {1,tank};
+        if(Player* patient=nightbane::FullHealthPatient(bot))return {1,patient};
         // Group triage already identifies both conventional and ranged owners.
         // Do not replace it with a tank from another group in the raid allocator.
         if (encountergroup::Active(bot))
@@ -14399,6 +14400,8 @@ namespace ai
         bool tank = false;      // 是不是"分配的主坦"
         bool priorityTank = false;
         float priorityHealGoal = 0.0f;
+        float emergencyHp = 35.0f;
+        bool rescuePriority = false;
     };
 
     static uint32 HealSafeNow()
@@ -14959,6 +14962,8 @@ namespace ai
         Player* bot = s.bot;
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
+        bool const nightbaneHealing=nightbane::HealingActive(bot);
+        Player* const fullHealthPatient=nightbane::FullHealthPatient(bot);
         HealDuty const duty = HealDutyFor(bot, m);
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
@@ -15058,8 +15063,17 @@ namespace ai
             h.hp = u->GetHealth();
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
+            h.emergencyHp = float(TP(m, "emergency_hp", 35.0));
+            if (nightbaneHealing && u->GetTypeId()==TYPEID_PLAYER)
+            {
+                Player* player=static_cast<Player*>(u);
+                if (!PlayerbotAI::IsTank(player))
+                    h.emergencyHp=std::max(h.emergencyHp,PlayerbotAI::IsHeal(player)?60.0f:50.0f);
+                h.rescuePriority=h.hpPct<h.emergencyHp;
+            }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
+            if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
             if (duty.tank == u && bot->GetMapId() == 565 && u->getClass() == CLASS_MAGE
                 && encountergroup::Active(bot)) h.priorityHealGoal = 100.0f;
             {
@@ -15567,9 +15581,10 @@ namespace ai
         HealTgt const* best = nullptr;
         for (HealTgt const& h : list)
         {
-            if (!h.u || (!h.priorityTank && double(h.hpPct) >= protectHp)) continue;
-            if (!best || (h.priorityTank && !best->priorityTank)
-                || (h.priorityTank == best->priorityTank && h.hpPct < best->hpPct)) best = &h;
+            if (!h.u || (!h.rescuePriority && !h.priorityTank && double(h.hpPct) >= protectHp)) continue;
+            if (!best || (h.rescuePriority && !best->rescuePriority)
+                || (h.rescuePriority == best->rescuePriority && h.priorityTank && !best->priorityTank)
+                || (h.rescuePriority == best->rescuePriority && h.priorityTank == best->priorityTank && h.hpPct < best->hpPct)) best = &h;
         }
         return best;
     }
@@ -15597,7 +15612,7 @@ namespace ai
         HealTgt const* const lethal = DiscMostLethal(list, tankPct);
 
         // K1: current HP below the emergency threshold; PS, shield, then Flash Heal.
-        if (lethal && double(lethal->hpPct) < emergencyHp)
+        if (lethal && double(lethal->hpPct) < lethal->emergencyHp)
         {
             HealTgt const& t = *lethal;
             char const* const why = "hp<emergency";
@@ -16079,7 +16094,6 @@ namespace ai
 
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
-        double const emergencyHp = TP(m, "emergency_hp", 35.0);
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
         double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
         double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
@@ -16088,7 +16102,7 @@ namespace ai
         // 最危险的目标（救急用）
         float currentPct;
         HealTgt const* lowest = HealLowestCurrent(list, currentPct);
-        bool const emergency = lowest && currentPct < emergencyHp;
+        bool const emergency = lowest && currentPct < lowest->emergencyHp;
 
         // ---- ① 激活（给自己，约 15% 就开；放在最前面：它是回蓝，不占治疗节奏）----
         if (!emergency && cfg->selfDraw && role != 3 && s.power < TP(m, "innervate_mana", 15.0)
@@ -16403,8 +16417,8 @@ namespace ai
         uint32 const remaining = current->GetCastedTime();
         for (HealTgt const& patient : patients)
         {
-            if (patient.hpPct >= TP(m, "emergency_hp", 35.0)
-                || (healingTank && !patient.tank)
+            if (patient.hpPct >= patient.emergencyHp
+                || (healingTank && !patient.tank && !patient.rescuePriority)
                 || HealCastCovers(s.bot, current, patient.u)) continue;
             for (char const* name : { cfg->shield, cfg->flashHeal, cfg->instantHeal, cfg->finisher,
                 cfg->bigCdHeal, cfg->filler, cfg->hotFill, cfg->bigHeal })
@@ -16419,7 +16433,7 @@ namespace ai
                 in.interruptible = true;
                 in.replacementReady = true;
                 in.patientHpPct = patient.hpPct;
-                in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
+                in.emergencyHpPct = patient.emergencyHp;
                 in.currentTargetHpPct = currentHp;
                 in.remainingMs = remaining;
                 in.replacementMs = GetSpellCastTime(entry, s.bot, &probe);
@@ -16463,7 +16477,7 @@ namespace ai
         in.interruptible = current->CanBeInterrupted();
         in.replacementReady = true; // Native readiness is checked by the caller.
         in.patientHpPct = patient.hpPct;
-        in.emergencyHpPct = float(TP(m, "emergency_hp", 35.0));
+        in.emergencyHpPct = patient.emergencyHp;
         in.currentTargetHpPct = currentHp;
         in.remainingMs = remaining;
         bool const allowed = !(healingTank && !patient.tank) && (same
@@ -16527,8 +16541,9 @@ namespace ai
         for (HealTgt const& h : list)
         {
             if (!h.u) continue;
-            if (!lowest || (h.priorityTank && !lowest->priorityTank)
-                || (h.priorityTank == lowest->priorityTank && h.hpPct < currentPct))
+            if (!lowest || (h.rescuePriority && !lowest->rescuePriority)
+                || (h.rescuePriority == lowest->rescuePriority && h.priorityTank && !lowest->priorityTank)
+                || (h.rescuePriority == lowest->rescuePriority && h.priorityTank == lowest->priorityTank && h.hpPct < currentPct))
             { lowest = &h; currentPct = h.hpPct; }
         }
         return lowest;
@@ -16591,7 +16606,7 @@ namespace ai
         float currentPct;
         HealTgt const* patient = HealLowestCurrent(list,currentPct);
         // Keep native emergency cooldown selection for genuinely critical cases.
-        if (!patient || currentPct < TP(m,"emergency_hp",35.0) || currentPct >= rule.healFloor) return false;
+        if (!patient || currentPct < patient->emergencyHp || currentPct >= rule.healFloor) return false;
         char const* fast = cfg->hotModel ? cfg->hotFill : cfg->flashHeal;
         if (fast && HealCastNamed(ai,m,s,fast,*patient,State::Raid)) return true;
         return HealOneTarget(ai,m,s,cfg,*patient,rule.healFloor,TP(m,"heal_cap",90.0),false,State::Raid);
@@ -16648,13 +16663,15 @@ namespace ai
         std::vector<HealTgt> const& list)
     {
         if (s.casting) return false;
+        for (HealTgt const& patient : list)
+            if (patient.hpPct < patient.emergencyHp) return false;
         if (Player* mage = encountergroup::FullHealthPatient(s.bot))
             for (HealTgt const& patient : list)
                 if (patient.u == mage && patient.hp < patient.maxHp)
                 {
                     bool const cast = HealOneTarget(ai, m, s, cfg, patient, 100.0, 100.0, false, State::Tank)
                         || HealCastNamed(ai, m, s, cfg->flashHeal, patient, State::Tank);
-                    if (cast) sLog.outError("[MAULGAR-MAGE-HEAL] healer=%u mage=%u hp=%u max=%u goal=100 spell=%u",
+                    if (cast) sLog.outError("[ENCOUNTER-FULL-HEAL] healer=%u target=%u hp=%u max=%u goal=100 spell=%u",
                         s.bot->GetGUIDLow(), mage->GetGUIDLow(), patient.hp, patient.maxHp, m->lastCastId);
                     return cast;
                 }
@@ -16662,7 +16679,7 @@ namespace ai
         for (HealTgt const& patient : list)
         {
             // Immediate rescue retains priority over topping up a marked player.
-            if (patient.hpPct < TP(m, "emergency_hp", 35.0)) return false;
+            if (patient.hpPct < patient.emergencyHp) return false;
             if (patient.hpPct >= patient.priorityHealGoal) continue;
             if (!selected || patient.hpPct < selected->hpPct) selected = &patient;
         }
@@ -16740,7 +16757,7 @@ namespace ai
         {
             float currentPct;
             HealTgt const* patient = HealLowestCurrent(list, currentPct);
-            if ((!patient || currentPct >= TP(m, "emergency_hp", 35.0))
+            if ((!patient || currentPct >= patient->emergencyHp)
                 && TryPriestShadowfiend(ai, m, s))
                 return TickResult::Acted;
         }
@@ -16758,7 +16775,6 @@ namespace ai
 
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
-        double const emergencyHp = TP(m, "emergency_hp", 35.0);
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, s.bot);
         double const tankPct = noHealthThreshold ? 100.0 : TP(m, "heal_tank_target", 85.0);
         double const raidPct = noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
@@ -16796,7 +16812,7 @@ namespace ai
 
         float lowestCurrentPct;
         HealTgt const* lowest = HealLowestCurrent(list, lowestCurrentPct);
-        bool const emergencyPending = lowest && lowestCurrentPct < emergencyHp;
+        bool const emergencyPending = lowest && lowestCurrentPct < lowest->emergencyHp;
 
         // Direct-heal specs get an immediate emergency action before dispel or upkeep.
         if (!cfg->hotModel && emergencyPending)
@@ -21307,7 +21323,7 @@ namespace ai
         encountertactics::Rule rule;
         float const floor = encountertactics::Enemy(bot,&rule) ? rule.healFloor : 0.0f;
         for (HealTgt const& patient : list)
-            if (patient.hpPct < patient.priorityHealGoal) return true;
+            if (patient.hpPct < std::max(patient.priorityHealGoal,patient.emergencyHp)) return true;
         return HealLowestCurrent(list, currentPct)
             && currentPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
     }
@@ -23427,7 +23443,7 @@ namespace ai
         }), patients.end());
         float currentPct;
         HealTgt const* patient = HealLowestCurrent(patients, currentPct);
-        if (!patient || currentPct >= TP(m, "emergency_hp", 35.0)) return false;
+        if (!patient || currentPct >= patient->emergencyHp) return false;
 
         // Preserve friendly casts; interrupt only a voluntary hostile cast for rescue.
         for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
@@ -23705,7 +23721,7 @@ namespace ai
             HealPrioritizeTanks(ai, m, support, cfg, patients);
             float currentPct;
             HealTgt const* patient = HealLowestCurrent(patients, currentPct);
-            if (patient && currentPct < TP(m, "emergency_hp", 35.0)
+            if (patient && currentPct < patient->emergencyHp
                 && HealInstantMayPreempt(ai, m, bot, *patient, allPatients))
             {
                 if (HealEmergencyCooldown(ai, m, support, cfg, *patient, true)) return true;

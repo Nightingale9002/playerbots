@@ -237,6 +237,14 @@ struct Context {
     void cover(Unit& u,uint32 remain=1500){cast.covered={&u};cast.m_targets.target=&u;cast.remain=remain;}
 };
 int main(){
+    for (uint32 hp : {4900u,5900u}) {
+        Context c;Unit tank(1,8000),raid(2,hp);auto t=ht(tank,true),r=ht(raid);
+        t.priorityTank=true;r.emergencyHp=hp==4900?50.0f:60.0f;r.rescuePriority=true;
+        std::vector<HealTgt> patients={t,r};float pct;
+        check("nightbane_rescue_precedes_tank_topup_"+std::to_string(hp),HealLowestCurrent(patients,pct)->u==&raid);
+        check("nightbane_disc_rescue_above_old_threshold_"+std::to_string(hp),DiscMostLethal(patients,55)->u==&raid);
+        c.cover(tank);check("nightbane_interrupts_topup_for_raised_rescue_"+std::to_string(hp),HealRescueOther(&c.ai,&c.m,c.s,&gCfg,patients));
+    }
     for(int slot:{0,1}) for(int combat:{0,1,2}) {
         Context c;Unit tank(1,2500);c.bot.combat=combat==1;gPartyCombat=combat==2;
         HealTgt patient=ht(tank,true);
@@ -562,8 +570,8 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         report.update(test_exit=result.returncode, tests=tests, static_checks=static_checks,
                       passed=sum(item['passed'] for item in tests + static_checks),
                       total=len(tests) + len(static_checks))
-        if len(tests) != 86 or len(static_checks) != 5:
-            report['error'] = 'Expected all 86 dynamic and 5 static checks to run.'
+        if len(tests) != 92 or len(static_checks) != 5:
+            report['error'] = 'Expected all 92 dynamic and 5 static checks to run.'
     report['source_unchanged_during_run'] = (
         source_path.read_bytes() == source_bytes and policy_path.read_bytes() == policy_bytes)
     if not report['source_unchanged_during_run']:

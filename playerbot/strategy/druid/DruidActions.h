@@ -97,6 +97,8 @@ namespace ai
         {
             if (bot->IsInCombat() && !ai::dpsfsm::InBossFight(bot))
                 return false;
+            if (bot->IsInCombat() && ai::dpsfsm::HasPendingEmergencyHeal(ai))
+                return false;
             return CastSpellTargetAction::isUseful();
         }
 	};

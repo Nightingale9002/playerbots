@@ -812,6 +812,7 @@ namespace ai::encountergroup
 
     Player* FullHealthPatient(Player* bot)
     {
+        if (Player* patient=nightbane::FullHealthPatient(bot)) return patient;
         if (!bot || bot->GetMapId() != 565) return nullptr;
         if(Player* tank=gruul::FullHealthPatient(bot))return tank;
         std::lock_guard<std::mutex> lock(mutex);

@@ -498,6 +498,19 @@ namespace ai::nightbane
     }
     bool Airborne(Player* bot) { auto const f=Find(bot);return f.boss && Air(f); }
     Player* MainTank(Player* bot) { return Find(bot).main; }
+    bool HealingActive(Player* bot) { auto const f=Find(bot);return f.boss && f.boss->IsInCombat(); }
+    Player* FullHealthPatient(Player* bot)
+    {
+        if (!bot || !PlayerbotAI::IsHeal(bot)) return nullptr;
+        auto const f=Find(bot);
+        if (!f.boss || !f.boss->IsInCombat() || (!Air(f) && f.phase!=Phase::Landing)) return nullptr;
+        // Match Smoking Blast's native live threat selection, after the takeoff
+        // reset. Support threat may put a healer above both assigned tanks.
+        Unit* target=f.boss->SelectAttackingTarget(ATTACKING_TARGET_TOPAGGRO,0,nullptr,SELECT_FLAG_PLAYER);
+        if (!target || target->GetTypeId()!=TYPEID_PLAYER) return nullptr;
+        Player* player=static_cast<Player*>(target);
+        return std::find(f.members.begin(),f.members.end(),player)!=f.members.end()?player:nullptr;
+    }
     bool SoaksCharredEarth(Player* bot)
     {
         auto const f=Find(bot);

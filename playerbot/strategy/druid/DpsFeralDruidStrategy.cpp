@@ -83,7 +83,7 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 
     triggers.push_back(new TriggerNode(
         "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_EMERGENCY), NULL)));
+        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -586,7 +586,7 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 
     triggers.push_back(new TriggerNode(
         "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_EMERGENCY), NULL)));
+        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -1081,7 +1081,7 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 
     triggers.push_back(new TriggerNode(
         "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_EMERGENCY), NULL)));
+        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",

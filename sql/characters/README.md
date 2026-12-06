@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+夜之魇骷髅进攻驱散：[20261206_nightbane_skeleton_decur.sql](20261206_nightbane_skeleton_decur.sql)。目标角色库，需已有 `ai_playerbot_priority_target.ignore_mode`；仅为缺失的 17261 新增 `prio0 / ignore64`，重复执行保留所有已有值。64 只禁止进攻驱散与偷取，友方驱散照常。
+
 本服自定义 bot SQL 统一放在本目录；核心的 NPC、法术、物品、世界/角色机制 SQL 留在主仓库 `dev/`。按代码归属分类，不按文件名是否包含 boss/bot 分类。新 bot SQL 不再进入核心 dev 编号队列，也不沿用核心的最大编号 marker。现有编号只保留历史身份。
 
 本目录是增量补丁和明确的建表入口，**不是可以递归执行的整库安装包**。基础数据仍从主仓库 [独立数据包](<../../../../../contrib/playerbot-data/README.md>) 导入；导入旧基线后须按需要重放后续补丁，不能用旧包覆盖当前手调值。上游 `sql/world/classic`、`sql/world/wotlk`、`sql/other` 不是本服当前角色库升级入口，不因本次整理而重放。
