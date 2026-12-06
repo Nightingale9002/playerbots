@@ -27,6 +27,10 @@ namespace playerbot
     bool ApplyBotSpecializationTalents(Player* bot, BotSpecialization const& spec, std::string const& link, std::string& error);
     // Called after default/DB strategy restoration. Does nothing for unprofiled bots.
     void EnforceBotSpecializationStrategies(Player* bot);
+    // [2026-12-06 站长口径] 登录/准备时的天赋体检：bot 的当前天赋必须等于它应走的 premade，
+    //   不一致就按 premade 重刷（复用 TalentSpec / SameTalents / SetExactTalents，不另写点天赋逻辑）。
+    //   返回 true = 这次真的重刷了；error 非空 = 想刷但失败（模板缺失/校验失败）。
+    bool RepairPremadeTalents(Player* bot, std::string& error);
     // Shared fixed equipment policy. Only server-owned random-account bots are eligible.
     bool UsesFixedBotGear(Player* bot);
     uint8 FixedBotGearPhase(Player* bot);

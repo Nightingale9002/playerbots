@@ -1229,6 +1229,66 @@ BotSpecialization const* PlayerSpecialization(Player* player)
     return nullptr;
 }
 
+// [2026-12-06 站长口径] **随机天赋的 bot 一个都不保留**：登录/重排策略时把天赋校验到 premade。
+//   证据：线上 264 个 70 级法师里只有 32 个有 premade specLink，其余是随机点出来的混合天赋
+//   （Aaraik：36 奥 / 0 火 / 25 冰，配任何一套 premade 都对不上），火法循环因此没有强化灼烧，
+//   整场只放火球、不补灼烧。
+//   目标系的选择：
+//     · 有显式专精档（玩家 .添加 / 固定装备）⇒ 用该专精的 premade；
+//     · 没有 ⇒ 按当前点数最多的天赋页取同系 premade（不改变它原本想玩的系）。
+//   完全复用现成的 TalentSpec / SameTalents / SetExactTalents，不另写点天赋逻辑。
+bool RepairPremadeTalents(Player* bot, std::string& error)
+{
+    error.clear();
+    if (!bot || !bot->GetPlayerbotAI() || !bot->IsInWorld() || bot->GetLevel() < 10 || bot->IsInCombat())
+        return false;
+
+    BotSpecialization const* spec = GearSpecialization(bot);
+    if (!spec)
+        return false;
+
+    // 失败日志 60 秒一次/每 bot，避免 StrategyReset 频繁调用时刷屏。
+    static thread_local std::map<uint32, uint32> lastErrorAt;
+    auto fail = [&](std::string const& msg)
+    {
+        error = msg;
+        uint32 const now = WorldTimer::getMSTime();
+        uint32& last = lastErrorAt[bot->GetGUIDLow()];
+        if (last && WorldTimer::getMSTimeDiff(last, now ? now : 1) < 60000)
+            return false;
+        last = now ? now : 1;
+        sLog.outError("[BOTSPEC] %s(guid=%u) 天赋体检未完成：%s", bot->GetName(), bot->GetGUIDLow(), msg.c_str());
+        return false;
+    };
+
+    TalentPath const* path = nullptr;
+    for (auto const& candidate : sPlayerbotAIConfig.classSpecs[spec->classId].talentPath)
+        if (candidate.name == spec->premade) { path = &candidate; break; }
+    if (!path || path->talentSpec.empty())
+        return fail(std::string("缺少 premade 天赋模板：") + std::string(spec->premade));
+
+    TalentSpec const* selected = nullptr;
+    for (auto const& candidate : path->talentSpec)
+        if (!selected || candidate.points > selected->points) selected = &candidate;
+
+    TalentSpec desired = *selected;
+    desired.CropTalents(bot);
+    if (SameTalents(bot, desired))
+        return false;                       // 已经是这套 premade，什么都不用做
+
+    SetExactTalents(bot, desired);
+    if (!SameTalents(bot, desired))
+        return fail(std::string("天赋重刷校验失败：") + std::string(spec->premade));
+
+    bot->UpdateFreeTalentPoints(false);
+    bot->GetPlayerbotAI()->UpdateTalentSpec();
+    ai::dpsfsm::InvalidateSpecialization(bot->GetGUIDLow());
+    bot->SaveToDB();
+    sLog.outError("[BOTSPEC] %s(guid=%u) 天赋重刷为 premade：%s %s",
+        bot->GetName(), bot->GetGUIDLow(), path->name.c_str(), desired.formatSpec(spec->classId).c_str());
+    return true;
+}
+
 namespace
 {
     bool SyncRogueExposeTalents(Player* bot, std::string& error, bool& changed)

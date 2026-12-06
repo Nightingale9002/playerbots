@@ -4544,6 +4544,15 @@ void PlayerbotAI::InitializeGroupBehavior(Player* inviter)
 
 void PlayerbotAI::ResetStrategies(bool autoLoad)
 {
+    // [2026-12-06 站长口径] **随机天赋的 bot 一个都不保留**：先做天赋体检/重刷，再重排策略。
+    //   这样 `AiFactory` 按天赋页加的专精策略、DPS FSM 的 spec 判定都基于正确的 premade 天赋
+    //   （线上 264 个 70 级法师只有 32 个有 premade specLink，其余随机混合；火法因此没有强化灼烧，
+    //   整场只放火球、不补灼烧）。失败日志由 `RepairPremadeTalents()` 内部 60 秒节流。
+    {
+        std::string talentError;
+        playerbot::RepairPremadeTalents(bot, talentError);
+    }
+
 #ifdef GenerateBotTests
     std::map<uint8, std::vector<std::string>> testStrategies;
     for (uint8 i = 0; i < (uint8)BotState::BOT_STATE_ALL; i++)
