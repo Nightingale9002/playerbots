@@ -1,79 +1,39 @@
-#pragma once
+// Migrated from playerbot/VexallusTactics.h (file-architecture move only).
+#include "playerbot/encounters/vexallus/vexallus.h"
 
-#include "playerbot/playerbot.h"
-#include "playerbot/PlayerbotAI.h"
-#include "playerbot/DebuffRecovery.h"
-#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
-#include "Groups/Group.h"
-#include "Maps/Map.h"
-#include "Spells/SpellAuras.h"
-#include "AI/ScriptDevAI/include/sc_instance.h"
-#include <algorithm>
-#include <cstdlib>
-#include <map>
-#include <mutex>
-#include <set>
-#include <tuple>
+namespace ai::vexallus {
 
-namespace ai::vexallus
-{
-    constexpr uint32 MapId = 585;
-    constexpr uint32 Boss = 24744;
-    constexpr uint32 PureEnergy = 24745;
-    constexpr uint32 OverloadAura = 44352;
-    constexpr uint32 OverloadDamage = 44353;
-    constexpr uint32 Feedback = 44335;
-
-    struct Task
-    {
-        ObjectGuid owner, target;
-        bool operator==(Task const& other) const { return owner == other.owner && target == other.target; }
-    };
-    struct Plan
-    {
-        ObjectGuid boss, collector;
-        std::vector<Task> tasks;
-        std::vector<ObjectGuid> energyPair;
-        std::vector<Task> waveAssignments;
-        std::set<ObjectGuid> pendingCleanses;
-        unsigned wave = 0;
-        bool active = false, overload = false;
-    };
-
-    inline Creature* Leader(Unit const* energy)
-    {
+Creature* Leader(Unit const* energy) {
         if (!energy || energy->GetMapId() != MapId || energy->GetEntry() != PureEnergy) return nullptr;
         Creature* boss = energy->GetMap()->GetCreature(energy->GetSpawnerGuid());
         return boss && boss->GetEntry() == Boss ? boss : nullptr;
     }
-    inline bool LiveEnergy(Unit const* energy)
-    {
+
+bool LiveEnergy(Unit const* energy) {
         return energy && energy->IsInWorld() && energy->IsAlive()
             && !energy->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE | UNIT_FLAG_IMMUNE_TO_PLAYER);
     }
-    inline bool EnergyThreatIrrelevant(Unit* energy)
-    {
+
+bool EnergyThreatIrrelevant(Unit* energy) {
         Creature* boss = Leader(energy);
         // Native sparks begin with a million threat on a random player, not on the tank.
         return boss && boss->IsAlive()
             && boss->IsInCombat() && LiveEnergy(energy);
     }
-    inline unsigned Stacks(Player* member)
-    {
+
+unsigned Stacks(Player* member) {
         SpellAuraHolder* aura = member->GetSpellAuraHolder(Feedback);
         return aura ? aura->GetStackAmount() : 0;
     }
-    inline bool Collector(Player* member, Player* bot, Creature* boss, bool includeTank = false)
-    {
+
+bool Collector(Player* member, Player* bot, Creature* boss, bool includeTank) {
         return member && member->GetPlayerbotAI() && member->IsAlive() && member->IsInWorld()
             && !member->IsBeingTeleported() && member->IsInMap(bot) && member->GetGroup() == bot->GetGroup()
             && member->IsWithinDistInMap(boss, 100.0f)
             && (includeTank || !PlayerbotAI::IsTank(member)) && !PlayerbotAI::IsHeal(member);
     }
-    // Cast admission also needs the live phase while Build probes collectors.
-    // Keep this lookup independent of Current's mutex and cached assignment.
-    inline Creature* ActiveBoss(Player* bot)
-    {
+
+Creature* ActiveBoss(Player* bot) {
         if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId() != MapId
             || !bot->GetGroup()) return nullptr;
         Creature* boss = nullptr;
@@ -94,9 +54,8 @@ namespace ai::vexallus
         }
         return nullptr;
     }
-    inline void AssignSpread(Player* bot, Creature* boss, std::vector<Creature*> const& energies,
-        Plan const& previous, Plan& plan, bool includeTank = false, bool distinct = false)
-    {
+
+void AssignSpread(Player* bot, Creature* boss, std::vector<Creature*> const& energies, Plan const& previous, Plan& plan, bool includeTank, bool distinct) {
         // One live target per participant; completing it frees that member for the next
         // queued spark, with no Feedback stack cap in this shared allocation.
         std::set<ObjectGuid> used;
@@ -165,9 +124,7 @@ namespace ai::vexallus
         }
     }
 
-    inline Plan HeroicPlan(Player* bot, Creature* boss, std::vector<Creature*> const& energies,
-        Plan const& previous, Plan plan)
-    {
+Plan HeroicPlan(Player* bot, Creature* boss, std::vector<Creature*> const& energies, Plan const& previous, Plan plan) {
         auto* instance = static_cast<ScriptedInstance*>(boss->GetInstanceData());
         if (!instance) return plan;
         GuidVector spawned;
@@ -259,8 +216,7 @@ namespace ai::vexallus
         return plan;
     }
 
-    inline Plan Build(Player* bot, Plan const& previous)
-    {
+Plan Build(Player* bot, Plan const& previous) {
         Plan plan;
         Creature* boss = ActiveBoss(bot);
         if (!boss) return plan;
@@ -323,8 +279,8 @@ namespace ai::vexallus
         AssignSpread(bot, boss, energies, previous, plan);
         return plan;
     }
-    inline Plan Current(Player* bot)
-    {
+
+Plan Current(Player* bot) {
         if (!bot || !bot->IsInWorld() || !bot->GetMap() || bot->GetMapId() != MapId
             || !bot->GetGroup()) return {};
         struct State { uint32 at = 0, logged = 0; Plan plan; };
@@ -361,8 +317,7 @@ namespace ai::vexallus
         return state.plan;
     }
 
-    inline bool HoldFeedbackCleanse(Player* bot)
-    {
+bool HoldFeedbackCleanse(Player* bot) {
         if (!bot || !bot->GetMap() || bot->GetMap()->IsRegularDifficulty()) return false;
         Plan const plan = Current(bot);
         if (plan.collector != bot->GetObjectGuid() || plan.wave < 2) return false;
@@ -370,27 +325,23 @@ namespace ai::vexallus
             [&](ObjectGuid guid) { return LiveEnergy(bot->GetMap()->GetCreature(guid)); });
     }
 
-    inline Creature* OverloadBoss(Player* bot)
-    {
+Creature* OverloadBoss(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         return boss && (boss->HasAura(OverloadAura) || boss->GetHealthPercent() <= 20.0f) ? boss : nullptr;
     }
 
-    inline bool AllowsHealing(Player* healer, Unit* target)
-    {
+bool AllowsHealing(Player* healer, Unit* target) {
         return !healer || !target || !PlayerbotAI::IsHeal(healer)
             || !target->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(target))
             || !OverloadBoss(healer);
     }
 
-    inline bool IsOverload(Unit const* source, uint32 spell)
-    {
+bool IsOverload(Unit const* source, uint32 spell) {
         return source->GetMapId() == MapId && source->GetEntry() == Boss
             && (spell == OverloadAura || spell == OverloadDamage);
     }
 
-    inline bool AllowsTarget(Unit const* target, Player* bot)
-    {
+bool AllowsTarget(Unit const* target, Player* bot) {
         if (target->GetMapId() != MapId || target->GetEntry() != PureEnergy || !target->IsInMap(bot))
             return true;
 
@@ -409,4 +360,5 @@ namespace ai::vexallus
             if (task.target == target->GetObjectGuid()) return task.owner == bot->GetObjectGuid();
         return false;
     }
-}
+
+} // ai::vexallus

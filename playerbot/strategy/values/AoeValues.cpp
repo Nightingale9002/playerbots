@@ -5,7 +5,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterSpreadPolicy.h"
-#include "playerbot/VexallusTactics.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/GroundHazardRules.h"
 #include "HazardsValue.h"

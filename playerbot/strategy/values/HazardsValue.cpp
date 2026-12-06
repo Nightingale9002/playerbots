@@ -8,7 +8,7 @@
 #include "AI/BaseAI/CreatureAI.h"
 #include "Spells/SpellAuras.h"
 #include "playerbot/EnemyBuffGround.h"
-#include "playerbot/VexallusTactics.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/SharedDamagePolicy.h"
 #include "playerbot/ZuljinTactics.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"

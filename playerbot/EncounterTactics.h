@@ -6,7 +6,7 @@
 #include "Maps/Map.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
-#include "playerbot/VexallusTactics.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"

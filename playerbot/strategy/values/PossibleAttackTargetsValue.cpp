@@ -5,7 +5,7 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"
-#include "playerbot/VexallusTactics.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 
 #include "playerbot/playerbot.h"
