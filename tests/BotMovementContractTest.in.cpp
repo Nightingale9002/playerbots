@@ -58,6 +58,7 @@ struct Spline
     bool Finalized() const { return finalized; }
     G3D::Vector3 FinalDestination() const { return destination; }
     G3D::Vector3 ComputePosition() const { return position; }
+    bool IsFalling() const { return false; }
     unsigned GetId() const { return id; }
 };
 struct PlayerbotAI {unsigned stops=0;void StopMoving(){++stops;}};
@@ -75,6 +76,12 @@ struct Player : WorldObject
     void clearUnitState(unsigned) { ++stateClears; }
     float GetSpeed(unsigned mode) const { return mode==MOVE_RUN_BACK?backSpeed:runSpeed; }
     void SetFacingToObject(WorldObject*) { ++faces; }
+    bool IsFlying() const { return false; }
+    bool IsLevitating() const { return false; }
+    bool IsHovering() const { return false; }
+    bool isRealPlayer() const { return false; }
+    void* GetTransport() const { return nullptr; }
+    float GetAngle(WorldObject*) const { return 0.0f; }
 };
 namespace ai::pullback {
 struct Point { float x,y,z; };
@@ -103,6 +110,7 @@ struct MoveSplineInit
     void SetFacing(WorldObject* face) { receipt.face=face; }
     void SetFacing(float angle) {receipt.orientation=angle;}
     void SetVelocity(float speed) { receipt.speed=speed; }
+    void SetPlayerMovement() {}
     bool Launch() {
         ++receipt.launches;
         if(!receipt.accepted)return false;

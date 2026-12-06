@@ -69,6 +69,10 @@ namespace ai::botmove
         bool complete = true;
         bool backpedal = false;
         bool continueEscape = false;
+        // A straight carry leg may use the player direction protocol so observers see
+        // strafe/backpedal. Bent routes keep the monster spline: direction packets
+        // quantize the polyline and extrapolate between the 100 ms corrections.
+        bool playerMovement = false;
     };
 
     // 只执行调用方已准入的完整路线，不重复规划或准入。成功不代表到达。
@@ -93,11 +97,22 @@ namespace ai::botmove
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         Movement::MoveSplineInit movement(*bot);
         movement.MovebyPath(path, options.origin, options.complete);
-        if (options.orientation) movement.SetFacing(*options.orientation);
+        // Only a straight two-point leg can carry the direction protocol: a bent route
+        // would be quantized to eight directions and extrapolated between corrections.
+        bool const playerProtocol = options.playerMovement && path.size() == 2
+            && (options.orientation || options.face)
+            && !bot->isRealPlayer()
+            && !bot->GetTransport()
+            && !bot->IsFlying() && !bot->IsLevitating() && !bot->IsHovering()
+            && !bot->movespline->IsFalling();
+        if (playerProtocol)
+            movement.SetFacing(options.orientation ? *options.orientation : bot->GetAngle(options.face));
+        else if (options.orientation) movement.SetFacing(*options.orientation);
         else if (options.face) movement.SetFacing(options.face);
         movement.SetWalk(false);
         movement.SetVelocity(bot->GetSpeed(options.backpedal ? MOVE_RUN_BACK : MOVE_RUN));
-        if (options.backpedal && options.face && !options.orientation) bot->SetFacingToObject(options.face);
+        if (playerProtocol) movement.SetPlayerMovement();
+        else if (options.backpedal && options.face && !options.orientation) bot->SetFacingToObject(options.face);
         if (!movement.Launch()) return reject("spline-launch");
         motion.AdoptBotSpline();
         return true;

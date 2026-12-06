@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -28,6 +29,7 @@ struct Spline
     uint32 id=1; bool finalized=true,initialized=true; float elapsed=1;
     bool isFacingTarget()const{return false;}struct Facing{uint64 target=0;};Facing GetFacing(){return {};}G3D::Vector3 FinalDestination(){return {};}
     bool Finalized()const{return finalized;} bool Initialized()const{return initialized;}
+    bool IsFalling()const{return false;}
     uint32 GetId()const{return id;} uint32 Duration()const{return 100;} float GetElapsedValue()const{return elapsed;}
 };
 struct MotionMaster
@@ -82,6 +84,8 @@ public:
     bool IsFriend(Unit*unit)const{return unit&&unit->guid.v<=3;}
     uint32 GetMapId()const{return map?map->id:0;}uint32 GetInstanceId()const{return map?map->instance:0;}
     MotionMaster*GetMotionMaster(){return &motion;}void*GetTransport()const{return nullptr;}
+    bool IsFlying()const{return false;}bool IsLevitating()const{return false;}bool IsHovering()const{return false;}
+    float GetAngle(Unit* u)const{return std::atan2(u->y-y,u->x-x);}
     PlayerbotAI*GetPlayerbotAI()const{return nullptr;}
     void UpdateSplinePosition(){}void clearUnitState(int){}float GetOrientation()const{return 0;}
     void SetFacingToObject(Unit*){}
@@ -282,7 +286,7 @@ int main()
         check(ai::tankcarry::Launch(&bot,checked,nullptr,MovementOwner::ManualPull,carry,0),"checked carry with a bend launches");
         check(Movement::routeOrigin==Movement::PathOrigin::Unverified&&!Movement::routeComplete,
             "an arbitrary point array never invents navigation proof or completion");
-        check(!Movement::playerMovement&&Movement::route.size()==checked.size(),"carry submits the complete polyline through ordinary spline dispatch");
+        check(!Movement::playerMovement&&Movement::route.size()==checked.size(),"bent carry submits the complete polyline through ordinary spline dispatch");
         bool same=Movement::route.size()==checked.size();
         for(std::size_t i=0;same&&i<checked.size();++i)
             same=Movement::route[i].x==checked[i].x&&Movement::route[i].y==checked[i].y&&Movement::route[i].z==checked[i].z;
@@ -327,7 +331,7 @@ int main()
     }
     reset();check(start()&&bot.victim==&old&&ai::combatmovement::state.combatPushHeld.size()==1,"accept keeps old victim and snapshots held enemy");
     tick();check(Movement::launches==1&&bot.victim==&old,"first short step keeps old victim");
-    check(!Movement::playerMovement,"combat carry keeps the complete monster spline protocol");
+    check(Movement::playerMovement,"straight combat carry exposes the player direction protocol");
     check(Movement::facingSet&&!Movement::walking&&Movement::velocity>0,"combat carry retains explicit facing, run mode and velocity");
     check(ai::tankcarry::PathLength(Movement::route)<=5.001f,"short step at most five yards");
     check(ai::pullback::broad&&ai::pullback::permitted==nullptr,"explicit carry exempts idle adds without target idle admission");
