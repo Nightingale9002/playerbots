@@ -277,9 +277,10 @@ namespace
         ObjectGuid vexWandTarget;
         uint32 vexWandStarted = 0, vexWandRested = 0;
         uint32 vexSupportLogAt = 0;
-        std::map<std::string, uint32> ids;      // 技能名 �?已学会的最�?rank id
-        std::set<std::string> unresolved;       // 只报一次的"没有这个技�?
+        std::map<std::string, uint32> ids;      // 技能名 → 已学会的最高 rank id
+        std::set<std::string> unresolved;       // 只报一次的"没有这个技能"
         std::set<std::string> flags;            // 一次性判断结果（如是否有强化灼烧）
+        std::set<std::string> seededIds;        // 人工播种的 id（不在法术书里，体检不能删；见 SeedFireIds）
 
         time_t lastTrinketTry = 0;
         time_t sealAt = 0;       // 上一次成功挂圣印的时间（圣印 30 秒，不用每 tick 重挂）
@@ -1158,6 +1159,13 @@ namespace
             return;
         // 游标前进一格（下个窗口查下一条）。条目被删时游标归零：表变了，从头来更稳。
         m->idsCursor = idx + 1;
+
+        // [2026-12-06] 人工播种的 id（如强化灼烧的 Fire Vulnerability 22959）**永远不在法术书里**，
+        //   `HasSpell()` 必然为假；不跳过的话每轮体检都把这条删掉，随后重解析只能得到 0
+        //   （`SeedFireIds` 又只在"没有这个 key"时播种）⇒ 灼烧层数读数被钉在 0，整场按 0 层重补。
+        //   实测 2026-11-18 日志：`[DPSFSM-IDS] … reparse fire vulnerability` 的下一行就是 `scorch=0`（此前已 5 层）。
+        if (m->seededIds.count(it->first))
+            return;
 
         if (it->second && bot->HasSpell(it->second))
             return;                     // 正缓存且仍在法术书：这条是健康的
@@ -10283,8 +10291,12 @@ namespace ai
 
     void SeedFireIds(BotMem* m)
     {
-        if (!m->ids.count("fire vulnerability"))
-            m->ids["fire vulnerability"] = kFireVulnerability;
+        // [2026-12-06] 每次调用都**强制**覆盖 + 登记进 seededIds：
+        //   22959 由天赋 aura 触发，不在 bot 法术书里 ⇒ 旧写法"只在没有这个 key 时播种"一旦
+        //   被 `IdsHealthTick()` 删掉并由 `SpellId()` 以 0 重新缓存，就再也不会被修回来，
+        //   `AuraStacks()` 于是长期读到 0（见 IdsHealthTick 里的日志证据）。
+        m->seededIds.insert("fire vulnerability");
+        m->ids["fire vulnerability"] = kFireVulnerability;
     }
 
     int FireScorchStacks(PlayerbotAI* ai, BotMem* m, Snapshot& s)
