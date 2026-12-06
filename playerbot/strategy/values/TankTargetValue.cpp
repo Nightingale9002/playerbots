@@ -6,6 +6,7 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include <cstring>
 
 using namespace ai;
 
@@ -33,6 +34,8 @@ public:
 
 public:
     bool NeedsPickup() const { return resultDuty > 0; }
+    // 兜底攻击目标：队友坦拉着、我不接拉，但可以参与输出（见 CheckAttacker 的 taken-by-peer 分支）。
+    Unit* AssistTarget() const { return assist; }
 
     virtual void CheckAttacker(Unit* creature, ThreatManager* threatManager) override
     {
@@ -70,7 +73,26 @@ public:
         //   单坦/队友坦不在附近 ⇒ why=single-tank，判据恒为"可以选"，与改动前一致。
         tanksplit::Verdict const split = tanksplit::Decide(bot, creature);
         if (!split.take)
+        {
+            // [2026-12-06 站长口径] **双坦打同一个目标**：队友坦拉着这只时，我不去"接拉"，
+            //   但**必须照打**。原来这里直接 return ⇒ 非持有坦的 tank target 为空、整场站着不动
+            //   （线上证据：`[TANK-SPLIT] tank=211 target=5320139 why=taken-by-peer owner=269`
+            //   反复出现，同一场莫罗斯里 211/269 的持有权还在两人之间来回换）。
+            //   这里只把"队友已拉、且他没有超载"的目标记成**兜底攻击目标**：不产生 pickup 职责
+            //   （NeedsPickup 仍为 false），只有本 tick 既没有自己的目标、也没有 RTI 时才用它。
+            if (std::strcmp(split.why, "taken-by-peer") == 0)
+            {
+                bool const better = !assist || tier > assistTier
+                    || (tier == assistTier && distance < assistDistance);
+                if (better)
+                {
+                    assist = creature;
+                    assistTier = tier;
+                    assistDistance = distance;
+                }
+            }
             return;
+        }
         bool const otherTank = (split.owner != nullptr);
         bool const attackingFriend = victim && victim != bot && bot->IsFriend(victim) && !otherTank;
         // [2026-11-20 站长口径·双坦分流] 我手里已经有怪、而队里还有**空着的**坦克 ⇒ 这个新目标
@@ -122,6 +144,9 @@ protected:
     int resultTier;
     bool resultMelee;
     float resultDistance;
+    Unit* assist = nullptr;
+    int assistTier = -1;
+    float assistDistance = 0.0f;
 };
 
 
@@ -134,5 +159,13 @@ ObjectGuid TankTargetValue::Calculate()
     Unit* marked = ai->GetUnit(rti);
     if (marked && PossibleAttackTargetsValue::AllowsTarget(marked, ai->GetBot())
         && !kargath::DeferRearPickup(ai->GetBot(), marked)) return rti;
-    return target ? target->GetObjectGuid() : ObjectGuid();
+    if (target) return target->GetObjectGuid();
+    // [2026-12-06 站长口径] 双坦同目标兜底：没有自己的目标时，以**攻击**方式加入队友坦拉着的怪，
+    //   不改拉怪归属（NeedsPickup 仍为 false ⇒ 不触发抢拉/让位），只保证非持有坦不整场罚站。
+    if (Unit* assist = strategy.AssistTarget())
+    {
+        if (PossibleAttackTargetsValue::AllowsTarget(assist, ai->GetBot()))
+            return assist->GetObjectGuid();
+    }
+    return ObjectGuid();
 }
