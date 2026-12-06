@@ -46,7 +46,7 @@
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
-#include "playerbot/ZuljinTactics.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"

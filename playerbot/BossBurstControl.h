@@ -4,7 +4,7 @@
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
-#include "playerbot/ZuljinTactics.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "Spells/Spell.h"

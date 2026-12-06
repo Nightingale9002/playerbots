@@ -1,32 +1,9 @@
-#pragma once
+// Migrated from playerbot/ZuljinTactics.h (file-architecture move only).
+#include "playerbot/encounters/zuljin/zuljin.h"
 
-#include "playerbot/playerbot.h"
-#include "playerbot/strategy/RaidDebuffPolicy.h"
-#include "Groups/Group.h"
-#include "Spells/SpellMgr.h"
-#include "Spells/Spell.h"
-#include "Spells/SpellAuras.h"
-#include "Spells/SpellStacking.h"
-#include "Movement/MoveSpline.h"
-#include "playerbot/EscapePathSafety.h"
-#include "Grids/CellImpl.h"
-#include "Grids/GridNotifiers.h"
-#include "Grids/GridNotifiersImpl.h"
-#include "AI/ScriptDevAI/include/sc_instance.h"
-#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
-#include <algorithm>
-#include <cmath>
-#include <limits>
-#include <vector>
+namespace ai::zuljin {
 
-namespace ai { namespace zuljin {
-    constexpr uint32 Boss = 23863;
-    constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607;
-    constexpr uint32 Paralysis = 43095, ClawRage = 42583, LynxRush = 43153;
-    constexpr uint32 Vortex = 24136, VortexAura = 43120, VortexDamage = 43121, MassDispel = 32375;
-
-    inline Creature* ActiveBoss(Player* bot)
-    {
+Creature* ActiveBoss(Player* bot) {
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
         auto accept = [&](Unit* enemy) -> Creature*
         {
@@ -45,19 +22,16 @@ namespace ai { namespace zuljin {
         return nullptr;
     }
 
-    inline bool Eagle(Player* bot)
-    {
+bool Eagle(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         return boss && boss->HasAura(EagleForm);
     }
 
-    inline bool EagleCurseTarget(Player* bot, Unit* target)
-    {
+bool EagleCurseTarget(Player* bot, Unit* target) {
         return bot && target && target->GetEntry() == Boss && target->IsInMap(bot) && Eagle(bot);
     }
 
-    inline std::vector<Creature*> Vortexes(Player* bot)
-    {
+std::vector<Creature*> Vortexes(Player* bot) {
         std::vector<Creature*> result;
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568) return result;
         auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
@@ -74,31 +48,26 @@ namespace ai { namespace zuljin {
         return {creatures.begin(), creatures.end()};
     }
 
-    inline bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs)
-    {
+bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs) {
         return speed > 0 && distance > radius + speed * (float(castMs) + float(marginMs)) / 1000.0f;
     }
 
-    inline bool EagleSoakRole(bool healer, bool melee, uint8 classId)
-    {
+bool EagleSoakRole(bool healer, bool melee, uint8 classId) {
         return healer ? classId == CLASS_PALADIN || classId == CLASS_SHAMAN : !melee;
     }
 
-    inline bool EagleSoaks(Player* bot)
-    {
+bool EagleSoaks(Player* bot) {
         PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
         return ai && !PlayerbotAI::IsTank(bot)
             && EagleSoakRole(PlayerbotAI::IsHeal(bot), ai->IsMelee(bot), bot->getClass());
     }
 
-    inline float VortexRadius()
-    {
+float VortexRadius() {
         SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(VortexDamage);
         return spell ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0])) : 0.0f;
     }
 
-    inline bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs)
-    {
+bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs) {
         G3D::Vector3 from(vortex->GetPositionX(), vortex->GetPositionY(), vortex->GetPositionZ());
         auto near = [&](G3D::Vector3 const& to)
         {
@@ -128,8 +97,7 @@ namespace ai { namespace zuljin {
         return false;
     }
 
-    inline bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path)
-    {
+bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
         if (!Eagle(bot)) return true;
         if (path.size() < 2) return false;
         auto const vortexes = Vortexes(bot);
@@ -169,8 +137,7 @@ namespace ai { namespace zuljin {
         return std::all_of(outside.begin(), outside.end(), [](bool clear) { return clear; });
     }
 
-    inline bool CastWindow(Player* bot, uint32 castMs)
-    {
+bool CastWindow(Player* bot, uint32 castMs) {
         float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
         uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
         for (Creature* vortex : Vortexes(bot))
@@ -185,8 +152,7 @@ namespace ai { namespace zuljin {
         return true;
     }
 
-    inline std::vector<Player*> ParalysisTargets(Player* bot)
-    {
+std::vector<Player*> ParalysisTargets(Player* bot) {
         std::vector<Player*> result;
         if (!bot || !bot->GetGroup()) return result;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -195,10 +161,7 @@ namespace ai { namespace zuljin {
         return result;
     }
 
-    // A maximum-coverage circle has a patient on its boundary or two patients
-    // on the boundary. Include both circle centers for each pair, plus the mean.
-    inline std::vector<G3D::Vector3> DispelCenters(std::vector<G3D::Vector3> const& points, float radius)
-    {
+std::vector<G3D::Vector3> DispelCenters(std::vector<G3D::Vector3> const& points, float radius) {
         std::vector<G3D::Vector3> result = points;
         if (points.empty() || radius <= 0) return result;
         G3D::Vector3 mean(0, 0, 0);
@@ -219,8 +182,7 @@ namespace ai { namespace zuljin {
         return result;
     }
 
-    inline bool HealingSpell(SpellEntry const* spell)
-    {
+bool HealingSpell(SpellEntry const* spell) {
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (spell->Effect[i] == SPELL_EFFECT_HEAL || spell->Effect[i] == SPELL_EFFECT_HEAL_PCT
                 || spell->Effect[i] == SPELL_EFFECT_HEAL_MAX_HEALTH
@@ -228,8 +190,7 @@ namespace ai { namespace zuljin {
         return false;
     }
 
-    inline bool PureHot(SpellEntry const* spell)
-    {
+bool PureHot(SpellEntry const* spell) {
         bool hot = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
@@ -240,13 +201,11 @@ namespace ai { namespace zuljin {
         return hot;
     }
 
-    inline bool EagleNeedsDirectHeal(float hpPct, float emergencyHp)
-    {
+bool EagleNeedsDirectHeal(float hpPct, float emergencyHp) {
         return hpPct < emergencyHp;
     }
 
-    inline char const* EagleBigHealName(uint8 playerClass)
-    {
+char const* EagleBigHealName(uint8 playerClass) {
         switch (playerClass)
         {
             case CLASS_PRIEST: return "greater heal";
@@ -257,8 +216,7 @@ namespace ai { namespace zuljin {
         }
     }
 
-    inline bool EagleBigHeal(SpellEntry const* spell)
-    {
+bool EagleBigHeal(SpellEntry const* spell) {
         // Native spell chains: Greater Heal, Healing Touch, Holy Light, Healing Wave.
         switch (sSpellMgr.GetFirstSpellInChain(spell->Id))
         {
@@ -267,8 +225,7 @@ namespace ai { namespace zuljin {
         }
     }
 
-    inline bool PeriodicOffense(SpellEntry const* spell)
-    {
+bool PeriodicOffense(SpellEntry const* spell) {
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             switch (spell->EffectApplyAuraName[i])
             {
@@ -281,8 +238,7 @@ namespace ai { namespace zuljin {
         return false;
     }
 
-    inline bool AllowsEagleSpell(Player* bot, SpellEntry const* spell)
-    {
+bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
         if (!spell || !Eagle(bot)) return true;
         if (HealingSpell(spell))
         {
@@ -317,8 +273,7 @@ namespace ai { namespace zuljin {
         return true;
     }
 
-    inline std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool missingOnly = true)
-    {
+std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool missingOnly) {
         std::vector<SpellEntry const*> result;
         if (!bot || !target) return result;
         for (auto const& learned : bot->GetSpellMap())
@@ -352,8 +307,7 @@ namespace ai { namespace zuljin {
         return result;
     }
 
-    inline Player* ProtectionTarget(Player* bot)
-    {
+Player* ProtectionTarget(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         if (!boss || !boss->HasAura(LynxForm)) return nullptr;
         Player* selected = nullptr;
@@ -369,4 +323,5 @@ namespace ai { namespace zuljin {
         }
         return selected;
     }
-} }
+
+} // ai::zuljin

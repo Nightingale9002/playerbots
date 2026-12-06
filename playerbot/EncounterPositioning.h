@@ -7,7 +7,7 @@
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
-#include "playerbot/ZuljinTactics.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/BotHazardPath.h"

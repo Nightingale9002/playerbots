@@ -10,7 +10,7 @@
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/SharedDamagePolicy.h"
-#include "playerbot/ZuljinTactics.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
