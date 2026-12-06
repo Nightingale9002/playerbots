@@ -155,6 +155,8 @@ double TP(BotMem* m,char const* key,double fallback){auto it=m->params.find(key)
 struct HealDuty {int role=0; Player* tank=nullptr;};
 HealDuty HealDutyFor(Player*, BotMem* m){return {int(TP(m,"heal_role",0.0)+0.5),nullptr};}
 bool gNoThreshold=false, gPause=false, gHazardSafe=true, gCastSuccess=true;
+bool gPartyCombat=false;
+bool PartyInCombat(Player* bot,bool){return bot->IsInCombat()||gPartyCombat;}
 bool HealWithoutHealthThreshold(PlayerbotAI*,Player*){return gNoThreshold;}
 uint32 CastMsWithMod(PlayerbotAI*,BotMem* m,Snapshot&,char const*,uint32){return m->castMs;}
 namespace healingpause { bool Active(PlayerbotAI*){return gPause;} }
@@ -186,6 +188,7 @@ void DiscNote(Player*,BotMem*,char const*,HealTgt const*,char const*){}
 void TankSampleTaken(BotMem*,Player*,uint32){}
 bool TankIsBearForm(Player*){return false;}
 namespace vexallus { bool OverloadBoss(Player*){return false;} }
+namespace nightbane { Creature* CollectorRecoveryBoss(Player*){return nullptr;} }
 // Other encounter protection uses an explicit inactive-world fixture here.
 namespace nalorakk { template<class... Args> bool TryProtection(Args&&...){return false;} }
 namespace janalai {
@@ -234,6 +237,25 @@ struct Context {
     void cover(Unit& u,uint32 remain=1500){cast.covered={&u};cast.m_targets.target=&u;cast.remain=remain;}
 };
 int main(){
+    for(int slot:{0,1}) for(int combat:{0,1,2}) {
+        Context c;Unit tank(1,2500);c.bot.combat=combat==1;gPartyCombat=combat==2;
+        HealTgt patient=ht(tank,true);
+        (slot?gCfg.emergencyB:gCfg.emergencyA)="pain suppression";
+        auto result=DirectEmergencyProtectionCandidate(&c.ai,&c.m,c.s,&gCfg,&patient,0);
+        check("direct_emergency_combat_gate_"+std::to_string(slot)+"_"+std::to_string(combat),
+            combat?(result==ai::dpsfsm::TickResult::Acted&&gLastPatient==&tank&&gLastSpell=="pain suppression")
+                  :(result==ai::dpsfsm::TickResult::Decline&&gCasts==0));
+        gPartyCombat=false;
+    }
+    for(uint32 hp:{2500u,5000u}) for(int combat:{0,1,2}) {
+        Context c;Unit tank(1,hp);c.bot.combat=combat==1;gPartyCombat=combat==2;
+        std::vector<HealTgt> p={ht(tank,true)};gCfg.emergencyA="pain suppression";
+        auto result=TickHealDiscLead(&c.ai,&c.m,c.s,&gCfg,p,10000);
+        check("disc_ps_combat_gate_"+std::to_string(hp)+"_"+std::to_string(combat),
+            result==ai::dpsfsm::TickResult::Acted&&gLastPatient==&tank
+            &&gLastSpell==(combat?"pain suppression":"shield"));
+        gPartyCombat=false;
+    }
     {
         Context c;Unit tank(1,8000),dps(2,1000);c.bot.hp=500;std::vector<HealTgt> p={ht(tank,true),ht(dps),ht(c.bot)};
         HealPrioritizeTanks(&c.ai,&c.m,c.s,&gCfg,p);float pct;auto h=HealLowestCurrent(p,pct);
@@ -463,13 +485,21 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         metadata.append(item)
         return code
 
+    # Execute the exact generic protection branch in a thin wrapper. The rest
+    # of TickHealFsm remains outside this production-function fixture.
+    start = source.index('            if (role != 1', source.index('// Direct-heal specs get an immediate emergency action'))
+    end = balanced(source, source.index('{', start))
+    direct_protection = '''static ai::dpsfsm::TickResult DirectEmergencyProtectionCandidate(
+        PlayerbotAI* ai,BotMem* m,Snapshot& s,HealCfg const* cfg,HealTgt const* lowest,int role) {
+        using ai::dpsfsm::TickResult;
+    ''' + source[start:end] + '\nreturn TickResult::Decline;\n}'
     definitions = [
         PREAMBLE, get('HealTgt', struct=True), AFTER_TYPES, 'namespace policy {',
         get('RescueInput', policy, True), get('ShouldRescueOther', policy), '}',
         get('DiscHurtCount'), get('DiscMostLethal'), get('TickHealDiscLead'),
         get('HealPrioritizeTanks'), get('HealRescueOther'), get('HealInstantMayPreempt'),
         get('HealLowestCurrent'), get('PalConsecrationWorth'), get('PalConsecrate'),
-        get('TickSurvivalInstants'), TESTS,
+        get('TickSurvivalInstants'), direct_protection, TESTS,
     ]
     fixture = output_dir / 'HealerTargetPriorityFixture.cpp'
     binary = output_dir / 'healer_target_priority_fixture'
@@ -491,7 +521,7 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
             'Native collection, spell coverage recipients, readiness and cast execution are controlled seams.',
             'Current-health triage and ShouldRescueOther policy are executed.',
             'Full TickHealDiscLead, TickSurvivalInstants, PalConsecrationWorth and PalConsecrate execute; hostile scanning and native cast admission are explicit doubles.',
-            'Full TickHealFsm and HealCollectTargets routing are checked statically, not executed.',
+            'The generic TickHealFsm protection conditional executes in a thin wrapper; the rest of TickHealFsm and HealCollectTargets routing are checked statically.',
             'This does not validate native channel tick timing, server builds, real spell hits or gameplay.',
         ],
         'review_notes': [
@@ -532,8 +562,8 @@ def run_fixture(source_path: Path, policy_path: Path, output_dir: Path) -> dict:
         report.update(test_exit=result.returncode, tests=tests, static_checks=static_checks,
                       passed=sum(item['passed'] for item in tests + static_checks),
                       total=len(tests) + len(static_checks))
-        if len(tests) != 74 or len(static_checks) != 5:
-            report['error'] = 'Expected all 74 dynamic and 5 static checks to run.'
+        if len(tests) != 86 or len(static_checks) != 5:
+            report['error'] = 'Expected all 86 dynamic and 5 static checks to run.'
     report['source_unchanged_during_run'] = (
         source_path.read_bytes() == source_bytes and policy_path.read_bytes() == policy_bytes)
     if not report['source_unchanged_during_run']:
@@ -600,7 +630,7 @@ def main() -> int:
         if report.get('diagnostic'):
             print(report['diagnostic'], file=sys.stderr)
         return 0 if (report['build_exit'] == 0 and report['test_exit'] == 0
-                     and report['passed'] == report['total'] == 79
+                     and report['passed'] == report['total'] == 91
                      and not report.get('error')) else 1
 
     try:

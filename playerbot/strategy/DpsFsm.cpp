@@ -15600,7 +15600,7 @@ namespace ai
             HealTgt const& t = *lethal;
             char const* const why = "hp<emergency";
             // 1) 痛苦压制：当前血量已低于救急线。
-            if (cfg->emergencyA
+            if (cfg->emergencyA && PartyInCombat(s.bot, false)
                 && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
             {
                 if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
@@ -15652,7 +15652,7 @@ namespace ai
         if (risky)
         {
             HealTgt const& t = *risky;
-            if (t.tank && riskyHp < psHp && cfg->emergencyA
+            if (t.tank && riskyHp < psHp && cfg->emergencyA && PartyInCombat(s.bot, false)
                 && TargetAuraRemain(ai, s.bot, m, cfg->emergencyA, t.u) <= 0)
             {
                 if (CastChecked(ai, m, s, cfg->emergencyA, t.u))
@@ -15997,6 +15997,8 @@ namespace ai
         HealTgt const& patient, bool instantOnly = false)
     {
         Player* bot = s.bot;
+        // Recovery healing must not spend combat rescue cooldowns.
+        if (!PartyInCombat(bot, false)) return false;
         if (bot->getClass() == CLASS_PALADIN)
         {
             for (char const* name : { cfg->instantHeal, cfg->filler, cfg->bigHeal })
@@ -16798,7 +16800,7 @@ namespace ai
         if (!cfg->hotModel && emergencyPending)
         {
             if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)) return TickResult::Acted;
-            if (role != 1)
+            if (role != 1 && PartyInCombat(s.bot, false))
             {
                 if (cfg->emergencyA && CastChecked(ai, m, s, cfg->emergencyA, lowest->u))
                 {

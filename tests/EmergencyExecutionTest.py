@@ -495,6 +495,12 @@ int main(){
     bot.mana=1000;slow.interruptible=false;bot.casts[0]=&slow;bot.casting=true;
     assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
     slow.interruptible=true;
+    partyCombat=false;
+    int const recoveryCancels=bot.cancels;
+    for(bool instantOnly:{false,true})
+        assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],instantOnly));
+    assert(bot.form==2 && bot.cancels==recoveryCancels && !ai.issued);
+    partyCombat=true;
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
     assert(bot.form==0 && bot.moving && bot.spline==77 && !memory.healPending.active);
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
@@ -505,6 +511,11 @@ int main(){
     assert(memory.hotNsUsed==1 && memory.hotTgt==ally.GetGUIDLow());
     bot.classId=CLASS_PALADIN;bot.aura=false;ai.issued=false;
     config.bigCdInstant=nullptr;config.instantHeal="shield";
+    partyCombat=false;
+    for(bool instantOnly:{false,true})
+        assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],instantOnly));
+    assert(!ai.issued);
+    partyCombat=true;
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
     assert(memory.lastCastId==6 && bot.moving); // Divine Favor requires a ready follow-up heal.
     bot.aura=true;ai.issued=false;rescued=nullptr;
