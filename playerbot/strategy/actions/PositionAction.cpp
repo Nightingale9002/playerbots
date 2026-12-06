@@ -343,6 +343,19 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     PullStrategy* pull = PullStrategy::Get(ai);
     bool const afterPull = pull && pull->IsPlayerPullback();
     uint32 const now = WorldTimer::getMSTime();
+    // [2026-12-06 站长口径] 自动集结点取**最新**一次拉怪命令的位置：
+    //   回位途中若又有人下了新的 pull，目标点随之更新，几包怪最终收拢到同一个新点。
+    if (afterPull)
+    {
+        auto const rally = tankorders::GetRally(bot);
+        if (rally.set)
+        {
+            st.manualPullbackX = rally.x;
+            st.manualPullbackY = rally.y;
+            st.manualPullbackZ = rally.z;
+            st.manualPullbackRadius = rally.radius;
+        }
+    }
     Player* owner = bot->GetMap()->GetPlayer(st.manualPullbackOwner);
     auto finish = [&](char const* reason, char const* message)
     {

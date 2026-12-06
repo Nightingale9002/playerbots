@@ -333,8 +333,11 @@ bool PullRequestAction::Execute(Event& event)
     Unit* target = GetTarget(event);
     if (manualTank && target && !event.getPullAssignee())
     {
+        // [2026-12-06 站长口径] 真人 `pull` 命令默认"拉回来"：拉完把怪带回集结点，
+        //   多坦各自拉怪时由 TankPullOrders 的共享自动集结点收拢到同一个位置。
+        //   `push`（贴身推进开怪）不回位。
         auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull",
-            event.getCommandId(), event.getCommandPart());
+            event.getCommandId(), event.getCommandPart(), !push);
         if (!assignment.fresh) return true;
         if (!assignment.tank)
         {

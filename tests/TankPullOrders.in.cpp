@@ -479,19 +479,28 @@ int main()
         check(PullStrategy::Get(&palAI)->target==&mobs[7]&&PullStrategy::Get(&palAI)->pending
             &&ai::combatmovement::StateOf(&pal).manualPullbackUntil==900&&ai::combatmovement::StateOf(&pal).combatPushTarget==mobs[6].guid,
             "other tank keeps its existing command and movement state");
-        check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==&war&&!tankorders::HasActiveReturn(&war)&&!tankorders::ShouldReturn(&pal),
-            "ordinary pull and push create only exact target ownership without shared returns");
+        // [2026-12-06 站长口径替代旧断言] 普通 pull 现在默认"拉完回位"：命令坦把怪带回共享集结点，
+        //   push（贴身推进）不回位；未被命令的另一名坦不产生回位。旧断言"普通 pull/push 都不回位"作废。
+        //   注：同步拉回（SyncAssignedPullback）在开始回位后会把订单标成 returnStarted，
+        //   所以这里用 HasActiveReturn（订单仍在）而不是 ShouldReturn（还没开始回位）判断。
+        check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==&war
+            &&tankorders::HasActiveReturn(&war)==(std::string(verb)=="pull")
+            &&!tankorders::HasActiveReturn(&pal)
+            &&(std::string(verb)!="pull"||tankorders::GetRally(&war).set),
+            "ordinary pull returns only the commanded tank to the shared gather point while push creates none");
     }
     reset();war.x=0;pal.x=20;held(mobs[4],pal);held(mobs[5],pal);held(mobs[6],pal);partyCombat=true;
     check(request(warAI)&&palAI.kickCount==1&&!warAI.kickCount,"nearest tank is selected without held mob load balancing");
     war.x=29;pal.x=0;check(request(warAI)&&palAI.kickCount==2&&!warAI.kickCount,"new same target command keeps its exact valid owner");
     check(kicks==2,"different chat identities for same target both execute immediately");
-    reset();request(warAI);request(warAI,1);
+    // [2026-12-06 站长口径替代旧断言] 普通 pull 的回位点取**最新**一次拉怪命令的位置：
+    //   重复 pull 不再"永不回位"，而是把共享集结点移到最近一次拉怪的位置。
+    reset();request(warAI);requester.x=7;request(warAI,1);requester.x=0;
     check(kicks==2&&countOrders()==1&&PullStrategy::Get(&warAI)->target==&mobs[1]&&!tankorders::Owner(&pal,&mobs[0]),
         "new target replaces selected tank old order without assigning an additional tank");
     SyncAssignedPullback(&warAI);SyncAssignedPullback(&palAI);
-    check(!tankorders::GetRally(&war).set&&!ai::combatmovement::StateOf(&war).manualPullbackUntil&&!ai::combatmovement::StateOf(&pal).manualPullbackUntil,
-        "repeated ordinary pulls never trigger either tank return");
+    check(tankorders::GetRally(&war).set&&tankorders::GetRally(&war).x==7&&!tankorders::GetRally(&pal).set,
+        "repeated ordinary pulls move the shared gather point to the latest pull spot");
     reset();auto id=Event::NextCommandId();Event old("pull","",&requester);old.SetCommandIdentity(id);old.SetPullTarget(mobs[0].guid);
     Event oldLate=old;request(warAI,old);Event newer("push","",&requester);newer.SetCommandIdentity(Event::NextCommandId());newer.SetPullTarget(mobs[1].guid);request(warAI,newer);
     check(request(palAI,oldLate)&&kicks==2&&PullStrategy::Get(&warAI)->target==&mobs[1],"late older chat identity cannot resurrect replaced target");

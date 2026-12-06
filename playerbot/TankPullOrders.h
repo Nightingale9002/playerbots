@@ -194,8 +194,22 @@ namespace ai::tankorders
 
         orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
             { return order.owner == selected->GetObjectGuid() || (target && order.target == target); }), orders.end());
+        // [2026-12-06 站长口径] 两个坦克都在拉、又没有特殊职责时，把怪**拉到同一个点**，
+        //   并且集结点取**最新一次拉怪命令**的位置（不是第一个）：新订单的位置覆盖旧点，
+        //   仍在回位路上的坦克在下次 Sync 时读到新点。显式配置的 rally（SetRally 写 configured=true）优先。
+        //   自动集结点用 configured=false 存进 Rallies()，最后一个回位订单清掉时由 Prune() 一并删除。
+        Rally gather = Seed(requester);
+        if (returnToRally)
+        {
+            auto const existing = Rallies().find(groupId);
+            bool const configured = existing != Rallies().end() && existing->second.configured
+                && existing->second.map == bot->GetMapId() && existing->second.instance == bot->GetInstanceId();
+            if (!configured)
+                Rallies()[groupId] = {gather, bot->GetMapId(), bot->GetInstanceId(), false,
+                    requester->GetObjectGuid()};
+        }
         orders.push_back({selected->GetObjectGuid(), requester->GetObjectGuid(), target, kind,
-            bot->GetMapId(), bot->GetInstanceId(), now, returnToRally, Seed(requester)});
+            bot->GetMapId(), bot->GetInstanceId(), now, returnToRally, gather});
         auto const configured = Rallies().find(groupId);
         Rally const rally = configured != Rallies().end() && configured->second.configured
             && configured->second.map == bot->GetMapId() && configured->second.instance == bot->GetInstanceId()
@@ -228,8 +242,19 @@ namespace ai::tankorders
         Prune(WorldTimer::getMSTime());
         uint32 const groupId = bot->GetGroup()->GetId();
         auto const rally = Rallies().find(groupId);
-        if (rally != Rallies().end() && rally->second.configured && rally->second.map == bot->GetMapId()
-            && rally->second.instance == bot->GetInstanceId()) return rally->second.point;
+        if (rally != Rallies().end() && rally->second.map == bot->GetMapId()
+            && rally->second.instance == bot->GetInstanceId())
+        {
+            // [2026-12-06 站长口径] 自动集结点始终保存**最新**一次拉怪命令的位置：
+            //   只要该坦还有回位订单（哪怕已经开始回位），就用最新点，便于把几包怪收拢到一起。
+            if (rally->second.configured) return rally->second.point;
+            auto const group = Orders().find(groupId);
+            if (group != Orders().end() && std::any_of(group->second.begin(), group->second.end(),
+                [&](Order const& order)
+                {
+                    return order.owner == bot->GetObjectGuid() && order.returnToRally && SameMap(order, bot);
+                })) return rally->second.point;
+        }
         auto const group = Orders().find(groupId);
         if (group != Orders().end())
             for (Order const& order : group->second)
