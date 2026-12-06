@@ -936,8 +936,22 @@ namespace ai::botmove
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
         if(!movementplanning::Frame::Allowed())return HazardEscape::Deferred;
         auto nodes=search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
+        hazard::Hazard const* current=nullptr;
+        if(search.towards)
+            for(auto const& zone:hazards)
+                if(RouteHazardBlocks(bot,zone,start.x,start.y,start.z)
+                    && (!current || std::hypot(start.x-zone.x,start.y-zone.y)
+                        <std::hypot(start.x-current->x,start.y-current->y)))current=&zone;
+        auto preferred=[&](Point const& point)
+        {
+            return !current || (point.x-current->x)*(search.towards->x-current->x)
+                +(point.y-current->y)*(search.towards->y-current->y)>=0.0f;
+        };
         std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
-            {return (a-start).squaredLength()<(b-start).squaredLength();});
+            {
+                if(preferred(a)!=preferred(b))return preferred(a);
+                return (a-start).squaredLength()<(b-start).squaredLength();
+            });
         if(nodes.empty())return HazardEscape::Blocked;
         size_t const first=search.maxQueries?cached.searchCursor%nodes.size():0;
         uint32 queries=0;

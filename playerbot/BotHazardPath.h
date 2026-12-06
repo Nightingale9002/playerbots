@@ -31,6 +31,7 @@ namespace ai::botmove
     {
         bool localDirections = false;
         uint32 maxQueries = 0; // zero retains the ordinary complete search
+        G3D::Vector3 const* towards = nullptr; // prefer this side of the current hazard
     };
     HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         HazardPathAdmission const& admits = {}, HazardEscapeSearch const& search = {});

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Production Nightbane escape/ordinary admission; map, unit and coverage doubles."""
+from pathlib import Path
+import argparse,json,subprocess,tempfile
+from TankPullOrdersTest import extract
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output-dir',type=Path)
+args=parser.parse_args()
+root=Path(__file__).resolve().parents[1]
+out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-escape-'))
+out.mkdir(parents=True,exist_ok=True)
+source=(root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
+code=r'''
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+constexpr float LocalRadius=36;
+namespace G3D {struct Vector3 {float x,y,z;};}
+namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
+enum class MovementOwner{Ordinary,Escape};
+struct Motion {MovementOwner owner=MovementOwner::Ordinary;MovementOwner RequestedBotMovementOwner(){return owner;}};
+struct Map {bool visible=true;bool IsInLineOfSight(float,float,float,float,float,float,bool){return visible;}};
+struct Player {Map* map;Motion motion;G3D::Vector3 p{0,0,91};Player* victim=nullptr;float orientation=0;
+bool IsInCombat(){return true;}Map* GetMap(){return map;}Motion* GetMotionMaster(){return &motion;}
+float GetPositionX(){return p.x;}float GetPositionY(){return p.y;}float GetPositionZ(){return p.z;}
+float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}};
+enum class Phase{Ground,Air,Intro};
+struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;} fight;
+struct GroundLayout {G3D::Vector3 center{0,0,91};};
+bool covered=true,layout=true;
+bool GroundPlan(Player*,Fight const&,GroundLayout&){return layout;}
+bool Covered(Player*,Fight const&,G3D::Vector3 const&){return covered;}
+Fight Find(Player*){return fight;}
+'''
+code+='\n'+extract(source,'bool PointAllowed(')+'\n'+extract(source,'bool RouteAllowed(')
+code+=r'''
+int main(){Map map;Player boss{&map},tank{&map},adds{&map},dps{&map};
+fight={&boss,&tank,&adds};boss.victim=&tank;
+unsigned checks=0;auto check=[&](bool ok){++checks;assert(ok);};
+Movement::PointsArray safe{{0,0,91},{0,25,91}};
+check(RouteAllowed(&dps,safe));
+map.visible=false;check(!RouteAllowed(&dps,safe));
+dps.motion.owner=MovementOwner::Escape;check(RouteAllowed(&dps,safe));
+covered=false;check(RouteAllowed(&dps,safe));
+dps.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&dps,safe));
+map.visible=true;check(!RouteAllowed(&dps,safe));
+covered=true;check(RouteAllowed(&dps,safe));
+dps.motion.owner=MovementOwner::Escape;
+check(!RouteAllowed(&dps,{{0,0,91},{0,37,91}}));
+check(!RouteAllowed(&dps,{{0,0,91},{0,25,95}}));
+check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+check(!RouteAllowed(&dps,{}));
+layout=false;check(!RouteAllowed(&dps,safe));layout=true;
+// A bad intermediate coverage/range point never vetoes a safe final flank.
+check(RouteAllowed(&dps,{{0,0,91},{0,50,91},{0,25,91}}));
+// The tank remains independent of DPS/coverage and live heading.
+tank.motion.owner=MovementOwner::Escape;covered=false;map.visible=false;
+check(RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
+tank.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
+std::printf("PASS %u production escape/ordinary admission checks; World and LOS are doubles\n",checks);}
+'''
+cpp=out/'escape.cpp';cpp.write_text(code)
+binary=out/'escape'
+build=subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+assert not build.returncode,build.stderr
+run=subprocess.run([str(binary)],capture_output=True,text=True)
+(out/'REGRESSION.json').write_text(json.dumps(dict(returncode=run.returncode,output=run.stdout+run.stderr,scope=__doc__),indent=2))
+assert not run.returncode,run.stdout+run.stderr
+print(run.stdout,end='')

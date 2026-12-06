@@ -265,7 +265,7 @@ namespace ai::nightbane
                 if (!GroundPlan(bot,f,layout)) return false;
                 // The concave inner edge can hide the other tank seat even
                 // when this position can see the current tank. Both seats
-                // constrain healer destinations and every admitted path point.
+                // constrain ordinary healer destinations after any escape.
                 for (auto const& seat:layout.seats)
                     if ((point-seat).squaredLength()>38.0f*38.0f
                         || !bot->GetMap()->IsInLineOfSight(seat.x,seat.y,seat.z+f.main->GetCollisionHeight(),
@@ -278,7 +278,7 @@ namespace ai::nightbane
             for (Player* p:f.members) if (PlayerbotAI::IsHeal(p) && Los(p,point,bot)) return true;
             return false;
         }
-        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr)
+        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr,bool escaping=false)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
             // One-way dependency: terrain/hazards constrain the main tank;
@@ -288,17 +288,17 @@ namespace ai::nightbane
             // Native far-target checks are planar; flying height must not make
             // the entire terrace invalid. Recovery may leave an unsafe origin.
             if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return reject("range");
-            // Escape destinations use this same admission through HazardPathSafe.
-            // Seeing a healer does not imply that the boss is visible across the
-            // concave terrace edge. Do not use the flying intro as a floor target.
-            if (f.phase==Phase::Ground && !bot->GetMap()->IsInLineOfSight(
+            // Ordinary destinations need boss LOS across the concave terrace.
+            // Emergency fire escape may temporarily lose LOS and coverage.
+            // Do not use the flying intro as a floor target.
+            if (!escaping && f.phase==Phase::Ground && !bot->GetMap()->IsInLineOfSight(
                 f.boss->GetPositionX(),f.boss->GetPositionY(),f.boss->GetPositionZ()+f.boss->GetCollisionHeight(),
                 point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
             if (bot==f.main || bot==f.adds) return true;
             GroundLayout layout;
             if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
                 || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
-            if (!Covered(bot,f,point)) return reject("coverage");
+            if (!escaping && !Covered(bot,f,point)) return reject("coverage");
             if (!bot->IsInCombat()) return true;
             if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
             // Side sectors leave a margin around both the 82-degree breath
@@ -468,7 +468,10 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);if (!f.boss) return true;
         if (path.empty()) return false;
-        return PointAllowed(bot,f,path.back());
+        // Emergency escape may temporarily lose LOS/coverage. The ordinary
+        // positioning pass restores those after leaving the damaging floor.
+        bool const escaping=bot->GetMotionMaster()->RequestedBotMovementOwner()==MovementOwner::Escape;
+        return PointAllowed(bot,f,path.back(),nullptr,escaping);
     }
     bool Tick(PlayerbotAI* ai,bool& moving)
     {

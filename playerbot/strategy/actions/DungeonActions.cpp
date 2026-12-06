@@ -13,6 +13,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -156,6 +157,17 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
     if (closestHazard)
     {
+        // The narrow terrace can be split by fire. Prefer an exit on the
+        // tank's side, using the shared candidate search and native movement.
+        if (Player* tank=nightbane::MainTank(bot); tank && tank!=bot)
+        {
+            std::vector<hazard::Hazard> obstacles;
+            for (auto const& value:hazards)
+                if (value.first.getMapId()==bot->GetMapId()) obstacles.push_back(value.info);
+            G3D::Vector3 const towards(tank->GetPositionX(),tank->GetPositionY(),tank->GetPositionZ());
+            auto const escape=botmove::EscapeFromHazards(bot,obstacles,{}, {false,0,&towards});
+            return escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred;
+        }
         // A moving vortex is not a static circle to route around. Reuse the
         // bounded public escape planner instead of running a visibility graph
         // for every point on every legacy search ring.

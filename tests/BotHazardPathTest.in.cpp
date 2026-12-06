@@ -195,6 +195,20 @@ int main(){
  Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"ordinary escape remains available after bounded rejection");
  bot.at=bot.spline.path.back();bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
  Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::NotNeeded,"separate escape completed");
+ // A fire across a narrow floor must not send an escape to the nearer
+ // disconnected side when the tank's side also has an executable exit.
+ for(float direction:{-1.0f,1.0f})
+ {
+  bot.at={-direction*1.5f,0,0};bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
+  Point const towards(direction*10,0,0);
+  Check(EscapeFromHazards(&bot,obstacles,{}, {false,0,&towards})==HazardEscape::Moving,"tank-side escape starts");
+  Check(bot.spline.path.back().x*direction>0,"tank side outranks nearest opposite exit");
+  Check(OutsideHazards(&bot,obstacles,bot.spline.path.back()),"tank-side actual endpoint is safe");
+ }
+ bot.at={1.5f,0,0};bot.spline.finalized=true;bot.motion.owned=MovementOwner::Ordinary;
+ Point const blockedAnchor(-10,0,0);
+ Check(EscapeFromHazards(&bot,obstacles,[](Movement::PointsArray const& p){return p.back().x>0;}, {false,0,&blockedAnchor})==HazardEscape::Moving,"no reachable tank-side exit still escapes fire");
+ Check(bot.spline.path.back().x>0,"unreachable preferred side does not lock escape");
  // Drive the actual common point controller from the initial dangerous point.
  bot.at={0,0,0};bot.map.paths=0;launches=0;ai::combatmovement::cache={};char const* failure=nullptr;
  ai::spread::Point goal{30,0,0};
