@@ -100,16 +100,16 @@ namespace ai::nightbane
             ObjectGuid boss;
             uint64 generation=0;
             float baseX=0,baseY=0,head=0;
-            float anchorX=0,anchorY=0,fearBossX=0,fearBossY=0;
+            float anchorX=0,anchorY=0;
             G3D::Vector3 center,seats[2];
             unsigned side=0;
             uint32 movedAt=0;
-            bool valid=false,feared=false;
+            bool valid=false;
         };
         bool GroundPoints(Fight const& f,G3D::Vector3 center,GroundLayout& out)
         {
             Map* map=f.main->GetMap();
-            // A fear recovery starts a new local section at the displaced boss.
+            // The local section follows the boss's last admitted ground position.
             if (std::hypot(center.x-out.anchorX,center.y-out.anchorY)>18.0f) return false;
             if (!partypos::TerrainOK(map,center.z,center.x,center.y,center.z)) return false;
             float const radial=std::atan2(center.y-TerraceY,center.x-TerraceX);
@@ -149,24 +149,20 @@ namespace ai::nightbane
                 layout.anchorX=f.groundX;layout.anchorY=f.groundY;
                 reason="initial";
             }
-            if (f.phase==Phase::Ground)
+            if (f.phase==Phase::Ground && std::hypot(f.boss->GetPositionX()-layout.anchorX,
+                f.boss->GetPositionY()-layout.anchorY)>1.0f)
             {
-                bool const feared=f.main->HasAuraType(SPELL_AURA_MOD_FEAR);
-                if (feared && !layout.feared)
-                {layout.fearBossX=f.boss->GetPositionX();layout.fearBossY=f.boss->GetPositionY();}
-                if (!feared && layout.feared && std::hypot(f.boss->GetPositionX()-layout.fearBossX,
-                    f.boss->GetPositionY()-layout.fearBossY)>1.0f)
-                {
-                    layout.anchorX=f.boss->GetPositionX();layout.anchorY=f.boss->GetPositionY();
-                    layout.valid=false;layout.movedAt=0;reason="fear-reanchor";
-                }
-                layout.feared=feared;
+                // Any ground displacement changes the wall section, including
+                // fire escape, a tank handoff or fear. A stationary boss keeps
+                // the same seats; player movement and live heading do not move them.
+                layout.anchorX=f.boss->GetPositionX();layout.anchorY=f.boss->GetPositionY();
+                layout.valid=false;layout.movedAt=0;reason="boss-moved";
             }
             if (!layout.valid)
             {
                 // Midway between the two terrace boundaries gives both seats
                 // radial room at the boss's new terrace section, not the old
-                // pull location. Freeze this anchor during the return movement.
+                // pull location. Reuse it until the boss actually moves again.
                 float const radial=std::atan2(layout.anchorY-TerraceY,layout.anchorX-TerraceX);
                 G3D::Vector3 center(TerraceX+38.0f*std::cos(radial),TerraceY+38.0f*std::sin(radial),f.main->GetPositionZ());
                 layout.valid=GroundPoints(f,center,layout);changed=true;
@@ -349,7 +345,9 @@ namespace ai::nightbane
                     if (!partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
                         || std::fabs(p.z-layout.center.z)>3.0f
                         || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
-                    if (air && !partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z)) continue;
+                    // Ground slots also need a walkable terrace route. Height
+                    // and LOS alone admit points beyond the concave edge.
+                    if (!partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z)) continue;
                     out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                         tank?partypos::ROLE_TANK:melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                     out.x=p.x;out.y=p.y;out.z=p.z;return true;
