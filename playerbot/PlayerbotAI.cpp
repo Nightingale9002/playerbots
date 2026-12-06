@@ -2626,6 +2626,33 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         }
     }
 
+    // [2026-12-06 站长口径] 真人"开门"：最近的法师在脱战状态下开沙塔斯传送门（60 秒 CD）。
+    //   传送门 GO 的阵营/partyOnly 已在 world DB 里放开，开门法师离开地图也不影响使用。
+    if (m_manualPortalUntil)
+    {
+        Player* requester = bot->GetMap()->GetPlayer(m_manualPortalOwner);
+        if (time(nullptr) >= m_manualPortalUntil || !bot->IsAlive() || bot->getClass() != CLASS_MAGE
+            || IsRealPlayer() || bot->GetMapId() != m_manualPortalMap
+            || bot->GetInstanceId() != m_manualPortalInstance || bot->IsInCombat()
+            || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
+            || !requester->isRealPlayer() || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
+            || !bot->IsWithinDistInMap(requester, 30.0f) || !bot->HasSpell(35717))
+            m_manualPortalUntil = 0;
+        else if (!m_skillTick.Issued() && !bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            if (bot->IsMounted())
+                Unmount();
+            else if (bot->IsSpellReady(35717) && CastSpell(35717, bot))
+            {
+                m_manualPortalUntil = 0;
+                sLog.outString("[BOT-MANUAL-PORTAL] %s requester=%s",
+                    bot->GetName(), requester->GetName());
+                TellPlayer(requester, "沙塔斯传送门已开启。");
+                return false;
+            }
+        }
+    }
+
     // Let the active resurrection finish before resuming ordinary buffs and travel.
     if (IsResurrectingPartyMember())
         return false;
@@ -2915,6 +2942,7 @@ void PlayerbotAI::Reset(bool full)
     m_manualInnervateUntil = 0;
     m_manualPowerInfusionUntil = 0;
     m_manualPartyHasteUntil = 0;
+    m_manualPortalUntil = 0;
 
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
@@ -3134,6 +3162,27 @@ static bool ManualCooldownCommandCanQueue(PlayerbotAI* ai, Player* bot, Player* 
     return false;
 }
 
+// [2026-12-06 站长口径] "开门"只让**最近**的法师响应：组里其他法师更近（同距按 GUID 小的优先）时，
+//   本 bot 不抢。否则一队多法师会同时开出好几个沙塔斯传送门。
+static bool CloserPortalMageExists(Player* bot, Player* requester)
+{
+    if (!bot || !requester || !requester->GetGroup()) return false;
+    float const mine = bot->GetDistance(requester);
+    for (GroupReference* ref = requester->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* mate = ref->getSource();
+        if (!mate || mate == bot || !mate->IsInWorld() || !mate->IsAlive()
+            || mate->IsBeingTeleported() || !mate->GetPlayerbotAI()
+            || mate->getClass() != CLASS_MAGE || !mate->HasSpell(35717)) continue;
+        if (mate->GetMapId() != bot->GetMapId() || mate->GetInstanceId() != bot->GetInstanceId()) continue;
+        if (mate->IsInCombat() || !mate->IsWithinDistInMap(requester, 30.0f)) continue;
+        float const other = mate->GetDistance(requester);
+        if (other < mine - 0.01f || (std::fabs(other - mine) <= 0.01f && mate->GetGUIDLow() < bot->GetGUIDLow()))
+            return true;
+    }
+    return false;
+}
+
 void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang, uint64 commandId, uint32 commandPart)
 {
     if (!commandId) commandId = Event::NextCommandId();
@@ -3174,6 +3223,33 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
     }
     std::string innervateCommand = text;
     trim(innervateCommand);
+    // [2026-12-06 站长口径] 真人输入"开门"：最近的法师 bot 在脱战状态下开沙塔斯传送门。
+    //   传送门 GO 已在 world DB 里改成任意阵营可用、不再依赖开门法师还在本图
+    //   （见 sql/world/20261206_portal_crossfaction.sql）。
+    std::string portalCommand = text;
+    trim(portalCommand);
+    if (lang != LANG_ADDON && portalCommand == "开门"
+        && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
+            || type == CHAT_MSG_WHISPER))
+    {
+        if (!IsRealPlayer() && bot->getClass() == CLASS_MAGE && bot->IsAlive() && bot->IsInWorld()
+            && bot->HasSpell(35717) && fromPlayer.isRealPlayer() && fromPlayer.IsAlive()
+            && fromPlayer.IsInWorld() && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && bot->IsInMap(&fromPlayer) && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
+            && !bot->IsInCombat() && !bot->IsBeingTeleported()
+            && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !CloserPortalMageExists(bot, &fromPlayer))
+        {
+            m_manualPortalUntil = time(nullptr) + 15;
+            m_manualPortalOwner = fromPlayer.GetObjectGuid();
+            m_manualPortalMap = bot->GetMapId();
+            m_manualPortalInstance = bot->GetInstanceId();
+            TellPlayer(&fromPlayer, "收到，马上开沙塔斯传送门。");
+        }
+        return;
+    }
+
     if (lang != LANG_ADDON && innervateCommand == "激活"
         && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
             || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL

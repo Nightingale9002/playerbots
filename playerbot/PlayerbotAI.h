@@ -917,6 +917,11 @@ protected:
     ObjectGuid m_manualPowerInfusionOwner;
     uint32 m_manualPowerInfusionMap = 0;
     uint32 m_manualPowerInfusionInstance = 0;
+    // [2026-12-06 站长口径] 真人输入"开门"：最近的法师 bot 在脱战状态下开沙塔斯传送门。
+    time_t m_manualPortalUntil = 0;
+    ObjectGuid m_manualPortalOwner;
+    uint32 m_manualPortalMap = 0;
+    uint32 m_manualPortalInstance = 0;
     ObjectGuid m_playerPullFollowTank;
     ObjectGuid m_cancelledPlayerPullTank;
     uint64 m_cancelledPlayerPullCommandId = 0;
