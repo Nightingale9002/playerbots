@@ -11429,6 +11429,21 @@ namespace ai
         bool restoHealStream = false; // 水槽改用治疗之泉（默认法力之泉）
     };
 
+    // [2026-12-06 站长口径] 既然能观察到"落地恐惧"，就把施法者**直接补进** cc 表：
+    //   表里没有的 map/entry 下一场交战就能提前插战栗，不用再等人工补 SQL。
+    //   只写 has_fear=1，不改 has_spell（避免影响根基/接地图腾的既有决策）；
+    //   同进程内按 map/entry 去重，最多一条 INSERT，不会刷库。
+    void ShLearnFearSource(uint32 mapId, uint32 entry)
+    {
+        if (!mapId || !entry) return;
+        static thread_local std::set<std::pair<uint32, uint32>> learned;
+        if (!learned.insert({mapId, entry}).second) return;
+        CharacterDatabase.PExecute(
+            "INSERT INTO `ai_playerbot_cc_creature` (`map`,`entry`,`has_fear`,`has_spell`) "
+            "VALUES ('%u','%u','1','0') ON DUPLICATE KEY UPDATE `has_fear`='1'", mapId, entry);
+        sLog.outError("[FEAR-LEARN] map=%u entry=%u has_fear=1", mapId, entry);
+    }
+
     // 这一槽这一手**该插哪个**图腾（nullptr = 这槽不插）。
     //   名字一律用 DB 规范名；`SpellId(..., false)` 返回 0（没学）就静默跳过，不报错。
     // Only metadata is shared. Combat observations and throttling belong to each bot.
@@ -11519,6 +11534,11 @@ namespace ai
                         || spell->EffectMechanic[e] == MECHANIC_CHARM;
                 if (fear && cast->GetCastedTime() && foe->IsWithinLOSInMap(bot, true))
                 {
+                    // [2026-12-06 站长口径] 读条恐惧的施法者若不在 cc 表里，直接补进表：以后同一 entry 交战就能提前插战栗。
+                    ShLearnFearSource(bot->GetMapId(), foe->GetEntry());
+                    auto learned = data.creatures.find(foe->GetEntry());
+                    if (learned == data.creatures.end()) data.creatures[foe->GetEntry()] = {true, false};
+                    else learned->second.first = true;
                     uint32 const ends = now + cast->GetCastedTime();
                     if (!m->shFearCasting || int32(ends - m->shFearEnds) < 0)
                     {
@@ -11545,7 +11565,32 @@ namespace ai
         // [2026-12-06 站长口径] 破胆怒吼(5246)/Intimidating Shout 是**瞬发**恐惧，没有读条可预判：
         //   自己或同队成员身上已经挂着 MOD_FEAR 时，标记"已落地"，由 ShTickFearProtection 立即补战栗。
         //   （线上打 Fel Overseer(18796) 全程 0 次 TREMOR：旧逻辑只认 getCastedTime() 的读条。）
+        //   同时把"落地恐惧"的施法者学进 cc 表：表里没有的怪也能在下一场提前插战栗。
+        auto learnAppliedFear = [&](Player* member)
+        {
+            if (!member) return;
+            for (auto const& application : member->GetSpellAuraHolderMap())
+            {
+                SpellAuraHolder const* holder = application.second;
+                if (!holder || holder->IsDeleted() || holder->GetAuraDuration() == 0) continue;
+                SpellEntry const* proto = holder->GetSpellProto();
+                if (!proto) continue;
+                bool fear = proto->Mechanic == MECHANIC_FEAR;
+                for (uint8 e = 0; e < MAX_EFFECT_INDEX && !fear; ++e)
+                    fear = proto->EffectApplyAuraName[e] == SPELL_AURA_MOD_FEAR
+                        || proto->EffectMechanic[e] == MECHANIC_FEAR;
+                if (!fear) continue;
+                Unit* source = s.bot->GetMap()->GetUnit(holder->GetCasterGuid());
+                if (!source || source->GetTypeId() != TYPEID_UNIT) continue;
+                uint32 const entry = source->GetEntry();
+                ShLearnFearSource(s.bot->GetMapId(), entry);
+                auto learned = data.creatures.find(entry);
+                if (learned == data.creatures.end()) data.creatures[entry] = {true, false};
+                else learned->second.first = true;
+            }
+        };
         m->shFearApplied = s.bot->HasAuraType(SPELL_AURA_MOD_FEAR);
+        if (m->shFearApplied) learnAppliedFear(s.bot);
         if (!m->shFearApplied && s.bot->GetGroup())
             for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -11555,8 +11600,16 @@ namespace ai
                 if (member->HasAuraType(SPELL_AURA_MOD_FEAR))
                 {
                     m->shFearApplied = true;
+                    learnAppliedFear(member);
                     break;
                 }
+            }
+        if (m->shFearApplied && s.bot->GetGroup())
+            for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (member && member != s.bot && member->IsInWorld() && member->IsInMap(s.bot) && member->IsAlive()
+                    && member->HasAuraType(SPELL_AURA_MOD_FEAR)) learnAppliedFear(member);
             }
         m->shFearFoe = m->shFearFoe || m->shFearApplied;
         m->shFearFoe = m->shFearFoe || m->shFearCasting;
