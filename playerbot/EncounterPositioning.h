@@ -1,4 +1,4 @@
-#include "playerbot/NightbaneTactics.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #pragma once
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"

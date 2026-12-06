@@ -1,5 +1,5 @@
 #pragma once
-#include "playerbot/NightbaneTactics.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/EncounterGroupRuntime.h"
 
 // Console-only SIM fixture for native encounter tests and explicit staging.

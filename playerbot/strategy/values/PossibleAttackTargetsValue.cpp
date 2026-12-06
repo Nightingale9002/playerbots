@@ -1,4 +1,4 @@
-#include "playerbot/NightbaneTactics.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"

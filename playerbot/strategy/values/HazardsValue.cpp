@@ -1,4 +1,4 @@
-#include "playerbot/NightbaneTactics.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 
 #include "playerbot/playerbot.h"
 #include "HazardsValue.h"
