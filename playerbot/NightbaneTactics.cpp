@@ -18,7 +18,6 @@ namespace ai::nightbane
         // Native creature_movement_template path 1, point 6. Resolve floor Z
         // through the shared terrain query, including during the introduction.
         constexpr float GroundX = -11162.2f, GroundY = -1900.33f;
-        constexpr float StackX = -11160.13f, StackY = -1875.0f;
         enum class Phase : uint32 { Intro, Ground, Air, Takeoff, Landing };
         struct Fight
         {
@@ -131,6 +130,11 @@ namespace ai::nightbane
             std::lock_guard<std::mutex> lock(mutex);
             auto& layout=layouts[{f.main->GetInstanceId(),f.main->GetGroup()->GetId()}];
             bool changed=false;
+            // Gather on the last ground section while the dragon flies. The
+            // native flight coordinates can project onto the floor below us.
+            if (Air(f) && layout.valid && layout.boss==f.boss->GetObjectGuid()
+                && layout.generation==f.generation)
+            {out=layout;return true;}
             if (layout.boss!=f.boss->GetObjectGuid() || layout.generation!=f.generation
                 || layout.baseX!=f.groundX || layout.baseY!=f.groundY)
             {
@@ -183,6 +187,7 @@ namespace ai::nightbane
             out=layout;return true;
         }
         bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out);
+        bool Covered(Player* bot,Fight const& f,G3D::Vector3 const& point);
         void Trace(Player* bot,Fight const& f)
         {
             if (bot!=f.main || !std::getenv("BOT_KARA_AUDIT")) return;
@@ -201,10 +206,11 @@ namespace ai::nightbane
                 f.boss->GetChannelObject()?f.boss->GetChannelObject()->GetGUIDLow():0);
             for (Player* p:f.members)
             {
-                sLog.outError("[NIGHTBANE-MEMBER] tick=%u inst=%u guid=%u hp=%u mana=%u combat=%u threat=%.1f x=%.3f y=%.3f z=%.3f fear=%u tankLos=%u",
+                sLog.outError("[NIGHTBANE-MEMBER] tick=%u inst=%u guid=%u hp=%u mana=%u combat=%u threat=%.1f x=%.3f y=%.3f z=%.3f fear=%u tankLos=%u plannedCover=%u",
                     now,bot->GetInstanceId(),p->GetGUIDLow(),p->GetHealth(),p->GetPower(POWER_MANA),uint32(p->IsInCombat()),
                     f.boss->getThreatManager().getThreat(p),p->GetPositionX(),p->GetPositionY(),p->GetPositionZ(),
-                    uint32(p->HasAuraType(SPELL_AURA_MOD_FEAR)),uint32(p->IsWithinLOSInMap(f.main,true)));
+                    uint32(p->HasAuraType(SPELL_AURA_MOD_FEAR)),uint32(p->IsWithinLOSInMap(f.main,true)),
+                    uint32(!PlayerbotAI::IsHeal(p) || Covered(p,f,{p->GetPositionX(),p->GetPositionY(),p->GetPositionZ()})));
                 partypos::Slot slot;
                 bool const valid=MakeSlot(p,f,slot);
                 sLog.outError("[NIGHTBANE-SEAT] tick=%u inst=%u guid=%u valid=%u x=%.3f y=%.3f error=%.3f",
@@ -233,8 +239,20 @@ namespace ai::nightbane
         {
             if (PlayerbotAI::IsHeal(bot))
             {
-                Player* tank=Air(f)?f.adds:f.main;
-                return tank==bot || Los(tank,point,bot);
+                if (Air(f)) return f.adds==bot || Los(f.adds,point,bot);
+                GroundLayout layout;
+                if (!GroundPlan(bot,f,layout)) return false;
+                // The concave inner edge can hide the other tank seat even
+                // when this position can see the current tank. Both seats
+                // constrain healer destinations and every admitted path point.
+                for (auto const& seat:layout.seats)
+                    if ((point-seat).squaredLength()>38.0f*38.0f
+                        || !bot->GetMap()->IsInLineOfSight(seat.x,seat.y,seat.z+f.main->GetCollisionHeight(),
+                            point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
+                // During recovery the tank may still be between the two seats.
+                // Replan healers against that live position as well; this never
+                // constrains the tank's own return route.
+                return Los(f.main,point,bot);
             }
             for (Player* p:f.members) if (PlayerbotAI::IsHeal(p) && Los(p,point,bot)) return true;
             return false;
@@ -249,6 +267,9 @@ namespace ai::nightbane
             // the entire terrace invalid. Recovery may leave an unsafe origin.
             if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return false;
             if (bot==f.main || bot==f.adds) return true;
+            GroundLayout layout;
+            if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
+                || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return false;
             if (!Covered(bot,f,point)) return false;
             if (!bot->IsInCombat()) return true;
             if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
@@ -268,8 +289,8 @@ namespace ai::nightbane
             size_t const index=size_t(it-f.roster.begin());
             float cx=f.groundX,cy=f.groundY;
             GroundLayout layout;
-            if (!air && !GroundPlan(bot,f,layout)) return false;
-            if (!air) {cx=layout.center.x;cy=layout.center.y;}
+            if (!GroundPlan(bot,f,layout)) return false;
+            cx=layout.center.x;cy=layout.center.y;
             float bearing=SeatBearing(bot,f,air?0.0f:layout.head);
             if (!air && tank)
             {
@@ -282,19 +303,22 @@ namespace ai::nightbane
             float radius=SeatRadius(bot,f);
             if (air)
             {
-                cx=StackX;cy=StackY;
                 bearing=float(index)*2*M_PI_F/float(std::max(size_t(1),f.roster.size()));
                 radius=f.boss->GetChannelObject()==bot?13.0f:2.0f;
             }
             // This is destination selection only. Every issued route uses the
             // public navigation, hazard escape and movement ownership pipeline.
+            for (unsigned flank=0;flank<(PlayerbotAI::IsHeal(bot)&&!air?2u:1u);++flank)
             for (float extra:{0.0f,3.0f,6.0f})
                 for (float turn:{0.0f,0.15f,-0.15f,0.3f,-0.3f})
                 {
-                    G3D::Vector3 p(cx+(radius+extra)*std::cos(bearing+turn),
-                        cy+(radius+extra)*std::sin(bearing+turn),bot->GetPositionZ());
+                    float const angle=bearing+turn+float(flank)*M_PI_F;
+                    G3D::Vector3 p(cx+(radius+extra)*std::cos(angle),
+                        cy+(radius+extra)*std::sin(angle),layout.center.z);
                     if (!partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
+                        || std::fabs(p.z-layout.center.z)>3.0f
                         || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
+                    if (air && !partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z)) continue;
                     out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                         tank?partypos::ROLE_TANK:melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                     out.x=p.x;out.y=p.y;out.z=p.z;return true;
@@ -358,10 +382,23 @@ namespace ai::nightbane
         auto const f=Find(bot);
         if (!f.boss || FreeToCollect(bot,f)) return false;
         Trace(bot,f);
+        auto trace=[&](char const* reason,char const* failure="")
+        {
+            if (!std::getenv("BOT_KARA_AUDIT")) return;
+            static thread_local std::map<uint32,uint32> at;
+            uint32 const now=WorldTimer::getMSTime();
+            if (at[bot->GetGUIDLow()] && WorldTimer::getMSTimeDiff(at[bot->GetGUIDLow()],now)<2000) return;
+            at[bot->GetGUIDLow()]=now?now:1;
+            auto& motion=*bot->GetMotionMaster();
+            sLog.outError("[NIGHTBANE-MOVE] tick=%u guid=%u phase=%u reason=%s failure=%s motion=%u moving=%u cast=%u escape=%u reaction=%u",
+                now,bot->GetGUIDLow(),uint32(f.phase),reason,failure,uint32(motion.GetCurrentMovementGeneratorType()),
+                uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
+                uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
+        };
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
-        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) return true;
+        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         partypos::Slot slot;
-        if (!MakeSlot(bot,f,slot)) return true;
+        if (!MakeSlot(bot,f,slot)) {trace("no-slot");return true;}
         spread::Point goal{slot.x,slot.y,slot.z};
         if (bot==f.main && f.phase==Phase::Ground && f.boss->GetVictim()==bot)
         {
@@ -379,11 +416,15 @@ namespace ai::nightbane
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
             return true;
         }
-        if (!ai->CanMove()) return true;
-        if (Air(f) || f.phase==Phase::Landing) bot->InterruptNonMeleeSpells(false);
-        if (bot->IsNonMeleeSpellCasted(false,false,true)) return true;
+        if (!ai->CanMove()) {trace("control");return true;}
+        if (Air(f) || f.phase==Phase::Landing || (PlayerbotAI::IsHeal(bot)
+            && !PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})))
+            bot->InterruptNonMeleeSpells(false);
+        if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
+        char const* failure="";
         moving=encounterposition::MoveToPoint(bot,goal,
-            [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss);
+            [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,1.0f,false,&failure);
+        trace(moving?"route":"route-rejected",failure?failure:"");
         return true;
     }
     bool FormationReady(Player* bot)

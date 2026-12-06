@@ -21,7 +21,7 @@ def production(root):
         'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
         'bool PlanGroundRoute('])
     movement = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
-    point = extract(movement, 'inline bool MoveToPoint(')
+    point = extract(movement, 'inline bool UnstuckStep(') + '\n' + extract(movement, 'inline bool MoveToPoint(')
     header = (root / 'playerbot/BotHazardPath.h').read_text()
     start = header.index('namespace ai::botmove')
     return header[start:], functions, point
@@ -37,7 +37,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     header, functions, point = production(root)
     template = Path(__file__).with_suffix('.in.cpp').read_text()
-    code = template.replace('@HEADER@', header).replace('@ROUTING@', functions).replace('@POINT@', point)
+    unstuck, point = point.split('\ninline bool MoveToPoint(', 1)
+    unstuck = unstuck.replace('{\n', '{\n            ++unstuck;\n', 1)
+    code = template.replace('@HEADER@', header).replace('@ROUTING@', functions).replace('@UNSTUCK@', unstuck).replace('@POINT@', 'inline bool MoveToPoint(' + point)
     code = '#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+code
     cases = {
         'production': code,

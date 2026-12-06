@@ -4213,7 +4213,8 @@ namespace ai
 {
     // Encounter stuck escape: reuse JumpAction's existing landing/height math,
     // jump toward the boss/victim once.
-    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward)
+    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward,
+        std::function<bool(Movement::PointsArray const&)> const& admits)
     {
         if (!bot || !toward || !bot->IsInWorld() || !bot->IsAlive() || !bot->movespline->Finalized())
             return false;
@@ -4230,7 +4231,15 @@ namespace ai
         WorldPosition dest(bot->GetMapId(), src.getX() + dx / length * distance,
             src.getY() + dy / length * distance, src.getZ());
         JumpAction action(pbotAI);
-        return action.JumpTowardsTo(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward);
+        return action.JumpToPoint(dest, jumpBackward,
+            [&](WorldPosition const& landing, std::vector<WorldPosition> const& arc)
+            {
+                Movement::PointsArray path;
+                path.emplace_back(src.getX(), src.getY(), src.getZ());
+                for (auto const& p : arc) path.emplace_back(p.getX(), p.getY(), p.getZ());
+                path.emplace_back(landing.getX(), landing.getY(), landing.getZ());
+                return !admits || admits(path);
+            });
     }
 
     bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward,

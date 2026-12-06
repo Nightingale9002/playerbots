@@ -13,6 +13,7 @@
 #include <vector>
 using uint8=unsigned char; using uint32=unsigned; using int32=int;
 constexpr float M_PI_F=3.14159265358979323846f;
+namespace MaNGOS {bool IsValidMapCoord(float x,float y){return std::isfinite(x)&&std::isfinite(y);}}
 struct ObjectGuid {unsigned value=0; bool operator==(ObjectGuid b)const{return value==b.value;}};
 namespace G3D {
 struct Vector3 {
@@ -31,10 +32,12 @@ struct MoveSplineInitArgs {
  unsigned pathCycleSize=0,cyclicPathStart=1;
  struct {bool cyclic=false,enter_cycle=false;} flags;
 }; }
-struct Map {unsigned paths=0;bool route=true,complete=true,terrain=true;float snap=0;};
+struct Map {unsigned paths=0;bool route=true,complete=true,terrain=true,recoveryRoute=false;float snap=0;
+ bool IsInLineOfSight(float,float,float,float,float,float,bool)const{return true;}};
 struct Player;
 struct WorldObject {ObjectGuid guid;ObjectGuid GetObjectGuid()const{return guid;}};
-struct Unit : WorldObject {virtual bool IsPlayer()const{return true;}};
+struct Unit : WorldObject {virtual bool IsPlayer()const{return true;}
+ virtual float GetPositionX()const{return 0;}virtual float GetPositionY()const{return 0;}virtual float GetPositionZ()const{return 0;}};
 struct Spline {
  bool finalized=true;unsigned id=1;Point position;Movement::PointsArray path;
  bool Finalized()const{return finalized;}unsigned GetId()const{return id;}
@@ -57,6 +60,7 @@ struct AI {bool movable=true;Unit source;bool CanMove()const{return movable;}Uni
 struct Player : Unit {
  Map map;AI ai;Spline spline;Spline* movespline=&spline;MotionMaster motion;unsigned mapId=565,instance=1;Point at;
  bool real=false;unsigned state=0;
+ Unit* victim=nullptr;bool IsAlive()const{return true;}bool IsInWorld()const{return true;}Unit* GetVictim()const{return victim;}
  float GetPositionX()const{return at.x;}float GetPositionY()const{return at.y;}float GetPositionZ()const{return at.z;}
  Map* GetMap(){return &map;}AI* GetPlayerbotAI(){return &ai;}MotionMaster* GetMotionMaster(){return &motion;}
  unsigned GetMapId()const{return mapId;}unsigned GetInstanceId()const{return instance;}bool isRealPlayer()const{return real;}
@@ -81,6 +85,7 @@ bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){
 }
 namespace partypos {
 bool TerrainOK(Map* map,float,float,float,float&){return map->terrain;}
+bool SafeFromHazards(Player*,float,float){return true;}
 std::list<Unit*> ScanHostiles(Player*,float){return {};}
 }
 namespace castavoid {
@@ -95,6 +100,11 @@ struct PathFinder {
  Movement::PointsArray const& getPath()const{return path;}
 };
 @HEADER@
+namespace ai::nightbane {
+Player* tank=nullptr;bool allowed=true;
+Player* MainTank(Player*){return tank;}
+bool RouteAllowed(Player*,Movement::PointsArray const&){return allowed;}
+}
 namespace ai::combatmovement {
 struct Cache {
  unsigned pointRouteSpline=0,pointRouteMap=0,pointRouteInstance=0;
@@ -124,6 +134,17 @@ bool MoveAlongPath(Player* bot,Movement::PointsArray const& path,PathOptions con
 @ROUTING@
 }
 namespace ai {
+bool jumpEnabled=false;unsigned jumpChecks=0;
+bool TryStuckJump(Player* bot,Unit*,float,bool,std::function<bool(Movement::PointsArray const&)> const& admits){
+ ++jumpChecks;return jumpEnabled&&admits({bot->at,bot->at+Point{2,0,0}});
+}
+namespace pullback {
+struct Point {float x,y,z;};
+bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked){
+ if(!bot->map.recoveryRoute)return false;
+ *checked={{bot->at.x,bot->at.y,bot->at.z},{x,y,z}};return true;
+}
+}
 namespace spread {
 struct Point {float x,y,z;};enum class RouteEnd {Exact,Advance};
 bool Route(Player* bot,Point const& end,Movement::PointsArray& path,float&,float,char const**,RouteEnd,bool*) {
@@ -138,7 +159,7 @@ void TrackRoute(Player*,Movement::PointsArray const&){}
 }
 namespace encounterposition {
 unsigned unstuck=0;
-bool UnstuckStep(Player*,spread::Point const&,Unit*){++unstuck;return false;}
+@UNSTUCK@
 @POINT@
 }
 }
@@ -293,5 +314,21 @@ int main(){
  obstacles[0].kind=hazard::HazardKind::GroundAoe;cached.Remember(&bot,obstacles);++bot.instance;
  Check(!cached.Unchanged(&bot,obstacles),"instance change invalidates obstacle cache");--bot.instance;
  ++bot.spline.id;Check(!cached.Unchanged(&bot,obstacles),"new native spline requires fresh admission");
+ ai::nightbane::tank=&bot;cached.Remember(&bot,obstacles);
+ Check(!cached.Unchanged(&bot,obstacles),"Nightbane live tank coverage cannot reuse a geometry snapshot");
+ ai::nightbane::allowed=false;
+ Check(!HazardPathSafe(&bot,{},{{0,0,0},{1,0,0}},false),"Nightbane coverage applies even without ground hazards");
+ ai::nightbane::allowed=true;ai::nightbane::tank=nullptr;
+ Player recovery;Unit target;recovery.victim=&target;recovery.at={-10,0,0};
+ recovery.map.route=false;recovery.map.recoveryRoute=true;obstacles.clear();
+ auto deny=[](Movement::PointsArray const&){return false;};
+ auto allow=[](Movement::PointsArray const&){return true;};
+ ai::jumpEnabled=true;unsigned const launched=launches;
+ Check(!ai::encounterposition::MoveToPoint(&recovery,{0,0,0},deny),"failed normal route cannot bypass admission through recovery jump or step");
+ Check(launches==launched&&recovery.spline.Finalized(),"rejected recovery launches no spline");
+ Check(ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow),"admitted recovery jump remains available");
+ ai::jumpEnabled=false;
+ Check(ai::encounterposition::UnstuckStep(&recovery,{0,0,0},nullptr,allow),"admitted native recovery step remains available");
+ Check(launches==launched+1,"recovery step executes the checked native path");
  std::printf("PASS %u shared obstacle/escape/continuation checks; native navigation and game objects are doubles\n",checks);
 }
