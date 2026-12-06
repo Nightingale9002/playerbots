@@ -240,8 +240,20 @@ namespace ai::nightbane
         }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
-            return f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f) && bot!=f.main && !PlayerbotAI::IsHeal(bot)
-                && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)));
+            return f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
+                && (bot==f.main || (!PlayerbotAI::IsHeal(bot)
+                    && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)))));
+        }
+        bool SpreadAfterBones(Player* bot, Fight const& f)
+        {
+            // The first skeleton proves the wave has begun; the native channel
+            // owns its spawning interval. Do not spread during takeoff or before
+            // the first rain, and do not invent a separate spawn timer.
+            return f.phase==Phase::Air && !f.boss->GetChannelObject()
+                && !f.boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL)
+                && !f.boss->HasAura(37098)
+                && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
+                && AddsPresent(bot);
         }
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
         {
@@ -292,6 +304,11 @@ namespace ai::nightbane
             if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
                 || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
             if (!escaping && !Covered(bot,f,point)) return reject("coverage");
+            if (!escaping && Air(f) && !PlayerbotAI::IsHeal(bot))
+                if (Unit* target=bot->GetVictim(); target && target->GetEntry()==Skeleton
+                    && !bot->GetMap()->IsInLineOfSight(target->GetPositionX(),target->GetPositionY(),
+                        target->GetPositionZ()+target->GetCollisionHeight(),
+                        point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("add-los");
             if (!bot->IsInCombat()) return true;
             if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
             // Side sectors leave a margin around both the 82-degree breath
@@ -442,7 +459,10 @@ namespace ai::nightbane
                 out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
                 out.x=point.x;out.y=point.y;out.z=point.z;return true;
             }
-            if (!air) return GroundGridSlot(bot,f,layout,out);
+            // Once the native bone channel ends, use the same terrace grid and
+            // ranged distance as normal combat. The collector and melee retain
+            // their public pack movement; healers keep tank coverage.
+            if (!air || SpreadAfterBones(bot,f)) return GroundGridSlot(bot,f,layout,out);
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
             float radius=SeatRadius(bot,f);
             if (air)
@@ -510,7 +530,15 @@ namespace ai::nightbane
     }
     Player* Owner(Player* bot,Unit* target)
     {
-        auto const f=Find(bot);return !f.boss || !target?nullptr:target==f.boss?f.main:f.adds;
+        auto const f=Find(bot);
+        if (!f.boss || !target) return nullptr;
+        if (target==f.boss) return f.main;
+        // The collector owns new/unclaimed skeletons. While the boss flies,
+        // the main tank rescues leaks and keeps those already attacking it.
+        // A skeleton held by the collector never changes hands for balancing.
+        if (Air(f) && target->GetEntry()==Skeleton)
+            if (Unit* victim=target->GetVictim(); victim && victim!=f.adds) return f.main;
+        return f.adds;
     }
     bool IsTank(Player* bot,Unit* patient)
     {
@@ -518,6 +546,16 @@ namespace ai::nightbane
     }
     bool AllowsTarget(Player* bot,Unit* target)
     {
+        if (target && target->GetEntry()==Skeleton && target->GetMapId()==532)
+        {
+            auto const f=Find(bot);
+            if (f.boss && SpreadAfterBones(bot,f) && !FreeToCollect(bot,f))
+            {
+                partypos::Slot slot;
+                return MakeSlot(bot,f,slot)
+                    && std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f;
+            }
+        }
         if (!target || target->GetEntry()!=Boss || target->GetMapId()!=532) return true;
         auto const f=Find(bot);if (!f.boss || target!=f.boss) return true;
         if (f.phase!=Phase::Ground) return false;

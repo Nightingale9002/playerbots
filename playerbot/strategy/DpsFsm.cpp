@@ -6896,9 +6896,11 @@ namespace ai
             || s.target->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) < 0
             || !ScanSpellbookByName(s.bot, "Improved Blizzard"))
             return false;
-        // Explicit slowing duty may cover the tank's pack. Automatic downranking
-        // is only justified while this mage is actually being chased.
-        return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot;
+        // Explicit slowing duty may cover the tank's pack. Nightbane's airborne
+        // skeleton wave also needs that shared duty; other automatic downranking
+        // remains limited to a mage that is actually being chased.
+        return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot
+            || (nightbane::Airborne(s.bot) && nightbane::Handles(s.bot, s.target));
     }
 
     State EvalFrost(PlayerbotAI* ai, BotMem* m, Snapshot& s)

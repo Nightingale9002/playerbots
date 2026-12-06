@@ -17,6 +17,7 @@ code=r'''
 #include <cstdio>
 #include <vector>
 constexpr float LocalRadius=36;
+constexpr unsigned Skeleton=17261;
 namespace G3D {struct Vector3 {float x,y,z;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 enum class MovementOwner{Ordinary,Escape};
@@ -26,6 +27,8 @@ struct Player {Map* map;Motion motion;G3D::Vector3 p{0,0,91};Player* victim=null
 bool IsInCombat(){return true;}Map* GetMap(){return map;}Motion* GetMotionMaster(){return &motion;}
 float GetPositionX(){return p.x;}float GetPositionY(){return p.y;}float GetPositionZ(){return p.z;}
 float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}};
+struct PlayerbotAI {static bool IsHeal(Player*){return false;}};
+using Unit=Player;
 enum class Phase{Ground,Air,Intro};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;} fight;
 struct GroundLayout {G3D::Vector3 center{0,0,91};};
@@ -33,7 +36,9 @@ bool covered=true,layout=true;
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return layout;}
 bool Covered(Player*,Fight const&,G3D::Vector3 const&){return covered;}
 Fight Find(Player*){return fight;}
+bool Air(Fight const& f){return f.phase==Phase::Air;}
 '''
+code=code.replace('bool IsInCombat(){return true;}', 'unsigned GetEntry(){return 17225;}bool IsInCombat(){return true;}')
 code+='\n'+extract(source,'bool PointAllowed(')+'\n'+extract(source,'bool RouteAllowed(')
 code+=r'''
 int main(){Map map;Player boss{&map},tank{&map},adds{&map},dps{&map};
