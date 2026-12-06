@@ -3552,6 +3552,11 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot)
     MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(targets, u_check);
     Cell::VisitAllObjects(bot, searcher, range);
 
+    // 96e7536c 因"revive 时卡顿"去掉了按 locs 的传送调用，但循环里的 SetPosition
+    // 只是借位置算逃跑点（FleeManager），算完必须还原：否则 bot 会被静默留在最后
+    // 一个单位脚下，服务端位置变了却没有任何包，观察者仍停在旧位置。
+    Position const startPosition = bot->GetPosition();
+
     if (!targets.empty())
     {
         for (std::list<Unit *>::iterator i = targets.begin(); i != targets.end(); ++i)
@@ -3566,6 +3571,8 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot)
                 locs.push_back(loc);
             }
         }
+
+        bot->SetPosition(startPosition.x, startPosition.y, startPosition.z, startPosition.o);
     }
     else
     {

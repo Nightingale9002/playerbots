@@ -89,13 +89,10 @@ bool OpenLootAction::DoLoot(LootObject& lootObject)
         bot->GetSession()->HandleLootOpcode(packet);
         SetDuration(sPlayerbotAIConfig.lootDelay);
 
-        if (bot->isRealPlayer())
-        {
-            WorldPacket data(SMSG_EMOTE, 4 + 8);
-            data << uint32(EMOTE_ONESHOT_LOOT);
-            data << bot->GetObjectGuid();
-            bot->GetSession()->SendPacket(data);
-        }
+        // 拾取动作要广播给观察者。原来这条 SMSG_EMOTE 只发给 bot 自己的 session，
+        // 且被 isRealPlayer() 挡掉（bot 的 session 地址是 "disconnected/bot"），
+        // 对纯 bot 从来没发出去过；HandleEmoteCommand 走 SendMessageToSet。
+        bot->HandleEmoteCommand(EMOTE_ONESHOT_LOOT);
 
         return true;
     }

@@ -1060,7 +1060,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         bot->StopMoving();
         if (master->GetTransport() && WorldPosition(bot).isOnTransport(master->GetTransport()))
+        {
             master->GetTransport()->AddPassenger(bot);
+            // AddPassenger 只写 m_movementInfo（ONTRANSPORT/t_guid/t_pos），不发包；
+            // 不补这一条，观察者会一直把 bot 画在岸上，直到下一条 spline。
+            bot->SendHeartBeat();
+        }
         else if (bot->GetTransport())
         {
             WorldPosition botPos(bot);
