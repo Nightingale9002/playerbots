@@ -68,6 +68,7 @@ namespace partypos {
  bool PathSafeFromHazards(Player* bot,float ax,float ay,float,float bx,float by,float){
   for(int i=0;i<=8;++i)if(!SafeFromHazards(bot,ax+(bx-ax)*i/8,ay+(by-ay)*i/8))return false;return true;}
 }
+namespace ai::nightbane {bool MayCrossCharredEarth(Player*){return false;}}
 namespace ai::botmove {
  bool RouteHazardBlocks(Player* bot,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(bot,h,x,y,z);}
  @HAZARD@

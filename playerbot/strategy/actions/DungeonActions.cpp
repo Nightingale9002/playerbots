@@ -133,7 +133,10 @@ bool MoveAwayFromHazard::Execute(Event& event)
     // route keeps travelled distance while the explosion deadline decreases.
     if (!bot->GetTransport() && !bot->movespline->Finalized())
         bot->UpdateSplinePosition();
-    const std::list<HazardPosition>& hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
+    std::list<HazardPosition> hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
+    if (nightbane::SoaksCharredEarth(bot))
+        hazards.remove_if([](HazardPosition const& zone)
+            {return zone.info.kind==hazard::HazardKind::GroundAoe && zone.info.spell==30129;});
 
     // Get the closest hazard to move away from
     const HazardPosition* closestHazard = nullptr;

@@ -45,6 +45,7 @@ def main():
         'production': code,
         'negative_local_budget': code.replace('queries<search.maxQueries','true'),
         'negative_route_kind': code.replace('if(!HazardChecksRoute(zone))continue;', 'if(true)continue;'),
+        'negative_los_crossing': code.replace('if(crossCharred && zone.kind==', 'if(false && crossCharred && zone.kind=='),
         'negative_tank_side': code.replace('if(preferred(a)!=preferred(b))return preferred(a);', ''),
         'negative_origin': code.replace('bool outside=!RouteHazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);', 'bool outside=true;'),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),

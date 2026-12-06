@@ -103,10 +103,9 @@ namespace ai::nightbane
             uint64 generation=0;
             float baseX=0,baseY=0,head=0;
             float anchorX=0,anchorY=0;
-            G3D::Vector3 center,seats[2],carryCenter,carrySeat;
+            G3D::Vector3 center,seats[2];
             unsigned side=0;
-            uint32 movedAt=0;
-            bool valid=false,carrying=false;
+            bool valid=false,soaking=false;
         };
         bool GroundPoints(Fight const& f,G3D::Vector3 center,GroundLayout& out)
         {
@@ -115,7 +114,6 @@ namespace ai::nightbane
             if (std::hypot(center.x-out.anchorX,center.y-out.anchorY)>18.0f) return false;
             float const radial=std::atan2(out.anchorY-TerraceY,out.anchorX-TerraceX);
             // Both steady tank seats must lie on the boss/terrace-centre line.
-            // A future carry section is not the current boss position.
             if (std::fabs(-(center.x-out.anchorX)*std::sin(radial)
                 +(center.y-out.anchorY)*std::cos(radial))>0.1f) return false;
             if (!partypos::TerrainOK(map,center.z,center.x,center.y,center.z)) return false;
@@ -146,7 +144,7 @@ namespace ai::nightbane
             // native flight coordinates can project onto the floor below us.
             if (Air(f) && layout.valid && layout.boss==f.boss->GetObjectGuid()
                 && layout.generation==f.generation)
-            {layout.carrying=false;out=layout;return true;}
+            {layout.soaking=false;out=layout;return true;}
             if (layout.boss!=f.boss->GetObjectGuid() || layout.generation!=f.generation
                 || layout.baseX!=f.groundX || layout.baseY!=f.groundY)
             {
@@ -162,14 +160,7 @@ namespace ai::nightbane
                 // fire escape, a tank handoff or fear. A stationary boss keeps
                 // the same seats; player movement and live heading do not move them.
                 layout.anchorX=f.boss->GetPositionX();layout.anchorY=f.boss->GetPositionY();
-                layout.valid=false;layout.movedAt=0;reason="boss-moved";
-            }
-            if (layout.carrying && std::hypot(f.boss->GetPositionX()-layout.carryCenter.x,
-                f.boss->GetPositionY()-layout.carryCenter.y)<=2.0f)
-            {
-                layout.carrying=false;layout.valid=false;
-                layout.anchorX=f.boss->GetPositionX();layout.anchorY=f.boss->GetPositionY();
-                reason="carry-arrived";
+                layout.valid=false;reason="boss-moved";
             }
             if (!layout.valid)
             {
@@ -182,46 +173,31 @@ namespace ai::nightbane
             }
             if (!layout.valid) return false;
             auto safe=[&](G3D::Vector3 const& point)
-            { return partypos::SafeFromHazards(f.main,point.x,point.y); };
-            if (layout.carrying && (safe(layout.seats[0]) || safe(layout.seats[1]))) layout.carrying=false;
-            if (!layout.carrying && !safe(layout.seats[layout.side]))
+            { return hazard::SafeFromStoredHazards(f.main,point.x,point.y,false); };
+            bool const currentSafe=safe(layout.seats[layout.side]);
+            bool const otherSafe=safe(layout.seats[1-layout.side]);
+            bool soaking=false;
+            if (!currentSafe && !otherSafe && f.main->IsInCombat() && f.phase==Phase::Ground)
             {
-                unsigned const other=1-layout.side;
-                if (safe(layout.seats[other])) {layout.side=other;changed=true;}
-                else if (bot==f.main && bot->IsInCombat())
+                std::list<hazard::Hazard> hazards;
+                hazard::BuildHazards(f.main,hazards,hazard::KindBit(hazard::HazardKind::GroundAoe));
+                auto burning=[&](G3D::Vector3 const& point)
                 {
-                    uint32 const now=WorldTimer::getMSTime();
-                    if (!layout.movedAt || WorldTimer::getMSTimeDiff(layout.movedAt,now)>=1000)
-                    {
-                        layout.movedAt=now?now:1;
-                        // Only when both seats burn: carry along the terrace,
-                        // choosing the tangent away from the living raid.
-                        float tx=-std::sin(layout.head),ty=std::cos(layout.head),gx=0,gy=0;
-                        unsigned count=0;
-                        for (Player* p:f.members) if (p!=f.main)
-                        {gx+=p->GetPositionX();gy+=p->GetPositionY();++count;}
-                        if (count && tx*(gx/count-layout.center.x)+ty*(gy/count-layout.center.y)>0)
-                        {tx=-tx;ty=-ty;}
-                        for (float distance:{6.0f,10.0f,14.0f})
-                        {
-                            GroundLayout next=layout;
-                            auto const center=layout.center+G3D::Vector3(tx*distance,ty*distance,0);
-                            next.anchorX=center.x;next.anchorY=center.y;
-                            if (!GroundPoints(f,center,next)) continue;
-                            if (!safe(next.seats[next.side])) next.side=1-next.side;
-                            if (!safe(next.seats[next.side])) continue;
-                            layout.carryCenter=center;layout.carrySeat=next.seats[next.side];
-                            layout.carrying=true;changed=true;reason="carry";break;
-                        }
-                    }
-                }
+                    return std::any_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& zone)
+                        {return zone.spell==30129 && hazard::HazardBlocks(f.main,zone,point.x,point.y,point.z);});
+                };
+                soaking=burning(layout.seats[0]) && burning(layout.seats[1]);
             }
+            if (layout.soaking!=soaking)
+            {layout.soaking=soaking;changed=true;reason=soaking?"soak":"soak-ended";}
+            if (!currentSafe && otherSafe)
+            {layout.side=1-layout.side;changed=true;reason="switch";}
             if (changed)
-                sLog.outError("[NIGHTBANE-GROUND] inst=%u group=%u generation=%llu x=%.3f y=%.3f facing=%.4f side=%u tankX=%.3f tankY=%.3f valid=1 reason=%s anchorX=%.3f anchorY=%.3f carrying=%u carryX=%.3f carryY=%.3f",
+                sLog.outError("[NIGHTBANE-GROUND] inst=%u group=%u generation=%llu x=%.3f y=%.3f facing=%.4f side=%u tankX=%.3f tankY=%.3f valid=1 reason=%s anchorX=%.3f anchorY=%.3f soaking=%u",
                     f.main->GetInstanceId(),f.main->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
                     layout.center.x,layout.center.y,layout.head+float(layout.side)*M_PI_F,layout.side,
                     layout.seats[layout.side].x,layout.seats[layout.side].y,reason,layout.anchorX,layout.anchorY,
-                    uint32(layout.carrying),layout.carryCenter.x,layout.carryCenter.y);
+                    uint32(layout.soaking));
             out=layout;return true;
         }
         bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out);
@@ -461,7 +437,6 @@ namespace ai::nightbane
             float bearing=SeatBearing(bot,f,air?0.0f:layout.head);
             if (!air && tank)
             {
-                if (layout.carrying) return false;
                 auto const& point=layout.seats[layout.side];
                 if (!partypos::SafeFromHazards(bot,point.x,point.y)) return false;
                 out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
@@ -503,6 +478,20 @@ namespace ai::nightbane
     }
     bool Airborne(Player* bot) { auto const f=Find(bot);return f.boss && Air(f); }
     Player* MainTank(Player* bot) { return Find(bot).main; }
+    bool SoaksCharredEarth(Player* bot)
+    {
+        auto const f=Find(bot);
+        if (!f.boss || bot!=f.main || f.phase!=Phase::Ground || !f.boss->IsInCombat()) return false;
+        GroundLayout layout;
+        return GroundPlan(bot,f,layout) && layout.soaking;
+    }
+    bool MayCrossCharredEarth(Player* bot)
+    {
+        auto const f=Find(bot);
+        if (!f.boss || !f.boss->IsInCombat() || bot==f.main || bot==f.adds) return false;
+        Unit* target=PlayerbotAI::IsHeal(bot)?static_cast<Unit*>(Air(f)?f.adds:f.main):f.boss;
+        return target && !bot->IsWithinLOSInMap(target,true);
+    }
     Creature* CollectorRecoveryBoss(Player* bot)
     {
         auto const f=Find(bot);
@@ -567,27 +556,6 @@ namespace ai::nightbane
         if (EvadeFront(bot,f,moving)) {trace(moving?"front-escape":"front-blocked");return true;}
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
-        if (bot==f.main && f.phase==Phase::Ground)
-        {
-            GroundLayout layout;
-            if (GroundPlan(bot,f,layout) && layout.carrying)
-            {
-                encounterposition::FixedBossPoint carry;
-                carry.boss=f.boss;carry.center={layout.carryCenter.x,layout.carryCenter.y,layout.carryCenter.z};
-                carry.seat={layout.carrySeat.x,layout.carrySeat.y,layout.carrySeat.z};
-                carry.requireThreatLead=false;carry.steerHazards=true;
-                static thread_local std::map<uint32,std::pair<uint32,uint32>> timers;
-                auto& timer=timers[bot->GetGUIDLow()];
-                encounterposition::DriveBossToPoint(ai,bot,carry,MovementOwner::Mechanic,timer.first,timer.second);
-                moving=bot->IsMoving();trace("carry");return true;
-            }
-            auto& route=combatmovement::StateOf(bot);
-            if (route.bossCarryUntil && route.bossCarryTarget==f.boss->GetObjectGuid())
-            {
-                tankcarry::Stop(bot,route.bossCarry,MovementOwner::Mechanic);
-                route.bossCarryUntil=0;route.bossCarryWasMoving=false;
-            }
-        }
         partypos::Slot slot;
         if (!MakeSlot(bot,f,slot)) {trace("no-slot");return true;}
         spread::Point goal{slot.x,slot.y,slot.z};

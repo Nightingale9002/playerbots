@@ -17,6 +17,8 @@ namespace ai::nightbane
     bool Handles(Player* bot, Unit* target);
     Player* Owner(Player* bot, Unit* target);
     Player* MainTank(Player* bot);
+    bool SoaksCharredEarth(Player* bot);
+    bool MayCrossCharredEarth(Player* bot);
     Creature* CollectorRecoveryBoss(Player* bot);
     bool IsTank(Player* bot, Unit* patient);
     bool RouteAllowed(Player* bot, Movement::PointsArray const& path);

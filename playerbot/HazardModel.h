@@ -105,7 +105,9 @@ namespace hazard
 
     // ---- 逐来源判定入口（消费者改调这些，内部全部落到 HazardBlocks）--------
     // 3/4/5：旧 partypos::SafeFromHazards 的语义
-    bool SafeFromStoredHazards(Player* bot, float x, float y);
+    // Layout selection reads raw hazards to decide an encounter soak; ordinary
+    // movement applies that decision when admitting its actual destination.
+    bool SafeFromStoredHazards(Player* bot, float x, float y, bool applyEncounterPolicy = true);
     // 7：旧 partypos::SafeFromIdleHostiles
     bool SafeFromIdleHostiles(Player* bot, float x, float y, std::list<Unit*> const& idle);
     // 6：旧 partypos::MeleeFrontUnsafe

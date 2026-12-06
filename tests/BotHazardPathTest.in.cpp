@@ -101,8 +101,9 @@ struct PathFinder {
 };
 @HEADER@
 namespace ai::nightbane {
-Player* tank=nullptr;bool allowed=true;
+Player* tank=nullptr;bool allowed=true,crossCharred=false;
 Player* MainTank(Player*){return tank;}
+bool MayCrossCharredEarth(Player*){return crossCharred;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return allowed;}
 }
 namespace ai::combatmovement {
@@ -326,6 +327,29 @@ int main(){
   bot.mapId=565;obstacles[0].spell=42630;
   Check(PlanGroundRoute(bot,args),"safe endpoint rule applies on every map");
   args.path={{8,0,0},{0,0,0}};Check(!PlanGroundRoute(bot,args),"hazardous endpoint remains blocked on every map");
+ }
+ // LOS recovery may cross only Nightbane Charred Earth; endpoint and all
+ // other damaging-route checks remain active, including overlapping floors.
+ {
+  hazard::Hazard fire{0,0,0,2};fire.spell=30129;
+  Movement::PointsArray crossing{{-6,0,0},{6,0,0}};
+  Check(!HazardPathSafe(&bot,{fire},crossing),"visible targets keep normal Charred Earth route avoidance");
+  ai::nightbane::crossCharred=true;
+  Check(HazardPathSafe(&bot,{fire},crossing),"missing LOS permits crossing Charred Earth to a clear endpoint");
+  Check(HazardRouteSafe(&bot,{fire},crossing),"standalone route check admits the LOS recovery crossing");
+  Check(!HazardRouteSafe(&bot,{fire},{{-6,0,0},{0,0,0}}),"standalone route check also rejects a burning endpoint");
+  Check(!HazardPathSafe(&bot,{fire},{{-6,0,0},{0,0,0}}),"LOS recovery may not stop on Charred Earth");
+  auto other=fire;other.spell=999;
+  Check(!HazardPathSafe(&bot,{other},crossing),"LOS exception does not cross another ground spell");
+  Check(!HazardPathSafe(&bot,{fire,other},crossing),"overlapping continuous damage still blocks a Charred Earth crossing");
+  other.kind=hazard::HazardKind::SelfAuraAoe;
+  Check(!HazardPathSafe(&bot,{fire,other},crossing),"LOS exception retains whirlwind route avoidance");
+  other.kind=hazard::HazardKind::IdleMobCircle;
+  Check(!HazardPathSafe(&bot,{fire,other},crossing),"LOS exception retains aggro route avoidance");
+  ai::nightbane::allowed=false;
+  Check(!HazardPathSafe(&bot,{fire},crossing),"LOS crossing still requires ordinary endpoint admission");
+  ai::nightbane::allowed=true;ai::nightbane::crossCharred=false;
+  Check(!HazardPathSafe(&bot,{fire},crossing),"restored LOS immediately reinstates Charred Earth route avoidance");
  }
  bot.spline.finalized=false;obstacles={{0,0,0,3}};HazardPathCache cached;cached.Remember(&bot,obstacles);
  Check(cached.Unchanged(&bot,obstacles),"stable obstacle snapshot reused");

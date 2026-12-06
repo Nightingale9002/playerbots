@@ -661,7 +661,7 @@ namespace hazard
         return true;
     }
 
-    bool SafeFromStoredHazards(Player* bot, float x, float y)
+    bool SafeFromStoredHazards(Player* bot, float x, float y, bool applyEncounterPolicy)
     {
         if (!bot)
             return true;
@@ -674,9 +674,16 @@ namespace hazard
         Value<std::list<HazardPosition>>* value = ctx->GetValue<std::list<HazardPosition>>("hazards");
         if (!value)
             return true;
-        for (HazardPosition const& entry : value->Get())
+        auto const hazards=value->Get();
+        bool const soaking=applyEncounterPolicy
+            && std::any_of(hazards.begin(),hazards.end(),[](HazardPosition const& zone)
+                {return zone.info.kind==HazardKind::GroundAoe && zone.info.spell==30129;})
+            && nightbane::SoaksCharredEarth(bot);
+        for (HazardPosition const& entry : hazards)
         {
             if (entry.first.getMapId() != bot->GetMapId())
+                continue;
+            if (soaking && entry.info.kind==HazardKind::GroundAoe && entry.info.spell==30129)
                 continue;
             if (HazardBlocks(bot, entry.info, x, y, bot->GetPositionZ()))
                 return false;
@@ -828,9 +835,19 @@ namespace ai::botmove
     bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
     {
         if(path.empty())return false;
+        bool const crossCharred=std::any_of(hazards.begin(),hazards.end(),[](hazard::Hazard const& zone)
+            {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;})
+            && nightbane::MayCrossCharredEarth(bot);
         for(auto const& zone:hazards)
         {
             if(!HazardChecksRoute(zone))continue;
+            // Recovering encounter LOS may cross Charred Earth. The final
+            // destination is still checked against every hazard by the caller.
+            if(crossCharred && zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129)
+            {
+                if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
+                continue;
+            }
             bool outside=!RouteHazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);
             for(size_t i=1;i<path.size();++i)
             {
@@ -983,6 +1000,9 @@ namespace ai::botmove
         {
             auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
         }
+        if(nightbane::SoaksCharredEarth(bot))
+            result.erase(std::remove_if(result.begin(),result.end(),[](hazard::Hazard const& zone)
+                {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;}),result.end());
         return result;
     }
     bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)

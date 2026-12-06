@@ -8,7 +8,7 @@ def main():
     root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
     shared_safe=extract(shared,'bool HazardPathSafe(').replace('bool allowExit)','bool allowExit=true)')
-    functions='namespace nightbane {bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
+    functions='namespace nightbane {bool MayCrossCharredEarth(Player*){return false;}bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
 bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
 '''+extract(shared,'bool OutsideHazards(')+extract(shared,'bool HazardChecksRoute(')+extract(shared,'bool HazardRouteSafe(')+shared_safe+'''
 template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
