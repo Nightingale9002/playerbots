@@ -23,8 +23,9 @@ using uint32=unsigned;
 constexpr unsigned CLASS_PALADIN=2;
 constexpr unsigned POWER_MANA=0,SPELL_ATTR_EX_USE_ALL_MANA=1;
 struct SpellEntry {unsigned Id,powerType=POWER_MANA,cost=100;bool all=false;bool HasAttribute(unsigned)const{return all;}};
-struct Player {unsigned cls=CLASS_PALADIN,mana=100;bool casting=false,wisdom=false;
+struct Player {unsigned cls=CLASS_PALADIN,mana=100;bool casting=false,wisdom=false,righteous=false;
 std::map<unsigned,int> auras;auto const& GetSpellAuraHolderMap()const{return auras;}
+bool HasAura(unsigned id)const{return auras.count(id);}
 unsigned getClass()const{return cls;}bool CanAttack(Player*){return true;}
 bool IsWithinDistInMap(Player*,float){return true;}
 bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}};
@@ -34,18 +35,21 @@ enum class Phase {Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Creature* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Phase phase=Phase::Ground;} fight;
 bool adds=false;Fight Find(Player*){return fight;}bool AddsPresent(Player*){return adds;}
 struct Spell {static unsigned CalculatePowerCost(SpellEntry const* s,Player* p){return s->all?p->mana:s->cost;}};
-struct SpellMgr {unsigned GetFirstSpellInChain(unsigned id){return id==27166?20166:id;}}sSpellMgr;
+struct SpellMgr {unsigned GetFirstSpellInChain(unsigned id){return id==27166?20166:id==27155?20154:id;}}sSpellMgr;
 enum class State{Idle,Recover};
 struct BotMem {bool holdThisTick=false;char const* holdIntent="";State state=State::Idle;};
 struct Snapshot {bool casting=false;Player* target=nullptr;Player* bot=nullptr;float power=100;};
 struct PlayerbotAI {bool issued=false;bool SkillIssuedThisTick(){return issued;}};
-bool focused=true,potion=false,judgement=false;unsigned potions=0,seals=0,judges=0,focuses=0;
-void BuildSnapshot(PlayerbotAI*,BotMem*,Snapshot& s,Creature* boss){s.target=boss;}
+bool focused=true,potion=false,judgement=false,applySeal=false;std::string lastSeal;unsigned potions=0,seals=0,judges=0,focuses=0;
+void BuildSnapshot(PlayerbotAI*,BotMem*,Snapshot& s,Creature* boss){s.target=boss;s.bot=fight.adds;}
 bool TankFocusTarget(PlayerbotAI*,BotMem*,Snapshot&,Creature*){++focuses;return focused;}
 double manaGoal=0;bool UseManaPotion(BotMem*,Snapshot&,double goal=-1){manaGoal=goal;++potions;return potion;}
-bool PalKeepBuff(PlayerbotAI*,BotMem*,Snapshot&,char const*){++seals;return false;}
+bool PalKeepBuff(PlayerbotAI*,BotMem*,Snapshot& s,char const* name){++seals;lastSeal=name;
+ if(!applySeal)return false;
+ bool wisdom=lastSeal=="seal of wisdom";if(wisdom?s.bot->wisdom:s.bot->righteous)return false;
+ s.bot->wisdom=wisdom;s.bot->righteous=!wisdom;return true;}
 bool PalProtJudgementUp(Creature*,bool){return judgement;}
-bool PalBuffUp(PlayerbotAI*,Player* bot,BotMem*,char const*){return bot->wisdom;}
+bool PalBuffUp(PlayerbotAI*,Player* bot,BotMem*,char const* name){return std::string(name)=="seal of wisdom"?bot->wisdom:bot->righteous;}
 bool TryCast(PlayerbotAI*,BotMem*,Snapshot&,char const*,Creature*){++judges;return true;}
 bool JanalaiAoeReady(Player*){return true;}
 namespace janalai {
@@ -61,6 +65,7 @@ uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,uint32,bool){return 26573;
 bool CastSelfCenteredId(PlayerbotAI*,BotMem*,Snapshot&,uint32,char const*){++consecrations;return true;}
 '''
 code+=extract(night,'Creature* CollectorRecoveryBoss(')
+code+='\n'+extract(night,'Creature* GroundTankBoss(')
 code+='\n'+extract(night,'bool AllowsSpell(')
 code+='\nnamespace nightbane {Creature* CollectorRecoveryBoss(Player* bot){return ::CollectorRecoveryBoss(bot);}}\n'
 code+=extract(fsm,'static bool TickCollectorManaRecovery(')+'\n'+extract(fsm,'static bool TickNightbaneCollectorRecovery(')
@@ -69,6 +74,10 @@ code+=r'''
 int main(){
 Player tank,collector;Creature boss;fight={&boss,&tank,&collector,Phase::Ground};
 unsigned checks=0;auto check=[&](bool ok){++checks;assert(ok);};
+check(GroundTankBoss(&tank)==&boss);check(!GroundTankBoss(&collector));
+for(auto phase:{Phase::Intro,Phase::Takeoff,Phase::Air,Phase::Landing}){
+ fight.phase=phase;check(!GroundTankBoss(&tank));}
+fight.phase=Phase::Ground;boss.combat=false;check(!GroundTankBoss(&tank));boss.combat=true;
 // Support and emergency branches must obey recovery too, even at full mana.
 for(unsigned mana:{0u,69u,70u,100u}){collector.mana=mana;
  for(unsigned id:{4987u,27154u,27173u,25895u,10278u,27142u}){
@@ -89,6 +98,11 @@ SpellEntry wisdom{27166},judge{20271},free{100,POWER_MANA,0};
 check(AllowsSpell(&collector,&wisdom)&&AllowsSpell(&collector,&free));
 check(!AllowsSpell(&collector,&judge));collector.auras[27166]=1;check(AllowsSpell(&collector,&judge));
 collector.auras.clear();collector.auras[20154]=1;check(!AllowsSpell(&collector,&judge));
+SpellEntry righteous{27155};check(AllowsSpell(&collector,&righteous));
+collector.auras.clear();collector.auras[27166]=1;
+for(unsigned id:{20186u,20354u,20355u,27164u}){
+ boss.auras[id]=1;check(!AllowsSpell(&collector,&judge));check(!AllowsSpell(&collector,&wisdom));
+ check(AllowsSpell(&collector,&righteous));boss.auras.clear();}
 check(CollectorRecoveryBoss(&collector)==&boss);
 check(!CollectorRecoveryBoss(&tank));
 for(auto phase:{Phase::Air,Phase::Takeoff,Phase::Landing,Phase::Intro}){fight.phase=phase;check(!CollectorRecoveryBoss(&collector));}
@@ -112,6 +126,18 @@ adds=true;check(!PalConsecrate(&ai,&mem,attack)&&consecrations==0);
 adds=false;fight.phase=Phase::Air;check(PalConsecrate(&ai,&mem,attack)&&consecrations==1);
 fight.phase=Phase::Ground;fight.main=&collector;check(PalConsecrate(&ai,&mem,attack)&&consecrations==2);
 attack.casting=true;check(!PalConsecrate(&ai,&mem,attack)&&consecrations==2);
+// A real action sequence stages Wisdom once, judges only while absent, then
+// keeps Righteousness while melee refreshes the existing judgement.
+fight.main=&tank;fight.phase=Phase::Ground;attack.casting=false;applySeal=true;
+collector.wisdom=false;collector.righteous=false;judgement=false;potion=false;
+unsigned initialJudges=judges;check(TickNightbaneCollectorRecovery(&ai,&mem,&collector));
+check(collector.wisdom&&!collector.righteous&&judges==initialJudges);
+check(TickNightbaneCollectorRecovery(&ai,&mem,&collector)&&judges==initialJudges+1);
+judgement=true;check(TickNightbaneCollectorRecovery(&ai,&mem,&collector));
+check(collector.righteous&&!collector.wisdom&&lastSeal=="seal of righteousness");
+for(unsigned i=0;i<5;++i)check(TickNightbaneCollectorRecovery(&ai,&mem,&collector)&&judges==initialJudges+1);
+check(TickCollectorManaRecovery(&ai,&mem,&collector,&boss,"janalai-collector-recovery"));
+check(collector.wisdom&&!collector.righteous&&lastSeal=="seal of wisdom");
 std::printf("PASS %u collector phase/ownership and shared mana recovery checks; native effects are doubles\n",checks);
 }
 '''

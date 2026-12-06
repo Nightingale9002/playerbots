@@ -23,10 +23,11 @@ code=r'''
 #include <functional>
 #include <list>
 #include <set>
+#include <memory>
 using uint32=unsigned;using uint64=uint64_t;
 constexpr float M_PI_F=3.14159265359f, TerraceX=-11126, TerraceY=-1923.7f,LocalRadius=36;
 constexpr unsigned SPELL_AURA_MOD_FEAR=1;
-namespace G3D {struct Vector3{float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}Vector3 operator+(Vector3 p)const{return {x+p.x,y+p.y,z+p.z};}};}
+namespace G3D {struct Vector3{float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}Vector3 operator+(Vector3 p)const{return {x+p.x,y+p.y,z+p.z};}Vector3 operator-(Vector3 p)const{return {x-p.x,y-p.y,z-p.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct ObjectGuid{unsigned id=0;bool operator==(ObjectGuid o)const{return id==o.id;}bool operator!=(ObjectGuid o)const{return id!=o.id;}};
 struct Map{bool usable=true;bool IsInLineOfSight(float,float,float,float,float,float,bool)const{return usable;}};
 struct Group{unsigned GetId()const{return 1;}};
@@ -55,9 +56,17 @@ struct Fight{Player* main;Player*boss;uint64 generation=1;float groundX=-11142.7
 Fight* currentFight=nullptr;Fight Find(Player*){return currentFight?*currentFight:Fight{};}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 '''
-code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p;return true;}\n'
+code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p+G3D::Vector3(1,1,0);return true;}\n'
 code+=s[s.index('struct GroundLayout'):s.index('bool GroundPoints(')]
 for marker in ('bool GroundPoints(', 'bool GroundPlan(', 'bool SoaksCharredEarth(', 'bool MayCrossCharredEarth('):code+='\n'+extract(s,marker)
+code+=r'''
+namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
+struct TerraceGrid {std::map<std::pair<int,int>,G3D::Vector3> points;};
+std::shared_ptr<TerraceGrid const> FrozenGrid(Player*,Fight const&){static auto cached=std::make_shared<TerraceGrid>();return cached;}
+bool GroundMelee(Player*,Fight const&){return false;}
+std::shared_ptr<std::vector<G3D::Vector3> const> MeleePoints(Player*,Fight const&){return std::make_shared<std::vector<G3D::Vector3>>();}
+'''
+for marker in ('Movement::PointsArray NavigationPoints(', 'bool SnapDestination('):code+='\n'+extract(s,marker)
 shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text()
 code+='\nnamespace nightbane{bool SoaksCharredEarth(Player* p){return ::SoaksCharredEarth(p);}}\nnamespace hazard{\n'+extract(shared,'bool SafeFromStoredHazards(')+'\n}\n'
 code+=r'''
@@ -65,6 +74,11 @@ float error(G3D::Vector3 a,G3D::Vector3 b){return std::hypot(a.x-b.x,a.y-b.y);}
 int main(){Map map;Group group;Player tank{{-11145.6f,-1885.4f,91},&map,&group},boss{{-11142.7f,-1891.19f,91},&map,&group},heal{{-11135,-1882,91},&map,&group};boss.id=2;heal.id=3;
 Fight f{&tank,&boss};f.members={&tank,&heal};GroundLayout initial,moved,stable,recovered;
 assert(GroundPlan(&tank,f,initial));
+currentFight=&f;G3D::Vector3 snapped;
+auto nav=NavigationPoints(&tank);assert(nav.size()==2);
+for(auto seat:initial.seats){assert(SnapDestination(&tank,seat,snapped));assert(error(snapped,seat)<.001f);}
+assert(NavigationPoints(&heal).empty());
+currentFight=nullptr;
 // A displacement without fear must immediately select the new wall section.
 boss.pos={TerraceX-38,TerraceY,91};assert(GroundPlan(&heal,f,moved));assert(error(moved.center,boss.pos)<.01f);assert(error(moved.center,initial.center)>18);
 for(auto const& seat:moved.seats){assert(error(seat,moved.center)>4.99f);assert(error(seat,boss.pos)<36);}

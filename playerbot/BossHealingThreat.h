@@ -4,6 +4,7 @@
 #include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/CombatControl.h"
 #include <cstdlib>
 
 namespace ai::bosshealing
@@ -108,7 +109,10 @@ namespace ai::bosshealing
                 tankThreat = std::max(tankThreat, boss->getThreatManager().getThreat(tank));
             }
             float const current = boss->getThreatManager().getThreat(caster);
-            if (hasTank && current + projected > tankThreat)
+            // A taunt-immune boss cannot be recovered by a forced target swap.
+            // Keep room for heals already in flight and continuing HoT ticks.
+            float const limit = tankThreat * (combatcontrol::IsImmuneToTaunt(boss) ? 0.70f : 1.0f);
+            if (hasTank && current + projected > limit)
             {
                 if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 {

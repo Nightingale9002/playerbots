@@ -18054,10 +18054,11 @@ namespace ai
         return bot->Attack(tgt, true);
     }
 
-    // Assigned collectors keep mana for the next wave through the same public
-    // potion, Wisdom seal/judgement and white-swing recovery used at Jan'alai.
+    // Assigned collectors keep mana for the next wave through public potions,
+    // Wisdom judgement and white swings. Nightbane keeps Righteousness after
+    // the judgement lands; Jan'alai retains its Wisdom seal recovery.
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent, double manaGoal = -1.0)
+        Creature* boss, char const* intent, double manaGoal = -1.0, bool righteousness = false)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -18069,10 +18070,12 @@ namespace ai
         BuildSnapshot(ai, m, s, boss);
         if (!TankFocusTarget(ai, m, s, boss) || s.casting || ai->SkillIssuedThisTick()) return true;
         if (UseManaPotion(m, s, manaGoal)) return true;
-        if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
-        if (!PalProtJudgementUp(boss, true) && PalBuffUp(ai, bot, m, "seal of wisdom"))
+        bool const needsJudgement = !PalProtJudgementUp(boss, true);
+        char const* seal = righteousness && !needsJudgement ? "seal of righteousness" : "seal of wisdom";
+        if (PalKeepBuff(ai, m, s, seal)) return true;
+        if (needsJudgement && PalBuffUp(ai, bot, m, "seal of wisdom"))
             (void)TryCast(ai, m, s, "judgement", boss);
-        return true; // Wisdom seal/judgement and white swings only, including the final gap.
+        return true; // Existing Wisdom is refreshed by melee, without another judgement.
     }
 
     static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
@@ -18086,7 +18089,7 @@ namespace ai
     static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         Creature* boss = nightbane::CollectorRecoveryBoss(bot);
-        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0);
+        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0, true);
     }
 
 #ifdef MANGOSBOT_TWO
@@ -19082,6 +19085,14 @@ namespace ai
             adds.assign(1, sharedBoss);
         else
             sharedBoss = nullptr;
+
+        // Ground duty belongs to the planned Nightbane main tank. Residual
+        // skeleton rescues must not delay rebuilding threat after landing.
+        if (Creature* boss = nightbane::GroundTankBoss(bot))
+        {
+            TankFocusTarget(ai, m, s, boss);
+            adds.assign(1, boss);
+        }
 
         // [2026-11-02 修·副本加怪接管] `tank_pickup_adds`（默认 1）：
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。

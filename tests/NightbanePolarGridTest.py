@@ -122,8 +122,10 @@ auto grid=FrozenGrid(&dps,f);assert(!grid->points.empty());
 for(auto const& cell:grid->points){auto p=cell.second;float r=std::hypot(p.x-TerraceX,p.y-TerraceY);assert(r>=19.99&&r<=50.01);assert(cell.first.second>=1&&cell.first.second<=95);assert(std::hypot(p.x+11142.7f,p.y+1891.19f)<=36.01);assert(std::hypot(p.x-GroundX,p.y-GroundY)<=36.01);}
 f.phase=Phase::Landing;f.adds=&dps;dps.pos=grid->points.begin()->second;
 partypos::Slot gather,other;assert(LandingSlot(&dps,f,gather));assert(LandingSlot(&heal,f,other));assert(std::hypot(gather.x-other.x,gather.y-other.y)<.001);
+assert(std::hypot(gather.x-f.groundX,gather.y-f.groundY)<=8.01); // Far collector anchors cannot strand the main tank.
 dps.pos={TerraceX+100,TerraceY+100,91};assert(LandingSlot(&heal,f,other));assert(std::hypot(gather.x-other.x,gather.y-other.y)<.001); // Do not chase collector motion.
 hazardFree=[gather](float x,float y){return std::hypot(x-gather.x,y-gather.y)>3;};assert(LandingSlot(&heal,f,other));assert(hazardFree(other.x,other.y));
+assert(std::hypot(other.x-f.groundX,other.y-f.groundY)<=8.01);
 std::puts("PASS fixed door/wall/landing bounds, frozen collector stack, safe stack destination, polar selection, cached static terrain/connectivity exclusion, invalidation, live fire/LOS, unsafe-origin independence, healer/melee ranges and intro anchoring; world APIs are doubles");
 }
 '''

@@ -74,7 +74,7 @@ struct Unit {
 };
 struct Creature: Unit {
     ThreatManager threats;
-    bool boss=true, random=false;
+    bool boss=true, random=false, tauntImmune=false;
     Creature() { threats.owner=this; }
     uint32 GetEntry() const { return 18834; }
     ThreatManager& getThreatManager() { return threats; }
@@ -97,6 +97,7 @@ namespace WorldTimer { uint32 getMSTime() { return 1; } }
 struct Logger { template<class... T> void outString(char const*,T...) {} } sLog;
 namespace ai::bosshealpriority { bool NeedsHealing(Unit*) { return false; } }
 namespace ai::delrissa { bool RandomThreat(Creature* c) { return c->random; } }
+namespace ai::combatcontrol { bool IsImmuneToTaunt(Creature* c) { return c->tauntImmune; } }
 namespace ai::encountergroup {
     std::map<Unit*,std::set<Player*>> owners;
     bool IsOwner(Player* player, Unit* boss) { return owners[boss].count(player); }
@@ -135,6 +136,20 @@ int main() {
     expect(!allows(),"unassigned damage dealers do not bypass real threat hold");
     boss.threats.values[&tank]=5000;
     expect(allows(),"ordinary tank still admits safe healing without assignments");
+    boss.tauntImmune=true;
+    boss.threats.values[&healer]=2600;
+    expect(!allows(),"taunt-immune boss holds a heal projected above seventy percent");
+    boss.threats.values[&healer]=2500;
+    expect(allows(),"taunt-immune boss admits a heal exactly at seventy percent");
+    boss.threats.values[&healer]=2501;
+    expect(!allows(),"one point above the taunt-immune threshold is held");
+    patient.hp=3500;
+    expect(allows(),"taunt-immune threshold retains emergency healing"); patient.hp=6000;
+    spell.attrs=SPELL_ATTR_EX_NO_THREAT;
+    expect(allows(),"taunt-immune threshold retains threatless healing"); spell.attrs=0;
+    boss.tauntImmune=false;
+    expect(allows(),"tauntable boss retains its full ordinary threshold");
+    boss.threats.values[&healer]=500;
     boss.threats.values[&tank]=100; encountergroup::owners[&boss]={&mage};
     boss.threats.values[&mage]=1000;
     expect(!allows(),"assigned tank with insufficient threat still holds healing");
@@ -226,6 +241,9 @@ def main():
         clause = 'HealingThreat(caster, target, spell, mask) / recipients'
         assert production.count(clause) == 1, 'Expected native threat sharing'
         variants.append(('unshared_threat', production.replace(clause, 'HealingThreat(caster, target, spell, mask)', 1)))
+        clause = 'combatcontrol::IsImmuneToTaunt(boss) ? 0.70f : 1.0f'
+        assert production.count(clause) == 1
+        variants.append(('no_taunt_margin', production.replace(clause, 'combatcontrol::IsImmuneToTaunt(boss) ? 1.0f : 1.0f', 1)))
     for name, code in variants:
         cpp, binary = output / (name + '.cpp'), output / name
         cpp.write_text(fixture.replace('@ALLOWS@', code), encoding='utf-8')
@@ -245,6 +263,8 @@ def main():
             raise RuntimeError('Old role selection must fail the assigned tank cases')
         if name == 'unshared_threat' and (run.returncode != 1 or 'five council bosses' not in run.stdout):
             raise RuntimeError('Unshared threat must fail the native council sharing case')
+        if name == 'no_taunt_margin' and (run.returncode != 1 or 'seventy percent' not in run.stdout):
+            raise RuntimeError('Missing margin must fail taunt-immune threshold cases')
     (output / 'result.json').write_text(json.dumps({
         'production_source_sha256': hashlib.sha256(production.encode()).hexdigest(),
         'native_threat_assist_sha256': hashlib.sha256(threat_assist.encode()).hexdigest(),

@@ -232,10 +232,26 @@ namespace ai::nightbane
                 }
                 anchor=g.point;
             }
-            G3D::Vector3 point;
-            if (!GridPointNear(bot,f,anchor,point,true,rejected)) return false;
-            out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
-            out.x=point.x;out.y=point.y;out.z=point.z;return true;
+            // Gather with the collector near the native landing endpoint, so
+            // the main tank can establish threat before the first ground breath.
+            auto const grid=FrozenGrid(bot,f);
+            for (float radius:{8.0f,LocalRadius})
+            {
+                G3D::Vector3 point;float best=std::numeric_limits<float>::max();bool found=false;
+                for (auto const& cell:grid->points)
+                {
+                    auto const& p=cell.second;
+                    if (std::hypot(p.x-f.groundX,p.y-f.groundY)>radius
+                        || (rejected && rejected->count({p.x,p.y}))
+                        || !partypos::SafeFromHazards(bot,p.x,p.y)) continue;
+                    float const score=(p-anchor).squaredLength();
+                    if (score<best) {best=score;point=p;found=true;}
+                }
+                if (!found) continue;
+                out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
+                out.x=point.x;out.y=point.y;out.z=point.z;return true;
+            }
+            return false;
         }
         struct GroundLayout
         {
@@ -265,7 +281,9 @@ namespace ai::nightbane
                 point={center.x+5.0f*std::cos(angle),center.y+5.0f*std::sin(angle),center.z};
                 if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
                     point.y-f.boss->GetPositionY())>LocalRadius) return false;
-                if (!GridPointNear(f.main,f,point,point) || !partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
+                // Keep the two exact radial points. Snapping these short offsets
+                // to the coarse terrace grid turns the head away from its axis.
+                if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
                     || !map->IsInLineOfSight(center.x,center.y,center.z+1.5f,point.x,point.y,point.z+1.5f,false)
                     || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z,true)) return false;
             }
@@ -529,23 +547,18 @@ namespace ai::nightbane
             // Side sectors leave a margin around both the 82-degree breath
             // cone and rear sweep. The terrain-selected radial axis applies
             // before and after landing, regardless of live facing or victim.
-            // EvadeFront handles actual frontal danger without changing slots.
             float const head=layout.head+float(layout.side)*M_PI_F;
             float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
             return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
         }
-        bool EvadeFront(Player* bot,Fight const& f,bool& moving)
+        bool EvadeHazards(Player* bot,Fight const& f,bool& moving)
         {
             if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
             auto hazards=botmove::RouteHazards(bot);
-            hazard::Hazard front;
-            if (bot!=f.adds && hazard::FrontConeHazard(bot,f.boss,front)
-                && std::none_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& h)
-                    {return h.kind==hazard::HazardKind::FrontCone && h.source==front.source;})) hazards.push_back(front);
             if (botmove::OutsideHazards(bot,hazards,
                 {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;
-            // Frontal and floor danger use the same common escape choice before
-            // ordinary seats. The main tank retains its two radial seats.
+            // Floor danger still uses the public escape before ordinary seats.
+            // The main tank retains its two radial seats.
             movementplanning::Frame urgent(true);
             G3D::Vector3 const towards(f.main->GetPositionX(),f.main->GetPositionY(),f.main->GetPositionZ());
             auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
@@ -685,6 +698,11 @@ namespace ai::nightbane
     }
     bool Airborne(Player* bot) { auto const f=Find(bot);return f.boss && Air(f); }
     Player* MainTank(Player* bot) { return Find(bot).main; }
+    Creature* GroundTankBoss(Player* bot)
+    {
+        auto const f=Find(bot);
+        return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat() && bot==f.main?f.boss:nullptr;
+    }
     bool HealingActive(Player* bot) { auto const f=Find(bot);return f.boss && f.boss->IsInCombat(); }
     Player* FullHealthPatient(Player* bot)
     {
@@ -725,14 +743,18 @@ namespace ai::nightbane
             auto const f=Find(bot);
             if (f.boss && (bot==f.adds || bot==f.main)) return false;
         }
-        if (!CollectorRecoveryBoss(bot)) return true;
+        Creature* boss=CollectorRecoveryBoss(bot);
+        if (!boss) return true;
         // Apply at native admission too: emergency heals, dispels and buff
         // upkeep run before the collector's recovery branch in the FSM.
         if (spell->powerType!=POWER_MANA) return true;
         if (!spell->HasAttribute(SPELL_ATTR_EX_USE_ALL_MANA) && !Spell::CalculatePowerCost(spell,bot)) return true;
         uint32 const first=sSpellMgr.GetFirstSpellInChain(spell->Id);
-        if (first==20166) return true; // Wisdom is the recovery investment.
-        if (first!=20271) return false;
+        bool const wisdom=boss->HasAura(20186) || boss->HasAura(20354)
+            || boss->HasAura(20355) || boss->HasAura(27164);
+        if (first==20166) return !wisdom; // Stage Wisdom only for a missing judgement.
+        if (first==20154) return true; // Righteousness supplies the white-swing threat.
+        if (first!=20271 || wisdom) return false;
         for (auto const& aura:bot->GetSpellAuraHolderMap())
             if (sSpellMgr.GetFirstSpellInChain(aura.first)==20166) return true;
         return false; // Never judge a damage seal during ground recovery.
@@ -742,6 +764,11 @@ namespace ai::nightbane
     {
         Movement::PointsArray points;auto const f=Find(bot);if (!f.boss) return points;
         for (auto const& cell:FrozenGrid(bot,f)->points) points.push_back(cell.second);
+        if (bot==f.main && !Air(f) && f.phase!=Phase::Landing)
+        {
+            GroundLayout layout;
+            if (GroundPlan(bot,f,layout)) points.insert(points.end(),std::begin(layout.seats),std::end(layout.seats));
+        }
         if (GroundMelee(bot,f))
         {
             auto const close=MeleePoints(bot,f);
@@ -786,7 +813,14 @@ namespace ai::nightbane
     bool SnapDestination(Player* bot,G3D::Vector3 const& requested,G3D::Vector3& destination)
     {
         auto const f=Find(bot);
-        return f.boss && GridPointNear(bot,f,requested,destination);
+        if (!f.boss || !GridPointNear(bot,f,requested,destination)) return false;
+        if (bot==f.main && !Air(f) && f.phase!=Phase::Landing)
+        {
+            GroundLayout layout;
+            if (GroundPlan(bot,f,layout)) for (auto const& point:layout.seats)
+                if ((point-requested).squaredLength()<(destination-requested).squaredLength()) destination=point;
+        }
+        return true;
     }
     bool Handles(Player* bot,Unit* target)
     {
@@ -871,7 +905,7 @@ namespace ai::nightbane
                 uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
                 uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
         };
-        if (EvadeFront(bot,f,moving)) {trace(moving?"front-escape":"front-blocked");return true;}
+        if (EvadeHazards(bot,f,moving)) {trace(moving?"hazard-escape":"hazard-blocked");return true;}
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))
