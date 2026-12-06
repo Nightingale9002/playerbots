@@ -60,6 +60,10 @@ namespace ai::nightbane
             for (Player* p:tanks) if (p->GetGUIDLow()==plan.owners.at(Boss)) out.main=p;
             if (!out.main && !tanks.empty()) out.main=*std::min_element(tanks.begin(),tanks.end(),
                 [](Player* a,Player* b){return a->GetGUIDLow()<b->GetGUIDLow();});
+            // A combat resurrection does not transfer the boss back. Keep the
+            // living tank who actually holds it as the positioning/target owner.
+            if (boss->IsInCombat())
+                for (Player* p:tanks) if (boss->GetVictim()==p) out.main=p;
             if (!out.main) return {};
             for (Player* p:tanks) if (p!=out.main && (!out.adds || p->getClass()==CLASS_PALADIN)) out.adds=p;
             if (!out.adds) out.adds=out.main;
@@ -78,7 +82,7 @@ namespace ai::nightbane
         {
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
                 && !PlayerbotAI::IsHeal(member);
-            return member==f.main?5.0f:melee?8.0f:12.0f;
+            return member==f.main?5.0f:melee?8.0f:25.0f;
         }
         float SeatBearing(Player* member,Fight const& f,float head)
         {
@@ -287,6 +291,12 @@ namespace ai::nightbane
             // Native far-target checks are planar; flying height must not make
             // the entire terrace invalid. Recovery may leave an unsafe origin.
             if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return false;
+            // Escape destinations use this same admission through HazardPathSafe.
+            // Seeing a healer does not imply that the boss is visible across the
+            // concave terrace edge. Do not use the flying intro as a floor target.
+            if (f.phase==Phase::Ground && !bot->GetMap()->IsInLineOfSight(
+                f.boss->GetPositionX(),f.boss->GetPositionY(),f.boss->GetPositionZ()+f.boss->GetCollisionHeight(),
+                point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
             if (bot==f.main || bot==f.adds) return true;
             GroundLayout layout;
             if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
@@ -421,17 +431,9 @@ namespace ai::nightbane
         partypos::Slot slot;
         if (!MakeSlot(bot,f,slot)) {trace("no-slot");return true;}
         spread::Point goal{slot.x,slot.y,slot.z};
-        if (bot==f.main && f.phase==Phase::Ground && f.boss->GetVictim()==bot)
-        {
-            encounterposition::FixedBossPoint drive;
-            GroundLayout layout;
-            if (!GroundPlan(bot,f,layout)) return true;
-            drive.boss=f.boss;drive.center={layout.center.x,layout.center.y,layout.center.z};drive.seat=goal;
-            drive.steerHazards=true;
-            encounterposition::DriveBossToPoint(ai,bot,drive,MovementOwner::Mechanic,
-                encounterposition::SeatAdjustAt()[bot->GetGUIDLow()],encounterposition::SeatLogAt()[bot->GetGUIDLow()]);
-            moving=bot->IsMoving();return true;
-        }
+        // The terrain has already selected the two radial tank seats. Move to
+        // that seat directly; a boss-centering carry would first send the tank
+        // beyond the chase radius and turn the breath through the raid.
         if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f)
         {
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
