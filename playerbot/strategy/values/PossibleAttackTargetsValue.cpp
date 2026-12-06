@@ -1,7 +1,7 @@
 #include "playerbot/NightbaneTactics.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
-#include "playerbot/MalacrassTactics.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"

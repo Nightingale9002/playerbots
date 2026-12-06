@@ -7,7 +7,7 @@
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/MalacrassTactics.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"

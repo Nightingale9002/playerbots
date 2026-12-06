@@ -1,24 +1,15 @@
-#pragma once
-#include "playerbot/encounters/delrissa/delrissa.h"
-#include "playerbot/PartyControl.h"
-#include "AI/ScriptDevAI/include/sc_instance.h"
-#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
-#include <cmath>
+// Migrated from playerbot/MalacrassTactics.h (file-architecture move only).
+#include "playerbot/encounters/malacrass/malacrass.h"
 
-namespace ai::malacrass
-{
-    constexpr uint32 MapId = 568, Boss = 24239, Bolts = 43383, Siphon = 43501;
-    constexpr uint32 Snake = 24338, SnakeTrap = 186670;
+namespace ai::malacrass {
 
-    // MALACRASS_WINDOW_POLICY_BEGIN
-    inline int WindowCost(int expiry, int next, int castMs)
-    {
+int WindowCost(int expiry, int next, int castMs) {
         for (int start = next; start <= expiry + castMs + 1000; start += 40000)
             if (expiry >= start - castMs - 1000 && expiry <= start + 10500) return 1;
         return 0;
     }
-    inline int BanishCost(int landing, int next, int castMs, int depth, bool shortKnown, bool longKnown)
-    {
+
+int BanishCost(int landing, int next, int castMs, int depth, bool shortKnown, bool longKnown) {
         int best = 100000;
         for (int duration : {20000, 30000})
         {
@@ -31,8 +22,8 @@ namespace ai::malacrass
         }
         return best;
     }
-    inline uint32 BanishRank(int next, int castMs, bool shortKnown, bool longKnown)
-    {
+
+uint32 BanishRank(int next, int castMs, bool shortKnown, bool longKnown) {
         if (!shortKnown) return longKnown ? 18647 : 0;
         if (!longKnown) return 710;
         auto cost = [&](int duration)
@@ -44,22 +35,20 @@ namespace ai::malacrass
         };
         return cost(20000) < cost(30000) ? 710 : 18647;
     }
-    // MALACRASS_WINDOW_POLICY_END
 
-    inline int GroupOf(uint32 entry)
-    {
+int GroupOf(uint32 entry) {
         return entry >= 24240 && entry <= 24247 ? int((entry - 24240) / 2) : -1;
     }
-    inline bool IsActor(Unit* unit)
-    {
+
+bool IsActor(Unit* unit) {
         if (!unit || unit->GetMapId() != MapId || unit->GetTypeId() != TYPEID_UNIT) return false;
         if (unit->GetEntry() == Boss) return true;
         if (GroupOf(unit->GetEntry()) < 0) return false;
         ObjectGuid const source = unit->GetSpawnerGuid();
         return source.IsCreature() && source.GetEntry() == Boss;
     }
-    inline Creature* ActiveBoss(Player* bot)
-    {
+
+Creature* ActiveBoss(Player* bot) {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
             || bot->GetMapId() != MapId) return nullptr;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
@@ -76,16 +65,8 @@ namespace ai::malacrass
             }
         return nullptr;
     }
-    struct Plan
-    {
-        bool active = false, bolts = false;
-        ObjectGuid boss, focus;
-        std::vector<ObjectGuid> actors, uncontrolled;
-        std::vector<delrissa::Task> controls;
-        uint32 nextBolts = 0, boltsEnd = 0, lastBoltsEnd = 0;
-    };
-    inline int AuraRemaining(Unit* target, uint32 spell, int* maximum = nullptr)
-    {
+
+int AuraRemaining(Unit* target, uint32 spell, int* maximum) {
         if (!target) return 0;
         int remaining = 0;
         for (auto const& aura : target->GetSpellAuraHolderMap())
@@ -98,8 +79,8 @@ namespace ai::malacrass
                 }
         return remaining;
     }
-    inline bool ControlEligible(delrissa::Slot const& slot, Creature* target)
-    {
+
+bool ControlEligible(delrissa::Slot const& slot, Creature* target) {
         auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(slot.spell);
         if (!spell || (spell->TargetCreatureType && !(spell->TargetCreatureType & target->GetCreatureTypeMask())))
             return false;
@@ -110,8 +91,8 @@ namespace ai::malacrass
                 && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false)) return true;
         return false;
     }
-    inline bool IsSmallAdd(Creature* creature, Creature* boss)
-    {
+
+bool IsSmallAdd(Creature* creature, Creature* boss) {
         if (!creature || !creature->IsInWorld() || !creature->IsAlive() || !creature->IsInCombat()
             || creature == boss || IsActor(creature) || !creature->IsWithinDistInMap(boss, 65.0f)) return false;
         ObjectGuid const source = creature->GetSpawnerGuid();
@@ -120,8 +101,8 @@ namespace ai::malacrass
         return source == boss->GetObjectGuid() || creature->GetOwnerGuid() == boss->GetObjectGuid()
             || (creature->GetEntry() == Snake && source.IsGameObject() && source.GetEntry() == SnakeTrap);
     }
-    inline Plan Current(Player* bot)
-    {
+
+Plan Current(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         if (!bot || !bot->GetGroup() || bot->GetMapId() != MapId) return {};
         struct State { uint32 at = 0, started = 0, logged = 0; bool siphon = false; Plan plan; };
@@ -263,16 +244,17 @@ namespace ai::malacrass
         }
         return plan;
     }
-    inline bool Reserved(Player* bot, Unit* target)
-    {
+
+bool Reserved(Player* bot, Unit* target) {
         if (!target || GroupOf(target->GetEntry()) < 0 || !IsActor(target)) return false;
         Plan const plan = Current(bot);
         return plan.active && target->GetSpawnerGuid() == plan.boss
             && bool(partycontrol::ObserveLongControl(bot, target));
     }
-    inline bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
-    inline bool BuffsReady(Player* bot)
-    {
+
+bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
+
+bool BuffsReady(Player* bot) {
         bool mage = false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); delrissa::Member(member, bot)
@@ -283,16 +265,16 @@ namespace ai::malacrass
                 && !AuraRemaining(member, 604)) return false;
         return true;
     }
-    inline bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
-    {
+
+bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target) {
         if (!bot || caster != bot || !spell || !target || !IsActor(target)) return false;
         for (auto const& task : Current(bot).controls)
             if (task.owner == caster->GetObjectGuid() && task.target == target->GetObjectGuid()
                 && sSpellMgr.GetFirstSpellInChain(task.spell) == sSpellMgr.GetFirstSpellInChain(spell->Id)) return true;
         return false;
     }
-    inline uint32 RenewBefore(Player* bot, delrissa::Task const& task, uint32 castMs)
-    {
+
+uint32 RenewBefore(Player* bot, delrissa::Task const& task, uint32 castMs) {
         if (sSpellMgr.GetFirstSpellInChain(task.spell) == 710) return castMs;
         Plan const plan = Current(bot);
         uint32 const now = WorldTimer::getMSTime();
@@ -305,16 +287,15 @@ namespace ai::malacrass
         bool const after = plan.lastBoltsEnd && WorldTimer::getMSTimeDiff(plan.lastBoltsEnd, now) <= 6000;
         return before || after ? uint32(std::max(int(castMs + 500), maximum - 6000)) : castMs + 500;
     }
-    inline bool PreparationReady(Player* bot)
-    {
+
+bool PreparationReady(Player* bot) {
         Plan const plan = Current(bot);
         if (!plan.active) return true;
         // Missing, unexecuted controls are kill targets, not an endless ready check.
         return BuffsReady(bot);
     }
 
-    inline bool OpeningControlOwner(Player* bot, Unit* target)
-    {
+bool OpeningControlOwner(Player* bot, Unit* target) {
         if (!bot || !target || target->GetMapId() != MapId || target->GetEntry() != Boss) return false;
         Plan const plan = Current(bot);
         if (!plan.active || plan.boss != target->GetObjectGuid()) return false;
@@ -322,4 +303,5 @@ namespace ai::malacrass
             if (task.owner == bot->GetObjectGuid()) return true;
         return false;
     }
-}
+
+} // ai::malacrass

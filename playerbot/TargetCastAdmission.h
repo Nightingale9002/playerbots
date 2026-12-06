@@ -19,7 +19,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
-#include "playerbot/MalacrassTactics.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/ChainCrowdControl.h"
 
 namespace ai { namespace targetadmission {

@@ -6,7 +6,7 @@
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
-#include "playerbot/MalacrassTactics.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/ZuljinTactics.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovementPrimitives.h"

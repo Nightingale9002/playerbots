@@ -45,7 +45,7 @@
 #include "playerbot/FearTotemTiming.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
-#include "playerbot/MalacrassTactics.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/ZuljinTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
