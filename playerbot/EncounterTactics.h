@@ -7,7 +7,7 @@
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/DelrissaTactics.h"
 #include "playerbot/VexallusTactics.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"

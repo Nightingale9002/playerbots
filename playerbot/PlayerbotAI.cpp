@@ -10,7 +10,7 @@
 #include "playerbot/MalacrassTactics.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/KargathArena.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "AI/BaseAI/UnitAI.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/JanalaiSlows.h"

@@ -36,6 +36,13 @@ set(LIBRARY_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/botpch.cpp
 )
 
+#Encounter modules (per-boss; one directory per escalated boss)
+file(GLOB_RECURSE Playerbot_Encounters CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/encounters/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/encounters/*.h)
+    source_group("Player Bot\\Encounters" FILES ${Playerbot_Encounters})
+    LIST(APPEND LIBRARY_SRCS ${Playerbot_Encounters})
+
 #Strategy files
 file(GLOB Playerbot_Strategy ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/strategy/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/strategy/*.h)
     source_group("Player Bot\\Strategies" FILES ${Playerbot_Strategy})

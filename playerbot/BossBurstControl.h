@@ -1,6 +1,6 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"

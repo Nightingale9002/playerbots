@@ -6,7 +6,7 @@
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/VexallusTactics.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"

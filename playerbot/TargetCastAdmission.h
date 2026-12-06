@@ -14,7 +14,7 @@
 #include "playerbot/JanalaiTactics.h"
 #include "playerbot/AkilzonTactics.h"
 #include "playerbot/NalorakkTactics.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"

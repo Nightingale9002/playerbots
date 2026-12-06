@@ -3,7 +3,7 @@
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
-#include "playerbot/KaelthasTactics.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/MaulgarMovement.h"

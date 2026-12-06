@@ -1,4 +1,5 @@
-#pragma once
+// Migrated from playerbot/KaelthasTactics.h (file-architecture move only).
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovementPrimitives.h"
@@ -17,16 +18,8 @@
 #include <vector>
 
 namespace ai { namespace kaelthas {
-    // Spell 44264 has a 5 yd DBC radius. The core adds AOE_LEEWAY
-    // while its caster runs, so a pursuing sphere reaches 7 yd.
-    constexpr float SphereClearance = 5.f + AOE_LEEWAY + 3.f;
-    constexpr float SphereAvoidanceDistance = SphereClearance + 6.f;
-    constexpr float BossCleanupHealth = 60.f;
-    // Ranged DPS help finish a weakened phoenix; melee wait for its egg.
-    constexpr float PhoenixFocusHealth = 60.f;
 
-    inline bool PhaseTwo(Unit const* boss)
-    {
+bool PhaseTwo(Unit const* boss) {
         // The native script disables combat movement only after entering P2,
         // and restores it on reset. This persists across gravity and feedback.
         return boss && boss->GetTypeId() == TYPEID_UNIT && boss->GetMapId() == 585
@@ -34,14 +27,12 @@ namespace ai { namespace kaelthas {
             && boss->IsInCombat() && boss->hasUnitState(UNIT_STAT_NO_COMBAT_MOVEMENT);
     }
 
-    inline bool MeleeDamage(Player* bot)
-    {
+bool MeleeDamage(Player* bot) {
         return bot && bot->GetPlayerbotAI() && !PlayerbotAI::IsTank(bot)
             && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI()->IsMelee(bot);
     }
 
-    inline Creature* PhoenixBoss(Unit const* phoenix)
-    {
+Creature* PhoenixBoss(Unit const* phoenix) {
         if (!phoenix || phoenix->GetMapId() != 585 || phoenix->GetEntry() != 24674
             || !phoenix->IsAlive() || !phoenix->IsInWorld()) return nullptr;
         Creature* boss = phoenix->GetMap()->GetCreature(phoenix->GetSpawnerGuid());
@@ -49,11 +40,7 @@ namespace ai { namespace kaelthas {
             && boss->IsInWorld() && boss->IsInCombat() ? boss : nullptr;
     }
 
-    // Burn removes 5% every two seconds. Let it do the early work while DPS
-    // stays on the boss; tanks may always establish threat on a new phoenix.
-    // Eggs retain their independent database priority and idle-target permission.
-    inline bool MayFocusPhoenix(Player* bot, Unit const* target)
-    {
+bool MayFocusPhoenix(Player* bot, Unit const* target) {
         if (!bot || !target || !target->IsInMap(bot)) return true;
         Creature* boss = PhoenixBoss(target);
         return !boss || PlayerbotAI::IsTank(bot) || (!MeleeDamage(bot)
@@ -61,8 +48,7 @@ namespace ai { namespace kaelthas {
                 || target->GetHealthPercent() <= PhoenixFocusHealth));
     }
 
-    inline bool PhoenixOf(Unit const* actor, Unit const* boss)
-    {
+bool PhoenixOf(Unit const* actor, Unit const* boss) {
         if (!actor || !actor->IsInWorld() || !actor->IsAlive()) return false;
         if (actor->GetEntry() == 24674)
             return actor->GetSpawnerGuid() == boss->GetObjectGuid();
@@ -72,8 +58,7 @@ namespace ai { namespace kaelthas {
             && parent->GetSpawnerGuid() == boss->GetObjectGuid();
     }
 
-    inline bool PhoenixCleanupRequired(Unit const* boss)
-    {
+bool PhoenixCleanupRequired(Unit const* boss) {
         if (!boss || boss->GetMapId() != 585 || boss->GetEntry() != 24664
             || !boss->IsInWorld() || !boss->IsAlive() || !boss->IsInCombat()
             || boss->GetHealthPercent() > BossCleanupHealth) return false;
@@ -85,8 +70,7 @@ namespace ai { namespace kaelthas {
         return false;
     }
 
-    inline Creature* TankPhoenix(Player* bot)
-    {
+Creature* TankPhoenix(Player* bot) {
         if (!bot || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || !bot->IsInWorld()
             || !bot->IsInCombat() || bot->GetMapId() != 585) return nullptr;
         Creature* selected = nullptr;
@@ -105,8 +89,7 @@ namespace ai { namespace kaelthas {
         return selected;
     }
 
-    inline bool AllowsTarget(Player const* bot, Unit const* target)
-    {
+bool AllowsTarget(Player const* bot, Unit const* target) {
         if (!bot || !target || !bot->IsInMap(target)) return true;
         if (PhoenixCleanupRequired(target)) return false;
         if (target->GetMapId() != 585 || target->GetEntry() != 24664
@@ -128,31 +111,17 @@ namespace ai { namespace kaelthas {
         return true;
     }
 
-    inline bool GravityFlight(Player const* bot)
-    {
+bool GravityFlight(Player const* bot) {
         return bot && bot->IsAlive() && bot->GetMapId() == 585 && bot->HasAura(44227);
     }
 
-    // The native flight flag persists while hovering. It is not displacement;
-    // unfinished flight, ordinary movement and falling still prevent hard casts.
-    inline bool MovingForCast(Player const* bot)
-    {
+bool MovingForCast(Player const* bot) {
         return GravityFlight(bot)
             ? bot->IsMovingIgnoreFlying() || !bot->movespline->Finalized()
             : bot->IsMoving();
     }
 
-    struct FlightState
-    {
-        bool active = false;
-        uint32 addedFlags = 0;
-        uint32 traceAt = 0;
-        char const* traceDecision = nullptr;
-    };
-
-    inline void TraceFlight(PlayerbotAI* ai, FlightState& state, char const* decision,
-        Creature* sphere = nullptr, float distance = -1.f, G3D::Vector3 const* destination = nullptr)
-    {
+void TraceFlight(PlayerbotAI* ai, FlightState& state, char const* decision, Creature* sphere, float distance, G3D::Vector3 const* destination) {
         static bool const enabled = std::getenv("BOT_BEHAVIOR_AUDIT") != nullptr;
         if (!enabled) return;
         uint32 const now = WorldTimer::getMSTime();
@@ -176,16 +145,11 @@ namespace ai { namespace kaelthas {
             uint32(bot->hasUnitState(UNIT_STAT_PROPELLED)));
     }
 
-    inline float DistanceSquared(G3D::Vector3 const& a, G3D::Vector3 const& b)
-    {
+float DistanceSquared(G3D::Vector3 const& a, G3D::Vector3 const& b) {
         return (a - b).squaredLength();
     }
 
-    // Relative-motion clearance for a straight flight, including the sphere's
-    // current pursuit. A sphere can fly; horizontal separation alone is unsafe.
-    inline float FlightClearance(G3D::Vector3 const& start, G3D::Vector3 const& end,
-        float speed, Creature* sphere)
-    {
+float FlightClearance(G3D::Vector3 const& start, G3D::Vector3 const& end, float speed, Creature* sphere) {
         G3D::Vector3 const origin(sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ());
         G3D::Vector3 velocity(0, 0, 0);
         if (!sphere->movespline->Finalized())
@@ -202,10 +166,7 @@ namespace ai { namespace kaelthas {
         return (relative + delta * t).length();
     }
 
-    // Only the native flight aura authorizes this controller. It owns movement,
-    // while stationary bots retain their ordinary healing and damage decisions.
-    inline bool TickGravity(PlayerbotAI* ai, FlightState& state, bool& moving)
-    {
+bool TickGravity(PlayerbotAI* ai, FlightState& state, bool& moving) {
         Player* bot = ai->GetBot();
         MotionMaster& motion = *bot->GetMotionMaster();
         moving = false;
@@ -340,4 +301,5 @@ namespace ai { namespace kaelthas {
         moving = !bot->movespline->Finalized();
         return true;
     }
+
 } }
