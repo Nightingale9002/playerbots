@@ -17779,6 +17779,9 @@ namespace ai
     bool PalConsecrate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         (void)JanalaiAoeReady(s.bot);
+        // The outer survival hook reaches this before the collector recovery
+        // tick. Apply the same ground/add-tank gate at the shared spell entry.
+        if (nightbane::CollectorRecoveryBoss(s.bot)) return false;
         if (s.casting) return false;
         bool const collecting = janalai::CollectingHatchlings(s.bot);
         if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
