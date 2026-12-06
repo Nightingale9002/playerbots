@@ -1,6 +1,6 @@
 #pragma once
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/TankPullOrders.h"
 
 // ============================================================================

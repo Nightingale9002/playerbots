@@ -4,7 +4,7 @@
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/zuljin/zuljin.h"

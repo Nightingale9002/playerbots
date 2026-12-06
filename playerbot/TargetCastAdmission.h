@@ -12,7 +12,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/BossHealingThreat.h"

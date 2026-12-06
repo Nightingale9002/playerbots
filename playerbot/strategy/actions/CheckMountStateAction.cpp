@@ -6,7 +6,7 @@
 #include "playerbot/strategy/values/MountValues.h"
 #include "BattleGround/BattleGroundWS.h"
 #include "playerbot/TravelMgr.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 
 using namespace ai;
 

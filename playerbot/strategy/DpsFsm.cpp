@@ -43,7 +43,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/FearTotemTiming.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/zuljin/zuljin.h"

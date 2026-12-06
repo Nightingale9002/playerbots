@@ -1,32 +1,9 @@
-#pragma once
+// Migrated from playerbot/AkilzonTactics.h (file-architecture move only).
+#include "playerbot/encounters/akilzon/akilzon.h"
 
-#include "playerbot/playerbot.h"
-#include "AI/ScriptDevAI/include/sc_instance.h"
-#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
-#include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
-#include "Entities/DynamicObject.h"
-#include "Spells/SpellMgr.h"
-#include "Maps/MapPersistentStateMgr.h"
-#include "Globals/ObjectMgr.h"
-#include <array>
-#include <map>
-#include <set>
+namespace ai::akilzon {
 
-namespace ai::akilzon
-{
-    constexpr uint32 Eagle = 24858;
-    constexpr uint32 Seed = 27243;
-    constexpr uint32 SeedExplosion = 27285;
-    constexpr size_t SeedPackSize = 3;
-    constexpr uint32 GauntletEagle = 24159;
-    constexpr uint32 GauntletWarrior = 24225;
-    inline std::set<Unit*> GauntletEnemies(Player* bot);
-    inline bool GauntletSpawnDead(Player* bot, uint32 guid);
-    inline bool GauntletFinished(Player* bot);
-
-    inline bool GauntletActive(Player* bot)
-    {
+bool GauntletActive(Player* bot) {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return false;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         if (!instance || instance->GetData(TYPE_AKILZON) != NOT_STARTED) return false;
@@ -49,16 +26,14 @@ namespace ai::akilzon
         });
     }
 
-    inline Player* GauntletHumanLeader(Player* bot)
-    {
+Player* GauntletHumanLeader(Player* bot) {
         if (!bot || !bot->GetGroup() || !bot->IsInWorld()) return nullptr;
         Player* leader = bot->GetMap()->GetPlayer(bot->GetGroup()->GetLeaderGuid());
         return leader && !leader->GetPlayerbotAI() && leader->IsAlive() && leader->IsInMap(bot)
             && !leader->IsBeingTeleported() ? leader : nullptr;
     }
 
-    inline Player* GauntletTank(Player* bot)
-    {
+Player* GauntletTank(Player* bot) {
         Player* best = nullptr;
         if (!bot || !bot->GetGroup()) return best;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -74,8 +49,7 @@ namespace ai::akilzon
         return best;
     }
 
-    inline std::set<Unit*> GauntletEnemies(Player* bot)
-    {
+std::set<Unit*> GauntletEnemies(Player* bot) {
         std::set<Unit*> enemies;
         if (!bot || !bot->GetGroup()) return enemies;
         auto inspect = [&](Unit* member)
@@ -99,13 +73,7 @@ namespace ai::akilzon
         return enemies;
     }
 
-    // Native linking order, not GUID/Y order: the road turns at pair three.
-    constexpr std::array<uint32, 4> GauntletWalkers = {{5680398, 5680400, 5680399, 5680401}};
-    constexpr std::array<uint32, 4> GauntletProtectors = {{5680404, 5680403, 5680402, 5680405}};
-    constexpr uint32 GauntletTempest = 5680395;
-
-    inline Player* GauntletPullTank(Player* bot)
-    {
+Player* GauntletPullTank(Player* bot) {
         Player* collector = GauntletTank(bot);
         Player* puller = nullptr;
         if (!collector) return nullptr;
@@ -119,36 +87,22 @@ namespace ai::akilzon
         return puller ? puller : collector;
     }
 
-    inline bool GauntletSpawnDead(Player* bot, uint32 guid)
-    {
+bool GauntletSpawnDead(Player* bot, uint32 guid) {
         // An unloaded grid is not a kill. A live respawn overrides its old timer.
         if (Creature* creature = bot->GetMap()->GetCreature(guid)) return !creature->IsAlive();
         return bot->GetMap()->GetPersistentState()->GetCreatureRespawnTime(guid) > time(nullptr);
     }
 
-    // The road ended when the Tempest died. Remaining spawned adds are ordinary
-    // combat targets from then on, not a reason to keep walking road seats.
-    inline bool GauntletFinished(Player* bot)
-    {
+bool GauntletFinished(Player* bot) {
         return GauntletSpawnDead(bot, GauntletTempest);
     }
 
-    struct GauntletProgress
-    {
-        bool captured = false, released = false, fourthDelivered = false, firstPairsEngaged = false;
-        size_t firstReinforcementCount = 0;
-        std::set<ObjectGuid> firstReinforcements;
-        std::set<uint32> wallPassed, entered;
-    };
-
-    inline GauntletProgress& GauntletMemory(Player* bot)
-    {
+GauntletProgress& GauntletMemory(Player* bot) {
         static thread_local std::map<uint64, GauntletProgress> progress;
         return progress[(uint64(bot->GetInstanceId()) << 32) | bot->GetGroup()->GetId()];
     }
 
-    inline Player* GauntletFollowLeader(Player* bot)
-    {
+Player* GauntletFollowLeader(Player* bot) {
         Player* leader = GauntletHumanLeader(bot);
         if (!leader || !GauntletActive(bot)) return nullptr;
         Player* tank = GauntletTank(bot);
@@ -166,8 +120,7 @@ namespace ai::akilzon
         return nullptr;
     }
 
-    inline uint32 GauntletStage(Player* bot)
-    {
+uint32 GauntletStage(Player* bot) {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return 0;
         auto& progress = GauntletMemory(bot);
         if (!GauntletActive(bot)) { progress = {}; return 0; }
@@ -223,8 +176,7 @@ namespace ai::akilzon
         return progress.released ? 4 : 3;
     }
 
-    inline int GauntletDamagePriority(Player* bot, Unit* enemy)
-    {
+int GauntletDamagePriority(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !bot || PlayerbotAI::IsTank(bot)) return -1;
         uint32 const stage = GauntletStage(bot);
         if (!stage) return -1;
@@ -238,9 +190,7 @@ namespace ai::akilzon
         return -1;
     }
 
-    // Walkers share priority 5. Their scripted order is only a same-tier tie-break.
-    inline int GauntletDamageOrder(Player* bot, Unit* enemy)
-    {
+int GauntletDamageOrder(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !bot || PlayerbotAI::IsTank(bot)) return 0;
         uint32 const stage = GauntletStage(bot);
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
@@ -250,8 +200,7 @@ namespace ai::akilzon
         return 0;
     }
 
-    inline bool GauntletDamageHeld(Player* bot, Unit* enemy)
-    {
+bool GauntletDamageHeld(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || static_cast<Creature*>(enemy)->GetDbGuid() != GauntletTempest
             || !bot || PlayerbotAI::IsTank(bot) || !GauntletStage(bot)) return false;
         for (Unit* other : GauntletEnemies(bot))
@@ -260,28 +209,24 @@ namespace ai::akilzon
         return false;
     }
 
-    inline bool GauntletAdvanceReady(Player* bot)
-    {
+bool GauntletAdvanceReady(Player* bot) {
         // The first windwalker kill releases the whole raid's walking approach.
         return GauntletStage(bot) && GauntletSpawnDead(bot, GauntletWalkers[0]);
     }
 
-    inline bool GauntletTankAdvance(Player* bot)
-    {
+bool GauntletTankAdvance(Player* bot) {
         return bot && PlayerbotAI::IsTank(bot) && GauntletAdvanceReady(bot)
             && !GauntletSpawnDead(bot, GauntletTempest);
     }
 
-    inline bool GauntletBurstTarget(Player* bot, Unit* enemy)
-    {
+bool GauntletBurstTarget(Player* bot, Unit* enemy) {
         if (!bot || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)
             || !partypos::EngagedByParty(bot, enemy) || GauntletStage(bot) != 1) return false;
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
         return guid == GauntletWalkers[0] || guid == GauntletWalkers[1];
     }
 
-    inline bool GauntletRunIn(Player* bot)
-    {
+bool GauntletRunIn(Player* bot) {
         if (!GauntletAdvanceReady(bot) || PlayerbotAI::IsTank(bot)) return false;
         auto& entered = GauntletMemory(bot).entered;
         if (bot->GetDistance(223.0f, 1357.0f, 49.19143f, DIST_CALC_NONE) <= 9.0f)
@@ -289,11 +234,7 @@ namespace ai::akilzon
         return !entered.count(bot->GetGUIDLow());
     }
 
-    inline DynamicObject* GauntletConsecration(Player* bot, Player* tank);
-    inline bool InsideConsecration(Unit* unit, DynamicObject* ground);
-
-    inline bool GauntletFourthDelivered(Player* bot)
-    {
+bool GauntletFourthDelivered(Player* bot) {
         if (GauntletStage(bot) < 4) return false;
         auto& progress = GauntletMemory(bot);
         if (progress.fourthDelivered) return true;
@@ -312,8 +253,7 @@ namespace ai::akilzon
         return true;
     }
 
-    inline Player* GauntletAssignedTank(Player* bot, Unit* enemy)
-    {
+Player* GauntletAssignedTank(Player* bot, Unit* enemy) {
         if (!enemy || !GauntletStage(bot) || !enemy->IsCreature()) return nullptr;
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
         if (guid == GauntletTempest) return GauntletPullTank(bot);
@@ -331,8 +271,7 @@ namespace ai::akilzon
         return nullptr;
     }
 
-    inline bool GauntletPermitsPull(Player* bot, Unit* enemy)
-    {
+bool GauntletPermitsPull(Player* bot, Unit* enemy) {
         if (!GauntletTankAdvance(bot) || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
         uint32 const stage = GauntletStage(bot);
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
@@ -344,9 +283,7 @@ namespace ai::akilzon
         return false;
     }
 
-
-    inline bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out)
-    {
+bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out) {
         if (!GauntletTankAdvance(bot)) return false;
         uint32 const stage = GauntletStage(bot);
         bool const collector = bot == GauntletTank(bot);
@@ -436,8 +373,7 @@ namespace ai::akilzon
         return true;
     }
 
-    inline Player* GauntletReturnTank(Player* bot, std::set<Unit*> const& enemies)
-    {
+Player* GauntletReturnTank(Player* bot, std::set<Unit*> const& enemies) {
         Player* best = GauntletTank(bot);
         float bestThreat = 0.0f;
         bool bestPickingUp = false;
@@ -460,8 +396,7 @@ namespace ai::akilzon
         return best;
     }
 
-    inline DynamicObject* GauntletConsecration(Player* bot, Player* tank = nullptr)
-    {
+DynamicObject* GauntletConsecration(Player* bot, Player* tank) {
         if (!tank) tank = GauntletTank(bot);
         if (!tank || tank->getClass() != CLASS_PALADIN || !tank->GetPlayerbotAI()) return nullptr;
         auto* objects = tank->GetPlayerbotAI()->GetAiObjectContext()
@@ -479,16 +414,12 @@ namespace ai::akilzon
         return best;
     }
 
-    inline bool InsideConsecration(Unit* unit, DynamicObject* ground)
-    {
+bool InsideConsecration(Unit* unit, DynamicObject* ground) {
         return unit && ground && unit->IsInMap(ground)
             && ground->GetDistance(unit, true, DIST_CALC_NONE) <= ground->GetRadius() * ground->GetRadius();
     }
 
-    // Protection permits a burst against the gathered pack. Magical damage
-    // remains native; this is a threat-policy exception, not total immunity.
-    inline bool ProtectedGauntletAoe(Player* bot, Unit* enemy = nullptr)
-    {
+bool ProtectedGauntletAoe(Player* bot, Unit* enemy) {
         // Area admission must visit every actual victim, including idle mobs
         // outside the group's current threat references.
         if (!enemy || !GauntletActive(bot) || bot->getClass() != CLASS_WARLOCK
@@ -497,17 +428,14 @@ namespace ai::akilzon
         return partypos::EngagedByParty(bot, enemy) && InsideConsecration(enemy, ground);
     }
 
-
-    inline bool GauntletRangedPosition(Player* bot)
-    {
+bool GauntletRangedPosition(Player* bot) {
         if (!GauntletAdvanceReady(bot)) return false;
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
             || role == partypos::ROLE_HEALER || GauntletRunIn(bot);
     }
 
-    inline bool GauntletPositionActive(Player* bot)
-    {
+bool GauntletPositionActive(Player* bot) {
         if (GauntletTankAdvance(bot)) return true;
         if (!GauntletAdvanceReady(bot)) return false;
         if (!GauntletActive(bot)) return false;
@@ -530,9 +458,7 @@ namespace ai::akilzon
             && (bot->HasAura(1022) || bot->HasAura(5599) || bot->HasAura(10278));
     }
 
-    inline bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot,
-        std::vector<pullback::Point>* checkedPath = nullptr, pullback::FailureDetails* failure = nullptr)
-    {
+bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<pullback::Point>* checkedPath, pullback::FailureDetails* failure) {
         // Native idle aggro and floor checks remain authoritative. Reinforcement
         // lanes may cross the route: they must encounter the receiving tank first.
         std::vector<pullback::Point> path;
@@ -545,9 +471,7 @@ namespace ai::akilzon
         return true;
     }
 
-
-    inline bool GauntletCasterSlot(Player* bot, Player* tank, partypos::Slot& out)
-    {
+bool GauntletCasterSlot(Player* bot, Player* tank, partypos::Slot& out) {
         if (!tank || !GauntletRangedPosition(bot)) return false;
         auto& progress = GauntletMemory(bot);
         out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
@@ -582,16 +506,14 @@ namespace ai::akilzon
         return allowed;
     }
 
-    inline bool GauntletAoeTargetAllowed(Player* bot, Unit* enemy)
-    {
+bool GauntletAoeTargetAllowed(Player* bot, Unit* enemy) {
         if (!GauntletStage(bot) || (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_WARLOCK)) return true;
         Player* tank = GauntletTank(bot);
         DynamicObject* ground = GauntletConsecration(bot, tank);
         return enemy && InsideConsecration(enemy, ground);
     }
 
-    inline void GauntletGroundPoint(Player* bot, uint32 spellId, float& x, float& y, float& z)
-    {
+void GauntletGroundPoint(Player* bot, uint32 spellId, float& x, float& y, float& z) {
         if (!GauntletStage(bot)) return;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(spellId);
         if (!spell || sSpellMgr.GetFirstSpellInChain(spellId) != 10) return;
@@ -614,10 +536,7 @@ namespace ai::akilzon
         x = px; y = py; z = pz;
     }
 
-    // Feed the existing mechanic slot executor: OT returns into the ground
-    // effect instead of starting an independent radial flee controller.
-    inline bool GauntletSlot(Player* bot, partypos::Slot& out)
-    {
+bool GauntletSlot(Player* bot, partypos::Slot& out) {
         if (GauntletAdvanceSlot(bot, out)) return GauntletRouteAllowed(bot, out);
         if (!GauntletAdvanceReady(bot)) return false;
         if (GauntletStage(bot) == 1)
@@ -695,8 +614,7 @@ namespace ai::akilzon
         return reachable;
     }
 
-    inline Player* MainTank(Player* bot)
-    {
+Player* MainTank(Player* bot) {
         Group* group = bot->GetGroup();
         Player* first = nullptr;
         if (!group) return nullptr;
@@ -711,8 +629,7 @@ namespace ai::akilzon
         return first;
     }
 
-    inline Creature* ActiveBoss(Player* bot)
-    {
+Creature* ActiveBoss(Player* bot) {
         if (bot->GetMapId() != 568 || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         if (!instance || instance->GetData(TYPE_AKILZON) != IN_PROGRESS) return nullptr;
@@ -720,8 +637,7 @@ namespace ai::akilzon
         return boss && boss->IsAlive() ? boss : nullptr;
     }
 
-    inline bool OpeningHeld(Player* bot, Unit* boss)
-    {
+bool OpeningHeld(Player* bot, Unit* boss) {
         Player* tank = MainTank(bot);
         if (!tank || bot == tank) return false;
         if (!boss->IsInCombat()) return true;
@@ -734,8 +650,7 @@ namespace ai::akilzon
             < std::max(1000.0f, float(sPlayerbotAIConfig.waitForAttackThreatLeadBoss));
     }
 
-    inline bool RecoverBoss(PlayerbotAI* ai, Creature* boss)
-    {
+bool RecoverBoss(PlayerbotAI* ai, Creature* boss) {
         Player* bot = ai->GetBot();
         if (MainTank(bot) != bot || boss->GetVictim() == bot || !boss->CanAttackOnSight(bot)) return false;
         uint32 spell = 0;
@@ -756,8 +671,7 @@ namespace ai::akilzon
             && ai->CastSpell(spell, target);
     }
 
-    inline std::vector<Creature*> LiveEagles(Creature* boss)
-    {
+std::vector<Creature*> LiveEagles(Creature* boss) {
         std::vector<Creature*> eagles;
         auto& store = boss->GetMap()->GetObjectsStore();
         for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
@@ -769,4 +683,5 @@ namespace ai::akilzon
         }
         return eagles;
     }
-}
+
+} // ai::akilzon

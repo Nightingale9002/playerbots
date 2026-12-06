@@ -14,7 +14,7 @@
 #include "AI/BaseAI/UnitAI.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"

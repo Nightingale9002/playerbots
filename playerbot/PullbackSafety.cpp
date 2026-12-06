@@ -1,7 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/PartyControl.h"
-#include "playerbot/AkilzonTactics.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/EncounterAddRange.h"
