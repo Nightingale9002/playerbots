@@ -73,8 +73,18 @@ unsigned checks=0;auto check=[&](bool ok){++checks;assert(ok);};
 for(unsigned mana:{0u,69u,70u,100u}){collector.mana=mana;
  for(unsigned id:{4987u,27154u,27173u,25895u,10278u,27142u}){
   SpellEntry spell{id};spell.all=id==27154;check(!AllowsSpell(&collector,&spell));
-  fight.phase=Phase::Air;check(AllowsSpell(&collector,&spell));fight.phase=Phase::Ground;
-  check(AllowsSpell(&tank,&spell));}}
+  fight.phase=Phase::Air;check(AllowsSpell(&collector,&spell)==(id!=4987));fight.phase=Phase::Ground;
+  check(AllowsSpell(&tank,&spell)==(id!=4987));}}
+// Cleanse stays forbidden through every transition, temporary main-tank duty
+// and even a zero-cost proc; a healer and an unrelated encounter remain legal.
+Player healer;SpellEntry cleanse{4987},freeCleanse{4987,POWER_MANA,0};
+for(auto phase:{Phase::Intro,Phase::Ground,Phase::Takeoff,Phase::Air,Phase::Landing}){
+ fight.phase=phase;check(!AllowsSpell(&collector,&cleanse));check(!AllowsSpell(&collector,&freeCleanse));
+ check(!AllowsSpell(&tank,&cleanse));check(AllowsSpell(&healer,&cleanse));}
+fight.main=&collector;check(!AllowsSpell(&collector,&cleanse));fight.main=&tank;
+collector.cls=1;check(AllowsSpell(&collector,&cleanse));collector.cls=CLASS_PALADIN;
+fight.boss=nullptr;check(AllowsSpell(&collector,&cleanse));fight.boss=&boss;
+boss.combat=false;check(!AllowsSpell(&collector,&cleanse));boss.combat=true;fight.phase=Phase::Ground;
 SpellEntry wisdom{27166},judge{20271},free{100,POWER_MANA,0};
 check(AllowsSpell(&collector,&wisdom)&&AllowsSpell(&collector,&free));
 check(!AllowsSpell(&collector,&judge));collector.auras[27166]=1;check(AllowsSpell(&collector,&judge));

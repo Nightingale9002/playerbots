@@ -717,7 +717,15 @@ namespace ai::nightbane
     }
     bool AllowsSpell(Player* bot,SpellEntry const* spell)
     {
-        if (!bot || !spell || bot->getClass()!=CLASS_PALADIN || !CollectorRecoveryBoss(bot)) return true;
+        if (!bot || !spell || bot->getClass()!=CLASS_PALADIN) return true;
+        // Tank mana is reserved for skeleton control in every encounter phase.
+        // Keep this before the ground-only recovery gate and free-spell bypass.
+        if (spell->Id==4987)
+        {
+            auto const f=Find(bot);
+            if (f.boss && (bot==f.adds || bot==f.main)) return false;
+        }
+        if (!CollectorRecoveryBoss(bot)) return true;
         // Apply at native admission too: emergency heals, dispels and buff
         // upkeep run before the collector's recovery branch in the FSM.
         if (spell->powerType!=POWER_MANA) return true;
