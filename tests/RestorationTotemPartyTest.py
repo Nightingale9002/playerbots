@@ -64,9 +64,10 @@ struct Snapshot {Player* bot=nullptr;};
 namespace partypos { bool EncounterPoisonTotem(Player*){return false;} }
 std::set<std::string> known;
 bool ShHasTotem(PlayerbotAI*,BotMem*,Snapshot&,char const* n){return known.count(n);}
-bool ShElementalTotemActive(PlayerbotAI*,BotMem*,Snapshot&,int,char const*){return false;}
+bool fireElementalActive=false,spellReady=false;
+bool ShElementalTotemActive(PlayerbotAI*,BotMem*,Snapshot&,int,char const* name){return fireElementalActive&&std::string(name)=="fire elemental totem";}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 1;}
-bool Ready(Player*,uint32){return false;}
+bool Ready(Player*,uint32){return spellReady;}
 bool ShManaTideWanted(PlayerbotAI*,BotMem*,Player*){return false;}
 '''
 test = r'''
@@ -112,6 +113,18 @@ int main(){
  mem.shFearCasting=false;mem.shFearFoe=false;
  h1.melee=h2.melee=true;c.restoPhysical=ShTotemPartyCount(&ai,&shaman,true)>=2;
  check(c.restoPhysical&&ShMeleeInParty(&ai,&shaman)==2,"existing melee group unchanged");
+ // A single-target elemental keeps Wrath even when a burst/elemental is active.
+ c=ShTotemCtx{};c.elemental=true;shaman.combat=true;
+ known.insert("totem of wrath");mem.shFireBurst=true;spellReady=true;
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_FIRE))=="totem of wrath","elemental burst preserves wrath");
+ fireElementalActive=true;
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_FIRE))=="totem of wrath","active fire elemental yields to elemental wrath");
+ c.elemental=false;c.enhance=true;
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_FIRE))=="fire elemental totem","enhancement keeps fire elemental burst");
+ c.enhance=false;c.elemental=true;c.inAoe=true;
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_FIRE))=="fire elemental totem","AOE fire elemental policy stays available");
+ c.inAoe=false;known.erase("totem of wrath");
+ check(std::string(ShDesiredTotem(&ai,&mem,snapshot,c,TOTEM_SLOT_FIRE))=="fire elemental totem","untalented shaman keeps elemental fallback");
  shaman.group=nullptr;
  check(ShTotemPartyCount(&ai,&shaman,true)==0,"solo healer has no physical party");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;

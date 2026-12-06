@@ -30,6 +30,10 @@ def main():
     assert 'member.normalArrived=arrived;return;' in drive_normal
     assert 'EscapeFromHazards(bot,zones)' in drive_normal
     assert drive_normal.count('RouteAroundHazards(bot,zones,path)')==2
+    first_route=extract(drive_normal,'if(member.normalTryAt)')
+    assert 'movementplanning::Frame::Allowed()' in first_route
+    assert 's.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow()' in first_route
+    assert drive_normal.index(first_route)<drive_normal.index('member.normalTryAt=s.normalPathAt=now?now:1;')
     assert 'Safe(bot,path,zones)' in drive_normal
     assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
@@ -60,6 +64,7 @@ def main():
         'negative_ignore_vertical_distance':code.replace('std::sqrt(x*x+y*y+z*z)', 'std::sqrt(x*x+y*y)'),
         'negative_ignore_live_range':code.replace('if(distance+0.5f>=partypos::UsableCombatCenterRange(p,boss,partypos::RoleOf(p,boss)))return false;', ''),
         'negative_ignore_live_los':code.replace('sight.x,sight.y,sight.z+1.5f,false))return false;', 's.center.x,s.center.y,s.center.z+1.5f,false))return false;'),
+        'negative_opening_waits_for_boss':code.replace('boss && (member.inner || s.initialPositioned || s.scatter)?Position(boss):s.center', 'boss?Position(boss):s.center'),
         'negative_live_primary_radius':code.replace(primary_plan,''),
     }
     results={}

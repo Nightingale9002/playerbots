@@ -551,12 +551,14 @@ namespace ai::gruul
             }
             return zones;
         }
-        bool NormalRangeAllowed(Player* p,Point const& point,Creature* boss,Member const& member)
+        bool NormalRangeAllowed(Player* p,Point const& point,Creature* boss,Member const& member,Point const* expectedBoss=nullptr)
         {
             if(!boss)return false;
-            float const distance=scatter::Distance(point,Position(boss));
+            Point const reference=expectedBoss?*expectedBoss:Position(boss);
+            float const distance=scatter::Distance(point,reference);
             if(member.inner)return distance+0.5f<p->GetCombinedCombatReach(boss,true);
             if(std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY())<=HurtfulClearance(p,boss))return false;
+            if(std::hypot(point.x-reference.x,point.y-reference.y)<=HurtfulClearance(p,boss))return false;
             if(member.role.member.healer)return true;
             if(distance+0.5f>=partypos::UsableCombatCenterRange(p,boss,partypos::RoleOf(p,boss)))return false;
             return p->getClass()!=CLASS_HUNTER || distance-0.5f>=partypos::HunterMinimumShotCenterRange(p,boss);
@@ -631,7 +633,8 @@ namespace ai::gruul
                 Point point=m.normalPlanPoint;
                 if(inner && boss)
                 {point.x+=boss->GetPositionX()-s.center.x;point.y+=boss->GetPositionY()-s.center.y;point.z+=boss->GetPositionZ()-s.center.z;}
-                if(NormalRangeAllowed(p,point,boss,member))out.push_back(point);
+                Point const* expectedBoss=!inner && !s.initialPositioned && !s.scatter?&s.center:nullptr;
+                if(NormalRangeAllowed(p,point,boss,member,expectedBoss))out.push_back(point);
             }
             return out;
         }
@@ -671,12 +674,15 @@ namespace ai::gruul
         {
             // 近战以 boss 实时位置为圆心；远程/治疗固定用开怪中心。
             Point const base=member.inner&&boss?Position(boss):s.center;
-            Point const sight=boss?Position(boss):s.center;
+            // Start the fixed outer formation as soon as combat begins. The
+            // opening destination need not already reach the travelling boss;
+            // native spell admission still checks the actual target at cast time.
+            Point const sight=boss && (member.inner || s.initialPositioned || s.scatter)?Position(boss):s.center;
             if(boss && p==Off(p,s,Main(p,s))
                 && std::hypot(point.x-(sight.x+7),point.y-sight.y)>formation::ArrivalTolerance)return false;
             if(!partypos::TerrainOK(p->GetMap(),base.z,point.x,point.y,point.z)
                 || !partypos::SafeFromHazards(p,point.x,point.y))return false;
-            if(!NormalRangeAllowed(p,point,boss,member))return false;
+            if(!NormalRangeAllowed(p,point,boss,member,&sight))return false;
             for(auto const& zone:s.hazards)
                 if(hazard::HazardBlocks(p,zone,point.x,point.y,point.z))return false;
             if(!p->GetMap()->IsInLineOfSight(point.x,point.y,point.z+1.5f,
@@ -888,22 +894,28 @@ namespace ai::gruul
             if(!motion.CanChangeMovement())return;
             if(!goal.valid)
             {
-                if(!movementplanning::Frame::Allowed())return;
-                // Normal formation has its own raid-wide throttle. It never
-                // spends the Ground Slam geometry/path/repair budgets.
-                if((member.normalTryAt && now-member.normalTryAt<1000) || (s.normalPathAt && now-s.normalPathAt<100))return;
-                // Rotate failed admissions as well as successful ones: the first
-                // few blocked GUIDs must not monopolize every throttle window.
-                for(unsigned n=0;n<s.members.size();++n)
+                // Every member gets its first route on its first combat update.
+                // A healer/caster not reaching the retry cursor must not delay
+                // the rest of the raid's initial movement.
+                if(member.normalTryAt)
                 {
-                    Member const& next=s.members[s.normalCursor];Player* p=Resolve(bot,next.role.member.guid);
-                    if(p && p->IsAlive() && !next.role.human && p!=Main(bot,s) && !Controlled(p) && !InHazard(p,s)
-                        && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
-                        && (!next.normalTryAt || now-next.normalTryAt>=1000))break;
+                    if(!movementplanning::Frame::Allowed())return;
+                    // Normal formation has its own raid-wide throttle. It never
+                    // spends the Ground Slam geometry/path/repair budgets.
+                    if(now-member.normalTryAt<1000 || (s.normalPathAt && now-s.normalPathAt<100))return;
+                    // Rotate failed admissions as well as successful ones: the first
+                    // few blocked GUIDs must not monopolize every throttle window.
+                    for(unsigned n=0;n<s.members.size();++n)
+                    {
+                        Member const& next=s.members[s.normalCursor];Player* p=Resolve(bot,next.role.member.guid);
+                        if(p && p->IsAlive() && !next.role.human && p!=Main(bot,s) && !Controlled(p) && !InHazard(p,s)
+                            && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
+                            && (!next.normalTryAt || now-next.normalTryAt>=1000))break;
+                        s.normalCursor=(s.normalCursor+1)%s.members.size();
+                    }
+                    if(s.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow())return;
                     s.normalCursor=(s.normalCursor+1)%s.members.size();
                 }
-                if(s.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow())return;
-                s.normalCursor=(s.normalCursor+1)%s.members.size();
                 member.normalTryAt=s.normalPathAt=now?now:1;
                 auto blocked=[&](char const* reason)
                 {

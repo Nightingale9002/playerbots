@@ -10,10 +10,19 @@ bool IsHatcher(Unit const* unit) {
     }
 
 instance_zulaman* ActiveInstance(Player* bot) {
-        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->IsInCombat() || !bot->GetGroup())
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup())
             return nullptr;
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
-        return instance && instance->GetData(TYPE_JANALAI) == IN_PROGRESS ? instance : nullptr;
+        if (!instance || instance->GetData(TYPE_JANALAI) != IN_PROGRESS) return nullptr;
+        // Match encounter admission: late members position as soon as their
+        // party engages, before they acquire personal combat or threat.
+        if (!bot->IsInCombat())
+        {
+            Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+            if (!partypos::EngagedByParty(bot, boss) || bot->GetDistance(boss) >= 65.0f)
+                return nullptr;
+        }
+        return instance;
     }
 
 bool Center(Player* bot, float& x, float& y, float& z) {
@@ -244,6 +253,151 @@ bool CollectorRecovering(Player* bot) {
                 && hatcher->IsInWorld() && hatcher->IsAlive()) return false;
         return true;
     }
+
+static std::vector<Player*> FormationMembers(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    std::vector<Player*> members;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (member && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot))
+            members.push_back(member);
+    }
+    std::sort(members.begin(), members.end(), [group](Player* lhs, Player* rhs)
+    {
+        bool const lhsLeader = group->IsLeader(lhs->GetObjectGuid());
+        bool const rhsLeader = group->IsLeader(rhs->GetObjectGuid());
+        if (lhsLeader != rhsLeader) return lhsLeader;
+        return lhs->GetGUIDLow() < rhs->GetGUIDLow();
+    });
+    return members;
+}
+
+static bool GroundSlot(Player* bot, Creature* boss, float x, float y, float z, partypos::Slot& out)
+{
+    if (!FirewallPointSafe(bot, x, y))
+        return false;
+    bot->UpdateGroundPositionZ(x, y, z);
+    out.guid = bot->GetGUIDLow();
+    out.role = partypos::RoleOf(bot, boss);
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    return true;
+}
+
+bool PositionActive(Player* bot, Creature* boss)
+{
+    if (!janalai::OnPlatform(bot)) return true;
+    if (PlayerbotAI::IsTank(bot)) return true;
+    Unit* target = bot->GetVictim();
+    return partypos::RoleOf(bot, boss) != partypos::ROLE_MELEE || !target
+        || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
+}
+
+static bool PickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
+{
+    float x, y, z;
+    if (!janalai::Center(bot, x, y, z)) return false;
+    auto members = FormationMembers(bot);
+    auto const tanks = janalai::AssignTanks(bot);
+    bool const north = janalai::SecondFormation(bot);
+    Player* hunter = nullptr;
+    for (Player* member : members)
+        if (member->getClass() == CLASS_HUNTER && member != tanks.main && member != tanks.adds)
+        { hunter = member; break; }
+    // Reserve the tank/hunter lanes, then fill the remaining rays
+    // on a 36-degree grid. The native breath is a 30-degree cone.
+    bool used[10] = {};
+    if (tanks.main) used[5] = true;
+    if (tanks.adds)
+    {
+        auto* instance = janalai::ActiveInstance(bot);
+        bool const collectorNorth = janalai::CollectorRecovering(tanks.adds) ? north
+            : instance && instance->GetJanalaiHatcherWaves() >= 2;
+        used[collectorNorth ? 2 : 7] = true;
+    }
+    if (hunter) used[north ? 1 : 8] = true;
+    members.erase(std::remove_if(members.begin(), members.end(), [&](Player* member)
+    { return member == tanks.main || member == tanks.adds || member == hunter; }), members.end());
+    std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+    { return janalai::IsPackCaster(a) && !janalai::IsPackCaster(b); });
+    for (Player* member : members)
+    {
+        bool const caster = janalai::IsPackCaster(member);
+        bool const melee = partypos::RoleOf(member, boss) == partypos::ROLE_MELEE;
+        float const desired = caster ? (north ? 1.5f : 7.5f) : 0.0f;
+        int best = -1;
+        float score = 11.0f;
+        for (int i = 0; i < 10; ++i)
+        {
+            float const gap = std::abs(float(i) - desired);
+            float const candidate = std::min(gap, 10.0f - gap);
+            if (!used[i] && candidate < score) { best = i; score = candidate; }
+        }
+        if (best < 0) return false;
+        used[best] = true;
+        if (member != bot) continue;
+        float const angle = janalai::FormationAngle(unsigned(best));
+        // Rotating seat 4 toward west puts a 15-yard ranged seat
+        // beyond the west firewall's safe edge; shorten that ray.
+        float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
+            : best == 4 ? 13.0f : 15.0f;
+        x += radius * std::cos(angle); y += radius * std::sin(angle);
+        return partypos::SafeFromHazards(bot, x, y) && GroundSlot(bot, boss, x, y, z, out);
+    }
+    return false;
+}
+
+bool PositionSlot(Player* bot, Creature* boss, partypos::Slot& out)
+{
+    if (!janalai::OnPlatform(bot))
+    {
+        float sx, sy, sz;
+        return janalai::EntryPoint(bot, sx, sy, sz) && partypos::SafeFromHazards(bot, sx, sy)
+            && GroundSlot(bot, boss, sx, sy, sz, out);
+    }
+    if (!PositionActive(bot, boss)) return false;
+    auto members = FormationMembers(bot);
+    bool const tank = PlayerbotAI::IsTank(bot);
+
+    float sx, sy, sz;
+    if (tank)
+    {
+        auto const tanks = janalai::AssignTanks(bot);
+        if (bot == tanks.main)
+        {
+            if (!janalai::Center(bot, sx, sy, sz)) return false;
+            float const angle = janalai::FormationAngle(5);
+            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
+        }
+        else if (janalai::CollectorRecovering(bot))
+        {
+            if (!janalai::Center(bot, sx, sy, sz)) return false;
+            float px, py, pz;
+            if (!janalai::ReceivingPoint(bot, janalai::SecondFormation(bot), px, py, pz)) return false;
+            float const angle = std::atan2(py - sy, px - sx);
+            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
+            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
+        }
+        else if (!janalai::PickupPoint(bot, sx, sy, sz)) return false;
+        return GroundSlot(bot, boss, sx, sy, sz, out);
+    }
+    if (bot->getClass() == CLASS_HUNTER)
+    {
+        auto const hunter = std::find_if(members.begin(), members.end(), [](Player* member)
+        { return member->getClass() == CLASS_HUNTER; });
+        if (hunter != members.end() && *hunter == bot)
+        {
+            bool const point = janalai::NeedsFrostTrapPlacement(bot)
+                ? janalai::HunterTrapPoint(bot, sx, sy, sz) : janalai::HunterPoint(bot, sx, sy, sz);
+            return point && GroundSlot(bot, boss, sx, sy, sz, out);
+        }
+    }
+    return PickupSlot(bot, boss, out);
+}
 
 bool AllowsTarget(Player* bot, Unit* target) {
         if (target->GetMapId() != 568 || (target->GetEntry() != NPC_HATCHLING

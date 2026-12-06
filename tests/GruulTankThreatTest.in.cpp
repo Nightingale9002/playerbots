@@ -182,6 +182,11 @@ int main(){try{
     w.boss.threat.values[w.Dps()]=1000;Check(!w.Held(w.Dps()),"melee DPS resumes below both tanks");
     w.Dps()->reach=false;w.boss.threat.values[w.Dps()]=3000;
     Check(!w.Held(w.Dps()),"ranged DPS uses main threat ceiling");
+    w.Threat(5000,0);w.Off()->reach=false;
+    Check(!w.Held(w.Dps())&&w.Attack(w.Dps()),"outside melee circle ignores absent off-tank threat");
+    w.Dps()->reach=true;
+    Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"entering melee circle requires second tank threat");
+    w.Dps()->reach=false;w.Off()->reach=true;w.Threat(5000,2000);
     Check(!w.Held(&w.players[4]),"healers remain outside damage threat hold");
     w.boss.x=10;w.boss.threat.values[w.Dps()]=1;
     Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"carry holds low-threat DPS until actual boss arrival");

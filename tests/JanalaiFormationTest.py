@@ -24,13 +24,23 @@ def main():
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     source_dir = args.source_dir or module / 'playerbot'
-    paths = {name: source_dir / (name + '.h') for name in ('JanalaiTactics', 'JanalaiSlows', 'EncounterPositioning')}
+    paths = {name: source_dir / 'encounters/janalai/janalai.cpp' for name in ('JanalaiTactics', 'JanalaiSlows')}
+    paths['JanalaiHeader'] = source_dir / 'encounters/janalai/janalai.h'
+    paths['EncounterPositioning'] = source_dir / 'EncounterPositioning.h'
     paths['DpsFsm'] = source_dir / 'strategy' / 'DpsFsm.cpp'
     sources = {name: path.read_text(encoding='utf-8-sig') for name, path in paths.items()}
     definitions = {}
 
     def body(name, signature, declaration=False):
+        if name in ('JanalaiTactics', 'JanalaiSlows'):
+            if 'struct ' in signature or 'FirewallPathSafe(' in signature:
+                name = 'JanalaiHeader'
+                signature = signature.lstrip()
+            else:
+                signature = signature.strip().replace('inline ', '').replace('\n    {', '')
         result = extract(sources[name], signature)
+        if signature.startswith('bool ReceivingPoint('):
+            result = result.replace('float setback)', 'float setback = 9.5f)')
         definitions[signature.strip()] = hashlib.sha256(result.encode()).hexdigest()
         return result + (';' if declaration else '')
 
@@ -64,8 +74,6 @@ def main():
     positioning = '\n\n'.join(body('EncounterPositioning', marker) for marker in (
         '            inline std::vector<Player*> ZulAmanMembers(',
         '            inline bool ZulAmanGround(',
-        '            inline bool JanalaiRingActive(',
-        '            inline bool JanalaiPickupSlot(',
         '            inline bool ZulAmanSlot(',
         '            inline bool ZulAmanMayInterrupt(',
     ))
@@ -80,6 +88,9 @@ def main():
         '// @DAMAGE@': body('DpsFsm', '    static bool JanalaiAoeReady('),
         '// @FIGHT@': body('EncounterPositioning', '            struct ZulAmanFight', True),
         '// @POSITIONING@': positioning,
+        '// @BOSS_POSITION@': '\n\n'.join(body('JanalaiTactics', marker) for marker in (
+            'static std::vector<Player*> FormationMembers(', 'static bool GroundSlot(',
+            'bool PositionActive(', 'static bool PickupSlot(', 'bool PositionSlot(')),
         '// @CAST@': body('EncounterPositioning', '        inline bool SlotMayInterruptCast('),
     }
     generated = Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')

@@ -9,6 +9,7 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path)
+parser.add_argument('--negative-controls', action='store_true')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='slot-cast-'))
@@ -59,7 +60,7 @@ fixture = r'''
 #include <map>
 #include <string>
 #include <vector>
-using uint32=uint32_t;
+using uint32=uint32_t;using int32=int32_t;
 enum { CURRENT_GENERIC_SPELL=0,CURRENT_CHANNELED_SPELL=1,DIST_CALC_NONE=7,
        NPC_AKILZON=23574,UNIT_STAT_PROPELLED=1,FORCED_MOVEMENT_RUN=1,
        PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2 };
@@ -74,7 +75,7 @@ struct Vector3 {
     float squaredLength()const{return x*x+y*y+z*z;}float length()const{return std::sqrt(squaredLength());}
 };
 }
-namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
+namespace Movement {using PointsArray=std::vector<G3D::Vector3>;enum class PathOrigin{Navmesh};}
 std::vector<std::string> events;
 struct Player;struct PlayerbotAI;
 struct Map {bool dungeon=true;bool IsDungeon()const{return dungeon;}} world,other;
@@ -84,6 +85,8 @@ struct Spline {
     bool finalized=true,falling=false;G3D::Vector3 destination;
     bool Finalized()const{return finalized;}bool IsFalling()const{return falling;}
     G3D::Vector3 FinalDestination()const{return destination;}
+    int _currentSplineIdx()const{return 0;}int last()const{return 0;}
+    Spline const& _Spline()const{return *this;}G3D::Vector3 getPoint(int)const{return destination;}
 };
 namespace env {bool launch=true,path=true,hazard=true,idle=true,permit=true,reserve=true;int pathType=0;}
 struct MotionMaster {
@@ -180,7 +183,7 @@ struct Profile {
 Unit* boss=nullptr;unsigned routeCalls=0;
 Point At(Player* p){return{p->x,p->y,p->z};}float Distance(Point a,Point b){return(a-b).length();}
 bool Slot(Player*,Point& p,Profile& out,void*,Unit** enemy){p={partypos::goal.x,partypos::goal.y,partypos::goal.z};out=profile;*enemy=boss;return partypos::assigned;}
-bool Route(Player* p,Point const& target,Movement::PointsArray& path,float&,float,char const**){
+bool Route(Player* p,Point const& target,Movement::PointsArray& path,float&,float,char const** = nullptr){
     ++routeCalls;if(!env::path)return false;path={At(p),target};return true;}
 bool PreparedRoute(Player* p,Point const& target,Movement::PointsArray& path,float& cost,char const** why){return Route(p,target,path,cost,.5f,why);}
 }
@@ -192,7 +195,7 @@ bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* out=nul
     return true;
 }
 bool PathAllowed(Player*,Movement::PointsArray const&){return env::permit&&env::hazard;}
-bool MoveFacingEnemy(Player* bot,Movement::PointsArray const& path,Unit*,bool){
+bool MoveFacingEnemy(Player* bot,Movement::PointsArray const& path,Unit*,bool,Movement::PathOrigin = Movement::PathOrigin::Navmesh,bool = false){
     bot->motion.MovePath(path,FORCED_MOVEMENT_RUN,false,false);return env::launch;
 }
 }
@@ -205,7 +208,7 @@ enum class Progress{Ready,Wait};Progress progress=Progress::Ready;
 unsigned polls=0,launches=0,stops=0;Movement::PointsArray lastStep;
 void Stop(Player*,unsigned&,MovementOwner){++stops;}
 Progress Poll(Player*,unsigned&,MovementOwner,uint32 sequence){++polls;return sequence==3?progress:Progress::Wait;}
-bool Launch(Player*,Movement::PointsArray const& path,Unit*,MovementOwner,unsigned&,uint32 sequence){++launches;lastStep=path;return sequence==3;}
+bool Launch(Player*,Movement::PointsArray const& path,Unit*,MovementOwner,unsigned&,uint32 sequence,void*,bool,Movement::PathOrigin,bool){++launches;lastStep=path;return sequence==3;}
 Movement::PointsArray ShortPrefix(Movement::PointsArray const& path){return path;}
 }
 namespace ai::akilzon {
@@ -260,6 +263,18 @@ void DriveBossToPoint(PlayerbotAI*,Player*,FixedBossPoint const&,MovementOwner,u
 Movement::PointsArray BossCarryStep(Movement::PointsArray const& path){return path;}
 }
 namespace ai {
+namespace gruul {bool owns=false;bool OwnsPosition(Player*){return owns;}}
+namespace zuljin {bool Eagle(Player*){return false;}bool EagleReturnSafe(Player*,Movement::PointsArray const&){return true;}}
+namespace castavoid {bool RemainingPathSafe(Player*,Movement::PointsArray const&,Unit*,std::list<Unit*> const*){return env::hazard;}}
+namespace maulgarmovement {bool TickPreparation(PlayerbotAI*,bool&){return false;}}
+namespace nightbane {bool Tick(PlayerbotAI*,bool&){return false;}}
+namespace dpsfsm {
+bool TickMaulgarWhirlwind(PlayerbotAI*,BotMem*){return false;}
+bool TickMaulgarFront(PlayerbotAI*,BotMem*){return false;}
+bool TickMaulgarTankHealerPosition(PlayerbotAI*,BotMem*,encounterposition::Result&){return false;}
+bool TickMaulgarMagePosition(PlayerbotAI*,BotMem*,encounterposition::Result&){return false;}
+void ResetJanalaiAoeEntries(Player*,BotMem*){}
+}
 // RECEIPT_ENUM
 void TraceMurmurMove(Player*,char const*){}
 struct MoveToPartySlotAction {
@@ -293,6 +308,7 @@ struct Scene {
     Player bot,peer;Creature boss;PlayerbotAI ai;SpellEntry info{123};Spell cast{&info};
     GroupReference ref;Group group;
     Scene(){
+        ai::gruul::owns=false;
         events.clear();env::launch=env::path=env::hazard=env::idle=env::permit=env::reserve=true;env::pathType=0;
         partypos::assigned=partypos::mechanic=true;partypos::mayInterrupt=partypos::tactical=partypos::wall=partypos::seated=false;
         partypos::reason="mechanic";partypos::goal={};partypos::goal.x=10;
@@ -406,6 +422,18 @@ int main(){
     {Scene s;s.bot.x=10;using namespace ai::dpsfsm;
         auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
         check("shared arrived mechanic retains provider ownership",position.ownsPosition&&!position.consumesTick&&s.bot.motion.launches==0);}
+    {Scene s;s.bot.casts[0]=nullptr;s.bot.combat=false;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("party mechanic starts movement before the member combat flag",position.consumesTick&&memory.positionSlotAttempted&&s.bot.motion.launches==1);}
+    {Scene s;s.bot.casts[0]=nullptr;partypos::seated=true;using namespace ai::dpsfsm;
+        (void)TickPosition(&s.ai,&memory,PositionPhase::Formation);
+        check("generic formation yields without claiming the mechanic attempt",!memory.positionSlotAttempted&&s.bot.motion.launches==0);
+        (void)TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("mechanic still executes after generic formation yielded",memory.positionSlotAttempted&&s.bot.motion.launches==1);}
+    for(auto phase:{ai::dpsfsm::PositionPhase::Urgent,ai::dpsfsm::PositionPhase::Mechanic,ai::dpsfsm::PositionPhase::Slot,ai::dpsfsm::PositionPhase::Formation}){
+        Scene s;s.bot.casts[0]=nullptr;ai::gruul::owns=true;partypos::mayInterrupt=true;using namespace ai::dpsfsm;
+        (void)TickPosition(&s.ai,&memory,phase);
+        check("Gruul dedicated movement keeps shared slot execution disabled",!memory.positionSlotAttempted&&s.bot.motion.launches==0);}
     for(bool tactical:{false,true}){Scene s;partypos::mechanic=false;partypos::wall=!tactical;partypos::tactical=tactical;partypos::reason="formation";
         using namespace ai::dpsfsm;auto position=TickPosition(&s.ai,&memory,PositionPhase::Formation);
         check("wall or tactical formation reaches shared position executor",position.consumesTick&&s.bot.motion.launches==1&&s.ai.interrupts==1);}
@@ -463,6 +491,19 @@ if build.returncode:
 build.check_returncode()
 result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
 (out / 'result.log').write_text(result.stdout + result.stderr)
+if args.negative_controls and result.returncode == 0:
+    guard = ('if (executeSlot && !gruul::OwnsPosition(bot)\n'
+             '            && (phase != PositionPhase::Formation || !bossOwnsSeat) && !m->positionSlotAttempted)')
+    assert fixture.count(guard) == 1
+    negative = out / 'old_mechanic_guard.cpp'
+    negative.write_text(fixture.replace(guard, 'if (executeSlot && !bossOwnsSeat && !m->positionSlotAttempted)'))
+    negative_binary = out / 'old_mechanic_guard'
+    subprocess.run(['g++', '-std=c++17', '-O0', str(negative), '-o', str(negative_binary)],
+                   capture_output=True, text=True, timeout=60, check=True)
+    control = subprocess.run([str(negative_binary)], capture_output=True, text=True, timeout=30)
+    (out / 'old_mechanic_guard.log').write_text(control.stdout + control.stderr)
+    assert control.returncode != 0 and 'FAIL party mechanic starts movement before the member combat flag' in control.stdout
+    print('negative control: old mechanic guard reproduced the movement failure')
 (out / 'scope.json').write_text(json.dumps({
     'production': ['SlotMayInterruptCast', 'InterruptSlotCast', 'ExecuteSeatMove',
                    'MoveToPartySlotAction::isPossible/Execute/ExecuteForFsm', 'TickPosition/TickUrgentPosition/BeginFrame',

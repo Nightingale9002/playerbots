@@ -75,6 +75,8 @@ struct Group {ObjectGuid leader=1;GroupReference* first=nullptr;
 struct instance_zulaman:InstanceData {
     struct BearCharge {std::vector<G3D::Vector3> path;ObjectGuid target=0;};
     uint32 state=IN_PROGRESS,waves=1,south=0,north=0;
+    Creature* boss=nullptr;
+    Creature* GetSingleCreatureFromStorage(uint32,bool)const{return boss;}
     uint32 GetData(uint32)const{return state;}uint32 GetJanalaiHatcherWaves()const{return waves;}
     uint32 GetJanalaiHatchedEggs(bool n)const{return n?north:south;}
     BearCharge GetBearCharge()const{return {};}bool HasAkilzonRain()const{return false;}
@@ -108,6 +110,7 @@ struct PlayerbotAI {Player* bot=nullptr;bool resurrecting=false;
 namespace ai::dpsfsm {bool emergency=false;bool HasPendingEmergencyHeal(PlayerbotAI*){return emergency;}}
 namespace ai {struct PossibleAttackTargetsValue {
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return targetpolicy::IgnoreMode::None;}};}
+namespace partypos {bool EngagedByParty(Player*,Creature* boss){return boss&&boss->combat;}}
 #include "tests/JanalaiArenaQueryFixture.h"
 namespace ai::janalai {constexpr uint32 HatcherRight=23818,HatcherLeft=24504;
 // @TACTICS@
@@ -127,6 +130,9 @@ bool hazardSafe=true;bool SafeFromHazards(Player*,float,float){return hazardSafe
 int RoleOf(Player* p,Creature*){return p->tank?ROLE_TANK:p->role;}
 }
 namespace ai::nalorakk {bool SurgeReturning(Creature*){return false;}}
+namespace ai::janalai {
+// @BOSS_POSITION@
+}
 namespace ai::malacrass {bool Position(Player*,float&,float&,float&){return false;}}
 namespace ai::encounterposition::mechanics {
 // @FIGHT@
@@ -153,6 +159,7 @@ struct Fixture {
             p.tank=i<2;p.role=p.cls==CLASS_ROGUE?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
             if(i>=6){p.role=partypos::ROLE_HEALER;}refs[i]={&p,i+1<refs.size()?&refs[i+1]:nullptr};}
         boss.map=&map;boss.guid=100;boss.entry=NPC_JANALAI;boss.reach=3;boss.victim=&players[0];
+        instance.boss=&boss;
         add.map=&map;add.guid=200;add.entry=NPC_HATCHLING;
         hatcher.map=&map;hatcher.guid=201;hatcher.entry=23818;
         map.store.creatures={{100,&boss},{200,&add},{201,&hatcher}};
@@ -186,6 +193,16 @@ std::array<partypos::Slot,10> formation(Fixture& f,std::string const& label){
 }
 int main(){
     namespace j=ai::janalai;namespace p=ai::encounterposition::mechanics;
+    {Fixture f;f.add.alive=false;partypos::Slot seat;
+     for(auto& bot:f.players){bot.combat=false;
+        check("party pull admits member before personal combat",j::ActiveInstance(&bot)==&f.instance);
+        check("boss assigns seat before personal combat",j::PositionActive(&bot,&f.boss)&&f.slot(bot.guid-1,seat));}
+     f.players[2].knowsTrap=true;
+     check("hunter preplacement available before personal combat",j::NeedsFrostTrapPlacement(&f.players[2]));
+     f.boss.combat=false;
+     check("no engaged boss cannot admit idle member",!j::ActiveInstance(&f.players[1]));
+     f.boss.combat=true;f.players[1].x+=100;
+     check("distant idle member excluded",!j::ActiveInstance(&f.players[1]));}
     std::vector<std::array<uint32,10>> rosters{
         {1,2,3,8,9,4,5,5,7,7},{1,2,3,8,8,9,9,5,5,7},
         {1,2,8,9,4,4,5,5,7,7},{1,2,3,3,8,9,5,5,7,4}};
@@ -309,12 +326,13 @@ int main(){
      check("rectangle exact north inner boundary",near(bounds.top,1177.73f-6.5f));
      using Path=std::vector<G3D::Vector3>;float cx=sSpellMgr.point.target_X,cy=sSpellMgr.point.target_Y;
      check("interior route accepted",j::FirewallPathSafe(&bot,Path{{cx,cy,19},{cx+3,cy+4,19}}));
-     check("interior route cannot leave rectangle and return",!j::FirewallPathSafe(&bot,Path{{cx,cy,19},{-54,cy,19},{cx,cy+1,19}}));
-     bot.x=-60;bot.y=cy;check("outside route crossing west damage circle rejected",!j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{cx,cy,19}}));
+     check("firewall admission uses safe endpoint",j::FirewallPathSafe(&bot,Path{{cx,cy,19},{-54,cy,19},{cx,cy+1,19}}));
+     check("firewall admission rejects unsafe endpoint",!j::FirewallPathSafe(&bot,Path{{cx,cy,19},{-54,cy,19}}));
+     bot.x=-60;bot.y=cy;check("outside route may target interior",j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{cx,cy,19}}));
      bot.x=-54;bot.y=cy+12;check("late arrival outside rectangle moves inward through gap",j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{-45,cy+12,19},{cx,cy,19}}));
-     check("late arrival cannot first move farther outside",!j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{-55,cy+12,19},{cx,cy,19}}));
+     check("intermediate points do not change endpoint admission",j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{-55,cy+12,19},{cx,cy,19}}));
      bot.x=f.walls[1].x+2;bot.y=f.walls[1].y;check("inside damage circle monotone exit accepted",j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{cx,cy,19}}));
-     check("inside damage circle inward step rejected",!j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{bot.x-1,bot.y,19},{cx,cy,19}}));
+     check("inside damage circle may target interior",j::FirewallPathSafe(&bot,Path{{bot.x,bot.y,19},{bot.x-1,bot.y,19},{cx,cy,19}}));
      check("active empty path rejected",!j::FirewallPathSafe(&bot,Path{}));
      f.instance.state=0;check("inactive encounter does not seize route",j::FirewallPathSafe(&bot,Path{}));}
     {Fixture f;auto& bot=f.players[1];float cx,cy,cz;j::Center(&bot,cx,cy,cz);

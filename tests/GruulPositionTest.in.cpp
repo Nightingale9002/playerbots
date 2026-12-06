@@ -183,8 +183,8 @@ int main(){
         reached.sector=(sector+1)%formation::Sectors;
         Check(!NormalSectorAllowed(point,spacing,&boss,reached),"wrong sector still requires relocation");
     }
-    // The boss is still being carried. Output range/LOS use the live boss,
-    // while the immutable board supplies references before anyone has arrived.
+    // Opening routes use the final center before the boss is seated. Live
+    // Hurtful reach still excludes destinations throughout the carry.
     State endpoint;endpoint.main=&main;endpoint.center={0,0,0};
     Player ranged,tank,healer;ranged.guid=101;tank.guid=102;healer.guid=103;
     for(Player* p:{&ranged,&tank,&healer}){p->map.boss=&boss;p->map.ground=0;p->range=35;players[p->guid]=p;}
@@ -198,8 +198,10 @@ int main(){
     Check(boss.IsMoving() && scatter::Distance(Position(&boss),endpoint.center)>20,"boss remains outside final center during carry");
     Check(scatter::Distance(far,Position(&boss))>ranged.range,"far endpoint is outside temporary live boss range");
     ranged.map.blockBossSight=true;
-    Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"live boss LOS remains required");
-    ranged.map.blockBossSight=false;Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"nominal center cannot admit an out-of-range live boss");
+    Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"opening route does not wait for live boss LOS");
+    ranged.map.blockBossSight=false;Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"opening route starts before live boss enters spell range");
+    endpoint.initialPositioned=true;
+    Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"after initial carry live spell range controls normal seats");
     boss.at={0,0,0};Check(NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"in-range final position remains usable");boss.at={25,0,0};
     boss.at={1,0,0};ranged.map.blockBossSight=true;
     Check(!NormalEndpoint(&ranged,far,endpoint,&boss,rangedSeat),"in-range endpoint still requires LOS to the live boss");
@@ -211,7 +213,11 @@ int main(){
     boss.at.x+=3;Check(NormalPoint(&tank,tankSeat,&boss,endpoint).x==35,"off tank anchor follows moving boss");boss.at.x-=3;
     Point wrongTankPoint{boss.at.x-7,0,0};Check(!NormalEndpoint(&tank,wrongTankPoint,endpoint,&boss,tankSeat),"off tank rejects other melee slots");
     Check(NormalPositionAllowed(&tank,endpoint) && NormalEndpoint(&tank,tankPoint,endpoint,&boss,tankSeat),"off-tank seven-yard center slot is assignable during carry");
+    endpoint.initialPositioned=false;
     Point outside{-34.5f,0,0};Check(!NormalEndpoint(&ranged,outside,endpoint,&boss,rangedSeat),"final maximum range still blocks endpoint");
+    Point liveMelee{25,0,0};Check(!NormalEndpoint(&ranged,liveMelee,endpoint,&boss,rangedSeat),"opening destination stays outside live melee circle");
+    Point finalMelee{5,0,0};Check(!NormalEndpoint(&ranged,finalMelee,endpoint,&boss,rangedSeat),"opening destination stays outside final melee circle");
+    endpoint.initialPositioned=true;
     boss.at={0,0,0};boss.combinedReach=4;
     ranged.klass=CLASS_HUNTER;Point tooClose{7.5f,0,0};
     Check(!NormalEndpoint(&ranged,tooClose,endpoint,&boss,rangedSeat),"hunter native minimum range still blocks endpoint");

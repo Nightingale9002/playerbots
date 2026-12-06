@@ -1753,69 +1753,6 @@ namespace ai
                 return best;
             }
 
-            inline bool JanalaiRingActive(Player* bot, Creature* boss)
-            {
-                if (!janalai::OnPlatform(bot)) return true;
-                if (PlayerbotAI::IsTank(bot)) return true;
-                Unit* target = bot->GetVictim();
-                return partypos::RoleOf(bot, boss) != partypos::ROLE_MELEE || !target
-                    || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
-            }
-
-            inline bool JanalaiPickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
-            {
-                float x, y, z;
-                if (!janalai::Center(bot, x, y, z)) return false;
-                auto members = ZulAmanMembers(bot);
-                auto const tanks = janalai::AssignTanks(bot);
-                bool const north = janalai::SecondFormation(bot);
-                Player* hunter = nullptr;
-                for (Player* member : members)
-                    if (member->getClass() == CLASS_HUNTER && member != tanks.main && member != tanks.adds)
-                    { hunter = member; break; }
-                // Reserve the tank/hunter lanes, then fill the remaining rays
-                // on a 36-degree grid. The native breath is a 30-degree cone.
-                bool used[10] = {};
-                if (tanks.main) used[5] = true;
-                if (tanks.adds)
-                {
-                    auto* instance = janalai::ActiveInstance(bot);
-                    bool const collectorNorth = janalai::CollectorRecovering(tanks.adds) ? north
-                        : instance && instance->GetJanalaiHatcherWaves() >= 2;
-                    used[collectorNorth ? 2 : 7] = true;
-                }
-                if (hunter) used[north ? 1 : 8] = true;
-                members.erase(std::remove_if(members.begin(), members.end(), [&](Player* member)
-                { return member == tanks.main || member == tanks.adds || member == hunter; }), members.end());
-                std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
-                { return janalai::IsPackCaster(a) && !janalai::IsPackCaster(b); });
-                for (Player* member : members)
-                {
-                    bool const caster = janalai::IsPackCaster(member);
-                    bool const melee = partypos::RoleOf(member, boss) == partypos::ROLE_MELEE;
-                    float const desired = caster ? (north ? 1.5f : 7.5f) : 0.0f;
-                    int best = -1;
-                    float score = 11.0f;
-                    for (int i = 0; i < 10; ++i)
-                    {
-                        float const gap = std::abs(float(i) - desired);
-                        float const candidate = std::min(gap, 10.0f - gap);
-                        if (!used[i] && candidate < score) { best = i; score = candidate; }
-                    }
-                    if (best < 0) return false;
-                    used[best] = true;
-                    if (member != bot) continue;
-                    float const angle = janalai::FormationAngle(unsigned(best));
-                    // Rotating seat 4 toward west puts a 15-yard ranged seat
-                    // beyond the west firewall's safe edge; shorten that ray.
-                    float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-                        : best == 4 ? 13.0f : 15.0f;
-                    x += radius * std::cos(angle); y += radius * std::sin(angle);
-                    return partypos::SafeFromHazards(bot, x, y) && ZulAmanGround(bot, boss, x, y, z, out);
-                }
-                return false;
-            }
-
             inline bool HalazziLashSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
                 auto* mainTank = dynamic_cast<Player*>(boss->GetVictim());
@@ -1917,58 +1854,12 @@ namespace ai
                 if (boss->GetEntry() == NPC_ZULJIN) return ZuljinEagleSlot(bot, boss, out);
                 if (boss->GetEntry() == NPC_MALACRASS) return false;
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
+                if (boss->GetEntry() == NPC_JANALAI) return janalai::PositionSlot(bot, boss, out);
                 auto members = ZulAmanMembers(bot);
                 bool const eagle = boss->GetEntry() == NPC_AKILZON;
-                bool const dragonhawk = boss->GetEntry() == NPC_JANALAI;
-                if (dragonhawk && !janalai::OnPlatform(bot))
-                {
-                    float sx, sy, sz;
-                    return janalai::EntryPoint(bot, sx, sy, sz) && partypos::SafeFromHazards(bot, sx, sy)
-                        && ZulAmanGround(bot, boss, sx, sy, sz, out);
-                }
-                if (dragonhawk && !JanalaiRingActive(bot, boss)) return false;
                 bool const tank = PlayerbotAI::IsTank(bot);
                 bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
                 float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
-
-                if (dragonhawk)
-                {
-                    float sx, sy, sz;
-                    if (tank)
-                    {
-                        auto const tanks = janalai::AssignTanks(bot);
-                        if (bot == tanks.main)
-                        {
-                            if (!janalai::Center(bot, sx, sy, sz)) return false;
-                            float const angle = janalai::FormationAngle(5);
-                            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
-                            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
-                        }
-                        else if (janalai::CollectorRecovering(bot))
-                        {
-                            if (!janalai::Center(bot, sx, sy, sz)) return false;
-                            float px, py, pz;
-                            if (!janalai::ReceivingPoint(bot, janalai::SecondFormation(bot), px, py, pz)) return false;
-                            float const angle = std::atan2(py - sy, px - sx);
-                            float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
-                            sx += radius * std::cos(angle); sy += radius * std::sin(angle);
-                        }
-                        else if (!janalai::PickupPoint(bot, sx, sy, sz)) return false;
-                        return ZulAmanGround(bot, boss, sx, sy, sz, out);
-                    }
-                    if (bot->getClass() == CLASS_HUNTER)
-                    {
-                        auto const hunter = std::find_if(members.begin(), members.end(), [](Player* member)
-                        { return member->getClass() == CLASS_HUNTER; });
-                        if (hunter != members.end() && *hunter == bot)
-                        {
-                            bool const point = janalai::NeedsFrostTrapPlacement(bot)
-                                ? janalai::HunterTrapPoint(bot, sx, sy, sz) : janalai::HunterPoint(bot, sx, sy, sz);
-                            return point && ZulAmanGround(bot, boss, sx, sy, sz, out);
-                        }
-                    }
-                    return JanalaiPickupSlot(bot, boss, out);
-                }
 
                 if (eagle)
                 {
@@ -1987,7 +1878,7 @@ namespace ai
                     }
                     return AkilzonStormSeat(bot, fight, out, failure);
                 }
-                else if (auto const& charge = fight.instance->GetBearCharge(); !dragonhawk && nalorakk::SurgeReturning(boss))
+                else if (auto const& charge = fight.instance->GetBearCharge(); nalorakk::SurgeReturning(boss))
                 {
                     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
                     if (ActiveBearCharge(charge) && melee && !tank && charge.target != bot->GetObjectGuid())
@@ -2037,11 +1928,10 @@ namespace ai
                 auto const seat = std::find(members.begin(), members.end(), bot);
                 if (seat == members.end()) return false;
                 float const fraction = (float(seat - members.begin()) + 0.5f) / float(members.size());
-                float const arc = bear ? (melee ? 1.8f : 2.8f)
-                    : dragonhawk && !melee ? 2.0f * float(M_PI) : (melee ? 1.6f : 2.6f);
-                float const angle = (dragonhawk && !melee ? 0.0f : front) + float(M_PI) + (fraction - 0.5f) * arc;
+                float const arc = bear ? (melee ? 1.8f : 2.8f) : (melee ? 1.6f : 2.6f);
+                float const angle = front + float(M_PI) + (fraction - 0.5f) * arc;
                 float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-                    : bear ? NalorakkRearRadius : dragonhawk ? 16.0f : 21.0f;
+                    : bear ? NalorakkRearRadius : 21.0f;
                 return ZulAmanGround(bot, boss, cx + radius * std::cos(angle), cy + radius * std::sin(angle), cz, out);
             }
 
@@ -2089,7 +1979,7 @@ namespace ai
                     return ZuljinEagleSlot(bot, zulaman.boss, slot);
                 }
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
-                    return JanalaiRingActive(bot, zulaman.boss);
+                    return janalai::PositionActive(bot, zulaman.boss);
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_HALAZZI)
                 {
                     partypos::Slot slot;

@@ -61,6 +61,8 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
     instance_zulaman* ActiveInstance(Player* bot);
     bool Center(Player* bot, float& x, float& y, float& z);
     bool OnPlatform(Player* bot);
+    bool PositionActive(Player* bot, Creature* boss);
+    bool PositionSlot(Player* bot, Creature* boss, partypos::Slot& out);
     std::vector<Creature*> ArenaCreatures(Player* bot);
     bool EntryPoint(Player* bot, float& x, float& y, float& z);
     std::vector<Creature*> Hatchlings(Player* bot);
