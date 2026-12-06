@@ -790,6 +790,13 @@ namespace ai::botmove
         }
         Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
         {
+            if(nightbane::MainTank(bot))
+            {
+                auto nodes=nightbane::NavigationPoints(bot);
+                nodes.erase(std::remove_if(nodes.begin(),nodes.end(),[&](Point const& p)
+                    {return !OutsideHazards(bot,hazards,p);}),nodes.end());
+                return nodes;
+            }
             Movement::PointsArray nodes;
             // Sample where this player can run in half/one second. Ground
             // and live hazard checks are cheap; only shortlisted points
@@ -810,6 +817,7 @@ namespace ai::botmove
         }
         Movement::PointsArray HazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
         {
+            if(nightbane::MainTank(bot)) return LocalHazardWaypoints(bot,hazards);
             Movement::PointsArray nodes;
             for(auto const& zone:hazards)
                 for(unsigned i=0;i<16;++i)
@@ -835,13 +843,16 @@ namespace ai::botmove
     bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
     {
         if(path.empty())return false;
+        // Escape is endpoint admission: a native route starting in danger may
+        // remain in it, bend back or cross another zone on its way out.
+        if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());
         bool const crossCharred=std::any_of(hazards.begin(),hazards.end(),[](hazard::Hazard const& zone)
             {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;})
             && nightbane::MayCrossCharredEarth(bot);
         for(auto const& zone:hazards)
         {
             if(!HazardChecksRoute(zone))continue;
-            // Recovering encounter LOS may cross Charred Earth. The final
+            // Every Nightbane route may cross Charred Earth. The final
             // destination is still checked against every hazard by the caller.
             if(crossCharred && zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129)
             {
@@ -877,6 +888,7 @@ namespace ai::botmove
     {
         if(path.size()<2)return false;
         if(!nightbane::RouteAllowed(bot,path) || !OutsideHazards(bot,hazards,path.back()))return false;
+        if(!OutsideHazards(bot,hazards,path.front()))return true;
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
         // heading and coverage apply once, to the final actual destination.
         std::vector<hazard::Hazard> routeHazards;
@@ -952,7 +964,8 @@ namespace ai::botmove
         if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
         if(!movementplanning::Frame::Allowed())return HazardEscape::Deferred;
-        auto nodes=search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
+        auto nodes=nightbane::MainTank(bot)?nightbane::NavigationPoints(bot)
+            :search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
         hazard::Hazard const* current=nullptr;
         if(search.towards)
             for(auto const& zone:hazards)
@@ -964,7 +977,9 @@ namespace ai::botmove
             return !current || (point.x-current->x)*(search.towards->x-current->x)
                 +(point.y-current->y)*(search.towards->y-current->y)>=0.0f;
         };
-        std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
+        bool const orderedSearch=nightbane::OrderEscapePoints(bot,nodes);
+        if(!orderedSearch)
+            std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
             {
                 if(preferred(a)!=preferred(b))return preferred(a);
                 return (a-start).squaredLength()<(b-start).squaredLength();
@@ -977,15 +992,20 @@ namespace ai::botmove
             size_t const index=(first+i)%nodes.size();
             auto const& end=nodes[index];
             if(search.maxQueries)cached.searchCursor=uint32((index+1)%nodes.size());
+            if(!OutsideHazards(bot,hazards,end))
+                continue;
             ++queries;
             Movement::PointsArray path;
             if(!NativeHazardLeg(bot,start,end,path) || path.size()<2 || (path.back()-end).length()>1.0f
-                || !HazardPathSafe(bot,hazards,path) || (admits && !admits(path)))continue;
+                || !HazardPathSafe(bot,hazards,path) || (admits && !admits(path)))
+                continue;
             bot->InterruptNonMeleeSpells(false);
             PathOptions options;
             options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points) && (!admits || admits(points));};
             if(MoveAlongPath(bot,path,options))
-            {cached.Remember(bot,hazards);return HazardEscape::Moving;}
+            {
+                cached.Remember(bot,hazards);return HazardEscape::Moving;
+            }
         }
         return HazardEscape::Blocked;
     }
@@ -1011,6 +1031,18 @@ namespace ai::botmove
         if(!bot || !bot->GetPlayerbotAI() || bot->isRealPlayer()
             || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
             || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
+        if(nightbane::MainTank(bot))
+        {
+            Point destination;
+            if(!nightbane::SnapDestination(bot,args.path.back(),destination))return false;
+            if((destination-args.path.back()).squaredLength()>0.01f)
+            {
+                if(!NativeHazardLeg(bot,args.path.front(),destination,args.path))return false;
+                args.pathOrigin=Movement::PathOrigin::Navmesh;
+                args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;
+                args.flags.cyclic=false;args.flags.enter_cycle=false;
+            }
+        }
         auto const hazards=RouteHazards(bot);
         if(HazardPathSafe(bot,hazards,args.path))return true;
         if(!RouteAroundHazards(bot,hazards,args.path))return false;

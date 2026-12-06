@@ -84,6 +84,8 @@ bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){
 }
 }
 namespace partypos {
+bool bossOwned=false;bool MechanicOwnsPosition(Player*){return bossOwned;}
+bool TankWallAssigned(Player*){return false;}bool TacticalSpreadAssigned(Player*){return false;}
 bool TerrainOK(Map* map,float,float,float,float&){return map->terrain;}
 bool SafeFromHazards(Player*,float,float){return true;}
 std::list<Unit*> ScanHostiles(Player*,float){return {};}
@@ -104,6 +106,10 @@ namespace ai::nightbane {
 Player* tank=nullptr;bool allowed=true,crossCharred=false;
 Player* MainTank(Player*){return tank;}
 bool MayCrossCharredEarth(Player*){return crossCharred;}
+Movement::PointsArray navPoints{{0,10,0},{10,10,0},{20,10,0}};
+Movement::PointsArray NavigationPoints(Player*){return navPoints;}
+bool OrderEscapePoints(Player*,Movement::PointsArray&){return false;}
+bool SnapDestination(Player*,Point const&,Point& out){out=navPoints[0];return true;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return allowed;}
 }
 namespace ai::combatmovement {
@@ -147,6 +153,7 @@ bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked
 }
 }
 namespace spread {
+bool OwnsPosition(Player*){return false;}
 struct Point {float x,y,z;};enum class RouteEnd {Exact,Advance};
 bool Route(Player* bot,Point const& end,Movement::PointsArray& path,float&,float,char const**,RouteEnd,bool*) {
  PathFinder finder(bot,true);if(!finder.calculate(bot->at,{end.x,end.y,end.z},false))return false;path=finder.getPath();return true;
@@ -179,6 +186,15 @@ int main(){
  unsigned count=bot.map.paths;
  path={{0,0,0},{10,0,0}};
  Check(RouteAroundHazards(&bot,obstacles,path),"unsafe origin can return directly to a safe goal");Check(bot.map.paths==count,"unsafe origin never starts goal navigation");
+ // Escape only checks the final destination, including native bends/re-entry
+ // and an independent floor along the route. A safe origin still checks all legs.
+ Movement::PointsArray bent{{0,0,0},{5,0,0},{0,0,0},{10,0,0}};
+ Check(HazardPathSafe(&bot,obstacles,bent),"unsafe origin allows a native route that re-enters before reaching safety");
+ auto another=obstacles;another.push_back({6,0,0,1});
+ Check(HazardPathSafe(&bot,another,bent),"escape may cross another intermediate hazard to reach a safe endpoint");
+ Check(!HazardPathSafe(&bot,another,{{0,0,0},{6,0,0}}),"escape still rejects an unsafe final destination");
+ auto direct=bent;count=bot.map.paths;Check(RouteAroundHazards(&bot,another,direct)&&bot.map.paths==count,"escape route needs no hazard detour query");
+ Check(!HazardPathSafe(&bot,another,{{-5,0,0},{10,0,0}}),"safe origin retains route checks");
  bot.at={0,0,0};
  Check(EscapeFromHazards(&bot,obstacles)==HazardEscape::Moving,"escape starts");
  Check(bot.spline.path.back().length()<5&&OutsideHazards(&bot,obstacles,bot.spline.path.back()),"escape ends just outside danger");
@@ -272,7 +288,7 @@ int main(){
   hazard::Hazard zone{0,0,0,3};zone.kind=kind;
   Check(!HazardPathSafe(&bot,{zone},{{-8,0,0},{8,0,0}}),"continuous or aggro hazard checks route");
   Check(HazardPathSafe(&bot,{zone},{{1,0,0},{0,1,0},{8,1,0}},false),"unsafe origin may leave without monotonic distance lock");
-  Check(!HazardPathSafe(&bot,{zone},{{0,0,0},{8,0,0},{0,0,0},{8,0,0}}),"escaped route cannot re-enter hazard");
+  Check(HazardPathSafe(&bot,{zone},{{0,0,0},{8,0,0},{0,0,0},{8,0,0}}),"unsafe-origin escape checks its safe endpoint only");
  }
 
  Check(ai::encounterposition::unstuck==0,"successful obstacle planning did not change failed-nav escape fallback");
@@ -328,17 +344,17 @@ int main(){
   Check(PlanGroundRoute(bot,args),"safe endpoint rule applies on every map");
   args.path={{8,0,0},{0,0,0}};Check(!PlanGroundRoute(bot,args),"hazardous endpoint remains blocked on every map");
  }
- // LOS recovery may cross only Nightbane Charred Earth; endpoint and all
+ // Every Nightbane route may cross Charred Earth; endpoint and all
  // other damaging-route checks remain active, including overlapping floors.
  {
   hazard::Hazard fire{0,0,0,2};fire.spell=30129;
   Movement::PointsArray crossing{{-6,0,0},{6,0,0}};
-  Check(!HazardPathSafe(&bot,{fire},crossing),"visible targets keep normal Charred Earth route avoidance");
+  Check(!HazardPathSafe(&bot,{fire},crossing),"outside Nightbane Charred Earth keeps route avoidance");
   ai::nightbane::crossCharred=true;
-  Check(HazardPathSafe(&bot,{fire},crossing),"missing LOS permits crossing Charred Earth to a clear endpoint");
+  Check(HazardPathSafe(&bot,{fire},crossing),"Nightbane permits crossing Charred Earth to a clear endpoint");
   Check(HazardRouteSafe(&bot,{fire},crossing),"standalone route check admits the LOS recovery crossing");
   Check(!HazardRouteSafe(&bot,{fire},{{-6,0,0},{0,0,0}}),"standalone route check also rejects a burning endpoint");
-  Check(!HazardPathSafe(&bot,{fire},{{-6,0,0},{0,0,0}}),"LOS recovery may not stop on Charred Earth");
+  Check(!HazardPathSafe(&bot,{fire},{{-6,0,0},{0,0,0}}),"Nightbane may not stop on Charred Earth");
   auto other=fire;other.spell=999;
   Check(!HazardPathSafe(&bot,{other},crossing),"LOS exception does not cross another ground spell");
   Check(!HazardPathSafe(&bot,{fire,other},crossing),"overlapping continuous damage still blocks a Charred Earth crossing");
@@ -349,7 +365,7 @@ int main(){
   ai::nightbane::allowed=false;
   Check(!HazardPathSafe(&bot,{fire},crossing),"LOS crossing still requires ordinary endpoint admission");
   ai::nightbane::allowed=true;ai::nightbane::crossCharred=false;
-  Check(!HazardPathSafe(&bot,{fire},crossing),"restored LOS immediately reinstates Charred Earth route avoidance");
+  Check(!HazardPathSafe(&bot,{fire},crossing),"outside Nightbane reinstates Charred Earth route avoidance");
  }
  bot.spline.finalized=false;obstacles={{0,0,0,3}};HazardPathCache cached;cached.Remember(&bot,obstacles);
  Check(cached.Unchanged(&bot,obstacles),"stable obstacle snapshot reused");
@@ -380,8 +396,15 @@ int main(){
  Check(!ai::encounterposition::MoveToPoint(&recovery,{0,0,0},deny),"failed normal route cannot bypass admission through recovery jump or step");
  Check(launches==launched&&recovery.spline.Finalized(),"rejected recovery launches no spline");
  Check(ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow),"admitted recovery jump remains available");
- ai::jumpEnabled=false;
+ partypos::bossOwned=true;recovery.spline.finalized=true;
+ Check(!ai::encounterposition::UnstuckStep(&recovery,{0,0,0},nullptr,allow),"boss strategy blocks shared jump and step recovery");
+ Check(!ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow),"failed boss route remains owned, without fallback");
+ partypos::bossOwned=false;ai::jumpEnabled=false;
  Check(ai::encounterposition::UnstuckStep(&recovery,{0,0,0},nullptr,allow),"admitted native recovery step remains available");
  Check(launches==launched+1,"recovery step executes the checked native path");
+ obstacles.clear();ai::nightbane::tank=&bot;args.path={{-10,0,0},{9,9,0}};
+ Check(PlanGroundRoute(bot,args)&&args.path.back().y==10&&args.path.back().x==0,"encounter native movement snaps destination to frozen grid and uses native route");
+ auto nodes=LocalHazardWaypoints(&bot,{});Check(nodes.size()==3,"hazard escape samples the same frozen grid");
+ ai::nightbane::tank=nullptr;
  std::printf("PASS %u shared obstacle/escape/continuation checks; native navigation and game objects are doubles\n",checks);
 }

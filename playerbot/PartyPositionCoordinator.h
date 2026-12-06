@@ -240,13 +240,14 @@ namespace partypos
     // Candidate reachability uses the core navmesh, including routes around
     // walls and stairs. Physical collision is handled when the spline runs.
     inline bool PathLooksWalkable(Map* map, float x1, float y1, float z1, float x2, float y2, float z2,
-        bool = true)
+        bool requireComplete = false)
     {
         if (!map) return false;
         PathFinder finder(map->GetId(), map->GetInstanceId());
         return finder.calculate(G3D::Vector3(x1, y1, z1), G3D::Vector3(x2, y2, z2))
             && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT))
-            && finder.getPath().size() >= 2;
+            && finder.getPath().size() >= 2
+            && (!requireComplete || finder.IsPathComplete());
     }
 
     inline bool WallAt(Map* map, float x, float y, float z, float dx, float dy)

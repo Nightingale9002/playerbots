@@ -11,6 +11,10 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <memory>
+#include <limits>
+#include <set>
+#include <cstring>
 
 namespace ai::nightbane
 {
@@ -62,10 +66,8 @@ namespace ai::nightbane
             for (Player* p:tanks) if (p->GetGUIDLow()==plan.owners.at(Boss)) out.main=p;
             if (!out.main && !tanks.empty()) out.main=*std::min_element(tanks.begin(),tanks.end(),
                 [](Player* a,Player* b){return a->GetGUIDLow()<b->GetGUIDLow();});
-            // A combat resurrection does not transfer the boss back. Keep the
-            // living tank who actually holds it as the positioning/target owner.
-            if (boss->IsInCombat())
-                for (Player* p:tanks) if (boss->GetVictim()==p) out.main=p;
+            // The planned main tank recovers the boss after a landing threat
+            // reset; temporary aggro must not turn the collector into main tank.
             if (!out.main) return {};
             for (Player* p:tanks) if (p!=out.main && (!out.adds || p->getClass()==CLASS_PALADIN)) out.adds=p;
             if (!out.adds) out.adds=out.main;
@@ -75,7 +77,13 @@ namespace ai::nightbane
             if (!(native>>8)) {out.groundX=-11142.7f;out.groundY=-1891.19f;}
             return out;
         }
+        constexpr float LocalRadius=36.0f; // Margin inside the 40-yard work area.
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
+        bool GroundMelee(Player* bot,Fight const& f)
+        {
+            return f.phase==Phase::Ground && bot!=f.main && bot!=f.adds
+                && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot);
+        }
         size_t SeatIndex(Player* member,Fight const& f)
         {
             return size_t(std::find(f.roster.begin(),f.roster.end(),member->GetGUIDLow())-f.roster.begin());
@@ -84,7 +92,7 @@ namespace ai::nightbane
         {
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
                 && !PlayerbotAI::IsHeal(member);
-            return member==f.main?5.0f:melee?8.0f:25.0f;
+            return member==f.main?5.0f:melee?8.0f:PlayerbotAI::IsHeal(member)?25.0f:LocalRadius;
         }
         float SeatBearing(Player* member,Fight const& f,float head)
         {
@@ -96,7 +104,139 @@ namespace ai::nightbane
         // The tank's two seats lie on the inner/outer radial, never on the
         // dragon's live heading or another member's current position.
         constexpr float TerraceX=-11126.0f,TerraceY=-1923.7f;
-        constexpr float LocalRadius=36.0f; // Margin inside the 40-yard work area.
+        constexpr int FirstAngle=1,LastAngle=95; // The two locked doors: 3..285 degrees.
+        constexpr float InnerRadius=20.0f,OuterRadius=50.0f,GridStep=M_PI_F/60.0f;
+        struct TerraceGrid
+        {
+            ObjectGuid boss;
+            uint64 generation=0;
+            std::map<std::pair<unsigned,int>,G3D::Vector3> points;
+        };
+        std::shared_ptr<TerraceGrid const> FrozenGrid(Player* bot,Fight const& f)
+        {
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,std::shared_ptr<TerraceGrid>> grids;
+            std::lock_guard<std::mutex> lock(mutex);
+            auto& grid=grids[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+            if (grid && grid->boss==f.boss->GetObjectGuid() && grid->generation==f.generation) return grid;
+            grid=std::make_shared<TerraceGrid>();grid->boss=f.boss->GetObjectGuid();grid->generation=f.generation;
+            // Static endpoints, not straight edges: core navigation may go around
+            // the concave wall. Freeze one connected floor component per pull.
+            float seedZ=91.47f;
+            if (!partypos::TerrainOK(bot->GetMap(),seedZ,-11142.7f,-1891.19f,seedZ)) return grid;
+            unsigned raw=0,terrain=0,navigation=0;
+            for (float radius=InnerRadius;radius<=OuterRadius;radius+=2.0f)
+                for (int angle=FirstAngle;angle<=LastAngle;++angle)
+                {
+                    G3D::Vector3 p(TerraceX+radius*std::cos(angle*GridStep),
+                        TerraceY+radius*std::sin(angle*GridStep),seedZ);
+                    // Both native landing endpoints belong to this same fixed pool.
+                    if (std::hypot(p.x+11142.7f,p.y+1891.19f)>LocalRadius
+                        || std::hypot(p.x-GroundX,p.y-GroundY)>LocalRadius) continue;
+                    ++raw;
+                    if (!partypos::TerrainOK(bot->GetMap(),seedZ,p.x,p.y,p.z) || std::fabs(p.z-seedZ)>1.5f)
+                    {++terrain;continue;}
+                    if (!partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,seedZ,p.x,p.y,p.z,true))
+                    {++navigation;continue;}
+                    grid->points.emplace(std::make_pair(unsigned(radius),angle),p);
+                }
+            sLog.outError("[NIGHTBANE-NAV-GRID] inst=%u group=%u generation=%llu raw=%u terrain=%u navigation=%u points=%u angle=3..285 radius=20..50 frozen=1",
+                bot->GetInstanceId(),bot->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
+                raw,terrain,navigation,unsigned(grid->points.size()));
+            return grid;
+        }
+        std::shared_ptr<std::vector<G3D::Vector3> const> MeleePoints(Player* bot,Fight const& f)
+        {
+            struct Grid {ObjectGuid boss;uint64 generation=0;float x=0,y=0,reach=0;
+                std::shared_ptr<std::vector<G3D::Vector3>> points;};
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,Grid> grids;
+            std::lock_guard<std::mutex> lock(mutex);
+            auto& grid=grids[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+            bool const preparing=f.phase==Phase::Intro || f.phase==Phase::Landing;
+            float const bx=preparing?f.groundX:f.boss->GetPositionX();
+            float const by=preparing?f.groundY:f.boss->GetPositionY();
+            float const reach=bot->GetCombinedCombatReach(f.boss,true);
+            if (grid.points && grid.boss==f.boss->GetObjectGuid() && grid.generation==f.generation
+                && grid.x==bx && grid.y==by && grid.reach==reach) return grid.points;
+            grid.boss=f.boss->GetObjectGuid();grid.generation=f.generation;grid.x=bx;grid.y=by;grid.reach=reach;
+            grid.points=std::make_shared<std::vector<G3D::Vector3>>();
+            int const steps=int(std::ceil(reach/0.5f));
+            for (int ix=-steps;ix<=steps;++ix) for (int iy=-steps;iy<=steps;++iy)
+            {
+                G3D::Vector3 p(bx+ix*0.5f,by+iy*0.5f,91.47f);
+                float const distance=std::hypot(p.x-bx,p.y-by);
+                if (distance<3.0f || distance>=reach) continue;
+                float const radius=std::hypot(p.x-TerraceX,p.y-TerraceY);
+                float angle=std::atan2(p.y-TerraceY,p.x-TerraceX);if (angle<0) angle+=2*M_PI_F;
+                if (radius<InnerRadius || radius>OuterRadius || angle<FirstAngle*GridStep || angle>LastAngle*GridStep) continue;
+                if (!partypos::TerrainOK(bot->GetMap(),91.47f,p.x,p.y,p.z) || std::fabs(p.z-91.47f)>1.5f
+                    || !partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,91.47f,p.x,p.y,p.z,true)) continue;
+                grid.points->push_back(p);
+            }
+            sLog.outError("[NIGHTBANE-MELEE-GRID] inst=%u group=%u points=%u step=0.5 x=%.3f y=%.3f reach=%.3f",
+                bot->GetInstanceId(),bot->GetGroup()->GetId(),unsigned(grid.points->size()),bx,by,reach);
+            return grid.points;
+        }
+        using RejectedPoints=std::set<std::pair<float,float>>;
+        int PolarAngle(float x,float y)
+        {
+            float angle=std::atan2(y-TerraceY,x-TerraceX);
+            if (angle<0.0f) angle+=2.0f*M_PI_F;
+            return int(std::round(angle/GridStep));
+        }
+        int EscapeTurn(Player* bot,G3D::Vector3 const& point)
+        {
+            // Compare the terrace's unwrapped grid angles. The locked doors
+            // are boundaries; 285 -> 3 degrees is not a shortcut across zero.
+            int const start=PolarAngle(bot->GetPositionX(),bot->GetPositionY());
+            return std::abs(PolarAngle(point.x,point.y)-start);
+        }
+        bool GridPointNear(Player* bot,Fight const& f,G3D::Vector3 requested,G3D::Vector3& point,bool safe=false,
+            RejectedPoints const* rejected=nullptr)
+        {
+            auto const grid=FrozenGrid(bot,f);
+            float best=std::numeric_limits<float>::max();bool found=false;
+            for (auto const& cell:grid->points)
+            {
+                auto const& p=cell.second;
+                if (rejected && rejected->count({p.x,p.y})) continue;
+                if (safe && !partypos::SafeFromHazards(bot,p.x,p.y)) continue;
+                float const score=(p-requested).squaredLength();
+                if (score<best) {best=score;point=p;found=true;}
+            }
+            if (GroundMelee(bot,f)) for (auto const& p:*MeleePoints(bot,f))
+            {
+                if (rejected && rejected->count({p.x,p.y})) continue;
+                if (safe && !partypos::SafeFromHazards(bot,p.x,p.y)) continue;
+                float const score=(p-requested).squaredLength();
+                if (score<best) {best=score;point=p;found=true;}
+            }
+            return found;
+        }
+        bool LandingSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
+        {
+            struct Gather {ObjectGuid boss;uint64 generation=0;uint32 wave=0;G3D::Vector3 point;bool valid=false;};
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,Gather> gathers;
+            G3D::Vector3 anchor;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto& g=gathers[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+                uint32 const wave=f.boss->AI()->GetScriptData()>>8;
+                if (!g.valid || g.boss!=f.boss->GetObjectGuid() || g.generation!=f.generation || g.wave!=wave)
+                {
+                    Player* collector=f.adds?f.adds:f.main;
+                    g.boss=f.boss->GetObjectGuid();g.generation=f.generation;g.wave=wave;
+                    g.point={collector->GetPositionX(),collector->GetPositionY(),91.47f};g.valid=true;
+                }
+                anchor=g.point;
+            }
+            G3D::Vector3 point;
+            if (!GridPointNear(bot,f,anchor,point,true,rejected)) return false;
+            out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
+            out.x=point.x;out.y=point.y;out.z=point.z;return true;
+        }
         struct GroundLayout
         {
             ObjectGuid boss;
@@ -125,9 +265,9 @@ namespace ai::nightbane
                 point={center.x+5.0f*std::cos(angle),center.y+5.0f*std::sin(angle),center.z};
                 if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
                     point.y-f.boss->GetPositionY())>LocalRadius) return false;
-                if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
+                if (!GridPointNear(f.main,f,point,point) || !partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
                     || !map->IsInLineOfSight(center.x,center.y,center.z+1.5f,point.x,point.y,point.z+1.5f,false)
-                    || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z)) return false;
+                    || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z,true)) return false;
             }
             out.center=center;out.head=radial;out.seats[0]=seats[0];out.seats[1]=seats[1];
             return true;
@@ -209,7 +349,7 @@ namespace ai::nightbane
                     uint32(layout.soaking));
             out=layout;return true;
         }
-        bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out);
+        bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr);
         using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
         bool Covered(Player* bot,Fight const& f,G3D::Vector3 const& point,bool planning=false,
             HealingSlots const* healingSlots=nullptr);
@@ -249,22 +389,49 @@ namespace ai::nightbane
                 if (p->GetEntry()==Skeleton && p->IsAlive() && partypos::EngagedByParty(bot,p)) return true;
             return false;
         }
+        bool BonesFinished(Fight const& f)
+        {
+            return f.phase==Phase::Air && !f.boss->GetChannelObject()
+                && !f.boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL) && !f.boss->HasAura(37098);
+        }
+        bool SkeletonsCollected(Player* bot,Fight const& f)
+        {
+            struct Wave {ObjectGuid boss;uint64 generation=0;uint32 wave=0;bool ready=false;};
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,Wave> waves;
+            std::lock_guard<std::mutex> lock(mutex);
+            auto& state=waves[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+            uint32 const wave=f.boss->AI()->GetScriptData()>>8;
+            if (state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation || state.wave!=wave)
+            {state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;state.ready=false;}
+            if (state.ready) return true; // Later OT uses the common threat rules.
+            bool found=false;
+            // Covers the whole local wave, including a fresh summon that has
+            // not acquired a victim yet. Assignment alone is not tank control.
+            for (Unit* p:partypos::ScanHostiles(bot,80.0f))
+                if (p->GetEntry()==Skeleton && p->IsAlive())
+                {
+                    found=true;
+                    if (p->GetVictim()!=f.main && p->GetVictim()!=f.adds) return false;
+                }
+            state.ready=found;
+            return found;
+        }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
-            return f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
+            return Air(f) && f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
                 && (bot==f.main || (!PlayerbotAI::IsHeal(bot)
-                    && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)))));
+                    && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
+                    && BonesFinished(f) && SkeletonsCollected(bot,f)))));
         }
         bool SpreadAfterBones(Player* bot, Fight const& f)
         {
             // The first skeleton proves the wave has begun; the native channel
             // owns its spawning interval. Do not spread during takeoff or before
             // the first rain, and do not invent a separate spawn timer.
-            return f.phase==Phase::Air && !f.boss->GetChannelObject()
-                && !f.boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL)
-                && !f.boss->HasAura(37098)
+            return BonesFinished(f)
                 && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
-                && AddsPresent(bot);
+                && AddsPresent(bot) && SkeletonsCollected(bot,f);
         }
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
         {
@@ -323,6 +490,9 @@ namespace ai::nightbane
             HealingSlots const* healingSlots=nullptr)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
+            // Landing is a mandatory collector stack, before normal ground seats.
+            if (f.phase==Phase::Landing) return std::hypot(point.x-f.groundX,point.y-f.groundY)<=LocalRadius
+                || reject("range");
             // One-way dependency: terrain/hazards constrain the main tank;
             // the tank constrains everyone else. Teammates and the current
             // head must never veto the tank's recovery or carry route.
@@ -366,56 +536,24 @@ namespace ai::nightbane
         }
         bool EvadeFront(Player* bot,Fight const& f,bool& moving)
         {
-            if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main || bot==f.adds) return false;
-            hazard::Hazard front;
-            if (!hazard::FrontConeHazard(bot,f.boss,front)
-                || !hazard::HazardBlocks(bot,front,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())) return false;
+            if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
             auto hazards=botmove::RouteHazards(bot);
-            if (std::none_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& h)
-                {return h.kind==hazard::HazardKind::FrontCone && h.source==front.source;})) hazards.push_back(front);
-            // Actual frontal danger outranks the ordinary slot and its planning
-            // cadence. Keep all navigation, damage and native control checks.
+            hazard::Hazard front;
+            if (bot!=f.adds && hazard::FrontConeHazard(bot,f.boss,front)
+                && std::none_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& h)
+                    {return h.kind==hazard::HazardKind::FrontCone && h.source==front.source;})) hazards.push_back(front);
+            if (botmove::OutsideHazards(bot,hazards,
+                {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;
+            // Frontal and floor danger use the same common escape choice before
+            // ordinary seats. The main tank retains its two radial seats.
             movementplanning::Frame urgent(true);
             G3D::Vector3 const towards(f.main->GetPositionX(),f.main->GetPositionY(),f.main->GetPositionZ());
             auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
             moving=escape==botmove::HazardEscape::Moving;
             return true;
         }
-        bool StaticGroundPoint(Player* bot,Fight const& f,GroundLayout const& layout,
-            unsigned ring,int angle,G3D::Vector3& point,unsigned& rejected)
-        {
-            struct Entry {G3D::Vector3 point;unsigned rejected;};
-            struct Cache
-            {
-                ObjectGuid boss;
-                uint64 generation=0;
-                G3D::Vector3 center;
-                std::map<std::pair<unsigned,int>,Entry> points;
-            };
-            static std::mutex mutex;
-            static std::map<std::pair<uint32,uint32>,Cache> grids;
-            std::lock_guard<std::mutex> lock(mutex);
-            auto& cache=grids[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
-            if (cache.boss!=f.boss->GetObjectGuid() || cache.generation!=f.generation
-                || cache.center.x!=layout.center.x || cache.center.y!=layout.center.y || cache.center.z!=layout.center.z)
-            {
-                cache=Cache{};cache.boss=f.boss->GetObjectGuid();cache.generation=f.generation;cache.center=layout.center;
-            }
-            auto const key=std::make_pair(ring,angle);
-            auto found=cache.points.find(key);
-            if (found==cache.points.end())
-            {
-                unsigned reason=0;
-                if (!partypos::TerrainOK(bot->GetMap(),layout.center.z,point.x,point.y,point.z)
-                    || std::fabs(point.z-layout.center.z)>3.0f) reason=1;
-                else if (!partypos::PathLooksWalkable(bot->GetMap(),layout.center.x,layout.center.y,layout.center.z,
-                    point.x,point.y,point.z)) reason=2;
-                found=cache.points.emplace(key,Entry{point,reason}).first;
-            }
-            point=found->second.point;rejected=found->second.rejected;
-            return !rejected;
-        }
-        bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out)
+        bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out,
+            RejectedPoints const* rejected=nullptr)
         {
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                 && !PlayerbotAI::IsHeal(bot);
@@ -425,43 +563,40 @@ namespace ai::nightbane
             float const radius=SeatRadius(bot,f),bearing=SeatBearing(bot,f,layout.head);
             float const preferredX=layout.center.x+radius*std::cos(bearing);
             float const preferredY=layout.center.y+radius*std::sin(bearing);
-            float const radial=std::hypot(bx-TerraceX,by-TerraceY);
-            float const angle0=std::atan2(by-TerraceY,bx-TerraceX),step=M_PI_F/60.0f;
-            struct Candidate {G3D::Vector3 point;float score;};
+            bool const escaping=!preparing && !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY());
+            struct Candidate {G3D::Vector3 point;float score;int turn;};
             std::vector<Candidate> candidates;
+            // Reuse the public controller's last accepted goal while its point
+            // conditions remain valid, including an alternative chosen below.
+            auto const& previous=combatmovement::StateOf(bot);
+            bool const reuse=previous.pointRouteSpline && previous.pointRouteMap==bot->GetMapId()
+                && previous.pointRouteInstance==bot->GetInstanceId() && previous.pointRouteFace==f.boss->GetObjectGuid();
             unsigned raw=0,terrain=0,navigation=0;
-            // The sampled floor spans radii 14.8..51.1 around the terrace
-            // centre. This envelope is only a search bound: terrain, collision
-            // and the core navmesh still decide which grid points are usable.
-            // Intersect each polar ring with the local 36-yard work area.
-            for (float r=14.0f;r<=52.0f;r+=2.0f)
+            // Consume the frozen pool directly. atan2 wraps at the west side;
+            // it must not clip away connected points on the other side of pi.
+            auto const grid=FrozenGrid(bot,f);
+            std::vector<G3D::Vector3> pool;
+            for (auto const& cell:grid->points) pool.push_back(cell.second);
+            if (melee) {auto const close=MeleePoints(bot,f);pool.insert(pool.end(),close->begin(),close->end());}
+            float const meleeReach=bot->GetCombinedCombatReach(f.boss,true);
+            for (auto const& p:pool)
             {
-                float const cosine=radial>0.01f?(r*r+radial*radial-LocalRadius*LocalRadius)/(2*r*radial):-1.0f;
-                if (cosine>1.0f) continue;
-                float const span=std::acos(std::max(-1.0f,std::min(1.0f,cosine)));
-                int const first=int(std::ceil((angle0-span)/step)),last=int(std::floor((angle0+span)/step));
-                for (int a=first;a<=last;++a)
-                {
-                    G3D::Vector3 p(TerraceX+r*std::cos(a*step),TerraceY+r*std::sin(a*step),layout.center.z);
-                    float const distance=std::hypot(p.x-bx,p.y-by);
-                    if (distance>LocalRadius || distance<(melee?3.0f:18.0f) || (melee && distance>11.0f)
-                        || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
-                    ++raw;
-                    // Floor and static connectivity do not depend on the
-                    // player's unsafe origin, live heading or healer positions.
-                    unsigned rejected=0;
-                    if (!StaticGroundPoint(bot,f,layout,unsigned(r),a,p,rejected))
-                    {if (rejected==1) ++terrain;else ++navigation;continue;}
-                    // The old flank is a preference, never a search boundary.
-                    float const score=4.0f*std::fabs(distance-radius)
-                        +0.05f*std::hypot(p.x-preferredX,p.y-preferredY);
-                    candidates.push_back({p,score});
-                }
+                if (rejected && rejected->count({p.x,p.y})) continue;
+                int const turn=escaping?EscapeTurn(bot,p):0;
+                float const distance=std::hypot(p.x-bx,p.y-by);
+                if (distance>LocalRadius || distance<(melee?3.0f:18.0f) || (melee && distance>=meleeReach)
+                    || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
+                ++raw;
+                float const score=reuse && std::hypot(p.x-previous.pointRouteX,p.y-previous.pointRouteY)<0.25f
+                    ?-1.0f:4.0f*std::fabs(distance-radius)
+                    +0.05f*std::hypot(p.x-preferredX,p.y-preferredY);
+                candidates.push_back({p,score,turn});
             }
             std::stable_sort(candidates.begin(),candidates.end(),
-                [](Candidate const& a,Candidate const& b){return a.score<b.score;});
+                [](Candidate const& a,Candidate const& b)
+                {return a.turn!=b.turn?a.turn<b.turn:a.score<b.score;});
             unsigned hazard=0,admission=0;
-            std::map<std::string,unsigned> rejected;
+            std::map<std::string,unsigned> reasons;
             // Resolve each healer once per search, never once per polar point.
             auto const healingSlots=!PlayerbotAI::IsHeal(bot) && (preparing || f.phase==Phase::Ground)
                 ?PlannedHealingSlots(f):HealingSlots{};
@@ -470,7 +605,7 @@ namespace ai::nightbane
                 auto& p=candidate.point;
                 if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
                 char const* cause="";
-                if (!PointAllowed(bot,f,p,&cause,false,&healingSlots)) {++admission;++rejected[cause];continue;}
+                if (!PointAllowed(bot,f,p,&cause,false,&healingSlots)) {++admission;++reasons[cause];continue;}
                 out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                     melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                 out.x=p.x;out.y=p.y;out.z=p.z;return true;
@@ -484,14 +619,15 @@ namespace ai::nightbane
                     at[bot->GetGUIDLow()]=now?now:1;
                     sLog.outError("[NIGHTBANE-GRID] tick=%u guid=%u raw=%u staticTerrain=%u staticNavigation=%u candidates=%u hazard=%u admission=%u bossLos=%u coverage=%u heading=%u range=%u layout=%u",
                         now,bot->GetGUIDLow(),raw,terrain,navigation,unsigned(candidates.size()),hazard,admission,
-                        rejected["boss-los"],rejected["coverage"],rejected["heading"],rejected["range"],rejected["layout"]);
+                        reasons["boss-los"],reasons["coverage"],reasons["heading"],reasons["range"],reasons["layout"]);
                 }
             }
             return false;
         }
-        bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out)
+        bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out,RejectedPoints const* rejected)
         {
             if (!f.boss || FreeToCollect(bot,f)) return false;
+            if (f.phase==Phase::Landing) return LandingSlot(bot,f,out,rejected);
             bool const air=Air(f);
             bool const tank=bot==f.main;
             auto const it=std::find(f.roster.begin(),f.roster.end(),bot->GetGUIDLow());
@@ -505,6 +641,7 @@ namespace ai::nightbane
             if (!air && tank)
             {
                 auto const& point=layout.seats[layout.side];
+                if (rejected && rejected->count({point.x,point.y})) return false;
                 if (!partypos::SafeFromHazards(bot,point.x,point.y)) return false;
                 out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
                 out.x=point.x;out.y=point.y;out.z=point.z;return true;
@@ -512,7 +649,7 @@ namespace ai::nightbane
             // Once the native bone channel ends, use the same terrace grid and
             // ranged distance as normal combat. The collector and melee retain
             // their public pack movement; healers keep tank coverage.
-            if (!air || SpreadAfterBones(bot,f)) return GroundGridSlot(bot,f,layout,out);
+            if (!air || SpreadAfterBones(bot,f)) return GroundGridSlot(bot,f,layout,out,rejected);
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
             float radius=SeatRadius(bot,f);
             if (air)
@@ -529,12 +666,12 @@ namespace ai::nightbane
                     float const angle=bearing+turn+float(flank)*M_PI_F;
                     G3D::Vector3 p(cx+(radius+extra)*std::cos(angle),
                         cy+(radius+extra)*std::sin(angle),layout.center.z);
-                    if (!partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
+                    if (!GridPointNear(bot,f,p,p,false,rejected) || !partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
                         || std::fabs(p.z-layout.center.z)>3.0f
                         || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
                     // Ground slots also need a walkable terrace route. Height
                     // and LOS alone admit points beyond the concave edge.
-                    if (!partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z)) continue;
+                    if (!partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z,true)) continue;
                     out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                         tank?partypos::ROLE_TANK:melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                     out.x=p.x;out.y=p.y;out.z=p.z;return true;
@@ -570,19 +707,79 @@ namespace ai::nightbane
     }
     bool MayCrossCharredEarth(Player* bot)
     {
-        auto const f=Find(bot);
-        if (!f.boss || !f.boss->IsInCombat() || bot==f.main || bot==f.adds) return false;
-        Unit* target=PlayerbotAI::IsHeal(bot)?static_cast<Unit*>(Air(f)?f.adds:f.main):f.boss;
-        return target && !bot->IsWithinLOSInMap(target,true);
+        return Find(bot).boss!=nullptr;
     }
     Creature* CollectorRecoveryBoss(Player* bot)
     {
         auto const f=Find(bot);
         return f.boss && f.boss->IsInCombat() && f.phase==Phase::Ground
-            && bot->getClass()==CLASS_PALADIN && bot==f.adds && bot!=f.main
-            && !AddsPresent(bot) ? f.boss : nullptr;
+            && bot->getClass()==CLASS_PALADIN && bot==f.adds && bot!=f.main ? f.boss : nullptr;
+    }
+    bool AllowsSpell(Player* bot,SpellEntry const* spell)
+    {
+        if (!bot || !spell || bot->getClass()!=CLASS_PALADIN || !CollectorRecoveryBoss(bot)) return true;
+        // Apply at native admission too: emergency heals, dispels and buff
+        // upkeep run before the collector's recovery branch in the FSM.
+        if (spell->powerType!=POWER_MANA) return true;
+        if (!spell->HasAttribute(SPELL_ATTR_EX_USE_ALL_MANA) && !Spell::CalculatePowerCost(spell,bot)) return true;
+        uint32 const first=sSpellMgr.GetFirstSpellInChain(spell->Id);
+        if (first==20166) return true; // Wisdom is the recovery investment.
+        if (first!=20271) return false;
+        for (auto const& aura:bot->GetSpellAuraHolderMap())
+            if (sSpellMgr.GetFirstSpellInChain(aura.first)==20166) return true;
+        return false; // Never judge a damage seal during ground recovery.
     }
     bool Slot(Player* bot,partypos::Slot& out) { return MakeSlot(bot,Find(bot),out); }
+    Movement::PointsArray NavigationPoints(Player* bot)
+    {
+        Movement::PointsArray points;auto const f=Find(bot);if (!f.boss) return points;
+        for (auto const& cell:FrozenGrid(bot,f)->points) points.push_back(cell.second);
+        if (GroundMelee(bot,f))
+        {
+            auto const close=MeleePoints(bot,f);
+            points.insert(points.end(),close->begin(),close->end());
+        }
+        return points;
+    }
+    bool OrderEscapePoints(Player* bot,Movement::PointsArray& points)
+    {
+        auto const f=Find(bot);if (!f.boss) return false;
+        float const bx=f.phase==Phase::Landing?f.groundX:f.boss->GetPositionX();
+        float const by=f.phase==Phase::Landing?f.groundY:f.boss->GetPositionY();
+        bool const melee=GroundMelee(bot,f);
+        float const reach=bot->GetCombinedCombatReach(f.boss,true);
+        auto const healingSlots=melee?PlannedHealingSlots(f):HealingSlots{};
+        auto canAttack=[&](G3D::Vector3 const& point)
+            {return (point-G3D::Vector3(bx,by,f.boss->GetPositionZ())).squaredLength()<reach*reach
+                && PointAllowed(bot,f,point,nullptr,false,&healingSlots);};
+        // Each player selects independently. A ranged player's angular or
+        // coverage constraint must never remove a melee player's escape point.
+        points.erase(std::remove_if(points.begin(),points.end(),[&](G3D::Vector3 const& p)
+            {
+                return !partypos::SafeFromHazards(bot,p.x,p.y)
+                    || !PointAllowed(bot,f,p,nullptr,true);
+            }),points.end());
+        bool const hasAttackPoint=melee && std::any_of(points.begin(),points.end(),canAttack);
+        auto score=[&](G3D::Vector3 const& point)
+        {
+            int const turn=EscapeTurn(bot,point);
+            G3D::Vector3 const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+            // Keep retreat points after attack points: if native navigation
+            // rejects every melee seat, escape and wait instead of standing in fire.
+            return std::make_pair(melee && !canAttack(point),std::make_pair(turn,(point-start).squaredLength()));
+        };
+        std::stable_sort(points.begin(),points.end(),[&](G3D::Vector3 const& a,G3D::Vector3 const& b)
+            {return score(a)<score(b);});
+        if (std::getenv("BOT_KARA_AUDIT"))
+            sLog.outError("[NIGHTBANE-ESCAPE-PLAN] tick=%u guid=%u melee=%u attack=%u candidates=%u",
+                WorldTimer::getMSTime(),bot->GetGUIDLow(),uint32(melee),uint32(hasAttackPoint),unsigned(points.size()));
+        return true;
+    }
+    bool SnapDestination(Player* bot,G3D::Vector3 const& requested,G3D::Vector3& destination)
+    {
+        auto const f=Find(bot);
+        return f.boss && GridPointNear(bot,f,requested,destination);
+    }
     bool Handles(Player* bot,Unit* target)
     {
         if (!bot || !target || target->GetMapId()!=532 || !target->IsInMap(bot)
@@ -612,6 +809,9 @@ namespace ai::nightbane
         if (target && target->GetEntry()==Skeleton && target->GetMapId()==532)
         {
             auto const f=Find(bot);
+            if (f.boss && bot!=f.main && bot!=f.adds)
+                if (f.phase==Phase::Landing || (Air(f) && !BonesFinished(f)) || !SkeletonsCollected(bot,f))
+                    return false;
             if (f.boss && SpreadAfterBones(bot,f) && !FreeToCollect(bot,f))
             {
                 partypos::Slot slot;
@@ -623,6 +823,8 @@ namespace ai::nightbane
         auto const f=Find(bot);if (!f.boss || target!=f.boss) return true;
         if (f.phase!=Phase::Ground) return false;
         if (PlayerbotAI::IsTank(bot)) return true;
+        if (GroundMelee(bot,f) && (!bot->CanReachWithMeleeAttack(target)
+            || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))) return false;
         return f.boss->GetVictim()==f.main && PointAllowed(bot,f,
             {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()});
     }
@@ -634,6 +836,13 @@ namespace ai::nightbane
         // positioning pass restores those after leaving the damaging floor.
         bool const escaping=bot->GetMotionMaster()->RequestedBotMovementOwner()==MovementOwner::Escape;
         return PointAllowed(bot,f,path.back(),nullptr,escaping);
+    }
+    bool CanHoldGround(Player* bot,Fight const& f)
+    {
+        if (!f.boss || f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
+        return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
+            && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
+            && (!GroundMelee(bot,f) || bot->CanReachWithMeleeAttack(f.boss));
     }
     bool Tick(PlayerbotAI* ai,bool& moving)
     {
@@ -657,27 +866,54 @@ namespace ai::nightbane
         if (EvadeFront(bot,f,moving)) {trace(moving?"front-escape":"front-blocked");return true;}
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
-        partypos::Slot slot;
-        if (!MakeSlot(bot,f,slot)) {trace("no-slot");return true;}
-        spread::Point goal{slot.x,slot.y,slot.z};
-        // The terrain has already selected the two radial tank seats. Move to
-        // that seat directly; a boss-centering carry would first send the tank
-        // beyond the chase radius and turn the breath through the raid.
-        if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f)
+        if (CanHoldGround(bot,f))
         {
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
-            return true;
+            trace("safe-hold");return true;
         }
-        if (!ai->CanMove()) {trace("control");return true;}
-        if (Air(f) || f.phase==Phase::Landing || (PlayerbotAI::IsHeal(bot)
-            && !PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})))
-            bot->InterruptNonMeleeSpells(false);
-        if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
-        char const* failure="";
-        moving=encounterposition::MoveToPoint(bot,goal,
-            [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,1.0f,false,&failure);
-        trace(moving?"route":"route-rejected",failure?failure:"");
-        return true;
+        RejectedPoints rejected;
+        for (;;)
+        {
+            partypos::Slot slot;
+            if (!MakeSlot(bot,f,slot,&rejected))
+            {
+                if (GroundMelee(bot,f) && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                {
+                    bot->AttackStop();
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                    trace("melee-wait");
+                }
+                else trace(rejected.empty()?"no-slot":"routes-exhausted");
+                return true;
+            }
+            spread::Point goal{slot.x,slot.y,slot.z};
+            // The terrain has already selected the two radial tank seats. Move to
+            // that seat directly; a boss-centering carry would first send the tank
+            // beyond the chase radius and turn the breath through the raid.
+            if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f)
+            {
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                return true;
+            }
+            if (!ai->CanMove()) {trace("control");return true;}
+            if (Air(f) || f.phase==Phase::Landing || (PlayerbotAI::IsHeal(bot)
+                && !PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})))
+                bot->InterruptNonMeleeSpells(false);
+            if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
+            char const* failure="";
+            moving=encounterposition::MoveToPoint(bot,goal,
+                [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,1.0f,false,&failure);
+            trace(moving?"route":"route-rejected",failure?failure:"");
+            if (std::getenv("BOT_KARA_AUDIT") && (!rejected.empty() || !moving))
+                sLog.outError("[NIGHTBANE-CANDIDATE] tick=%u guid=%u phase=%u attempt=%u x=%.3f y=%.3f accepted=%u failure=%s",
+                    WorldTimer::getMSTime(),bot->GetGUIDLow(),uint32(f.phase),unsigned(rejected.size()+1),
+                    slot.x,slot.y,uint32(moving),failure?failure:"");
+            if (moving || (failure && (!std::strcmp(failure,"planning-deferred") || !std::strcmp(failure,"movement-owner"))))
+                return true;
+            // This candidate passed point admission but failed the complete route.
+            // Try the next one now; do not restart the same request next tick.
+            rejected.emplace(slot.x,slot.y);
+        }
     }
     bool FormationReady(Player* bot)
     {

@@ -78,6 +78,9 @@ int main(){
  Check(!nightbane::EvadeFront(&bot,fight,moving)&&bot.map.paths==0,"safe player resumes normal slot handling");
  reset();bot.at={20,0,0};
  Check(!nightbane::EvadeFront(&bot,fight,moving)&&bot.map.paths==0,"outside melee front reach stays ordinary");
+ reset();hazard::frontAvailable=false;obstacles={{4,0,0,1}};
+ Check(nightbane::EvadeFront(&bot,fight,moving)&&moving,"floor-only danger uses the same shared escape before ordinary slots");
+ Check(OutsideHazards(&bot,obstacles,bot.spline.path.back()),"floor-only escape reaches a safe endpoint");
  reset();hazard::frontAvailable=false;
  Check(!nightbane::EvadeFront(&bot,fight,moving),"no applicable front does not claim movement");hazard::frontAvailable=true;
  for(auto phase:{nightbane::Phase::Intro,nightbane::Phase::Takeoff,nightbane::Phase::Air,nightbane::Phase::Landing}) {

@@ -47,7 +47,7 @@ def main():
         'negative_route_kind': code.replace('if(!HazardChecksRoute(zone))continue;', 'if(true)continue;'),
         'negative_los_crossing': code.replace('if(crossCharred && zone.kind==', 'if(false && crossCharred && zone.kind=='),
         'negative_tank_side': code.replace('if(preferred(a)!=preferred(b))return preferred(a);', ''),
-        'negative_origin': code.replace('bool outside=!RouteHazardBlocks(bot,zone,path.front().x,path.front().y,path.front().z);', 'bool outside=true;'),
+        'negative_origin': code.replace('if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());', '').replace('if(!OutsideHazards(bot,hazards,path.front()))return true;', ''),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
         'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),

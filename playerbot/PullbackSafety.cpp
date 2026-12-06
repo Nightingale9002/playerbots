@@ -52,6 +52,11 @@ namespace ai { namespace pullback
                 { failure->reason = "hazard-endpoint"; failure->probe = {end.x, end.y, end.z}; }
                 return false;
             }
+            auto const& start=path.front();
+            if (!partypos::SafeFromHazards(bot,start.x,start.y)
+                || std::any_of(obstacles.begin(),obstacles.end(),[&](Obstacle const& obstacle)
+                    {return !obstacle.points.empty() && ObstacleDistance({start.x,start.y,start.z},obstacle)<=obstacle.radius;}))
+                return true;
             for (auto const& obstacle : obstacles)
             {
                 if (obstacle.points.empty()) continue;

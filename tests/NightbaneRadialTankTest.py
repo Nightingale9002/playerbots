@@ -49,12 +49,13 @@ struct AiObjectContext{Value<std::list<HazardPosition>> value;template<class T>V
 struct PlayerbotAI{AiObjectContext context;AiObjectContext* GetAiObjectContext(){return &context;}static bool IsHeal(Player* p){return p->healer;}};
 PlayerbotAI* Player::GetPlayerbotAI(){static PlayerbotAI ai;return &ai;}
 namespace hazard{bool SafeFromStoredHazards(Player*,float,float,bool applyEncounterPolicy=true);}
-namespace partypos{bool TerrainOK(Map* m,float,float,float,float& z){z=91;return m->usable;}bool PathLooksWalkable(Map* m,float,float,float,float,float,float){return m->usable;}bool SafeFromHazards(Player* p,float x,float y){return hazard::SafeFromStoredHazards(p,x,y);}}
+namespace partypos{bool TerrainOK(Map* m,float,float,float,float& z){z=91;return m->usable;}bool PathLooksWalkable(Map* m,float,float,float,float,float,float,bool=false){return m->usable;}bool SafeFromHazards(Player* p,float x,float y){return hazard::SafeFromStoredHazards(p,x,y);}}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight{Player* main;Player*boss;uint64 generation=1;float groundX=-11142.7f,groundY=-1891.19f;Phase phase=Phase::Ground;std::vector<Player*> members;Player* adds=nullptr;};
 Fight* currentFight=nullptr;Fight Find(Player*){return currentFight?*currentFight:Fight{};}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 '''
+code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p;return true;}\n'
 code+=s[s.index('struct GroundLayout'):s.index('bool GroundPoints(')]
 for marker in ('bool GroundPoints(', 'bool GroundPlan(', 'bool SoaksCharredEarth(', 'bool MayCrossCharredEarth('):code+='\n'+extract(s,marker)
 shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text()
@@ -126,19 +127,19 @@ hazard::zones.front().spell=30129;
 hazard::zones.pop_front();safeFloor=[&](float x,float y){return std::hypot(x-initial.seats[1].x,y-initial.seats[1].y)>2;};
 assert(GroundPlan(&heal,f,recovered));assert(!recovered.soaking&&recovered.side==0);radial(recovered);
 safeFloor=[](float,float){return true;};hazard::zones.clear();
-// Actual LOS policy uses the tank for healers and the boss for DPS. Airborne
-// healers follow the add tank. These checks are live and role/encounter scoped.
+// All Nightbane roles and phases may cross Charred Earth, independently of LOS.
 Player healer{{0,0,91},&map,&group},dps{{0,0,91},&map,&group};healer.id=4;healer.healer=true;dps.id=5;
-assert(!MayCrossCharredEarth(&healer));assert(!MayCrossCharredEarth(&dps));
-healer.hidden.insert(tank.id);assert(MayCrossCharredEarth(&healer));assert(!MayCrossCharredEarth(&dps));
-healer.hidden.clear();healer.hidden.insert(boss.id);assert(!MayCrossCharredEarth(&healer));
-dps.hidden.insert(tank.id);assert(!MayCrossCharredEarth(&dps));dps.hidden.insert(boss.id);assert(MayCrossCharredEarth(&dps));
-dps.hidden.clear();assert(!MayCrossCharredEarth(&dps));
-tank.hidden.insert(boss.id);heal.hidden.insert(boss.id);assert(!MayCrossCharredEarth(&tank));assert(!MayCrossCharredEarth(&heal));
+assert(MayCrossCharredEarth(&healer));assert(MayCrossCharredEarth(&dps));
+healer.hidden.insert(tank.id);assert(MayCrossCharredEarth(&healer));assert(MayCrossCharredEarth(&dps));
+healer.hidden.clear();healer.hidden.insert(boss.id);assert(MayCrossCharredEarth(&healer));
+dps.hidden.insert(tank.id);assert(MayCrossCharredEarth(&dps));dps.hidden.insert(boss.id);assert(MayCrossCharredEarth(&dps));
+dps.hidden.clear();assert(MayCrossCharredEarth(&dps));
+tank.hidden.insert(boss.id);heal.hidden.insert(boss.id);assert(MayCrossCharredEarth(&tank));assert(MayCrossCharredEarth(&heal));
 f.phase=Phase::Air;healer.hidden.clear();healer.hidden.insert(heal.id);assert(MayCrossCharredEarth(&healer));assert(!SoaksCharredEarth(&tank));
-healer.hidden.clear();healer.hidden.insert(tank.id);assert(!MayCrossCharredEarth(&healer));
-boss.combat=false;dps.hidden.insert(boss.id);assert(!MayCrossCharredEarth(&dps));currentFight=nullptr;assert(!MayCrossCharredEarth(&dps));
-std::puts("PASS production radial seats, switch burning seat, both-fire soak without a third destination, live healer/DPS LOS recovery policy, real displacement and landing reanchor, unsafe new terrain rejected; world APIs are doubles");}
+healer.hidden.clear();healer.hidden.insert(tank.id);assert(MayCrossCharredEarth(&healer));
+boss.combat=false;dps.hidden.insert(boss.id);assert(MayCrossCharredEarth(&dps));currentFight=nullptr;assert(!MayCrossCharredEarth(&dps));
+f.phase=Phase::Landing;currentFight=&f;assert(MayCrossCharredEarth(&tank));assert(MayCrossCharredEarth(&heal));f.phase=Phase::Ground;
+std::puts("PASS production radial seats, switch burning seat, both-fire soak without a third destination, all-role Charred Earth crossing, real displacement and landing reanchor, unsafe new terrain rejected; world APIs are doubles");}
 '''
 tick=extract(s,'bool Tick(PlayerbotAI* ai,bool& moving)')
 assert 'DriveBossToPoint(' not in tick and 'carryCenter' not in s
@@ -148,7 +149,7 @@ for name,body in {
  'negative_radial':code.replace('if (std::fabs(-(center.x-out.anchorX)', 'if (false && std::fabs(-(center.x-out.anchorX)'),
  'negative_no_endpoint_soak':code.replace('bool const soaking=applyEncounterPolicy', 'bool const soaking=false && applyEncounterPolicy'),
  'negative_no_soak':code.replace('soaking=burning(', 'soaking=false && burning('),
- 'negative_wrong_healer_target':code.replace('Air(f)?f.adds:f.main','f.boss'),
+ 'negative_crossing':code.replace('return Find(bot).boss!=nullptr;', 'return false;'),
 }.items():
  assert name=='production' or code!=body
  cpp=b/(name+'.cpp');cpp.write_text(body);binary=b/name

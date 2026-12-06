@@ -5,6 +5,7 @@ class Player;
 class Unit;
 class PlayerbotAI;
 class Creature;
+struct SpellEntry;
 namespace partypos { struct Slot; }
 namespace ai::nightbane
 {
@@ -22,6 +23,10 @@ namespace ai::nightbane
     bool SoaksCharredEarth(Player* bot);
     bool MayCrossCharredEarth(Player* bot);
     Creature* CollectorRecoveryBoss(Player* bot);
+    bool AllowsSpell(Player* bot, SpellEntry const* spell);
     bool IsTank(Player* bot, Unit* patient);
     bool RouteAllowed(Player* bot, Movement::PointsArray const& path);
+    Movement::PointsArray NavigationPoints(Player* bot);
+    bool OrderEscapePoints(Player* bot, Movement::PointsArray& points);
+    bool SnapDestination(Player* bot, G3D::Vector3 const& requested, G3D::Vector3& destination);
 }

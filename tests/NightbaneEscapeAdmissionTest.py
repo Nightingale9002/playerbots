@@ -76,12 +76,14 @@ check(RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
 tank.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
 // Before every landing, the future floor LOS and planned radial axis apply.
 covered=true;map.visible=true;boss.p={0,0,150};dps.motion.owner=MovementOwner::Ordinary;
-for (auto phase:{Phase::Intro,Phase::Landing}) {
+for (auto phase:{Phase::Intro}) {
  fight.phase=phase;dps.combat=false;
  check(RouteAllowed(&dps,safe));
  check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
  map.visible=false;check(!RouteAllowed(&dps,safe));map.visible=true;
 }
+fight.phase=Phase::Landing;map.visible=false;covered=false;
+check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));map.visible=true;covered=true;
 // Combat persists during native landing. A moving flight origin must not erase
 // safe floor slots; the same endpoint range still rejects a distant floor goal.
 boss.p={0,100,150};dps.combat=true;

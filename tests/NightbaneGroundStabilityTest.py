@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import frozen_fixture
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir',type=Path)
@@ -21,19 +22,21 @@ code=r'''
 #include <map>
 #include <mutex>
 #include <vector>
+#include <set>
 using uint32=unsigned;using uint64=unsigned long long;
 constexpr float M_PI_F=3.14159265359f,TerraceX=-11126,TerraceY=-1923.7f,LocalRadius=36;
 constexpr unsigned Skeleton=17261;
 namespace G3D {struct Vector3 {float x,y,z;Vector3(float x=0,float y=0,float z=91):x(x),y(y),z(z){}
 Vector3 operator-(Vector3 v)const{return {x-v.x,y-v.y,z-v.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Map {bool visible=true;bool IsInLineOfSight(float,float,float,float,float,float,bool){return visible;}} map;
-struct ObjectGuid {unsigned value;bool operator!=(ObjectGuid b)const{return value!=b.value;}};
+struct ObjectGuid {unsigned value;bool operator==(ObjectGuid b)const{return value==b.value;}bool operator!=(ObjectGuid b)const{return value!=b.value;}};
 struct Group {unsigned GetId(){return 1;}} group;
 struct Player;
 struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);};
 struct Player {unsigned guid;G3D::Vector3 pos;PlayerbotAI* ai;bool heal=false,combat=true;float orientation=0;Player* victim=nullptr;
+float GetCombinedCombatReach(Player*,bool){return 11;}
 unsigned GetGUIDLow(){return guid;}ObjectGuid GetObjectGuid(){return {guid};}Group* GetGroup(){return &group;}
-unsigned GetInstanceId(){return 15;}unsigned GetEntry(){return 17225;}
+unsigned GetMapId(){return 532;}unsigned GetInstanceId(){return 15;}unsigned GetEntry(){return 17225;}
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
 float GetOrientation(){return orientation;}float GetCollisionHeight(){return 2;}bool IsInCombat(){return combat;}
 Player* GetVictim(){return victim;}Player* GetChannelObject(){return nullptr;}Map* GetMap(){return &map;}
@@ -54,25 +57,27 @@ namespace partypos {
 enum{ROLE_TANK,ROLE_HEALER,ROLE_MELEE,ROLE_RANGED};struct Slot{unsigned guid=0,role=0;float x=0,y=0,z=91;};
 bool TerrainOK(Map*,float,float x,float y,float& z){z=91;float r=std::hypot(x-TerraceX,y-TerraceY);return r>=14.8f&&r<=51.1f;}
 bool SafeFromHazards(Player*,float x,float y){return hazardFree(x,y);}
-bool PathLooksWalkable(Map*,float,float,float,float,float,float){return true;}}
-bool MakeSlot(Player*,Fight const&,partypos::Slot&);
+bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=false){return true;}}
+bool MakeSlot(Player*,Fight const&,partypos::Slot&,std::set<std::pair<float,float>> const* = nullptr);
 using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
 bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,HealingSlots const* healingSlots=nullptr);
 '''
+code += frozen_fixture(source)
+code += '\nbool LandingSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\n'
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',
-               'bool StaticGroundPoint(', 'bool GroundGridSlot(', 'bool MakeSlot('):
+               'bool GroundGridSlot(', 'bool MakeSlot('):
     # Declarations precede these two production definitions.
     start=source.index('HealingSlots PlannedHealingSlots(') if marker=='bool Covered(' else \
         source.index('bool GroundGridSlot(') if marker=='bool MakeSlot(' else 0
     code+='\n'+extract(source[start:],marker)
 code+=r'''
 int main(){PlayerbotAI ranged,melee;melee.melee=true;
-G3D::Vector3 center{TerraceX+38,TerraceY,91};
+G3D::Vector3 center{TerraceX+38*std::cos(2.05f),TerraceY+38*std::sin(2.05f),91};
 Player boss{99,center,&ranged},tank{1,center,&melee},adds{2,center,&melee},h1{3,center,&ranged},h2{4,center,&ranged},dps{5,center,&ranged};
 h1.heal=h2.heal=true;boss.victim=&tank;
-layout.center=center;layout.seats[0]={center.x+5,center.y,91};layout.seats[1]={center.x-5,center.y,91};
-Fight f{&boss,&tank,&adds,Phase::Landing,center.x,center.y,1,{&tank,&adds,&h1,&h2,&dps},{1,2,3,4,5}};
+layout.center=center;layout.head=2.05f;layout.seats[0]={center.x+5*std::cos(2.05f),center.y+5*std::sin(2.05f),91};layout.seats[1]={center.x-5*std::cos(2.05f),center.y-5*std::sin(2.05f),91};
+Fight f{&boss,&tank,&adds,Phase::Ground,center.x,center.y,1,{&tank,&adds,&h1,&h2,&dps},{1,2,3,4,5}};
 unsigned checks=0;auto check=[&](bool b){++checks;if(!b)std::fprintf(stderr,"check %u failed\n",checks);assert(b);};
 auto same=[](partypos::Slot a,partypos::Slot b){return std::hypot(a.x-b.x,a.y-b.y)<0.01f;};
 partypos::Slot hs1,hs2,ds,slot;
@@ -90,7 +95,7 @@ for (unsigned i=0;i<16;++i) {
  check(MakeSlot(&dps,f,slot)&&same(slot,ds));
 }
 // Future floor plans survive airborne origins and the touch-down phase change.
-for (auto phase:{Phase::Intro,Phase::Landing,Phase::Ground}) {
+for (auto phase:{Phase::Intro,Phase::Ground}) {
  f.phase=phase;boss.pos=phase==Phase::Ground?center:G3D::Vector3(center.x,center.y+100,150);
  check(MakeSlot(&h1,f,slot)&&same(slot,hs1));check(MakeSlot(&dps,f,slot)&&same(slot,ds));
 }

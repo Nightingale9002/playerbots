@@ -410,6 +410,9 @@ namespace ai
         {
             if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
                 return false;
+            if (partypos::MechanicOwnsPosition(bot) || ai::spread::OwnsPosition(bot)
+                || partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)
+                || ai::nightbane::MainTank(bot)) return false;
             auto const hazards = botmove::RouteHazards(bot);
             auto admit = [&](Movement::PointsArray const& path)
             {

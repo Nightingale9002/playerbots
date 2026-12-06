@@ -70,6 +70,7 @@ namespace partypos {
 }
 namespace ai::nightbane {bool MayCrossCharredEarth(Player*){return false;}}
 namespace ai::botmove {
+ bool OutsideHazards(Player* bot,std::vector<hazard::Hazard> const& zones,G3D::Vector3 const& p){for(auto const& h:zones)if(hazard::HazardBlocks(bot,h,p.x,p.y,p.z))return false;return true;}
  bool RouteHazardBlocks(Player* bot,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(bot,h,x,y,z);}
  @HAZARD@
 }
@@ -119,10 +120,10 @@ int main(){
  env::path={{0,0,0},{.5f,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
  // Unsafe origins may bend toward the center before leaving.
  env::path={{0,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
- // Continuous damage rejects re-entry, traversal and another fire on escape.
- env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ // Unsafe origins admit re-entry and other fire; safe origins still reject traversal.
+ env::path={{0,0,0},{4,0,0},{-1,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
  bot.at={-6,0,0};env::path={{-6,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
- bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(!ai::spread::CarryRoute(&bot,goal,path,cost));
+ bot.at={0,0,0};Circle(bot,2,0,.5f);env::path={{0,0,0},{4,0,0}};Check(ai::spread::CarryRoute(&bot,goal,path,cost));
  // A projected start cannot hide fire between the bot and that prefix.
  bot.ai.ctx.value.hazards.clear();Circle(bot,2,0,.5f);env::path={{3,0,0},{4,0,0}};
  Check(!ai::spread::CarryRoute(&bot,goal,path,cost));

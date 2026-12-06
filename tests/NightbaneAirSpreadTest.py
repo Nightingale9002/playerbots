@@ -17,57 +17,74 @@ code=r'''
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include <set>
+#include <map>
+#include <mutex>
+using uint32=unsigned;using uint64=unsigned long long;
+struct ObjectGuid {unsigned value=0;bool operator!=(ObjectGuid b)const{return value!=b.value;}};
+struct Group {unsigned GetId(){return 1;}};
+struct Native {unsigned wave=1;unsigned GetScriptData(){return wave<<8;}};
+using RejectedPoints=std::set<std::pair<float,float>>;
 constexpr unsigned Boss=17225,Skeleton=17261,CURRENT_CHANNELED_SPELL=1,SPELL_AURA_MOD_DECREASE_SPEED=2;
 constexpr float M_PI_F=3.14159265359f;
 namespace G3D {struct Vector3 {float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}};}
 struct Map{};
 struct Player;
 struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);static bool IsTank(Player*);};
-struct Player {unsigned guid=0,entry=0;G3D::Vector3 pos;bool heal=false;PlayerbotAI ai;Map map;Player* channel=nullptr;Player* victim=nullptr;bool channelSpell=false,rain=false;int slow=0;
-unsigned GetGUIDLow(){return guid;}unsigned GetEntry(){return entry;}unsigned GetMapId(){return 532;}
+struct Player {unsigned guid=0,entry=0;G3D::Vector3 pos;bool heal=false;PlayerbotAI ai;Map map;Player* channel=nullptr;Player* victim=nullptr;bool alive=true;bool IsAlive(){return alive;}bool channelSpell=false,rain=false;int slow=0;
+Native native;Native* AI(){return &native;}ObjectGuid GetObjectGuid(){return {guid};}unsigned GetInstanceId(){return 15;}Group* GetGroup(){static Group g;return &g;}unsigned GetGUIDLow(){return guid;}unsigned GetEntry(){return entry;}unsigned GetMapId(){return 532;}
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
 PlayerbotAI* GetPlayerbotAI(){return &ai;}Map* GetMap(){return &map;}Player* GetVictim(){return victim;}
 Player* GetChannelObject(){return channel;}void* GetCurrentSpell(unsigned){return channelSpell?this:nullptr;}
 bool HasAura(unsigned){return rain;}
+bool CanReachWithMeleeAttack(Player* p){return std::hypot(pos.x-p->pos.x,pos.y-p->pos.y)<11;}
 int GetMaxNegativeAuraModifier(unsigned){return slow;}};
 using Unit=Player;
 bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
 bool PlayerbotAI::IsTank(Player* p){return p->guid<=2;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
-struct Fight {Player* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Phase phase=Phase::Air;float groundX=0,groundY=0;std::vector<unsigned> roster;} fight;
+struct Fight {Player* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Phase phase=Phase::Air;float groundX=0,groundY=0;std::vector<unsigned> roster;uint64 generation=1;} fight;
 bool addsPresent=true,slotAllowed=true,talent=true,nightActive=true;
 bool AddsPresent(Player*){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 Fight Find(Player*){return fight;}
+std::vector<Unit*> wave;namespace partypos {std::vector<Unit*> ScanHostiles(Player*,float){return wave;}}
 struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 namespace partypos {enum{ROLE_TANK,ROLE_HEALER,ROLE_MELEE,ROLE_RANGED};struct Slot{unsigned guid=0,role=0;float x=0,y=0,z=0;};
 bool SafeFromHazards(Player*,float,float){return true;}
 bool TerrainOK(Map*,float,float,float,float&){return true;}
-bool PathLooksWalkable(Map*,float,float,float,float,float,float){return true;}}
+bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=false){return true;}}
 float SeatRadius(Player*,Fight const&){return 25;}float SeatBearing(Player*,Fight const&,float){return 0;}
 bool PointAllowed(Player*,Fight const&,G3D::Vector3 const&){return true;}
-bool GroundGridSlot(Player* p,Fight const&,GroundLayout const&,partypos::Slot& s){s.guid=p->guid;s.x=25;s.y=0;s.z=91;return slotAllowed;}
+bool GroundGridSlot(Player* p,Fight const&,GroundLayout const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=25;s.y=0;s.z=91;return slotAllowed;}
 namespace nightbane {bool Airborne(Player*){return nightActive && Air(fight);}bool Handles(Player*,Player* u){return nightActive && u->entry==Skeleton;}}
 struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
 double TP(BotMem* m,char const*,double){return m->role;}
 bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
-for marker in ('bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
+code+='\nbool LandingSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
+for marker in ('bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
     # Skip the MakeSlot forward declaration when extracting its body.
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)
-    code+='\n'+extract(night[start:],marker)
+    body=extract(night[start:],marker)
+    if marker=='bool MakeSlot(':body=body.replace('RejectedPoints const* rejected)', 'RejectedPoints const* rejected=nullptr)')
+    code+='\n'+body
 code+='\n'+extract(fsm,'bool FrostNeedsAoeSlow(')
 code+=r'''
 int main(){Player boss,tank,collector,dps,healer,melee,add;boss.entry=Boss;add.entry=Skeleton;
 tank.guid=1;collector.guid=2;dps.guid=3;healer.guid=4;healer.heal=true;melee.guid=5;melee.ai.melee=true;
 fight={&boss,&tank,&collector,Phase::Air,0,0,{1,2,3,4,5}};
 unsigned checks=0;auto check=[&](bool b){++checks;assert(b);};partypos::Slot slot;
+wave={&add};add.victim=&collector;
 addsPresent=false;check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
-addsPresent=true;boss.channel=&healer;check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
+addsPresent=true;boss.channel=&healer;check(!AllowsTarget(&dps,&add));check(!AllowsTarget(&melee,&add));check(!FreeToCollect(&melee,fight));check(AllowsTarget(&collector,&add));check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 boss.channel=nullptr;boss.channelSpell=true;check(!SpreadAfterBones(&dps,fight));
 boss.channelSpell=false;boss.rain=true;check(!SpreadAfterBones(&dps,fight));boss.rain=false;
+Player leak;leak.entry=Skeleton;leak.victim=&healer;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(!SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
 check(SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(slot.x==25);
 check(!AllowsTarget(&dps,&add));dps.pos.x=25;check(AllowsTarget(&dps,&add));
+add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
+++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!AllowsTarget(&dps,&add));add.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
 slotAllowed=false;check(!AllowsTarget(&dps,&add));slotAllowed=true;
 check(!SpreadAfterBones(&collector,fight));check(!SpreadAfterBones(&tank,fight));check(!SpreadAfterBones(&healer,fight));
 check(FreeToCollect(&melee,fight));check(AllowsTarget(&melee,&add));check(AllowsTarget(&collector,&add));

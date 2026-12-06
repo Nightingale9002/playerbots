@@ -1,10 +1,15 @@
 #include "playerbot/playerbot.h"
 #include "UnstuckAction.h"
+#include "playerbot/EncounterSpread.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 
 bool UnstuckAction::Execute(Event& event)
 {
     std::string source = event.getSource();
     Player* bot = ai->GetBot();
+    if (partypos::MechanicOwnsPosition(bot) || ai::spread::OwnsPosition(bot)
+        || partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)
+        || ai::nightbane::MainTank(bot)) return false;
     Player* master = ai->GetMaster();
 
     // Default action if no specific source is matched

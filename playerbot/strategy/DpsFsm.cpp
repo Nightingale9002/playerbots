@@ -4659,10 +4659,12 @@ namespace
 
     static bool UseBossManaPotion(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
+        bool const collectorRecovery = nightbane::CollectorRecoveryBoss(bot) != nullptr;
         if (!(PlayerbotAI::IsHeal(bot) || bot->getClass() == CLASS_HUNTER
             || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection))
             || !bot->GetMaxPower(POWER_MANA)
-            || bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA) <= 3000
+            || (collectorRecovery ? bot->GetPower(POWER_MANA) * 100u >= bot->GetMaxPower(POWER_MANA) * 70u
+                : bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA) <= 3000)
             || bot->IsNonMeleeSpellCasted(false, false, true)
             || ai->SkillIssuedThisTick() || m->castThisTick) return false;
         auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
@@ -4675,7 +4677,7 @@ namespace
         if (!bossFight) return false;
         Snapshot s;
         BuildSnapshot(ai, m, s);
-        return UseManaPotion(m, s, -1.0, 3000);
+        return UseManaPotion(m, s, collectorRecovery ? 70.0 : -1.0, 3000);
     }
 
     // [2026-10-31 站长口径] **没有蓝的职业（战士/盗贼）用加速药水当爆发消耗品**：
@@ -18055,7 +18057,7 @@ namespace ai
     // Assigned collectors keep mana for the next wave through the same public
     // potion, Wisdom seal/judgement and white-swing recovery used at Jan'alai.
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent)
+        Creature* boss, char const* intent, double manaGoal = -1.0)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -18066,7 +18068,7 @@ namespace ai
         Snapshot s;
         BuildSnapshot(ai, m, s, boss);
         if (!TankFocusTarget(ai, m, s, boss) || s.casting || ai->SkillIssuedThisTick()) return true;
-        if (UseManaPotion(m, s)) return true;
+        if (UseManaPotion(m, s, manaGoal)) return true;
         if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
         if (!PalProtJudgementUp(boss, true) && PalBuffUp(ai, bot, m, "seal of wisdom"))
             (void)TryCast(ai, m, s, "judgement", boss);
@@ -18084,7 +18086,7 @@ namespace ai
     static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         Creature* boss = nightbane::CollectorRecoveryBoss(bot);
-        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery");
+        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0);
     }
 
 #ifdef MANGOSBOT_TWO

@@ -12,6 +12,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
@@ -191,6 +192,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
         if (!bot->IsFriend(target) && pullback::HoldDps(bot, caster)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
@@ -302,7 +304,7 @@ namespace ai { namespace targetadmission {
         }
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.
-        if (damage && !kaelthas::AllowsTarget(bot, target)) return false;
+        if (damage && (!kaelthas::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot, target))) return false;
         // Early phoenixes may take collateral while DPS keeps its boss target.
         if (direct && damage && !kaelthas::MayFocusPhoenix(bot, target)) return false;
         if (nalorakk::DeferPickup(bot, target))
