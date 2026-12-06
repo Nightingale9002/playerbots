@@ -50,7 +50,9 @@ bool TerrainOK(Map*,float,float x,float y,float& z){++terrainCalls;z=91;return f
 bool SafeFromHazards(Player*,float x,float y){return hazardFree(x,y);}
 bool PathLooksWalkable(Map*,float,float,float,float x,float y,float){++navCalls;return navAllowed(x,y);}
 }
-bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nullptr){
+using HealingSlots=std::vector<int>;
+HealingSlots PlannedHealingSlots(Fight const&){return {};}
+bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nullptr,bool=false,HealingSlots const* = nullptr){
 // Static failures must never reach the live candidate admission pass.
 ++admissionCalls;assert(floorAllowed(p.x,p.y)&&navAllowed(p.x,p.y));
 if(failure)*failure="test-admission";

@@ -33,8 +33,9 @@ enum class Phase{Ground,Air,Intro,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;float groundX=0,groundY=0;} fight;
 struct GroundLayout {G3D::Vector3 center{0,0,91};float head=0;unsigned side=0;};
 bool covered=true,layout=true;
+using HealingSlots=std::vector<int>;
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return layout;}
-bool Covered(Player*,Fight const&,G3D::Vector3 const&){return covered;}
+bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool,HealingSlots const*){return covered;}
 Fight Find(Player*){return fight;}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 '''
@@ -52,6 +53,15 @@ covered=false;check(RouteAllowed(&dps,safe));
 dps.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&dps,safe));
 map.visible=true;check(!RouteAllowed(&dps,safe));
 covered=true;check(RouteAllowed(&dps,safe));
+// Live heading or a temporary victim change never selects another terrain side.
+for (float heading:{0.0f,M_PI_F/2,M_PI_F,1.5f*M_PI_F}) {
+ boss.orientation=heading;
+ for (auto victim:{&tank,&dps,static_cast<Player*>(nullptr)}) {
+  boss.victim=victim;check(RouteAllowed(&dps,safe));
+  check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+ }
+}
+boss.orientation=0;boss.victim=&tank;
 dps.motion.owner=MovementOwner::Escape;
 check(!RouteAllowed(&dps,{{0,0,91},{0,37,91}}));
 check(!RouteAllowed(&dps,{{0,0,91},{0,25,95}}));

@@ -210,7 +210,9 @@ namespace ai::nightbane
             out=layout;return true;
         }
         bool MakeSlot(Player* bot,Fight const& f,partypos::Slot& out);
-        bool Covered(Player* bot,Fight const& f,G3D::Vector3 const& point);
+        using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
+        bool Covered(Player* bot,Fight const& f,G3D::Vector3 const& point,bool planning=false,
+            HealingSlots const* healingSlots=nullptr);
         void Trace(Player* bot,Fight const& f)
         {
             if (bot!=f.main || !std::getenv("BOT_KARA_AUDIT")) return;
@@ -270,7 +272,18 @@ namespace ai::nightbane
             return dx*dx+dy*dy+dz*dz<=38.0f*38.0f
                 && from->IsWithinLOS(to.x,to.y,to.z+moving->GetCollisionHeight(),true);
         }
-        bool Covered(Player* bot, Fight const& f, G3D::Vector3 const& point)
+        HealingSlots PlannedHealingSlots(Fight const& f)
+        {
+            HealingSlots slots;
+            for (Player* p:f.members) if (PlayerbotAI::IsHeal(p))
+            {
+                partypos::Slot slot;
+                if (MakeSlot(p,f,slot)) slots.emplace_back(p,slot);
+            }
+            return slots;
+        }
+        bool Covered(Player* bot, Fight const& f, G3D::Vector3 const& point, bool planning,
+            HealingSlots const* healingSlots)
         {
             if (PlayerbotAI::IsHeal(bot))
             {
@@ -284,15 +297,30 @@ namespace ai::nightbane
                     if ((point-seat).squaredLength()>38.0f*38.0f
                         || !bot->GetMap()->IsInLineOfSight(seat.x,seat.y,seat.z+f.main->GetCollisionHeight(),
                             point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
-                // During recovery the tank may still be between the two seats.
-                // Replan healers against that live position as well; this never
-                // constrains the tank's own return route.
-                return Los(f.main,point,bot);
+                // Plan against both destinations, not the moving tank. The
+                // trace still reports actual coverage during the return.
+                return planning || Los(f.main,point,bot);
             }
-            for (Player* p:f.members) if (PlayerbotAI::IsHeal(p) && Los(p,point,bot)) return true;
+            if (!planning)
+            {
+                for (Player* p:f.members) if (PlayerbotAI::IsHeal(p) && Los(p,point,bot)) return true;
+                return false;
+            }
+            // One-way planning: tank seats -> healer slots -> DPS slots.
+            // Moving healers cannot pull prepared DPS across the terrace.
+            auto const planned=healingSlots?HealingSlots{}:PlannedHealingSlots(f);
+            for (auto const& healing:healingSlots?*healingSlots:planned)
+            {
+                Player* p=healing.first;
+                auto const& slot=healing.second;
+                if ((point-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength()<=38.0f*38.0f
+                    && bot->GetMap()->IsInLineOfSight(slot.x,slot.y,slot.z+p->GetCollisionHeight(),
+                        point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return true;
+            }
             return false;
         }
-        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr,bool escaping=false)
+        bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr,bool escaping=false,
+            HealingSlots const* healingSlots=nullptr)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
             // One-way dependency: terrain/hazards constrain the main tank;
@@ -321,18 +349,18 @@ namespace ai::nightbane
             if (bot==f.main || bot==f.adds) return true;
             if ((!preparing && !GroundPlan(bot,f,layout)) || std::fabs(point.z-layout.center.z)>3.0f
                 || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
-            if (!escaping && !Covered(bot,f,point)) return reject("coverage");
+            if (!escaping && !Covered(bot,f,point,f.phase==Phase::Ground || preparing,healingSlots)) return reject("coverage");
             if (!escaping && Air(f) && !PlayerbotAI::IsHeal(bot))
                 if (Unit* target=bot->GetVictim(); target && target->GetEntry()==Skeleton
                     && !bot->GetMap()->IsInLineOfSight(target->GetPositionX(),target->GetPositionY(),
                         target->GetPositionZ()+target->GetCollisionHeight(),
                         point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("add-los");
-            if (!preparing && !bot->IsInCombat()) return true;
-            if (!preparing && (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main)) return true;
+            if (!preparing && f.phase!=Phase::Ground) return true;
             // Side sectors leave a margin around both the 82-degree breath
-            // cone and rear sweep. Before aggro use the terrain-selected tank
-            // axis; after aggro use the live dragon's facing.
-            float const head=preparing?layout.head+float(layout.side)*M_PI_F:f.boss->GetOrientation();
+            // cone and rear sweep. The terrain-selected radial axis applies
+            // before and after landing, regardless of live facing or victim.
+            // EvadeFront handles actual frontal danger without changing slots.
+            float const head=layout.head+float(layout.side)*M_PI_F;
             float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
             return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
         }
@@ -426,8 +454,7 @@ namespace ai::nightbane
                     {if (rejected==1) ++terrain;else ++navigation;continue;}
                     // The old flank is a preference, never a search boundary.
                     float const score=4.0f*std::fabs(distance-radius)
-                        +0.05f*std::hypot(p.x-preferredX,p.y-preferredY)
-                        +0.02f*std::hypot(p.x-bot->GetPositionX(),p.y-bot->GetPositionY());
+                        +0.05f*std::hypot(p.x-preferredX,p.y-preferredY);
                     candidates.push_back({p,score});
                 }
             }
@@ -435,12 +462,15 @@ namespace ai::nightbane
                 [](Candidate const& a,Candidate const& b){return a.score<b.score;});
             unsigned hazard=0,admission=0;
             std::map<std::string,unsigned> rejected;
+            // Resolve each healer once per search, never once per polar point.
+            auto const healingSlots=!PlayerbotAI::IsHeal(bot) && (preparing || f.phase==Phase::Ground)
+                ?PlannedHealingSlots(f):HealingSlots{};
             for (auto candidate:candidates)
             {
                 auto& p=candidate.point;
                 if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
                 char const* cause="";
-                if (!PointAllowed(bot,f,p,&cause)) {++admission;++rejected[cause];continue;}
+                if (!PointAllowed(bot,f,p,&cause,false,&healingSlots)) {++admission;++rejected[cause];continue;}
                 out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                     melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                 out.x=p.x;out.y=p.y;out.z=p.z;return true;
