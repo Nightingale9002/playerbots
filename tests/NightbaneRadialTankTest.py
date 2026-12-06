@@ -78,7 +78,15 @@ boss.pos={TerraceX+38,TerraceY,91};map.usable=false;assert(!GroundPlan(&tank,f,s
 map.usable=true;assert(GroundPlan(&heal,f,stable));assert(error(stable.center,boss.pos)<.01f);
 // Airborne coordinates keep the last admitted ground section; landing refreshes.
 f.phase=Phase::Air;boss.pos={TerraceX,TerraceY-38,150};assert(GroundPlan(&tank,f,recovered));assert(error(stable.center,recovered.center)<.01f);
-f.phase=Phase::Ground;boss.pos.z=91;assert(GroundPlan(&tank,f,recovered));assert(error(recovered.center,boss.pos)<.01f);
+// Each native landing must abandon the old carried section before touch-down.
+for (unsigned wave=0;wave<3;++wave) {
+ f.phase=Phase::Landing;assert(GroundPlan(&tank,f,recovered));
+ assert(std::fabs(recovered.anchorX-f.groundX)<.01f && std::fabs(recovered.anchorY-f.groundY)<.01f);
+ boss.pos={TerraceX+38,TerraceY+float(wave)*2,91};f.phase=Phase::Ground;
+ assert(GroundPlan(&tank,f,stable));assert(error(stable.center,recovered.center)>18);
+ f.phase=Phase::Air;assert(GroundPlan(&tank,f,recovered));assert(error(stable.center,recovered.center)<.01f);
+}
+f.phase=Phase::Ground;boss.pos={TerraceX,TerraceY-38,91};assert(GroundPlan(&tank,f,recovered));assert(error(recovered.center,boss.pos)<.01f);
 
 // Normal tank seats remain collinear with the CURRENT ground anchor and circle.
 auto radial=[&](GroundLayout const& p){

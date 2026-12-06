@@ -36,8 +36,8 @@ struct Player {unsigned guid;G3D::Vector3 pos;PlayerbotAI* ai;bool heal=false;Ma
 unsigned GetGUIDLow()const{return guid;}float GetPositionX()const{return pos.x;}float GetPositionY()const{return pos.y;}float GetPositionZ()const{return pos.z;}
 PlayerbotAI* GetPlayerbotAI()const{return ai;}Map* GetMap(){return &map;}};
 bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
-enum class Phase{Intro,Ground,Air};
-struct Fight {Player* boss;Player* main;Phase phase=Phase::Ground;std::vector<unsigned> roster;uint64 generation=1;};
+enum class Phase{Intro,Ground,Air,Landing};
+struct Fight {Player* boss;Player* main;Phase phase=Phase::Ground;std::vector<unsigned> roster;uint64 generation=1;float groundX=-11142.7f,groundY=-1891.19f;};
 struct GroundLayout {G3D::Vector3 center;float head=M_PI_F/2;};
 namespace WorldTimer {uint32 getMSTime(){return 20000;}uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}}
 struct Log {void outError(char const*,...) {}}sLog;
@@ -54,8 +54,9 @@ bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nul
 // Static failures must never reach the live candidate admission pass.
 ++admissionCalls;assert(floorAllowed(p.x,p.y)&&navAllowed(p.x,p.y));
 if(failure)*failure="test-admission";
-float dx=p.x-f.boss->pos.x,dy=p.y-f.boss->pos.y,d=std::hypot(dx,dy);
-return visible(p.x,p.y) && (f.phase==Phase::Intro || (d<=36 && d>1 && std::fabs(dy/d)<.5f));}
+bool preparing=f.phase==Phase::Intro || f.phase==Phase::Landing;
+float dx=p.x-(preparing?f.groundX:f.boss->pos.x),dy=p.y-(preparing?f.groundY:f.boss->pos.y),d=std::hypot(dx,dy);
+return visible(p.x,p.y) && d<=36 && d>1 && std::fabs(dy/d)<.5f;}
 '''
 code=code.replace('Map* GetMap(){return &map;}', 'Map* GetMap(){return &map;}unsigned GetInstanceId()const{return 15;}Group group;Group* GetGroup(){return &group;}ObjectGuid GetObjectGuid()const{return {guid};}')
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool StaticGroundPoint(', 'bool GroundGridSlot('):
@@ -94,7 +95,9 @@ layout.center.x+=1;assert(GroundGridSlot(&dps,f,layout,slot));assert(navCalls>na
 visible=[](float,float){return true;};assert(GroundGridSlot(&heal,f,layout,slot));assert(distance(slot,boss)<=36);
 dps.ai=&melee;assert(GroundGridSlot(&dps,f,layout,slot));assert(distance(slot,boss)>=3 && distance(slot,boss)<=11);
 // Intro flight coordinates must not displace the preparation grid from the floor.
-dps.ai=&ranged;f.phase=Phase::Intro;boss.pos={0,0,150};assert(GroundGridSlot(&dps,f,layout,slot));assert(std::hypot(slot.x-layout.center.x,slot.y-layout.center.y)>=23 && std::hypot(slot.x-layout.center.x,slot.y-layout.center.y)<=27);
+dps.ai=&ranged;f.phase=Phase::Intro;f.groundX=layout.center.x;f.groundY=layout.center.y;boss.pos={0,0,150};assert(GroundGridSlot(&dps,f,layout,slot));assert(std::hypot(slot.x-layout.center.x,slot.y-layout.center.y)>=23 && std::hypot(slot.x-layout.center.x,slot.y-layout.center.y)<=27);
+auto intro=slot;f.phase=Phase::Landing;assert(GroundGridSlot(&dps,f,layout,slot));assert(slot.x==intro.x && slot.y==intro.y);
+f.phase=Phase::Ground;boss.pos=layout.center;assert(GroundGridSlot(&dps,f,layout,slot));assert(slot.x==intro.x && slot.y==intro.y);
 floorAllowed=[](float,float){return false;};++f.generation;navCalls=admissionCalls=0;
 assert(!GroundGridSlot(&dps,f,layout,slot));assert(navCalls==0&&admissionCalls==0);
 floorAllowed=[](float,float){return true;};navAllowed=[](float,float){return false;};++f.generation;

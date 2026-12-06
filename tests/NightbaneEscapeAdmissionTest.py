@@ -16,34 +16,34 @@ code=r'''
 #include <cmath>
 #include <cstdio>
 #include <vector>
-constexpr float LocalRadius=36;
+constexpr float LocalRadius=36,M_PI_F=3.14159265359f;
 constexpr unsigned Skeleton=17261;
 namespace G3D {struct Vector3 {float x,y,z;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 enum class MovementOwner{Ordinary,Escape};
 struct Motion {MovementOwner owner=MovementOwner::Ordinary;MovementOwner RequestedBotMovementOwner(){return owner;}};
 struct Map {bool visible=true;bool IsInLineOfSight(float,float,float,float,float,float,bool){return visible;}};
-struct Player {Map* map;Motion motion;G3D::Vector3 p{0,0,91};Player* victim=nullptr;float orientation=0;
-bool IsInCombat(){return true;}Map* GetMap(){return map;}Motion* GetMotionMaster(){return &motion;}
+struct Player {Map* map;Motion motion;G3D::Vector3 p{0,0,91};Player* victim=nullptr;float orientation=0;bool combat=true;
+bool IsInCombat(){return combat;}Map* GetMap(){return map;}Motion* GetMotionMaster(){return &motion;}
 float GetPositionX(){return p.x;}float GetPositionY(){return p.y;}float GetPositionZ(){return p.z;}
 float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}};
 struct PlayerbotAI {static bool IsHeal(Player*){return false;}};
 using Unit=Player;
-enum class Phase{Ground,Air,Intro};
-struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;} fight;
-struct GroundLayout {G3D::Vector3 center{0,0,91};};
+enum class Phase{Ground,Air,Intro,Landing};
+struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;float groundX=0,groundY=0;} fight;
+struct GroundLayout {G3D::Vector3 center{0,0,91};float head=0;unsigned side=0;};
 bool covered=true,layout=true;
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return layout;}
 bool Covered(Player*,Fight const&,G3D::Vector3 const&){return covered;}
 Fight Find(Player*){return fight;}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 '''
-code=code.replace('bool IsInCombat(){return true;}', 'unsigned GetEntry(){return 17225;}bool IsInCombat(){return true;}')
+code=code.replace('bool IsInCombat(){return combat;}', 'unsigned GetEntry(){return 17225;}bool IsInCombat(){return combat;}')
 code+='\n'+extract(source,'bool PointAllowed(')+'\n'+extract(source,'bool RouteAllowed(')
 code+=r'''
 int main(){Map map;Player boss{&map},tank{&map},adds{&map},dps{&map};
 fight={&boss,&tank,&adds};boss.victim=&tank;
-unsigned checks=0;auto check=[&](bool ok){++checks;assert(ok);};
+unsigned checks=0;auto check=[&](bool ok){++checks;if(!ok)std::fprintf(stderr,"failed check %u\n",checks);assert(ok);};
 Movement::PointsArray safe{{0,0,91},{0,25,91}};
 check(RouteAllowed(&dps,safe));
 map.visible=false;check(!RouteAllowed(&dps,safe));
@@ -64,6 +64,16 @@ check(RouteAllowed(&dps,{{0,0,91},{0,50,91},{0,25,91}}));
 tank.motion.owner=MovementOwner::Escape;covered=false;map.visible=false;
 check(RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
 tank.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
+// Before every landing, the future floor LOS and planned radial axis apply.
+covered=true;map.visible=true;boss.p={0,0,150};dps.motion.owner=MovementOwner::Ordinary;
+for (auto phase:{Phase::Intro,Phase::Landing}) {
+ fight.phase=phase;dps.combat=false;
+ check(RouteAllowed(&dps,safe));
+ check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+ map.visible=false;check(!RouteAllowed(&dps,safe));map.visible=true;
+}
+boss.p={0,0,91};boss.combat=false;fight.phase=Phase::Ground;
+check(RouteAllowed(&dps,safe));check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
 std::printf("PASS %u production escape/ordinary admission checks; World and LOS are doubles\n",checks);}
 '''
 cpp=out/'escape.cpp';cpp.write_text(code)

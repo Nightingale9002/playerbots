@@ -123,7 +123,7 @@ namespace ai::nightbane
                 float const angle=radial+float(side)*M_PI_F;
                 auto& point=seats[side];
                 point={center.x+5.0f*std::cos(angle),center.y+5.0f*std::sin(angle),center.z};
-                if (f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
+                if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
                     point.y-f.boss->GetPositionY())>LocalRadius) return false;
                 if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
                     || !map->IsInLineOfSight(center.x,center.y,center.z+1.5f,point.x,point.y,point.z+1.5f,false)
@@ -152,6 +152,15 @@ namespace ai::nightbane
                 layout.baseX=f.groundX;layout.baseY=f.groundY;
                 layout.anchorX=f.groundX;layout.anchorY=f.groundY;
                 reason="initial";
+            }
+            // Every native landing returns to its path endpoint, even when a
+            // previous fear/fire carry moved the last ground section elsewhere.
+            // Reanchor before touch-down so all roles can already occupy it.
+            if ((f.phase==Phase::Intro || f.phase==Phase::Landing)
+                && (layout.anchorX!=f.groundX || layout.anchorY!=f.groundY))
+            {
+                layout.anchorX=f.groundX;layout.anchorY=f.groundY;
+                layout.valid=false;reason="pre-landing";
             }
             if (f.phase==Phase::Ground && std::hypot(f.boss->GetPositionX()-layout.anchorX,
                 f.boss->GetPositionY()-layout.anchorY)>1.0f)
@@ -290,18 +299,25 @@ namespace ai::nightbane
             // the tank constrains everyone else. Teammates and the current
             // head must never veto the tank's recovery or carry route.
             float const dx=point.x-f.boss->GetPositionX(),dy=point.y-f.boss->GetPositionY();
+            bool const preparing=f.phase==Phase::Intro || f.phase==Phase::Landing
+                || (f.phase==Phase::Ground && !f.boss->IsInCombat());
+            GroundLayout layout;
+            if (preparing && !GroundPlan(bot,f,layout)) return reject("layout");
+            float const bx=preparing?f.groundX:f.boss->GetPositionX();
+            float const by=preparing?f.groundY:f.boss->GetPositionY();
+            float const bz=preparing?layout.center.z:f.boss->GetPositionZ();
             // Native far-target checks are planar; flying height must not make
             // the entire terrace invalid. Recovery may leave an unsafe origin.
             if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return reject("range");
             // Ordinary destinations need boss LOS across the concave terrace.
             // Emergency fire escape may temporarily lose LOS and coverage.
-            // Do not use the flying intro as a floor target.
-            if (!escaping && f.phase==Phase::Ground && !bot->GetMap()->IsInLineOfSight(
-                f.boss->GetPositionX(),f.boss->GetPositionY(),f.boss->GetPositionZ()+f.boss->GetCollisionHeight(),
+            // Check the future ground origin before every landing. Flying LOS
+            // cannot prove the same destination remains valid on touch-down.
+            if (!escaping && (f.phase==Phase::Ground || preparing) && !bot->GetMap()->IsInLineOfSight(
+                bx,by,bz+f.boss->GetCollisionHeight(),
                 point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
             if (bot==f.main || bot==f.adds) return true;
-            GroundLayout layout;
-            if (!GroundPlan(bot,f,layout) || std::fabs(point.z-layout.center.z)>3.0f
+            if ((!preparing && !GroundPlan(bot,f,layout)) || std::fabs(point.z-layout.center.z)>3.0f
                 || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
             if (!escaping && !Covered(bot,f,point)) return reject("coverage");
             if (!escaping && Air(f) && !PlayerbotAI::IsHeal(bot))
@@ -309,13 +325,14 @@ namespace ai::nightbane
                     && !bot->GetMap()->IsInLineOfSight(target->GetPositionX(),target->GetPositionY(),
                         target->GetPositionZ()+target->GetCollisionHeight(),
                         point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("add-los");
-            if (!bot->IsInCombat()) return true;
-            if (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main) return true;
+            if (!preparing && !bot->IsInCombat()) return true;
+            if (!preparing && (f.phase!=Phase::Ground || f.boss->GetVictim()!=f.main)) return true;
             // Side sectors leave a margin around both the 82-degree breath
-            // cone and the rear sweep; the live facing, not a player's facing.
-            float const d=std::hypot(dx,dy);
-            return (d>1.0f && std::fabs((dx*std::cos(f.boss->GetOrientation())
-                +dy*std::sin(f.boss->GetOrientation()))/d)<0.5f) || reject("heading");
+            // cone and rear sweep. Before aggro use the terrain-selected tank
+            // axis; after aggro use the live dragon's facing.
+            float const head=preparing?layout.head+float(layout.side)*M_PI_F:f.boss->GetOrientation();
+            float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
+            return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
         }
         bool EvadeFront(Player* bot,Fight const& f,bool& moving)
         {
@@ -372,8 +389,9 @@ namespace ai::nightbane
         {
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                 && !PlayerbotAI::IsHeal(bot);
-            float const bx=f.phase==Phase::Ground?f.boss->GetPositionX():layout.center.x;
-            float const by=f.phase==Phase::Ground?f.boss->GetPositionY():layout.center.y;
+            bool const preparing=f.phase==Phase::Intro || f.phase==Phase::Landing;
+            float const bx=preparing?f.groundX:f.phase==Phase::Ground?f.boss->GetPositionX():layout.center.x;
+            float const by=preparing?f.groundY:f.phase==Phase::Ground?f.boss->GetPositionY():layout.center.y;
             float const radius=SeatRadius(bot,f),bearing=SeatBearing(bot,f,layout.head);
             float const preferredX=layout.center.x+radius*std::cos(bearing);
             float const preferredY=layout.center.y+radius*std::sin(bearing);
