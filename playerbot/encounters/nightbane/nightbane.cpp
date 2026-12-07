@@ -1030,6 +1030,7 @@ namespace ai::nightbane
         struct SeatRetry
         {
             ObjectGuid boss;uint64 generation=0;uint32 wave=0;float anchorX=0,anchorY=0;
+            Phase phase=Phase::Intro;
             RejectedPoints rejected;bool blockedLogged=false;
             partypos::Slot goal;bool goalValid=false;
         };
@@ -1044,9 +1045,11 @@ namespace ai::nightbane
             float const anchorY=f.phase==Phase::Ground?f.boss->GetPositionY():f.groundY;
             uint32 const wave=f.boss->AI()->GetScriptData()>>8;
             if (state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation
-                || state.wave!=wave || std::hypot(state.anchorX-anchorX,state.anchorY-anchorY)>0.5f)
+                || state.wave!=wave || state.phase!=f.phase
+                || std::hypot(state.anchorX-anchorX,state.anchorY-anchorY)>0.5f)
             {
                 state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;
+                state.phase=f.phase;
                 state.anchorX=anchorX;state.anchorY=anchorY;
                 state.rejected.clear();state.blockedLogged=false;state.goalValid=false;
             }
@@ -1057,10 +1060,14 @@ namespace ai::nightbane
         // Keep the chosen seat across ticks: the mechanic's point only changes
         // when the boss anchor, phase or wave changes, so the grid scan and its
         // placement checks are reused instead of recomputed every tick.
+        // The seat cache is only safe while the boss is tanked in place: before
+        // the pull and during the landing the layout still moves under the
+        // raid, so a remembered point would strand a bot away from its seat.
+        bool const cacheable=f.phase==Phase::Ground && f.boss->IsInCombat();
         for (;;)
         {
             partypos::Slot slot;
-            bool const cached=retry->goalValid && !rejected.count({retry->goal.x,retry->goal.y})
+            bool const cached=cacheable && retry->goalValid && !rejected.count({retry->goal.x,retry->goal.y})
                 && partypos::SafeFromHazards(bot,retry->goal.x,retry->goal.y)
                 && PointAllowed(bot,f,{retry->goal.x,retry->goal.y,retry->goal.z});
             if (cached) slot=retry->goal;
