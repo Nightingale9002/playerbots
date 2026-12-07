@@ -89,15 +89,16 @@ namespace ai::nightbane
             static constexpr float AdmissionRadius=36.0f; // margin inside the 40-yard work area
             static constexpr float SeatDeadZone=1.25f;    // Tick()/AllowsTarget() placement slack
             static constexpr float RangedSeatRadius=AdmissionRadius;
-            static constexpr float RangedLowerBound=18.0f; // grid and hold lower bound
+            // The only lower bound is the melee exclusion: standing inside the
+            // boss's combined combat reach is what the mechanic forbids, not an
+            // 18-yard band.  The 36-yard admission radius stays.
+            static constexpr float MeleeMargin=2.0f;
             static constexpr float HealerSeatRadius=25.0f;
             static constexpr float MeleeSeatRadius=8.0f;
             static constexpr float TankSeatRadius=5.0f;
             static constexpr float LosRadius=38.0f;
             static_assert(RangedSeatRadius-AdmissionRadius<=SeatDeadZone,
                 "a seat outside the admission radius needs matching placement slack");
-            static_assert(RangedLowerBound+SeatDeadZone<RangedSeatRadius,
-                "the ranged lower bound must leave a real ring below the seat radius");
         };
         constexpr float LocalRadius=Geometry::AdmissionRadius;
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
@@ -563,12 +564,10 @@ namespace ai::nightbane
                         target->GetPositionZ()+target->GetCollisionHeight(),
                         point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("add-los");
             if (!preparing && f.phase!=Phase::Ground) return true;
-            // Side sectors leave a margin around both the 82-degree breath
-            // cone and rear sweep. The terrain-selected radial axis applies
-            // before and after landing, regardless of live facing or victim.
-            float const head=layout.head+float(layout.side)*M_PI_F;
-            float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
-            return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
+            // The head/tail axis belongs to the tank: it turns the dragon so the
+            // raid stands beside it.  Everyone else is only kept out of melee
+            // range and inside the 36-yard work radius, so no sector rejection.
+            return true;
         }
         bool EvadeHazards(Player* bot,Fight const& f,bool& moving)
         {
@@ -654,7 +653,7 @@ namespace ai::nightbane
                 if (rejected && rejected->count({p.x,p.y})) continue;
                 int const turn=escaping?EscapeTurn(bot,p):0;
                 float const distance=std::hypot(p.x-bx,p.y-by);
-                if (distance>LocalRadius || distance<(melee?3.0f:Geometry::RangedLowerBound) || (melee && distance>=meleeReach)
+                if (distance>LocalRadius || (melee?distance<3.0f:distance<meleeReach+Geometry::MeleeMargin) || (melee && distance>=meleeReach)
                     || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
                 ++raw;
                 float const score=reuse && std::hypot(p.x-previous.pointRouteX,p.y-previous.pointRouteY)<0.25f
@@ -977,7 +976,7 @@ namespace ai::nightbane
         // frozen until something displaces it again.  Healers may hold close.
         float const distance=std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
             bot->GetPositionY()-f.boss->GetPositionY());
-        if (!melee && !PlayerbotAI::IsHeal(bot) && distance<Geometry::RangedLowerBound) return false;
+        if (!melee && distance<bot->GetCombinedCombatReach(f.boss,true)+Geometry::MeleeMargin) return false;
         return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
             && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
             && (!melee || bot->CanReachWithMeleeAttack(f.boss));
@@ -1003,6 +1002,35 @@ namespace ai::nightbane
                 uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
                 uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
         };
+        // The main tank owns the pull and the dragon's position.  Keep checking
+        // both facts every ground tick and report the transitions: picked = the
+        // boss is actually attacking the main tank, placed = the boss stands on
+        // the planned tank seat.
+        if (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat())
+        {
+            GroundLayout layout;
+            bool const picked=f.boss->GetVictim()==f.main;
+            float distance=-1.0f;
+            bool placed=false;
+            if (GroundPlan(bot,f,layout))
+            {
+                auto const& seat=layout.seats[layout.side];
+                distance=std::hypot(f.boss->GetPositionX()-seat.x,f.boss->GetPositionY()-seat.y);
+                placed=distance<=2.0f;
+            }
+            static thread_local uint32 lastAt=0;
+            static thread_local int lastCode=-1;
+            uint32 const now=WorldTimer::getMSTime();
+            int const code=(picked?1:0)|(placed?2:0);
+            if (lastCode!=code || !lastAt || WorldTimer::getMSTimeDiff(lastAt,now)>=5000)
+            {
+                lastAt=now?now:1;lastCode=code;
+                sLog.outError("[NIGHTBANE-TANK] tick=%u guid=%u picked=%u placed=%u dist=%.2f victim=%u seat=%.1f,%.1f",
+                    now,bot->GetGUIDLow(),uint32(picked),uint32(placed),distance,
+                    f.boss->GetVictim()?f.boss->GetVictim()->GetGUIDLow():0,
+                    layout.seats[layout.side].x,layout.seats[layout.side].y);
+            }
+        }
         if (EvadeHazards(bot,f,moving))
         {
             trace(moving?"hazard-escape":"hazard-blocked");

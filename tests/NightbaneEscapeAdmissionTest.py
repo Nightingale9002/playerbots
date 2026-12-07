@@ -54,19 +54,19 @@ covered=false;check(RouteAllowed(&dps,safe));
 dps.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&dps,safe));
 map.visible=true;check(!RouteAllowed(&dps,safe));
 covered=true;check(RouteAllowed(&dps,safe));
-// Live heading or a temporary victim change never selects another terrain side.
+// The head/tail axis is the tank's business: no heading test vetoes a point.
 for (float heading:{0.0f,M_PI_F/2,M_PI_F,1.5f*M_PI_F}) {
  boss.orientation=heading;
  for (auto victim:{&tank,&dps,static_cast<Player*>(nullptr)}) {
   boss.victim=victim;check(RouteAllowed(&dps,safe));
-  check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+  check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
  }
 }
 boss.orientation=0;boss.victim=&tank;
 dps.motion.owner=MovementOwner::Escape;
 check(!RouteAllowed(&dps,{{0,0,91},{0,37,91}}));
 check(!RouteAllowed(&dps,{{0,0,91},{0,25,95}}));
-check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
 check(!RouteAllowed(&dps,{}));
 layout=false;check(!RouteAllowed(&dps,safe));layout=true;
 // A bad intermediate coverage/range point never vetoes a safe final flank.
@@ -80,7 +80,7 @@ covered=true;map.visible=true;boss.p={0,0,150};dps.motion.owner=MovementOwner::O
 for (auto phase:{Phase::Intro,Phase::Landing}) {
  fight.phase=phase;dps.combat=false;
  check(RouteAllowed(&dps,safe));
- check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+ check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
  map.visible=false;check(!RouteAllowed(&dps,safe));map.visible=true;
 }
 // Takeoff gathers regardless of ground-facing/coverage; landing has no such bypass.
@@ -99,7 +99,7 @@ for (auto phase:{Phase::Intro,Phase::Landing}) {
 fight.phase=Phase::Air;check(!RouteAllowed(&dps,safe));
 fight.phase=Phase::Ground;check(!RouteAllowed(&dps,safe));
 boss.p={0,0,91};boss.combat=false;fight.phase=Phase::Ground;
-check(RouteAllowed(&dps,safe));check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+check(RouteAllowed(&dps,safe));check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
 std::printf("PASS %u production escape/ordinary admission checks; World and LOS are doubles\n",checks);}
 '''
 cpp=out/'escape.cpp';cpp.write_text(code)
