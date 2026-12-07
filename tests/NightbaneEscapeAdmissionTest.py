@@ -23,11 +23,13 @@ namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 enum class MovementOwner{Ordinary,Escape};
 struct Motion {MovementOwner owner=MovementOwner::Ordinary;MovementOwner RequestedBotMovementOwner(){return owner;}};
 struct Map {bool visible=true;bool IsInLineOfSight(float,float,float,float,float,float,bool){return visible;}};
+struct PlayerbotAI;
 struct Player {Map* map;Motion motion;G3D::Vector3 p{0,0,91};Player* victim=nullptr;float orientation=0;bool combat=true;
 bool IsInCombat(){return combat;}Map* GetMap(){return map;}Motion* GetMotionMaster(){return &motion;}
 float GetPositionX(){return p.x;}float GetPositionY(){return p.y;}float GetPositionZ(){return p.z;}
-float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}};
-struct PlayerbotAI {static bool IsHeal(Player*){return false;}};
+float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}
+float GetCombinedCombatReach(Player*,bool){return 11;}PlayerbotAI* GetPlayerbotAI(){return nullptr;}};
+struct PlayerbotAI {static bool IsHeal(Player*){return false;}bool IsMelee(Player*){return false;}};
 using Unit=Player;
 enum class Phase{Ground,Air,Takeoff,Intro,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;float groundX=0,groundY=0;} fight;

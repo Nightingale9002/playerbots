@@ -555,6 +555,18 @@ namespace ai::nightbane
                 bx,by,bz+f.boss->GetCollisionHeight(),
                 point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
             if (bot==f.main || bot==f.adds) return true;
+            // Ranged and healers must stay out of the boss's melee reach; there
+            // is no other lower bound.  Checking it here (not only when a seat is
+            // picked) keeps a remembered seat valid only while it is still true:
+            // the boss can be tanked onto a seat that was legal a second ago.
+            bool const meleeRole=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
+                && !PlayerbotAI::IsHeal(bot);
+            if (!escaping && !Air(f) && !meleeRole)
+            {
+                float const reach=bot->GetCombinedCombatReach(f.boss,true)+Geometry::MeleeMargin;
+                if (std::hypot(point.x-f.boss->GetPositionX(),point.y-f.boss->GetPositionY())<reach)
+                    return reject("melee");
+            }
             if ((!preparing && !GroundPlan(bot,f,layout)) || std::fabs(point.z-layout.center.z)>3.0f
                 || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>float(LocalRadius+margin)) return reject("layout");
             if (!escaping && !Covered(bot,f,point,f.phase==Phase::Ground || preparing,healingSlots)) return reject("coverage");
