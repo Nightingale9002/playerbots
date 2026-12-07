@@ -81,7 +81,8 @@ namespace ai::nightbane
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
         bool GroundMelee(Player* bot,Fight const& f)
         {
-            return f.phase==Phase::Ground && bot!=f.main && bot!=f.adds
+            return (f.phase==Phase::Intro || f.phase==Phase::Landing || f.phase==Phase::Ground)
+                && bot!=f.main && bot!=f.adds
                 && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot);
         }
         size_t SeatIndex(Player* member,Fight const& f)
@@ -213,45 +214,6 @@ namespace ai::nightbane
                 if (score<best) {best=score;point=p;found=true;}
             }
             return found;
-        }
-        bool LandingSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
-        {
-            struct Gather {ObjectGuid boss;uint64 generation=0;uint32 wave=0;G3D::Vector3 point;bool valid=false;};
-            static std::mutex mutex;
-            static std::map<std::pair<uint32,uint32>,Gather> gathers;
-            G3D::Vector3 anchor;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                auto& g=gathers[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
-                uint32 const wave=f.boss->AI()->GetScriptData()>>8;
-                if (!g.valid || g.boss!=f.boss->GetObjectGuid() || g.generation!=f.generation || g.wave!=wave)
-                {
-                    Player* collector=f.adds?f.adds:f.main;
-                    g.boss=f.boss->GetObjectGuid();g.generation=f.generation;g.wave=wave;
-                    g.point={collector->GetPositionX(),collector->GetPositionY(),91.47f};g.valid=true;
-                }
-                anchor=g.point;
-            }
-            // Gather with the collector near the native landing endpoint, so
-            // the main tank can establish threat before the first ground breath.
-            auto const grid=FrozenGrid(bot,f);
-            for (float radius:{8.0f,LocalRadius})
-            {
-                G3D::Vector3 point;float best=std::numeric_limits<float>::max();bool found=false;
-                for (auto const& cell:grid->points)
-                {
-                    auto const& p=cell.second;
-                    if (std::hypot(p.x-f.groundX,p.y-f.groundY)>radius
-                        || (rejected && rejected->count({p.x,p.y}))
-                        || !partypos::SafeFromHazards(bot,p.x,p.y)) continue;
-                    float const score=(p-anchor).squaredLength();
-                    if (score<best) {best=score;point=p;found=true;}
-                }
-                if (!found) continue;
-                out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
-                out.x=point.x;out.y=point.y;out.z=point.z;return true;
-            }
-            return false;
         }
         struct GroundLayout
         {
@@ -437,7 +399,7 @@ namespace ai::nightbane
         }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
-            return Air(f) && f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
+            return f.phase==Phase::Air && f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
                 && (bot==f.main || (!PlayerbotAI::IsHeal(bot)
                     && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                     && BonesFinished(f) && SkeletonsCollected(bot,f)))));
@@ -508,8 +470,9 @@ namespace ai::nightbane
             HealingSlots const* healingSlots=nullptr)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
-            // Landing is a mandatory collector stack, before normal ground seats.
-            if (f.phase==Phase::Landing) return std::hypot(point.x-f.groundX,point.y-f.groundY)<=LocalRadius
+            // Gather while taking off; landing instead prepares each ground seat.
+            if (f.phase==Phase::Takeoff) return std::hypot(point.x-f.boss->GetPositionX(),
+                point.y-f.boss->GetPositionY())<=LocalRadius
                 || reject("range");
             // One-way dependency: terrain/hazards constrain the main tank;
             // the tank constrains everyone else. Teammates and the current
@@ -564,6 +527,40 @@ namespace ai::nightbane
             auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
             moving=escape==botmove::HazardEscape::Moving;
             return true;
+        }
+        bool TakeoffSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
+        {
+            struct Gather {ObjectGuid boss;uint64 generation=0;uint32 wave=0;G3D::Vector3 point;bool valid=false;};
+            static std::mutex mutex;
+            static std::map<std::pair<uint32,uint32>,Gather> gathers;
+            G3D::Vector3 anchor;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto& g=gathers[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+                uint32 const wave=f.boss->AI()->GetScriptData()>>8;
+                if (!g.valid || g.boss!=f.boss->GetObjectGuid() || g.generation!=f.generation || g.wave!=wave)
+                {
+                    Player* collector=f.adds?f.adds:f.main;
+                    g.boss=f.boss->GetObjectGuid();g.generation=f.generation;g.wave=wave;
+                    g.point={collector->GetPositionX(),collector->GetPositionY(),91.47f};g.valid=true;
+                }
+                anchor=g.point;
+            }
+            // Use the collector's takeoff section, not the next landing endpoint.
+            // The public route controller still owns navigation and retries.
+            auto const grid=FrozenGrid(bot,f);
+            G3D::Vector3 point;float best=std::numeric_limits<float>::max();bool found=false;
+            for (auto const& cell:grid->points)
+            {
+                auto const& p=cell.second;
+                if ((rejected && rejected->count({p.x,p.y}))
+                    || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
+                float const score=(p-anchor).squaredLength();
+                if (score<best) {best=score;point=p;found=true;}
+            }
+            if (!found) return false;
+            out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
+            out.x=point.x;out.y=point.y;out.z=point.z;return true;
         }
         bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out,
             RejectedPoints const* rejected=nullptr)
@@ -640,7 +637,7 @@ namespace ai::nightbane
         bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out,RejectedPoints const* rejected)
         {
             if (!f.boss || FreeToCollect(bot,f)) return false;
-            if (f.phase==Phase::Landing) return LandingSlot(bot,f,out,rejected);
+            if (f.phase==Phase::Takeoff) return TakeoffSlot(bot,f,out,rejected);
             bool const air=Air(f);
             bool const tank=bot==f.main;
             auto const it=std::find(f.roster.begin(),f.roster.end(),bot->GetGUIDLow());
@@ -764,7 +761,7 @@ namespace ai::nightbane
     {
         Movement::PointsArray points;auto const f=Find(bot);if (!f.boss) return points;
         for (auto const& cell:FrozenGrid(bot,f)->points) points.push_back(cell.second);
-        if (bot==f.main && !Air(f) && f.phase!=Phase::Landing)
+        if (bot==f.main && !Air(f))
         {
             GroundLayout layout;
             if (GroundPlan(bot,f,layout)) points.insert(points.end(),std::begin(layout.seats),std::end(layout.seats));
@@ -814,7 +811,7 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);
         if (!f.boss || !GridPointNear(bot,f,requested,destination)) return false;
-        if (bot==f.main && !Air(f) && f.phase!=Phase::Landing)
+        if (bot==f.main && !Air(f))
         {
             GroundLayout layout;
             if (GroundPlan(bot,f,layout)) for (auto const& point:layout.seats)
@@ -852,7 +849,7 @@ namespace ai::nightbane
         {
             auto const f=Find(bot);
             if (f.boss && bot!=f.main && bot!=f.adds)
-                if (f.phase==Phase::Landing || (Air(f) && !BonesFinished(f)) || !SkeletonsCollected(bot,f))
+                if ((Air(f) && !BonesFinished(f)) || !SkeletonsCollected(bot,f))
                     return false;
             if (f.boss && SpreadAfterBones(bot,f) && !FreeToCollect(bot,f))
             {

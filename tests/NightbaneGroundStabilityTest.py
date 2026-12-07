@@ -63,7 +63,7 @@ using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
 bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,HealingSlots const* healingSlots=nullptr);
 '''
 code += frozen_fixture(source)
-code += '\nbool LandingSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\n'
+code += '\nbool TakeoffSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\n'
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',
                'bool GroundGridSlot(', 'bool MakeSlot('):
@@ -95,9 +95,17 @@ for (unsigned i=0;i<16;++i) {
  check(MakeSlot(&dps,f,slot)&&same(slot,ds));
 }
 // Future floor plans survive airborne origins and the touch-down phase change.
-for (auto phase:{Phase::Intro,Phase::Ground}) {
+for (auto phase:{Phase::Intro,Phase::Landing,Phase::Ground}) {
  f.phase=phase;boss.pos=phase==Phase::Ground?center:G3D::Vector3(center.x,center.y+100,150);
  check(MakeSlot(&h1,f,slot)&&same(slot,hs1));check(MakeSlot(&dps,f,slot)&&same(slot,ds));
+}
+// Every return lands in the already planned radial tank / healer / DPS seats.
+for (unsigned wave=0;wave<3;++wave) {
+ f.phase=Phase::Landing;boss.pos={center.x,center.y+100,150};
+ check(MakeSlot(&tank,f,slot)&&std::hypot(slot.x-layout.seats[layout.side].x,slot.y-layout.seats[layout.side].y)<.01f);
+ check(MakeSlot(&h1,f,slot)&&same(slot,hs1));check(MakeSlot(&dps,f,slot)&&same(slot,ds));
+ f.phase=Phase::Ground;boss.pos=center;
+ check(MakeSlot(&tank,f,slot)&&std::hypot(slot.x-layout.seats[layout.side].x,slot.y-layout.seats[layout.side].y)<.01f);
 }
 // Keep actual coverage diagnostics honest while planned coverage remains valid.
 tank.pos={center.x+100,center.y+100,91};
@@ -119,6 +127,8 @@ std::printf("PASS %u production ground slot/coverage stability checks; world API
 results={}
 for name,body in {
     'production':code,
+    'negative_landing_gather':code.replace('if (f.phase==Phase::Takeoff) return TakeoffSlot(',
+        'if (f.phase==Phase::Landing) return TakeoffSlot('),
     'negative_live_heading':code.replace('float const head=layout.head+float(layout.side)*M_PI_F;',
         'float const head=f.boss->GetOrientation();'),
     'negative_live_coverage':code.replace('return planning || Los(f.main,point,bot);','return Los(f.main,point,bot);'),

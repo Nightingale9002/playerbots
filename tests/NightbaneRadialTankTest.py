@@ -97,6 +97,9 @@ f.phase=Phase::Air;boss.pos={TerraceX,TerraceY-38,150};assert(GroundPlan(&tank,f
 for (unsigned wave=0;wave<3;++wave) {
  f.phase=Phase::Landing;assert(GroundPlan(&tank,f,recovered));
  assert(std::fabs(recovered.anchorX-f.groundX)<.01f && std::fabs(recovered.anchorY-f.groundY)<.01f);
+ currentFight=&f;assert(NavigationPoints(&tank).size()==2);
+ for(auto seat:recovered.seats){assert(SnapDestination(&tank,seat,snapped));assert(error(snapped,seat)<.001f);}
+ currentFight=nullptr;
  boss.pos={TerraceX+38,TerraceY+float(wave)*2,91};f.phase=Phase::Ground;
  assert(GroundPlan(&tank,f,stable));assert(error(stable.center,recovered.center)>18);
  f.phase=Phase::Air;assert(GroundPlan(&tank,f,recovered));assert(error(stable.center,recovered.center)<.01f);

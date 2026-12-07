@@ -62,7 +62,7 @@ struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
 double TP(BotMem* m,char const*,double){return m->role;}
 bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
-code+='\nbool LandingSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
+code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=3;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
 for marker in ('bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
     # Skip the MakeSlot forward declaration when extracting its body.
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)
@@ -93,9 +93,19 @@ check(Owner(&tank,&add)==&collector);add.victim=&collector;check(Owner(&tank,&ad
 add.victim=&healer;check(Owner(&tank,&add)==&tank);check(Owner(&collector,&add)==&tank);
 add.victim=&dps;check(Owner(&collector,&add)==&tank);add.victim=&tank;check(Owner(&collector,&add)==&tank);
 check(Owner(&tank,&boss)==&tank);check(Owner(&tank,nullptr)==nullptr);
-fight.phase=Phase::Landing;check(Owner(&tank,&add)==&collector);check(!FreeToCollect(&tank,fight));fight.phase=Phase::Air;
+fight.phase=Phase::Landing;check(Owner(&tank,&add)==&collector);check(!FreeToCollect(&tank,fight));
+// Landing changes movement to future ground seats, without banning skeleton damage.
+check(AllowsTarget(&dps,&add));check(AllowsTarget(&melee,&add));check(AllowsTarget(&healer,&add));
+check(MakeSlot(&dps,fight,slot)&&slot.x==25);check(MakeSlot(&healer,fight,slot)&&slot.x==25);
+// Once released, a later OT during landing must not close the wave again.
+add.victim=&healer;check(AllowsTarget(&dps,&add));add.victim=&collector;
+fight.phase=Phase::Air;
 check(MakeSlot(&healer,fight,slot));check(std::hypot(slot.x,slot.y)<3);
-fight.phase=Phase::Takeoff;check(!SpreadAfterBones(&dps,fight));fight.phase=Phase::Landing;check(!SpreadAfterBones(&dps,fight));
+fight.phase=Phase::Takeoff;check(!SpreadAfterBones(&dps,fight));
+// Both tanks must gather during takeoff, even if an old skeleton is still present.
+for(auto p:{&tank,&collector,&dps,&healer,&melee}){check(!FreeToCollect(p,fight));check(MakeSlot(p,fight,slot)&&slot.x==3);}
+check(!AllowsTarget(&dps,&add));
+fight.phase=Phase::Landing;check(!SpreadAfterBones(&dps,fight));
 fight.phase=Phase::Ground;check(!SpreadAfterBones(&dps,fight));fight.phase=Phase::Air;
 BotMem mem;Snapshot s{&dps,&add};check(FrostNeedsAoeSlow(&mem,s));
 mem.role=0;check(!FrostNeedsAoeSlow(&mem,s));mem.role=-1;talent=false;check(!FrostNeedsAoeSlow(&mem,s));talent=true;

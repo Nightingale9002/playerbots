@@ -29,7 +29,7 @@ float GetPositionX(){return p.x;}float GetPositionY(){return p.y;}float GetPosit
 float GetCollisionHeight(){return 2;}float GetOrientation(){return orientation;}Player* GetVictim(){return victim;}};
 struct PlayerbotAI {static bool IsHeal(Player*){return false;}};
 using Unit=Player;
-enum class Phase{Ground,Air,Intro,Landing};
+enum class Phase{Ground,Air,Takeoff,Intro,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;float groundX=0,groundY=0;} fight;
 struct GroundLayout {G3D::Vector3 center{0,0,91};float head=0;unsigned side=0;};
 bool covered=true,layout=true;
@@ -76,14 +76,16 @@ check(RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
 tank.motion.owner=MovementOwner::Ordinary;check(!RouteAllowed(&tank,{{0,0,91},{5,0,91}}));
 // Before every landing, the future floor LOS and planned radial axis apply.
 covered=true;map.visible=true;boss.p={0,0,150};dps.motion.owner=MovementOwner::Ordinary;
-for (auto phase:{Phase::Intro}) {
+for (auto phase:{Phase::Intro,Phase::Landing}) {
  fight.phase=phase;dps.combat=false;
  check(RouteAllowed(&dps,safe));
  check(!RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
  map.visible=false;check(!RouteAllowed(&dps,safe));map.visible=true;
 }
-fight.phase=Phase::Landing;map.visible=false;covered=false;
-check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));map.visible=true;covered=true;
+// Takeoff gathers regardless of ground-facing/coverage; landing has no such bypass.
+fight.phase=Phase::Takeoff;map.visible=false;covered=false;boss.p={0,0,150};
+check(RouteAllowed(&dps,{{0,0,91},{25,0,91}}));
+check(!RouteAllowed(&dps,{{0,0,91},{37,0,91}}));map.visible=true;covered=true;
 // Combat persists during native landing. A moving flight origin must not erase
 // safe floor slots; the same endpoint range still rejects a distant floor goal.
 boss.p={0,100,150};dps.combat=true;
