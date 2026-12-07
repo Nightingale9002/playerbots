@@ -5,6 +5,7 @@ import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
 ap=argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--output-dir',type=Path)
+ap.add_argument('--negative-control',choices=('reset-on-plan','boss-before-adds','pin-collector'))
 args=ap.parse_args()
 root=Path(__file__).resolve().parents[1]
 out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-air-'))
@@ -20,7 +21,12 @@ code=r'''
 #include <set>
 #include <map>
 #include <mutex>
+#include <cstdlib>
+#include <cstring>
 using uint32=unsigned;using uint64=unsigned long long;
+unsigned releaseLogs=0,memberLogs=0;
+struct Log {template<class... A>void outError(char const* fmt,A...){if(std::strstr(fmt,"COLLECT-RELEASE"))++releaseLogs;if(std::strstr(fmt,"COLLECT-MEMBER"))++memberLogs;}} sLog;
+struct WorldTimer{static unsigned getMSTime(){return 1000;}};
 struct ObjectGuid {unsigned value=0;bool operator!=(ObjectGuid b)const{return value!=b.value;}};
 struct Group {unsigned GetId(){return 1;}};
 struct Native {unsigned wave=1;unsigned GetScriptData(){return wave<<8;}};
@@ -46,7 +52,7 @@ bool PlayerbotAI::IsTank(Player* p){return p->guid<=2;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Phase phase=Phase::Air;float groundX=0,groundY=0;std::vector<unsigned> roster;uint64 generation=1;} fight;
 bool addsPresent=true,slotAllowed=true,talent=true,nightActive=true;
-bool AddsPresent(Player*){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
+bool AddsPresent(Player*,Fight const&){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 Fight Find(Player*){return fight;}
 std::vector<Unit*> wave;namespace partypos {std::vector<Unit*> ScanHostiles(Player*,float){return wave;}}
 struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];};
@@ -70,10 +76,25 @@ for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinishe
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)
     body=extract(night[start:],marker)
     if marker=='bool MakeSlot(':body=body.replace('RejectedPoints const* rejected)', 'RejectedPoints const* rejected=nullptr)')
+    if args.negative_control=='reset-on-plan' and marker=='bool SkeletonsCollected(':
+        for old,new in (
+            ('struct Wave {ObjectGuid boss;uint32 wave=0;', 'struct Wave {ObjectGuid boss;uint64 generation=0;uint32 wave=0;'),
+            ('state.boss!=f.boss->GetObjectGuid() || state.wave!=wave', 'state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation || state.wave!=wave'),
+            ('state.wave=wave;state.ready=false;', 'state.wave=wave;state.generation=f.generation;state.ready=false;')):
+            assert body.count(old)==1
+            body=body.replace(old,new)
+    if args.negative_control=='boss-before-adds' and marker=='bool AllowsTarget(':
+        old='if (!PlayerbotAI::IsHeal(bot) && AddsPresent(bot,f)) return false;'
+        assert body.count(old)==1
+        body=body.replace(old,'// Negative control: restore the old boss admission.')
+    if args.negative_control=='pin-collector' and marker=='bool FreeToCollect(':
+        old='if ((f.phase==Phase::Landing || f.phase==Phase::Ground)'
+        assert body.count(old)==1
+        body=body.replace(old,'if (false && (f.phase==Phase::Landing || f.phase==Phase::Ground)')
     code+='\n'+body
 code+='\n'+extract(fsm,'bool FrostNeedsAoeSlow(')
 code+=r'''
-int main(){Player boss,tank,collector,dps,healer,melee,add;boss.entry=Boss;add.entry=Skeleton;
+int main(){setenv("BOT_KARA_AUDIT","1",1);Player boss,tank,collector,dps,healer,melee,add;boss.entry=Boss;add.entry=Skeleton;
 tank.guid=1;collector.guid=2;dps.guid=3;healer.guid=4;healer.heal=true;melee.guid=5;melee.ai.melee=true;
 fight={&boss,&tank,&collector,Phase::Air,0,0,{1,2,3,4,5}};
 unsigned checks=0;auto check=[&](bool b){++checks;assert(b);};partypos::Slot slot;
@@ -86,6 +107,8 @@ Player leak;leak.entry=Skeleton;leak.victim=&healer;leak.pos.x=50;wave.push_back
 check(SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(slot.x==25);
 check(!AllowsTarget(&dps,&add));dps.pos.x=25;check(AllowsTarget(&dps,&add));
 add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
+check(releaseLogs==1&&memberLogs==2); // One receipt with every living skeleton, no repeated ready receipt.
+++fight.generation;add.victim=&healer;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector;
 ++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!AllowsTarget(&dps,&add));add.victim=&collector;leak.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
 slotAllowed=false;check(!AllowsTarget(&dps,&add));slotAllowed=true;
 check(!SpreadAfterBones(&collector,fight));check(!SpreadAfterBones(&tank,fight));check(!SpreadAfterBones(&healer,fight));
@@ -95,12 +118,24 @@ check(Owner(&tank,&add)==&collector);add.victim=&collector;check(Owner(&tank,&ad
 add.victim=&healer;check(Owner(&tank,&add)==&collector);check(Owner(&collector,&add)==&collector);
 add.victim=&dps;check(Owner(&collector,&add)==&collector);add.victim=&tank;check(Owner(&collector,&add)==&collector);
 check(Owner(&tank,&boss)==&tank);check(Owner(&tank,nullptr)==nullptr);
-fight.phase=Phase::Landing;check(Owner(&tank,&add)==&collector);check(!FreeToCollect(&tank,fight));
+fight.phase=Phase::Landing;++fight.generation;check(Owner(&tank,&add)==&collector);check(!FreeToCollect(&tank,fight));
+check(SkeletonsCollected(&dps,fight));check(releaseLogs==2&&memberLogs==4);
 // Landing changes movement to future ground seats, without banning skeleton damage.
 check(AllowsTarget(&dps,&add));check(AllowsTarget(&melee,&add));check(AllowsTarget(&healer,&add));
 check(MakeSlot(&dps,fight,slot)&&slot.x==25);check(MakeSlot(&healer,fight,slot)&&slot.x==25);
+check(FreeToCollect(&collector,fight));check(FreeToCollect(&melee,fight));check(!FreeToCollect(&dps,fight));
+boss.victim=&melee;check(!FreeToCollect(&melee,fight));boss.victim=&collector;check(!FreeToCollect(&collector,fight));boss.victim=&tank;
 // Once released, a later OT during landing must not close the wave again.
 add.victim=&healer;check(AllowsTarget(&dps,&add));add.victim=&collector;
+fight.phase=Phase::Ground;++fight.generation;check(SkeletonsCollected(&dps,fight));
+check(AllowsTarget(&dps,&add));check(AllowsTarget(&melee,&add));check(!AllowsTarget(&dps,&boss));check(!AllowsTarget(&melee,&boss));check(!AllowsTarget(&collector,&boss));check(AllowsTarget(&tank,&boss));
+check(FreeToCollect(&collector,fight));check(FreeToCollect(&melee,fight));check(!FreeToCollect(&tank,fight));
+addsPresent=false;check(AllowsTarget(&dps,&boss));check(AllowsTarget(&melee,&boss));check(AllowsTarget(&collector,&boss));check(!FreeToCollect(&collector,fight));check(!FreeToCollect(&melee,fight));addsPresent=true;
+// A new wave cannot inherit readiness; late collection must still satisfy every member.
+fight.phase=Phase::Air;++boss.native.wave;++fight.generation;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));
+fight.phase=Phase::Landing;++fight.generation;check(!AllowsTarget(&dps,&add));add.victim=&collector;check(AllowsTarget(&dps,&add));check(releaseLogs==3&&memberLogs==6);
+// Native wave zero is observed during prep, without relying on a skeleton target.
+fight.phase=Phase::Intro;boss.native.wave=0;check(!FreeToCollect(&dps,fight));fight.phase=Phase::Air;boss.native.wave=1;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));add.victim=&collector;check(SkeletonsCollected(&dps,fight));check(releaseLogs==4&&memberLogs==8);
 fight.phase=Phase::Air;
 check(MakeSlot(&healer,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 fight.phase=Phase::Takeoff;check(!SpreadAfterBones(&dps,fight));
@@ -122,5 +157,9 @@ r=subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','
 assert not r.returncode,r.stderr
 r=subprocess.run([str(out/'air')],capture_output=True,text=True)
 (out/'REGRESSION.json').write_text(json.dumps(dict(returncode=r.returncode,output=r.stdout+r.stderr,scope=__doc__),indent=2))
-assert not r.returncode,r.stdout+r.stderr
+if args.negative_control:
+    assert r.returncode!=0,'negative control unexpectedly passed'
+    print('PASS negative control '+args.negative_control+' reproduced the regression')
+else:
+    assert not r.returncode,r.stdout+r.stderr
 print(r.stdout,end='')

@@ -402,9 +402,10 @@ namespace ai::nightbane
                     valid?std::hypot(p->GetPositionX()-slot.x,p->GetPositionY()-slot.y):-1.0f);
             }
         }
-        bool AddsPresent(Player* bot)
+        bool AddsPresent(Player* bot,Fight const& f)
         {
-            for (Unit* p:partypos::ScanHostiles(bot,60.0f))
+            Player* anchor=f.adds?f.adds:f.main;
+            for (Unit* p:partypos::ScanHostiles(anchor,120.0f))
                 if (p->GetEntry()==Skeleton && p->IsAlive() && partypos::EngagedByParty(bot,p)) return true;
             return false;
         }
@@ -421,37 +422,63 @@ namespace ai::nightbane
             // Stage B begins only when the rain has finished and every live
             // skeleton is in the collector's actual melee range and attacking
             // him. Once released, ordinary AoE/taunt rules hold the wave.
-            struct Wave {ObjectGuid boss;uint64 generation=0;uint32 wave=0;bool ready=false;};
+            struct Wave {ObjectGuid boss;uint32 wave=0;bool ready=false;};
             static std::mutex mutex;
             static std::map<std::pair<uint32,uint32>,Wave> waves;
             std::lock_guard<std::mutex> lock(mutex);
             auto& state=waves[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
             uint32 const wave=f.boss->AI()->GetScriptData()>>8;
-            if (state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation || state.wave!=wave)
-            {state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;state.ready=false;}
+            // Layout generations and later OT cannot undo this wave's release.
+            // The native wave resets to zero before the next pull.
+            if (state.boss!=f.boss->GetObjectGuid() || state.wave!=wave)
+            {state.boss=f.boss->GetObjectGuid();state.wave=wave;state.ready=false;}
+            if (!wave) return false;
             if (state.ready) return true;
-            if (!BonesFinished(f)) return false;
+            if (!BonesFinished(f) && f.phase!=Phase::Landing && f.phase!=Phase::Ground) return false;
             Player* anchor=f.adds?f.adds:f.main;
             if (!anchor) return false;
             bool found=false;
+            unsigned count=0;
             // The terrace is at most 100 yards across. Keep the encounter query
             // bounded, but include the whole wave even while the caller moves.
-            for (Unit* p:partypos::ScanHostiles(anchor,120.0f))
+            auto const hostiles=partypos::ScanHostiles(anchor,120.0f);
+            for (Unit* p:hostiles)
                 if (p->GetEntry()==Skeleton && p->IsAlive())
                 {
-                    found=true;
+                    found=true;++count;
                     if (!anchor->CanReachWithMeleeAttack(p) || p->GetVictim()!=anchor) return false;
                 }
             state.ready=found;
+            if (found && std::getenv("BOT_KARA_AUDIT"))
+            {
+                uint32 const now=WorldTimer::getMSTime();
+                sLog.outError("[NIGHTBANE-COLLECT-RELEASE] tick=%u inst=%u group=%u wave=%u generation=%llu phase=%u collector=%u alive=%u",
+                    now,bot->GetInstanceId(),bot->GetGroup()->GetId(),wave,static_cast<unsigned long long>(f.generation),
+                    uint32(f.phase),anchor->GetGUIDLow(),count);
+                for (Unit* p:hostiles)
+                    if (p->GetEntry()==Skeleton && p->IsAlive())
+                        sLog.outError("[NIGHTBANE-COLLECT-MEMBER] tick=%u inst=%u wave=%u skeleton=%u victim=%u melee=1 distance=%.3f collectorX=%.3f collectorY=%.3f x=%.3f y=%.3f",
+                            now,bot->GetInstanceId(),wave,p->GetGUIDLow(),p->GetVictim()->GetGUIDLow(),
+                            std::hypot(anchor->GetPositionX()-p->GetPositionX(),anchor->GetPositionY()-p->GetPositionY()),
+                            anchor->GetPositionX(),anchor->GetPositionY(),p->GetPositionX(),p->GetPositionY());
+            }
             return found;
         }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
+            // Observe the native reset even when there are no skeleton targets
+            // between pulls; a repeated first wave must not inherit readiness.
+            if (!(f.boss->AI()->GetScriptData()>>8))
+            {if (f.phase==Phase::Intro) SkeletonsCollected(bot,f);return false;}
             // Stage A: only the two tanks are free to hold/collect; everyone
             // else stays on the melee gather.  Stage B releases the melee
             // after the wave has bunched on the collector, so they can leave
             // to their ranged positions for the ordinary AoE.
-            return f.phase==Phase::Air && f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
+            if ((f.phase==Phase::Landing || f.phase==Phase::Ground) && bot!=f.main
+                && !RetreatingVictim(bot,f) && (bot==f.adds || (!PlayerbotAI::IsHeal(bot)
+                    && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))) && AddsPresent(bot,f))
+                return bot==f.adds || SkeletonsCollected(bot,f);
+            return f.phase==Phase::Air && f.boss->GetChannelObject()!=bot && AddsPresent(bot,f) && (bot==f.adds || (Air(f)
                 && (bot==f.main || (!PlayerbotAI::IsHeal(bot)
                     && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                     && BonesFinished(f) && SkeletonsCollected(bot,f)))));
@@ -462,7 +489,7 @@ namespace ai::nightbane
             // collector, so the non-tanks may move to the ranged ring.
             return BonesFinished(f)
                 && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
-                && AddsPresent(bot) && SkeletonsCollected(bot,f);
+                && AddsPresent(bot,f) && SkeletonsCollected(bot,f);
         }
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
         {
@@ -972,6 +999,10 @@ namespace ai::nightbane
         if (!target || target->GetEntry()!=Boss || target->GetMapId()!=532) return true;
         auto const f=Find(bot);if (!f.boss || target!=f.boss) return true;
         if (f.phase!=Phase::Ground) return false;
+        if (bot==f.main) return true;
+        // The collector and damage dealers finish the surviving wave before
+        // returning to Nightbane, even after his native phase becomes ground.
+        if (!PlayerbotAI::IsHeal(bot) && AddsPresent(bot,f)) return false;
         if (PlayerbotAI::IsTank(bot)) return true;
         if (GroundMelee(bot,f) && (!bot->CanReachWithMeleeAttack(target)
             || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))) return false;
