@@ -40,7 +40,7 @@ def main():
     slot = extract(spread, 'inline bool Slot(')
     assert slot.index('UpdateSlotFirstTank(plan,boss,movable);') < slot.index('auto found=plan.slots.find')
     assert slot.index('if(liveBoss)*liveBoss=boss;') < slot.index('auto found=plan.slots.find')
-    assert mover.index('ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Seat);') < mover.index('if (!assigned) return false;')
+    assert mover.index('ai::tankcarry::Stop(bot, route.bossCarry, owner);') < mover.index('if (!assigned) return false;')
     assert 'if (!OwnsMaidenTrip(bot, maiden, trip)) return false;' in extract(positioning, 'inline bool TickMaidenWake(')
     cpp = out / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')

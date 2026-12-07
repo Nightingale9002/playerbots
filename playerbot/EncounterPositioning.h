@@ -590,7 +590,7 @@ namespace ai
                     // The pull and the tank's regular combat rotation share the tick.
                     static thread_local std::map<uint32, uint32> moveAt, logAt;
                     uint32 const guid = bot->GetGUIDLow();
-                    DriveBossToPoint(ai, bot, boss, seat, profile, MovementOwner::Mechanic, moveAt[guid], logAt[guid]);
+                    DriveBossToPoint(ai, bot, boss, seat, profile, MovementOwner::BossMechanic, moveAt[guid], logAt[guid]);
                     return true;
                 }
                 return false;
@@ -767,12 +767,12 @@ namespace ai
                 if (maiden->GetVictim() != bot)
                 {
                     if (trip.driver == bot->GetObjectGuid()
-                        || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic))
+                        || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic))
                     {
                         auto& route = ai::combatmovement::StateOf(bot);
-                        ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Mechanic);
+                        ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::BossMechanic);
                         route.bossCarryWasMoving = false;
-                        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Mechanic);
+                        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
                     }
                     return false;
                 }
@@ -878,7 +878,7 @@ namespace ai
                     ai::spread::Point seat;
                     ai::spread::Profile profile;
                     if (!ai::spread::Slot(bot, seat, profile)) return true;
-                    if (!DriveBossToPoint(ai, bot, maiden, seat, profile, MovementOwner::Mechanic,
+                    if (!DriveBossToPoint(ai, bot, maiden, seat, profile, MovementOwner::BossMechanic,
                         trip.moveAt, trip.pullLogAt)) return true;
                     sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
                         bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
@@ -1026,7 +1026,7 @@ namespace ai
                     slotReachable = RadialPoint(bot, boss, target, false, slot, false, {}, 0.5f);
 
                 if (boom && band == BandAction::Stay)
-                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
                 char const* action = (slotReachable && band != BandAction::Stay)
                     ? (band == BandAction::MoveOut ? "move-out" : "move-in")
                     : "stay";
@@ -1182,7 +1182,7 @@ namespace ai
                             ai::dpsfsm::HealingTargetRange(bot))
                             : partypos::RangedRotationRange(bot, 30.0f);
                         bool const tankLeading = tank && !tank->movespline->Finalized()
-                            && (tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
+                            && (tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
                                 || tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape));
                         G3D::Vector3 heading(0, 0, 0);
                         if (tankLeading)
@@ -1277,7 +1277,7 @@ namespace ai
                     st.slot = (step == ai::explosion::Step::Escape && reachable) ? escape : ai::spread::At(bot);
                 if (active && (step == ai::explosion::Step::WaitOutside || !reachable)
                     && (!prince || partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())))
-                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
                 st.target = safe; st.dist = dist;
                 bool const log = ThrottleLog(st, now, 2000);
                 {
@@ -2139,11 +2139,12 @@ namespace ai
                 }
         }
 
-        inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot, bool* reserved = nullptr)
+        // The caller selects the movement intent; seating only supplies the route.
+        inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot, MovementOwner owner, bool* reserved = nullptr)
         {
             if (reserved) *reserved = false;
             if (!bot || !ai || !ai->CanMove() || mechanics::MaidenBlocksBaseMovement(bot)) return false;
-            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Seat);
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
             uint32& adjustAt = SeatAdjustAt()[bot->GetGUIDLow()];
             uint32& logAt = SeatLogAt()[bot->GetGUIDLow()];
@@ -2158,16 +2159,16 @@ namespace ai
             if (PlayerbotAI::IsTank(bot) && profile.layout.slotFirst && !drivesBoss)
             {
                 auto& route = ai::combatmovement::StateOf(bot);
-                ai::tankcarry::Stop(bot, route.bossCarry, MovementOwner::Seat);
+                ai::tankcarry::Stop(bot, route.bossCarry, owner);
                 route.bossCarryWasMoving = false;
             }
             if (!assigned) return false;
             if (drivesBoss && profile.layout.slotFirst)
             {
-                DriveBossToPoint(ai, bot, boss, destination, profile, MovementOwner::Seat, adjustAt, logAt, reserved);
+                DriveBossToPoint(ai, bot, boss, destination, profile, owner, adjustAt, logAt, reserved);
                 return false;
             }
-            if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Seat)) return false;
+            if (!bot->GetMotionMaster()->ReserveBotMovement(owner)) return false;
             if (reserved) *reserved = true;
             float const distance = ai::spread::Distance(ai::spread::At(bot),destination);
             bool const tank = drivesBoss && (!profile.layout.liveMelee || bot->GetGUIDLow()==profile.mainTank);
@@ -2180,8 +2181,8 @@ namespace ai
                 if(at && WorldTimer::getMSTimeDiff(at,stamp)<2000)return;
                 at=stamp?stamp:1;
                 G3D::Vector3 const end=bot->movespline->FinalDestination();
-                sLog.outError("[SPREAD-MOVE] bot=%u tick=%u reason=%s distance=%.2f x=%.3f y=%.3f z=%.3f goalX=%.3f goalY=%.3f goalZ=%.3f endX=%.3f endY=%.3f endZ=%.3f moving=%u casting=%u",
-                    bot->GetGUIDLow(),stamp,reason,distance,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),
+                sLog.outError("[SPREAD-MOVE] bot=%u tick=%u owner=%u reason=%s distance=%.2f x=%.3f y=%.3f z=%.3f goalX=%.3f goalY=%.3f goalZ=%.3f endX=%.3f endY=%.3f endZ=%.3f moving=%u casting=%u",
+                    bot->GetGUIDLow(),stamp,uint32(owner),reason,distance,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),
                     destination.x,destination.y,destination.z,end.x,end.y,end.z,uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)));
             };
             if (tank)
@@ -2189,10 +2190,10 @@ namespace ai
                 auto& carry = ai::combatmovement::StateOf(bot).bossCarry;
                 if (!tankTarget || tankTarget->GetVictim() != bot)
                 {
-                    ai::tankcarry::Stop(bot, carry, MovementOwner::Seat);
+                    ai::tankcarry::Stop(bot, carry, owner);
                     return false;
                 }
-                if (ai::tankcarry::Poll(bot, carry, MovementOwner::Seat, threatSequence)
+                if (ai::tankcarry::Poll(bot, carry, owner, threatSequence)
                     != ai::tankcarry::Progress::Ready)
                     return false;
             }
@@ -2200,9 +2201,9 @@ namespace ai
             {
                 trace("arrived");
                 if (drivesBoss)
-                    ai::tankcarry::Stop(bot, ai::combatmovement::StateOf(bot).bossCarry, MovementOwner::Seat);
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
-                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Seat);
+                    ai::tankcarry::Stop(bot, ai::combatmovement::StateOf(bot).bossCarry, owner);
+                bot->GetMotionMaster()->StopOwnedBotMovement(owner);
+                bot->GetMotionMaster()->HoldBotPosition(owner);
                 return false;
             }
             bool const interruptCast = !tank && SlotMayInterruptCast(ai);
@@ -2236,7 +2237,7 @@ namespace ai
             {
                 auto const step = BossCarryStep(path);
                 if (!ai::pullback::PathAllowed(bot, step)) {trace("step-denied");return false;}
-                if (!ai::tankcarry::Launch(bot, step, tankTarget, MovementOwner::Seat,
+                if (!ai::tankcarry::Launch(bot, step, tankTarget, owner,
                     ai::combatmovement::StateOf(bot).bossCarry, threatSequence, nullptr, true,
                     Movement::PathOrigin::Navmesh, false))
                     return false;
@@ -2632,13 +2633,27 @@ namespace ai
             return cast;
         }
 
+        // Dedicated encounter positioning selects the intent before shared
+        // algorithms execute. Independent defensive executors retain their own
+        // identity, so their cleanup cannot release an encounter's route.
+        inline MovementOwner MechanicMovementOwner(Player* bot)
+        {
+            auto const active = partypos::MechanicActiveProvider();
+            if (active && active(bot)) return MovementOwner::BossMechanic;
+            if (partypos::CastCoverActive(bot)) return MovementOwner::CastAvoidance;
+            if (aurahazard::Active(bot)) return MovementOwner::AuraSeparation;
+            if (partypos::TrackedConeEnemy(bot)) return MovementOwner::TrackedCone;
+            return MovementOwner::BossMechanic;
+        }
+
         inline void UpdateExplosionSlots(PlayerbotAI* ai)
         {
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || !bot->GetMap()) return;
-            MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
-            if (!bot->GetMotionMaster()->CanChangeMovement()) return;
             mechanics::EnsureProviders();
+            MovementOwner const intent = MechanicMovementOwner(bot);
+            MotionMaster::MovementScope owner(*bot->GetMotionMaster(), intent);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return;
             if (bot->GetMapId() == 532) mechanics::TickExplosionBand(ai);
             if (bot->GetMapId() == 555)
             {
@@ -2649,7 +2664,7 @@ namespace ai
                         mechanics::TickMurmurBand(ai, rules[i]);
             }
             if (partypos::MechanicOwnsPosition(bot))
-                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
+                bot->GetMotionMaster()->ReserveBotMovement(intent);
         }
 
         inline Result TickMechanic(PlayerbotAI* ai)
@@ -2668,14 +2683,15 @@ namespace ai
                 result.movementHandled = true;
                 return result;
             }
-            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
+            MovementOwner const intent = MechanicMovementOwner(bot);
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), intent);
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             FixedBossPoint cc;
             if (TankCrowdControlPoint(bot, cc))
             {
                 result.ownsPosition = true;
                 result.allowsSupport = true;
-                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
+                bot->GetMotionMaster()->ReserveBotMovement(intent);
                 return result;
             }
             ai::shareddamage::Choice shared;
@@ -2720,7 +2736,7 @@ namespace ai
                 result.allowsSupport = true;
             }
             if (result.ownsPosition || partypos::MechanicOwnsPosition(bot))
-                bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic);
+                bot->GetMotionMaster()->ReserveBotMovement(intent);
             result.consumesTick = false;
             return result;
         }

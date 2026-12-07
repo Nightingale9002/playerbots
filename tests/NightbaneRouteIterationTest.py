@@ -115,6 +115,7 @@ namespace mechanics {
  bool DoorBacklineSlot(Player*,partypos::Slot&){return false;}
 }
 namespace partypos {bool MechanicOwnsPosition(Player*){return false;}}
+MovementOwner MechanicMovementOwner(Player*){return MovementOwner::BossMechanic;}
 struct Result{bool ownsPosition=false,allowsSupport=false,consumesTick=false,movementHandled=false;};
 '''+extract(positioning,'inline Result TickMechanic(')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;

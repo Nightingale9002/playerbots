@@ -419,18 +419,18 @@ namespace ai::shareddamage
             if (old != Motions().end())
             {
                 G3D::Vector3 const goal(old->second.goal.x, old->second.goal.y, old->second.goal.z);
-                if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
+                if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
                     && (bot->movespline->FinalDestination() - goal).squaredLength() <= 0.25f)
-                    bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Mechanic);
+                    bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
                 Motions().erase(old);
             }
             return false;
         }
         Motions()[bot->GetObjectGuid()].goal = { choice.slot.x, choice.slot.y, choice.slot.z };
         float const tolerance = ArrivalTolerance(bot);
-        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Mechanic)
+        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
             || bot->GetDistance(choice.slot.x, choice.slot.y, choice.slot.z, DIST_CALC_NONE) <= tolerance * tolerance)
-            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
         return true;
     }
 }

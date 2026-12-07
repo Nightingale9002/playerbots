@@ -5,7 +5,7 @@
 #include <cstdint>
 using uint32=std::uint32_t;
 constexpr int TYPEID_PLAYER=1,NPC_AKILZON=23574;
-enum class MovementOwner {Seat,Mechanic};
+enum class MovementOwner {Seat,BossMechanic};
 struct ObjectGuid
 {
     unsigned value=0;
@@ -15,7 +15,7 @@ struct ObjectGuid
 struct Motion
 {
     bool mechanic=false;unsigned stops=0;
-    bool OwnsBotMovement(MovementOwner owner)const{return owner==MovementOwner::Mechanic && mechanic;}
+    bool OwnsBotMovement(MovementOwner owner)const{return owner==MovementOwner::BossMechanic && mechanic;}
     void StopOwnedBotMovement(MovementOwner){mechanic=false;++stops;}
 };
 struct Unit
@@ -32,6 +32,7 @@ struct Player:Unit
     ObjectGuid GetObjectGuid()const{return guid;}Motion* GetMotionMaster(){return &motion;}
 };
 struct PlayerbotAI {static bool IsTank(Player* player){return player->tank;}};
+namespace ai::encountergroup {Player* planned=nullptr;Player* PlannedOwner(Player*,unsigned){return planned;}}
 struct Logger {unsigned transfers=0;template<class... T>void outError(char const*,T...){++transfers;}}sLog;
 namespace Movement {using PointsArray=std::vector<ai::spread::Point>;}
 namespace ai::spread
@@ -68,7 +69,7 @@ bool Drives(Player* bot,Unit* boss,ai::spread::Profile const& profile)
     // INSERT_DRIVES
     return drivesBoss;
 }
-void RetireSeat(Player* bot,ai::spread::Profile const& profile,bool drivesBoss)
+void RetireSeat(Player* bot,ai::spread::Profile const& profile,bool drivesBoss,MovementOwner owner=MovementOwner::Seat)
 {
     // INSERT_RETIRE
 }

@@ -108,8 +108,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
     }
 
     bool const seats = reason && std::strcmp(reason, "seats") == 0;
-    MovementOwner const owner = storm ? MovementOwner::Escape : seats ? MovementOwner::Seat
-        : partypos::MechanicOwnsPosition(bot) ? MovementOwner::Mechanic : MovementOwner::Formation;
+    MovementOwner const owner = storm ? MovementOwner::BossMechanic : seats ? MovementOwner::Seat
+        : partypos::MechanicOwnsPosition(bot) ? encounterposition::MechanicMovementOwner(bot) : MovementOwner::Formation;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
     if (!bot->GetMotionMaster()->ReserveBotMovement(owner))
     {
@@ -121,7 +121,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     // 座位：单一执行入口，语义与旧 EncounterPositioning::Spread() 逐条一致
     // （到达容差/读条门/PreparedRoute/坦克步进/Route/MoveAllowed/[SPREAD-MOVE]）。
     if (seats)
-        return encounterposition::ExecuteSeatMove(ai, bot);
+        return encounterposition::ExecuteSeatMove(ai, bot, owner);
 
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
     bool const mechanic = storm || (active && active(bot));

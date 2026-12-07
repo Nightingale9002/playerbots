@@ -30,6 +30,10 @@ position = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8
 actions = (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_text(encoding='utf-8-sig')
 action_header = (root / 'playerbot/strategy/actions/PartyPositionActions.h').read_text(encoding='utf-8-sig')
 outer = (root / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
+core = root.parents[1] / 'game/MotionGenerators'
+ownership = (core / 'MovementOwnership.h').read_text(encoding='utf-8-sig')
+motion_header = (core / 'MotionMaster.h').read_text(encoding='utf-8-sig')
+shared_damage = (root / 'playerbot/SharedDamagePositioning.h').read_text(encoding='utf-8-sig')
 dps = (root / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
 update = extract(outer, 'void ai::dpsfsm::Update(')
 window = extract(update, '        if (TickUrgentPosition(ai))')
@@ -58,13 +62,14 @@ fixture = r'''
 #include <iostream>
 #include <list>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 using uint32=uint32_t;using int32=int32_t;
 enum { CURRENT_GENERIC_SPELL=0,CURRENT_CHANNELED_SPELL=1,DIST_CALC_NONE=7,
        NPC_AKILZON=23574,UNIT_STAT_PROPELLED=1,FORCED_MOVEMENT_RUN=1,
        PATHFIND_NOPATH=1,PATHFIND_INCOMPLETE=2 };
-enum class MovementOwner { Seat,Mechanic,Formation,Escape };
+// MOVEMENT_OWNERSHIP
 namespace G3D {
 struct Vector3 {
     float x=0,y=0,z=0;
@@ -91,15 +96,20 @@ struct Spline {
 namespace env {bool launch=true,path=true,hazard=true,idle=true,permit=true,reserve=true;int pathType=0;}
 struct MotionMaster {
     Spline* spline=nullptr;unsigned launches=0,holds=0,stops=0,reservations=0;
-    struct MovementScope{MovementScope(MotionMaster&,MovementOwner){}};
-    bool CanChangeMovement()const{return env::reserve;}bool ReserveBotMovement(MovementOwner){++reservations;return env::reserve;}
-    bool OwnsBotMovement(MovementOwner)const{return !spline->finalized;}
+    MovementOwner m_requestedOwner=MovementOwner::Ordinary;
+    MovementOwner lastHold=MovementOwner::Native,lastStop=MovementOwner::Native;
+    MovementOwnership ownership;
+    // MOVEMENT_SCOPE
+    bool CanChangeMovement()const{return env::reserve&&ownership.MaySubmit(m_requestedOwner);}
+    bool ReserveBotMovement(MovementOwner owner){MovementScope scope(*this,owner);++reservations;return CanChangeMovement()&&ownership.Reserve(owner);}
+    bool OwnsBotMovement(MovementOwner owner)const{return ownership.Owns(owner);}
     void MovePath(Movement::PointsArray const& path,int,bool,bool){
+        if(!CanChangeMovement())return;
         ++launches;events.push_back("launch");
-        if(env::launch){spline->destination=path.back();spline->finalized=false;}
+        if(env::launch){spline->destination=path.back();spline->finalized=false;ownership.Commit(m_requestedOwner);}
     }
-    void HoldBotPosition(MovementOwner){++holds;}
-    void StopOwnedBotMovement(MovementOwner){++stops;spline->finalized=true;}
+    void HoldBotPosition(MovementOwner owner){MovementScope scope(*this,owner);if(!CanChangeMovement())return;++holds;lastHold=owner;spline->finalized=true;ownership.InvalidateMotion();ownership.Reserve(owner);}
+    void StopOwnedBotMovement(MovementOwner owner){++stops;lastStop=owner;if(ownership.Owns(owner))spline->finalized=true;ownership.Release(owner);}
 };
 struct Unit {
     int guid=1,mapId=568,entry=0;float x=0,y=0,z=0;bool alive=true,world=true,combat=true;
@@ -117,7 +127,7 @@ struct Player:Unit {
     bool tank=false,moving=false,propelled=false,maiden=false,reach=true;
     Group* group=nullptr;Spell* casts[2]={nullptr,nullptr};Spline spline;Spline* movespline=&spline;MotionMaster motion;
     Player(){motion.spline=&spline;}
-    Group* GetGroup()const{return group;}uint32 GetGUIDLow()const{return guid;}uint32 GetInstanceId()const{return 1;}
+    Group* GetGroup()const{return group;}uint32 GetGUIDLow()const{return guid;}uint32 GetObjectGuid()const{return guid;}uint32 GetInstanceId()const{return 1;}
     MotionMaster* GetMotionMaster(){return &motion;}bool HasAura(int)const{return false;}
     bool IsNonMeleeSpellCasted(bool,bool=false,bool=false)const{return casts[0]||casts[1];}
     Spell* GetCurrentSpell(int type)const{return casts[type];}
@@ -165,6 +175,9 @@ bool active(Player*){return mechanic;}bool may(Player*){return mayInterrupt;}boo
 MechanicActiveFn MechanicActiveProvider(){return active;}MechanicInterruptFn MechanicInterruptProvider(){return may;}
 SeatActiveFn SeatActiveProvider(){return seat;}
 bool MechanicOwnsPosition(Player*){return mechanic;}bool TankWallAssigned(Player*){return wall;}
+bool cover=false,cone=false;
+bool CastCoverActive(Player*){return cover;}
+Unit* TrackedConeEnemy(Player*){static Unit enemy;return cone?&enemy:nullptr;}
 bool TacticalSpreadAssigned(Player*){return tactical;}
 bool SlotFor(Player*,Slot& out,char const** why){out=goal;if(why)*why=reason;return assigned;}
 std::list<Unit*> ScanHostiles(Player*,float){return {};}
@@ -187,6 +200,7 @@ bool Route(Player* p,Point const& target,Movement::PointsArray& path,float&,floa
     ++routeCalls;if(!env::path)return false;path={At(p),target};return true;}
 bool PreparedRoute(Player* p,Point const& target,Movement::PointsArray& path,float& cost,char const** why){return Route(p,target,path,cost,.5f,why);}
 }
+namespace ai::aurahazard {bool active=false;bool Active(Player*){return active;}}
 namespace ai::pullback {
 using Point=G3D::Vector3;
 bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* out=nullptr){
@@ -206,9 +220,10 @@ State& StateOf(Player*){return state;}
 namespace ai::tankcarry {
 enum class Progress{Ready,Wait};Progress progress=Progress::Ready;
 unsigned polls=0,launches=0,stops=0;Movement::PointsArray lastStep;
-void Stop(Player*,unsigned&,MovementOwner){++stops;}
-Progress Poll(Player*,unsigned&,MovementOwner,uint32 sequence){++polls;return sequence==3?progress:Progress::Wait;}
-bool Launch(Player*,Movement::PointsArray const& path,Unit*,MovementOwner,unsigned&,uint32 sequence,void*,bool,Movement::PathOrigin,bool){++launches;lastStep=path;return sequence==3;}
+MovementOwner lastOwner=MovementOwner::Native;
+void Stop(Player*,unsigned&,MovementOwner owner){++stops;lastOwner=owner;}
+Progress Poll(Player*,unsigned&,MovementOwner owner,uint32 sequence){++polls;lastOwner=owner;return sequence==3?progress:Progress::Wait;}
+bool Launch(Player*,Movement::PointsArray const& path,Unit*,MovementOwner owner,unsigned&,uint32 sequence,void*,bool,Movement::PathOrigin,bool){++launches;lastOwner=owner;lastStep=path;return sequence==3;}
 Movement::PointsArray ShortPrefix(Movement::PointsArray const& path){return path;}
 }
 namespace ai::akilzon {
@@ -225,8 +240,11 @@ struct PathFinder {
     Movement::PointsArray getPath()const{return{{bot->x,bot->y,bot->z},target};}
 };
 namespace ai::shareddamage {
-struct Choice{};bool shared=false;
-bool GetChoice(Player*,Choice&){return shared;}float ArrivalTolerance(Player*){return .75f;}
+struct Choice{partypos::Slot slot;};bool shared=false;
+struct MotionState{G3D::Vector3 goal;};
+std::map<uint32,MotionState>& Motions(){static std::map<uint32,MotionState> motions;return motions;}
+std::mutex& MotionMutex(){static std::mutex mutex;return mutex;}
+bool GetChoice(Player*,Choice& choice){choice.slot=partypos::goal;return shared;}float ArrivalTolerance(Player*){return .75f;}
 bool RouteSafe(Player*,std::list<Unit*> const&){return env::hazard;}
 }
 namespace ai::encounterposition::mechanics {
@@ -270,7 +288,7 @@ namespace gruul {bool owns=false;bool OwnsPosition(Player*){return owns;}}
 namespace zuljin {bool Eagle(Player*){return false;}bool EagleReturnSafe(Player*,Movement::PointsArray const&){return true;}}
 namespace castavoid {bool RemainingPathSafe(Player*,Movement::PointsArray const&,Unit*,std::list<Unit*> const*){return env::hazard;}}
 namespace maulgarmovement {bool TickPreparation(PlayerbotAI*,bool&){return false;}}
-namespace nightbane {bool Tick(PlayerbotAI*,bool&);}
+namespace nightbane {bool Tick(PlayerbotAI*,bool&,bool* = nullptr);}
 namespace dpsfsm {
 bool TickMaulgarWhirlwind(PlayerbotAI*,BotMem*){return false;}
 bool TickMaulgarFront(PlayerbotAI*,BotMem*){return false;}
@@ -290,17 +308,21 @@ struct MoveToPartySlotAction {
 }
 '''
 fixture = fixture.replace('// RECEIPT_ENUM', extract(action_header, '    enum class PartySlotMoveResult') + ';')
+fixture = fixture.replace('// MOVEMENT_OWNERSHIP', ownership)
+fixture = fixture.replace('// MOVEMENT_SCOPE', extract(motion_header, '        class MovementScope') + ';')
+fixture += '\nnamespace ai::shareddamage {\n' + extract(shared_damage, '    inline bool Maintain(') + '\n}\n'
 fixture = fixture.replace('// POSITION_RESULT', extract(position, '        struct Result') + ';')
 # Execute the real dedicated-boss receipt inside the controlled mechanic dispatcher.
-dedicated = extract(position, '            if (nightbane::Tick(ai, nightbaneMoving))')
+dedicated = extract(position, '            if (nightbane::Tick(ai, nightbaneMoving, &result.consumesTick))')
 fixture = fixture.replace('namespace ai::encounterposition {\n' + extract(position, '        struct Result'),
-                          'namespace ai::nightbane {bool Tick(PlayerbotAI*,bool&);}\nnamespace ai::encounterposition {\n' + extract(position, '        struct Result'))
+                          'namespace ai::nightbane {bool Tick(PlayerbotAI*,bool&,bool*);}\nnamespace ai::encounterposition {\n' + extract(position, '        struct Result'))
 fixture = fixture.replace('// DEDICATED_POSITION', dedicated)
-fixture += '\nnamespace ai::nightbane {bool Tick(PlayerbotAI*,bool& moving){moving=false;return ai::encounterposition::dedicatedPosition;}}\n'
+fixture += '\nnamespace ai::nightbane {bool Tick(PlayerbotAI*,bool& moving,bool* hold){moving=false;if(hold)*hold=false;return ai::encounterposition::dedicatedPosition;}}\n'
 fixture += '\nnamespace ai::encounterposition {\n' + '\n'.join(extract(position, marker) for marker in (
     '        inline std::map<uint32, uint32>& SeatAdjustAt(',
     '        inline std::map<uint32, uint32>& SeatLogAt(',
     '        inline bool SlotMayInterruptCast(', '        inline void InterruptSlotCast(',
+    '        inline MovementOwner MechanicMovementOwner(',
     '        inline bool ExecuteSeatMove(')) + '\n}\n'
 fixture += '\nnamespace ai {\n' + extract(actions, 'bool MoveToPartySlotAction::isPossible(')
 fixture += '\n' + extract(actions, 'bool MoveToPartySlotAction::Execute(')
@@ -321,6 +343,9 @@ struct Scene {
         ai::gruul::owns=false;
         events.clear();env::launch=env::path=env::hazard=env::idle=env::permit=env::reserve=true;env::pathType=0;
         partypos::assigned=partypos::mechanic=true;partypos::mayInterrupt=partypos::tactical=partypos::wall=partypos::seated=false;
+        partypos::cover=partypos::cone=ai::aurahazard::active=false;
+        ai::shareddamage::Motions().clear();
+        ai::shareddamage::shared=false;
         partypos::reason="mechanic";partypos::goal={};partypos::goal.x=10;
         ai.bot=&bot;bot.casts[0]=&cast;ref.p=&peer;group.first=&ref;bot.group=&group;
         ai::dpsfsm::emergency=false;ai::dpsfsm::instantCalls=0;
@@ -345,6 +370,50 @@ struct Scene {
 int main(){
     using namespace ai::encounterposition;
     using Result=ai::PartySlotMoveResult;
+    {Scene s;ai::shareddamage::shared=true;ai::shareddamage::Choice choice;
+        s.bot.motion.ownership.Commit(MovementOwner::BossMechanic);s.bot.spline.finalized=false;s.bot.spline.destination={10,0,0};
+        check("shared damage maintains its running Boss route",ai::shareddamage::Maintain(&s.bot,choice)&&s.bot.motion.holds==0&&!s.bot.spline.finalized);
+        s.bot.x=10;ai::shareddamage::Maintain(&s.bot,choice);
+        check("shared damage arrival holds the same Boss intent",s.bot.motion.lastHold==MovementOwner::BossMechanic);}
+    {Scene s;ai::shareddamage::shared=true;ai::shareddamage::Choice choice;
+        s.bot.motion.ownership.Commit(MovementOwner::BossMechanic);s.bot.spline.finalized=false;s.bot.spline.destination={10,0,0};
+        ai::shareddamage::Maintain(&s.bot,choice);ai::shareddamage::shared=false;
+        check("shared damage expiration cancels its Boss route",!ai::shareddamage::Maintain(&s.bot,choice)&&s.bot.spline.finalized&&!s.bot.motion.OwnsBotMovement(MovementOwner::BossMechanic));}
+    {Scene s;ai::shareddamage::shared=true;ai::shareddamage::Choice choice;
+        s.bot.motion.ownership.Commit(MovementOwner::BossMechanic);s.bot.spline.finalized=false;s.bot.spline.destination={10,0,0};
+        ai::shareddamage::Maintain(&s.bot,choice);ai::shareddamage::shared=false;s.bot.spline.destination={20,0,0};
+        ai::shareddamage::Maintain(&s.bot,choice);
+        check("expired shared damage leaves a later Boss destination running",!s.bot.spline.finalized&&s.bot.motion.OwnsBotMovement(MovementOwner::BossMechanic));}
+    {Scene s;ai::shareddamage::shared=true;ai::shareddamage::Choice choice;
+        s.bot.motion.ownership.Commit(MovementOwner::BossMechanic);s.bot.spline.finalized=false;s.bot.spline.destination={10,0,0};
+        ai::shareddamage::Maintain(&s.bot,choice);ai::shareddamage::shared=false;s.bot.motion.ownership.Commit(MovementOwner::Escape);
+        ai::shareddamage::Maintain(&s.bot,choice);
+        check("expired shared damage leaves another owner's route running",!s.bot.spline.finalized&&s.bot.motion.OwnsBotMovement(MovementOwner::Escape));}
+    {Scene s;s.seats();s.bot.casts[0]=nullptr;s.bot.motion.ownership.Commit(MovementOwner::Reaction);
+        bool reserved=false;
+        check("shared seat accepts the Boss intent over a prior reaction",ExecuteSeatMove(&s.ai,&s.bot,MovementOwner::BossMechanic,&reserved)&&reserved
+            &&s.bot.motion.OwnsBotMovement(MovementOwner::BossMechanic)&&!s.bot.motion.ownership.MaySubmit(MovementOwner::Escape));
+        s.bot.motion.ownership.BeginUpdate();
+        check("shared seat continues the same Boss intent across updates",ExecuteSeatMove(&s.ai,&s.bot,MovementOwner::BossMechanic)
+            &&s.bot.motion.OwnsBotMovement(MovementOwner::BossMechanic));
+        s.bot.x=10;
+        check("arrival stops and holds the caller's Boss intent",!ExecuteSeatMove(&s.ai,&s.bot,MovementOwner::BossMechanic)
+            &&s.bot.motion.lastStop==MovementOwner::BossMechanic&&s.bot.motion.lastHold==MovementOwner::BossMechanic
+            &&!s.bot.motion.ownership.MaySubmit(MovementOwner::Reaction));}
+    {Scene s;s.seats();s.bot.casts[0]=nullptr;s.bot.motion.ownership.Commit(MovementOwner::Escape);s.bot.spline.finalized=false;
+        check("ordinary seat cannot cancel an independent escape",!ExecuteSeatMove(&s.ai,&s.bot,MovementOwner::Seat)
+            &&s.bot.motion.OwnsBotMovement(MovementOwner::Escape)&&!s.bot.spline.finalized);}
+    {Scene s;s.seats();s.bot.tank=true;s.bot.casts[0]=nullptr;
+        (void)ExecuteSeatMove(&s.ai,&s.bot,MovementOwner::BossMechanic);
+        check("tank carry inherits the selected Boss intent",ai::tankcarry::launches==1&&ai::tankcarry::lastOwner==MovementOwner::BossMechanic);}
+    {Scene s;partypos::cover=partypos::cone=ai::aurahazard::active=true;
+        check("Boss provider selects the final position intent",MechanicMovementOwner(&s.bot)==MovementOwner::BossMechanic);
+        partypos::mechanic=false;
+        check("independent cast cover retains its cleanup identity",MechanicMovementOwner(&s.bot)==MovementOwner::CastAvoidance);
+        partypos::cover=false;
+        check("independent named aura retains its cleanup identity",MechanicMovementOwner(&s.bot)==MovementOwner::AuraSeparation);
+        ai::aurahazard::active=false;
+        check("tracked cone slot inherits its executor identity",MechanicMovementOwner(&s.bot)==MovementOwner::TrackedCone);}
     {Scene s;partypos::assigned=false;check("FSM missing slot does not claim movement",s.fsm()==Result::NotOwned);}
     {Scene s;env::reserve=false;check("FSM rejected reservation does not claim movement",s.fsm()==Result::NotOwned&&s.bot.motion.launches==0);}
     {Scene s;check("FSM routed mechanic holds rotation after launch",s.fsm()==Result::HoldRotation&&s.ai.interrupts==1&&s.ordered());}
@@ -535,8 +604,19 @@ if args.negative_controls and result.returncode == 0:
     (out / 'old_mechanic_guard.log').write_text(control.stdout + control.stderr)
     assert control.returncode != 0 and 'FAIL party mechanic starts movement before the member combat flag' in control.stdout
     print('negative control: old mechanic guard reproduced the movement failure')
+    maintain = extract(fixture, '    inline bool Maintain(')
+    negative = out / 'old_shared_owner.cpp'
+    negative.write_text(fixture.replace(maintain, maintain.replace('MovementOwner::BossMechanic', 'MovementOwner::Mechanic')))
+    negative_binary = out / 'old_shared_owner'
+    subprocess.run(['g++', '-std=c++17', '-O0', str(negative), '-o', str(negative_binary)],
+                   capture_output=True, text=True, timeout=60, check=True)
+    control = subprocess.run([str(negative_binary)], capture_output=True, text=True, timeout=30)
+    (out / 'old_shared_owner.log').write_text(control.stdout + control.stderr)
+    assert control.returncode != 0 and 'FAIL shared damage expiration cancels its Boss route' in control.stdout
+    print('negative control: old shared damage owner reproduced hold/cancellation failure')
 (out / 'scope.json').write_text(json.dumps({
-    'production': ['SlotMayInterruptCast', 'InterruptSlotCast', 'ExecuteSeatMove',
+    'production': ['MovementOwnership/MovementScope', 'SlotMayInterruptCast', 'InterruptSlotCast', 'ExecuteSeatMove',
+                   'MechanicMovementOwner', 'shareddamage::Maintain',
                    'MoveToPartySlotAction::isPossible/Execute/ExecuteForFsm', 'TickPosition/TickUrgentPosition/BeginFrame',
                    'dpsfsm::Update actual urgent position call'],
     'source_bindings': ['Janalai survival before urgent position', 'Urgent position before generic survival/interrupts/cast-delay return',

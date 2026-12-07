@@ -26703,7 +26703,8 @@ namespace ai
             if (!bossOwnsSeat && !m->positionSlotAttempted)
             {
                 m->positionSlotAttempted = true;
-                m->positionSlotConsumed = ai::encounterposition::ExecuteSeatMove(ai, bot, &m->positionSlotOwned);
+                m->positionSlotConsumed = ai::encounterposition::ExecuteSeatMove(ai, bot,
+                    MovementOwner::Seat, &m->positionSlotOwned);
             }
         }
         else if (phase == PositionPhase::Slot)
