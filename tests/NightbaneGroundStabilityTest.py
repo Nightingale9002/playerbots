@@ -64,6 +64,7 @@ bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,Healin
 '''
 code += frozen_fixture(source)
 code += '\nbool TakeoffSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\n'
+code+='\n'+extract(source,'struct Geometry')
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',
                'bool GroundGridSlot(', 'bool MakeSlot('):

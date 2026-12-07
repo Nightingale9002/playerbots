@@ -40,6 +40,7 @@ Fight Find(Player*){return fight;}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 '''
 code=code.replace('bool IsInCombat(){return combat;}', 'unsigned GetEntry(){return 17225;}bool IsInCombat(){return combat;}')
+code+='\n'+extract(source,'struct Geometry')
 code+='\n'+extract(source,'bool PointAllowed(')+'\n'+extract(source,'bool RouteAllowed(')
 code+=r'''
 int main(){Map map;Player boss{&map},tank{&map},adds{&map},dps{&map};

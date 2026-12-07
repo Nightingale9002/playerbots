@@ -64,6 +64,7 @@ double TP(BotMem* m,char const*,double){return m->role;}
 bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
 code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=3;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
+code+='\n'+extract(night,'struct Geometry')
 for marker in ('bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
     # Skip the MakeSlot forward declaration when extracting its body.
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)

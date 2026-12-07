@@ -77,7 +77,29 @@ namespace ai::nightbane
             if (!(native>>8)) {out.groundX=-11142.7f;out.groundY=-1891.19f;}
             return out;
         }
-        constexpr float LocalRadius=36.0f; // Margin inside the 40-yard work area.
+        // Every placement constant lives here.  They only work together: a
+        // ranged seat may sit on the admission boundary because admission of
+        // a standing bot tolerates the Tick() seat dead zone, and the ranged
+        // grid lower bound must stay well inside the seat ring.  The asserts
+        // stop a future edit from re-creating either trap (a seat 0.04 yards
+        // outside the area blocks every boss target; a hold inside the melee
+        // ring makes every ranged spell fail as TOO_CLOSE).
+        struct Geometry
+        {
+            static constexpr float AdmissionRadius=36.0f; // margin inside the 40-yard work area
+            static constexpr float SeatDeadZone=1.25f;    // Tick()/AllowsTarget() placement slack
+            static constexpr float RangedSeatRadius=AdmissionRadius;
+            static constexpr float RangedLowerBound=18.0f; // grid and hold lower bound
+            static constexpr float HealerSeatRadius=25.0f;
+            static constexpr float MeleeSeatRadius=8.0f;
+            static constexpr float TankSeatRadius=5.0f;
+            static constexpr float LosRadius=38.0f;
+            static_assert(RangedSeatRadius-AdmissionRadius<=SeatDeadZone,
+                "a seat outside the admission radius needs matching placement slack");
+            static_assert(RangedLowerBound+SeatDeadZone<RangedSeatRadius,
+                "the ranged lower bound must leave a real ring below the seat radius");
+        };
+        constexpr float LocalRadius=Geometry::AdmissionRadius;
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
         bool GroundMelee(Player* bot,Fight const& f)
         {
@@ -97,7 +119,7 @@ namespace ai::nightbane
         {
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
                 && !PlayerbotAI::IsHeal(member);
-            return member==f.main?5.0f:melee?8.0f:PlayerbotAI::IsHeal(member)?25.0f:LocalRadius;
+            return member==f.main?Geometry::TankSeatRadius:melee?Geometry::MeleeSeatRadius:PlayerbotAI::IsHeal(member)?Geometry::HealerSeatRadius:Geometry::RangedSeatRadius;
         }
         float SeatBearing(Player* member,Fight const& f,float head)
         {
@@ -432,7 +454,7 @@ namespace ai::nightbane
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
         {
             float const dx=from->GetPositionX()-to.x,dy=from->GetPositionY()-to.y,dz=from->GetPositionZ()-to.z;
-            return dx*dx+dy*dy+dz*dz<=38.0f*38.0f
+            return dx*dx+dy*dy+dz*dz<=Geometry::LosRadius*Geometry::LosRadius
                 && from->IsWithinLOS(to.x,to.y,to.z+moving->GetCollisionHeight(),true);
         }
         HealingSlots PlannedHealingSlots(Fight const& f)
@@ -471,7 +493,7 @@ namespace ai::nightbane
                 // when this position can see the current tank. Both seats
                 // constrain ordinary healer destinations after any escape.
                 for (auto const& seat:layout.seats)
-                    if ((point-seat).squaredLength()>38.0f*38.0f
+                    if ((point-seat).squaredLength()>Geometry::LosRadius*Geometry::LosRadius
                         || !bot->GetMap()->IsInLineOfSight(seat.x,seat.y,seat.z+f.main->GetCollisionHeight(),
                             point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
                 // Plan against both destinations, not the moving tank. The
@@ -490,7 +512,7 @@ namespace ai::nightbane
             {
                 Player* p=healing.first;
                 auto const& slot=healing.second;
-                if ((point-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength()<=38.0f*38.0f
+                if ((point-G3D::Vector3(slot.x,slot.y,slot.z)).squaredLength()<=Geometry::LosRadius*Geometry::LosRadius
                     && bot->GetMap()->IsInLineOfSight(slot.x,slot.y,slot.z+p->GetCollisionHeight(),
                         point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return true;
             }
@@ -632,7 +654,7 @@ namespace ai::nightbane
                 if (rejected && rejected->count({p.x,p.y})) continue;
                 int const turn=escaping?EscapeTurn(bot,p):0;
                 float const distance=std::hypot(p.x-bx,p.y-by);
-                if (distance>LocalRadius || distance<(melee?3.0f:18.0f) || (melee && distance>=meleeReach)
+                if (distance>LocalRadius || distance<(melee?3.0f:Geometry::RangedLowerBound) || (melee && distance>=meleeReach)
                     || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
                 ++raw;
                 float const score=reuse && std::hypot(p.x-previous.pointRouteX,p.y-previous.pointRouteY)<0.25f
@@ -921,7 +943,7 @@ namespace ai::nightbane
             {
                 partypos::Slot slot;
                 return MakeSlot(bot,f,slot)
-                    && std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f;
+                    && std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=Geometry::SeatDeadZone;
             }
         }
         if (!target || target->GetEntry()!=Boss || target->GetMapId()!=532) return true;
@@ -931,7 +953,7 @@ namespace ai::nightbane
         if (GroundMelee(bot,f) && (!bot->CanReachWithMeleeAttack(target)
             || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))) return false;
         return f.boss->GetVictim()==f.main && PointAllowed(bot,f,
-            {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},nullptr,false,nullptr,1.25f);
+            {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},nullptr,false,nullptr,Geometry::SeatDeadZone);
     }
     bool RouteAllowed(Player* bot,Movement::PointsArray const& path)
     {
@@ -952,7 +974,7 @@ namespace ai::nightbane
         // frozen until something displaces it again.  Healers may hold close.
         float const distance=std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
             bot->GetPositionY()-f.boss->GetPositionY());
-        if (!melee && !PlayerbotAI::IsHeal(bot) && distance<18.0f) return false;
+        if (!melee && !PlayerbotAI::IsHeal(bot) && distance<Geometry::RangedLowerBound) return false;
         return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
             && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
             && (!melee || bot->CanReachWithMeleeAttack(f.boss));
@@ -1017,7 +1039,7 @@ namespace ai::nightbane
             // The terrain has already selected the two radial tank seats. Move to
             // that seat directly; a boss-centering carry would first send the tank
             // beyond the chase radius and turn the breath through the raid.
-            if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f)
+            if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=Geometry::SeatDeadZone)
             {
                 if (holdActions) *holdActions=false;
                 bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);

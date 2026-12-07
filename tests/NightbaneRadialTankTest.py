@@ -58,6 +58,7 @@ bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 '''
 code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p+G3D::Vector3(1,1,0);return true;}\n'
 code+=s[s.index('struct GroundLayout'):s.index('bool GroundPoints(')]
+code+=extract(s,'struct Geometry')
 for marker in ('bool GroundPoints(', 'bool GroundPlan(', 'bool SoaksCharredEarth(', 'bool MayCrossCharredEarth('):code+='\n'+extract(s,marker)
 code+=r'''
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}

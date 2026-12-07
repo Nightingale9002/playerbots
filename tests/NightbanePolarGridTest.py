@@ -66,6 +66,7 @@ return visible(p.x,p.y) && d<=36 && d>1 && std::fabs(dy/d)<.5f;}
 '''
 code=code.replace('Map* GetMap(){return &map;}', 'Map* GetMap(){return &map;}unsigned GetMapId()const{return 532;}unsigned GetInstanceId()const{return 15;}Group group;Group* GetGroup(){return &group;}ObjectGuid GetObjectGuid()const{return {guid};}')
 code += frozen_fixture(source)
+code += extract(source,"struct Geometry")
 code += extract(source,"bool TakeoffSlot(")
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool GroundGridSlot('):
     code += '\n' + extract(source, marker)
