@@ -20,6 +20,7 @@ namespace ai::nightbane
     Player* Owner(Player* bot, Unit* target);
     Player* MainTank(Player* bot);
     Creature* GroundTankBoss(Player* bot);
+    Creature* TankPickupBoss(Player* bot, bool& landing);
     Player* FullHealthPatient(Player* bot);
     healing::Strategy HealingStrategy(Player* bot);
     bool Heal(Player* bot, healing::Execute const& execute, dpsfsm::TickResult& result);

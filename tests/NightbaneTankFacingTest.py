@@ -14,6 +14,7 @@ source=(root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
 dispatcher=(root/'playerbot/EncounterPositioning.h').read_text()
 assert 'nightbane::Tick(ai, nightbaneMoving, &result.consumesTick)' in dispatcher
 code=r'''
+#include "playerbot/MovementPlanningTick.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,7 @@ code=r'''
 using uint32=unsigned;
 using uint64=unsigned long long;
 using ObjectGuid=unsigned;
+namespace movementplanning=ai::movementplanning;
 struct Group {unsigned id=0;unsigned GetId(){return id;}} group;
 struct Native {unsigned GetScriptData(){return 1;}} native;
 namespace G3D {struct Vector3 {float x=0,y=0,z=0;};}
@@ -45,7 +47,7 @@ struct Player {
  unsigned guid=24;unsigned GetGUIDLow(){return guid;}MotionMaster* GetMotionMaster(){return &motion;}
  unsigned GetInstanceId(){return 12;}unsigned GetMapId(){return 532;}
  unsigned GetObjectGuid(){return 17225;}Group* GetGroup(){return &group;}
- Native* AI(){return &native;}Player* GetVictim(){return nullptr;}
+ Player* victim=nullptr;Native* AI(){return &native;}Player* GetVictim(){return victim;}
  bool IsInCombat(){return combat;}bool IsMoving(){return false;}
  bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
  void InterruptNonMeleeSpells(bool){casting=false;}void AttackStop(){}
@@ -64,26 +66,27 @@ using RejectedPoints=std::set<std::pair<float,float>>;
 bool collecting=false,slotAvailable=true,holding=false,deferred=false,route=true;
 unsigned routes=0;float lastGoal=0;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return collecting;}
-void Trace(Player*,Fight const&){}bool EvadeHazards(Player*,Fight const&,bool&){return false;}
+void Trace(Player*,Fight const&){}
 bool CanHoldGround(Player*,Fight const&){return holding;}
 bool GroundMelee(Player*,Fight const&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 bool PointAllowed(Player*,Fight const&,G3D::Vector3){return true;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
 namespace partypos {
-struct Slot {float x=5,y=0,z=0;};bool SafeFromHazards(Player*,float,float){return true;}
+bool safe=true;
+struct Slot {float x=5,y=0,z=0;};bool SafeFromHazards(Player*,float,float){return safe;}
 }
 bool MakeSlot(Player* p,Fight const& f,partypos::Slot& slot,RejectedPoints const* rejected){slot.x=p==f.main?tankSeat:25;return slotAvailable&&rejected->empty();}
 namespace spread {struct Point {float x,y,z;};}
 namespace encounterposition {
 bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsArray const&)> const&,
- Player*,float,bool,char const** failure){++routes;lastGoal=goal.x;if(deferred){*failure="planning-deferred";return false;}
+ Player*,float,bool,char const** failure){++routes;lastGoal=goal.x;if(deferred || !ai::movementplanning::Frame::Allowed()){*failure="planning-deferred";return false;}
  if(!route){*failure="hazard-route";return false;}return true;}
 }
 namespace WorldTimer {unsigned getMSTime(){return 10000;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
 struct Log {void outError(char const*,...) {}}sLog;
 '''
-code+='\n'+extract(source,'bool Tick(PlayerbotAI* ai,bool& moving,')
+code+='\n'+extract(source,'bool RetreatingVictim(')+extract(source,'bool Tick(PlayerbotAI* ai,bool& moving,')
 code+='''
 namespace nightbane {using ::Tick;}
 struct Result {bool ownsPosition=false,allowsSupport=false,movementHandled=false,consumesTick=false;};
@@ -94,7 +97,7 @@ int main(){
  Player tank,boss,other;PlayerbotAI ai{&tank};bool moving=false,hold=false;
  unsigned checks=0;auto check=[&](bool ok,char const* name){++checks;if(!ok){std::fprintf(stderr,"failed %u: %s\n",checks,name);std::exit(1);}};
  auto reset=[&](){++group.id;tank=Player{};boss=Player{};other=Player{};other.guid=95;tankSeat=5;lastGoal=0;ai.movable=true;fight={&boss,&tank,Phase::Ground};
-  collecting=false;slotAvailable=true;holding=deferred=false;route=true;routes=0;moving=hold=false;};
+  collecting=false;slotAvailable=true;holding=deferred=false;route=true;routes=0;moving=hold=false;partypos::safe=true;};
  reset();check(Tick(&ai,moving,&hold)&&moving&&hold,"main tank return owns the action frame");
  // Model only the observed dispatcher consequence: later autonomous work calls
  // StopMoving. The complete native Update/Boss-return gate runs in FsmDispatchTest.
@@ -138,22 +141,41 @@ int main(){
  check(Tick(&ai,moving,&hold)&&moving&&hold&&lastGoal==-5,"changing the selected side moves the tank off its old seat");
  tank.x=-5;
  check(Tick(&ai,moving,&hold)&&!moving&&!hold,"only arrival at the current selected tank seat releases the return");
+ // A member standing in fire uses its normal role destination immediately,
+ // including between planning frames. No independent local escape is issued.
+ reset();fight.main=&other;partypos::safe=false;
+ { ai::movementplanning::Frame outer(false);
+   check(Tick(&ai,moving,&hold)&&moving&&hold&&lastGoal==25,"fire uses the ordinary ranged return with action ownership");
+   check(!ai::movementplanning::Frame::Allowed(),"urgent return restores the outer planning cadence");
+ }
+ reset();fight.main=&other;partypos::safe=false;slotAvailable=false;
+ check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"no safe role slot keeps the ordinary fire escape from overriding the mechanic");
+ reset();fight.main=&other;partypos::safe=false;ai.movable=false;
+ check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"fire return retains native control restrictions");
+ reset();fight.main=&other;fight.phase=Phase::Landing;boss.victim=&tank;
+ check(Tick(&ai,moving,&hold)&&moving&&hold&&lastGoal==25,"ranged landing return completes its distant role seat before support actions");
+ deferred=true;
+ check(Tick(&ai,moving,&hold)&&!moving&&hold,"landing return remains exclusive between navigation frames");
+ tank.x=25;
+ check(Tick(&ai,moving,&hold)&&!moving&&!hold,"ranged landing return releases support after arrival");
  std::printf("PASS %u production tank-return ownership checks; shared movement and world APIs are doubles\n",checks);
 }
 '''
 results={}
 for name,body in {
     'production':code,
-    'negative_unprotected_return':code.replace('*holdActions=bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat();','*holdActions=false;'),
+    'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());','*holdActions=false;'),
     'negative_deferred_release':code.replace('if (moving || (failure &&', 'if (!moving && holdActions) *holdActions=false;\n            if (moving || (failure &&'),
     'negative_dropped_dispatch_flag':code.replace('nightbaneMoving, &result.consumesTick','nightbaneMoving, nullptr'),
     'negative_shared_goal':code.replace('std::tuple<uint32,uint32,uint32>,SeatRetry','std::pair<uint32,uint32>,SeatRetry').replace('seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId(),bot->GetGUIDLow()}]','seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId()}]'),
     'negative_stale_tank_goal':code.replace('cacheable=bot!=f.main &&','cacheable='),
+    'negative_fire_cadence':code.replace('movementplanning::Frame::Allowed() || unsafe','movementplanning::Frame::Allowed()'),
+    'negative_landing_support':code.replace('*holdActions=unsafe || landingReturn ||','*holdActions=unsafe ||'),
 }.items():
     assert name=='production' or body!=code
     cpp,binary=out/(name+'.cpp'),out/name
     cpp.write_text(body)
-    build=subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+    build=subprocess.run(['g++','-std=c++17','-I'+str(root),'-Wall','-Wextra','-Werror','-Wno-unused-variable','-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
     assert build.returncode==0,build.stderr
     run=subprocess.run([str(binary)],capture_output=True,text=True)
     results[name]=dict(returncode=run.returncode,output=run.stdout+run.stderr)

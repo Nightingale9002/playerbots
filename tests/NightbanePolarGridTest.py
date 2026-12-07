@@ -37,7 +37,7 @@ struct PlayerbotAI {bool melee=false;bool IsMelee(Player*)const{return melee;}st
 struct Player {unsigned guid;G3D::Vector3 pos;PlayerbotAI* ai;bool heal=false;Map map;
 float GetCombinedCombatReach(Player*,bool){return 11;}
 unsigned GetGUIDLow()const{return guid;}float GetPositionX()const{return pos.x;}float GetPositionY()const{return pos.y;}float GetPositionZ()const{return pos.z;}
-NativeAI* AI(){static NativeAI native;return &native;}PlayerbotAI* GetPlayerbotAI()const{return ai;}Map* GetMap(){return &map;}};
+Player* GetVictim(){return nullptr;}NativeAI* AI(){static NativeAI native;return &native;}PlayerbotAI* GetPlayerbotAI()const{return ai;}Map* GetMap(){return &map;}};
 bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss;Player* main;Phase phase=Phase::Ground;std::vector<unsigned> roster;uint64 generation=1;float groundX=-11142.7f,groundY=-1891.19f;Player* adds=nullptr;};

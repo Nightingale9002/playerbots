@@ -103,10 +103,16 @@ namespace ai::nightbane
         };
         constexpr float LocalRadius=Geometry::AdmissionRadius;
         bool Air(Fight const& f) { return f.phase==Phase::Air || f.phase==Phase::Takeoff; }
+        bool RetreatingVictim(Player* bot,Fight const& f)
+        {
+            return bot && f.boss && bot!=f.main && f.boss->GetVictim()==bot
+                && (f.phase==Phase::Landing || f.phase==Phase::Ground);
+        }
         bool GroundMelee(Player* bot,Fight const& f)
         {
             return (f.phase==Phase::Intro || f.phase==Phase::Landing || f.phase==Phase::Ground)
                 && bot!=f.main && bot!=f.adds
+                && !RetreatingVictim(bot,f)
                 && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot);
         }
         size_t SeatIndex(Player* member,Fight const& f)
@@ -560,12 +566,13 @@ namespace ai::nightbane
             if (!escaping && (f.phase==Phase::Ground || preparing) && !bot->GetMap()->IsInLineOfSight(
                 bx,by,bz+f.boss->GetCollisionHeight(),
                 point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
-            if (bot==f.main || bot==f.adds) return true;
+            bool const retreat=RetreatingVictim(bot,f);
+            if (bot==f.main || (bot==f.adds && !retreat)) return true;
             // Ranged and healers must stay out of the boss's melee reach; there
             // is no other lower bound.  Checking it here (not only when a seat is
             // picked) keeps a remembered seat valid only while it is still true:
             // the boss can be tanked onto a seat that was legal a second ago.
-            bool const meleeRole=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
+            bool const meleeRole=!retreat && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                 && !PlayerbotAI::IsHeal(bot);
             if (!escaping && !Air(f) && !meleeRole)
             {
@@ -590,24 +597,6 @@ namespace ai::nightbane
             float const head=layout.head+float(layout.side)*M_PI_F;
             float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
             return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
-        }
-        bool EvadeHazards(Player* bot,Fight const& f,bool& moving)
-        {
-            if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
-            // One danger judgment: the same stored hazard snapshot and
-            // HazardBlocks() policy used by SafeFromHazards(), CanHoldGround()
-            // and the audit probe.  Do not rebuild a second RouteHazards list.
-            if (partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())) return false;
-            auto hazards=hazard::CurrentHazards(bot);
-            movementplanning::Frame urgent(true);
-            G3D::Vector3 const towards(f.main->GetPositionX(),f.main->GetPositionY(),f.main->GetPositionZ());
-            auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
-            moving=escape==botmove::HazardEscape::Moving;
-            if (std::getenv("BOT_KARA_AUDIT"))
-                sLog.outError("[NIGHTBANE-HAZARD] tick=%u guid=%u stored=%u route=%u escape=%d moving=%u",
-                    WorldTimer::getMSTime(),bot->GetGUIDLow(),unsigned(hazards.size()),
-                    unsigned(botmove::RouteHazards(bot).size()),int(escape),uint32(moving));
-            return true;
         }
         bool TakeoffSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
         {
@@ -646,12 +635,13 @@ namespace ai::nightbane
         bool GroundGridSlot(Player* bot,Fight const& f,GroundLayout const& layout,partypos::Slot& out,
             RejectedPoints const* rejected=nullptr)
         {
-            bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
+            bool const retreat=RetreatingVictim(bot,f);
+            bool const melee=!retreat && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
                 && !PlayerbotAI::IsHeal(bot);
             bool const preparing=f.phase==Phase::Intro || f.phase==Phase::Landing;
             float const bx=preparing?f.groundX:f.phase==Phase::Ground?f.boss->GetPositionX():layout.center.x;
             float const by=preparing?f.groundY:f.phase==Phase::Ground?f.boss->GetPositionY():layout.center.y;
-            float const radius=SeatRadius(bot,f),bearing=SeatBearing(bot,f,layout.head);
+            float const radius=retreat?float(LocalRadius):SeatRadius(bot,f),bearing=SeatBearing(bot,f,layout.head);
             float const preferredX=layout.center.x+radius*std::cos(bearing);
             float const preferredY=layout.center.y+radius*std::sin(bearing);
             bool const escaping=!preparing && !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY());
@@ -660,7 +650,7 @@ namespace ai::nightbane
             // Reuse the public controller's last accepted goal while its point
             // conditions remain valid, including an alternative chosen below.
             auto const& previous=combatmovement::StateOf(bot);
-            bool const reuse=previous.pointRouteSpline && previous.pointRouteMap==bot->GetMapId()
+            bool const reuse=!retreat && previous.pointRouteSpline && previous.pointRouteMap==bot->GetMapId()
                 && previous.pointRouteInstance==bot->GetInstanceId() && previous.pointRouteFace==f.boss->GetObjectGuid();
             unsigned raw=0,terrain=0,navigation=0;
             // Consume the frozen pool directly. atan2 wraps at the west side;
@@ -696,7 +686,7 @@ namespace ai::nightbane
                 auto& p=candidate.point;
                 if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
                 char const* cause="";
-                if (!PointAllowed(bot,f,p,&cause,escaping,&healingSlots)) {++admission;++reasons[cause];continue;}
+                if (!PointAllowed(bot,f,p,&cause,false,&healingSlots)) {++admission;++reasons[cause];continue;}
                 out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                     melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                 out.x=p.x;out.y=p.y;out.z=p.z;return true;
@@ -780,6 +770,16 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);
         return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat() && bot==f.main?f.boss:nullptr;
+    }
+    Creature* TankPickupBoss(Player* bot,bool& landing)
+    {
+        landing=false;
+        if (!bot || !PlayerbotAI::IsTank(bot)) return nullptr;
+        auto const f=Find(bot);
+        if (!f.boss || !f.boss->IsInCombat()) return nullptr;
+        landing=f.phase==Phase::Landing;
+        if (landing && (bot==f.main || bot==f.adds)) return f.boss;
+        return bot==f.main && f.phase==Phase::Ground && f.boss->GetVictim()!=bot?f.boss:nullptr;
     }
     healing::Strategy HealingStrategy(Player* bot)
     {
@@ -1052,23 +1052,26 @@ namespace ai::nightbane
                     layout.center.x,layout.center.y);
             }
         }
-        if (EvadeHazards(bot,f,moving))
-        {
-            trace(moving?"hazard-escape":"hazard-blocked");
-            // A blocked local escape must not turn into "stand in the fire":
-            // fall through to the ordinary/emergency seat route below.
-            if (moving) return true;
-        }
+        // Leaving fire and returning to a role position are one request. The
+        // endpoint must satisfy ordinary role admission and be free of hazards;
+        // a separate escape must not send the member back across the tank.
+        bool const unsafe=bot!=f.main && f.phase==Phase::Ground && f.boss->IsInCombat()
+            && !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY());
+        // The retained airborne victim must finish its distant safe return.
+        // Keep the same protection if the old target survives into ground.
+        bool const landingReturn=RetreatingVictim(bot,f);
+        movementplanning::Frame planning(movementplanning::Frame::Allowed() || unsafe);
         // The main tank controls the live head through its position. Ordinary
         // autonomous reactions stop movement before executing, so keep this
         // return exclusive until the radial seat is reached, including frames
         // where replanning is deferred. Native control and command priority stay
         // in the shared movement/dispatcher gates.
-        if (holdActions) *holdActions=bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat();
+        if (holdActions) *holdActions=unsafe || landingReturn || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))
         {
+            if (holdActions) *holdActions=false;
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
             trace("safe-hold");return true;
         }

@@ -57,7 +57,7 @@ namespace env {
     bool reaction = false, enterArena = false, allow = true, allowReaction = true;
     bool autonomousReaction = false, finishOwned = false;
     bool bossAction = false, bossEventGate = true, playerPull = false, collector = false, rescue = false;
-    bool collectorWaiting = false;
+    bool collectorWaiting = false, nightbanePickup = false;
     bool protection = false, fearProtection = false, groundingProtection = false, bossInside = false;
     bool bossMovement = false;
     bool malacrassActive = false, assignedControl = false, malacrassDefense = false, delrissaControl = false;
@@ -252,6 +252,10 @@ bool HasPendingEmergencyHeal(PlayerbotAI*) { return env::rescue; }
 // The selector/admission behavior is exercised by BossManaPotionTest.
 bool UseBossManaPotion(PlayerbotAI*, BotMem*, Player*) { return false; }
 bool TickNightbaneSupport(PlayerbotAI*, BotMem*, Player*) { return false; }
+bool TickNightbaneTankPickup(PlayerbotAI*, BotMem* mem, Player*) {
+    if (!env::nightbanePickup) return false;
+    note("nightbane-pickup"); mem->holdThisTick = true; return true;
+}
 bool TickEmergencySkills(PlayerbotAI*, BotMem*, Player*) { note("priority-protection"); return env::protection; }
 bool ShTickFearProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("fear-protection"); return env::fearProtection; }
 bool ShTickGroundingProtection(PlayerbotAI*, BotMem*, Snapshot&, uint32) { note("grounding-protection"); return env::groundingProtection; }
@@ -296,7 +300,7 @@ void reset(PlayerbotAI& ai, char const* title) {
     env::reaction = env::enterArena = env::preparationCast = env::autoAttack = false;
     env::autonomousReaction = env::finishOwned = false;
     env::bossAction = env::playerPull = env::collector = env::rescue = false;
-    env::collectorWaiting = false;
+    env::collectorWaiting = env::nightbanePickup = false;
     env::protection = env::fearProtection = env::groundingProtection = env::bossInside = false;
     env::bossEventGate = true; env::mechanic = {}; env::bossMovement = false;
     env::malacrassActive = env::assignedControl = env::malacrassDefense = env::delrissaControl = false;
@@ -445,6 +449,12 @@ int main() {
     check(memory.holdThisTick && count("mechanic-position") == 1, "exclusive Boss mechanic owns the frame");
     check(!count("survival") && !count("urgent") && !count("escape"), "common avoidance cannot preempt exclusive Boss movement");
     check(!count("priority-protection") && !count("autonomous-reaction"), "common protection and autonomous work cannot stop the Boss route");
+    reset(ai, "Nightbane pickup during mechanic return"); ai.bot.combat = true;
+    env::mechanic.consumesTick = env::nightbanePickup = env::bossAction = env::protection = true;
+    update(ai);
+    check(count("nightbane-pickup") == 1 && memory.holdThisTick, "landing pickup runs despite the tank return consuming the action frame");
+    check(index("mechanic-position") < index("nightbane-pickup"), "pickup retains the already chosen mechanic route");
+    check(!count("boss-action") && !count("priority-protection") && !count("autonomous-reaction"), "landing reservation prevents later cooldown spending and stop-moving actions");
     reset(ai, "manual return before Boss mechanic"); ai.bot.combat = true;
     env::directPull = true; env::mechanic.consumesTick = true; update(ai);
     check(count("direct-pull") == 1 && !count("mechanic-position"), "existing direct player return still owns before Boss movement");

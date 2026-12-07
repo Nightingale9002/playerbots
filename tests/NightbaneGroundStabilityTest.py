@@ -79,7 +79,8 @@ Player boss{99,center,&ranged},tank{1,center,&melee},adds{2,center,&melee},h1{3,
 h1.heal=h2.heal=true;boss.victim=&tank;
 layout.center=center;layout.head=2.05f;layout.seats[0]={center.x+5*std::cos(2.05f),center.y+5*std::sin(2.05f),91};layout.seats[1]={center.x-5*std::cos(2.05f),center.y-5*std::sin(2.05f),91};
 Fight f{&boss,&tank,&adds,Phase::Ground,center.x,center.y,1,{&tank,&adds,&h1,&h2,&dps},{1,2,3,4,5}};
-unsigned checks=0;auto check=[&](bool b){++checks;if(!b)std::fprintf(stderr,"check %u failed\n",checks);assert(b);};
+unsigned checks=0;auto checkAt=[&](int line,bool b){++checks;if(!b)std::fprintf(stderr,"check %u failed at generated line %d\n",checks,line);assert(b);};
+#define check(value) checkAt(__LINE__,(value))
 auto same=[](partypos::Slot a,partypos::Slot b){return std::hypot(a.x-b.x,a.y-b.y)<0.01f;};
 partypos::Slot hs1,hs2,ds,slot;
 check(MakeSlot(&h1,f,hs1));check(MakeSlot(&h2,f,hs2));check(MakeSlot(&dps,f,ds));
@@ -118,7 +119,27 @@ map.visible=false;check(!Covered(&h1,f,hp,true));check(!MakeSlot(&dps,f,slot));m
 // Real destination hazards still cause a new safe plan; no fixed-slot override.
 hazardFree=[ds](float x,float y){return std::hypot(x-ds.x,y-ds.y)>3;};
 check(MakeSlot(&dps,f,slot));check(hazardFree(slot.x,slot.y));
+// An unsafe origin still selects an ordinary distant role endpoint. It must
+// not relax range/LOS/coverage admission into a short local escape.
+dps.pos=center;
+hazardFree=[center](float x,float y){return std::hypot(x-center.x,y-center.y)>5;};
+check(MakeSlot(&dps,f,slot));
+check(std::hypot(slot.x-center.x,slot.y-center.y)>=dps.GetCombinedCombatReach(&boss,true)+Geometry::MeleeMargin);
+auto healingSlots=PlannedHealingSlots(f);
+check(PointAllowed(&dps,f,{slot.x,slot.y,slot.z},nullptr,false,&healingSlots));
 hazardFree=[](float,float){return true;};
+// The retained flight victim takes a distant safe seat, including a melee
+// player. A previous ordinary goal must not pin the retreat close to the boss.
+f.phase=Phase::Landing;boss.victim=&h1;h1.pos=center;
+auto& oldRoute=combatmovement::StateOf(&h1);
+oldRoute.pointRouteSpline=1;oldRoute.pointRouteMap=h1.GetMapId();oldRoute.pointRouteInstance=h1.GetInstanceId();
+oldRoute.pointRouteFace=boss.GetObjectGuid();oldRoute.pointRouteX=hs1.x;oldRoute.pointRouteY=hs1.y;
+check(MakeSlot(&h1,f,slot));
+check(std::hypot(slot.x-center.x,slot.y-center.y)>h1.GetCombinedCombatReach(&boss,true)+Geometry::MeleeMargin);
+boss.victim=&dps;dps.ai=&melee;
+check(MakeSlot(&dps,f,slot));
+check(std::hypot(slot.x-center.x,slot.y-center.y)>dps.GetCombinedCombatReach(&boss,true));
+dps.ai=&ranged;boss.victim=&tank;
 // Air healing retains the collector's actual position, not a ground plan.
 f.phase=Phase::Air;adds.pos=tank.pos;check(!Covered(&h1,f,hp,true));
 adds.pos=hp;check(Covered(&h1,f,hp,true));
@@ -133,6 +154,7 @@ for name,body in {
     'negative_live_heading':code.replace('float const head=layout.head+float(layout.side)*M_PI_F;',
         'float const head=f.boss->GetOrientation();'),
     'negative_live_coverage':code.replace('return planning || Los(f.main,point,bot);','return Los(f.main,point,bot);'),
+    'negative_retreat_melee':code.replace('bool const melee=!retreat &&','bool const melee='),
 }.items():
     assert name=='production' or body!=code
     cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(body)

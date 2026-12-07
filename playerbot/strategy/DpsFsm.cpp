@@ -18159,6 +18159,18 @@ namespace ai
         return bot->Attack(tgt, true);
     }
 
+    // Shared bear pickup/rescue after an unavailable or immune taunt. Engage
+    // white swings and reserve the next cast for Mangle, even through its GCD/CD.
+    // Faerie Fire belongs to the ranged opener, not this melee pickup.
+    static bool BearPickupMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    {
+        if (!target || !TankIsBearForm(s.bot) || !s.bot->CanReachWithMeleeAttack(target)
+            || !TankFocusTarget(ai,m,s,target)) return false;
+        if (!ai->SkillIssuedThisTick() && !s.bot->IsNonMeleeSpellCasted(false,false,true)
+            && CastFirst(ai,m,s,{"mangle (bear)"},target)) ++m->tankPickups;
+        return true;
+    }
+
     // Assigned collectors keep mana for the next wave through public potions,
     // Wisdom judgement and white swings. Nightbane keeps Righteousness after
     // the judgement lands; Jan'alai retains its Wisdom seal recovery.
@@ -19665,6 +19677,8 @@ namespace ai
                     else if (CastFirst(ai, m, s, { "judgement" }, pick))
                     { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 }
+                else if (pick->IsInCombat())
+                    acted = BearPickupMelee(ai, m, s, pick);
                 else if (CastFirst(ai, m, s, { "faerie fire (feral)" }, pick)) { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 // ③ 拉不到（没远程/够不着）：按常规仇恨打，交给上层走位去接触
                 if (!acted)
@@ -19714,6 +19728,12 @@ namespace ai
                     acted = true;
                     break;
                 }
+                if (kind == TankKind::Bear && BearPickupMelee(ai,m,s,lost))
+                {
+                    acted = true;
+                    break;
+                }
+                // Other out-of-range rescues retain their current focus.
                 // [2026-11-12] 嘲讽放不出（CD / 没学会 / 免疫 / 超距）时**不切目标**：
                 //   继续把仇恨打回 lost 身上（lost 的威胁本来就在我这儿，打回来比换目标快）；
                 //   以前这里一律 `TankFocusTarget(rescue ?: lost)`，会在两只怪之间来回跳。
@@ -22204,6 +22224,51 @@ namespace ai
         bool playerPull = false, bool skipSpread = false);
 
     static ai::encounterposition::Result MechanicPosition(PlayerbotAI*, BotMem*, bool playerPull);
+    static bool TickNightbaneTankPickup(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        bool landing=false;
+        Creature* boss=nightbane::TankPickupBoss(bot,landing);
+        if (!boss) return false;
+        m->holdThisTick=true;
+        m->holdIntent=landing?"nightbane-landing-reserve":"nightbane-landing-pickup";
+        if (landing)
+        {
+            // Cancel our HoTs before the native landing threat reset. Snapshot
+            // IDs first: cancelling a holder can erase several aura entries.
+            std::set<uint32> hots;
+            for (Aura* aura:bot->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
+                if (aura->IsPositive() && !aura->GetHolder()->IsPassive()) hots.insert(aura->GetId());
+            for (uint32 spell:hots) bot->RemoveAurasDueToSpellByCancel(spell);
+            bot->AttackStop();
+            return true; // Reserve pickup cooldowns, resources and the next GCD.
+        }
+        if (m->spec==Spec::Unknown) m->spec=DetectSpec(ai);
+        Snapshot pickup;
+        pickup.bot=bot;pickup.target=boss;pickup.targetHp=boss->GetHealthPercent();
+        pickup.selfHp=bot->GetHealthPercent();pickup.dist=bot->GetDistance(boss);
+        pickup.rage=int32(bot->GetPower(POWER_RAGE));
+        TankKind const kind=TankKindOf(ai,m);
+        if (kind==TankKind::Bear)
+        {
+            if (!TankIsBearForm(bot)) (void)TryCastSelf(ai,m,pickup,"dire bear form");
+            else (void)BearPickupMelee(ai,m,pickup,boss);
+            return true;
+        }
+        // Focus starts real white swings. The taunt-immune boss needs damage
+        // threat before upkeep or residual skeleton rescue.
+        if (!TankFocusTarget(ai,m,pickup,boss) || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
+        if (kind==TankKind::WarriorProt)
+        {
+            if (bot->GetShapeshiftForm()!=FORM_DEFENSIVESTANCE)
+                (void)TryCastSelf(ai,m,pickup,"defensive stance");
+            else (void)CastFirst(ai,m,pickup,{"shield slam","revenge","devastate","sunder armor"});
+        }
+        else if (kind==TankKind::PaladinProt)
+            (void)CastFirst(ai,m,pickup,{"judgement"});
+        return true;
+    }
+
     static bool TickNightbaneSupport(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         Player* tank = nightbane::MainTank(bot);
@@ -26731,6 +26796,9 @@ namespace ai
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
         auto const mechanic = MechanicPosition(ai, m, false);
+        // Picking up the landed boss uses instant threat without changing the
+        // mechanic's route, including a main tank still finishing its return.
+        if (TickNightbaneTankPickup(ai,m,bot)) return true;
         if (mechanic.consumesTick)
         {
             m->holdThisTick = true;

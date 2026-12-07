@@ -12,6 +12,7 @@ out = args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-iteration-'))
 out.mkdir(parents=True, exist_ok=True)
 source = (root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
 code = r'''
+#include "playerbot/MovementPlanningTick.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +27,7 @@ code = r'''
 using uint32=unsigned;
 using uint64=unsigned long long;
 using ObjectGuid=unsigned;
+namespace movementplanning=ai::movementplanning;
 struct Group {unsigned id=0;unsigned GetId(){return id;}} group;
 struct Native {unsigned GetScriptData(){return 1;}} native;
 namespace G3D {struct Vector3 {float x,y,z;};}
@@ -65,7 +67,7 @@ bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 using RejectedPoints=std::set<std::pair<float,float>>;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return false;}
 bool GroundMelee(Player*,Fight const&){return melee;}
-void Trace(Player*,Fight const&){}bool EvadeHazards(Player*,Fight const&,bool&){return false;}
+void Trace(Player*,Fight const&){}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return pointAllowed;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
@@ -82,7 +84,7 @@ bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsA
  return !deferred&&goal.x==successful;
 }
 }
-'''+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')+r'''
+'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
  auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
@@ -123,7 +125,7 @@ for name, body in {
     assert name == 'production' or body != code
     cpp, binary = out/(name+'.cpp'), out/name
     cpp.write_text(body)
-    build = subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+    build = subprocess.run(['g++','-std=c++17','-I'+str(root),'-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
     assert not build.returncode, build.stderr
     run = subprocess.run([str(binary)],capture_output=True,text=True)
     results[name] = dict(returncode=run.returncode, output=run.stdout+run.stderr)
