@@ -1020,7 +1020,36 @@ namespace ai::nightbane
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
             trace("safe-hold");return true;
         }
-        RejectedPoints rejected;
+        // Stage the seat retry set across ticks.  Re-picking a seat the route
+        // already rejected burns the planning frame every tick (one pull logged
+        // 4782 navmesh retries); the set survives until the encounter anchor
+        // changes, and exhaustion is logged once instead of every tick.
+        struct SeatRetry
+        {
+            ObjectGuid boss;uint64 generation=0;uint32 wave=0;float anchorX=0,anchorY=0;
+            RejectedPoints rejected;bool blockedLogged=false;
+        };
+        static std::mutex seatRetryMutex;
+        static std::map<std::pair<uint32,uint32>,SeatRetry> seatRetries;
+        SeatRetry* retry=nullptr;
+        if (bot->GetGroup())
+        {
+            std::lock_guard<std::mutex> lock(seatRetryMutex);
+            auto& state=seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+            float const anchorX=f.phase==Phase::Ground?f.boss->GetPositionX():f.groundX;
+            float const anchorY=f.phase==Phase::Ground?f.boss->GetPositionY():f.groundY;
+            uint32 const wave=f.boss->AI()->GetScriptData()>>8;
+            if (state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation
+                || state.wave!=wave || std::hypot(state.anchorX-anchorX,state.anchorY-anchorY)>0.5f)
+            {
+                state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;
+                state.anchorX=anchorX;state.anchorY=anchorY;
+                state.rejected.clear();state.blockedLogged=false;
+            }
+            retry=&state;
+        }
+        if (!retry) return false;
+        RejectedPoints& rejected=retry->rejected;
         for (;;)
         {
             partypos::Slot slot;
@@ -1032,9 +1061,19 @@ namespace ai::nightbane
                     bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
                     trace("melee-wait");
                 }
-                else trace(rejected.empty()?"no-slot":"routes-exhausted");
+                else
+                {
+                    trace(rejected.empty()?"no-slot":"routes-exhausted");
+                    if (!retry->blockedLogged)
+                    {
+                        retry->blockedLogged=true;
+                        sLog.outError("[NIGHTBANE-GRID] tick=%u guid=%u phase=%u phase-blocked rejected=%u",
+                            WorldTimer::getMSTime(),bot->GetGUIDLow(),uint32(f.phase),unsigned(rejected.size()));
+                    }
+                }
                 return true;
             }
+            retry->blockedLogged=false;
             spread::Point goal{slot.x,slot.y,slot.z};
             // The terrain has already selected the two radial tank seats. Move to
             // that seat directly; a boss-centering carry would first send the tank
