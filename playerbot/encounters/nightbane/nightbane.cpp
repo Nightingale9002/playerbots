@@ -952,8 +952,11 @@ namespace ai::nightbane
         if (PlayerbotAI::IsTank(bot)) return true;
         if (GroundMelee(bot,f) && (!bot->CanReachWithMeleeAttack(target)
             || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))) return false;
-        return f.boss->GetVictim()==f.main && PointAllowed(bot,f,
-            {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},nullptr,false,nullptr,Geometry::SeatDeadZone);
+        // Position is the mechanic's business: the seat admission was already
+        // enforced when the seat was chosen, so a target check must not repeat
+        // it.  Repeating it turned a few centimetres of carry drift into
+        // "cannot attack" for a whole phase.
+        return f.boss->GetVictim()==f.main;
     }
     bool RouteAllowed(Player* bot,Movement::PointsArray const& path)
     {
