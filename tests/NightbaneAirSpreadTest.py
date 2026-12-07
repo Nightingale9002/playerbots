@@ -5,7 +5,7 @@ import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
 ap=argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--output-dir',type=Path)
-ap.add_argument('--negative-control',choices=('reset-on-plan','boss-before-adds','pin-collector'))
+ap.add_argument('--negative-control',choices=('reset-on-plan','boss-before-adds','pin-collector','air-regather'))
 args=ap.parse_args()
 root=Path(__file__).resolve().parents[1]
 out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-air-'))
@@ -69,7 +69,7 @@ struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
 double TP(BotMem* m,char const*,double){return m->role;}
 bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
-code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=3;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
+code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=2;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
 code+='\n'+extract(night,'struct Geometry')
 for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
     # Skip the MakeSlot forward declaration when extracting its body.
@@ -91,6 +91,10 @@ for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinishe
         old='if ((f.phase==Phase::Landing || f.phase==Phase::Ground)'
         assert body.count(old)==1
         body=body.replace(old,'if (false && (f.phase==Phase::Landing || f.phase==Phase::Ground)')
+    if args.negative_control=='air-regather' and marker=='bool MakeSlot(':
+        old='f.phase==Phase::Takeoff || (f.phase==Phase::Air && !SpreadAfterBones(bot,f))'
+        assert body.count(old)==1
+        body=body.replace(old,'f.phase==Phase::Takeoff')
     code+='\n'+body
 code+='\n'+extract(fsm,'bool FrostNeedsAoeSlow(')
 code+=r'''
@@ -140,7 +144,7 @@ fight.phase=Phase::Air;
 check(MakeSlot(&healer,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 fight.phase=Phase::Takeoff;check(!SpreadAfterBones(&dps,fight));
 // Both tanks must gather during takeoff, even if an old skeleton is still present.
-for(auto p:{&tank,&collector,&dps,&healer,&melee}){check(!FreeToCollect(p,fight));check(MakeSlot(p,fight,slot)&&slot.x==3);}
+for(auto p:{&tank,&collector,&dps,&healer,&melee}){check(!FreeToCollect(p,fight));check(MakeSlot(p,fight,slot)&&slot.x==2);}
 check(!AllowsTarget(&dps,&add));
 fight.phase=Phase::Landing;check(!SpreadAfterBones(&dps,fight));
 fight.phase=Phase::Ground;check(!SpreadAfterBones(&dps,fight));fight.phase=Phase::Air;

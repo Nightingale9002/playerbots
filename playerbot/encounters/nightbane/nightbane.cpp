@@ -78,6 +78,11 @@ namespace ai::nightbane
             if (!(native>>8)) {out.groundX=-11142.7f;out.groundY=-1891.19f;}
             return out;
         }
+        bool NativeSkeleton(Fight const& f,Unit* target)
+        {
+            return f.boss && f.boss->IsInCombat() && target->GetEntry()==Skeleton
+                && target->GetSpawnerGuid()==f.boss->GetObjectGuid();
+        }
         // Every placement constant lives here.  They only work together: a
         // ranged seat may sit on the admission boundary because admission of
         // a standing bot tolerates the Tick() seat dead zone, and the ranged
@@ -650,10 +655,11 @@ namespace ai::nightbane
             for (auto const& cell:grid->points)
             {
                 auto const& p=cell.second;
+                float const score=(p-anchor).squaredLength();
+                if (score>=best) continue;
                 if ((rejected && rejected->count({p.x,p.y}))
                     || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
-                float const score=(p-anchor).squaredLength();
-                if (score<best) {best=score;point=p;found=true;}
+                best=score;point=p;found=true;
             }
             if (!found) return false;
             out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:partypos::ROLE_RANGED;
@@ -735,17 +741,17 @@ namespace ai::nightbane
         bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out,RejectedPoints const* rejected)
         {
             if (!f.boss || FreeToCollect(bot,f)) return false;
-            if (f.phase==Phase::Takeoff) return TakeoffSlot(bot,f,out,rejected);
+            // Start on the native takeoff signal and keep that gather through
+            // the rain/collection. Switching to the ground-layout centre in
+            // Air used to send the raid to a second point as skeletons spawned.
+            if (f.phase==Phase::Takeoff || (f.phase==Phase::Air && !SpreadAfterBones(bot,f)))
+                return TakeoffSlot(bot,f,out,rejected);
             bool const air=Air(f);
             bool const tank=bot==f.main;
             auto const it=std::find(f.roster.begin(),f.roster.end(),bot->GetGUIDLow());
             if (it==f.roster.end()) return false;
-            size_t const index=size_t(it-f.roster.begin());
-            float cx=f.groundX,cy=f.groundY;
             GroundLayout layout;
             if (!GroundPlan(bot,f,layout)) return false;
-            cx=layout.center.x;cy=layout.center.y;
-            float bearing=SeatBearing(bot,f,air?0.0f:layout.head);
             if (!air && tank)
             {
                 auto const& point=layout.seats[layout.side];
@@ -757,34 +763,7 @@ namespace ai::nightbane
             // Stage A keeps the non-tanks on the melee gather; once the wave
             // is bunched on the collector, stage B returns them to the normal
             // ranged grid so the ordinary AoE can start.
-            if (!air || SpreadAfterBones(bot,f)) return GroundGridSlot(bot,f,layout,out,rejected);
-            bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
-            float radius=SeatRadius(bot,f);
-            if (air)
-            {
-                bearing=float(index)*2*M_PI_F/float(std::max(size_t(1),f.roster.size()));
-                radius=f.boss->GetChannelObject()==bot?13.0f:2.0f;
-            }
-            // This is destination selection only. Every issued route uses the
-            // public navigation, hazard escape and movement ownership pipeline.
-            for (unsigned flank=0;flank<(PlayerbotAI::IsHeal(bot)&&!air?2u:1u);++flank)
-            for (float extra:{0.0f,3.0f,6.0f})
-                for (float turn:{0.0f,0.15f,-0.15f,0.3f,-0.3f})
-                {
-                    float const angle=bearing+turn+float(flank)*M_PI_F;
-                    G3D::Vector3 p(cx+(radius+extra)*std::cos(angle),
-                        cy+(radius+extra)*std::sin(angle),layout.center.z);
-                    if (!GridPointNear(bot,f,p,p,false,rejected) || !partypos::TerrainOK(bot->GetMap(),p.z,p.x,p.y,p.z)
-                        || std::fabs(p.z-layout.center.z)>3.0f
-                        || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
-                    // Ground slots also need a walkable terrace route. Height
-                    // and LOS alone admit points beyond the concave edge.
-                    if (!partypos::PathLooksWalkable(bot->GetMap(),cx,cy,layout.center.z,p.x,p.y,p.z,true)) continue;
-                    out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
-                        tank?partypos::ROLE_TANK:melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
-                    out.x=p.x;out.y=p.y;out.z=p.z;return true;
-                }
-            return false;
+            return GroundGridSlot(bot,f,layout,out,rejected);
         }
     }
     bool Active(Player* bot)
@@ -953,12 +932,20 @@ namespace ai::nightbane
         }
         return true;
     }
+    bool IsSummonedSkeleton(Player* bot,Unit* target)
+    {
+        if (!bot || !target || target->GetEntry()!=Skeleton || target->GetMapId()!=532
+            || !target->IsInMap(bot)) return false;
+        return NativeSkeleton(Find(bot),target);
+    }
     bool Handles(Player* bot,Unit* target)
     {
         if (!bot || !target || target->GetMapId()!=532 || !target->IsInMap(bot)
             || (target->GetEntry()!=Boss && target->GetEntry()!=Skeleton)) return false;
         auto const f=Find(bot);
-        return f.boss && (target==f.boss || (target->IsWithinDistInMap(f.boss,65.0f)
+        return f.boss && (target==f.boss
+            || NativeSkeleton(f,target)
+            || (target->IsWithinDistInMap(f.boss,65.0f)
             && partypos::EngagedByParty(bot,target)));
     }
     Player* Owner(Player* bot,Unit* target)
@@ -1042,8 +1029,9 @@ namespace ai::nightbane
         if (holdActions) *holdActions=false;
         Player* bot=ai?ai->GetBot():nullptr;
         auto const f=Find(bot);
-        if (!f.boss || FreeToCollect(bot,f)) return false;
+        if (!f.boss) return false;
         Trace(bot,f);
+        if (FreeToCollect(bot,f)) return false;
         auto trace=[&](char const* reason,char const* failure="")
         {
             if (!std::getenv("BOT_KARA_AUDIT")) return;
@@ -1099,7 +1087,8 @@ namespace ai::nightbane
         // return exclusive until the radial seat is reached, including frames
         // where replanning is deferred. Native control and command priority stay
         // in the shared movement/dispatcher gates.
-        if (holdActions) *holdActions=unsafe || landingReturn || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
+        if (holdActions) *holdActions=unsafe || landingReturn || Air(f)
+            || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))
@@ -1167,7 +1156,10 @@ namespace ai::nightbane
         // The main tank always reads the currently selected radial seat. Its
         // old ordinary seat or the previous side must not survive a tank/side
         // handoff just because that point remains otherwise safe.
-        bool const cacheable=bot!=f.main && f.phase==Phase::Ground && f.boss->IsInCombat();
+        // Reuse the gather goal in flight too. Once collection releases a DPS,
+        // bypass that goal so the normal spread destination takes over now.
+        bool const cacheable=bot!=f.main && ((f.phase==Phase::Ground && f.boss->IsInCombat())
+            || (Air(f) && !SpreadAfterBones(bot,f)));
         for (;;)
         {
             partypos::Slot slot;

@@ -2,6 +2,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/EscapePathSafety.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/EncounterAddRange.h"
@@ -171,6 +172,9 @@ namespace ai { namespace pullback
                 for (Unit* unit : units)
                 {
                     if (!seen.insert(unit->GetObjectGuid()).second) continue;
+                    // Native encounter summons are intended combatants even
+                    // before their first AttackStart has entered combat.
+                    if (nightbane::IsSummonedSkeleton(bot, unit)) continue;
                     // Only the map's registered spawn group proves association. Each
                     // member retains its own control/protection/attack admission gate.
                     if ((unit == permitted || (pack

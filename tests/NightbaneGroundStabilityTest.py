@@ -149,8 +149,8 @@ std::printf("PASS %u production ground slot/coverage stability checks; world API
 results={}
 for name,body in {
     'production':code,
-    'negative_landing_gather':code.replace('if (f.phase==Phase::Takeoff) return TakeoffSlot(',
-        'if (f.phase==Phase::Landing) return TakeoffSlot('),
+    'negative_landing_gather':code.replace('if (f.phase==Phase::Takeoff ||',
+        'if (f.phase==Phase::Landing ||'),
     'negative_live_heading':code.replace('float const head=layout.head+float(layout.side)*M_PI_F;',
         'float const head=f.boss->GetOrientation();'),
     'negative_live_coverage':code.replace('return planning || Los(f.main,point,bot);','return Los(f.main,point,bot);'),

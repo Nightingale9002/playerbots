@@ -63,20 +63,21 @@ struct GroundLayout {G3D::Vector3 center,seats[2];unsigned side=0;};
 float tankSeat=5;
 bool GroundPlan(Player*,Fight const&,GroundLayout& out){out.seats[0].x=tankSeat;return true;}
 using RejectedPoints=std::set<std::pair<float,float>>;
-bool collecting=false,slotAvailable=true,holding=false,deferred=false,route=true;
+bool collecting=false,slotAvailable=true,holding=false,deferred=false,route=true,spreading=false;
 unsigned routes=0;float lastGoal=0;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return collecting;}
 void Trace(Player*,Fight const&){}
 bool CanHoldGround(Player*,Fight const&){return holding;}
 bool GroundMelee(Player*,Fight const&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
+bool SpreadAfterBones(Player*,Fight const&){return spreading;}
 bool PointAllowed(Player*,Fight const&,G3D::Vector3){return true;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
 namespace partypos {
 bool safe=true;
 struct Slot {float x=5,y=0,z=0;};bool SafeFromHazards(Player*,float,float){return safe;}
 }
-bool MakeSlot(Player* p,Fight const& f,partypos::Slot& slot,RejectedPoints const* rejected){slot.x=p==f.main?tankSeat:25;return slotAvailable&&rejected->empty();}
+bool MakeSlot(Player* p,Fight const& f,partypos::Slot& slot,RejectedPoints const* rejected){slot.x=p==f.main?tankSeat:Air(f)&&!spreading?2:25;return slotAvailable&&rejected->empty();}
 namespace spread {struct Point {float x,y,z;};}
 namespace encounterposition {
 bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsArray const&)> const&,
@@ -97,7 +98,7 @@ int main(){
  Player tank,boss,other;PlayerbotAI ai{&tank};bool moving=false,hold=false;
  unsigned checks=0;auto check=[&](bool ok,char const* name){++checks;if(!ok){std::fprintf(stderr,"failed %u: %s\n",checks,name);std::exit(1);}};
  auto reset=[&](){++group.id;tank=Player{};boss=Player{};other=Player{};other.guid=95;tankSeat=5;lastGoal=0;ai.movable=true;fight={&boss,&tank,Phase::Ground};
-  collecting=false;slotAvailable=true;holding=deferred=false;route=true;routes=0;moving=hold=false;partypos::safe=true;};
+  collecting=spreading=false;slotAvailable=true;holding=deferred=false;route=true;routes=0;moving=hold=false;partypos::safe=true;};
  reset();check(Tick(&ai,moving,&hold)&&moving&&hold,"main tank return owns the action frame");
  // Model only the observed dispatcher consequence: later autonomous work calls
  // StopMoving. The complete native Update/Boss-return gate runs in FsmDispatchTest.
@@ -113,8 +114,15 @@ int main(){
  reset();route=false;check(Tick(&ai,moving,&hold)&&!moving&&hold,"route failure does not release tank ownership");
  reset();tank.motion.reserve=false;check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"shared movement ownership is respected");
  for(auto phase:{Phase::Intro,Phase::Takeoff,Phase::Air,Phase::Landing}) {
-  reset();fight.phase=phase;check(Tick(&ai,moving,&hold)&&moving&&!hold,"only combat ground tank return blocks ordinary actions");
+  reset();fight.phase=phase;check(Tick(&ai,moving,&hold)&&moving&&(hold==Air(fight)),"air positioning protects movement until arrival");
  }
+ reset();fight.phase=Phase::Takeoff;tank.x=5;
+ check(Tick(&ai,moving,&hold)&&!moving&&!hold,"arrival releases actions during takeoff");
+ reset();fight.main=&other;fight.phase=Phase::Air;
+ check(Tick(&ai,moving,&hold)&&moving&&hold,"air gather protects a non-tank from autonomous stops");
+ check(lastGoal==2,"air movement selects the gather goal");
+ spreading=true;
+ check(Tick(&ai,moving,&hold)&&moving&&lastGoal==25,"collection release discards the cached gather goal immediately");
  reset();fight.main=&other;check(Tick(&ai,moving,&hold)&&moving&&!hold,"other players retain support actions during movement");
  reset();boss.combat=false;check(Tick(&ai,moving,&hold)&&moving&&!hold,"prepull remains ordinary positioning");
  reset();holding=true;fight.main=&other;hold=true;
@@ -164,7 +172,7 @@ int main(){
 results={}
 for name,body in {
     'production':code,
-    'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());','*holdActions=false;'),
+    'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || Air(f)\n            || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());','*holdActions=false;'),
     'negative_deferred_release':code.replace('if (moving || (failure &&', 'if (!moving && holdActions) *holdActions=false;\n            if (moving || (failure &&'),
     'negative_dropped_dispatch_flag':code.replace('nightbaneMoving, &result.consumesTick','nightbaneMoving, nullptr'),
     'negative_shared_goal':code.replace('std::tuple<uint32,uint32,uint32>,SeatRetry','std::pair<uint32,uint32>,SeatRetry').replace('seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId(),bot->GetGUIDLow()}]','seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId()}]'),
