@@ -3,7 +3,9 @@
 #include "SpreadGeometry.h"
 
 namespace ai { namespace spread {
-    inline constexpr float BossCarryTolerance = 2.0f;
+    // One yard is the shared placement margin: hazard, melee exclusion and
+    // boss carry all use it.
+    inline constexpr float BossCarryTolerance = 1.0f;
     inline constexpr float BossDamageTolerance = 5.0f;
     static_assert(BossDamageTolerance > BossCarryTolerance,
         "Damage must resume before the tank finishes positioning the boss");

@@ -1026,8 +1026,10 @@ namespace ai::nightbane
             bool placed=false;
             if (GroundPlan(bot,f,layout))
             {
-                auto const& seat=layout.seats[layout.side];
-                distance=std::hypot(f.boss->GetPositionX()-seat.x,f.boss->GetPositionY()-seat.y);
+                // "Brought to the right place" means the boss stands on the
+                // layout centre; the tank's own seat is a radial offset from it.
+                distance=std::hypot(f.boss->GetPositionX()-layout.center.x,
+                    f.boss->GetPositionY()-layout.center.y);
                 placed=distance<=Geometry::MeleeMargin;
             }
             static thread_local uint32 lastAt=0;
@@ -1037,10 +1039,11 @@ namespace ai::nightbane
             if (lastCode!=code || !lastAt || WorldTimer::getMSTimeDiff(lastAt,now)>=5000)
             {
                 lastAt=now?now:1;lastCode=code;
-                sLog.outError("[NIGHTBANE-TANK] tick=%u guid=%u picked=%u placed=%u dist=%.2f victim=%u seat=%.1f,%.1f",
+                sLog.outError("[NIGHTBANE-TANK] tick=%u guid=%u picked=%u placed=%u dist=%.2f victim=%u seat=%.1f,%.1f center=%.1f,%.1f",
                     now,bot->GetGUIDLow(),uint32(picked),uint32(placed),distance,
                     f.boss->GetVictim()?f.boss->GetVictim()->GetGUIDLow():0,
-                    layout.seats[layout.side].x,layout.seats[layout.side].y);
+                    layout.seats[layout.side].x,layout.seats[layout.side].y,
+                    layout.center.x,layout.center.y);
             }
         }
         if (EvadeHazards(bot,f,moving))
