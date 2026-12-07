@@ -677,42 +677,6 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
 
 namespace ai::janalai::bombgrid {
 
-void Exclude(std::vector<Point>& points, Circle const& danger) {
-        for (auto& point : points)
-        {
-            if (!point.safe) continue;
-            float const dx = point.x - danger.x, dy = point.y - danger.y;
-            if (dx * dx + dy * dy <= danger.radius * danger.radius) point.safe = false;
-        }
-    }
-
-size_t Nearest(std::vector<Point> const& points, float x, float y, std::set<size_t> const& rejected) {
-        size_t best = points.size();
-        float distance = std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < points.size(); ++i)
-        {
-            if (!points[i].safe || !points[i].checked || rejected.count(i)) continue;
-            float const dx = points[i].x - x, dy = points[i].y - y;
-            if (dx * dx + dy * dy < distance) { best = i; distance = dx * dx + dy * dy; }
-        }
-        return best;
-    }
-
-float PathLength(Movement::PointsArray const& path) {
-        float length = 0;
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            float const dx = path[i].x - path[i - 1].x, dy = path[i].y - path[i - 1].y, dz = path[i].z - path[i - 1].z;
-            length += std::sqrt(dx * dx + dy * dy + dz * dz);
-        }
-        return length;
-    }
-
-bool CanArrive(float length, float speed, uint32 remaining) {
-        return std::isfinite(length) && length >= 0 && std::isfinite(speed) && speed > 0
-            && std::ceil(double(length) * 1000.0 / speed) < remaining;
-    }
-
 float Radius(uint32 spell) {
         float radius = 0;
         if (SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(spell))
@@ -761,7 +725,7 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing) {
             for (Creature* object : objects)
                 if (object->IsAlive() && object->IsInWorld() && state.seen.insert(object->GetObjectGuid()).second)
                 {
-                    Exclude(state.points, {object->GetPositionX(), object->GetPositionY(), radius});
+                    pointgrid::ExcludeCircle(state.points, {object->GetPositionX(), object->GetPositionY(), radius});
                 }
             // Firewall triggers are permanent fixed spawns, not wave summons.
             // Cache their exclusion mask once, including across bomb waves.
@@ -876,7 +840,7 @@ bool Tick(PlayerbotAI* ai) {
                 auto const& spline = bot->movespline->_Spline();
                 Movement::PointsArray path{bot->movespline->ComputePosition()};
                 for (int32 i = bot->movespline->GetRawPathIndex() + 1; i <= spline.last(); ++i) path.push_back(spline.getPoint(i));
-                if (script->GetSpellCastForecast(42630, remaining) && CanArrive(PathLength(path), speed, remaining)) return true;
+                if (script->GetSpellCastForecast(42630, remaining) && pointgrid::CanArrive(pointgrid::PathLength(path), speed, remaining)) return true;
                 member.rejected.insert(member.goal);
                 member.late.insert(member.goal);
                 motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
@@ -889,7 +853,7 @@ bool Tick(PlayerbotAI* ai) {
         // point for the rest of the raid. There is deliberately no occupancy test.
         for (unsigned budget = 0; budget < 2; ++budget)
         {
-            size_t const index = Nearest(state.points, bot->GetPositionX(), bot->GetPositionY(), member.rejected);
+            size_t const index = pointgrid::Nearest(state.points, bot->GetPositionX(), bot->GetPositionY(), member.rejected);
             if (index == state.points.size()) break;
             Point const& point = state.points[index];
             if (std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()) <= 0.5f)
@@ -901,15 +865,15 @@ bool Tick(PlayerbotAI* ai) {
             // Native forecast already charges this map update and all planning
             // time spent in it. Refresh it after navigation as well.
             if (!script->GetSpellCastForecast(42630, remaining)
-                || !CanArrive(std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()), speed, remaining)) break;
+                || !pointgrid::CanArrive(std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()), speed, remaining)) break;
             PathFinder finder(bot, true);
             if (!finder.calculate(point.x, point.y, point.z, false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
             { member.rejected.insert(index); continue; }
             auto const& end = finder.getPath().back();
             if (std::hypot(end.x - point.x, end.y - point.y) > 0.5f)
             { member.rejected.insert(index); continue; }
-            float const length = PathLength(finder.getPath());
-            if (!script->GetSpellCastForecast(42630, remaining) || !CanArrive(length, speed, remaining))
+            float const length = pointgrid::PathLength(finder.getPath());
+            if (!script->GetSpellCastForecast(42630, remaining) || !pointgrid::CanArrive(length, speed, remaining))
             { member.rejected.insert(index); member.late.insert(index); continue; }
             if (botmove::ExecutePath(bot, finder.getPath(), {}))
             {

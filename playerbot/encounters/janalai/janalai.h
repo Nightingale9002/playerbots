@@ -9,6 +9,7 @@
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/EscapePathSafety.h"
+#include "playerbot/EncounterPointGrid.h"
 #include <limits>
 #include "playerbot/PlayerbotAI.h"
 #include "Entities/Creature.h"
@@ -115,19 +116,9 @@ template<class Points> inline bool FirewallPathSafe(Player* bot, Points const& p
 
 namespace ai::janalai::bombgrid {
 
-    struct Point { float x, y, z; bool safe = true, checked = false, terrainSafe = true, arenaSafe = true; };
-
-
-    struct Circle { float x, y, radius; };
-
-struct Member
-    {
-        std::set<size_t> rejected, late;
-        size_t goal = size_t(-1);
-        uint32 spline = 0;
-        float speed = 0;
-        bool blockedLogged = false, controlled = false;
-    };
+    using Point = pointgrid::Point;
+    using Circle = pointgrid::Circle;
+    using Member = pointgrid::Member;
 
 
     struct State
@@ -146,10 +137,6 @@ struct Member
 
 
     // The grid is shared by the encounter, without occupancy reservations.
-    void Exclude(std::vector<Point>& points, Circle const& danger);
-    size_t Nearest(std::vector<Point> const& points, float x, float y, std::set<size_t> const& rejected);
-    float PathLength(Movement::PointsArray const& path);
-    bool CanArrive(float length, float speed, uint32 remaining);
     float Radius(uint32 spell);
     void Begin(Player* bot, State& state);
     void Update(Player* bot, Creature* boss, State& state, bool throwing);
