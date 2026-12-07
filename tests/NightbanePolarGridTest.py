@@ -55,7 +55,7 @@ bool PathLooksWalkable(Map*,float,float,float,float x,float y,float,bool=false){
 }
 using HealingSlots=std::vector<int>;
 HealingSlots PlannedHealingSlots(Fight const&){return {};}
-bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nullptr,bool=false,HealingSlots const* = nullptr){
+bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nullptr,bool=false,HealingSlots const* = nullptr,float = 0.0f){
 // Static failures must never reach the live candidate admission pass.
 ++admissionCalls;assert(floorAllowed(p.x,p.y)&&navAllowed(p.x,p.y));
 if(failure)*failure="test-admission";

@@ -89,6 +89,10 @@ namespace ai::nightbane
         {
             return size_t(std::find(f.roster.begin(),f.roster.end(),member->GetGUIDLow())-f.roster.begin());
         }
+        // The seat dead zone in Tick() is 1.25 yards, so admission of the
+        // standing position tolerates the same drift; a seat placed on the
+        // exact local radius must not turn a few centimetres of carry drift
+        // into "cannot attack".
         float SeatRadius(Player* member,Fight const& f)
         {
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
@@ -376,6 +380,12 @@ namespace ai::nightbane
         }
         bool SkeletonsCollected(Player* bot,Fight const& f)
         {
+            // Stage A: everyone stays on the original melee spot while the
+            // native bone rain spawns the wave; the collector (prot paladin)
+            // holds the skeletons in place and they bunch up around him.
+            // Stage B begins only when the rain has finished and every live
+            // skeleton is already close to the collector.  The victim is not
+            // inspected: ordinary AoE/taunt rules are what hold the wave.
             struct Wave {ObjectGuid boss;uint64 generation=0;uint32 wave=0;bool ready=false;};
             static std::mutex mutex;
             static std::map<std::pair<uint32,uint32>,Wave> waves;
@@ -384,21 +394,28 @@ namespace ai::nightbane
             uint32 const wave=f.boss->AI()->GetScriptData()>>8;
             if (state.boss!=f.boss->GetObjectGuid() || state.generation!=f.generation || state.wave!=wave)
             {state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;state.ready=false;}
-            if (state.ready) return true; // Later OT uses the common threat rules.
+            if (state.ready) return true;
+            if (!BonesFinished(f)) return false;
+            Player* anchor=f.adds?f.adds:f.main;
+            if (!anchor) return false;
             bool found=false;
-            // Covers the whole local wave, including a fresh summon that has
-            // not acquired a victim yet. Assignment alone is not tank control.
             for (Unit* p:partypos::ScanHostiles(bot,80.0f))
                 if (p->GetEntry()==Skeleton && p->IsAlive())
                 {
                     found=true;
-                    if (p->GetVictim()!=f.main && p->GetVictim()!=f.adds) return false;
+                    float const dx=p->GetPositionX()-anchor->GetPositionX();
+                    float const dy=p->GetPositionY()-anchor->GetPositionY();
+                    if (std::hypot(dx,dy)>10.0f) return false;
                 }
             state.ready=found;
             return found;
         }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
+            // Stage A: only the two tanks are free to hold/collect; everyone
+            // else stays on the melee gather.  Stage B releases the melee
+            // after the wave has bunched on the collector, so they can leave
+            // to their ranged positions for the ordinary AoE.
             return f.phase==Phase::Air && f.boss->GetChannelObject()!=bot && AddsPresent(bot) && (bot==f.adds || (Air(f)
                 && (bot==f.main || (!PlayerbotAI::IsHeal(bot)
                     && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot)
@@ -406,9 +423,8 @@ namespace ai::nightbane
         }
         bool SpreadAfterBones(Player* bot, Fight const& f)
         {
-            // The first skeleton proves the wave has begun; the native channel
-            // owns its spawning interval. Do not spread during takeoff or before
-            // the first rain, and do not invent a separate spawn timer.
+            // Stage B: the rain is over and the whole wave is bunched on the
+            // collector, so the non-tanks may move to the ranged ring.
             return BonesFinished(f)
                 && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
                 && AddsPresent(bot) && SkeletonsCollected(bot,f);
@@ -426,6 +442,20 @@ namespace ai::nightbane
             {
                 partypos::Slot slot;
                 if (MakeSlot(p,f,slot)) slots.emplace_back(p,slot);
+                // The ranged grid's 18-yard lower bound never offers the close
+                // healer cover, so a healer holding a safe point there has no
+                // planned slot at all.  It still heals from that point, and
+                // ordinary DPS seats must plan their coverage against it or
+                // every candidate is rejected as uncovered.
+                else if (!Air(f))
+                {
+                    G3D::Vector3 const point(p->GetPositionX(),p->GetPositionY(),p->GetPositionZ());
+                    if (!partypos::SafeFromHazards(p,point.x,point.y) || !Los(f.main,point,p)) continue;
+                    partypos::Slot live;
+                    live.guid=p->GetGUIDLow();live.role=partypos::ROLE_HEALER;
+                    live.x=point.x;live.y=point.y;live.z=point.z;
+                    slots.emplace_back(p,live);
+                }
             }
             return slots;
         }
@@ -467,7 +497,7 @@ namespace ai::nightbane
             return false;
         }
         bool PointAllowed(Player* bot, Fight const& f, G3D::Vector3 const& point,char const** failure=nullptr,bool escaping=false,
-            HealingSlots const* healingSlots=nullptr)
+            HealingSlots const* healingSlots=nullptr,float margin=0.0f)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
             // Gather while taking off; landing instead prepares each ground seat.
@@ -489,7 +519,11 @@ namespace ai::nightbane
             // the entire terrace invalid. Native landing suspends combat actions:
             // admit its floor slots against the endpoint, not the moving flight
             // path. Air combat still uses the live boss. Check only the endpoint.
-            if (bot->IsInCombat() && dx*dx+dy*dy>LocalRadius*LocalRadius) return reject("range");
+            // `margin` relaxes only the self-position check of a bot already
+            // standing in its seat: the 1.25-yard seat dead zone keeps it from
+            // correcting a few centimetres of carry drift, so admission must
+            // tolerate the same drift instead of refusing every boss target.
+            if (bot->IsInCombat() && dx*dx+dy*dy>float(LocalRadius+margin)*float(LocalRadius+margin)) return reject("range");
             // Ordinary destinations need boss LOS across the concave terrace.
             // Emergency fire escape may temporarily lose LOS and coverage.
             // Check the future ground origin before every landing. Flying LOS
@@ -499,7 +533,7 @@ namespace ai::nightbane
                 point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("boss-los");
             if (bot==f.main || bot==f.adds) return true;
             if ((!preparing && !GroundPlan(bot,f,layout)) || std::fabs(point.z-layout.center.z)>3.0f
-                || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>LocalRadius) return reject("layout");
+                || std::hypot(point.x-layout.center.x,point.y-layout.center.y)>float(LocalRadius+margin)) return reject("layout");
             if (!escaping && !Covered(bot,f,point,f.phase==Phase::Ground || preparing,healingSlots)) return reject("coverage");
             if (!escaping && Air(f) && !PlayerbotAI::IsHeal(bot))
                 if (Unit* target=bot->GetVictim(); target && target->GetEntry()==Skeleton
@@ -660,9 +694,9 @@ namespace ai::nightbane
                 out.guid=bot->GetGUIDLow();out.role=partypos::ROLE_TANK;
                 out.x=point.x;out.y=point.y;out.z=point.z;return true;
             }
-            // Once the native bone channel ends, use the same terrace grid and
-            // ranged distance as normal combat. The collector and melee retain
-            // their public pack movement; healers keep tank coverage.
+            // Stage A keeps the non-tanks on the melee gather; once the wave
+            // is bunched on the collector, stage B returns them to the normal
+            // ranged grid so the ordinary AoE can start.
             if (!air || SpreadAfterBones(bot,f)) return GroundGridSlot(bot,f,layout,out,rejected);
             bool const melee=bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
             float radius=SeatRadius(bot,f);
@@ -836,12 +870,13 @@ namespace ai::nightbane
         auto const f=Find(bot);
         if (!f.boss || !target) return nullptr;
         if (target==f.boss) return f.main;
-        // The collector owns new/unclaimed skeletons. While the boss flies,
-        // the main tank rescues leaks and keeps those already attacking it.
-        // A skeleton held by the collector never changes hands for balancing.
+        // The collector (prot paladin) owns all airborne skeletons, including
+        // leaks to healers/DPS.  The main tank is only the fallback when the
+        // collector is dead; ordinary AoE and taunt/rescue rules still apply,
+        // so either tank can pick a leak up without a per-skeleton gate.
         if (Air(f) && target->GetEntry()==Skeleton)
-            if (Unit* victim=target->GetVictim(); victim && victim!=f.adds) return f.main;
-        return f.adds;
+            return f.adds && f.adds->IsAlive() ? f.adds : f.main;
+        return f.adds ? f.adds : f.main;
     }
     bool IsTank(Player* bot,Unit* patient)
     {
@@ -852,6 +887,9 @@ namespace ai::nightbane
         if (target && target->GetEntry()==Skeleton && target->GetMapId()==532)
         {
             auto const f=Find(bot);
+            // Stage A: no skeleton damage while the bone rain is native or
+            // the wave has not bunched yet.  Stage B reuses the common AoE
+            // rules; the collector's tank/melee ownership is not re-inspected.
             if (f.boss && bot!=f.main && bot!=f.adds)
                 if ((Air(f) && !BonesFinished(f)) || !SkeletonsCollected(bot,f))
                     return false;
@@ -869,7 +907,7 @@ namespace ai::nightbane
         if (GroundMelee(bot,f) && (!bot->CanReachWithMeleeAttack(target)
             || !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))) return false;
         return f.boss->GetVictim()==f.main && PointAllowed(bot,f,
-            {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()});
+            {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},nullptr,false,nullptr,1.25f);
     }
     bool RouteAllowed(Player* bot,Movement::PointsArray const& path)
     {
@@ -883,9 +921,17 @@ namespace ai::nightbane
     bool CanHoldGround(Player* bot,Fight const& f)
     {
         if (!f.boss || f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
+        bool const melee=GroundMelee(bot,f);
+        // A held seat must satisfy the same lower bound the seat grid itself
+        // enforces: a ranged bot shoved inside the melee ring by a fear cannot
+        // cast there (every ranged spell reports TOO_CLOSE) and would hold
+        // frozen until something displaces it again.  Healers may hold close.
+        float const distance=std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
+            bot->GetPositionY()-f.boss->GetPositionY());
+        if (!melee && !PlayerbotAI::IsHeal(bot) && distance<18.0f) return false;
         return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
             && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
-            && (!GroundMelee(bot,f) || bot->CanReachWithMeleeAttack(f.boss));
+            && (!melee || bot->CanReachWithMeleeAttack(f.boss));
     }
     bool Tick(PlayerbotAI* ai,bool& moving)
     {

@@ -33,7 +33,7 @@ Fight Find(Player*){return fight;}
 namespace partypos {bool SafeFromHazards(Player* p,float x,float y){return std::hypot(x-p->pos.x,y-p->pos.y)>.25f;}}
 unsigned admissionCalls=0;bool admit=true,visible=true;float blockedX=0;
 using HealingSlots=std::vector<int>;HealingSlots PlannedHealingSlots(Fight const&){return {};}
-bool PointAllowed(Player*,Fight const&,G3D::Vector3 const& p,char const** = nullptr,bool escaping=false,HealingSlots const* = nullptr){++admissionCalls;return admit&&p.x!=blockedX&&(escaping||visible);}
+bool PointAllowed(Player*,Fight const&,G3D::Vector3 const& p,char const** = nullptr,bool escaping=false,HealingSlots const* = nullptr,float = 0.0f){++admissionCalls;return admit&&p.x!=blockedX&&(escaping||visible);}
 '''
 for signature in ('bool GroundMelee(', 'int PolarAngle(', 'int EscapeTurn(', 'bool OrderEscapePoints('):code+='\n'+extract(source,signature)
 code+=r'''

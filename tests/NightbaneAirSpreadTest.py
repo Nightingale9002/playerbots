@@ -34,6 +34,7 @@ struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static 
 struct Player {unsigned guid=0,entry=0;G3D::Vector3 pos;bool heal=false;PlayerbotAI ai;Map map;Player* channel=nullptr;Player* victim=nullptr;bool alive=true;bool IsAlive(){return alive;}bool channelSpell=false,rain=false;int slow=0;
 Native native;Native* AI(){return &native;}ObjectGuid GetObjectGuid(){return {guid};}unsigned GetInstanceId(){return 15;}Group* GetGroup(){static Group g;return &g;}unsigned GetGUIDLow(){return guid;}unsigned GetEntry(){return entry;}unsigned GetMapId(){return 532;}
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
+float GetDistance(Player* p){return std::hypot(pos.x-p->pos.x,pos.y-p->pos.y);}
 PlayerbotAI* GetPlayerbotAI(){return &ai;}Map* GetMap(){return &map;}Player* GetVictim(){return victim;}
 Player* GetChannelObject(){return channel;}void* GetCurrentSpell(unsigned){return channelSpell?this:nullptr;}
 bool HasAura(unsigned){return rain;}
@@ -55,7 +56,7 @@ bool SafeFromHazards(Player*,float,float){return true;}
 bool TerrainOK(Map*,float,float,float,float&){return true;}
 bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=false){return true;}}
 float SeatRadius(Player*,Fight const&){return 25;}float SeatBearing(Player*,Fight const&,float){return 0;}
-bool PointAllowed(Player*,Fight const&,G3D::Vector3 const&){return true;}
+bool PointAllowed(Player*,Fight const&,G3D::Vector3 const&,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return true;}
 bool GroundGridSlot(Player* p,Fight const&,GroundLayout const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=25;s.y=0;s.z=91;return slotAllowed;}
 namespace nightbane {bool Airborne(Player*){return nightActive && Air(fight);}bool Handles(Player*,Player* u){return nightActive && u->entry==Skeleton;}}
 struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
@@ -80,18 +81,18 @@ addsPresent=false;check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight
 addsPresent=true;boss.channel=&healer;check(!AllowsTarget(&dps,&add));check(!AllowsTarget(&melee,&add));check(!FreeToCollect(&melee,fight));check(AllowsTarget(&collector,&add));check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 boss.channel=nullptr;boss.channelSpell=true;check(!SpreadAfterBones(&dps,fight));
 boss.channelSpell=false;boss.rain=true;check(!SpreadAfterBones(&dps,fight));boss.rain=false;
-Player leak;leak.entry=Skeleton;leak.victim=&healer;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(!SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
+Player leak;leak.entry=Skeleton;leak.victim=&healer;leak.pos.x=50;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.pos.x=0;check(SkeletonsCollected(&dps,fight));check(SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
 check(SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(slot.x==25);
 check(!AllowsTarget(&dps,&add));dps.pos.x=25;check(AllowsTarget(&dps,&add));
 add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
-++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!AllowsTarget(&dps,&add));add.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
+++boss.native.wave;add.victim=&healer;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
 slotAllowed=false;check(!AllowsTarget(&dps,&add));slotAllowed=true;
 check(!SpreadAfterBones(&collector,fight));check(!SpreadAfterBones(&tank,fight));check(!SpreadAfterBones(&healer,fight));
 check(FreeToCollect(&melee,fight));check(AllowsTarget(&melee,&add));check(AllowsTarget(&collector,&add));
 check(FreeToCollect(&tank,fight));check(!MakeSlot(&tank,fight,slot));
 check(Owner(&tank,&add)==&collector);add.victim=&collector;check(Owner(&tank,&add)==&collector);
-add.victim=&healer;check(Owner(&tank,&add)==&tank);check(Owner(&collector,&add)==&tank);
-add.victim=&dps;check(Owner(&collector,&add)==&tank);add.victim=&tank;check(Owner(&collector,&add)==&tank);
+add.victim=&healer;check(Owner(&tank,&add)==&collector);check(Owner(&collector,&add)==&collector);
+add.victim=&dps;check(Owner(&collector,&add)==&collector);add.victim=&tank;check(Owner(&collector,&add)==&collector);
 check(Owner(&tank,&boss)==&tank);check(Owner(&tank,nullptr)==nullptr);
 fight.phase=Phase::Landing;check(Owner(&tank,&add)==&collector);check(!FreeToCollect(&tank,fight));
 // Landing changes movement to future ground seats, without banning skeleton damage.

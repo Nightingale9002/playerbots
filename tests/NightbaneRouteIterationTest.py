@@ -53,7 +53,7 @@ Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){retur
 bool GroundMelee(Player*,Fight const&){return melee;}
 void Trace(Player*,Fight const&){}bool EvadeFront(Player*,Fight const&,bool&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
-bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3){return pointAllowed;}
+bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return pointAllowed;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
 std::vector<float> attempts;float successful=5;bool deferred=false;unsigned selections=0;
 bool MakeSlot(Player*,Fight const&,partypos::Slot& slot,RejectedPoints const* rejected){
