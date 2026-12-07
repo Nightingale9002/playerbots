@@ -1028,6 +1028,7 @@ namespace ai::nightbane
         {
             ObjectGuid boss;uint64 generation=0;uint32 wave=0;float anchorX=0,anchorY=0;
             RejectedPoints rejected;bool blockedLogged=false;
+            partypos::Slot goal;bool goalValid=false;
         };
         static std::mutex seatRetryMutex;
         static std::map<std::pair<uint32,uint32>,SeatRetry> seatRetries;
@@ -1044,16 +1045,23 @@ namespace ai::nightbane
             {
                 state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;
                 state.anchorX=anchorX;state.anchorY=anchorY;
-                state.rejected.clear();state.blockedLogged=false;
+                state.rejected.clear();state.blockedLogged=false;state.goalValid=false;
             }
             retry=&state;
         }
         if (!retry) return false;
         RejectedPoints& rejected=retry->rejected;
+        // Keep the chosen seat across ticks: the mechanic's point only changes
+        // when the boss anchor, phase or wave changes, so the grid scan and its
+        // placement checks are reused instead of recomputed every tick.
         for (;;)
         {
             partypos::Slot slot;
-            if (!MakeSlot(bot,f,slot,&rejected))
+            bool const cached=retry->goalValid && !rejected.count({retry->goal.x,retry->goal.y})
+                && partypos::SafeFromHazards(bot,retry->goal.x,retry->goal.y)
+                && PointAllowed(bot,f,{retry->goal.x,retry->goal.y,retry->goal.z});
+            if (cached) slot=retry->goal;
+            else if (!MakeSlot(bot,f,slot,&rejected))
             {
                 if (GroundMelee(bot,f) && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
                 {
@@ -1074,6 +1082,7 @@ namespace ai::nightbane
                 return true;
             }
             retry->blockedLogged=false;
+            retry->goal=slot;retry->goalValid=true;
             spread::Point goal{slot.x,slot.y,slot.z};
             // The terrain has already selected the two radial tank seats. Move to
             // that seat directly; a boss-centering carry would first send the tank
@@ -1085,9 +1094,9 @@ namespace ai::nightbane
                 return true;
             }
             if (!ai->CanMove()) {trace("control");return true;}
-            if (Air(f) || f.phase==Phase::Landing || (PlayerbotAI::IsHeal(bot)
-                && !PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})))
-                bot->InterruptNonMeleeSpells(false);
+            // The mechanic owns the position: a required reposition never waits
+            // for a cast to finish, including a long one.
+            bot->InterruptNonMeleeSpells(false);
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
             char const* failure="";
             moving=encounterposition::MoveToPoint(bot,goal,
@@ -1102,6 +1111,7 @@ namespace ai::nightbane
             // This candidate passed point admission but failed the complete route.
             // Try the next one now; do not restart the same request next tick.
             rejected.emplace(slot.x,slot.y);
+            retry->goalValid=false;
         }
     }
     bool FormationReady(Player* bot)
