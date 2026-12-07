@@ -21,6 +21,7 @@
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
+#include <cstdlib>
 
 namespace ai { namespace pullback
 {
@@ -379,7 +380,25 @@ namespace ai { namespace pullback
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         std::vector<Obstacle> const obstacles = LiveObstacles(bot, &path);
         auto const& end = path.back();
-        return Clear({end.x, end.y, end.z}, obstacles) && RouteSafe(bot, path, obstacles, false);
+        FailureDetails failure;
+        bool const allowed = Clear({end.x, end.y, end.z}, obstacles, &failure)
+            && RouteSafe(bot, path, obstacles, false, &failure);
+        if (!allowed && bot->GetMapId() == 532 && std::getenv("BOT_KARA_AUDIT"))
+        {
+            static thread_local std::map<uint32, uint32> logged;
+            uint32 const now = WorldTimer::getMSTime();
+            uint32& last = logged[bot->GetGUIDLow()];
+            if (!last || WorldTimer::getMSTimeDiff(last, now) >= 2000)
+            {
+                last = now ? now : 1;
+                sLog.outError("[KARA-PULLBACK-REJECT] tick=%u guid=%u reason=%s source=" UI64FMTD " entry=%u distance=%.3f radius=%.3f probe=%.3f,%.3f,%.3f obstacle=%.3f,%.3f,%.3f end=%.3f,%.3f,%.3f",
+                    now, bot->GetGUIDLow(), failure.reason ? failure.reason : "unknown",
+                    failure.sourceGuid, failure.sourceEntry, failure.distance, failure.radius,
+                    failure.probe.x, failure.probe.y, failure.probe.z,
+                    failure.obstacle.x, failure.obstacle.y, failure.obstacle.z, end.x, end.y, end.z);
+            }
+        }
+        return allowed;
     }
     bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& points)
     {
