@@ -584,6 +584,7 @@ namespace
         ObjectGuid shFearCaster, shTremorCaster;
         uint32 shFearSpell = 0, shFearEnds = 0, shTremorSpell = 0, shTremorEnds = 0;
         uint32 shTremorHoldUntil = 0;
+        uint32 shTremorAuditAt = 0;
         bool shSpellFoe = false;
         bool shEarthRescue = false;
         bool shFireBurst = false;
@@ -6144,6 +6145,7 @@ namespace ai
             m->shFearFoe = m->shFearCasting = m->shFearApplied = m->shSpellFoe = false;
             m->shFearCaster.Clear(); m->shTremorCaster.Clear();
             m->shFearSpell = m->shFearEnds = m->shTremorSpell = m->shTremorEnds = m->shTremorHoldUntil = 0;
+            m->shTremorAuditAt = 0;
             m->shEarthRescue = m->shFireBurst = false;
             m->twistPhase = 0;
             m->twistNextAt = 0;
@@ -11566,8 +11568,9 @@ namespace ai
                 && (bot->HasAura(2825) || bot->HasAura(32182) || fireTarget->GetHealthPercent() <= BurstHp(m));
             m->shFireBurst = firePack >= int(TP(m, "aoe_pack", 3.0)) || burst;
         }
+        // [2026-12-07] 落地救援仅检查本人/同小队，与战栗的 party 作用范围一致。
         // [2026-12-06 站长口径] 破胆怒吼(5246)/Intimidating Shout 是**瞬发**恐惧，没有读条可预判：
-        //   自己或同队成员身上已经挂着 MOD_FEAR 时，标记"已落地"，由 ShTickFearProtection 立即补战栗。
+        //   自己或同小队成员身上已经挂着 MOD_FEAR 时，标记"已落地"，由 ShTickFearProtection 立即补战栗。
         //   （线上打 Fel Overseer(18796) 全程 0 次 TREMOR：旧逻辑只认 getCastedTime() 的读条。）
         //   同时把"落地恐惧"的施法者学进 cc 表：表里没有的怪也能在下一场提前插战栗。
         auto learnAppliedFear = [&](Player* member)
@@ -11599,7 +11602,8 @@ namespace ai
             for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
-                if (!member || member == s.bot || !member->IsInWorld() || !member->IsInMap(s.bot)
+                if (!member || member == s.bot || !s.bot->GetGroup()->SameSubGroup(s.bot, member)
+                    || !member->IsInWorld() || !member->IsInMap(s.bot)
                     || !member->IsAlive()) continue;
                 if (member->HasAuraType(SPELL_AURA_MOD_FEAR))
                 {
@@ -11612,7 +11616,8 @@ namespace ai
             for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
-                if (member && member != s.bot && member->IsInWorld() && member->IsInMap(s.bot) && member->IsAlive()
+                if (member && member != s.bot && s.bot->GetGroup()->SameSubGroup(s.bot, member)
+                    && member->IsInWorld() && member->IsInMap(s.bot) && member->IsAlive()
                     && member->HasAuraType(SPELL_AURA_MOD_FEAR)) learnAppliedFear(member);
             }
         m->shFearFoe = m->shFearFoe || m->shFearApplied;
@@ -11998,6 +12003,8 @@ namespace ai
 
     bool ShTickFearProtection(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
     {
+        if (s.bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+            || s.bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED)) return false;
         ShUpdateTotemThreat(ai, m, s, now);
         // [2026-12-06 站长口径] 瞬发恐惧（破胆怒吼 5246）已经落地：跳过读条预判，
         //   立刻补战栗图腾；一个脉冲周期内的保持交给 shTremorHoldUntil，避免反复重插。
@@ -12027,10 +12034,20 @@ namespace ai
         Totem* totem = s.bot->GetTotem(TOTEM_SLOT_EARTH);
         Aura* pulse = totem && totem->IsAlive() && totem->GetCreatedBySpellId() == id
             ? totem->GetAura(8145, EFFECT_INDEX_0) : nullptr;
-        bool const covered = pulse && totem->GetTotemDuration() > remaining + period
+        uint32 const duration = pulse ? totem->GetTotemDuration() : 0;
+        uint32 const nextPulse = pulse ? uint32(std::max(0, pulse->GetPeriodicTimer())) : 0;
+        bool const covered = pulse && duration > remaining + period
             && totem->IsWithinDistInMap(s.bot, 30.0f);
-        auto const window = feartotem::Plan(remaining, period, covered,
-            pulse ? uint32(std::max(0, pulse->GetPeriodicTimer())) : 0);
+        auto const window = feartotem::Plan(remaining, period, covered, nextPulse);
+        if (std::getenv("BOT_KARA_AUDIT") && (!m->shTremorAuditAt
+            || WorldTimer::getMSTimeDiff(m->shTremorAuditAt, now) >= 1000))
+        {
+            m->shTremorAuditAt = now;
+            sLog.outError("[TREMOR-PLAN] tick=%u bot=%u caster=%u spell=%u remaining=%u period=%u duration=%u nextPulse=%u covered=%u decision=%s breakDelay=%u",
+                now, s.bot->GetGUIDLow(), m->shFearCaster.GetCounter(), m->shFearSpell,
+                remaining, period, duration, nextPulse, unsigned(covered),
+                window.wait ? "wait" : (window.keepExisting ? "keep" : "replace"), window.breakDelay);
+        }
         if (window.wait) return false;
         if (window.keepExisting)
         {
@@ -14965,6 +14982,7 @@ namespace ai
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
         bool const nightbaneHealing=nightbane::HealingActive(bot);
+        Player* const groundHealingTank=nightbane::GroundHealingTank(bot);
         Player* const fullHealthPatient=nightbane::FullHealthPatient(bot);
         HealDuty const duty = HealDutyFor(bot, m);
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
@@ -15069,7 +15087,7 @@ namespace ai
             if (nightbaneHealing && u->GetTypeId()==TYPEID_PLAYER)
             {
                 Player* player=static_cast<Player*>(u);
-                if (!PlayerbotAI::IsTank(player))
+                if (groundHealingTank ? player!=groundHealingTank : !PlayerbotAI::IsTank(player))
                     h.emergencyHp=std::max(h.emergencyHp,PlayerbotAI::IsHeal(player)?60.0f:50.0f);
                 h.rescuePriority=h.hpPct<h.emergencyHp;
             }
@@ -15086,6 +15104,7 @@ namespace ai
                     // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
                     //   进表：奶德的三花预铺只对 h.tank 生效。
                     || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient));
+                if (groundHealingTank) h.tank = mp==groundHealingTank;
             }
             float targetRange = range;
             bool const inRange = HealInWorkingRange(bot, u, pull, range, &targetRange);
@@ -26509,6 +26528,15 @@ namespace ai
             if (TickMaulgarTankHealerPosition(ai, m, result)) return result;
             if (TickMaulgarMagePosition(ai, m, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);
+            // Support permission must not run a second position executor after
+            // the boss strategy has already moved or deliberately held ground.
+            if (result.movementHandled)
+            {
+                m->positionSlotAttempted = true;
+                m->positionSlotOwned = result.ownsPosition;
+                m->positionSlotConsumed = result.consumesTick;
+                return result;
+            }
             auto const active = partypos::MechanicActiveProvider();
             executeSlot = (!result.ownsPosition || result.allowsSupport) && active && active(bot);
             if (!result.ownsPosition && partypos::MechanicOwnsPosition(bot))

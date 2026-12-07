@@ -247,9 +247,12 @@ bool MoveToPoint(Player* bot,ai::spread::Point const& goal,Unit*,float,bool,char
 }
 }
 namespace ai::encounterposition {
-struct Result{bool ownsPosition=false,consumesTick=false,allowsSupport=false;};
+// POSITION_RESULT
 unsigned mechanicTicks=0,baseTicks=0;bool mechanicOwns=false,mechanicSupport=false,baseOwns=false;
-Result TickMechanic(PlayerbotAI*){++mechanicTicks;return {mechanicOwns,false,mechanicSupport};}
+bool dedicatedPosition=false;
+Result TickMechanic(PlayerbotAI* ai){++mechanicTicks;Result result;bool nightbaneMoving=false;
+    // DEDICATED_POSITION
+    return {mechanicOwns,false,mechanicSupport};}
 Result TickBase(PlayerbotAI*,uint32&,uint32&){++baseTicks;return {baseOwns,false,false};}
 unsigned drives=0;
 bool fixed=false,fixedPending=true;
@@ -267,7 +270,7 @@ namespace gruul {bool owns=false;bool OwnsPosition(Player*){return owns;}}
 namespace zuljin {bool Eagle(Player*){return false;}bool EagleReturnSafe(Player*,Movement::PointsArray const&){return true;}}
 namespace castavoid {bool RemainingPathSafe(Player*,Movement::PointsArray const&,Unit*,std::list<Unit*> const*){return env::hazard;}}
 namespace maulgarmovement {bool TickPreparation(PlayerbotAI*,bool&){return false;}}
-namespace nightbane {bool Tick(PlayerbotAI*,bool&){return false;}}
+namespace nightbane {bool Tick(PlayerbotAI*,bool&);}
 namespace dpsfsm {
 bool TickMaulgarWhirlwind(PlayerbotAI*,BotMem*){return false;}
 bool TickMaulgarFront(PlayerbotAI*,BotMem*){return false;}
@@ -287,6 +290,13 @@ struct MoveToPartySlotAction {
 }
 '''
 fixture = fixture.replace('// RECEIPT_ENUM', extract(action_header, '    enum class PartySlotMoveResult') + ';')
+fixture = fixture.replace('// POSITION_RESULT', extract(position, '        struct Result') + ';')
+# Execute the real dedicated-boss receipt inside the controlled mechanic dispatcher.
+dedicated = extract(position, '            if (nightbane::Tick(ai, nightbaneMoving))')
+fixture = fixture.replace('namespace ai::encounterposition {\n' + extract(position, '        struct Result'),
+                          'namespace ai::nightbane {bool Tick(PlayerbotAI*,bool&);}\nnamespace ai::encounterposition {\n' + extract(position, '        struct Result'))
+fixture = fixture.replace('// DEDICATED_POSITION', dedicated)
+fixture += '\nnamespace ai::nightbane {bool Tick(PlayerbotAI*,bool& moving){moving=false;return ai::encounterposition::dedicatedPosition;}}\n'
 fixture += '\nnamespace ai::encounterposition {\n' + '\n'.join(extract(position, marker) for marker in (
     '        inline std::map<uint32, uint32>& SeatAdjustAt(',
     '        inline std::map<uint32, uint32>& SeatLogAt(',
@@ -320,6 +330,7 @@ struct Scene {
         ai::encounterposition::fixed=false;ai::encounterposition::fixedPending=true;ai::akilzon::advance=false;
         memory={};ai::encounterposition::mechanicTicks=ai::encounterposition::baseTicks=0;
         ai::encounterposition::mechanicOwns=ai::encounterposition::mechanicSupport=ai::encounterposition::baseOwns=false;
+        ai::encounterposition::dedicatedPosition=false;
         ai::encounterposition::mechanics::raining=false;ai::encounterposition::mechanics::activeBoss=nullptr;
         ai::encounterposition::SeatAdjustAt().clear();ai::encounterposition::SeatLogAt().clear();
         boss.victim=&bot;bot.victim=&boss;
@@ -469,6 +480,16 @@ int main(){
     {Scene s;mechanicOwns=true;mechanicSupport=false;using namespace ai::dpsfsm;
         auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
         check("mechanic lifecycle owns its position without enabling unrelated support",position.ownsPosition&&!position.allowsSupport&&!memory.positionSlotAttempted&&mechanicTicks==1);}
+    {Scene s;dedicatedPosition=true;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("dedicated boss hold permits healing and skips shared movement",position.ownsPosition&&position.allowsSupport&&position.movementHandled
+            &&!position.consumesTick&&s.bot.casts[0]&&s.bot.motion.launches==0&&s.ai.interrupts==0);
+        check("dedicated boss receipt prevents a later slot from restarting movement",memory.positionSlotAttempted&&memory.positionSlotOwned);
+        auto later=TickPosition(&s.ai,&memory,PositionPhase::Slot);
+        check("later slot retains boss ownership and the healing cast",later.ownsPosition&&!later.consumesTick&&s.bot.casts[0]&&s.bot.motion.launches==0);}
+    {Scene s;mechanicOwns=mechanicSupport=true;using namespace ai::dpsfsm;
+        auto position=TickPosition(&s.ai,&memory,PositionPhase::Mechanic);
+        check("slot-only boss provider still uses shared movement",position.ownsPosition&&position.consumesTick&&s.bot.motion.launches==1&&s.ai.interrupts==1);}
     {Scene s;using namespace ai::dpsfsm;auto position=TickPosition(&s.ai,&memory,PositionPhase::Slot,true);
         check("explicit player pull bypasses autonomous slot execution",!position.ownsPosition&&!position.consumesTick&&!memory.positionSlotAttempted&&s.bot.motion.launches==0);}
     {Scene s;s.storm();using namespace ai::dpsfsm;(void)TickUrgentPosition(&s.ai);
@@ -492,6 +513,16 @@ build.check_returncode()
 result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
 (out / 'result.log').write_text(result.stdout + result.stderr)
 if args.negative_controls and result.returncode == 0:
+    handled = extract(fixture, '            if (result.movementHandled)')
+    negative = out / 'old_dedicated_fallthrough.cpp'
+    negative.write_text(fixture.replace(handled, ''))
+    negative_binary = out / 'old_dedicated_fallthrough'
+    subprocess.run(['g++', '-std=c++17', '-O0', str(negative), '-o', str(negative_binary)],
+                   capture_output=True, text=True, timeout=60, check=True)
+    control = subprocess.run([str(negative_binary)], capture_output=True, text=True, timeout=30)
+    (out / 'old_dedicated_fallthrough.log').write_text(control.stdout + control.stderr)
+    assert control.returncode != 0 and 'FAIL dedicated boss hold permits healing' in control.stdout
+    print('negative control: dedicated boss fallthrough reproduced healing-cast interruption')
     guard = ('if (executeSlot && !gruul::OwnsPosition(bot)\n'
              '            && (phase != PositionPhase::Formation || !bossOwnsSeat) && !m->positionSlotAttempted)')
     assert fixture.count(guard) == 1

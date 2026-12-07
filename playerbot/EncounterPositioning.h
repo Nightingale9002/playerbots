@@ -73,6 +73,9 @@ namespace ai
             bool ownsPosition = false;
             bool consumesTick = false;
             bool allowsSupport = false;
+            // A dedicated executor already moved or held this position.
+            // Slot-only providers still need the shared movement executor.
+            bool movementHandled = false;
         };
 
         inline std::vector<ai::pullback::Point> BossCarryStep(Movement::PointsArray const& path)
@@ -2662,6 +2665,7 @@ namespace ai
             if (nightbane::Tick(ai, nightbaneMoving))
             {
                 result.ownsPosition = result.allowsSupport = true;
+                result.movementHandled = true;
                 return result;
             }
             FixedBossPoint cc;

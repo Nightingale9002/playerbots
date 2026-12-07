@@ -21,6 +21,7 @@ namespace ai::nightbane
     Creature* GroundTankBoss(Player* bot);
     Player* FullHealthPatient(Player* bot);
     bool HealingActive(Player* bot);
+    Player* GroundHealingTank(Player* bot);
     bool SoaksCharredEarth(Player* bot);
     bool MayCrossCharredEarth(Player* bot);
     Creature* CollectorRecoveryBoss(Player* bot);

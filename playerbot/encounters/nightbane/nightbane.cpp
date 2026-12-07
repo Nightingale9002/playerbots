@@ -739,6 +739,11 @@ namespace ai::nightbane
         return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat() && bot==f.main?f.boss:nullptr;
     }
     bool HealingActive(Player* bot) { auto const f=Find(bot);return f.boss && f.boss->IsInCombat(); }
+    Player* GroundHealingTank(Player* bot)
+    {
+        auto const f=Find(bot);
+        return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat()?f.main:nullptr;
+    }
     Player* FullHealthPatient(Player* bot)
     {
         if (!bot || !PlayerbotAI::IsHeal(bot)) return nullptr;
