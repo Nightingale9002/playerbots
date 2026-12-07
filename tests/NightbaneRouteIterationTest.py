@@ -33,12 +33,12 @@ struct MotionMaster {
  bool OwnsBotMovement(MovementOwner){return false;}
  void HoldBotPosition(MovementOwner){++holds;}
 };
-struct Player {MotionMaster motion;bool casting=false;unsigned GetGUIDLow(){return 1;}
+struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned GetGUIDLow(){return 1;}
  bool combat=false,reachable=true;bool IsInCombat(){return combat;}bool CanReachWithMeleeAttack(Player*){return reachable;}
  unsigned stops=0;void AttackStop(){++stops;}
  MotionMaster* GetMotionMaster(){return &motion;}bool IsMoving(){return false;}
  bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}void InterruptNonMeleeSpells(bool){casting=false;}
- float GetPositionX(){return 0;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}};
+ float GetPositionX(){return x;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}};
 struct PlayerbotAI {Player* bot;bool movable=true;Player* GetBot(){return bot;}
  bool CanMove(){return movable;}static bool IsHeal(Player*){return false;}};
 bool safe=true,melee=false;
@@ -51,7 +51,7 @@ struct Fight {Player* boss=nullptr;Phase phase=Phase::Ground;Player* main=nullpt
 using RejectedPoints=std::set<std::pair<float,float>>;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return false;}
 bool GroundMelee(Player*,Fight const&){return melee;}
-void Trace(Player*,Fight const&){}bool EvadeFront(Player*,Fight const&,bool&){return false;}
+void Trace(Player*,Fight const&){}bool EvadeHazards(Player*,Fight const&,bool&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return pointAllowed;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
@@ -68,19 +68,19 @@ bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsA
  return !deferred&&goal.x==successful;
 }
 }
-'''+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving)')+r'''
-int main(){Player bot,boss;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
+'''+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')+r'''
+int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
  auto reset=[&](){attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
- assert(Tick(&ai,moving)&&moving);assert((attempts==std::vector<float>{2,5}));
- reset();successful=8;assert(Tick(&ai,moving)&&moving);assert((attempts==std::vector<float>{2,5,8}));
- reset();successful=-1;assert(Tick(&ai,moving)&&!moving);assert(attempts.size()==3&&selections==4);
- reset();deferred=true;assert(Tick(&ai,moving)&&!moving);assert(attempts.size()==1&&selections==1);
- reset();ai.movable=false;assert(Tick(&ai,moving)&&!moving);assert(attempts.empty());
- reset();bot.casting=true;assert(Tick(&ai,moving)&&!moving);assert(attempts.empty());
- reset();successful=-1;melee=true;assert(Tick(&ai,moving)&&!moving);assert(bot.motion.holds==1&&bot.stops==1);
- reset();successful=-1;melee=true;safe=false;assert(Tick(&ai,moving)&&!moving);assert(bot.motion.holds==0&&bot.stops==0);
- reset();boss.combat=true;assert(Tick(&ai,moving)&&!moving);assert(attempts.empty()&&selections==0&&bot.motion.holds==1);
- reset();boss.combat=true;pointAllowed=false;assert(Tick(&ai,moving)&&moving);assert(attempts.size()==2);
+ assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
+ reset();successful=8;assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5,8}));
+ reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3&&selections==4);
+ reset();deferred=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==1&&selections==1);
+ reset();ai.movable=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty());
+ reset();bot.casting=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty());
+ reset();successful=-1;melee=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==1&&bot.stops==1);
+ reset();successful=-1;melee=true;safe=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==0&&bot.stops==0);
+ reset();boss.combat=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty()&&selections==0&&bot.motion.holds==1);
+ reset();boss.combat=true;pointAllowed=false;assert(Tick(&ai,moving,nullptr)&&moving);assert(attempts.size()==2);
  reset();boss.combat=true;safe=false;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;melee=true;bot.reachable=false;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;fight.main=&bot;assert(!CanHoldGround(&bot,fight));

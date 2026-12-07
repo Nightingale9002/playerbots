@@ -418,7 +418,7 @@ int main() {
     check(!count("combat-follow") && !count("face") && !count("sleep-check"), "Boss owns before ordinary movement and sleep");
     check(ai.delay == 0 && memory.holdThisTick && env::bossInside && !memory.insideFsm, "Boss receipt and FSM origin preserved");
     check(env::bossMovement && motion.m_requestedOwner == MovementOwner::Combat, "Boss reach uses reaction priority and restores the movement scope");
-    check(index("survival") < index("boss-action") && index("priority-protection") < index("boss-action"), "rescue precedes Boss");
+    check(!count("survival") && index("priority-protection") < index("boss-action"), "Boss dispatch precedes common survival and retains its support gate");
     check(index("bossstrategy") < index("boss-action") && count("event-clock") == 1, "Boss rules refreshed and timers advanced once"); noNormalDecision();
     reset(ai, "Boss rejected fallback"); ai.bot.combat = true; env::autonomousReaction = true; update(ai);
     check(count("boss-action") == 1 && count("autonomous-reaction") == 1, "rejected Boss continues ordinary decision");
@@ -438,6 +438,16 @@ int main() {
     check(count("boss-action") == 1, "recovering collector does not suppress Boss support outside the hatchling wait");
     reset(ai, "Boss mechanic moving hold"); ai.bot.combat = true; env::bossAction = true; env::mechanic.consumesTick = true; update(ai);
     check(!count("boss-action") && memory.holdThisTick && !count("autonomous-reaction"), "mechanic movement consumes once before Boss");
+    reset(ai, "Boss mechanic before common rescue"); ai.bot.combat = true; ai.bot.map = 568;
+    env::mechanic.consumesTick = true;
+    env::survival = env::urgent = env::escape = env::protection = env::autonomousReaction = true;
+    update(ai);
+    check(memory.holdThisTick && count("mechanic-position") == 1, "exclusive Boss mechanic owns the frame");
+    check(!count("survival") && !count("urgent") && !count("escape"), "common avoidance cannot preempt exclusive Boss movement");
+    check(!count("priority-protection") && !count("autonomous-reaction"), "common protection and autonomous work cannot stop the Boss route");
+    reset(ai, "manual return before Boss mechanic"); ai.bot.combat = true;
+    env::directPull = true; env::mechanic.consumesTick = true; update(ai);
+    check(count("direct-pull") == 1 && !count("mechanic-position"), "existing direct player return still owns before Boss movement");
     reset(ai, "Boss stationary mechanic support"); ai.bot.combat = true; env::bossAction = true;
     env::mechanic.ownsPosition = env::mechanic.allowsSupport = true; update(ai);
     check(count("boss-action") == 1 && !env::bossMovement, "mechanic support permits Boss spells while retaining movement ownership");

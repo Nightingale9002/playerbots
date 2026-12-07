@@ -938,9 +938,11 @@ namespace ai::nightbane
             && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
             && (!melee || bot->CanReachWithMeleeAttack(f.boss));
     }
-    bool Tick(PlayerbotAI* ai,bool& moving)
+    bool Tick(PlayerbotAI* ai,bool& moving,bool* holdActions)
     {
-        moving=false;Player* bot=ai?ai->GetBot():nullptr;
+        moving=false;
+        if (holdActions) *holdActions=false;
+        Player* bot=ai?ai->GetBot():nullptr;
         auto const f=Find(bot);
         if (!f.boss || FreeToCollect(bot,f)) return false;
         Trace(bot,f);
@@ -964,6 +966,12 @@ namespace ai::nightbane
             // fall through to the ordinary/emergency seat route below.
             if (moving) return true;
         }
+        // The main tank controls the live head through its position. Ordinary
+        // autonomous reactions stop movement before executing, so keep this
+        // return exclusive until the radial seat is reached, including frames
+        // where replanning is deferred. Native control and command priority stay
+        // in the shared movement/dispatcher gates.
+        if (holdActions) *holdActions=bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat();
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))
@@ -992,6 +1000,7 @@ namespace ai::nightbane
             // beyond the chase radius and turn the breath through the raid.
             if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=1.25f)
             {
+                if (holdActions) *holdActions=false;
                 bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
                 return true;
             }

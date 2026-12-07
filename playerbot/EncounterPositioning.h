@@ -2662,7 +2662,7 @@ namespace ai
             if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             mechanics::EnsureProviders();
             bool nightbaneMoving = false;
-            if (nightbane::Tick(ai, nightbaneMoving))
+            if (nightbane::Tick(ai, nightbaneMoving, &result.consumesTick))
             {
                 result.ownsPosition = result.allowsSupport = true;
                 result.movementHandled = true;

@@ -26647,15 +26647,15 @@ namespace ai
         } restore{m, previous};
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
-        if (TickPriorityProtection(ai, m, bot)) return true;
-        if (UseBossManaPotion(ai, m, bot)) return true;
-        if (TickNightbaneSupport(ai,m,bot)) return true;
         auto const mechanic = MechanicPosition(ai, m, false);
         if (mechanic.consumesTick)
         {
             m->holdThisTick = true;
             return true;
         }
+        if (TickPriorityProtection(ai, m, bot)) return true;
+        if (UseBossManaPotion(ai, m, bot)) return true;
+        if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
             || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary

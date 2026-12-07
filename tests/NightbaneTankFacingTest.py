@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Run the real Nightbane tick's tank-return action ownership; movement APIs are doubles."""
+from pathlib import Path
+import argparse,json,subprocess,tempfile
+from TankPullOrdersTest import extract
+
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output-dir',type=Path)
+args=parser.parse_args()
+root=Path(__file__).resolve().parents[1]
+out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-tank-facing-'))
+out.mkdir(parents=True,exist_ok=True)
+source=(root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
+dispatcher=(root/'playerbot/EncounterPositioning.h').read_text()
+assert 'nightbane::Tick(ai, nightbaneMoving, &result.consumesTick)' in dispatcher
+code=r'''
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <vector>
+using uint32=unsigned;
+namespace G3D {struct Vector3 {float x=0,y=0,z=0;};}
+namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
+enum class MovementOwner {Mechanic,Escape,Reaction};
+struct MotionMaster {
+ bool reserve=true;unsigned holds=0;
+ struct MovementScope {MovementScope(MotionMaster&,MovementOwner){}};
+ bool ReserveBotMovement(MovementOwner){return reserve;}
+ unsigned GetCurrentMovementGeneratorType(){return 0;}
+ bool OwnsBotMovement(MovementOwner){return false;}
+ void HoldBotPosition(MovementOwner){++holds;}
+};
+struct Player {
+ MotionMaster motion;float x=0,y=0;bool combat=true,casting=false;
+ unsigned GetGUIDLow(){return 24;}MotionMaster* GetMotionMaster(){return &motion;}
+ bool IsInCombat(){return combat;}bool IsMoving(){return false;}
+ bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
+ void InterruptNonMeleeSpells(bool){casting=false;}void AttackStop(){}
+ float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return 0;}
+};
+struct PlayerbotAI {Player* bot;bool movable=true;Player* GetBot(){return bot;}
+ bool CanMove(){return movable;}static bool IsHeal(Player*){return false;}};
+enum class Phase {Intro,Ground,Takeoff,Air,Landing};
+struct Fight {Player* boss=nullptr;Player* main=nullptr;Phase phase=Phase::Ground;} fight;
+using RejectedPoints=std::set<std::pair<float,float>>;
+bool collecting=false,slotAvailable=true,holding=false,deferred=false,route=true;
+unsigned routes=0;
+Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return collecting;}
+void Trace(Player*,Fight const&){}bool EvadeHazards(Player*,Fight const&,bool&){return false;}
+bool CanHoldGround(Player*,Fight const&){return holding;}
+bool GroundMelee(Player*,Fight const&){return false;}
+bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
+bool PointAllowed(Player*,Fight const&,G3D::Vector3){return true;}
+bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
+namespace partypos {
+struct Slot {float x=5,y=0,z=0;};bool SafeFromHazards(Player*,float,float){return true;}
+}
+bool MakeSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* rejected){return slotAvailable&&rejected->empty();}
+namespace spread {struct Point {float x,y,z;};}
+namespace encounterposition {
+bool MoveToPoint(Player*,spread::Point,std::function<bool(Movement::PointsArray const&)> const&,
+ Player*,float,bool,char const** failure){++routes;if(deferred){*failure="planning-deferred";return false;}
+ if(!route){*failure="hazard-route";return false;}return true;}
+}
+namespace WorldTimer {unsigned getMSTime(){return 10000;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
+struct Log {void outError(char const*,...) {}}sLog;
+'''
+code+='\n'+extract(source,'bool Tick(PlayerbotAI* ai,bool& moving,')
+code+='''
+namespace nightbane {using ::Tick;}
+struct Result {bool ownsPosition=false,allowsSupport=false,movementHandled=false,consumesTick=false;};
+Result Dispatch(PlayerbotAI* ai){Result result;bool nightbaneMoving=false;
+'''+extract(dispatcher,'if (nightbane::Tick(ai, nightbaneMoving,')+'\nreturn result;}\n'
+code+=r'''
+int main(){
+ Player tank,boss,other;PlayerbotAI ai{&tank};bool moving=false,hold=false;
+ unsigned checks=0;auto check=[&](bool ok,char const* name){++checks;if(!ok){std::fprintf(stderr,"failed %u: %s\n",checks,name);std::exit(1);}};
+ auto reset=[&](){tank=Player{};boss=Player{};ai.movable=true;fight={&boss,&tank,Phase::Ground};
+  collecting=false;slotAvailable=true;holding=deferred=false;route=true;routes=0;moving=hold=false;};
+ reset();check(Tick(&ai,moving,&hold)&&moving&&hold,"main tank return owns the action frame");
+ // Model only the observed dispatcher consequence: later autonomous work calls
+ // StopMoving. The complete native Update/Boss-return gate runs in FsmDispatchTest.
+ unsigned stops=0;if(!hold)++stops;
+ check(stops==0,"autonomous stop is skipped after tank route launch");
+ deferred=true;moving=true;check(Tick(&ai,moving,&hold)&&!moving&&hold,"deferred planning still protects the unfinished return");
+ check(routes==2,"existing movement executor retains ownership of requests");
+ reset();tank.x=5-1.25f;hold=true;
+ check(Tick(&ai,moving,&hold)&&!moving&&!hold&&tank.motion.holds==1,"arrival releases action ownership at existing tolerance");
+ reset();tank.x=5-1.251f;check(Tick(&ai,moving,&hold)&&moving&&hold,"outside arrival tolerance keeps tank return exclusive");
+ reset();ai.movable=false;check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"native movement control is respected");
+ reset();slotAvailable=false;check(Tick(&ai,moving,&hold)&&!moving&&hold,"missing slot does not release an unfinished tank return");
+ reset();route=false;check(Tick(&ai,moving,&hold)&&!moving&&hold,"route failure does not release tank ownership");
+ reset();tank.motion.reserve=false;check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"shared movement ownership is respected");
+ for(auto phase:{Phase::Intro,Phase::Takeoff,Phase::Air,Phase::Landing}) {
+  reset();fight.phase=phase;check(Tick(&ai,moving,&hold)&&moving&&!hold,"only combat ground tank return blocks ordinary actions");
+ }
+ reset();fight.main=&other;check(Tick(&ai,moving,&hold)&&moving&&!hold,"other players retain support actions during movement");
+ reset();boss.combat=false;check(Tick(&ai,moving,&hold)&&moving&&!hold,"prepull remains ordinary positioning");
+ reset();holding=true;fight.main=&other;hold=true;
+ check(Tick(&ai,moving,&hold)&&!moving&&!hold,"safe holding of other members remains unchanged");
+ reset();fight.boss=nullptr;hold=moving=true;check(!Tick(&ai,moving,&hold)&&!moving&&!hold,"absent encounter clears output flags");
+ reset();collecting=true;hold=true;check(!Tick(&ai,moving,&hold)&&!hold,"collection remains with its existing executor");
+ reset();check(Tick(&ai,moving,nullptr)&&moving,"existing two-output callers retain positioning semantics");
+ reset();auto result=Dispatch(&ai);
+ check(result.ownsPosition&&result.movementHandled&&result.consumesTick,"public dispatcher preserves the tank action hold");
+ deferred=true;result=Dispatch(&ai);check(result.consumesTick,"public dispatcher protects deferred return frames");
+ reset();tank.x=5;result=Dispatch(&ai);check(result.ownsPosition&&!result.consumesTick,"public dispatcher releases an arrived tank");
+ reset();fight.main=&other;result=Dispatch(&ai);check(result.ownsPosition&&!result.consumesTick,"public dispatcher keeps other members' support opportunity");
+ reset();fight.boss=nullptr;result=Dispatch(&ai);check(!result.ownsPosition&&!result.consumesTick,"public dispatcher does not claim an absent encounter");
+ std::printf("PASS %u production tank-return ownership checks; shared movement and world APIs are doubles\n",checks);
+}
+'''
+results={}
+for name,body in {
+    'production':code,
+    'negative_unprotected_return':code.replace('*holdActions=bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat();','*holdActions=false;'),
+    'negative_deferred_release':code.replace('if (moving || (failure &&', 'if (!moving && holdActions) *holdActions=false;\n            if (moving || (failure &&'),
+    'negative_dropped_dispatch_flag':code.replace('nightbaneMoving, &result.consumesTick','nightbaneMoving, nullptr'),
+}.items():
+    assert name=='production' or body!=code
+    cpp,binary=out/(name+'.cpp'),out/name
+    cpp.write_text(body)
+    build=subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+    assert build.returncode==0,build.stderr
+    run=subprocess.run([str(binary)],capture_output=True,text=True)
+    results[name]=dict(returncode=run.returncode,output=run.stdout+run.stderr)
+    assert (run.returncode==0)==(name=='production'),results[name]
+(out/'REGRESSION.json').write_text(json.dumps(dict(scope=__doc__,results=results),indent=2))
+print(results['production']['output'],end='')

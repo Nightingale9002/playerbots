@@ -127,7 +127,7 @@ int main(){
 '''
 # This regression specifically exercises the call before any no-slot return or
 # lower-priority Mechanic reservation; it must remain wired into the live tick.
-tick = extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving)')
+tick = extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')
 assert tick.index('EvadeHazards(bot,f,moving)') < tick.index('ReserveBotMovement(MovementOwner::Mechanic)') < tick.index('!MakeSlot(')
 results = {}
 for name, body in {

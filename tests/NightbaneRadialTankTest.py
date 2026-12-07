@@ -158,7 +158,7 @@ boss.combat=false;dps.hidden.insert(boss.id);assert(MayCrossCharredEarth(&dps));
 f.phase=Phase::Landing;currentFight=&f;assert(MayCrossCharredEarth(&tank));assert(MayCrossCharredEarth(&heal));f.phase=Phase::Ground;
 std::puts("PASS production radial seats, switch burning seat, both-fire soak without a third destination, all-role Charred Earth crossing, real displacement and landing reanchor, unsafe new terrain rejected; world APIs are doubles");}
 '''
-tick=extract(s,'bool Tick(PlayerbotAI* ai,bool& moving)')
+tick=extract(s,'bool Tick(PlayerbotAI* ai,bool& moving,')
 assert 'DriveBossToPoint(' not in tick and 'carryCenter' not in s
 results={}
 for name,body in {

@@ -12,7 +12,7 @@ namespace ai::nightbane
     bool Active(Player* bot);
     bool Airborne(Player* bot);
     bool Slot(Player* bot, partypos::Slot& out);
-    bool Tick(PlayerbotAI* ai, bool& moving);
+    bool Tick(PlayerbotAI* ai, bool& moving, bool* holdActions = nullptr);
     bool FormationReady(Player* bot);
     bool AllowsTarget(Player* bot, Unit* target);
     bool Handles(Player* bot, Unit* target);

@@ -2722,6 +2722,18 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         if (ai::kargath::TryBladeDanceProtection(ai)) return;
     }
 
+    // Commands/events retain their existing gate. An exclusive Boss mechanic
+    // owns this frame before common survival, movement or autonomous reactions.
+    updateperf::Scope::Mark(updateperf::Stage::Decision);
+    bossstrategy::Update(ai);
+    ai->ObservePacketEvents();
+    bool const bossReady = ai->reactionEngine->PrepareBossPriority(elapsed);
+    if (bossReady && TickBossStrategy(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+
     // Survival preempts ordinary facing/reactions/cast waits, NOT core
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
@@ -2788,18 +2800,6 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
             ai->ResetAIInternalUpdateDelay();
             return;
         }
-
-    updateperf::Scope::Mark(updateperf::Stage::Decision);
-    bossstrategy::Update(ai);
-    // Advance event timers even when a Boss action owns this frame. Explicit
-    // commands keep their event protocol; ordinary reaction duration is no Boss gate.
-    ai->ObservePacketEvents();
-    bool const bossReady = ai->reactionEngine->PrepareBossPriority(elapsed);
-    if (bossReady && TickBossStrategy(ai))
-    {
-        ai->ResetAIInternalUpdateDelay();
-        return;
-    }
 
     // One-time combat arrival owns movement only. Healing, target discovery and FSM
     // preparation must continue; their combat casts may stop this lower intent.
