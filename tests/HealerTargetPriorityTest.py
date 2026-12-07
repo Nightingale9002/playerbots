@@ -638,7 +638,7 @@ def main() -> int:
         if report.get('diagnostic'):
             print(report['diagnostic'], file=sys.stderr)
         return 0 if (report['build_exit'] == 0 and report['test_exit'] == 0
-                     and report['passed'] == report['total'] == 91
+                     and report['passed'] == report['total'] == 97
                      and not report.get('error')) else 1
 
     try:

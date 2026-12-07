@@ -14271,6 +14271,9 @@ namespace ai
             std::lock_guard<std::mutex> lock(s_disabledMutex);
             if (s_healTargets.count(bot->GetGUIDLow())) return duty;
         }
+        // Ground Nightbane has one healing tank. Keep the same owner in triage
+        // instead of assigning the automatic raid healer and off-tank healer.
+        if (Player* tank = nightbane::GroundHealingTank(bot)) return {duty.role, tank};
         struct Healer { Player* player; int role; int raidRank; };
         std::vector<Healer> healers;
         std::vector<Player*> tanks;
