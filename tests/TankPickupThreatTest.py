@@ -112,6 +112,11 @@ int main(){
  for(bool collector:{false,true}){
   reset();fight.phase=Phase::Landing;Player* tank=collector?&other:&bot;
   tank->auras={&hot,&secondEffect,&passive,&debuff};tank->victim=&boss;
+  if(collector){
+   check(!TickNightbaneTankPickup(&ai,&m,tank)&&!m.holdThisTick);
+   check(tank->cancelled.empty()&&tank->auras.size()==4&&tank->victim==&boss&&tank->stops==0);
+   continue; // Surviving skeleton collection keeps its original action window.
+  }
   check(TickNightbaneTankPickup(&ai,&m,tank)&&m.holdThisTick);
   check(tank->cancelled==std::vector<unsigned>{1});
   check(tank->auras.size()==2&&!tank->victim&&tank->stops==1);

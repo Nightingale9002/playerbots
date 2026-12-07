@@ -778,7 +778,9 @@ namespace ai::nightbane
         auto const f=Find(bot);
         if (!f.boss || !f.boss->IsInCombat()) return nullptr;
         landing=f.phase==Phase::Landing;
-        if (landing && (bot==f.main || bot==f.adds)) return f.boss;
+        // The collector still owns surviving skeletons during the descent.
+        // Only the tank picking up Nightbane reserves its next action/CD here.
+        if (landing && bot==f.main) return f.boss;
         return bot==f.main && f.phase==Phase::Ground && f.boss->GetVictim()!=bot?f.boss:nullptr;
     }
     healing::Strategy HealingStrategy(Player* bot)
