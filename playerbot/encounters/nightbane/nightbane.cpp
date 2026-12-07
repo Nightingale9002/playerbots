@@ -1035,7 +1035,11 @@ namespace ai::nightbane
         auto const f=Find(bot);
         if (!f.boss) return false;
         Trace(bot,f);
-        if (FreeToCollect(bot,f)) return false;
+        if (FreeToCollect(bot,f))
+        {
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
+            return false;
+        }
         auto trace=[&](char const* reason,char const* failure="")
         {
             if (!std::getenv("BOT_KARA_AUDIT")) return;
@@ -1093,12 +1097,12 @@ namespace ai::nightbane
         // in the shared movement/dispatcher gates.
         if (holdActions) *holdActions=unsafe || landingReturn || Air(f)
             || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
-        MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
-        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
+        MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+        if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))
         {
             if (holdActions) *holdActions=false;
-            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
             trace("safe-hold");return true;
         }
         // Stage the seat retry set across ticks.  Re-picking a seat the route
@@ -1176,7 +1180,7 @@ namespace ai::nightbane
                 if (GroundMelee(bot,f) && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
                 {
                     bot->AttackStop();
-                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                    bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
                     trace("melee-wait");
                 }
                 else
@@ -1200,7 +1204,7 @@ namespace ai::nightbane
             if (std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=Geometry::SeatDeadZone)
             {
                 if (holdActions) *holdActions=false;
-                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Mechanic);
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
                 return true;
             }
             if (!ai->CanMove()) {trace("control");return true;}

@@ -2658,8 +2658,8 @@ namespace ai
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || !bot->GetMap())
                 return result;
-            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
-            if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
+            // Nightbane requests BossMechanic ownership itself. Do not reject
+            // that handoff through the lower-priority generic mechanic gate.
             mechanics::EnsureProviders();
             bool nightbaneMoving = false;
             if (nightbane::Tick(ai, nightbaneMoving, &result.consumesTick))
@@ -2668,6 +2668,8 @@ namespace ai
                 result.movementHandled = true;
                 return result;
             }
+            MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Mechanic);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return result;
             FixedBossPoint cc;
             if (TankCrowdControlPoint(bot, cc))
             {

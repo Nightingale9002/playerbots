@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production tick's route-failure feedback; world/movement calls are doubles."""
+"""Exercise production Nightbane dispatch/route feedback with real ownership policy; world/motion APIs are doubles."""
 from pathlib import Path
 import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
@@ -11,8 +11,11 @@ root = Path(__file__).resolve().parents[1]
 out = args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-iteration-'))
 out.mkdir(parents=True, exist_ok=True)
 source = (root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
+positioning = (root/'playerbot/EncounterPositioning.h').read_text()
+tick = extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')
 code = r'''
 #include "playerbot/MovementPlanningTick.h"
+#include "MovementOwnership.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -32,17 +35,21 @@ struct Group {unsigned id=0;unsigned GetId(){return id;}} group;
 struct Native {unsigned GetScriptData(){return 1;}} native;
 namespace G3D {struct Vector3 {float x,y,z;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
-enum class MovementOwner{Mechanic,Escape,Reaction};
 struct MotionMaster {
- unsigned holds=0;
- struct MovementScope {MovementScope(MotionMaster&,MovementOwner){}};
- bool ReserveBotMovement(MovementOwner){return true;}
+ unsigned holds=0;bool controlled=false;MovementOwnership ownership;MovementOwner requested=MovementOwner::Combat;
+ struct MovementScope {MotionMaster& motion;MovementOwner previous;
+  MovementScope(MotionMaster& m,MovementOwner owner):motion(m),previous(m.requested){m.requested=owner;}
+  ~MovementScope(){motion.requested=previous;}};
+ bool CanChangeMovement(){return !controlled&&ownership.MaySubmit(requested);}
+ bool ReserveBotMovement(MovementOwner owner){MovementScope scope(*this,owner);return CanChangeMovement()&&ownership.Reserve(owner);}
  unsigned GetCurrentMovementGeneratorType(){return 0;}
- bool OwnsBotMovement(MovementOwner){return false;}
- void HoldBotPosition(MovementOwner){++holds;}
+ bool OwnsBotMovement(MovementOwner owner){return ownership.Owns(owner);}
+ void HoldBotPosition(MovementOwner owner){if(ReserveBotMovement(owner))++holds;}
+ void StopOwnedBotMovement(MovementOwner owner){ownership.Release(owner);}
 };
 struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned guid=1;unsigned GetGUIDLow(){return guid;}
  unsigned GetInstanceId(){return 12;}unsigned GetMapId(){return 532;}
+ Player* GetMap(){return this;}
  unsigned GetObjectGuid(){return 17225;}Group* GetGroup(){return &group;}
  Native* AI(){return &native;}Player* GetVictim(){return nullptr;}
  float GetCombinedCombatReach(Player*,bool){return 11;}
@@ -65,7 +72,7 @@ struct Geometry {static constexpr float MeleeMargin=1,SeatDeadZone=1.25f;};
 struct GroundLayout {G3D::Vector3 center,seats[2];unsigned side=0;};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 using RejectedPoints=std::set<std::pair<float,float>>;
-Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return false;}
+bool collect=false;Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return collect;}
 bool GroundMelee(Player*,Fight const&){return melee;}
 void Trace(Player*,Fight const&){}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
@@ -79,15 +86,39 @@ bool MakeSlot(Player*,Fight const&,partypos::Slot& slot,RejectedPoints const* re
  return false;
 }
 namespace encounterposition {
-bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsArray const&)> const&,
+bool MoveToPoint(Player* bot,spread::Point goal,std::function<bool(Movement::PointsArray const&)> const&,
  Player*,float,bool,char const** failure){
  attempts.push_back(goal.x);*failure=deferred?"planning-deferred":"hazard-route";
- return !deferred&&goal.x==successful;
+  bool const moved=!deferred&&goal.x==successful;
+  if(moved)bot->motion.ownership.Commit(bot->motion.requested);
+  return moved;
 }
 }
-'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')+r'''
+'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(')+tick+r'''
+// Unrelated encounter providers are inert; exercise the real dispatcher entry.
+namespace nightbane {bool Tick(PlayerbotAI* ai,bool& moving,bool* hold){return ::Tick(ai,moving,hold);}}
+namespace spread {
+ enum class PositionMechanic{MaidenWake,MurmurBand,SpawnAnchor};
+ struct PositionRule{unsigned mapId;PositionMechanic mechanic;};
+ PositionRule const* PositionRules(size_t& count){count=0;return nullptr;}
+}
+namespace ai {
+ namespace spread=::spread;
+ namespace shareddamage {struct Choice{};bool Maintain(Player*,Choice&){return false;}}
+}
+struct FixedBossPoint{};bool TankCrowdControlPoint(Player*,FixedBossPoint&){return false;}
+namespace mechanics {
+ void EnsureProviders(){} void TickExplosionBand(PlayerbotAI*){}
+ bool TickMaidenWake(PlayerbotAI*,spread::PositionRule const&){return false;}
+ bool TickMurmurBand(PlayerbotAI*,spread::PositionRule const&){return false;}
+ bool TickSpawnAnchor(PlayerbotAI*,spread::PositionRule const&){return false;}
+ bool DoorBacklineSlot(Player*,partypos::Slot&){return false;}
+}
+namespace partypos {bool MechanicOwnsPosition(Player*){return false;}}
+struct Result{bool ownsPosition=false,allowsSupport=false,consumesTick=false,movementHandled=false;};
+'''+extract(positioning,'inline Result TickMechanic(')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
- auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
+ auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;bot.motion.ownership.Reset();bot.motion.controlled=false;collect=false;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
  reset();successful=8;assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5,8}));
  reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3&&selections==4);
@@ -115,18 +146,45 @@ int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool m
  reset();safe=false;successful=5;assert(Tick(&ai,moving,nullptr)&&moving);
  boss.combat=true;selections=0;successful=2;
  assert(Tick(&otherAi,moving,nullptr)&&moving);assert(selections==1&&attempts.back()==2);
- std::puts("PASS production tick retries, isolates members, refreshes failed points after 5 seconds and preserves movement gates; world APIs are doubles");
+ // A prior high-priority move must yield at the public Boss dispatch entry.
+ for(auto prior:{MovementOwner::Reaction,MovementOwner::TrackedCone,MovementOwner::CastAvoidance,
+     MovementOwner::AuraSeparation,MovementOwner::Escape,MovementOwner::ManualPull}){
+  reset();bot.motion.ownership.Commit(prior);bot.motion.ownership.BeginUpdate();
+  assert(!bot.motion.ownership.MaySubmit(MovementOwner::Mechanic));
+  Result r=TickMechanic(&ai);
+  assert(r.ownsPosition&&r.movementHandled&&attempts.size()==2);
+  assert(bot.motion.ownership.Owns(MovementOwner::BossMechanic));
+  assert(!bot.motion.ownership.MaySubmit(MovementOwner::Combat));
+ }
+ // A same-frame reservation also cannot starve Boss positioning.
+ reset();assert(bot.motion.ownership.Reserve(MovementOwner::Escape));
+ assert(TickMechanic(&ai).movementHandled&&attempts.size()==2);
+ // Free-to-collect hands both active and stationary reservations back.
+ reset();bot.motion.ownership.Commit(MovementOwner::BossMechanic);collect=true;
+ assert(!Tick(&ai,moving,nullptr)&&attempts.empty());
+ assert(!bot.motion.ownership.Owns(MovementOwner::BossMechanic));
+ assert(bot.motion.ownership.MaySubmit(MovementOwner::Combat));
+ reset();assert(bot.motion.ownership.Reserve(MovementOwner::BossMechanic));collect=true;
+ assert(!Tick(&ai,moving,nullptr)&&bot.motion.ownership.MaySubmit(MovementOwner::Combat));
+ // A failed physical/control gate must leave the previous move untouched.
+ reset();bot.motion.ownership.Commit(MovementOwner::Reaction);bot.motion.controlled=true;
+ assert(TickMechanic(&ai).movementHandled&&attempts.empty());
+ assert(bot.motion.ownership.Owns(MovementOwner::Reaction));
+ std::puts("PASS production dispatch/tick preempts lower owners, releases collection, respects control gates, retries routes and refreshes failures after 5 seconds; real ownership policy, world/motion APIs are doubles");
 }
 '''
 results = {}
 for name, body in {
     'production': code,
     'negative_no_feedback': code.replace('rejected.emplace(slot.x,slot.y);', 'return true;'),
+    'negative_lower_owner': code.replace(tick, tick.replace('MovementOwner::BossMechanic','MovementOwner::Mechanic')),
+    'negative_outer_gate': code.replace('bool nightbaneMoving = false;', 'MotionMaster::MovementScope oldGate(*bot->GetMotionMaster(),MovementOwner::Mechanic); if(!bot->GetMotionMaster()->CanChangeMovement())return result; bool nightbaneMoving = false;'),
+    'negative_no_collection_release': code.replace('bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);','(void)0;'),
 }.items():
     assert name == 'production' or body != code
     cpp, binary = out/(name+'.cpp'), out/name
     cpp.write_text(body)
-    build = subprocess.run(['g++','-std=c++17','-I'+str(root),'-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
+    build = subprocess.run(['g++','-std=c++17','-I'+str(root),'-I'+str(root.parents[2]/'src/game/MotionGenerators'),'-O1','-g','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],capture_output=True,text=True)
     assert not build.returncode, build.stderr
     run = subprocess.run([str(binary)],capture_output=True,text=True)
     results[name] = dict(returncode=run.returncode, output=run.stdout+run.stderr)
