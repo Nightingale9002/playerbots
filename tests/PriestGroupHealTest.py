@@ -48,7 +48,7 @@ def main():
         "static HealTgt const* HealPriestGroupTarget(", "static bool HealPriestGroup("))
     party_helpers = "\n".join(function(helpers, sig) for sig in (
         "inline float PartyRadius(", "inline void PartyTargets("))
-    tick = function(source, "ai::dpsfsm::TickResult TickHealFsm(")
+    tick = function(source, "static ai::dpsfsm::TickResult ExecuteHealing(")
     group_call = tick.index("HealPriestGroup(ai, m, s, cfg, list)")
     assert tick.index('if (emergencyPending) return HoldWait(m, "heal emergency")') < group_call
     assert tick.index("if (role == 3) return TickResult::Decline") < group_call
@@ -85,7 +85,7 @@ def main():
     cpp = args.build_dir / "PriestGroupHealTest.cpp"
     binary = args.build_dir / "PriestGroupHealTest"
     cpp.write_text(generated, encoding="utf-8")
-    subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
+    subprocess.run(["g++", "-std=c++17", "-I", str(MODULE), "-Wall", "-Wextra", "-Werror", "-O1", "-g",
                     "-fsanitize=address,undefined", "-fno-pie", "-no-pie", str(cpp), "-o", str(binary)], check=True)
     result = subprocess.run([str(binary)], check=True, text=True, capture_output=True)
     print(result.stdout, end="")
@@ -98,6 +98,8 @@ def main():
 
 
 PREFIX = r'''
+#include "playerbot/HealingStrategy.h"
+namespace healing=ai::healing;
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -149,9 +151,9 @@ Store<Radius> sSpellRadiusStore{{@RADII@}};Store<Range> sSpellRangeStore{{@RANGE
 float GetSpellRadius(Radius const* r){return r?r->value:0;}float GetSpellMaxRange(Range const* r){return r?r->value:0;}
 struct ServerFacade {std::map<uint32,SpellEntry> spells={@SPELLS@};SpellEntry const* LookupSpellInfo(uint32 id){auto it=spells.find(id);return it==spells.end()?nullptr:&it->second;}}sServerFacade;
 struct PlayerbotAI {std::map<std::string,uint32> learned;std::vector<std::string> attempted;std::map<std::string,bool> fail;};
-struct BotMem {std::map<std::string,double> params;};struct Snapshot {Player* bot;};
+struct BotMem {std::map<std::string,double> params;};struct Snapshot {Player* bot;healing::Strategy healing{};};
 struct HealDuty {int role;};
-HealDuty HealDutyFor(Player*,BotMem* m){auto it=m->params.find("heal_role");return {it==m->params.end()?0:int(it->second)};}
+HealDuty HealDutyFor(Player*,BotMem* m,healing::Strategy const&){auto it=m->params.find("heal_role");return {it==m->params.end()?0:int(it->second)};}
 struct HealTgt {Unit* u;float hpPct;};struct HealCfg {char const* groupHeal2="circle of healing";char const* groupHeal="prayer of healing";};
 enum class State{Raid};
 uint32 SpellId(PlayerbotAI* ai,Player*,BotMem*,char const* name,bool){return ai->learned[name];}

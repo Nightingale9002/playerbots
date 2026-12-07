@@ -1,0 +1,23 @@
+#pragma once
+#include <functional>
+
+class Player;
+namespace ai::dpsfsm { enum class TickResult; }
+
+namespace ai::healing
+{
+    // Encounter decisions only. Casting, costs, cooldowns and triage execution
+    // stay in the shared healer executor.
+    struct Strategy
+    {
+        bool active = false;
+        Player* tank = nullptr;
+        Player* focus = nullptr;
+        bool raidHealing = false;
+        float healthGoal = 0.0f;
+    };
+
+    Strategy For(Player* bot);
+    using Execute = std::function<dpsfsm::TickResult(Strategy const&)>;
+    bool Dispatch(Player* bot, Execute const& execute, dpsfsm::TickResult& result);
+}

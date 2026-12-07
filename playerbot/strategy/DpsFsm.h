@@ -2,6 +2,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
+#include "playerbot/HealingStrategy.h"
 
 namespace ai
 {
@@ -107,6 +108,7 @@ namespace ai
         struct Snapshot
         {
             Player* bot = nullptr;
+            ai::healing::Strategy healing;
             Unit* target = nullptr;
             bool aoeLayer = false;
             bool singleTargetOnly = false;

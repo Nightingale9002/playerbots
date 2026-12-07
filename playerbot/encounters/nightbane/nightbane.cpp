@@ -738,11 +738,30 @@ namespace ai::nightbane
         auto const f=Find(bot);
         return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat() && bot==f.main?f.boss:nullptr;
     }
-    bool HealingActive(Player* bot) { auto const f=Find(bot);return f.boss && f.boss->IsInCombat(); }
-    Player* GroundHealingTank(Player* bot)
+    healing::Strategy HealingStrategy(Player* bot)
     {
+        if (!bot || !PlayerbotAI::IsHeal(bot)) return {};
         auto const f=Find(bot);
-        return f.boss && f.phase==Phase::Ground && f.boss->IsInCombat()?f.main:nullptr;
+        if (!f.boss || !f.boss->IsInCombat()) return {};
+        healing::Strategy strategy;
+        strategy.active=true;
+        if (f.phase==Phase::Ground) strategy.tank=f.main;
+        if (Air(f) || f.phase==Phase::Landing)
+        {
+            // Keep the live Smoking Blast focus, but let every healer restore
+            // the whole raid before the next ground breath.
+            strategy.raidHealing=true;
+            strategy.healthGoal=100.0f;
+            strategy.focus=FullHealthPatient(bot);
+        }
+        return strategy;
+    }
+    bool Heal(Player* bot, healing::Execute const& execute, dpsfsm::TickResult& result)
+    {
+        auto const strategy=HealingStrategy(bot);
+        if (!strategy.active) return false;
+        result=execute(strategy);
+        return true;
     }
     Player* FullHealthPatient(Player* bot)
     {

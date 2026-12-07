@@ -1,5 +1,6 @@
 #pragma once
 #include "Movement/MoveSplineInit.h"
+#include "playerbot/HealingStrategy.h"
 
 class Player;
 class Unit;
@@ -20,8 +21,8 @@ namespace ai::nightbane
     Player* MainTank(Player* bot);
     Creature* GroundTankBoss(Player* bot);
     Player* FullHealthPatient(Player* bot);
-    bool HealingActive(Player* bot);
-    Player* GroundHealingTank(Player* bot);
+    healing::Strategy HealingStrategy(Player* bot);
+    bool Heal(Player* bot, healing::Execute const& execute, dpsfsm::TickResult& result);
     bool SoaksCharredEarth(Player* bot);
     bool MayCrossCharredEarth(Player* bot);
     Creature* CollectorRecoveryBoss(Player* bot);

@@ -103,16 +103,17 @@ namespace ai { namespace dpsfsm { namespace policy
         unsigned remainingMs = 0;
         unsigned replacementMs = 0;
         unsigned gcdRemainingMs = 0;
+        bool higherPriority = false;
     };
 
-    // Rescue a currently critical, lower-health patient only when the ready
-    // replacement arrives sooner than finishing the useful cast already in flight.
+    // Rescue a critical patient in a higher triage tier, or with lower health
+    // in the same tier, only when the ready replacement arrives sooner.
     inline bool ShouldRescueOther(RescueInput const& in)
     {
         unsigned const arrival = in.gcdRemainingMs + in.replacementMs + 150;
         return in.differentTarget && in.interruptible && in.replacementReady
             && in.remainingMs > 250 && in.patientHpPct < in.emergencyHpPct
             && arrival < in.remainingMs
-            && in.currentTargetHpPct > in.patientHpPct;
+            && (in.higherPriority || in.currentTargetHpPct > in.patientHpPct);
     }
 }}}
