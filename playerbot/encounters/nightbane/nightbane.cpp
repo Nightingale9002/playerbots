@@ -185,6 +185,15 @@ namespace ai::nightbane
                     {++navigation;continue;}
                     grid->points.emplace(std::make_pair(unsigned(radius),angle),p);
                 }
+            // Keep the native landing coordinate itself in the shared pool so
+            // gathering does not depend on a nearby role seat or grid rounding.
+            G3D::Vector3 landing(GroundX,GroundY,seedZ);
+            ++raw;
+            if (!partypos::TerrainOK(bot->GetMap(),seedZ,landing.x,landing.y,landing.z) || std::fabs(landing.z-seedZ)>1.5f)
+                ++terrain;
+            else if (!partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,seedZ,landing.x,landing.y,landing.z,true))
+                ++navigation;
+            else grid->points.emplace(std::make_pair(0u,0),landing);
             sLog.outError("[NIGHTBANE-NAV-GRID] inst=%u group=%u generation=%llu raw=%u terrain=%u navigation=%u points=%u angle=3..285 radius=20..50 frozen=1",
                 bot->GetInstanceId(),bot->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
                 raw,terrain,navigation,unsigned(grid->points.size()));
@@ -407,13 +416,23 @@ namespace ai::nightbane
                     valid?std::hypot(p->GetPositionX()-slot.x,p->GetPositionY()-slot.y):-1.0f);
             }
         }
-        bool AddsPresent(Player* bot,Fight const& f)
+        CreatureList LivingSkeletons(Fight const& f)
         {
             Player* anchor=f.adds?f.adds:f.main;
-            for (Unit* p:partypos::ScanHostiles(anchor,120.0f))
-                if (p->GetEntry()==Skeleton && p->IsAlive() && partypos::EngagedByParty(bot,p)) return true;
-            return false;
+            CreatureList skeletons;
+            if (!anchor) return skeletons;
+            auto check=[&](Creature* creature)
+            {
+                return creature->IsAlive() && NativeSkeleton(f,creature)
+                    && anchor->IsWithinDistInMap(creature,120.0f);
+            };
+            MaNGOS::CreatureListSearcher<decltype(check)> searcher(skeletons,check);
+            // Collection needs every living summon, including one hidden by
+            // the concave wall. The attack-target query also filters LOS.
+            Cell::VisitAllObjects(anchor->GetPositionX(),anchor->GetPositionY(),anchor->GetMap(),searcher,120.0f,true);
+            return skeletons;
         }
+        bool AddsPresent(Player*,Fight const& f) { return !LivingSkeletons(f).empty(); }
         bool BonesFinished(Fight const& f)
         {
             return f.phase==Phase::Air && !f.boss->GetChannelObject()
@@ -446,7 +465,7 @@ namespace ai::nightbane
             unsigned count=0;
             // The terrace is at most 100 yards across. Keep the encounter query
             // bounded, but include the whole wave even while the caller moves.
-            auto const hostiles=partypos::ScanHostiles(anchor,120.0f);
+            auto const hostiles=LivingSkeletons(f);
             for (Unit* p:hostiles)
                 if (p->GetEntry()==Skeleton && p->IsAlive())
                 {
@@ -567,10 +586,11 @@ namespace ai::nightbane
             HealingSlots const* healingSlots=nullptr,float margin=0.0f)
         {
             auto reject=[failure](char const* reason){if(failure)*failure=reason;return false;};
-            // Gather while taking off; landing instead prepares each ground seat.
-            if (f.phase==Phase::Takeoff) return std::hypot(point.x-f.boss->GetPositionX(),
-                point.y-f.boss->GetPositionY())<=LocalRadius
-                || reject("range");
+            // Gather at the native landing endpoint while the dragon flies.
+            // Takeoff disables native combat; its moving flight path must not
+            // drag this endpoint around. Air below still uses live boss range.
+            if (f.phase==Phase::Takeoff)
+                return std::hypot(point.x-GroundX,point.y-GroundY)<=LocalRadius || reject("range");
             // One-way dependency: terrain/hazards constrain the main tank;
             // the tank constrains everyone else. Teammates and the current
             // head must never veto the tank's recovery or carry route.
@@ -632,30 +652,15 @@ namespace ai::nightbane
         }
         bool TakeoffSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
         {
-            struct Gather {ObjectGuid boss;uint64 generation=0;uint32 wave=0;G3D::Vector3 point;bool valid=false;};
-            static std::mutex mutex;
-            static std::map<std::pair<uint32,uint32>,Gather> gathers;
-            G3D::Vector3 anchor;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                auto& g=gathers[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
-                uint32 const wave=f.boss->AI()->GetScriptData()>>8;
-                if (!g.valid || g.boss!=f.boss->GetObjectGuid() || g.generation!=f.generation || g.wave!=wave)
-                {
-                    Player* collector=f.adds?f.adds:f.main;
-                    g.boss=f.boss->GetObjectGuid();g.generation=f.generation;g.wave=wave;
-                    g.point={collector->GetPositionX(),collector->GetPositionY(),91.47f};g.valid=true;
-                }
-                anchor=g.point;
-            }
-            // Use the collector's takeoff section, not the next landing endpoint.
-            // The public route controller still owns navigation and retries.
+            // All waves gather at the same native landing endpoint. Only a
+            // burning or rejected endpoint can require a nearby safe point.
             auto const grid=FrozenGrid(bot,f);
             G3D::Vector3 point;float best=std::numeric_limits<float>::max();bool found=false;
             for (auto const& cell:grid->points)
             {
                 auto const& p=cell.second;
-                float const score=(p-anchor).squaredLength();
+                float const dx=p.x-GroundX,dy=p.y-GroundY;
+                float const score=dx*dx+dy*dy;
                 if (score>=best) continue;
                 if ((rejected && rejected->count({p.x,p.y}))
                     || !partypos::SafeFromHazards(bot,p.x,p.y) || !PointAllowed(bot,f,p)) continue;
@@ -741,9 +746,8 @@ namespace ai::nightbane
         bool MakeSlot(Player* bot, Fight const& f, partypos::Slot& out,RejectedPoints const* rejected)
         {
             if (!f.boss || FreeToCollect(bot,f)) return false;
-            // Start on the native takeoff signal and keep that gather through
-            // the rain/collection. Switching to the ground-layout centre in
-            // Air used to send the raid to a second point as skeletons spawned.
+            // Start on the native takeoff signal and keep the same landing
+            // endpoint through the rain and initial collection.
             if (f.phase==Phase::Takeoff || (f.phase==Phase::Air && !SpreadAfterBones(bot,f)))
                 return TakeoffSlot(bot,f,out,rejected);
             bool const air=Air(f);

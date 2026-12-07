@@ -61,7 +61,7 @@ bool PointAllowed(Player*,Fight const& f,G3D::Vector3 p,char const** failure=nul
 if(failure)*failure="test-admission";
 bool preparing=f.phase==Phase::Intro || f.phase==Phase::Landing;
 float dx=p.x-(preparing?f.groundX:f.boss->pos.x),dy=p.y-(preparing?f.groundY:f.boss->pos.y),d=std::hypot(dx,dy);
-if(f.phase==Phase::Takeoff)return d<=36;
+if(f.phase==Phase::Takeoff)return std::hypot(p.x+11162.2f,p.y+1900.33f)<=36;
 return visible(p.x,p.y) && d<=36 && d>1 && std::fabs(dy/d)<.5f;}
 '''
 code=code.replace('Map* GetMap(){return &map;}', 'Map* GetMap(){return &map;}unsigned GetMapId()const{return 532;}unsigned GetInstanceId()const{return 15;}Group group;Group* GetGroup(){return &group;}ObjectGuid GetObjectGuid()const{return {guid};}')
@@ -121,14 +121,14 @@ admissionCalls=0;assert(!GroundGridSlot(&dps,f,layout,slot));assert(admissionCal
 // All generated points respect fixed doors, walls and both landing disks.
 navAllowed=floorAllowed=hazardFree=[](float,float){return true;};++f.generation;
 auto grid=FrozenGrid(&dps,f);assert(!grid->points.empty());
-for(auto const& cell:grid->points){auto p=cell.second;float r=std::hypot(p.x-TerraceX,p.y-TerraceY);assert(r>=19.99&&r<=50.01);assert(cell.first.second>=1&&cell.first.second<=95);assert(std::hypot(p.x+11142.7f,p.y+1891.19f)<=36.01);assert(std::hypot(p.x-GroundX,p.y-GroundY)<=36.01);}
+for(auto const& cell:grid->points){auto p=cell.second;float r=std::hypot(p.x-TerraceX,p.y-TerraceY);assert(r>=19.99&&r<=50.01);assert(cell.first.second>=0&&cell.first.second<=95);assert(std::hypot(p.x+11142.7f,p.y+1891.19f)<=36.01);assert(std::hypot(p.x-GroundX,p.y-GroundY)<=36.01);}
 f.phase=Phase::Takeoff;f.adds=&dps;dps.pos=grid->points.begin()->second;
 partypos::Slot gather,other;assert(TakeoffSlot(&dps,f,gather));assert(TakeoffSlot(&heal,f,other));assert(std::hypot(gather.x-other.x,gather.y-other.y)<.001);
-assert(std::hypot(gather.x-boss.pos.x,gather.y-boss.pos.y)<=36.01);
+assert(std::hypot(gather.x-GroundX,gather.y-GroundY)<.001);
 dps.pos={TerraceX+100,TerraceY+100,91};assert(TakeoffSlot(&heal,f,other));assert(std::hypot(gather.x-other.x,gather.y-other.y)<.001); // Do not chase collector motion.
 hazardFree=[gather](float x,float y){return std::hypot(x-gather.x,y-gather.y)>3;};assert(TakeoffSlot(&heal,f,other));assert(hazardFree(other.x,other.y));
 RejectedPoints rejectedGather{{other.x,other.y}};assert(TakeoffSlot(&heal,f,gather,&rejectedGather));assert(std::hypot(gather.x-other.x,gather.y-other.y)>.01);
-std::puts("PASS fixed door/wall/landing bounds, frozen takeoff collector stack, safe stack destination, polar selection, cached static terrain/connectivity exclusion, invalidation, live fire/LOS, unsafe-origin independence, healer/melee ranges and intro anchoring; world APIs are doubles");
+std::puts("PASS fixed door/wall/landing bounds, shared takeoff floor stack, safe stack destination, polar selection, cached static terrain/connectivity exclusion, invalidation, live fire/LOS, unsafe-origin independence, healer/melee ranges and intro anchoring; world APIs are doubles");
 }
 '''
 out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-polar-'))

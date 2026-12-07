@@ -54,7 +54,7 @@ struct Fight {Player* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Pha
 bool addsPresent=true,slotAllowed=true,talent=true,nightActive=true;
 bool AddsPresent(Player*,Fight const&){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 Fight Find(Player*){return fight;}
-std::vector<Unit*> wave;namespace partypos {std::vector<Unit*> ScanHostiles(Player*,float){return wave;}}
+std::vector<Unit*> wave;std::vector<Unit*> LivingSkeletons(Fight const&){return wave;}
 struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 namespace partypos {enum{ROLE_TANK,ROLE_HEALER,ROLE_MELEE,ROLE_RANGED};struct Slot{unsigned guid=0,role=0;float x=0,y=0,z=0;};

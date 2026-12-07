@@ -63,11 +63,10 @@ using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
 bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,HealingSlots const* healingSlots=nullptr);
 '''
 code += frozen_fixture(source)
-code += '\nbool TakeoffSlot(Player*,Fight const&,partypos::Slot&,RejectedPoints const* = nullptr){return false;}\n'
 code+='\n'+extract(source,'struct Geometry')
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',
-               'bool GroundGridSlot(', 'bool MakeSlot('):
+               'bool TakeoffSlot(', 'bool GroundGridSlot(', 'bool MakeSlot('):
     # Declarations precede these two production definitions.
     start=source.index('HealingSlots PlannedHealingSlots(') if marker=='bool Covered(' else \
         source.index('bool GroundGridSlot(') if marker=='bool MakeSlot(' else 0
@@ -143,6 +142,26 @@ dps.ai=&ranged;boss.victim=&tank;
 // Air healing retains the collector's actual position, not a ground plan.
 f.phase=Phase::Air;adds.pos=tank.pos;check(!Covered(&h1,f,hp,true));
 adds.pos=hp;check(Covered(&h1,f,hp,true));
+// Recorded flight coordinates from the 2ac401b7 / 488fb392 local trial.
+// The frozen floor endpoint must survive the entire native takeoff, then Air.
+layout.center={-11143.363f,-1889.899f,91};
+f.phase=Phase::Takeoff;boss.pos={-11142.700f,-1891.190f,92.250f};
+partypos::Slot gather;check(TakeoffSlot(&dps,f,gather));
+check(std::hypot(gather.x-GroundX,gather.y-GroundY)<.001f);
+for(auto p:{G3D::Vector3{-11144.634f,-1884.760f,93.998f},
+ G3D::Vector3{-11146.446f,-1878.739f,95.635f},G3D::Vector3{-11150.227f,-1866.171f,99.052f},
+ G3D::Vector3{-11152.149f,-1859.776f,100.790f},G3D::Vector3{-11153.597f,-1854.963f,102.099f},
+ G3D::Vector3{-11154.756f,-1851.112f,103.146f},G3D::Vector3{-11156.411f,-1856.485f,101.660f},
+ G3D::Vector3{-11158.058f,-1862.774f,99.923f},G3D::Vector3{-11159.423f,-1867.984f,98.484f}}) {
+ boss.pos=p;check(PointAllowed(&dps,f,{gather.x,gather.y,gather.z}));
+ check(TakeoffSlot(&dps,f,slot)&&same(slot,gather));
+ check(TakeoffSlot(&h1,f,slot)&&same(slot,gather));
+}
+f.phase=Phase::Air;boss.pos={-11160.130f,-1870.683f,97.739f};
+tank.pos=adds.pos=h1.pos=h2.pos={gather.x,gather.y,gather.z};
+check(TakeoffSlot(&dps,f,slot)&&same(slot,gather));
+hazardFree=[gather](float x,float y){return std::hypot(x-gather.x,y-gather.y)>3;};
+check(TakeoffSlot(&dps,f,slot)&&!same(slot,gather)&&hazardFree(slot.x,slot.y));
 std::printf("PASS %u production ground slot/coverage stability checks; world APIs are doubles\n",checks);
 }
 '''
@@ -155,6 +174,9 @@ for name,body in {
         'float const head=f.boss->GetOrientation();'),
     'negative_live_coverage':code.replace('return planning || Los(f.main,point,bot);','return Los(f.main,point,bot);'),
     'negative_retreat_melee':code.replace('bool const melee=!retreat &&','bool const melee='),
+    'negative_moving_takeoff_range':code.replace(
+        'std::hypot(point.x-GroundX,point.y-GroundY)<=LocalRadius',
+        'std::hypot(point.x-f.boss->GetPositionX(),point.y-f.boss->GetPositionY())<=LocalRadius'),
 }.items():
     assert name=='production' or body!=code
     cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(body)
