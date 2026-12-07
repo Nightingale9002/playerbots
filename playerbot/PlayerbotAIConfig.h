@@ -332,7 +332,7 @@ public:
     //   兜底 AiPlayerbot.AggroDistance) + CombatMoveSafetyMargin；不满足就退化为原地。
     //   判定在 MovementAction::IsCombatMovePointSafe()（附近敌对单位列表按 bot 缓存 1 秒）。
     bool combatMoveSafetyEnabled;
-    // [safe-move 2026-10-18 站长口径] 仇恨半径之外再留的余量（码，默认 5）
+    // [safe-move 2026-10-18 站长口径] 仇恨半径之外再留的余量（码，默认 1；与机制/带位/危险余量同口径）
     float combatMoveSafetyMargin;
     // [pull 2026-10-18 站长口径] 坦克"开怪目标必须同一层"判据：|bot.z - target.z| 超过这个值就不当开怪目标
     //   （多楼层副本：卡拉赞 / 黑石深渊 / 厄运之槌）。0 = 关（退回旧行为）。

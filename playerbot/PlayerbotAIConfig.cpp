@@ -685,8 +685,8 @@ bool PlayerbotAIConfig::Initialize()
     tankWaitForGroupTimeout = (uint32)config.GetIntDefault("AiPlayerbot.TankWaitForGroupTimeout", 20);
     // [safe-move 2026-10-18 站长口径] 战斗内移动选点的"别引到旁边怪"安全检查总开关
     combatMoveSafetyEnabled = config.GetBoolDefault("AiPlayerbot.CombatMoveSafety", true);
-    // [safe-move 2026-10-18 站长口径] 仇恨半径之外再留的余量（码，默认 5）
-    combatMoveSafetyMargin = config.GetFloatDefault("AiPlayerbot.CombatMoveSafetyMargin", 5.0f);
+    // [safe-move 2026-10-18 站长口径] 仇恨半径之外再留的余量（码，默认 1；与机制/带位/危险余量同口径）
+    combatMoveSafetyMargin = config.GetFloatDefault("AiPlayerbot.CombatMoveSafetyMargin", 1.0f);
     // [pull 2026-10-18 站长口径] 坦克开怪目标的"同层"判据：|Δz| 上限（默认 6 码；0 = 关）
     pullSameLevelZDistance = config.GetFloatDefault("AiPlayerbot.PullSameLevelZDistance", 6.0f);
     // [pull 2026-10-18 站长口径] 2D 距离超过这个值才做 navmesh 路径校验（默认 20 码）

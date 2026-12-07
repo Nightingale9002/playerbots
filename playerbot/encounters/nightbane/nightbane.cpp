@@ -92,7 +92,7 @@ namespace ai::nightbane
             // The only lower bound is the melee exclusion: standing inside the
             // boss's combined combat reach is what the mechanic forbids, not an
             // 18-yard band.  The 36-yard admission radius stays.
-            static constexpr float MeleeMargin=2.0f;
+            static constexpr float MeleeMargin=1.0f;
             static constexpr float HealerSeatRadius=25.0f;
             static constexpr float MeleeSeatRadius=8.0f;
             static constexpr float TankSeatRadius=5.0f;
@@ -1028,7 +1028,7 @@ namespace ai::nightbane
             {
                 auto const& seat=layout.seats[layout.side];
                 distance=std::hypot(f.boss->GetPositionX()-seat.x,f.boss->GetPositionY()-seat.y);
-                placed=distance<=2.0f;
+                placed=distance<=Geometry::MeleeMargin;
             }
             static thread_local uint32 lastAt=0;
             static thread_local int lastCode=-1;
