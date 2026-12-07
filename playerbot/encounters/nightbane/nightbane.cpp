@@ -118,6 +118,11 @@ namespace ai::nightbane
         // into "cannot attack".
         float SeatRadius(Player* member,Fight const& f)
         {
+            // The tank stands one combined reach plus the shared margin away
+            // from the planned centre: that is exactly where the boss's native
+            // chase stops, so the boss itself ends up on the centre.  A seat
+            // inside the boss reach can never centre the boss, and whatever the
+            // tank faces then becomes the breath direction.
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
                 && !PlayerbotAI::IsHeal(member);
             return member==f.main?Geometry::TankSeatRadius:melee?Geometry::MeleeSeatRadius:PlayerbotAI::IsHeal(member)?Geometry::HealerSeatRadius:Geometry::RangedSeatRadius;
@@ -576,10 +581,14 @@ namespace ai::nightbane
                         target->GetPositionZ()+target->GetCollisionHeight(),
                         point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return reject("add-los");
             if (!preparing && f.phase!=Phase::Ground) return true;
-            // The head/tail axis belongs to the tank: it turns the dragon so the
-            // raid stands beside it.  Everyone else is only kept out of melee
-            // range and inside the 36-yard work radius, so no sector rejection.
-            return true;
+            // Live measurement: without the side-sector filter the raid stood in
+            // the Smoldering Breath cone and the pull ended in 60..80 seconds.
+            // Until the tank carry reliably turns the head away, the sector stays
+            // as the safety net: side sectors leave a margin around the breath
+            // cone and the rear sweep.
+            float const head=layout.head+float(layout.side)*M_PI_F;
+            float const fx=point.x-bx,fy=point.y-by,d=std::hypot(fx,fy);
+            return (d>1.0f && std::fabs((fx*std::cos(head)+fy*std::sin(head))/d)<0.5f) || reject("heading");
         }
         bool EvadeHazards(Player* bot,Fight const& f,bool& moving)
         {
