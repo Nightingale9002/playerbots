@@ -141,12 +141,16 @@ namespace simmechanic
                 uint32(boss->HasAura(42594)), uint32(boss->HasAura(42606)), uint32(boss->HasAura(42607)),
                 uint32(boss->HasAura(42608)), boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0);
         auto hazards = ai->GetAiObjectContext()->GetValue<std::list<ai::HazardPosition>>("hazards")->Get();
-        bool unsafe = false;
+        // The audit's "unsafe" is the same judgment the strategy uses:
+        // SafeFromStoredHazards() over the stored hazard snapshot.  rawUnsafe is
+        // kept only to expose the old centre-radius-only reading.
+        bool unsafe = !hazard::SafeFromStoredHazards(bot, bot->GetPositionX(), bot->GetPositionY());
+        bool rawUnsafe = false;
         for (auto const& h : hazards)
         {
             float dx = bot->GetPositionX() - h.first.getX();
             float dy = bot->GetPositionY() - h.first.getY();
-            if (dx * dx + dy * dy < h.second * h.second) unsafe = true;
+            if (dx * dx + dy * dy < h.second * h.second) rawUnsafe = true;
         }
         uint64 casts = 0;
         for (auto const& count : bot->botSpellCounts) casts += count.second;
@@ -394,12 +398,27 @@ namespace simmechanic
                 uint32(boss->IsWithinLOSInMap(bot)), bot->GetGroup() ? bot->GetGroup()->GetMembersCount() : 1,
                 enemyCast ? enemyCast->m_spellInfo->Id : 0);
         }
-        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f z=%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u boss=%u bossCast=%u mounted=%u",
+        sLog.outError("[MECHCHECK] ms=%u guid=%u map=%u inst=%u alive=%u hp=%.1f xy=%.2f,%.2f z=%.2f moved=%.2f damage=%llu combat=%u cast=%u motion=%u hazards=%u unsafe=%u rawUnsafe=%u boss=%u bossCast=%u mounted=%u",
             WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), uint32(bot->IsAlive()), bot->GetHealthPercent(),
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), std::hypot(bot->GetPositionX() - p.x, bot->GetPositionY() - p.y),
             static_cast<unsigned long long>(bot->botDamageTaken - p.taken), uint32(bot->IsInCombat()), cast ? cast->m_spellInfo->Id : 0,
-            uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), uint32(hazards.size()), uint32(unsafe), boss ? boss->GetEntry() : 0,
-            enemyCast ? enemyCast->m_spellInfo->Id : 0, uint32(bot->IsMounted()));
+            uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), uint32(hazards.size()), uint32(unsafe), uint32(rawUnsafe),
+            boss ? boss->GetEntry() : 0, enemyCast ? enemyCast->m_spellInfo->Id : 0, uint32(bot->IsMounted()));
+        {
+            std::ostringstream detail;
+            for (auto const& h : hazards)
+            {
+                float const reach = hazard::Reach(h.info);
+                bool const blocks = hazard::HazardBlocks(bot, h.info, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+                bool const dodges = hazard::Dodges(bot, h.info);
+                detail << '[' << unsigned(h.info.kind) << ':' << h.info.spell << ':' << h.info.x << ',' << h.info.y
+                       << ":c=" << h.second << ":r=" << reach << ":b=" << (blocks ? 1 : 0) << ":d=" << (dodges ? 1 : 0)
+                       << ":w=" << unsigned(h.info.warning.clock) << ']';
+            }
+            sLog.outError("[MECHCHECK-HAZARD] ms=%u guid=%u unsafe=%u raw=%u n=%u %s",
+                WorldTimer::getMSTime() - p.started, bot->GetGUIDLow(), uint32(unsafe), uint32(rawUnsafe),
+                unsigned(hazards.size()), detail.str().c_str());
+        }
         if (bot->GetMapId() == 568)
         {
             partypos::Slot slot;

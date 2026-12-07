@@ -379,6 +379,12 @@ namespace hazard
             case HazardKind::FrontCone:
             case HazardKind::PlayerAura:
                 return value.radius;
+            // Ground AoE adds its exit threshold exactly once.  The effective
+            // centre radius already includes the bot body (GetCenterRadius);
+            // the old +2.0 was a second, larger threshold and made the edge
+            // look dangerous while the same inflated radius blocked the escape.
+            case HazardKind::GroundAoe:
+                return value.radius + 1.0f;
             default:
                 return value.radius + HAZARD_MARGIN;
         }
@@ -692,6 +698,26 @@ namespace hazard
                 return false;
         }
         return true;
+    }
+
+    std::vector<Hazard> CurrentHazards(Player* bot)
+    {
+        std::vector<Hazard> result;
+        if (!bot)
+            return result;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        if (!ai)
+            return result;
+        AiObjectContext* ctx = ai->GetAiObjectContext();
+        if (!ctx)
+            return result;
+        Value<std::list<HazardPosition>>* value = ctx->GetValue<std::list<HazardPosition>>("hazards");
+        if (!value)
+            return result;
+        for (HazardPosition const& entry : value->Get())
+            if (entry.first.getMapId() == bot->GetMapId())
+                result.push_back(entry.info);
+        return result;
     }
 
     bool SafeFromIdleHostiles(Player* bot, float x, float y, std::list<Unit*> const& idle)

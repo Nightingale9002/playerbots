@@ -517,15 +517,19 @@ namespace ai::nightbane
         bool EvadeHazards(Player* bot,Fight const& f,bool& moving)
         {
             if (f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
-            auto hazards=botmove::RouteHazards(bot);
-            if (botmove::OutsideHazards(bot,hazards,
-                {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;
-            // Floor danger still uses the public escape before ordinary seats.
-            // The main tank retains its two radial seats.
+            // One danger judgment: the same stored hazard snapshot and
+            // HazardBlocks() policy used by SafeFromHazards(), CanHoldGround()
+            // and the audit probe.  Do not rebuild a second RouteHazards list.
+            if (partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())) return false;
+            auto hazards=hazard::CurrentHazards(bot);
             movementplanning::Frame urgent(true);
             G3D::Vector3 const towards(f.main->GetPositionX(),f.main->GetPositionY(),f.main->GetPositionZ());
             auto const escape=botmove::EscapeFromHazards(bot,hazards,{}, {true,4,&towards});
             moving=escape==botmove::HazardEscape::Moving;
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[NIGHTBANE-HAZARD] tick=%u guid=%u stored=%u route=%u escape=%d moving=%u",
+                    WorldTimer::getMSTime(),bot->GetGUIDLow(),unsigned(hazards.size()),
+                    unsigned(botmove::RouteHazards(bot).size()),int(escape),uint32(moving));
             return true;
         }
         bool TakeoffSlot(Player* bot,Fight const& f,partypos::Slot& out,RejectedPoints const* rejected=nullptr)
@@ -615,7 +619,7 @@ namespace ai::nightbane
                 auto& p=candidate.point;
                 if (!partypos::SafeFromHazards(bot,p.x,p.y)) {++hazard;continue;}
                 char const* cause="";
-                if (!PointAllowed(bot,f,p,&cause,false,&healingSlots)) {++admission;++reasons[cause];continue;}
+                if (!PointAllowed(bot,f,p,&cause,escaping,&healingSlots)) {++admission;++reasons[cause];continue;}
                 out.guid=bot->GetGUIDLow();out.role=PlayerbotAI::IsHeal(bot)?partypos::ROLE_HEALER:
                     melee?partypos::ROLE_MELEE:partypos::ROLE_RANGED;
                 out.x=p.x;out.y=p.y;out.z=p.z;return true;
@@ -902,7 +906,13 @@ namespace ai::nightbane
                 uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
                 uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
         };
-        if (EvadeHazards(bot,f,moving)) {trace(moving?"hazard-escape":"hazard-blocked");return true;}
+        if (EvadeHazards(bot,f,moving))
+        {
+            trace(moving?"hazard-escape":"hazard-blocked");
+            // A blocked local escape must not turn into "stand in the fire":
+            // fall through to the ordinary/emergency seat route below.
+            if (moving) return true;
+        }
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::Mechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::Mechanic)) {trace("owner");return true;}
         if (CanHoldGround(bot,f))

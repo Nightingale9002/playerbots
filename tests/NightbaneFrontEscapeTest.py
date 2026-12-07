@@ -24,6 +24,10 @@ code = code.replace('return allowed;}bool OwnsBotMovement', 'return allowed&&pri
 code = code.replace('if(owned==o)owned=MovementOwner::Ordinary;', 'if(owned==o)owned=MovementOwner::Ordinary;priority.Release(o);')
 code = code.replace('bot->motion.owned=bot->motion.requested;', 'bot->motion.owned=bot->motion.requested;bot->motion.priority.Commit(bot->motion.requested);')
 code = code.replace('bool real=false;', 'bool combat=true;bool IsInCombat()const{return combat;}bool real=false;')
+code = code.replace('struct Player : Unit {', 'struct Player : Unit {unsigned GetGUIDLow(){return 1;}', 1)
+code = code.replace('namespace partypos {', 'namespace ai { namespace botmove { extern std::vector<hazard::Hazard> obstacles; } }\nnamespace hazard { inline std::vector<Hazard> CurrentHazards(Player*){return ai::botmove::obstacles;} }\nnamespace partypos {', 1)
+code = code.replace('bool SafeFromHazards(Player*,float,float){return true;}',
+    'bool SafeFromHazards(Player* bot,float x,float y){for(auto const& h:ai::botmove::obstacles)if(hazard::HazardBlocks(bot,h,x,y,bot->at.z))return false;return true;}')
 code = code.replace('unsigned expiresAt=0;', 'unsigned expiresAt=0;unsigned dodgeRoles=0;')
 code = code.replace('return h.dodge&&std::hypot(x-h.x,y-h.y)<=h.radius;', '''
  if(h.kind==HazardKind::FrontCone)return h.dodge&&x>h.x&&std::hypot(x-h.x,y-h.y)<=h.radius;
@@ -59,6 +63,9 @@ void CheckPolicy(){
  Check(!FrontConeHazard(&bot,&boss,h),"tanks retain their public policy");
 }
 }
+namespace WorldTimer { inline unsigned getMSTime(){return 1;} }
+struct TestLog { void outError(char const*,...){}};
+TestLog sLog;
 namespace ai::nightbane {
 enum class Phase{Intro,Ground,Takeoff,Air,Landing};
 struct Fight{Player* boss;Player* main;Player* adds;Phase phase=Phase::Ground;};

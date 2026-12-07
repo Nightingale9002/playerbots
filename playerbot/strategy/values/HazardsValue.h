@@ -103,3 +103,11 @@ namespace ai
         std::list<HazardPosition> Calculate() override;
     };
 }
+
+// The single stored-hazard snapshot used by SafeFromHazards(), the encounter
+// escape entry and the audit probe.  Do not rebuild a second RouteHazards list
+// for the "am I unsafe" decision.
+namespace hazard
+{
+    std::vector<Hazard> CurrentHazards(Player* bot);
+}
