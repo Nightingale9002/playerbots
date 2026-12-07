@@ -19,9 +19,15 @@ code = r'''
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
+#include <tuple>
 #include <vector>
 using uint32=unsigned;
+using uint64=unsigned long long;
+using ObjectGuid=unsigned;
+struct Group {unsigned id=0;unsigned GetId(){return id;}} group;
+struct Native {unsigned GetScriptData(){return 1;}} native;
 namespace G3D {struct Vector3 {float x,y,z;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 enum class MovementOwner{Mechanic,Escape,Reaction};
@@ -33,7 +39,11 @@ struct MotionMaster {
  bool OwnsBotMovement(MovementOwner){return false;}
  void HoldBotPosition(MovementOwner){++holds;}
 };
-struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned GetGUIDLow(){return 1;}
+struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned guid=1;unsigned GetGUIDLow(){return guid;}
+ unsigned GetInstanceId(){return 12;}unsigned GetMapId(){return 532;}
+ unsigned GetObjectGuid(){return 17225;}Group* GetGroup(){return &group;}
+ Native* AI(){return &native;}Player* GetVictim(){return nullptr;}
+ float GetCombinedCombatReach(Player*,bool){return 11;}
  bool combat=false,reachable=true;bool IsInCombat(){return combat;}bool CanReachWithMeleeAttack(Player*){return reachable;}
  unsigned stops=0;void AttackStop(){++stops;}
  MotionMaster* GetMotionMaster(){return &motion;}bool IsMoving(){return false;}
@@ -44,10 +54,14 @@ struct PlayerbotAI {Player* bot;bool movable=true;Player* GetBot(){return bot;}
 bool safe=true,melee=false;
 namespace partypos {bool SafeFromHazards(Player*,float,float){return safe;}struct Slot {unsigned guid=1,role=0;float x=0,y=0,z=0;};}
 namespace spread {struct Point {float x,y,z;};}
-namespace WorldTimer {unsigned getMSTime(){return 10000;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
+namespace WorldTimer {unsigned now=10000;unsigned getMSTime(){return now;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
 struct Log {void outError(char const*,...) {}}sLog;
-enum class Phase{Ground,Air,Landing};
-struct Fight {Player* boss=nullptr;Phase phase=Phase::Ground;Player* main=nullptr;} fight;
+enum class Phase{Intro,Ground,Air,Takeoff,Landing};
+struct Fight {Player* boss=nullptr;Phase phase=Phase::Ground;Player* main=nullptr;
+ float groundX=0,groundY=0;uint64 generation=1;} fight;
+struct Geometry {static constexpr float MeleeMargin=1,SeatDeadZone=1.25f;};
+struct GroundLayout {G3D::Vector3 center,seats[2];unsigned side=0;};
+bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 using RejectedPoints=std::set<std::pair<float,float>>;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return false;}
 bool GroundMelee(Player*,Fight const&){return melee;}
@@ -70,13 +84,13 @@ bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsA
 }
 '''+extract(source,'bool CanHoldGround(')+extract(source, 'bool Tick(PlayerbotAI* ai,bool& moving,')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
- auto reset=[&](){attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
+ auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
  reset();successful=8;assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5,8}));
  reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3&&selections==4);
  reset();deferred=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==1&&selections==1);
  reset();ai.movable=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty());
- reset();bot.casting=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty());
+ reset();bot.casting=true;assert(Tick(&ai,moving,nullptr)&&moving);assert(!bot.casting&&attempts.size()==2);
  reset();successful=-1;melee=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==1&&bot.stops==1);
  reset();successful=-1;melee=true;safe=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==0&&bot.stops==0);
  reset();boss.combat=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty()&&selections==0&&bot.motion.holds==1);
@@ -85,7 +99,20 @@ int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool m
  reset();boss.combat=true;melee=true;bot.reachable=false;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;fight.main=&bot;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;fight.phase=Phase::Landing;assert(!CanHoldGround(&bot,fight));
- std::puts("PASS production tick retries second/third candidate, exhausts once, and preserves deferred/control/cast gates; world APIs are doubles");
+ // A failed route belongs to this member and expires exactly five seconds later.
+ reset();WorldTimer::now=10000;successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3);
+ WorldTimer::now=14999;selections=0;successful=2;
+ assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3);
+ WorldTimer::now=15000;selections=0;
+ assert(Tick(&ai,moving,nullptr)&&moving);assert(attempts.size()==4&&attempts.back()==2);
+ // Rejections and the remembered goal must not leak to another member.
+ reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);
+ Player other;other.x=18;other.guid=2;PlayerbotAI otherAi{&other};selections=0;successful=2;
+ assert(Tick(&otherAi,moving,nullptr)&&moving);assert(attempts.size()==4&&attempts.back()==2);
+ reset();safe=false;successful=5;assert(Tick(&ai,moving,nullptr)&&moving);
+ boss.combat=true;selections=0;successful=2;
+ assert(Tick(&otherAi,moving,nullptr)&&moving);assert(selections==1&&attempts.back()==2);
+ std::puts("PASS production tick retries, isolates members, refreshes failed points after 5 seconds and preserves movement gates; world APIs are doubles");
 }
 '''
 results = {}

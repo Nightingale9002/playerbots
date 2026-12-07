@@ -15,6 +15,7 @@
 #include <limits>
 #include <set>
 #include <cstring>
+#include <tuple>
 
 namespace ai::nightbane
 {
@@ -412,8 +413,8 @@ namespace ai::nightbane
             // native bone rain spawns the wave; the collector (prot paladin)
             // holds the skeletons in place and they bunch up around him.
             // Stage B begins only when the rain has finished and every live
-            // skeleton is already close to the collector.  The victim is not
-            // inspected: ordinary AoE/taunt rules are what hold the wave.
+            // skeleton is in the collector's actual melee range and attacking
+            // him. Once released, ordinary AoE/taunt rules hold the wave.
             struct Wave {ObjectGuid boss;uint64 generation=0;uint32 wave=0;bool ready=false;};
             static std::mutex mutex;
             static std::map<std::pair<uint32,uint32>,Wave> waves;
@@ -427,13 +428,13 @@ namespace ai::nightbane
             Player* anchor=f.adds?f.adds:f.main;
             if (!anchor) return false;
             bool found=false;
-            for (Unit* p:partypos::ScanHostiles(bot,80.0f))
+            // The terrace is at most 100 yards across. Keep the encounter query
+            // bounded, but include the whole wave even while the caller moves.
+            for (Unit* p:partypos::ScanHostiles(anchor,120.0f))
                 if (p->GetEntry()==Skeleton && p->IsAlive())
                 {
                     found=true;
-                    float const dx=p->GetPositionX()-anchor->GetPositionX();
-                    float const dy=p->GetPositionY()-anchor->GetPositionY();
-                    if (std::hypot(dx,dy)>10.0f) return false;
+                    if (!anchor->CanReachWithMeleeAttack(p) || p->GetVictim()!=anchor) return false;
                 }
             state.ready=found;
             return found;
@@ -1023,33 +1024,29 @@ namespace ai::nightbane
                 uint32(bot->IsMoving()),uint32(bot->IsNonMeleeSpellCasted(false,false,true)),
                 uint32(motion.OwnsBotMovement(MovementOwner::Escape)),uint32(motion.OwnsBotMovement(MovementOwner::Reaction)));
         };
-        // The main tank owns the pull and the dragon's position.  Keep checking
-        // both facts every ground tick and report the transitions: picked = the
-        // boss is actually attacking the main tank, placed = the boss stands on
-        // the planned tank seat.
+        // The main tank controls the head by reaching its selected radial seat.
+        // Audit that position, without requiring a particular boss position.
         if (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat())
         {
             GroundLayout layout;
             bool const picked=f.boss->GetVictim()==f.main;
             float distance=-1.0f;
-            bool placed=false;
+            bool atSeat=false;
             if (GroundPlan(bot,f,layout))
             {
-                // "Brought to the right place" means the boss stands on the
-                // layout centre; the tank's own seat is a radial offset from it.
-                distance=std::hypot(f.boss->GetPositionX()-layout.center.x,
-                    f.boss->GetPositionY()-layout.center.y);
-                placed=distance<=Geometry::MeleeMargin;
+                auto const& seat=layout.seats[layout.side];
+                distance=std::hypot(bot->GetPositionX()-seat.x,bot->GetPositionY()-seat.y);
+                atSeat=distance<=Geometry::SeatDeadZone;
             }
             static thread_local uint32 lastAt=0;
             static thread_local int lastCode=-1;
             uint32 const now=WorldTimer::getMSTime();
-            int const code=(picked?1:0)|(placed?2:0);
+            int const code=(picked?1:0)|(atSeat?2:0);
             if (lastCode!=code || !lastAt || WorldTimer::getMSTimeDiff(lastAt,now)>=5000)
             {
                 lastAt=now?now:1;lastCode=code;
-                sLog.outError("[NIGHTBANE-TANK] tick=%u guid=%u picked=%u placed=%u dist=%.2f victim=%u seat=%.1f,%.1f center=%.1f,%.1f",
-                    now,bot->GetGUIDLow(),uint32(picked),uint32(placed),distance,
+                sLog.outError("[NIGHTBANE-TANK] tick=%u guid=%u picked=%u atSeat=%u seatError=%.2f victim=%u seat=%.1f,%.1f center=%.1f,%.1f",
+                    now,bot->GetGUIDLow(),uint32(picked),uint32(atSeat),distance,
                     f.boss->GetVictim()?f.boss->GetVictim()->GetGUIDLow():0,
                     layout.seats[layout.side].x,layout.seats[layout.side].y,
                     layout.center.x,layout.center.y);
@@ -1077,22 +1074,24 @@ namespace ai::nightbane
         }
         // Stage the seat retry set across ticks.  Re-picking a seat the route
         // already rejected burns the planning frame every tick (one pull logged
-        // 4782 navmesh retries); the set survives until the encounter anchor
-        // changes, and exhaustion is logged once instead of every tick.
+        // 4782 navmesh retries). Recheck each failed point after five seconds;
+        // transient obstacles must not exclude it for the entire phase.
         struct SeatRetry
         {
             ObjectGuid boss;uint64 generation=0;uint32 wave=0;float anchorX=0,anchorY=0;
             Phase phase=Phase::Intro;
             RejectedPoints rejected;bool blockedLogged=false;
+            std::map<std::pair<float,float>,uint32> rejectedAt;
+            uint32 refreshedAt=0;
             partypos::Slot goal;bool goalValid=false;
         };
         static std::mutex seatRetryMutex;
-        static std::map<std::pair<uint32,uint32>,SeatRetry> seatRetries;
+        static std::map<std::tuple<uint32,uint32,uint32>,SeatRetry> seatRetries;
         SeatRetry* retry=nullptr;
         if (bot->GetGroup())
         {
             std::lock_guard<std::mutex> lock(seatRetryMutex);
-            auto& state=seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
+            auto& state=seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId(),bot->GetGUIDLow()}];
             float const anchorX=f.phase==Phase::Ground?f.boss->GetPositionX():f.groundX;
             float const anchorY=f.phase==Phase::Ground?f.boss->GetPositionY():f.groundY;
             uint32 const wave=f.boss->AI()->GetScriptData()>>8;
@@ -1103,7 +1102,21 @@ namespace ai::nightbane
                 state.boss=f.boss->GetObjectGuid();state.generation=f.generation;state.wave=wave;
                 state.phase=f.phase;
                 state.anchorX=anchorX;state.anchorY=anchorY;
-                state.rejected.clear();state.blockedLogged=false;state.goalValid=false;
+                state.rejected.clear();state.rejectedAt.clear();state.blockedLogged=false;state.goalValid=false;
+                state.refreshedAt=WorldTimer::getMSTime();
+            }
+            uint32 const now=WorldTimer::getMSTime();
+            if (WorldTimer::getMSTimeDiff(state.refreshedAt,now)>=5000)
+            {
+                state.refreshedAt=now;
+                for (auto it=state.rejectedAt.begin();it!=state.rejectedAt.end();)
+                    if (WorldTimer::getMSTimeDiff(it->second,now)>=5000)
+                    {
+                        state.rejected.erase(it->first);
+                        it=state.rejectedAt.erase(it);
+                        state.blockedLogged=false;
+                    }
+                    else ++it;
             }
             retry=&state;
         }
@@ -1115,7 +1128,10 @@ namespace ai::nightbane
         // The seat cache is only safe while the boss is tanked in place: before
         // the pull and during the landing the layout still moves under the
         // raid, so a remembered point would strand a bot away from its seat.
-        bool const cacheable=f.phase==Phase::Ground && f.boss->IsInCombat();
+        // The main tank always reads the currently selected radial seat. Its
+        // old ordinary seat or the previous side must not survive a tank/side
+        // handoff just because that point remains otherwise safe.
+        bool const cacheable=bot!=f.main && f.phase==Phase::Ground && f.boss->IsInCombat();
         for (;;)
         {
             partypos::Slot slot;
@@ -1173,6 +1189,7 @@ namespace ai::nightbane
             // This candidate passed point admission but failed the complete route.
             // Try the next one now; do not restart the same request next tick.
             rejected.emplace(slot.x,slot.y);
+            retry->rejectedAt[{slot.x,slot.y}]=WorldTimer::getMSTime();
             retry->goalValid=false;
         }
     }

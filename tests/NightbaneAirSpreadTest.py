@@ -82,11 +82,11 @@ addsPresent=false;check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight
 addsPresent=true;boss.channel=&healer;check(!AllowsTarget(&dps,&add));check(!AllowsTarget(&melee,&add));check(!FreeToCollect(&melee,fight));check(AllowsTarget(&collector,&add));check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 boss.channel=nullptr;boss.channelSpell=true;check(!SpreadAfterBones(&dps,fight));
 boss.channelSpell=false;boss.rain=true;check(!SpreadAfterBones(&dps,fight));boss.rain=false;
-Player leak;leak.entry=Skeleton;leak.victim=&healer;leak.pos.x=50;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.pos.x=0;check(SkeletonsCollected(&dps,fight));check(SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
+Player leak;leak.entry=Skeleton;leak.victim=&healer;leak.pos.x=50;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.pos.x=0;check(!SkeletonsCollected(&dps,fight));leak.victim=&tank;check(!SkeletonsCollected(&dps,fight));leak.victim=&collector;leak.pos.x=12;check(!SkeletonsCollected(&dps,fight));leak.pos.x=10.5;check(SkeletonsCollected(&dps,fight));check(SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
 check(SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(slot.x==25);
 check(!AllowsTarget(&dps,&add));dps.pos.x=25;check(AllowsTarget(&dps,&add));
 add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
-++boss.native.wave;add.victim=&healer;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
+++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!AllowsTarget(&dps,&add));add.victim=&collector;leak.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
 slotAllowed=false;check(!AllowsTarget(&dps,&add));slotAllowed=true;
 check(!SpreadAfterBones(&collector,fight));check(!SpreadAfterBones(&tank,fight));check(!SpreadAfterBones(&healer,fight));
 check(FreeToCollect(&melee,fight));check(AllowsTarget(&melee,&add));check(AllowsTarget(&collector,&add));
