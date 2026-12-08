@@ -51,7 +51,7 @@ void check(bool condition,char const* expression,int line){
 #define CHECK(condition) check((condition),#condition,__LINE__)
 int main(){
  using namespace targetpolicy;
- CHECK(ParseIgnore("combat")==8 && ParseIgnore("flee")==16);
+ CHECK(ParseIgnore("engage")==8 && ParseIgnore("flee")==16);
  CHECK(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
  CHECK(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
  CHECK(ParseIgnore("aoe")==128 && unsigned(IgnoreMode::Aoe)==128);
@@ -67,7 +67,7 @@ int main(){
    CHECK(Allows(mode,false)==((mask&2)==0));
    CHECK(IgnoresAll(mode)==((mask&3)==3));
    CHECK(IgnoresThreat(mode)==bool(mask&4));
-   CHECK(IgnoresCombat(mode)==bool(mask&8));
+   CHECK(IgnoresEngage(mode)==bool(mask&8));
    CHECK(IgnoresFlee(mode)==bool(mask&16));
    CHECK(IgnoresInterrupt(mode)==bool(mask&32));
    CHECK(IgnoresDecur(mode)==bool(mask&64));
@@ -81,7 +81,7 @@ int main(){
  CHECK(IgnoresControl(FromStorage(320))&&IgnoresDecur(FromStorage(320))
     &&!IgnoresInterrupt(FromStorage(320))&&!IgnoresAoe(FromStorage(320)));
  CHECK(ToStorage(FromStorage(320))==320);
- Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Combat;
+ Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Engage;
  auto allow=[&](){return PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot);};
  CHECK(allow()); bot.combat=false; CHECK(!allow()); bot.combat=true;
  target.combat=true; CHECK(!allow()); target.combat=false;

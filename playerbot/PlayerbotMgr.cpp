@@ -1535,12 +1535,12 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     std::string const label = "ignore: " + std::string(creature->GetName()) + " (entry "
         + std::to_string(creature->GetEntry()) + ") ";
     if (param.empty())
-        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0–511|t|dps|all|threat|combat|flee|interrupt|decur|aoe|cc>   0=默认 1/t=坦克跳过 2/dps=DPS跳过 3/all=全体跳过 4/threat=DPS不等仇恨 8/combat=战斗中可主动攻击未接战目标 16/flee=被此类怪追时不逃跑 32/interrupt=不打断 64/decur=不对该怪进攻驱散（含法术偷取）128/aoe=不计入AOE策略数量，允许作为施法中心和被波及 256/cc=不施加长控、定身或昏迷，不改变优先级；文字切换对应位，其他位保留；数字覆盖整个掩码，例如320=不进攻驱散+不控场"};
+        return {label + std::to_string(unsigned(oldMode)), "用法: .bot ignore <0–511|t|dps|all|threat|engage|flee|interrupt|decur|aoe|cc>   0=默认 1/t=坦克跳过 2/dps=DPS跳过 3/all=全体跳过 4/threat=DPS不等仇恨 8/engage=战斗中可主动攻击未接战目标 16/flee=被此类怪追时不逃跑 32/interrupt=不打断 64/decur=不对该怪进攻驱散（含法术偷取）128/aoe=不计入AOE策略数量，允许作为施法中心和被波及 256/cc=不施加长控、定身或昏迷，不改变优先级；文字切换对应位，其他位保留；数字覆盖整个掩码，例如320=不进攻驱散+不控场"};
     std::string arg = param;
     std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     int const parsed = ai::targetpolicy::ParseIgnore(arg);
     if (parsed < 0)
-        return {"ignore: 参数必须是 0–511、t、dps、all、threat、combat、flee、interrupt、decur、aoe 或 cc"};
+        return {"ignore: 参数必须是 0–511、t、dps、all、threat、engage、flee、interrupt、decur、aoe 或 cc"};
 
     bool const numeric = arg[0] >= '0' && arg[0] <= '9';
     unsigned const mode = numeric ? unsigned(parsed) : unsigned(oldMode) ^ unsigned(parsed);
@@ -3126,7 +3126,7 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"help", "Show help for commands.\nUsage: .(rnd)bot help <command>"},
         {"reload", "Reload the playerbot config (GM only).\nUsage: .(rnd)bot reload"},
         {"tweak", "Adjust the tweak value for testing (GM only).\nUsage: .(rnd)bot tweak"},
-        {"ignore", "Set target ignore mask for all bots, effective immediately (logged).\nUsage: .bot ignore <0–511|t|dps|all|threat|combat|flee|interrupt|decur|aoe|cc> (0=clear, 1/t=no tank, 2/dps=no DPS, 3/all=skip, 4/threat=no threat wait, 8/combat=attack idle targets while already in combat, 16/flee=no retreat, 32/interrupt=no interrupt, 64/decur=no offensive dispel or spell steal, 128/aoe=excluded from AOE strategy counts; center targeting and collateral hits are allowed, 256/cc=no long control, roots or stuns; priority stays unchanged). Names toggle their bits and preserve other bits. Numbers replace the entire mask, e.g. 320 disables offensive dispels and crowd control.\nWithout argument = show the selected target's ignore mask"},
+        {"ignore", "Set target ignore mask for all bots, effective immediately (logged).\nUsage: .bot ignore <0–511|t|dps|all|threat|engage|flee|interrupt|decur|aoe|cc> (0=clear, 1/t=no tank, 2/dps=no DPS, 3/all=skip, 4/threat=no threat wait, 8/engage=attack idle targets while already in combat, 16/flee=no retreat, 32/interrupt=no interrupt, 64/decur=no offensive dispel or spell steal, 128/aoe=excluded from AOE strategy counts; center targeting and collateral hits are allowed, 256/cc=no long control, roots or stuns; priority stays unchanged). Names toggle their bits and preserve other bits. Numbers replace the entire mask, e.g. 320 disables offensive dispels and crowd control.\nWithout argument = show the selected target's ignore mask"},
         {"prio", "Set target priority (0-5) for all bots, effective immediately (logged).\nUsage: .bot prio <0-5>  (0=clear; higher numbers are killed first)\nWithout argument = show the selected target's current rank"},
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},

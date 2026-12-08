@@ -1073,7 +1073,7 @@ bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
         || !bot->IsInCombat() || !target->IsAlive() || !target->IsInWorld()
         || !bot->IsAlive() || !bot->IsInWorld() || !target->IsInMap(bot)
         || !bot->CanAttack(target) || target->GetCombatManager().IsInEvadeMode()) return false;
-    return targetpolicy::IgnoresCombat(IgnoreModeOf(target));
+    return targetpolicy::IgnoresEngage(IgnoreModeOf(target));
 }
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool manualPull)

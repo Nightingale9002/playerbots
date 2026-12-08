@@ -2,7 +2,7 @@
 #include <string_view>
 
 namespace ai { namespace targetpolicy {
-    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Combat = 8, Flee = 16, Interrupt = 32, Decur = 64, Aoe = 128, Control = 256 };
+    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Engage = 8, Flee = 16, Interrupt = 32, Decur = 64, Aoe = 128, Control = 256 };
 
     inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
     constexpr bool ValidIgnore(unsigned value) { return value <= 511; }
@@ -35,7 +35,7 @@ namespace ai { namespace targetpolicy {
         if (arg == "dps") return int(IgnoreMode::Dps);
         if (arg == "all") return int(IgnoreMode::All);
         if (arg == "threat") return int(IgnoreMode::Threat);
-        if (arg == "combat") return int(IgnoreMode::Combat);
+        if (arg == "engage") return int(IgnoreMode::Engage);
         if (arg == "flee") return int(IgnoreMode::Flee);
         if (arg == "interrupt") return int(IgnoreMode::Interrupt);
         if (arg == "decur") return int(IgnoreMode::Decur);
@@ -54,9 +54,9 @@ namespace ai { namespace targetpolicy {
         return (unsigned(mode) & unsigned(IgnoreMode::Threat)) != 0;
     }
 
-    constexpr bool IgnoresCombat(IgnoreMode mode)
+    constexpr bool IgnoresEngage(IgnoreMode mode)
     {
-        return (unsigned(mode) & unsigned(IgnoreMode::Combat)) != 0;
+        return (unsigned(mode) & unsigned(IgnoreMode::Engage)) != 0;
     }
 
     constexpr bool IgnoresFlee(IgnoreMode mode)

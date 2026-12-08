@@ -108,7 +108,7 @@ void reset(unsigned oldMode, bool writeSucceeds = true) {
     sLog.messages.clear();
 }
 std::string const label = "ignore: Fixture creature (entry 42) ";
-std::string const invalid = "ignore: 参数必须是 0–511、t、dps、all、threat、combat、flee、interrupt、decur、aoe 或 cc";
+std::string const invalid = "ignore: 参数必须是 0–511、t、dps、all、threat、engage、flee、interrupt、decur、aoe 或 cc";
 std::string const dbFailure = "ignore: 设置失败，请检查角色库目标规则迁移";
 std::string const missingTarget = "ignore: 先在游戏内选中一只怪物";
 PlayerbotHolder holder;
@@ -144,7 +144,7 @@ void expectSuccess(std::string const& arg, unsigned oldMode, unsigned newMode) {
 struct Keyword { char const* text; unsigned mask; };
 Keyword const keywords[] = {
     {"t", 1}, {"dps", 2}, {"all", 3}, {"threat", 4},
-    {"combat", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}, {"aoe", 128}, {"cc", 256}
+    {"engage", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}, {"aoe", 128}, {"cc", 256}
 };
 int main() {
     master.target = &creature;
@@ -227,7 +227,7 @@ int main() {
         auto const messages = invoke(&master, "");
         check(messages.size() == 2, "query has value and help");
         check(messages.front() == label + std::to_string(oldMode), "query exact current mask");
-        for (auto token : {".bot ignore", "0–511", "t", "dps", "all", "threat", "combat", "flee", "interrupt", "decur", "128/aoe", "256/cc",
+        for (auto token : {".bot ignore", "0–511", "t", "dps", "all", "threat", "engage", "flee", "interrupt", "decur", "128/aoe", "256/cc",
                            "文字切换对应位，其他位保留", "数字覆盖整个掩码", "不计入AOE策略数量，允许作为施法中心和被波及", "不改变优先级", "320"})
             check(messages.back().find(token) != std::string::npos, "query help lists supported inputs");
         check(Storage::writes.empty(), "empty query never writes");
