@@ -349,6 +349,8 @@ namespace ai
         // Emergency movement precedes facing, reactions, cast waits and ordinary AI scheduling.
         void Update(PlayerbotAI* ai, uint32 elapsed, bool minimal);
         void BeginFrame(PlayerbotAI* ai);
+        // Eagle opening travel owns all autonomous actions until the raid arrives.
+        bool TickGauntletTravel(PlayerbotAI* ai);
         bool TickUrgentPosition(PlayerbotAI* ai);
         // Boss rules precede ordinary reactions and rotation sleeps in the same FSM.
         bool TickBossStrategy(PlayerbotAI* ai);

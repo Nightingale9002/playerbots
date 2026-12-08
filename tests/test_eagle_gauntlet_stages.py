@@ -66,6 +66,7 @@ def main():
         'Player* GauntletPullTank(', 'bool GauntletSpawnDead(',
         'GauntletProgress& GauntletMemory(', 'Player* GauntletFollowLeader(',
         'GauntletRide GauntletRideOf(', 'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
+        'bool GauntletTravelHeld(',
         'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
         'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
         'int GauntletDamagePriority(', 'int GauntletDamageOrder(',

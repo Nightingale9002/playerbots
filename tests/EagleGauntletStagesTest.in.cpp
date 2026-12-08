@@ -692,10 +692,17 @@ static void RideLifecycle()
     Expect(!GauntletWantsMount(&w.collector),"camp arrival cannot remount");
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
+    Expect(GauntletTravelHeld(&w.collector),"paladin's Consecration does not release a travelling raid");
+    for(Player* m:members){m->x=CampX;m->y=CampY;m->z=CampZ;GauntletRideOf(m);}
+    Expect(!GauntletTravelHeld(&w.collector),"all arrivals and successful camp opener release actions");
+    p.campConsecrated=false;
+    Expect(GauntletTravelHeld(&w.ranged),"arrived raid cannot cast before camp Consecration");
+    p.campConsecrated=true;
     w.collector.x+=5;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"rescue excursion cannot restart mounting");
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rideStarted&&p.rideArrived.empty(),"evade clears ride generation");
+    Expect(!GauntletTravelHeld(&w.collector),"inactive event releases ordinary actions");
 }
 static void CampAndDuties()
 {

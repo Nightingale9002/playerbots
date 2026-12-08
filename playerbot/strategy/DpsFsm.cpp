@@ -26682,10 +26682,6 @@ namespace ai
             m->positionSlotOwned = receipt != PartySlotMoveResult::NotOwned;
             m->positionSlotConsumed = receipt == PartySlotMoveResult::HoldRotation;
         }
-        // A forced native dismount cannot remount in combat. The existing
-        // instant tank executor may rescue while finishing the same route.
-        if (!bot->IsMounted() && PlayerbotAI::IsTank(bot))
-            (void)TickTankMovingInstants(ai, m, bot);
         return true;
     }
 
@@ -26828,6 +26824,40 @@ namespace ai
     bool TickUrgentPosition(PlayerbotAI* ai)
     {
         return TickPosition(ai, Mem(ai->GetBot()->GetGUIDLow()), PositionPhase::Urgent).consumesTick;
+    }
+
+    bool TickGauntletTravel(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
+            || !akilzon::GauntletTravelHeld(bot)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        // Reuse the shared swing/pet suspension; also stop friendly spells and
+        // control casts here. Only an actual mount cast may finish en route.
+        (void)SuspendOffense(bot);
+        for (Unit* unit : {static_cast<Unit*>(bot), static_cast<Unit*>(bot->GetPet())})
+        {
+            if (!unit) continue;
+            for (CurrentSpellTypes slot : {CURRENT_MELEE_SPELL, CURRENT_GENERIC_SPELL,
+                    CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+            {
+                Spell* cast = unit->GetCurrentSpell(slot);
+                if (!cast) continue;
+                bool mount = false;
+                if (unit == bot && cast->m_spellInfo)
+                    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        mount |= cast->m_spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOUNTED;
+                if (!mount) unit->InterruptSpell(slot, false);
+            }
+        }
+        // Hazard movement retains the shared executor, without reopening
+        // emergency spells, reactions, items, or ordinary tank actions.
+        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
+            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot))
+            (void)TickUrgentPosition(ai);
+        else
+            (void)TickGauntletRide(ai, m, bot);
+        return true;
     }
 
     static ai::encounterposition::Result MechanicPosition(PlayerbotAI* ai, BotMem* m, bool playerPull)

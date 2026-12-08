@@ -2665,6 +2665,11 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     Player* bot = ai->GetBot();
     updateperf::Scope::Mark(updateperf::Stage::Encounter);
     BeginFrame(ai);
+    if (TickGauntletTravel(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
     ai::encountergroup::Update(bot);
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     updateperf::Scope::Mark(updateperf::Stage::Mechanics);

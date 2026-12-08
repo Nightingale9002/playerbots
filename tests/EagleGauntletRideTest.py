@@ -25,7 +25,8 @@ def extract(source, marker):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out', type=Path)
-parser.add_argument('--negative', choices=['dismount-enroute', 'skip-camp-cast', 'cast-enroute'])
+parser.add_argument('--negative', choices=['dismount-enroute', 'skip-camp-cast', 'cast-enroute',
+                                          'skip-travel-stop', 'cancel-mount'])
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = args.out or Path(tempfile.mkdtemp(prefix='eagle-ride-'))
@@ -34,6 +35,10 @@ fsm = (root/'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf8')
 mount = (root/'playerbot/strategy/actions/CheckMountStateAction.cpp').read_text(encoding='utf8')
 pal = extract(fsm, 'bool PalConsecrate(')
 ride = extract(fsm, 'static bool TickGauntletRide(')
+travel = extract(fsm, 'bool TickGauntletTravel(')
+update = (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf8')
+update = extract(update, 'void ai::dpsfsm::Update(')
+update_start = update[update.index('    BeginFrame(ai);'):update.index('    ai::encountergroup::Update(bot);')]
 start = mount.index('    if (akilzon::GauntletWantsMount(bot))')
 end = mount.index('    bool hasEnemy', start)
 mount_body = mount[start:end]
@@ -45,6 +50,11 @@ elif args.negative == 'skip-camp-cast':
                         'if (false && PalConsecrate(ai, m, opening)) return true;')
 elif args.negative == 'cast-enroute':
     pal = pal.replace(' || akilzon::GauntletWantsMount(s.bot)', '')
+elif args.negative == 'skip-travel-stop':
+    update_start = update_start.replace('if (TickGauntletTravel(ai))', 'if (false && TickGauntletTravel(ai))')
+elif args.negative == 'cancel-mount':
+    travel = travel.replace('if (!mount) unit->InterruptSpell(slot, false);',
+                            '(void)mount; unit->InterruptSpell(slot, false);')
 
 fixture = r'''
 #include <algorithm>
@@ -54,13 +64,25 @@ fixture = r'''
 #include <vector>
 using uint32=unsigned;
 constexpr unsigned CLASS_PALADIN=2;
+constexpr unsigned MAX_EFFECT_INDEX=3,SPELL_AURA_MOUNTED=78;
+enum CurrentSpellTypes {CURRENT_MELEE_SPELL,CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL,CURRENT_AUTOREPEAT_SPELL};
+struct SpellEntry {unsigned EffectApplyAuraName[MAX_EFFECT_INDEX]={};};
+struct Spell {SpellEntry* m_spellInfo;};
 struct Event { explicit Event(char const* = ""){} };
-struct Unit {virtual ~Unit()=default;};
+struct Unit {
+ virtual ~Unit()=default;
+ Spell* current[4]={};unsigned interrupted=0;
+ Spell* GetCurrentSpell(CurrentSpellTypes slot){return current[slot];}
+ void InterruptSpell(CurrentSpellTypes slot,bool){current[slot]=nullptr;++interrupted;}
+};
 struct Creature:Unit{};
 struct Player:Unit {
  bool mounted=false,combat=false,casting=false,tank=true;
+ Unit* pet=nullptr;
  bool IsMounted(){return mounted;} bool IsInCombat(){return combat;}
- bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}
+ bool IsNonMeleeSpellCasted(bool,bool,bool){return casting||current[CURRENT_GENERIC_SPELL]||current[CURRENT_CHANNELED_SPELL];}
+ bool IsAlive(){return true;}bool IsInWorld(){return true;}bool IsBeingTeleported(){return false;}
+ unsigned GetGUIDLow(){return 83;}Unit* GetPet(){return pet;}
  float GetPositionX(){return 0;}float GetPositionY(){return 0;}
  bool IsWithinDistInMap(Unit*,float){return true;}
 };
@@ -68,9 +90,12 @@ struct BotMem {bool insideFsm=false,positionSlotAttempted=false,positionSlotOwne
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false;float power=100;};
 bool nativeCast=true,nearby=true,safe=true,cover=false,aura=false,cone=false;
 bool pending=true; unsigned checks=0,mounts=0,unmounts=0,moves=0,instants=0,casts=0;
+bool held=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
+BotMem memory;BotMem* Mem(unsigned){return &memory;}
 std::vector<std::string> trace;
 struct PlayerbotAI {
  Player* bot; explicit PlayerbotAI(Player* p):bot(p){}
+ Player* GetBot(){return bot;}void ResetAIInternalUpdateDelay(){}
  static bool IsTank(Player* p){return p->tank;}
  void Unmount(){++unmounts;bot->mounted=false;trace.push_back("unmount");}
  bool DoSpecificAction(char const*,Event,bool){++mounts;return true;}
@@ -81,6 +106,7 @@ namespace akilzon {
  GauntletRide GauntletRideOf(Player*){return phase;}
  bool GauntletWantsMount(Player*){return phase==GauntletRide::Mounting||phase==GauntletRide::Riding;}
  bool GauntletActive(Player*){return phase!=GauntletRide::None;}
+ bool GauntletTravelHeld(Player*){return held&&phase!=GauntletRide::None;}
  bool GauntletCampOpening(Player* p){return p->tank&&phase==GauntletRide::Arrived&&pending;}
  void GauntletCampConsecrated(Player*){pending=false;}
 }
@@ -103,6 +129,9 @@ struct MoveToPartySlotAction {
 };
 void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s){s.bot=ai->bot;s.casting=ai->bot->casting;}
 bool TickTankMovingInstants(PlayerbotAI*,BotMem*,Player*){++instants;return false;}
+bool SuspendOffense(Player*){++suspended;return true;}
+bool TickUrgentPosition(PlayerbotAI*){++urgentMoves;return true;}
+void BeginFrame(PlayerbotAI*){memory={};}
 bool JanalaiAoeReady(Player*){return true;}
 double TP(BotMem*,char const*,double value){return value;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 27173;}
@@ -112,6 +141,11 @@ bool CastSelfCenteredId(PlayerbotAI*,BotMem*,Snapshot&,uint32,char const*)
 {++casts;trace.push_back("consecration");return nativeCast;}
 // INSERT_PAL
 // INSERT_RIDE
+// INSERT_TRAVEL
+void UpdateTravel(PlayerbotAI* ai){
+// INSERT_UPDATE_START
+ ++otherActions;
+}
 struct MountAction {
  Player* bot;bool Mount(Player*,bool){++mounts;return true;}
  bool UnMount(){++unmounts;bot->mounted=false;return true;}
@@ -136,7 +170,7 @@ int main(){
  Expect(!m.insideFsm&&m.positionSlotConsumed);
  Expect(TickGauntletRide(&ai,&m,&p)&&moves==1);
  Reset(m);p.mounted=false;
- Expect(TickGauntletRide(&ai,&m,&p)&&instants==1&&!mounts&&!casts);
+ Expect(TickGauntletRide(&ai,&m,&p)&&!instants&&!mounts&&!casts);
  Reset(m);safe=false;
  Expect(!TickGauntletRide(&ai,&m,&p)&&!moves&&!casts&&!mounts);
  Reset(m);cover=true;
@@ -157,14 +191,35 @@ int main(){
  p.combat=false;Expect(action.Execute()&&mounts==1);
  akilzon::phase=GauntletRide::Arrived;p.mounted=true;
  Expect(action.Execute()&&!p.mounted&&unmounts==1);
+ Reset(m);akilzon::phase=GauntletRide::Riding;p.combat=true;p.mounted=false;
+ SpellEntry ordinary,mountSpell;mountSpell.EffectApplyAuraName[0]=SPELL_AURA_MOUNTED;
+ Spell heal{&ordinary},control{&ordinary},repeat{&ordinary},mountCast{&mountSpell};
+ Unit pet;p.pet=&pet;
+ p.current[CURRENT_GENERIC_SPELL]=&heal;p.current[CURRENT_CHANNELED_SPELL]=&control;
+ p.current[CURRENT_AUTOREPEAT_SPELL]=&repeat;pet.current[CURRENT_GENERIC_SPELL]=&control;
+ UpdateTravel(&ai);
+ Expect(!otherActions&&suspended==1&&p.interrupted==3&&pet.interrupted==1&&moves==1&&!instants);
+ p.current[CURRENT_GENERIC_SPELL]=&mountCast;p.combat=false;unsigned stopped=p.interrupted;
+ UpdateTravel(&ai);
+ Expect(p.current[CURRENT_GENERIC_SPELL]==&mountCast&&p.interrupted==stopped&&!otherActions);
+ p.current[CURRENT_GENERIC_SPELL]=nullptr;safe=false;UpdateTravel(&ai);
+ Expect(urgentMoves==1&&!otherActions&&!casts&&!instants);
+ safe=true;p.mounted=true;akilzon::phase=GauntletRide::Arrived;nativeCast=false;
+ UpdateTravel(&ai);Expect(!otherActions&&pending&&!p.mounted);
+ nativeCast=true;UpdateTravel(&ai);Expect(!otherActions&&!pending);
+ held=false;UpdateTravel(&ai);Expect(otherActions==1);
+ akilzon::phase=GauntletRide::None;held=true;UpdateTravel(&ai);Expect(otherActions==2);
  std::cout<<checks<<" scheduling/native-boundary checks passed\n";
 }
 '''
 generated = fixture.replace('// INSERT_PAL', pal).replace('// INSERT_RIDE', ride).replace('// INSERT_MOUNT', mount_body)
+generated = generated.replace('// INSERT_TRAVEL', travel).replace('// INSERT_UPDATE_START', update_start)
 (out/'generated.cpp').write_text(generated, encoding='utf8')
 (out/'source_hashes.json').write_text(json.dumps({
     'PalConsecrate':hashlib.sha256(pal.encode()).hexdigest(),
     'TickGauntletRide':hashlib.sha256(ride.encode()).hexdigest(),
+    'TickGauntletTravel':hashlib.sha256(travel.encode()).hexdigest(),
+    'UpdateTravelEntry':hashlib.sha256(update_start.encode()).hexdigest(),
     'mount_branch':hashlib.sha256(mount_body.encode()).hexdigest(),
     'negative':args.negative}, indent=2))
 subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g',

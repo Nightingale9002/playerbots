@@ -67,6 +67,7 @@ struct GauntletProgress
     enum class GauntletRide { None, Mounting, Riding, Arrived };
     GauntletRide GauntletRideOf(Player* bot);
     bool GauntletWantsMount(Player* bot);
+    bool GauntletTravelHeld(Player* bot);
     bool GauntletRideSlot(Player* bot, partypos::Slot& out);
     bool GauntletCampOpening(Player* bot);
     void GauntletCampConsecrated(Player* bot);

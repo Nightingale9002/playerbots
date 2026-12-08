@@ -177,6 +177,22 @@ bool GauntletCampOpening(Player* bot) {
             && !GauntletMemory(bot).campConsecrated;
     }
 
+    bool GauntletTravelHeld(Player* bot) {
+        auto const ride = GauntletRideOf(bot);
+        if (ride == GauntletRide::None) return false;
+        if (ride != GauntletRide::Arrived) return true;
+        auto const& progress = GauntletMemory(bot);
+        if (!progress.campConsecrated) return true;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member->IsGameMaster()) continue;
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                || member->IsBeingTeleported() || !progress.rideArrived.count(member->GetGUIDLow())) return true;
+        }
+        return false;
+    }
+
 void GauntletCampConsecrated(Player* bot) {
         if (GauntletCampOpening(bot)) GauntletMemory(bot).campConsecrated = true;
     }
