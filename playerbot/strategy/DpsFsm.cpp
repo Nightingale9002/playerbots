@@ -24562,6 +24562,20 @@ namespace ai
             return true;
         }
         if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
+        // Select the fatal encounter escape before lower-priority separation,
+        // cast avoidance or generic escape can consume this update. Movement
+        // still runs once, in TickPosition's urgent phase.
+        if (ai::encounterposition::mechanics::MurmurMayShareAuraHazard(bot))
+        {
+            bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic);
+            TickSurvivalInstants(ai, m, bot);
+            return false;
+        }
+        // When Boom ends, a marked player hands the finished emergency intent
+        // back to separation; only the encounter-owned route can be stopped.
+        if (bot->GetMapId() == 555 && aurahazard::Active(bot)
+            && ai::encounterposition::mechanics::MurmurActive(bot))
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
         // Escape is a combat decision, not ordinary formation maintenance.
         // Run before rotations/cast gates so melee cannot chase back into a
         // live aura hazard, and a cast cannot freeze a bot inside it.
@@ -26652,7 +26666,13 @@ namespace ai
         // 不用 MechanicOwnsPosition，因为它也包含通用 plan 自身的 slot。
         bool const bossOwnsSeat = gruul::OwnsPosition(bot)
             || (partypos::MechanicActiveProvider() && partypos::MechanicActiveProvider()(bot));
-        if (phase == PositionPhase::Urgent)
+        if (phase == PositionPhase::Urgent
+            && ai::encounterposition::mechanics::MurmurMayShareAuraHazard(bot))
+        {
+            result = ai::encounterposition::TickMechanic(ai);
+            executeSlot = urgent = true;
+        }
+        else if (phase == PositionPhase::Urgent)
         {
             if (TickMaulgarWhirlwind(ai, m))
             {

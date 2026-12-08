@@ -37,6 +37,10 @@ namespace ai::botmove
         HazardPathAdmission const& admits = {}, HazardEscapeSearch const& search = {});
     using ExtraHazardsFn = std::vector<hazard::Hazard> (*)(Player*);
     inline ExtraHazardsFn& ExtraRouteHazards() { static ExtraHazardsFn provider = nullptr; return provider; }
+    // The selected encounter intent may defer a lower-priority position
+    // constraint. Terrain, native control and all other hazards still apply.
+    using RequiredHazardFn = bool (*)(Player*, hazard::Hazard const&);
+    inline RequiredHazardFn& RequiredRouteHazard() { static RequiredHazardFn provider = nullptr; return provider; }
     std::vector<hazard::Hazard> RouteHazards(Player* bot);
     bool PlanGroundRoute(Unit& unit, Movement::MoveSplineInitArgs& args);
 }

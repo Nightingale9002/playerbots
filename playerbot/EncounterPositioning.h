@@ -606,6 +606,7 @@ namespace ai
                 ai::spread::Point slot;
                 bool slotValid = false;
                 bool boom = false;
+                bool deferTouch = false;
                 bool returning = false;
                 bool homeValid = false;
                 ObjectGuid boss;
@@ -647,12 +648,28 @@ namespace ai
 
             // 共享移动块：Route() 取 mmap 路线 → MoveSplineInit 发射。
             // Maiden 与 Murmur 都走这里，禁止直接 MovePoint 穿墙。
-            // Sonic Boom evacuation may coexist with a teammate's Murmur's
-            // Touch. Avoid the holder using the moving victim's combat reach.
-            inline bool MurmurAuraPathSafe(Player* bot, Movement::PointsArray const& path)
+            inline bool MurmurMayShareAuraHazard(Player* bot);
+            inline bool MurmurDefersTouch(Player* bot)
+            {
+                if (!MurmurMayShareAuraHazard(bot)) return false;
+                std::lock_guard<std::mutex> lock(Mutex());
+                auto const it = States().find(bot->GetGUIDLow());
+                return it != States().end() && it->second.deferTouch;
+            }
+
+            // Touch constrains the same evacuation route. Only an elected
+            // Sonic Boom fallback may defer it when no timely joint route exists.
+            inline bool MurmurAuraPathSafe(Player* bot, Movement::PointsArray const& path,
+                bool allowDeferred = true)
             {
                 if (!bot || bot->GetMapId() != 555 || !bot->GetGroup()) return true;
                 if (path.size() < 2) return false;
+                if (allowDeferred && MurmurDefersTouch(bot)) return true;
+                aurahazard::Rule own;
+                auto const& end = path.back();
+                if (aurahazard::Active(bot, &own) && own.boss == 18708
+                    && !hazard::AuraSeparationSafe(bot, own.aura, own.radius, own.margin,
+                        end.x, end.y, end.z)) return false;
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
                     Player* holder = ref->getSource();
@@ -684,7 +701,8 @@ namespace ai
             // allowShorter=true 时逐级缩短距离并做 Route dry-run，保证"跑不出去也跑多远算多远"。
             inline bool RadialPoint(Player* bot, WorldObject* center, float distance, bool allowShorter,
                 ai::spread::Point& out, bool fullCircle = false,
-                std::function<bool(ai::spread::Point const&)> const& admits = {}, float routeTolerance = 1.5f)
+                std::function<bool(ai::spread::Point const&)> const& admits = {}, float routeTolerance = 1.5f,
+                bool deferAura = false, float maxPathLength = 0.0f)
             {
                 if (!bot || !center) return false;
                 float const bx = center->GetPositionX(), by = center->GetPositionY();
@@ -698,6 +716,8 @@ namespace ai
                 int tries = 0;
                 for (float dist = distance; dist > 0.5f && tries < 10; dist -= 2.0f, ++tries)
                 {
+                    bool found = false;
+                    float bestCost = 0.0f;
                     for (int angleIndex = 0; angleIndex < (fullCircle ? 24 : 7); ++angleIndex)
                     {
                         float const offset = float((angleIndex + 1) / 2) * (float(M_PI) / 12.0f)
@@ -714,10 +734,12 @@ namespace ai
                         float cost = 0.0f;
                         if (!ai::spread::Route(bot, p, path, cost, routeTolerance))
                             continue;
-                        if (!MurmurAuraPathSafe(bot, path)) continue;
-                        out = p;
-                        return true;
+                        if (maxPathLength > 0.0f && cost > maxPathLength) continue;
+                        if (!deferAura && !MurmurAuraPathSafe(bot, path, false)) continue;
+                        if (!found || cost < bestCost) { out = p; bestCost = cost; found = true; }
+                        if (!fullCircle) return true;
                     }
+                    if (found) return true;
                     if (!allowShorter)
                         break;
                 }
@@ -953,24 +975,42 @@ namespace ai
                 return false;
             }
 
+            inline Creature* MurmurBoss(Player* bot)
+            {
+                if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->GetMapId() != 555) return nullptr;
+                auto engaged = [&](Unit* unit) -> Creature*
+                {
+                    return unit && unit->GetEntry() == 18708 && unit->IsCreature()
+                        && partypos::EngagedByParty(bot, unit) ? static_cast<Creature*>(unit) : nullptr;
+                };
+                ObjectGuid previous;
+                {
+                    std::lock_guard<std::mutex> lock(Mutex());
+                    auto const it = States().find(bot->GetGUIDLow());
+                    if (it != States().end() && it->second.map == bot->GetMapId()
+                        && it->second.instance == bot->GetInstanceId()) previous = it->second.boss;
+                }
+                if (!previous.IsEmpty())
+                    if (Creature* boss = engaged(bot->GetMap()->GetCreature(previous))) return boss;
+                if (Creature* boss = engaged(bot->GetVictim())) return boss;
+                if (Group* group = bot->GetGroup())
+                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                        if (Player* member = ref->getSource(); member && member->IsInMap(bot))
+                            if (Creature* boss = engaged(member->GetVictim())) return boss;
+                Creature* selected = nullptr;
+                for (Unit* unit : partypos::ScanHostiles(bot, 80.0f))
+                    if (Creature* boss = engaged(unit); boss && (!selected || boss->GetGUIDLow() < selected->GetGUIDLow()))
+                        selected = boss;
+                return selected;
+            }
+
             inline bool TickMurmurBand(PlayerbotAI* ai, ai::spread::PositionRule const& rule)
             {
                 Player* bot = ai ? ai->GetBot() : nullptr;
                 if (!ai || !bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
                     || bot->GetMapId() != rule.mapId)
                     return false;
-                Creature* boss = nullptr;
-                auto& store = bot->GetMap()->GetObjectsStore();
-                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                {
-                    Creature* c = it->second;
-                    if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetEntry() != rule.entry)
-                        continue;
-                    if (!partypos::EngagedByParty(bot, c) && !c->IsInCombat())
-                        continue;
-                    boss = c;
-                    break;
-                }
+                Creature* boss = MurmurBoss(bot);
                 uint32 const botGuid = bot->GetGUIDLow();
                 if (!boss)
                 {
@@ -992,6 +1032,9 @@ namespace ai
                     st = States()[botGuid];
                     st.phase = casting;
                     st.holdUntil = 0;
+                    st.boss = boss->GetObjectGuid();
+                    st.map = bot->GetMapId();
+                    st.instance = bot->GetInstanceId();
                     States()[botGuid] = st;
                 }
                 bool const boom = casting;
@@ -1021,9 +1064,24 @@ namespace ai
                 slot.z = bot->GetPositionZ();
                 bool slotValid = true;   // 槽位提供方在机制战斗中始终生效（避免阵型兜底抢位）
                 bool slotReachable = (band == BandAction::Stay);
+                bool deferTouch = false;
                 if (!slotReachable)
+                {
                     // Match MoveToPartySlotAction's exact-route arrival tolerance.
-                    slotReachable = RadialPoint(bot, boss, target, false, slot, false, {}, 0.5f);
+                    float timelyLength = 0.0f;
+                    if (boom)
+                        for (uint32 id : MurmurSoundWaveCasts)
+                            if (Spell* cast = partypos::LiveMechanicCast(boss, id))
+                                timelyLength = std::max(0.001f, bot->GetSpeed(MOVE_RUN)
+                                    * float(cast->GetCastedTime()) / 1000.0f);
+                    slotReachable = RadialPoint(bot, boss, target, false, slot, boom, {}, 0.5f, false, timelyLength);
+                    if (boom && !slotReachable)
+                    {
+                        // Touch may choose a direction, never veto evacuation.
+                        slotReachable = RadialPoint(bot, boss, target, false, slot, true, {}, 0.5f, true);
+                        deferTouch = slotReachable;
+                    }
+                }
 
                 if (boom && band == BandAction::Stay)
                     bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
@@ -1036,6 +1094,10 @@ namespace ai
                     MechanicState& s = States()[botGuid];
                     s.returning = !boom && (st.boom || st.returning) && band != BandAction::Stay;
                     s.boom = boom;
+                    s.deferTouch = deferTouch;
+                    s.boss = st.boss;
+                    s.map = st.map;
+                    s.instance = st.instance;
                     s.target = target;
                     s.dist = dist;
                     s.slot = slot;
@@ -1043,8 +1105,9 @@ namespace ai
                     emit = ThrottleLog(s, now, MurmurLogThrottleMs);
                 }
                 if (emit)
-                    sLog.outError("[MURMUR-POS] guid=%u state=%s dist=%.2f target=%.2f action=%s",
-                        botGuid, boom ? "boom_run" : "inside_safe", dist, target, action);
+                    sLog.outError("[MURMUR-POS] guid=%u state=%s dist=%.2f target=%.2f action=%s touch=%s",
+                        botGuid, boom ? "boom_run" : "inside_safe", dist, target, action,
+                        deferTouch ? "deferred" : "constrained");
                 // 位置执行统一交给 MoveToPartySlotAction，机制层不再自己 Clear+Launch spline。
                 return false;
             }
@@ -2028,10 +2091,14 @@ namespace ai
 
             inline bool MurmurMayShareAuraHazard(Player* bot)
             {
-                if (!bot || bot->GetMapId() != 555) return false;
-                std::lock_guard<std::mutex> lock(Mutex());
-                auto const it = States().find(bot->GetGUIDLow());
-                return it != States().end() && it->second.boom;
+                return MurmurCastingBoom(MurmurBoss(bot));
+            }
+
+            inline bool RequiredMechanicRouteHazard(Player* bot, hazard::Hazard const& zone)
+            {
+                return !bot || zone.kind != hazard::HazardKind::PlayerAura || zone.spell != 33711
+                    || bot->GetMotionMaster()->RequestedBotMovementOwner() != MovementOwner::BossMechanic
+                    || !MurmurDefersTouch(bot);
             }
 
             inline void EnsureProviders()
@@ -2041,6 +2108,7 @@ namespace ai
                 done = true;
                 partypos::SetMechanicProviders(&MechanicActive, &MechanicSlot, &EncounterMayMoveWhileCasting,
                     &MurmurMayShareAuraHazard);
+                botmove::RequiredRouteHazard() = &RequiredMechanicRouteHazard;
             }
         }
 

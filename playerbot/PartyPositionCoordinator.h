@@ -898,7 +898,9 @@ namespace partypos
                 : "cover");
         bool const partyHazard = aurahazard::PartyActive(bot);
         MechanicHazardFn const mayShareHazard = MechanicHazardProvider();
-        if (partyHazard && (aurahazard::Active(bot) || !mayShareHazard || !mayShareHazard(bot)))
+        // An elected emergency mechanic owns the marked player too; the
+        // encounter combines evacuation with the aura's separation constraint.
+        if (partyHazard && (!mayShareHazard || !mayShareHazard(bot)))
             return deny("hazard");
         Group* group = bot->GetGroup();
         if (!group)

@@ -255,6 +255,7 @@ Fight FindZulAmanFight(Player*){return {activeBoss,&instance};}
 Player* AkilzonStormTarget(Creature*){return nullptr;}
 bool ZulAmanSlot(Player*,Fight const&,partypos::Slot& slot,char const**){slot=partypos::goal;return raining;}
 bool MurmurActive(Player*){return false;}
+bool MurmurMayShareAuraHazard(Player*){return false;}
 constexpr float AkilzonStormArrival=1.0f;
 Unit* PrinceTankWallTarget(Player*){return nullptr;}
 bool MaidenBlocksBaseMovement(Player* bot){return bot->maiden;}

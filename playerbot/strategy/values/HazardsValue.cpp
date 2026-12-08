@@ -1049,6 +1049,9 @@ namespace ai::botmove
         {
             auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
         }
+        if(auto required=RequiredRouteHazard())
+            result.erase(std::remove_if(result.begin(),result.end(),[&](hazard::Hazard const& zone)
+                {return !required(bot,zone);}),result.end());
         if(nightbane::SoaksCharredEarth(bot))
             result.erase(std::remove_if(result.begin(),result.end(),[](hazard::Hazard const& zone)
                 {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;}),result.end());

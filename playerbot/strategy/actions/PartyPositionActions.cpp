@@ -215,7 +215,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
             }
         }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);
-        if (!bot->movespline->Finalized()
+        // Murmur revalidates its combined evacuation constraints below.
+        if (!murmur && !bot->movespline->Finalized()
             && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance)
         {
             if (zuljin::Eagle(bot))
