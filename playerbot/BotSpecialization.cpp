@@ -1470,6 +1470,19 @@ bool ApplyBotSpecializationTalents(Player* bot, BotSpecialization const& spec, s
     { error = "请在机器人存活、脱战且未传送或施法时切换专精"; return false; }
     uint32 weight=sRandomItemMgr.GetSpecId(spec.classId,spec.gearName);
     if (!weight) { error=std::string("缺少目标专精装备权重：")+spec.name; return false; }
+
+    // [spec-lock 2026-12-08 站长口径] bot 天赋不允许被自动化流程改掉：
+    //   测试场景 / 招募 / 随机化都走 link 为空的路径（`ApplyBotSpecialization`），会把 specWeight/specNo
+    //   写回并重排天赋 —— 实测 12-05 20:31、12-06 23:0x、12-07 多次把 roster 的熊/奶德改成了猫德/元素。
+    //   现在：已有显式专精且目标不同 ⇒ 直接拒绝；GM 用天赋链接点名（link 非空）仍可切换；
+    //   要真正换专精请先清掉该 bot 的 specWeight。
+    uint32 const currentWeight = sRandomItemMgr.GetExplicitSpecId(bot);
+    if (link.empty() && currentWeight && currentWeight != weight)
+    {
+        error = "该机器人专精已锁定（specWeight=" + std::to_string(currentWeight) +
+                "），拒绝切换为 " + spec.name;
+        return false;
+    }
     ClearRetiredGear(bot);
     SpecializationTransaction transaction(bot,spec,weight,link);
     return transaction.Run(error);
