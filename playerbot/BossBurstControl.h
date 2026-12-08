@@ -153,6 +153,8 @@ namespace ai { namespace bossburst {
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
         bool const itemCast = item || itemId != 0;
+        if (!targetadmission::AllowsDispelTarget(bot, spell, target,
+            uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
         if (!itemCast && !zuljin::AllowsEagleSpell(bot, spell)) return false;
         if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return false;
         if (!dispelpolicy::AllowsCast(bot, spell, target)) return false;

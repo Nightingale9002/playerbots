@@ -106,6 +106,7 @@ def main():
         '// ACTUAL_NATIVE_CHAIN_RANGE': take(core / 'Spells/SpellMgr.h', 'inline void GetChainJumpRange(').replace(
             'GetChainJumpRange(', 'NativeGetChainJumpRange(', 1),
         '// ACTUAL_CHAIN_CC_HEADER': helper,
+        '// ACTUAL_DISPEL_GATE': take(root / 'playerbot/TargetCastAdmission.h', '    inline bool AllowsDispelTarget('),
         **prefixes,
         **proc_prefixes,
     }

@@ -188,6 +188,7 @@ bool AllowsSpell(Player*, Unit*, SpellEntry const*, Unit*) { return true; }
 bool Reserved(Player*, Unit*, SpellEntry const*, Unit*) { return false; }
 }
 namespace zuljin { bool AllowsEagleSpell(Player*, SpellEntry const*) { return true; } }
+namespace nightbane { bool AllowsSpell(Player*, SpellEntry const*) { return true; } }
 namespace dispelpolicy { bool AllowsCast(Player*, SpellEntry const*, Unit*) { return true; } }
 namespace targetadmission {
 bool manual = false, reserved = true, utility = true;
@@ -197,6 +198,7 @@ Player* Controller(Unit*) { return controller; }
 bool AllowsMaulgarTarget(Player*, Unit*, Unit*) { return true; }
 bool AllowsAoePrimary(Player*, SpellEntry const*, Unit*) { return true; }
 bool AllowsUtility(Player*, SpellEntry const*, Unit*, uint8) { return utility; }
+// ACTUAL_DISPEL_GATE
 bool IsManualOpening(Player*, Unit*, SpellEntry const*, Unit* target) { return manual && target == authorized; }
 bool IsReservedOpening(Player*, Unit*, SpellEntry const*, Unit*) { return reserved; }
 // ACTUAL_TARGET_PREFIX

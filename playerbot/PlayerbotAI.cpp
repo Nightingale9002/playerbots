@@ -6898,6 +6898,10 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     if (!target)
         target = bot;
 
+    const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(spellId);
+    if (!pSpellInfo || !ai::targetadmission::AllowsDispelTarget(bot, pSpellInfo, target,
+        uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
+
     if (!IsRealPlayer() && !targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(spellId), target)
         && !interrupts::AllowsSpellUse(this, spellId, target))
         return false;
@@ -6959,7 +6963,6 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
         return false;
     }
 
-    const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(spellId);
     Spell *spell = new Spell(bot, pSpellInfo, false);
 
     SpellCastTargets targets;

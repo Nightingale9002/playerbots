@@ -2,6 +2,7 @@
 #include "OffensiveDispelActions.h"
 #include "Spells/SpellAuras.h"
 #include "playerbot/DecisionWeights.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AttackAction.h"
 
@@ -67,6 +68,10 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
         return nullptr;
 
     spellName = name;
+    SpellEntry const* dispel = sServerFacade.LookupSpellInfo(
+        ai->GetAiObjectContext()->GetValue<uint32>("spell id", spellName)->Get());
+    if (!dispel)
+        return nullptr;
     bool const hunter = bot->getClass() == CLASS_HUNTER;
     DispelType const dispelType = hunter ? DISPEL_ENRAGE : DISPEL_MAGIC;
     // 法师的 spellsteal 是随机偷一个正面魔法增益：带"野兽之形"的目标整体跳过。
@@ -85,6 +90,8 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
     for (std::list<ObjectGuid>::const_iterator i = targets.begin(); i != targets.end(); ++i)
     {
         Unit* unit = ai->GetUnit(*i);
+        if (!unit || !targetadmission::AllowsDispelTarget(bot, dispel, unit, EFFECT_MASK_ALL))
+            continue;
         unsigned const buffCount = CountDispellableBuffs(unit, dispelType, mageSteal);
         if (!buffCount)
             continue;

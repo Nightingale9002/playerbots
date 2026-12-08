@@ -167,6 +167,18 @@ namespace ai { namespace targetadmission {
             }
         return true;
     }
+    // Reuse the final utility policy before preparing an explicit dispel target.
+    // Ordinary damage probes do not need an ignore-rule lookup here.
+    inline bool AllowsDispelTarget(Player* bot, SpellEntry const* spell, Unit* target, uint8 mask)
+    {
+        if (!bot || !spell || !target) return true;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if ((mask & (1 << i))
+                && (spell->Effect[i] == SPELL_EFFECT_DISPEL
+                    || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF))
+                return AllowsUtility(bot, spell, target, mask);
+        return true;
+    }
     inline bool AllowsAoePrimary(Player*, SpellEntry const*, Unit*)
     {
         // Ignore AOE only excludes a creature from strategy counts. It does
