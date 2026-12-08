@@ -4,6 +4,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/BotMovement.h"
 #include "Movement/MoveSpline.h"
 
 using namespace ai;
@@ -51,7 +52,8 @@ bool MoveToPartySlotAction::isPossible()
             return encounterposition::FixedBossPointPending(fixed)
                 || bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 0.25f * 0.25f;
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
-            ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
+            ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
+                ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
         return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
     }
     if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
@@ -172,7 +174,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         ai::shareddamage::Choice shared;
         float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
-            ? ai::shareddamage::ArrivalTolerance(bot) : 0.5f;
+            ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
+                ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
         float const distanceSq = bot->GetDistance(slot.x, slot.y, storm ? bot->GetPositionZ() : slot.z, DIST_CALC_NONE);
         if (distanceSq <= tolerance * tolerance)
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }

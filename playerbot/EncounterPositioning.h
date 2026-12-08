@@ -2711,6 +2711,15 @@ namespace ai
         // identity, so their cleanup cannot release an encounter's route.
         inline MovementOwner MechanicMovementOwner(Player* bot)
         {
+            // Road gathering is ordinary tank duty. Rescue may preempt it;
+            // defensive movement and real Boss mechanics keep their stronger owners.
+            if (bot && PlayerbotAI::IsTank(bot) && akilzon::GauntletPositionActive(bot))
+            {
+                if (partypos::CastCoverActive(bot)) return MovementOwner::CastAvoidance;
+                if (aurahazard::Active(bot)) return MovementOwner::AuraSeparation;
+                if (partypos::TrackedConeEnemy(bot)) return MovementOwner::TrackedCone;
+                return MovementOwner::Mechanic;
+            }
             auto const active = partypos::MechanicActiveProvider();
             if (active && active(bot)) return MovementOwner::BossMechanic;
             if (partypos::CastCoverActive(bot)) return MovementOwner::CastAvoidance;

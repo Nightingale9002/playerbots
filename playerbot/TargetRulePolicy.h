@@ -2,10 +2,10 @@
 #include <string_view>
 
 namespace ai { namespace targetpolicy {
-    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Engage = 8, Flee = 16, Interrupt = 32, Decur = 64, Aoe = 128, Control = 256 };
+    enum class IgnoreMode : unsigned { None = 0, Tank = 1, Dps = 2, All = 3, Threat = 4, Engage = 8, Flee = 16, Interrupt = 32, Decur = 64, Aoe = 128, Control = 256, Add = 512 };
 
     inline bool ValidPriority(int value) { return value >= 0 && value <= 5; }
-    constexpr bool ValidIgnore(unsigned value) { return value <= 511; }
+    constexpr bool ValidIgnore(unsigned value) { return value <= 1023; }
 
     // The low two bits use the historical database encoding. Higher bits are shared.
     constexpr IgnoreMode FromStorage(unsigned value)
@@ -20,7 +20,7 @@ namespace ai { namespace targetpolicy {
 
     constexpr int ParseIgnore(std::string_view arg)
     {
-        if (!arg.empty() && arg.size() <= 3 && arg[0] >= '0' && arg[0] <= '9'
+        if (!arg.empty() && arg.size() <= 4 && arg[0] >= '0' && arg[0] <= '9'
             && (arg.size() == 1 || arg[0] != '0'))
         {
             unsigned value = 0;
@@ -41,6 +41,7 @@ namespace ai { namespace targetpolicy {
         if (arg == "decur") return int(IgnoreMode::Decur);
         if (arg == "aoe") return int(IgnoreMode::Aoe);
         if (arg == "cc") return int(IgnoreMode::Control);
+        if (arg == "add") return int(IgnoreMode::Add);
         return -1;
     }
 
@@ -82,6 +83,11 @@ namespace ai { namespace targetpolicy {
     constexpr bool IgnoresControl(IgnoreMode mode)
     {
         return (unsigned(mode) & unsigned(IgnoreMode::Control)) != 0;
+    }
+
+    constexpr bool IgnoresAdd(IgnoreMode mode)
+    {
+        return (unsigned(mode) & unsigned(IgnoreMode::Add)) != 0;
     }
 
     constexpr bool Allows(IgnoreMode ignore, bool tank)

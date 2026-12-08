@@ -182,7 +182,7 @@ namespace ai { namespace pullback
                         && PermittedIdleHostile(bot, unit)) continue;
                     // Only this stage's explicitly scheduled native pairs are
                     // intended pulls. Other idle enemies remain obstacles.
-                    if (gauntletAdvance && akilzon::GauntletPermitsPull(bot, unit)
+                    if (gauntletAdvance && akilzon::GauntletPermitsApproach(bot, unit)
                         && PermittedIdleHostile(bot, unit)) continue;
                     Obstacle obstacle;
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
@@ -221,6 +221,8 @@ namespace ai { namespace pullback
     {
         if (!unit) return false;
         if (unit->GetTypeId() != TYPEID_UNIT) return true;
+        if (!unit->IsInCombat() && targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(unit)))
+            return false;
         Creature* creature = static_cast<Creature*>(unit);
         UnitAI* ai = creature->AI();
         return creature->IsInCombat() || !ai || ai->GetReactState() != REACT_PASSIVE

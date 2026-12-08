@@ -3461,20 +3461,22 @@ namespace simscenario
                 messages.push_back("mechcheck requires console and an in-world public fixed-gear bot in local SimMode");
             else if (args.size() == 3 && (args[2] == "malacrasssetup" || args[2] == "malacrasspeek"))
                 messages.push_back(simmechanic::MalacrassScene(actor, args[2] == "malacrasssetup"));
-            else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstage" || args[2] == "raidstageclean")
+            else if (args[2] == "stage" || args[2] == "stageclean" || args[2] == "raidstage" || args[2] == "raidstageclean" || args[2] == "roadstageclean")
             {
                 bool const karazhan = args[2] == "raidstageclean";
+                bool const eagleRoad = args[2] == "roadstageclean";
                 bool const zulAman = args[2] == "raidstage";
-                bool const clean = args[2] == "stageclean" || karazhan;
-                size_t const end = (karazhan || zulAman) ? 17u : 12u;
+                bool const clean = args[2] == "stageclean" || karazhan || eagleRoad;
+                size_t const end = (karazhan || zulAman || eagleRoad) ? 17u : 12u;
                 bool const savedRaid = zulAman && args.size() == end + 1u;
                 if ((!savedRaid && args.size() != end + (clean ? 1u : 0u))
                     || ((clean || savedRaid) && !atoi(args[end].c_str()))
                     || (args[4] != "normal" && args[4] != "heroic")
                     || (zulAman && (args[3] != "568" || args[4] != "normal"))
+                    || (eagleRoad && (args[3] != "568" || args[4] != "normal" || args[end] != "24549"))
                     || (karazhan && (args[3] != "532" || args[4] != "normal"
                         || (args[end] != "16457" && args[end] != "15691" && args[end] != "16524" && args[end] != "15690" && args[end] != "15688" && args[end] != "17225"))))
-                    messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean map normal|heroic x y z remaining_members [boss; raidstage: saved_instance]");
+                    messages.push_back("mechcheck leader stage[clean]|raidstage|raidstageclean|roadstageclean map normal|heroic x y z remaining_members [boss; raidstage: saved_instance]");
                 else
                 {
                     std::vector<Player*> members = { actor };

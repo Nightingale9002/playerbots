@@ -18382,7 +18382,8 @@ namespace ai
         bool const playerPush = pull && pull->IsPlayerPushTarget(target);
         auto& motion = *bot->GetMotionMaster();
         MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
-            ? MovementOwner::Arena : MovementOwner::Combat;
+            ? MovementOwner::Arena : rescue && akilzon::GauntletActive(bot)
+                ? MovementOwner::Reaction : MovementOwner::Combat;
         MotionMaster::MovementScope movementOwner(motion, moveOwner);
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
         {
@@ -26858,6 +26859,7 @@ namespace ai
 
     void BeginFrame(PlayerbotAI* ai)
     {
+        akilzon::GauntletBeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
         ResetJanalaiAoeEntries(ai->GetBot(), m);
         m->priorityControlsChecked = false;

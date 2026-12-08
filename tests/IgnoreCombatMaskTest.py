@@ -42,6 +42,10 @@ struct PossibleAttackTargetsValue {
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return u->ignore;}
     static bool AllowsIdleTarget(Unit*,Player*);
 };
+namespace akilzon {
+ bool scheduled=false;
+ bool GauntletPermitsPull(Player*,Unit*) { return scheduled; }
+}
 '''
 checks = r'''
 unsigned assertions=0;
@@ -52,11 +56,12 @@ void check(bool condition,char const* expression,int line){
 int main(){
  using namespace targetpolicy;
  CHECK(ParseIgnore("engage")==8 && ParseIgnore("flee")==16);
+ CHECK(ParseIgnore("add")==512 && ParseIgnore("combat")==-1);
  CHECK(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
  CHECK(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
  CHECK(ParseIgnore("aoe")==128 && unsigned(IgnoreMode::Aoe)==128);
  CHECK(ParseIgnore("cc")==256 && unsigned(IgnoreMode::Control)==256);
- for(unsigned mask=0;mask<512;++mask){
+ for(unsigned mask=0;mask<1024;++mask){
    auto mode=IgnoreMode(mask);
    CHECK(ValidIgnore(mask)); CHECK(ParseIgnore(std::to_string(mask))==int(mask));
    CHECK(unsigned(FromStorage(ToStorage(mode)))==mask);
@@ -73,15 +78,18 @@ int main(){
    CHECK(IgnoresDecur(mode)==bool(mask&64));
    CHECK(IgnoresAoe(mode)==bool(mask&128));
    CHECK(IgnoresControl(mode)==bool(mask&256));
+   CHECK(IgnoresAdd(mode)==bool(mask&512));
    Unit target; Player bot; bot.combat=true; target.ignore=mode;
    CHECK(PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot)==bool(mask&8));
  }
- for(auto arg:{"512","999","-1","1x","","008","combatx","fleex","interruptx","decurx","aoex","ccx"}) CHECK(ParseIgnore(arg)==-1);
- CHECK(ValidIgnore(256)&&ValidIgnore(511)&&!ValidIgnore(512));
+ for(auto arg:{"1024","1999","-1","1x","","008","combatx","fleex","interruptx","decurx","aoex","ccx"}) CHECK(ParseIgnore(arg)==-1);
+ CHECK(ValidIgnore(256)&&ValidIgnore(1023)&&!ValidIgnore(1024));
  CHECK(IgnoresControl(FromStorage(320))&&IgnoresDecur(FromStorage(320))
     &&!IgnoresInterrupt(FromStorage(320))&&!IgnoresAoe(FromStorage(320)));
  CHECK(ToStorage(FromStorage(320))==320);
- Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Engage;
+ Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Add;
+ CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot));
+ target.ignore=IgnoreMode::Engage;
  auto allow=[&](){return PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot);};
  CHECK(allow()); bot.combat=false; CHECK(!allow()); bot.combat=true;
  target.combat=true; CHECK(!allow()); target.combat=false;
@@ -95,7 +103,7 @@ int main(){
  bot.world=false; CHECK(!allow()); bot.world=true;
  CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(nullptr,&bot));
  CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,nullptr));
- std::cout<<"PASS: assertions="<<assertions<<" ignore 0..511 parsing/storage/role/threat/combat/flee/interrupt/decur/aoe/cc independence and idle admission guards\n";
+ std::cout<<"PASS: assertions="<<assertions<<" ignore 0..1023 parsing/storage/role/threat/engage/flee/interrupt/decur/aoe/cc/add independence and idle admission guards\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='ignore_combat_') as directory:

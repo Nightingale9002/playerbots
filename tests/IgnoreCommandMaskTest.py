@@ -108,7 +108,7 @@ void reset(unsigned oldMode, bool writeSucceeds = true) {
     sLog.messages.clear();
 }
 std::string const label = "ignore: Fixture creature (entry 42) ";
-std::string const invalid = "ignore: 参数必须是 0–511、t、dps、all、threat、engage、flee、interrupt、decur、aoe 或 cc";
+std::string const invalid = "ignore: 参数必须是 0–1023、t、dps、all、threat、engage、flee、interrupt、decur、aoe、cc 或 add";
 std::string const dbFailure = "ignore: 设置失败，请检查角色库目标规则迁移";
 std::string const missingTarget = "ignore: 先在游戏内选中一只怪物";
 PlayerbotHolder holder;
@@ -144,21 +144,22 @@ void expectSuccess(std::string const& arg, unsigned oldMode, unsigned newMode) {
 struct Keyword { char const* text; unsigned mask; };
 Keyword const keywords[] = {
     {"t", 1}, {"dps", 2}, {"all", 3}, {"threat", 4},
-    {"engage", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}, {"aoe", 128}, {"cc", 256}
+    {"engage", 8}, {"flee", 16}, {"interrupt", 32}, {"decur", 64}, {"aoe", 128}, {"cc", 256}, {"add", 512}
 };
 int main() {
     master.target = &creature;
     using namespace ai::targetpolicy;
     check(unsigned(IgnoreMode::Control) == 256, "cc owns a separate ninth bit");
     check(ValidIgnore(0) && ValidIgnore(255) && ValidIgnore(256) && ValidIgnore(511)
-        && !ValidIgnore(512) && !ValidIgnore(999) && !ValidIgnore(~0U), "ignore numeric bounds 0..511");
+        && ValidIgnore(512) && ValidIgnore(1023) && !ValidIgnore(1024) && !ValidIgnore(~0U), "ignore numeric bounds 0..1023");
     unsigned const historicalLowBits[] = {0, 1, 3, 2};
-    for (unsigned value = 0; value < 512; ++value) {
+    for (unsigned value = 0; value < 1024; ++value) {
         unsigned const decoded = (value & ~3U) | historicalLowBits[value & 3U];
         check(unsigned(FromStorage(value)) == decoded, "historical low-bit storage mapping and every high bit preserved");
         check(ToStorage(IgnoreMode(value)) == decoded, "write mapping remains historical and reversible");
         check(ToStorage(FromStorage(value)) == value, "all nine storage bits roundtrip");
         check(ParseIgnore(std::to_string(value)) == int(value), "all numeric masks parse unchanged");
+        check(IgnoresAdd(IgnoreMode(value)) == bool(value & 512), "add independent bit");
         check(IgnoresControl(IgnoreMode(value)) == bool(value & 256), "control bit decoded independently");
         check(IgnoresDecur(IgnoreMode(value)) == bool(value & 64), "decur64 stays independent");
     }
@@ -170,8 +171,8 @@ int main() {
     }
     Storage::priority = 5;
     unsigned const numericStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
-        for (unsigned newMode = 0; newMode < 512; ++newMode) {
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
+        for (unsigned newMode = 0; newMode < 1024; ++newMode) {
             reset(oldMode);
             expectSuccess(std::to_string(newMode), oldMode, newMode);
         }
@@ -179,7 +180,7 @@ int main() {
     unsigned const numericCommands = commands - numericStart;
 
     unsigned const keywordStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
         for (auto const& keyword : keywords) {
             std::string upper = keyword.text, mixed = keyword.text;
             std::transform(upper.begin(), upper.end(), upper.begin(),
@@ -195,7 +196,7 @@ int main() {
     unsigned const keywordCommands = commands - keywordStart;
 
     unsigned const twiceStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
         for (auto const& keyword : keywords) {
             reset(oldMode);
             unsigned const toggled = oldMode ^ keyword.mask;
@@ -206,8 +207,8 @@ int main() {
     unsigned const twiceCommands = commands - twiceStart;
 
     unsigned const invalidStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
-        for (auto arg : {"512", "999", "-1", "+1", "1x", "00", "01", "007", "000", "0255", "0511",
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
+        for (auto arg : {"1024", "9999", "-1", "+1", "1x", "00", "01", "007", "000", "0255", "0511",
                          " 1", "1 ", "t ", " all", "t dps", "0x1", "1.0", "none", "２",
                          "threatx", "combatx", "fleex", "interruptx", "decurx", "aoex", "ccx"}) {
             reset(oldMode);
@@ -222,12 +223,12 @@ int main() {
     unsigned const invalidCommands = commands - invalidStart;
 
     unsigned const queryStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
         reset(oldMode);
         auto const messages = invoke(&master, "");
         check(messages.size() == 2, "query has value and help");
         check(messages.front() == label + std::to_string(oldMode), "query exact current mask");
-        for (auto token : {".bot ignore", "0–511", "t", "dps", "all", "threat", "engage", "flee", "interrupt", "decur", "128/aoe", "256/cc",
+        for (auto token : {".bot ignore", "0–1023", "t", "dps", "all", "threat", "engage", "flee", "interrupt", "decur", "128/aoe", "256/cc", "512/add",
                            "文字切换对应位，其他位保留", "数字覆盖整个掩码", "不计入AOE策略数量，允许作为施法中心和被波及", "不改变优先级", "320"})
             check(messages.back().find(token) != std::string::npos, "query help lists supported inputs");
         check(Storage::writes.empty(), "empty query never writes");
@@ -261,7 +262,7 @@ int main() {
     unsigned const missingCommands = commands - missingStart;
 
     unsigned const failureStart = commands;
-    for (unsigned oldMode = 0; oldMode < 512; ++oldMode) {
+    for (unsigned oldMode = 0; oldMode < 1024; ++oldMode) {
         for (auto const& keyword : keywords) {
             reset(oldMode, false);
             auto const messages = invoke(&master, keyword.text);

@@ -512,6 +512,15 @@ namespace simmechanic
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
         if (!creature) return false;
+        if (creature->GetMapId() == 568 && boss == 24549)
+        {
+            uint32 const guid = creature->GetDbGuid(), entry = creature->GetEntry();
+            // Keep the complete native road, lookout, aggro triggers and both
+            // summon spell targets (Akil'zon is the eagle source).
+            for (uint32 road : {5680398u,5680400u,5680399u,5680401u,5680404u,5680403u,5680402u,5680405u})
+                if (guid == road) return true;
+            return entry == 24175 || entry == 24223 || entry == 24325 || entry == 23574;
+        }
         if (creature->GetMapId() == 568 && boss == 23863)
         {
             CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
@@ -554,7 +563,8 @@ namespace simmechanic
         bool const karazhan = map == 532 && (onlyBoss == 16457 || onlyBoss == 15691 || onlyBoss == 16524 || onlyBoss == 15690 || onlyBoss == 15688 || onlyBoss == 17225);
         // The Zul'Aman gauntlets depend on their original spawns and instance callbacks.
         bool const zulAman = map == 568 && !onlyBoss;
-        bool const raid = (karazhan || zulAman) && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL;
+        bool const gauntlet = map == 568 && onlyBoss == 24549;
+        bool const raid = (karazhan || zulAman || gauntlet) && members.size() == 10 && difficulty == DUNGEON_DIFFICULTY_NORMAL;
         if (!mapEntry || (!raid && (members.size() != 5 || !mapEntry->IsNonRaidDungeon()))
             || (savedInstance && !zulAman)
             || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
@@ -605,7 +615,7 @@ namespace simmechanic
                 if (!group->AddMember(members[i]->GetObjectGuid(), members[i]->GetName())) return "mechanic group AddMember failed; no teleport";
             group->SetDifficulty(difficulty);
         }
-        if (onlyBoss == 15690 || onlyBoss == 17225 || zulAman)
+        if (onlyBoss == 15690 || onlyBoss == 17225 || zulAman || gauntlet)
             for (size_t i = 0; i < members.size(); ++i)
                 group->ChangeMembersGroup(members[i], uint8(i / 5), true);
         if (zulAman)
@@ -648,7 +658,9 @@ namespace simmechanic
             prepared[leader->GetGUIDLow()]={map,instance->GetInstanceId()};
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
                 return "pre-entry clean instance binding failed";
-            auto spawns = WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=%u",map);
+            auto spawns = gauntlet
+                ? WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=568 AND position_x BETWEEN 100 AND 480 AND position_y BETWEEN 1270 AND 1580")
+                : WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=%u",map);
             if (!spawns) return "pre-entry clean has no native spawn inventory";
             do
             {
@@ -658,17 +670,45 @@ namespace simmechanic
             std::vector<Creature*> creatures;
             Creature* preserved=nullptr;
             uint32 kept=0,removed=0,helpers=0;
-            auto& store=instance->GetObjectsStore();
-            for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+            auto inventory = [&]()
             {
-                Creature* creature=it->second;
-                if (!creature) continue;
-                creatures.push_back(creature);
+                std::vector<Creature*> found;
+                if (gauntlet)
+                {
+                    struct RoadCheck
+                    {
+                        Player* focus;
+                        WorldObject const& GetFocusObject() const { return *focus; }
+                        bool operator()(Unit* unit) const
+                        { return unit && unit->IsCreature() && unit->IsWithinDist3d(285.0f,1410.0f,45.0f,180.0f); }
+                    } check{leader};
+                    std::list<Unit*> units;
+                    MaNGOS::UnitListSearcher<RoadCheck> searcher(units, check);
+                    Cell::VisitAllObjects(285.0f,1410.0f,instance,searcher,180.0f);
+                    for (Unit* unit : units) found.push_back(static_cast<Creature*>(unit));
+                }
+                else
+                {
+                    auto& store=instance->GetObjectsStore();
+                    for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+                        if (it->second) found.push_back(it->second);
+                }
+                return found;
+            };
+            creatures = inventory();
+            for (Creature* creature : creatures)
+            {
                 CreatureData const* data=sObjectMgr.GetCreatureData(creature->GetDbGuid());
                 if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
                 { preserved=creature; ++kept; }
                 else if (creature->IsAlive() && NativeEncounterHelper(creature, onlyBoss)) ++helpers;
             }
+            if (gauntlet)
+                for (uint32 guid : {5680395u,5680398u,5680400u,5680399u,5680401u,5680404u,5680403u,5680402u,5680405u,5680325u,5680042u,5680364u})
+                {
+                    Creature* actor = instance->GetCreature(guid);
+                    if (!actor || !actor->IsAlive()) return "pre-entry eagle road pending original actor; no teleport";
+                }
             if (!kept) return "pre-entry clean pending original spawn update; no teleport";
             if (kept!=1) return "pre-entry clean requires exactly one original living boss";
             if (onlyBoss == 15690 && helpers != 2)
@@ -677,9 +717,8 @@ namespace simmechanic
                 if (creature!=preserved && creature->IsAlive() && !NativeEncounterHelper(creature, onlyBoss))
                 { creature->ForcedDespawn(); ++removed; }
             uint32 residual=0;
-            for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
-                if (it->second && it->second!=preserved && it->second->IsAlive()
-                    && !NativeEncounterHelper(it->second, onlyBoss)) ++residual;
+            for (Creature* creature : inventory())
+                if (creature!=preserved && creature->IsAlive() && !NativeEncounterHelper(creature, onlyBoss)) ++residual;
             if (residual || !preserved->IsAlive()) return "pre-entry clean refuses residual creatures or missing living boss; no teleport";
             if (removed) return "pre-entry clean pending original spawn update; no teleport";
             if (!group->BindToInstance(static_cast<DungeonMap*>(instance)->GetPersistanceState(),false))
@@ -1160,6 +1199,34 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
     inline std::string Handle(Player* bot, std::vector<std::string> const& args)
     {
         std::string const mode = args[2];
+        if (mode == "roadstate")
+        {
+            if (bot->GetMapId() != 568 || !bot->GetMap()->IsDungeon()) return "roadstate requires native map568";
+            for (uint32 guid : {5680395u,5680398u,5680400u,5680399u,5680401u,5680404u,5680403u,5680402u,5680405u})
+                if (Creature* actor = bot->GetMap()->GetCreature(guid))
+                    sLog.outError("[ROAD-ACTOR] tick=%u inst=%u dbguid=%u guid=%u entry=%u alive=%u hp=%u combat=%u victim=%u xyz=%.3f,%.3f,%.3f",
+                        WorldTimer::getMSTime(), bot->GetInstanceId(), guid, actor->GetGUIDLow(), actor->GetEntry(), uint32(actor->IsAlive()),
+                        actor->GetHealth(), uint32(actor->IsInCombat()), actor->GetVictim() ? actor->GetVictim()->GetGUIDLow() : 0,
+                        actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ());
+            uint32 eagles = 0, warriors = 0;
+            std::list<Unit*> units;
+            MaNGOS::AnyUnitInObjectRangeCheck check(bot,180.0f);
+            MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units,check);
+            Cell::VisitAllObjects(bot,searcher,180.0f);
+            for (Unit* actor : units)
+            {
+                if (!actor || !actor->IsCreature() || !actor->IsAlive()) continue;
+                if (actor->GetEntry()==24159) ++eagles;
+                else if (actor->GetEntry()==24225) ++warriors;
+                else continue;
+                sLog.outError("[ROAD-ADD] tick=%u inst=%u guid=%u entry=%u combat=%u victim=%u xyz=%.3f,%.3f,%.3f",
+                    WorldTimer::getMSTime(),bot->GetInstanceId(),actor->GetGUIDLow(),actor->GetEntry(),uint32(actor->IsInCombat()),
+                    actor->GetVictim()?actor->GetVictim()->GetGUIDLow():0,actor->GetPositionX(),actor->GetPositionY(),actor->GetPositionZ());
+            }
+            sLog.outError("[ROAD-STATE] tick=%u inst=%u state=%u eagles=%u warriors=%u radius=180",
+                WorldTimer::getMSTime(),bot->GetInstanceId(),bot->GetInstanceData()->GetData(TYPE_AKILZON_GAUNTLET),eagles,warriors);
+            return "bounded native road snapshot complete";
+        }
         if (mode == "terrainprobe")
         {
             if(args.size()!=8 || (bot->GetMapId()!=532 && bot->GetMapId()!=585) || bot->IsInCombat())return "terrainprobe requires idle map532/map585 actor x y z radius step";

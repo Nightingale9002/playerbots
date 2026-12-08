@@ -16,6 +16,8 @@ import tempfile
 
 def extract(source, marker):
     start = source.index(marker)
+    while ';' in source[start:source.index('{', start)]:
+        start = source.index(marker, start + len(marker))
     end = source.index('{', start) + 1
     depth = 1
     while depth:
@@ -32,14 +34,15 @@ def main():
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='eagle-stages-'))
     out.mkdir(parents=True, exist_ok=True)
     sources = {
-        'playerbot/AkilzonTactics.h': (root / 'playerbot/AkilzonTactics.h').read_bytes(),
+        'playerbot/encounters/akilzon/akilzon.h': (root / 'playerbot/encounters/akilzon/akilzon.h').read_bytes(),
+        'playerbot/encounters/akilzon/akilzon.cpp': (root / 'playerbot/encounters/akilzon/akilzon.cpp').read_bytes(),
         'playerbot/PullbackSafety.cpp': (root / 'playerbot/PullbackSafety.cpp').read_bytes(),
         'playerbot/PullbackSafety.h': (root / 'playerbot/PullbackSafety.h').read_bytes(),
         'playerbot/strategy/actions/PartyPositionActions.cpp':
             (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_bytes(),
         'playerbot/TankCarryPolicy.h': (root / 'playerbot/TankCarryPolicy.h').read_bytes(),
     }
-    tactics = sources['playerbot/AkilzonTactics.h'].decode('utf-8-sig').replace('\r\n', '\n')
+    tactics = sources['playerbot/encounters/akilzon/akilzon.h'].decode('utf-8-sig').replace('\r\n', '\n')
     safety = sources['playerbot/PullbackSafety.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
     actions = sources['playerbot/strategy/actions/PartyPositionActions.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
     geometry = sources['playerbot/PullbackSafety.h'].decode('utf-8-sig').replace('\r\n', '\n')
@@ -49,35 +52,43 @@ def main():
         for name in ['GauntletEagle', 'GauntletWarrior', 'GauntletWalkers',
                      'GauntletProtectors', 'GauntletTempest'])
     functions = extract(tactics, 'struct GauntletProgress') + ';\n'
-    functions += '\n\n'.join(extract(tactics, marker) for marker in [
-        'inline bool GauntletActive(', 'inline Player* GauntletHumanLeader(',
-        'inline Player* GauntletTank(',
-        'inline std::set<Unit*> GauntletEnemies(Player* bot)\n',
-        'inline Player* GauntletPullTank(', 'inline bool GauntletSpawnDead(',
-        'inline GauntletProgress& GauntletMemory(', 'inline Player* GauntletFollowLeader(',
-        'inline uint32 GauntletStage(',
-        'inline int GauntletDamagePriority(', 'inline int GauntletDamageOrder(',
-        'inline bool GauntletDamageHeld(',
-        'inline bool GauntletAdvanceReady(', 'inline bool GauntletTankAdvance(',
-        'inline bool GauntletBurstTarget(',
-        'inline bool GauntletRunIn(',
-        'inline void GauntletGroundPoint(',
-        'inline bool InsideConsecration(Unit* unit, DynamicObject* ground)\n',
-        'inline bool GauntletFourthDelivered(',
-        'inline Player* GauntletAssignedTank(', 'inline bool GauntletPermitsPull(',
-        'inline bool GauntletAdvanceSlot(', 'inline Player* GauntletReturnTank(',
-        'inline bool GauntletRangedPosition(', 'inline bool GauntletPositionActive(',
-        'inline bool GauntletRouteAllowed(',
-        'inline bool GauntletCasterSlot(', 'inline bool GauntletSlot('])
+    implementation = sources['playerbot/encounters/akilzon/akilzon.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    functions += extract(implementation, 'namespace {') + '\n'
+    functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
+    functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'
+    functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&);\n'
+    functions += '\n\n'.join(extract(implementation, marker) for marker in [
+        'bool GauntletActive(', 'bool GauntletFinished(', 'Player* GauntletHumanLeader(',
+        'Player* GauntletTank(',
+        'std::set<Unit*> GauntletEnemies(Player* bot)',
+        'Player* GauntletPullTank(', 'bool GauntletSpawnDead(',
+        'GauntletProgress& GauntletMemory(', 'Player* GauntletFollowLeader(',
+        'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
+        'int GauntletDamagePriority(', 'int GauntletDamageOrder(',
+        'bool GauntletDamageHeld(',
+        'bool GauntletAdvanceReady(', 'bool GauntletTankAdvance(',
+        'bool GauntletBurstTarget(',
+        'bool GauntletRunIn(',
+        'void GauntletGroundPoint(',
+        'bool InsideConsecration(Unit* unit, DynamicObject* ground)',
+        'bool GauntletRaidReady(', 'bool GauntletPairPulled(',
+        'bool GauntletPatrolClear(', 'Creature* GauntletFocusedWalker(',
+        'Player* GauntletAssignedTank(', 'bool GauntletPermitsPull(', 'bool GauntletPermitsApproach(',
+        'bool GauntletAdvanceSlot(', 'Player* GauntletReturnTank(',
+        'bool GauntletRangedPosition(', 'bool GauntletPositionActive(',
+        'bool GauntletRouteAllowed(',
+        'bool GauntletCasterSlot(', 'bool GauntletSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
         'float ObstacleDistance(', 'bool PermittedIdleHostile(',
         'std::vector<Obstacle> LiveObstacles(', 'bool RouteSafe(', 'bool MoveAllowed('])
     template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')
     generated = template.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
+    generated = generated.replace('std::vector<pullback::Point>* checkedPath, pullback::FailureDetails* failure)',
+        'std::vector<pullback::Point>* checkedPath = nullptr, pullback::FailureDetails* failure = nullptr)')
     generated = generated.replace('// INSERT_OBSTACLES', obstacle_functions)
     geometry_functions = '\n\n'.join(extract(geometry, marker) for marker in [
-        'inline void RecordObstacleFailure(', 'inline void Bound(', 'inline bool Outside(',
-        'inline float SegmentDistance(', 'inline bool Clear('])
+        'void RecordObstacleFailure(', 'void Bound(', 'bool Outside(',
+        'float SegmentDistance(', 'bool Clear('])
     generated = generated.replace('// INSERT_GEOMETRY', geometry_functions)
     generated = generated.replace('// INSERT_EXECUTE_FLOOR_GUARD',
         re.search(r'    if \(bot->HasAura\(29768\)\) return false;', actions).group(0))

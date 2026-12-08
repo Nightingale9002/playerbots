@@ -1070,10 +1070,11 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
 bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT || target->IsInCombat()
-        || !bot->IsInCombat() || !target->IsAlive() || !target->IsInWorld()
+        || !target->IsAlive() || !target->IsInWorld()
         || !bot->IsAlive() || !bot->IsInWorld() || !target->IsInMap(bot)
         || !bot->CanAttack(target) || target->GetCombatManager().IsInEvadeMode()) return false;
-    return targetpolicy::IgnoresEngage(IgnoreModeOf(target));
+    if (akilzon::GauntletPermitsPull(bot, target)) return true;
+    return bot->IsInCombat() && targetpolicy::IgnoresEngage(IgnoreModeOf(target));
 }
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool manualPull)

@@ -43,9 +43,7 @@ namespace ai::akilzon {
 
 struct GauntletProgress
     {
-        bool captured = false, released = false, fourthDelivered = false, firstPairsEngaged = false;
-        size_t firstReinforcementCount = 0;
-        std::set<ObjectGuid> firstReinforcements;
+        bool released = false, finalReleased = false, firstPairsEngaged = false;
         std::set<uint32> wallPassed, entered;
     };
 
@@ -63,6 +61,7 @@ struct GauntletProgress
     bool GauntletFinished(Player* bot);
     GauntletProgress& GauntletMemory(Player* bot);
     Player* GauntletFollowLeader(Player* bot);
+    void GauntletBeginFrame(Player* bot);
     uint32 GauntletStage(Player* bot);
     int GauntletDamagePriority(Player* bot, Unit* enemy);
 // Walkers share priority 5. Their scripted order is only a same-tier tie-break.
@@ -74,9 +73,9 @@ struct GauntletProgress
     bool GauntletRunIn(Player* bot);
     DynamicObject* GauntletConsecration(Player* bot, Player* tank);
     bool InsideConsecration(Unit* unit, DynamicObject* ground);
-    bool GauntletFourthDelivered(Player* bot);
     Player* GauntletAssignedTank(Player* bot, Unit* enemy);
     bool GauntletPermitsPull(Player* bot, Unit* enemy);
+    bool GauntletPermitsApproach(Player* bot, Unit* enemy);
     bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out);
     Player* GauntletReturnTank(Player* bot, std::set<Unit*> const& enemies);
     DynamicObject* GauntletConsecration(Player* bot, Player* tank = nullptr);
