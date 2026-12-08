@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import movement_options_fixture
 
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--output-dir', type=Path)
@@ -68,7 +69,6 @@ struct Log {void outError(char const*,...) {}}sLog;
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss=nullptr;Phase phase=Phase::Ground;Player* main=nullptr;
  float groundX=0,groundY=0;uint64 generation=1;} fight;
-struct Geometry {static constexpr float MeleeMargin=1,SeatDeadZone=1.25f;};
 struct GroundLayout {G3D::Vector3 center,seats[2];unsigned side=0;};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 using RejectedPoints=std::set<std::pair<float,float>>;
@@ -97,7 +97,7 @@ bool MoveToPoint(Player* bot,spread::Point goal,std::function<bool(Movement::Poi
   return moved;
 }
 }
-'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(').replace('SkeletonWork const& work)', 'SkeletonWork const& work={})')+tick+r'''
+'''+movement_options_fixture(root)+extract(source,'struct Geometry')+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(').replace('SkeletonWork const& work)', 'SkeletonWork const& work={})')+tick+r'''
 // Unrelated encounter providers are inert; exercise the real dispatcher entry.
 namespace nightbane {bool Tick(PlayerbotAI* ai,bool& moving,bool* hold){return ::Tick(ai,moving,hold);}}
 namespace spread {

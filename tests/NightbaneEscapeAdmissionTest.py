@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse,json,subprocess,tempfile
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import movement_options_fixture
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir',type=Path)
 args=parser.parse_args()
@@ -16,7 +17,8 @@ code=r'''
 #include <cmath>
 #include <cstdio>
 #include <vector>
-constexpr float LocalRadius=36,M_PI_F=3.14159265359f;
+// This world double translates the native landing floor to the origin.
+constexpr float LocalRadius=36,M_PI_F=3.14159265359f,GroundX=0,GroundY=0;
 constexpr unsigned Skeleton=17261;
 namespace G3D {struct Vector3 {float x,y,z;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
@@ -43,7 +45,7 @@ bool Air(Fight const& f){return f.phase==Phase::Air;}
 '''
 code=code.replace('bool IsInCombat(){return combat;}', 'unsigned GetEntry(){return 17225;}bool IsInCombat(){return combat;}')
 code+='\n'+extract(source,'bool RetreatingVictim(')
-code+='\n'+extract(source,'struct Geometry')
+code+=movement_options_fixture(root)+'\n'+extract(source,'struct Geometry')
 code+='\n'+extract(source,'bool PointAllowed(')+'\n'+extract(source,'bool RouteAllowed(')
 code+=r'''
 int main(){Map map;Player boss{&map},tank{&map},adds{&map},dps{&map};

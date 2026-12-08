@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse,json,subprocess,tempfile
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import movement_options_fixture
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir',type=Path)
@@ -59,7 +60,6 @@ struct PlayerbotAI {Player* bot;bool movable=true;Player* GetBot(){return bot;}
 enum class Phase {Intro,Ground,Takeoff,Air,Landing};
 struct Fight {Player* boss=nullptr;Player* main=nullptr;Phase phase=Phase::Ground;
  float groundX=0,groundY=0;uint64 generation=1;} fight;
-struct Geometry {static constexpr float MeleeMargin=1,SeatDeadZone=1.25f;};
 struct GroundLayout {G3D::Vector3 center,seats[2];unsigned side=0;};
 float tankSeat=5;
 bool GroundPlan(Player*,Fight const&,GroundLayout& out){out.seats[0].x=tankSeat;return true;}
@@ -90,6 +90,7 @@ bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsA
 namespace WorldTimer {unsigned getMSTime(){return 10000;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
 struct Log {void outError(char const*,...) {}}sLog;
 '''
+code+=movement_options_fixture(root)+'\n'+extract(source,'struct Geometry')
 code+='\n'+extract(source,'bool RetreatingVictim(')+extract(source,'bool Tick(PlayerbotAI* ai,bool& moving,')
 code+='''
 namespace nightbane {using ::Tick;}
@@ -109,9 +110,9 @@ int main(){
  check(stops==0,"autonomous stop is skipped after tank route launch");
  deferred=true;moving=true;check(Tick(&ai,moving,&hold)&&!moving&&hold,"deferred planning still protects the unfinished return");
  check(routes==2,"existing movement executor retains ownership of requests");
- reset();tank.x=5-1.25f;hold=true;
+ reset();tank.x=5-1.0f;hold=true;
  check(Tick(&ai,moving,&hold)&&!moving&&!hold&&tank.motion.holds==1,"arrival releases action ownership at existing tolerance");
- reset();tank.x=5-1.251f;check(Tick(&ai,moving,&hold)&&moving&&hold,"outside arrival tolerance keeps tank return exclusive");
+ reset();tank.x=5-1.001f;check(Tick(&ai,moving,&hold)&&moving&&hold,"outside common one-yard arrival tolerance keeps tank return exclusive");
  reset();ai.movable=false;check(Tick(&ai,moving,&hold)&&!moving&&hold&&routes==0,"native movement control is respected");
  reset();slotAvailable=false;check(Tick(&ai,moving,&hold)&&!moving&&hold,"missing slot does not release an unfinished tank return");
  reset();route=false;check(Tick(&ai,moving,&hold)&&!moving&&hold,"route failure does not release tank ownership");
@@ -183,6 +184,7 @@ int main(){
 results={}
 for name,body in {
     'production':code,
+    'negative_extra_tolerance':code.replace('SeatDeadZone=botmove::MoveOptions{}.tolerance', 'SeatDeadZone=1.25f'),
     'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || Air(f)\n            || (bot==f.main && f.boss->IsInCombat() && (f.phase==Phase::Ground\n                || (f.phase==Phase::Landing && f.boss->GetVictim()==bot)));','*holdActions=false;'),
     'negative_picked_landing_return':code.replace('(f.phase==Phase::Landing && f.boss->GetVictim()==bot)', '(false && f.phase==Phase::Landing && f.boss->GetVictim()==bot)'),
     'negative_deferred_release':code.replace('if (moving || (failure &&', 'if (!moving && holdActions) *holdActions=false;\n            if (moving || (failure &&'),

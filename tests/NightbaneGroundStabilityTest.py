@@ -3,7 +3,7 @@
 from pathlib import Path
 import argparse, json, subprocess, tempfile
 from TankPullOrdersTest import extract
-from NightbaneGridFixture import frozen_fixture
+from NightbaneGridFixture import frozen_fixture, movement_options_fixture
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir',type=Path)
@@ -45,7 +45,7 @@ using Unit=Player;bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Landing;float groundX,groundY;
 uint64 generation=1;std::vector<Player*> members;std::vector<unsigned> roster;};
-struct GroundLayout {G3D::Vector3 center,seats[2];float head=0;unsigned side=0;} layout;
+struct GroundLayout {G3D::Vector3 center,seats[2];float head=0;unsigned side=0;bool seatValid[2]={true,true};} layout;
 bool GroundPlan(Player*,Fight const&,GroundLayout& value){value=layout;return true;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 bool FreeToCollect(Player*,Fight const&){return false;}
@@ -63,6 +63,7 @@ using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
 bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,HealingSlots const* healingSlots=nullptr);
 '''
 code += frozen_fixture(source)
+code += movement_options_fixture(root)
 code+='\n'+extract(source,'struct Geometry')
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',

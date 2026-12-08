@@ -9,6 +9,7 @@ b.mkdir(parents=True,exist_ok=True)
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/'tests'))
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import movement_options_fixture
 s=(root/'playerbot/encounters/nightbane/nightbane.cpp').read_text()
 code=r'''
 #include <cmath>
@@ -25,11 +26,18 @@ code=r'''
 #include <set>
 #include <memory>
 using uint32=unsigned;using uint64=uint64_t;
-constexpr float M_PI_F=3.14159265359f, TerraceX=-11126, TerraceY=-1923.7f,LocalRadius=36;
+constexpr float M_PI_F=3.14159265359f, TerraceX=-11126, TerraceY=-1923.7f,LocalRadius=36,InnerRadius=20,OuterRadius=50;
 constexpr unsigned SPELL_AURA_MOD_FEAR=1;
 namespace G3D {struct Vector3{float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}Vector3 operator+(Vector3 p)const{return {x+p.x,y+p.y,z+p.z};}Vector3 operator-(Vector3 p)const{return {x-p.x,y-p.y,z-p.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct ObjectGuid{unsigned id=0;bool operator==(ObjectGuid o)const{return id==o.id;}bool operator!=(ObjectGuid o)const{return id!=o.id;}};
-struct Map{bool usable=true;bool IsInLineOfSight(float,float,float,float,float,float,bool)const{return usable;}};
+struct Map{bool usable=true;float innerWall=0,outerWall=100;unsigned hitCalls=0;
+bool IsInLineOfSight(float,float,float,float,float,float,bool)const{return usable;}
+bool GetHitPosition(float sx,float sy,float,float& x,float& y,float&,float margin){
+ ++hitCalls;float r=std::hypot(x-TerraceX,y-TerraceY);
+ if(r>=innerWall&&r<=outerWall)return false;
+ float a=std::atan2(sy-TerraceY,sx-TerraceX),clipped=r>outerWall?outerWall+margin:innerWall-margin;
+ x=TerraceX+clipped*std::cos(a);y=TerraceY+clipped*std::sin(a);return true;
+}};
 struct Group{unsigned GetId()const{return 1;}};
 struct PlayerbotAI;
 struct Player{PlayerbotAI* GetPlayerbotAI();unsigned GetMapId()const{return 532;}G3D::Vector3 pos;Map* map;Group* group;bool fear=false,combat=true,healer=false;std::set<unsigned> hidden;unsigned id=1,instance=1;float GetPositionX()const{return pos.x;}float GetPositionY()const{return pos.y;}float GetPositionZ()const{return pos.z;}Map* GetMap()const{return map;}Group* GetGroup()const{return group;}unsigned GetInstanceId()const{return instance;}unsigned GetGUIDLow()const{return id;}ObjectGuid GetObjectGuid()const{return {id};}bool IsInCombat()const{return combat;}bool IsWithinLOSInMap(Player const* p,bool)const{return !hidden.count(p->id);}bool HasAuraType(unsigned)const{return fear;}};
@@ -38,6 +46,8 @@ constexpr unsigned UNIT_STAT_CONFUSED=1,UNIT_STAT_FLEEING=2,UNIT_STAT_PROPELLED=
 namespace WorldTimer{unsigned getMSTime(){return 10000;}unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;}}
 struct Log{void outError(char const*,...) {}}sLog;
 std::function<bool(float,float)> safeFloor=[](float,float){return true;};
+std::function<float(float,float)> floorHeight=[](float,float){return 91;};
+std::function<bool(float,float)> navAllowed=[](float,float){return true;};
 namespace hazard {
 enum class HazardKind{GroundAoe,SelfAuraAoe};constexpr unsigned KindBit(HazardKind){return 1;}
 struct Hazard{unsigned spell=30129;float x=0,y=0,radius=2;HazardKind kind=HazardKind::GroundAoe;};std::list<Hazard> zones;
@@ -51,7 +61,7 @@ struct AiObjectContext{Value<std::list<HazardPosition>> value;template<class T>V
 struct PlayerbotAI{AiObjectContext context;AiObjectContext* GetAiObjectContext(){return &context;}static bool IsHeal(Player* p){return p->healer;}};
 PlayerbotAI* Player::GetPlayerbotAI(){static PlayerbotAI ai;return &ai;}
 namespace hazard{bool SafeFromStoredHazards(Player*,float,float,bool applyEncounterPolicy=true);}
-namespace partypos{unsigned terrainCalls=0,navCalls=0;bool TerrainOK(Map* m,float,float,float,float& z){++terrainCalls;z=91;return m->usable;}bool PathLooksWalkable(Map* m,float,float,float,float,float,float,bool=false){++navCalls;return m->usable;}bool SafeFromHazards(Player* p,float x,float y){return hazard::SafeFromStoredHazards(p,x,y);}}
+namespace partypos{unsigned terrainCalls=0,navCalls=0;bool TerrainOK(Map* m,float,float x,float y,float& z){++terrainCalls;z=floorHeight(x,y);return m->usable;}bool PathLooksWalkable(Map* m,float,float,float,float x,float y,float,bool=false){++navCalls;return m->usable&&navAllowed(x,y);}bool SafeFromHazards(Player* p,float x,float y){return hazard::SafeFromStoredHazards(p,x,y);}}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight{Player* main;Player*boss;uint64 generation=1;float groundX=-11142.7f,groundY=-1891.19f;Phase phase=Phase::Ground;std::vector<Player*> members;Player* adds=nullptr;};
 Fight* currentFight=nullptr;Fight Find(Player*){return currentFight?*currentFight:Fight{};}
@@ -60,7 +70,7 @@ bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 code=code.replace('bool HasAuraType(unsigned)', 'bool IsPlayer()const{return true;}bool isRealPlayer()const{return false;}bool hasUnitState(unsigned)const{return false;}bool HasAuraType(unsigned)')
 code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p+G3D::Vector3(1,1,0);return true;}\n'
 code+=s[s.index('struct GroundLayout'):s.index('bool GroundPoints(')]
-code+=extract(s,'struct Geometry')
+code+=movement_options_fixture(root)+extract(s,'struct Geometry')
 for marker in ('bool GroundPoints(', 'bool GroundPlan(', 'bool SoaksCharredEarth(', 'bool MayCrossCharredEarth('):code+='\n'+extract(s,marker)
 code+=r'''
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
@@ -105,6 +115,7 @@ assert(GroundPlan(&tank,f,initial));
 // yards from the actual boss on the current radial axis in both directions.
 assert(error(initial.center,boss.pos)>1);
 for(auto seat:initial.seats)assert(std::fabs(error(seat,boss.pos)-Geometry::TankSeatRadius)<.002f);
+static_assert(Geometry::SeatDeadZone==1.0f);
 auto prior=initial;boss.pos.y+=.25f;
 assert(GroundPlan(&tank,f,initial));assert(std::fabs(initial.anchorY-boss.pos.y)<.001f);
 assert(error(initial.seats[initial.side],prior.seats[prior.side])>.1f);
@@ -126,6 +137,10 @@ assert((args.path.back()-nativeEnd).squaredLength()<.00001f);
 assert(error(args.path.back(),tank.pos)>.2f);
 assert(hazard::nativeLegs==0&&hazard::finalAdmissions==1);
 assert(SnapDestination(&tank,nativeEnd,snapped));assert((snapped-nativeEnd).squaredLength()<.00001f);
+auto boundaryEnd=selected+G3D::Vector3(1.0f,0,-.319f);
+assert(SnapDestination(&tank,boundaryEnd,snapped));assert((snapped-boundaryEnd).squaredLength()<.00001f);
+auto outsideEnd=selected+G3D::Vector3(1.01f,0,-.319f);
+assert(SnapDestination(&tank,outsideEnd,snapped));assert(error(snapped,outsideEnd)>.2f);
 // Retaining the endpoint never skips the common hazard admission at launch.
 hazard::routeSafe=false;args.path={tank.pos,nativeEnd};
 assert(!hazard::PlanGroundRoute(tank,args));assert(hazard::finalAdmissions==2);
@@ -140,10 +155,11 @@ currentFight=nullptr;
 boss.pos={TerraceX-38,TerraceY,91};assert(GroundPlan(&heal,f,moved));assert(error(moved.center,boss.pos)<.01f);assert(error(moved.center,initial.center)>18);
 for(auto const& seat:moved.seats){assert(error(seat,moved.center)>4.99f);assert(error(seat,boss.pos)<36);}
 // Player/fear changes and repeated queries do not move seats while boss stands.
-auto terrainBefore=partypos::terrainCalls,navBefore=partypos::navCalls;
+auto terrainBefore=partypos::terrainCalls,navBefore=partypos::navCalls,hitBefore=map.hitCalls;
 heal.pos={0,0,0};tank.pos.y+=8;tank.fear=true;assert(GroundPlan(&tank,f,stable));assert(error(stable.center,moved.center)<.01f);
 tank.fear=false;for(int n=0;n<50;++n){assert(GroundPlan(&heal,f,stable));assert(error(stable.center,moved.center)<.01f);}
 assert(partypos::terrainCalls==terrainBefore&&partypos::navCalls==navBefore);
+assert(map.hitCalls==hitBefore);
 // Repeated real boss movement changes the anchor again, including during fear.
 boss.pos.y+=4;assert(GroundPlan(&tank,f,recovered));assert(error(recovered.center,moved.center)>3);assert(std::fabs(recovered.anchorY-boss.pos.y)<.01f);
 tank.fear=true;boss.pos={TerraceX,TerraceY+38,91};assert(GroundPlan(&heal,f,recovered));assert(error(recovered.center,boss.pos)<.01f);
@@ -171,6 +187,45 @@ auto radial=[&](GroundLayout const& p){
   float dx=seat.x-boss.pos.x,dy=seat.y-boss.pos.y;
   assert(std::fabs(bx*dy-by*dx)<.05f);}
 };
+auto setRadius=[&](float radius){boss.pos={TerraceX+radius,TerraceY,91};++f.generation;};
+auto inside=[&](GroundLayout const& p){
+ for(unsigned side=0;side<2;++side)if(p.seatValid[side]){
+  auto point=p.seats[side];float radius=std::hypot(point.x-TerraceX,point.y-TerraceY);
+  assert(radius>=InnerRadius-.002f&&radius<=OuterRadius+.002f);
+  assert(error(point,boss.pos)>Geometry::SeatDeadZone);
+ }
+ assert(p.seatValid[p.side]);radial(p);
+};
+// The generic terrain/nav doubles deliberately accept floor beyond the walls.
+// The actual production radial selector must still enforce the terrace bounds.
+setRadius(48);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(std::fabs(error(recovered.seats[0],{TerraceX,TerraceY,91})-OuterRadius)<.002f);
+setRadius(22);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(std::fabs(error(recovered.seats[1],{TerraceX,TerraceY,91})-InnerRadius)<.002f);
+// Too little space on one side cannot invalidate the legal opposite point.
+setRadius(49.5f);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(!recovered.seatValid[0]&&recovered.seatValid[1]&&recovered.side==1);
+currentFight=&f;nav=NavigationPoints(&tank);assert(nav.size()==1&&error(nav[0],recovered.seats[1])<.001f);
+currentFight=nullptr;
+setRadius(21);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(recovered.seatValid[0]&&!recovered.seatValid[1]&&recovered.side==0);
+// Reuse the core hit-position provider to stay inside an actual wall which is
+// closer than the conservative radial boundary, retaining the same head axis.
+map.outerWall=45;setRadius(42);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(std::fabs(error(recovered.seats[0],{TerraceX,TerraceY,91})-44)<.002f);
+map.outerWall=100;map.innerWall=35;setRadius(38);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(std::fabs(error(recovered.seats[1],{TerraceX,TerraceY,91})-36)<.002f);
+map.innerWall=0;
+// A wall top / lower floor with valid XY must not become a tank destination.
+floorHeight=[](float x,float y){return std::hypot(x-TerraceX,y-TerraceY)>40?110.0f:91.0f;};
+setRadius(38);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(!recovered.seatValid[0]&&recovered.side==1);
+floorHeight=[](float,float){return 91.0f;};
+navAllowed=[](float x,float y){return std::hypot(x-TerraceX,y-TerraceY)>35;};
+setRadius(38);assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(!recovered.seatValid[1]&&recovered.side==0);
+navAllowed=[](float,float){return false;};++f.generation;assert(!GroundPlan(&tank,f,recovered));
+navAllowed=[](float,float){return true;};
 boss.pos={-11142.7f,-1891.19f,91};++f.generation;safeFloor=[](float,float){return true;};
 assert(GroundPlan(&tank,f,initial));radial(initial);
 auto bad=initial;G3D::Vector3 tangent=initial.center+G3D::Vector3(-std::sin(initial.head)*4,std::cos(initial.head)*4,0);
@@ -222,13 +277,17 @@ assert 'DriveBossToPoint(' not in tick and 'carryCenter' not in s
 results={}
 for name,body in {
  'production':code,
- 'negative_virtual_centre':code.replace('out.anchorX+Geometry::TankSeatRadius*std::cos(angle)', 'center.x+Geometry::TankSeatRadius*std::cos(angle)').replace('out.anchorY+Geometry::TankSeatRadius*std::sin(angle)', 'center.y+Geometry::TankSeatRadius*std::sin(angle)'),
+ 'negative_virtual_centre':code.replace('anchorRadius+(side?', '38.0f+(side?'),
+ 'negative_no_wall_bounds':code.replace('std::clamp(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius),\n                    InnerRadius,OuterRadius)', '(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius))'),
+ 'negative_no_collision_clip':code.replace('map->GetHitPosition(out.anchorX', 'if (false) map->GetHitPosition(out.anchorX'),
+ 'negative_wrong_floor':code.replace(' || std::fabs(point.z-center.z)>1.5f', ''),
+ 'negative_both_points_required':code.replace('if (!valid[0] && !valid[1])', 'if (!valid[0] || !valid[1])'),
  'negative_one_yard_threshold':code.replace('(f.boss->GetPositionX()!=layout.anchorX\n                || f.boss->GetPositionY()!=layout.anchorY)', 'std::hypot(f.boss->GetPositionX()-layout.anchorX,f.boss->GetPositionY()-layout.anchorY)>1.0f'),
- 'negative_late_resnap':code.replace('if (tankPlan && (requested-layout.seats[layout.side])', 'if (false && tankPlan && (requested-layout.seats[layout.side])'),
+ 'negative_late_resnap':code.replace('if (tankPlan && std::hypot(requested.x-', 'if (false && tankPlan && std::hypot(requested.x-'),
  'negative_stationary_rebuild':code.replace('if (!layout.valid)\n            {', 'if (true)\n            {'),
  'negative_radial':code.replace('if (std::fabs(-(center.x-out.anchorX)', 'if (false && std::fabs(-(center.x-out.anchorX)'),
  'negative_no_endpoint_soak':code.replace('bool const soaking=applyEncounterPolicy', 'bool const soaking=false && applyEncounterPolicy'),
- 'negative_no_soak':code.replace('soaking=burning(', 'soaking=false && burning('),
+ 'negative_no_soak':code.replace('soaking=(!layout.seatValid[0]', 'soaking=false && (!layout.seatValid[0]'),
  'negative_crossing':code.replace('return Find(bot).boss!=nullptr;', 'return false;'),
 }.items():
  assert name=='production' or code!=body

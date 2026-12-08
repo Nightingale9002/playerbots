@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/BotHazardPath.h"
@@ -94,7 +95,7 @@ namespace ai::nightbane
         struct Geometry
         {
             static constexpr float AdmissionRadius=36.0f; // margin inside the 40-yard work area
-            static constexpr float SeatDeadZone=1.25f;    // Tick()/AllowsTarget() placement slack
+            static constexpr float SeatDeadZone=botmove::MoveOptions{}.tolerance;
             static constexpr float RangedSeatRadius=AdmissionRadius;
             // The only lower bound is the melee exclusion: standing inside the
             // boss's combined combat reach is what the mechanic forbids, not an
@@ -125,7 +126,7 @@ namespace ai::nightbane
         {
             return size_t(std::find(f.roster.begin(),f.roster.end(),member->GetGUIDLow())-f.roster.begin());
         }
-        // The seat dead zone in Tick() is 1.25 yards, so admission of the
+        // Tick() uses the common move tolerance, so admission of the
         // standing position tolerates the same drift; a seat placed on the
         // exact local radius must not turn a few centimetres of carry drift
         // into "cannot attack".
@@ -273,6 +274,7 @@ namespace ai::nightbane
             float baseX=0,baseY=0,head=0;
             float anchorX=0,anchorY=0;
             G3D::Vector3 center,seats[2];
+            bool seatValid[2]={false,false};
             unsigned side=0;
             bool valid=false,soaking=false;
         };
@@ -283,26 +285,39 @@ namespace ai::nightbane
             // are offsets from the live ground anchor, not from that centre.
             if (std::hypot(center.x-out.anchorX,center.y-out.anchorY)>18.0f) return false;
             float const radial=std::atan2(out.anchorY-TerraceY,out.anchorX-TerraceX);
+            float const anchorRadius=std::hypot(out.anchorX-TerraceX,out.anchorY-TerraceY);
             // Both steady tank seats must lie on the boss/terrace-centre line.
             if (std::fabs(-(center.x-out.anchorX)*std::sin(radial)
                 +(center.y-out.anchorY)*std::cos(radial))>0.1f) return false;
             if (!partypos::TerrainOK(map,center.z,center.x,center.y,center.z)) return false;
             G3D::Vector3 seats[2];
+            bool valid[2]={false,false};
             for (unsigned side=0;side<2;++side)
             {
                 float const angle=radial+float(side)*M_PI_F;
+                float const radius=std::clamp(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius),
+                    InnerRadius,OuterRadius);
                 auto& point=seats[side];
-                point={out.anchorX+Geometry::TankSeatRadius*std::cos(angle),
-                    out.anchorY+Geometry::TankSeatRadius*std::sin(angle),center.z};
+                point={TerraceX+radius*std::cos(radial),TerraceY+radius*std::sin(radial),center.z+1.5f};
+                // The offset is a preferred destination, not permission to
+                // cross a wall. Core collision clips the same ray inside it.
+                map->GetHitPosition(out.anchorX,out.anchorY,center.z+1.5f,
+                    point.x,point.y,point.z,-Geometry::SeatDeadZone);
+                point.z=center.z;
+                if ((point.x-out.anchorX)*std::cos(angle)+(point.y-out.anchorY)*std::sin(angle)
+                    <=Geometry::SeatDeadZone) continue;
                 if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
-                    point.y-f.boss->GetPositionY())>LocalRadius) return false;
+                    point.y-f.boss->GetPositionY())>LocalRadius) continue;
                 // Keep the two exact radial points. Snapping these short offsets
                 // to the coarse terrace grid turns the head away from its axis.
-                if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z)
+                if (!partypos::TerrainOK(map,center.z,point.x,point.y,point.z) || std::fabs(point.z-center.z)>1.5f
                     || !map->IsInLineOfSight(center.x,center.y,center.z+1.5f,point.x,point.y,point.z+1.5f,false)
-                    || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z,true)) return false;
+                    || !partypos::PathLooksWalkable(map,center.x,center.y,center.z,point.x,point.y,point.z,true)) continue;
+                valid[side]=true;
             }
+            if (!valid[0] && !valid[1]) return false;
             out.center=center;out.head=radial;out.seats[0]=seats[0];out.seats[1]=seats[1];
+            out.seatValid[0]=valid[0];out.seatValid[1]=valid[1];
             return true;
         }
         bool GroundPlan(Player* bot,Fight const& f,GroundLayout& out)
@@ -353,10 +368,12 @@ namespace ai::nightbane
                 layout.valid=GroundPoints(f,center,layout);changed=true;
             }
             if (!layout.valid) return false;
+            if (!layout.seatValid[layout.side])
+            {layout.side=1-layout.side;changed=true;reason="wall";}
             auto safe=[&](G3D::Vector3 const& point)
             { return hazard::SafeFromStoredHazards(f.main,point.x,point.y,false); };
-            bool const currentSafe=safe(layout.seats[layout.side]);
-            bool const otherSafe=safe(layout.seats[1-layout.side]);
+            bool const currentSafe=layout.seatValid[layout.side] && safe(layout.seats[layout.side]);
+            bool const otherSafe=layout.seatValid[1-layout.side] && safe(layout.seats[1-layout.side]);
             bool soaking=false;
             if (!currentSafe && !otherSafe && f.main->IsInCombat() && f.phase==Phase::Ground)
             {
@@ -367,7 +384,8 @@ namespace ai::nightbane
                     return std::any_of(hazards.begin(),hazards.end(),[&](hazard::Hazard const& zone)
                         {return zone.spell==30129 && hazard::HazardBlocks(f.main,zone,point.x,point.y,point.z);});
                 };
-                soaking=burning(layout.seats[0]) && burning(layout.seats[1]);
+                soaking=(!layout.seatValid[0] || burning(layout.seats[0]))
+                    && (!layout.seatValid[1] || burning(layout.seats[1]));
             }
             if (layout.soaking!=soaking)
             {layout.soaking=soaking;changed=true;reason=soaking?"soak":"soak-ended";}
@@ -586,10 +604,13 @@ namespace ai::nightbane
                 // The concave inner edge can hide the other tank seat even
                 // when this position can see the current tank. Both seats
                 // constrain ordinary healer destinations after any escape.
-                for (auto const& seat:layout.seats)
+                for (unsigned side=0;side<2;++side) if (layout.seatValid[side])
+                {
+                    auto const& seat=layout.seats[side];
                     if ((point-seat).squaredLength()>Geometry::LosRadius*Geometry::LosRadius
                         || !bot->GetMap()->IsInLineOfSight(seat.x,seat.y,seat.z+f.main->GetCollisionHeight(),
                             point.x,point.y,point.z+bot->GetCollisionHeight(),true)) return false;
+                }
                 // Plan against both destinations, not the moving tank. The
                 // trace still reports actual coverage during the return.
                 return planning || Los(f.main,point,bot);
@@ -637,7 +658,7 @@ namespace ai::nightbane
             // admit its floor slots against the endpoint, not the moving flight
             // path. Air combat still uses the live boss. Check only the endpoint.
             // `margin` relaxes only the self-position check of a bot already
-            // standing in its seat: the 1.25-yard seat dead zone keeps it from
+            // standing in its seat: the common seat dead zone keeps it from
             // correcting a few centimetres of carry drift, so admission must
             // tolerate the same drift instead of refusing every boss target.
             if (bot->IsInCombat() && dx*dx+dy*dy>float(LocalRadius+margin)*float(LocalRadius+margin)) return reject("range");
@@ -916,7 +937,8 @@ namespace ai::nightbane
         if (bot==f.main && !Air(f))
         {
             GroundLayout layout;
-            if (GroundPlan(bot,f,layout)) points.insert(points.end(),std::begin(layout.seats),std::end(layout.seats));
+            if (GroundPlan(bot,f,layout)) for (unsigned side=0;side<2;++side)
+                if (layout.seatValid[side]) points.push_back(layout.seats[side]);
         }
         if (GroundMelee(bot,f))
         {
@@ -965,8 +987,8 @@ namespace ai::nightbane
         if (!f.boss) return false;
         GroundLayout layout;
         bool const tankPlan=bot==f.main && !Air(f) && GroundPlan(bot,f,layout);
-        if (tankPlan && (requested-layout.seats[layout.side]).squaredLength()
-            <=Geometry::SeatDeadZone*Geometry::SeatDeadZone)
+        if (tankPlan && std::hypot(requested.x-layout.seats[layout.side].x,
+            requested.y-layout.seats[layout.side].y)<=Geometry::SeatDeadZone)
         {
             // This native endpoint already reaches the selected tank point.
             // Re-snapping it at spline launch would plan again after admission
@@ -974,8 +996,11 @@ namespace ai::nightbane
             destination=requested;return true;
         }
         if (!GridPointNear(bot,f,requested,destination)) return false;
-        if (tankPlan) for (auto const& point:layout.seats)
+        if (tankPlan) for (unsigned side=0;side<2;++side) if (layout.seatValid[side])
+        {
+            auto const& point=layout.seats[side];
             if ((point-requested).squaredLength()<(destination-requested).squaredLength()) destination=point;
+        }
         return true;
     }
     bool IsSummonedSkeleton(Player* bot,Unit* target)
@@ -1260,7 +1285,7 @@ namespace ai::nightbane
             if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
             char const* failure="";
             moving=encounterposition::MoveToPoint(bot,goal,
-                [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,1.0f,false,&failure);
+                [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,Geometry::SeatDeadZone,false,&failure);
             trace(moving?"route":"route-rejected",failure?failure:"");
             if (std::getenv("BOT_KARA_AUDIT") && (!rejected.empty() || !moving))
                 sLog.outError("[NIGHTBANE-CANDIDATE] tick=%u guid=%u phase=%u attempt=%u x=%.3f y=%.3f accepted=%u failure=%s",
