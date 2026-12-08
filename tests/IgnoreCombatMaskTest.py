@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import subprocess
 import tempfile
 
@@ -54,7 +55,8 @@ int main(){
  CHECK(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
  CHECK(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
  CHECK(ParseIgnore("aoe")==128 && unsigned(IgnoreMode::Aoe)==128);
- for(unsigned mask=0;mask<256;++mask){
+ CHECK(ParseIgnore("cc")==256 && unsigned(IgnoreMode::Control)==256);
+ for(unsigned mask=0;mask<512;++mask){
    auto mode=IgnoreMode(mask);
    CHECK(ValidIgnore(mask)); CHECK(ParseIgnore(std::to_string(mask))==int(mask));
    CHECK(unsigned(FromStorage(ToStorage(mode)))==mask);
@@ -70,11 +72,15 @@ int main(){
    CHECK(IgnoresInterrupt(mode)==bool(mask&32));
    CHECK(IgnoresDecur(mode)==bool(mask&64));
    CHECK(IgnoresAoe(mode)==bool(mask&128));
+   CHECK(IgnoresControl(mode)==bool(mask&256));
    Unit target; Player bot; bot.combat=true; target.ignore=mode;
    CHECK(PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot)==bool(mask&8));
  }
- for(auto arg:{"256","999","-1","1x","","008","combatx","fleex","interruptx","decurx","aoex"}) CHECK(ParseIgnore(arg)==-1);
- CHECK(!ValidIgnore(256));
+ for(auto arg:{"512","999","-1","1x","","008","combatx","fleex","interruptx","decurx","aoex","ccx"}) CHECK(ParseIgnore(arg)==-1);
+ CHECK(ValidIgnore(256)&&ValidIgnore(511)&&!ValidIgnore(512));
+ CHECK(IgnoresControl(FromStorage(320))&&IgnoresDecur(FromStorage(320))
+    &&!IgnoresInterrupt(FromStorage(320))&&!IgnoresAoe(FromStorage(320)));
+ CHECK(ToStorage(FromStorage(320))==320);
  Unit target; Player bot; bot.combat=true; target.ignore=IgnoreMode::Combat;
  auto allow=[&](){return PossibleAttackTargetsValue::AllowsIdleTarget(&target,&bot);};
  CHECK(allow()); bot.combat=false; CHECK(!allow()); bot.combat=true;
@@ -89,7 +95,7 @@ int main(){
  bot.world=false; CHECK(!allow()); bot.world=true;
  CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(nullptr,&bot));
  CHECK(!PossibleAttackTargetsValue::AllowsIdleTarget(&target,nullptr));
- std::cout<<"PASS: assertions="<<assertions<<" ignore 0..255 parsing/storage/role/threat/combat/flee/interrupt/decur/aoe independence and idle admission guards\n";
+ std::cout<<"PASS: assertions="<<assertions<<" ignore 0..511 parsing/storage/role/threat/combat/flee/interrupt/decur/aoe/cc independence and idle admission guards\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='ignore_combat_') as directory:
@@ -100,6 +106,12 @@ with tempfile.TemporaryDirectory(prefix='ignore_combat_') as directory:
     (headers / 'playerbot/TargetRulePolicy.h').write_bytes(policy)
     cpp, exe = output / 'test.cpp', output / 'test'
     cpp.write_text(fixture + body + checks, encoding='utf-8')
+    (output / 'source_manifest.json').write_text(json.dumps([
+        {'file': 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp', 'symbol': 'AllowsIdleTarget',
+         'sha256': hashlib.sha256(body.encode()).hexdigest()},
+        {'file': 'playerbot/TargetRulePolicy.h', 'symbol': 'whole included header',
+         'sha256': hashlib.sha256(policy).hexdigest()}
+    ], indent=2), encoding='utf-8')
     print('AllowsIdleTarget SHA256=' + hashlib.sha256(body.encode()).hexdigest(), flush=True)
     print('TargetRulePolicy.h SHA256=' + hashlib.sha256(policy).hexdigest(), flush=True)
     build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',

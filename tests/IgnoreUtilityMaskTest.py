@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise ignore interrupt/decur selection and final admission with real policy bodies.
+"""Exercise ignore utility/control selection and final admission with real policy bodies.
 
 Run under WSL Ubuntu-20.04. The fixture extracts production functions and native
 spell enums; unrelated encounter rules and engine state are explicit test facts.
@@ -25,6 +25,8 @@ def block(source, marker):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--admission-source', type=Path, help='TargetCastAdmission override for negative controls')
+    parser.add_argument('--party-source', type=Path, help='PartyControl override for negative controls')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='ignore-utility-mask-'))
@@ -32,7 +34,9 @@ def main():
     manifest = []
 
     def read(path):
-        return (root / path).read_text(encoding='utf-8-sig')
+        override = {'playerbot/TargetCastAdmission.h': args.admission_source,
+                    'playerbot/PartyControl.h': args.party_source}.get(path)
+        return (override or root / path).read_text(encoding='utf-8-sig')
 
     def take(path, marker):
         source = block(read(path), marker)
@@ -45,7 +49,10 @@ def main():
         (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects'),
         (core + 'Spells/SpellAuraDefines.h', 'enum AuraType'),
         (core + 'Spells/SpellTargetDefines.h', 'enum SpellTarget\n'),
-        (core + 'Globals/SharedDefines.h', 'enum DispelType')])
+        (core + 'Globals/SharedDefines.h', 'enum DispelType'),
+        (core + 'Globals/SharedDefines.h', 'enum Mechanics'),
+        (core + 'Globals/SharedDefines.h', 'enum Classes'),
+        (core + 'Spells/SpellDefines.h', 'enum SpellAuraInterruptFlags')])
     policy = read('playerbot/TargetRulePolicy.h')
     manifest.append({'file': 'playerbot/TargetRulePolicy.h', 'symbol': 'whole included header',
                      'sha256': hashlib.sha256(policy.encode()).hexdigest()})
@@ -63,27 +70,29 @@ def main():
 using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;
 /* NATIVE_ENUMS */
 constexpr int MAX_EFFECT_INDEX=3,EFFECT_MASK_ALL=7,TYPEID_UNIT=3,TYPEID_PLAYER=4;
-constexpr int CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_WARLOCK=9;
 constexpr int NPC_AKILZON=23574,NPC_JANALAI=23578;
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
 enum {SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3};
 using SpellEffectIndex=int;
 struct Unit;struct Player;struct PlayerbotAI;
-struct SpellEntry {uint32 Id=1,Dispel=DISPEL_MAGIC;
- uint32 Effect[3]{},EffectApplyAuraName[3]{},EffectChainTarget[3]{},EffectImplicitTargetA[3]{};
+struct SpellEntry {uint32 Id=1,Dispel=DISPEL_MAGIC,Mechanic=0,AuraInterruptFlags=0;
+ uint32 Effect[3]{},EffectMechanic[3]{},EffectApplyAuraName[3]{},EffectChainTarget[3]{},EffectImplicitTargetA[3]{};
  char const* SpellName[1]{};bool positive=false,positiveAura=false,area=false,requireTarget=true;};
 struct Aura {SpellEntry const* info;int effect=0,duration=10000;
  SpellEntry const* GetSpellProto()const{return info;}int GetEffIndex()const{return effect;}
  int GetAuraDuration()const{return duration;}};
 struct Spell {SpellEntry const* m_spellInfo;uint32 remaining=300;int state=SPELL_STATE_CASTING;
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}};
-struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casting=true,interruptible=true,engaged=true;
+struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casting=true,interruptible=true,engaged=true,breakable=false;
  uint32 map=1,entry=1,backlash=0;Player* owner=nullptr;Spell* casts[2]{};
  using AuraList=std::vector<Aura const*>;std::map<int,AuraList> auras;
  virtual ~Unit()=default;Player const* GetControllingPlayer(){return owner;}
  bool IsFriend(Unit* u){return u==this||u->friendly;}bool IsAlive(){return alive;}bool IsInWorld(){return inWorld;}
  bool IsInCombat(){return engaged;}bool IsInterruptible(){return interruptible;}
  bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return casting;}
+ bool IsPlayer(){return GetTypeId()==TYPEID_PLAYER;}bool HasAura(uint32){return false;}
+ bool HasBreakableByDamageCrowdControlAura(){return breakable;}
+ struct Map {bool IsRegularDifficulty(){return true;}};Map* GetMap(){static Map m;return &m;}
  uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}virtual int GetTypeId(){return TYPEID_UNIT;}
  uint32 GetInstanceId(){return 1;}uint32 GetGUIDLow(){return 1;}
  Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
@@ -91,14 +100,16 @@ struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casti
  AuraList const& GetAurasByType(AuraType type){return auras[type];}
  std::map<uint32,Aura const*> GetSpellAuraHolderMap(){return {};}
 };
-struct Player:Unit {PlayerbotAI* ai=nullptr;bool tank=false;int cls=CLASS_PALADIN;
+struct Player:Unit {PlayerbotAI* ai=nullptr;Unit* pet=nullptr;bool tank=false;int cls=CLASS_PALADIN;
  Player(){owner=this;}PlayerbotAI* GetPlayerbotAI(){return ai;}int getClass(){return cls;}
+ Unit* GetPet(){return pet;}
  int GetTypeId() override{return TYPEID_PLAYER;}};
 struct Creature:Unit {Unit* GetVictim(){return nullptr;}};
 template<class T>struct Value {T value{};T Get(){return value;}};
 struct Context {Value<uint32> spell;template<class T>Value<T>* GetValue(std::string,std::string){return reinterpret_cast<Value<T>*>(&spell);}};
 struct PlayerbotAI {Player* bot;Context context;PlayerbotAI(Player* p):bot(p){p->ai=this;}
  static bool IsTank(Player* p){return p->tank;}Context* GetAiObjectContext(){return &context;}
+ bool IsMelee(Player*){return false;}
  bool IsSafe(Unit*){return true;}bool IsInterruptableSpellCasting(Unit*,uint32,uint8){return true;}
  bool HasAuraToDispel(Unit*,uint32);bool canDispel(SpellEntry const*,uint32);};
 struct PullStrategy {static PullStrategy* current;Unit* target=nullptr;bool manual=false,pending=true,started=false;
@@ -108,15 +119,17 @@ struct PullStrategy {static PullStrategy* current;Unit* target=nullptr;bool manu
  std::string GetSpellName(){return "opener";}};
 PullStrategy* PullStrategy::current=nullptr;
 struct PossibleAttackTargetsValue {
+ inline static bool allowControl=true;
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
  static bool AllowsTarget(Unit*,Player*){return true;}static bool ProtectBreakableCC(Unit*,Player*){return false;}
- static bool ProtectStar(Unit*,Player*){return false;}static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}};
+ static bool AllowsDamageTarget(Unit*,Player*){return true;}
+ static bool ProtectStar(Unit*,Player*){return false;}static bool CanStartCrowdControl(Unit*,Player*,Unit*){return allowControl;}};
 struct AttackAction {static bool IsDamageArea(SpellEntry const* s){return s->area;}
  static bool IsEliteThreatTarget(Unit*){return false;}static bool UsesRankedTankCeiling(Unit*,Player*){return false;}
  static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit*,SpellEntry const*){return false;}};
 struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 struct WorldTimer {static uint32 getMSTime(){return 1;}};
-struct Log {template<class...T>void outError(char const*,T...){}}sLog;
+struct Log {template<class...T>void outError(char const*,T...){}template<class...T>void outString(char const*,T...){}}sLog;
 bool IsAutoRepeatRangedSpell(SpellEntry const*){return false;}bool IsChanneledSpell(SpellEntry const*){return false;}
 int GetSpellCastTime(SpellEntry const*,Player*){return 0;}
 bool IsSpellEffectDamage(SpellEntry const& s,int i){return s.Effect[i]==SPELL_EFFECT_SCHOOL_DAMAGE;}
@@ -137,15 +150,15 @@ using ::PossibleAttackTargetsValue;
 namespace dpsfsm {bool CanExecutePreparedPull(PlayerbotAI*,Unit*){return true;}bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}}
 namespace partycontrol {constexpr int StopsCast=1;bool Pending(Player*,Unit*,Unit*,int){return false;}
  bool PendingLongControl(Player*,Unit*,Unit*){return false;}
- int Effects(SpellEntry const*,uint8){return 0;}bool IsLongControl(SpellEntry const*){return false;}}
+ int Effects(SpellEntry const*,uint8){return 0;}}
 namespace interrupts {bool IsInterruptSpell(Player*,uint32){return false;}}
 namespace partypos {bool EngagedByParty(Player*,Unit*){return true;}}
 namespace kaelthas {bool AllowsTarget(Player*,Unit*){return true;}bool MayFocusPhoenix(Player*,Unit*){return true;}}
-namespace delrissa {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+namespace delrissa {bool assigned=false;bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}
  bool Reserved(Player*,Unit*){return false;}bool AllowsDamage(Player*,Unit*){return true;}}
-namespace malacrass {bool Reserved(Player*,Unit*){return false;}bool AllowsDamage(Player*,Unit*){return true;}}
-// No assigned control or precast Banish is present in these ignore-mask cases.
-namespace targetadmission {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+namespace malacrass {bool assigned=false;bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}
+ bool Reserved(Player*,Unit*){return false;}bool AllowsDamage(Player*,Unit*){return true;}}
+namespace targetadmission {
  bool RefreshesAssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
  bool CanPrecastBanish(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
 namespace nalorakk {bool DeferPickup(Player*,Unit*){return false;}Creature* ActiveBoss(Player*){return nullptr;}
@@ -162,7 +175,7 @@ namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){
 // The fixture has no NPC-specific friendly dispel exclusion auras.
 namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}
  bool AllowsMask(Player*,Unit*,uint32){return true;}}
-namespace wizardofoz {bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
+namespace wizardofoz {bool assigned=false;bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace creaturecombat {struct Rule{bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit*){return true;}}
@@ -170,12 +183,37 @@ namespace bossburst {bool OffensiveSpell(SpellEntry const*,bool){return false;}
  int ForEncounter(Player*){return 0;}bool Allows(int,bool){return true;}}
 namespace spread {struct Rule{uint32 mapId,entry,spell,remainingMs;};std::vector<Rule> timing;
  Rule const* InterruptTimingRules(size_t& count){count=timing.size();return timing.data();}}
+namespace maulgaropening {bool reserved=false;bool Reserved(Player*,Unit*,SpellEntry const*,Unit*){return reserved;}
+ bool Salvation(SpellEntry const*){return false;}bool AllowsSpell(Player*,Unit*,SpellEntry const*,Unit*){return true;}
+ bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
+namespace encountergroup {bool Active(Player*){return false;}bool PlannedTank(Player*,Player*){return false;}
+ bool HasAssignedOwner(Player*,Unit*){return false;}Player* Owner(Player*,Unit*){return nullptr;}
+ bool AllowsHealing(Player*,Unit*){return true;}bool AllowsTarget(Player*,Unit*){return true;}}
+namespace maulgartarget {bool Allows(uint32,uint32,bool,bool){return true;}}
+namespace nightbane {bool AllowsSpell(Player*,SpellEntry const*){return true;}bool AllowsTarget(Player*,Unit*){return true;}}
+namespace pullback {bool HoldDps(Player*,Unit*){return false;}}
+namespace chaincc {bool Allows(Unit*,SpellEntry const*,Unit*){return true;}}
+namespace gruul {bool AllowsTaunt(Player*,Unit*){return true;}bool ThreatHold(Player*,Unit*,bool&){return false;}}
+namespace zuljin {bool AllowsEagleSpell(Player*,SpellEntry const*){return true;}}
 }
 using namespace ai;
 int checks=0,failures=0;
 void check(bool okay,char const* name){++checks;if(!okay){++failures;std::cerr<<"FAIL "<<name<<'\n';}}
 '''.replace('/* NATIVE_ENUMS */', enums)
-    parts = [fixture, 'namespace encountertactics {']
+    vexallus_map = '\n'.join(line for line in read('playerbot/encounters/vexallus/vexallus.h').splitlines()
+                            if 'constexpr uint32 MapId =' in line)
+    manifest.append({'file': 'playerbot/encounters/vexallus/vexallus.h', 'symbol': 'MapId',
+                     'sha256': hashlib.sha256(vexallus_map.encode()).hexdigest()})
+    parts = [fixture, 'namespace ai::vexallus {' + vexallus_map + '}',
+             'template<class T>\n' + take(core + 'Globals/FlagConvertibleEnum.h',
+        'constexpr uint32 const convertEnumToFlag(T item)')]
+    parts += [take(core + 'Spells/SpellMgr.h', marker) for marker in [
+        'inline uint32 GetSpellMechanicMask(', 'inline bool IsAuraApplyEffect(']]
+    parts += ['namespace ai::partycontrol {']
+    parts += [take('playerbot/PartyControl.h', marker) for marker in [
+        '    inline bool IsBreakableIncapacitation(', '    inline bool IsLongControl(',
+        '    inline bool IsCrowdControlEffect(']]
+    parts += ['}', 'namespace encountertactics {']
     parts += [take('playerbot/EncounterTactics.h', marker) for marker in [
         '    inline bool InterruptWindowOpen(', '    inline bool InterruptAllowed(']]
     parts += ['}', 'namespace ai::interrupts {']
@@ -185,9 +223,11 @@ void check(bool okay,char const* name){++checks;if(!okay){++failures;std::cerr<<
               take('playerbot/strategy/values/TargetValue.cpp', '    class PlanningProbeScope') + ';', '}']
     parts += ['namespace ai::targetadmission {']
     parts += [take('playerbot/TargetCastAdmission.h', marker) for marker in [
-        '    inline Player* Controller(', '    inline bool IsReservedOpening(',
+        '    inline Player* Controller(', '    inline bool AllowsMaulgarTarget(',
+        '    inline bool AllowsAttack(', '    inline bool AssignedControl(', '    inline bool IsReservedOpening(',
         '    inline bool IsManualOpening(', '    inline bool AllowsVexallusSpell(',
-        '    inline bool AllowsUtility(', '    inline bool AllowsAoePrimary(', '    inline bool Allows(']]
+        '    inline bool AllowsUtility(', '    inline bool AllowsDispelTarget(',
+        '    inline bool AllowsAoePrimary(', '    inline bool IsEmergencyFear(', '    inline bool Allows(']]
     parts += ['}', 'namespace ai::bossburst {',
               take('playerbot/BossBurstControl.h', '    inline bool AllowCast('), '}',
               take('playerbot/strategy/values/TargetValue.cpp', '    static bool IsEnemyCastingCandidate('),
@@ -253,6 +293,57 @@ int main(){
   check(targetpolicy::Allows(value,true)==targetpolicy::Allows(targetpolicy::IgnoreMode(bit),true)
    &&targetpolicy::Allows(value,false)==targetpolicy::Allows(targetpolicy::IgnoreMode(bit),false),"utility flags preserve tank/dps bit semantics");
  }
+ // CC is independent of damage, slows, silence/interrupt and the old utility bits.
+ {
+  unsigned const cc=unsigned(targetpolicy::IgnoreMode::Control);
+  check(cc==256,"control bit has verified ninth-bit identity");
+  uint32 const hardAuras[]={SPELL_AURA_MOD_ROOT,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CONFUSE,
+   SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_CHARM,SPELL_AURA_MOD_POSSESS};
+  uint32 const auraEffects[]={SPELL_EFFECT_APPLY_AURA,SPELL_EFFECT_PERSISTENT_AREA_AURA,
+   SPELL_EFFECT_APPLY_AREA_AURA_PARTY,SPELL_EFFECT_APPLY_AREA_AURA_PET,
+   SPELL_EFFECT_APPLY_AREA_AURA_FRIEND,SPELL_EFFECT_APPLY_AREA_AURA_ENEMY,SPELL_EFFECT_APPLY_AREA_AURA_OWNER};
+  check(!partycontrol::IsCrowdControlEffect(nullptr,0),"null prototype never fabricates control");
+  for(uint32 aura:hardAuras)for(uint32 effect:auraEffects)for(int slot=0;slot<MAX_EFFECT_INDEX;++slot){
+   SpellEntry control;for(auto& e:control.Effect)e=SPELL_EFFECT_SCHOOL_DAMAGE;
+   control.Effect[slot]=effect;control.EffectApplyAuraName[slot]=aura;
+   mode(0);check(admit(control),"unmarked native hard-control effect stays available");
+   mode(cc);check(partycontrol::IsCrowdControlEffect(&control,slot),"all native aura-apply kinds classify hard control");
+   for(uint8 mask=0;mask<=7;++mask)
+    check(admit(control,&target,mask)==!(mask&(1<<slot)),"cc restriction follows only the actually resolved effect mask");
+   check(admit(control,&friendUnit),"friendly rescue/control is not blocked by hostile cc policy");
+   check(!admit(control,&target,7,true,&pet)&&!admit(control,&target,7,false,&pet,&friendUnit),"pet primary and native secondary obey cc policy");
+   control.Effect[slot]=SPELL_EFFECT_SCHOOL_DAMAGE;
+   check(!partycontrol::IsCrowdControlEffect(&control,slot)&&admit(control),"stale aura name on a damage effect cannot ban damage");
+  }
+  for(uint32 mechanic:{MECHANIC_POLYMORPH,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,MECHANIC_BANISH,MECHANIC_SHACKLE}){
+   for(int slot=0;slot<MAX_EFFECT_INDEX;++slot){
+    SpellEntry control;control.Effect[slot]=SPELL_EFFECT_APPLY_AURA;control.Mechanic=mechanic;
+    mode(cc);check(partycontrol::IsCrowdControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native main long-control mechanic rejects aura application");
+    control.Mechanic=0;control.EffectMechanic[slot]=mechanic;
+    check(partycontrol::IsCrowdControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native effect long-control mechanic rejects its own effect");
+    int const other=(slot+1)%MAX_EFFECT_INDEX;
+    control.Effect[other]=SPELL_EFFECT_APPLY_AURA;control.EffectApplyAuraName[other]=SPELL_AURA_MOD_DECREASE_SPEED;
+    check(!partycontrol::IsCrowdControlEffect(&control,other)&&admit(control,&target,uint8(1<<other)),"unselected other-slot mechanic cannot turn a slow into control");
+    control.Effect[slot]=SPELL_EFFECT_SCHOOL_DAMAGE;
+    check(!partycontrol::IsCrowdControlEffect(&control,slot)&&admit(control,&target,uint8(1<<slot)),"mechanic metadata on non-aura damage does not manufacture cc");
+   }
+  }
+  mode(cc);
+  for(uint32 aura:{SPELL_AURA_MOD_DECREASE_SPEED,SPELL_AURA_PERIODIC_DAMAGE,SPELL_AURA_MOD_TAUNT,
+   SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE}){
+   SpellEntry allowed;allowed.Effect[0]=SPELL_EFFECT_APPLY_AURA;allowed.EffectApplyAuraName[0]=aura;
+   check(!partycontrol::IsCrowdControlEffect(&allowed,0)&&admit(allowed),"cc alone permits slows, periodic damage, taunt and pure silence");
+  }
+  SpellEntry blizzard=damage;blizzard.area=true;blizzard.Effect[1]=SPELL_EFFECT_APPLY_AURA;
+  blizzard.EffectApplyAuraName[1]=SPELL_AURA_MOD_DECREASE_SPEED;blizzard.EffectMechanic[1]=MECHANIC_SNARE;
+  check(admit(blizzard)&&admit(blizzard,&target,7,false,&bot,&friendUnit),"Blizzard-shaped damage and ordinary slow preserve primary and collateral damage");
+  SpellEntry taunt;taunt.Effect[0]=SPELL_EFFECT_ATTACK_ME;
+  check(admit(damage)&&admit(kick)&&admit(dispel)&&admit(steal)&&admit(taunt),"cc alone preserves damage, pure interrupt, dispel, steal and taunt");
+  check(targetadmission::AllowsAttack(&bot,&target)&&targetadmission::AllowsAttack(&pet,&target),"cc alone preserves native player and pet swings");
+  mode(320);check(admit(damage)&&admit(kick)&&!admit(root)&&!admit(dispel)&&!admit(steal),"320 composes decur64 and cc256 without blocking damage or pure interrupt");
+  mode(288);check(admit(damage)&&admit(dispel)&&!admit(root)&&!admit(kick),"interrupt32 and cc256 retain independent effects");
+  mode(cc);check(targetpolicy::Allows(targetpolicy::IgnoreMode(cc),true)&&targetpolicy::Allows(targetpolicy::IgnoreMode(cc),false),"control flag leaves tank/DPS damage bits unchanged");
+ }
  // Actual selection body examines real aura entries and the real canDispel helper.
  SpellEntry buff,debuff;buff.Id=100;debuff.Id=101;buff.Dispel=debuff.Dispel=DISPEL_MAGIC;
  positiveSpells={{100,true},{101,false}};Aura beneficial{&buff},harmful{&debuff};
@@ -277,6 +368,35 @@ int main(){
   mode(0);check(admit(*s,&target,7,true,&pet),"unconfigured pet utility remains admitted");
  }
  PullStrategy::current=nullptr;bot.tank=false;
+ // Every real opener/assignment shortcut follows utility admission, including
+ // secondary targets resolved independently by the native area-spell engine.
+ {
+  SpellEntry stun,polymorph;stun.Effect[0]=SPELL_EFFECT_APPLY_AURA;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
+  polymorph.Effect[0]=SPELL_EFFECT_APPLY_AURA;polymorph.Mechanic=MECHANIC_POLYMORPH;
+  PullStrategy::current=&pull;pull.target=&target;pull.manual=true;bot.tank=true;
+  for(SpellEntry* s:{&root,&stun,&polymorph}){
+   ai.context.spell.value=s->Id;mode(0);
+   check(targetadmission::IsManualOpening(&bot,&bot,s,&target)&&targetadmission::IsReservedOpening(&bot,&bot,s,&target)&&admit(*s),"hard-control manual opener is genuinely authorized before applying cc flag");
+   mode(256);check(!admit(*s),"manual hard-control opener cannot bypass cc");
+   SpellEntry chain=*s;chain.EffectChainTarget[0]=3;chain.EffectImplicitTargetA[0]=TARGET_UNIT_ENEMY;
+   check(!admit(chain,&target,7,false,&bot,&target),"manual native chain secondary cannot bypass cc");
+  }
+  PullStrategy::current=nullptr;bot.tank=false;
+  PossibleAttackTargetsValue::allowControl=false;
+  mode(0);check(!admit(polymorph),"unassigned long control fixture actually requires control authorization");
+  for(bool* assigned:{&ai::delrissa::assigned,&ai::malacrass::assigned,&ai::wizardofoz::assigned}){
+   *assigned=true;mode(0);check(admit(polymorph),"real assigned-control branch grants otherwise denied long control");
+   mode(256);check(!admit(polymorph)&&!admit(polymorph,&target,7,false,&bot,&friendUnit),"assigned control cannot bypass cc for direct or secondary target");
+   check(!admit(polymorph,&target,7,true,&pet),"assigned pet control cannot bypass cc");*assigned=false;
+  }
+  PossibleAttackTargetsValue::allowControl=true;
+  maulgaropening::reserved=true;mode(0);check(admit(root),"reserved encounter opener genuinely passes before flag");
+  mode(256);check(!admit(root)&&!admit(root,&target,7,false,&bot,&friendUnit),"reserved encounter opener cannot bypass cc");maulgaropening::reserved=false;
+  mode(0);SpellEntry rescue=polymorph;rescue.Id=6789;rescue.Mechanic=0;rescue.EffectApplyAuraName[0]=SPELL_AURA_MOD_FEAR;
+  check(admit(rescue),"engaged enemy rescue fear is admitted without cc");
+  mode(256);check(!admit(rescue),"enemy rescue fear remains a forbidden control effect under cc");
+  check(admit(rescue,&friendUnit),"friendly rescue retains native admission");
+ }
  // A real planning scope permits boss timing, but must never permit ignore.
  ai::spread::timing.push_back({1,1,enemyCast.Id,100});active.remaining=300;
  mode(0);check(!admit(kick),"boss timing closes ordinary final emission");
@@ -322,11 +442,15 @@ int main(){
     ai_source = read('playerbot/PlayerbotAI.cpp')
     assert 'Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;' in ai_source
     assert 'BotTargetGateProvider()' in native_gate and 'effectMask' in native_gate
+    admission = block(read('playerbot/TargetCastAdmission.h'), '    inline bool Allows(')
+    utility_gate = admission.index('if (!AllowsUtility(bot, spell, target, mask)) return false;')
+    for shortcut in ['maulgaropening::Reserved(', 'IsManualOpening(', 'bool const assignedControl =']:
+        assert utility_gate < admission.index(shortcut), 'utility policy must precede ' + shortcut
     source, binary = out / 'ignore_utility_mask_fixture.cpp', out / 'ignore_utility_mask_fixture'
     source.write_text('\n'.join(parts), encoding='utf-8')
     (out / 'source_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     build = subprocess.run(['g++', '-std=c++17', '-O0', '-g', '-Wall', '-Wextra', '-Werror',
-                            '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fno-pie', '-no-pie',
+                            '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-ignored-qualifiers', '-fno-pie', '-no-pie',
                             '-fsanitize=address,undefined', '-I' + str(root), str(source), '-o', str(binary)],
                            capture_output=True, text=True, timeout=60)
     (out / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')

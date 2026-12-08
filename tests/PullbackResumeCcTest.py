@@ -114,7 +114,9 @@ cc_stub = cc_stub.replace('struct Spell { struct Targets',
 cc_stub += r'''
 struct Config { float sightDistance=60,mediumHealth=50,aoeRadius=10,contactDistance=1.5f; } sPlayerbotAIConfig;
 namespace dw { float Get(const char*){return 1;} }
-namespace targetpolicy { bool IgnoresAll(int i){return i==1;} }
+namespace targetpolicy { bool IgnoresAll(int i){return i==1;}
+ // This recovery fixture has no configured control opt-out; IgnoreCc tests use the real policy.
+ bool IgnoresControl(int){return false;} }
 // Native spell-state arbitration is covered by InterruptCoordinationTest.py.
 namespace partycontrol {enum {StopsCast=1};
 bool Pending(Player* bot,Unit* actor,Unit* target,uint32){
@@ -140,7 +142,7 @@ struct PlayerbotAI {
 #define AI_VALUE(type,key) context->GetValue<type>(key)->Get()
 struct PossibleAttackTargetsValue {
  static int PriorityRankOf(Unit* u){return u->rank;} static int IgnoreModeOf(Unit* u){return u->ignore;}
- static bool IsControlEligible(Unit*,Player*); static bool IsCcMarked(Unit* u,Player*){return u->marked;}
+ static bool IsControlEligible(Unit*,Player*,bool=false); static bool IsCcMarked(Unit* u,Player*){return u->marked;}
 };
 struct FindTargetStrategy {
  PlayerbotAI* ai; Player* bot; Unit* result=nullptr;

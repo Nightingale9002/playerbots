@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--admission-source', type=Path)
+    parser.add_argument('--possible-source', type=Path, help='PossibleAttackTargetsValue override for negative controls')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='cc-order-'))
@@ -24,7 +25,9 @@ def main():
     manifest = []
 
     def read(relative):
-        path = args.admission_source if relative == 'playerbot/TargetCastAdmission.h' and args.admission_source else module / relative
+        override = {'playerbot/TargetCastAdmission.h': args.admission_source,
+                    'playerbot/strategy/values/PossibleAttackTargetsValue.cpp': args.possible_source}.get(relative)
+        path = override or module / relative
         return path.read_text(encoding='utf-8-sig')
 
     def block(relative, marker):
@@ -56,6 +59,13 @@ def main():
                             admission.index('        if ((delrissa::Reserved(')]
     manifest.append({'file': 'playerbot/TargetCastAdmission.h', 'marker': 'native long-control gate',
                      'sha256': hashlib.sha256(native_gate.encode()).hexdigest()})
+    utility_pos = admission.index('if (!AllowsUtility(bot, spell, target, mask)) return false;')
+    for shortcut in ['maulgaropening::Reserved(', 'if ((direct || chain) && IsManualOpening(',
+                     '        bool const assignedControl =']:
+        assert utility_pos < admission.index(shortcut), 'utility admission must precede ' + shortcut
+    policy = read('playerbot/TargetRulePolicy.h')
+    manifest.append({'file': 'playerbot/TargetRulePolicy.h', 'marker': 'included policy header',
+                     'sha256': hashlib.sha256(policy.encode()).hexdigest()})
 
     parts = [r'''
 #include <algorithm>
@@ -129,7 +139,7 @@ struct Unit {
     uint32 guid=1;int type=TYPEID_UNIT,rank=4,instance=1,ignore=0,map=1,entry=1;
     bool alive=true,world=true,attackable=true,engaged=true,allowed=true,cc=false,
         breakable=false,skull=false,charmed=false,team=false,hasCharmer=false,scripted=false,
-        stunned=false,feared=false,rooted=false,marked=false,spellImmune=false,creatureTypeAllowed=true;
+        stunned=false,feared=false,rooted=false,marked=false,spellImmune=false,creatureTypeAllowed=true,friendly=false;
     float health=100;uint32 immune=0;Spell* casts[2]={};CombatManager combat;
     std::map<uint32,SpellAuraHolder*> auras;
     bool IsAlive(){return alive;}bool IsInWorld(){return world;}
@@ -141,6 +151,8 @@ struct Unit {
     uint32 GetInstanceId(){return instance;}Unit* GetOwner(){return nullptr;}
     ObjectGuid GetGuidValue(int){return {};}
     bool IsInCombat(){return engaged;}bool IsStunned(){return stunned;}
+    bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return casts[0]||casts[1];}
+    bool IsFriend(Unit* target){return target==this||target->friendly;}
     float GetHealthPercent(){return health;}bool IsCrowdControlled(){return cc;}
     bool HasBreakableByDamageCrowdControlAura(){return breakable;}
     bool HasAura(uint32 id){return auras.count(id)&&auras[id]&&!auras[id]->deleted;}
@@ -228,9 +240,10 @@ std::vector<uint32> StarControlSpells(Player* player){return {player->known.begi
 bool CanControlStarWith(Player*,Unit*,uint32);
 struct PossibleAttackTargetsValue {
     Player* bot;PlayerbotAI* ai;
+    inline static unsigned ignoreReads=0;
     PossibleAttackTargetsValue(Player* bot,PlayerbotAI* ai):bot(bot),ai(ai){}
     static int PriorityRankOf(Unit* target){return target->rank;}
-    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){return targetpolicy::IgnoreMode(target->ignore);}
+    static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){++ignoreReads;return targetpolicy::IgnoreMode(target->ignore);}
     static bool AllowsTargetWithoutControl(Unit* target,Player*,bool=false){return target->allowed;}
     static bool IsSkullMarked(Unit* target,Player*){return target->skull;}
     static bool HasIgnoreCCRti(Unit* target,Player*){return target->skull;}
@@ -247,9 +260,10 @@ struct PossibleAttackTargetsValue {
     void RemoveNonThreating(std::list<ObjectGuid>&,bool);
     static bool ProtectStar(Unit*,Player*);
     static bool IsImmuneToDamage(Unit*,Player*);
-    static bool IsControlEligible(Unit*,Player*);
+    static bool IsControlEligible(Unit*,Player*,bool=false);
     static bool CanStartCrowdControl(Unit*,Player*,Unit* =nullptr);
     static bool ShouldProtectCrowdControl(Unit*,Player*);
+    static bool ShouldKeepCrowdControlDistance(Unit*,Player*);
     static bool ProtectBreakableCC(Unit*,Player*);
     static bool AllowsTarget(Unit*,Player*,bool=false);
     static bool AllowsDamageTarget(Unit*,Player*,bool=false);
@@ -271,6 +285,7 @@ struct PossibleAttackTargetsValue {
                    '    Unit* ControlKillTarget(',
                    'bool PossibleAttackTargetsValue::CanStartCrowdControl(',
                    'bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(',
+                   'bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(',
                    'bool PossibleAttackTargetsValue::ProtectStar(',
                    'bool PossibleAttackTargetsValue::ProtectBreakableCC(',
                    'bool PossibleAttackTargetsValue::AllowsTarget(',
@@ -283,7 +298,9 @@ struct PossibleAttackTargetsValue {
         parts.append(block(possible, marker))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AssignedControl('))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool IsEmergencyFear('))
+    parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsUtility('))
     parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
+                 + 'if (!AllowsUtility(bot,spell,target,EFFECT_MASK_ALL)) return false;\n'
                  + native_gate + '\nreturn true;\n}')
     exemption_start = admission.index('        if (star || assignedControl ||')
     exemption_end = admission.index('return true;', exemption_start) + len('return true;')
@@ -317,6 +334,51 @@ int main(){
         a.marked=false;
         check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(rank==3||rank==4),"removing star restores unmarked rank eligibility");
     }
+    // A separate control opt-out never changes rank or star and outranks both
+    // sources of authorization. In particular prio3/4 remain usable without it.
+    nearby={&kill,&a};
+    for(int rank=0;rank<=5;++rank)for(bool marked:{false,true})for(unsigned mask:{256U,288U,320U,384U,511U}){
+        a.rank=rank;a.marked=marked;a.ignore=int(mask);
+        PossibleAttackTargetsValue::ignoreReads=0;
+        check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot),"cc opt-out beats every rank and explicit star");
+        check(PossibleAttackTargetsValue::ignoreReads==1,"eligible control selection resolves ignore once");
+        check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
+            &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"selection and final utility gate both reject configured control");
+        check(a.rank==rank&&a.marked==marked&&a.ignore==int(mask),"cc queries never rewrite priority, mark or another ignore bit");
+    }
+    a.marked=false;
+    for(int rank:{3,4})for(unsigned mask:{0U,64U,128U,192U}){
+        a.rank=rank;a.ignore=int(mask);
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
+            &&NativeLongControlGate(&bot,&bot,&sheep,&a),"prio3/4 without cc retain original automatic control including decur64");
+    }
+    a.ignore=0;a.rank=4;kill.skull=true;kill.ignore=320;
+    check(kill.rank==5&&ControlKillTarget(&bot,nullptr)==&kill
+        &&PossibleAttackTargetsValue::AllowsDamageTarget(&kill,&bot),"skull priority five remains the live damage target under independent cc and decur flags");
+    kill.skull=false;kill.ignore=0;
+    // Forbidding a new application never cancels an already applied aura or
+    // changes its established damage protection or spacing contract.
+    a.marked=true;a.cc=a.breakable=true;a.auras={{1,&sheepAura}};
+    for(unsigned mask:{0U,256U,320U}){
+        a.ignore=int(mask);
+        check(partycontrol::HasLongControl(&a)&&PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot)
+            &&PossibleAttackTargetsValue::ProtectBreakableCC(&a,&bot)
+            &&!PossibleAttackTargetsValue::AllowsDamageTarget(&a,&bot)
+            &&PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&a,&bot),"existing sheep stays protected and separated after forbidding new controls");
+        check(a.auras==std::map<uint32,SpellAuraHolder*>{{1,&sheepAura}}&&a.cc&&a.breakable,"cc policy does not remove an existing native aura");
+    }
+    SpellEntry root;root.Effect[0]=SPELL_EFFECT_APPLY_AURA;root.EffectApplyAuraName[0]=SPELL_AURA_MOD_ROOT;
+    SpellAuraHolder rootAura{&root};a.breakable=false;
+    for(bool rooted:{false,true})for(unsigned mask:{0U,256U,320U}){
+        a.stunned=!rooted;a.rooted=rooted;a.auras={{1,rooted?&rootAura:&stunAura}};a.ignore=int(mask);
+        check(PossibleAttackTargetsValue::ProtectStar(&a,&bot)&&PossibleAttackTargetsValue::IsCcTarget(&a,&bot)
+            &&!PossibleAttackTargetsValue::AllowsDamageTarget(&a,&bot),"already rooted or stunned star retains its established protection under cc");
+        check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&a,&bot),"ordinary root or stun does not gain long-control spacing from cc bit");
+        if(mask&256)check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&!NativeLongControlGate(&bot,&bot,rooted?&root:&stun,&a),"preserving an existing star does not authorize a fresh root or stun");
+    }
+    a.ignore=0;a.marked=false;a.cc=a.stunned=a.rooted=false;a.auras.clear();nearby.clear();
     a.marked=true;a.rank=0;nearby={&kill,&a};bot.known={sheep.Id};spellBook[sheep.Id]=&sheep;
     check(ControlKillTarget(&bot,nullptr)==&kill,"rank-zero star leaves rank-five enemy as kill target");
     check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"rank-zero star enters real CanStart control gate");

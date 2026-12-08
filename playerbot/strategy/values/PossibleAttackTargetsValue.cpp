@@ -1357,14 +1357,15 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
     return group->GetTargetIcon(0) == target->GetObjectGuid();
 }
 
-bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot)
+bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bool existingControl)
 {
-    return target && bot && target->IsAlive() && target->IsInWorld()
-        && target->IsInMap(bot) && bot->CanAttack(target)
-        && !target->GetCombatManager().IsInEvadeMode()
+    if (!target || !bot || !target->IsAlive() || !target->IsInWorld()
+        || !target->IsInMap(bot) || !bot->CanAttack(target)
+        || target->GetCombatManager().IsInEvadeMode()) return false;
+    auto const ignore = IgnoreModeOf(target);
+    return !targetpolicy::IgnoresAll(ignore) && (existingControl || !targetpolicy::IgnoresControl(ignore))
         && (IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
-            || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()))
-        && !targetpolicy::IgnoresAll(IgnoreModeOf(target));
+            || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()));
 }
 
 namespace
@@ -1542,7 +1543,7 @@ namespace
 
 bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
 {
-    if (!IsControlEligible(target, bot) || !IsCcMarked(target, bot)) return false;
+    if (!IsControlEligible(target, bot, true) || !IsCcMarked(target, bot)) return false;
     if (!ShouldProtectCrowdControl(target, bot)) return false;
     // The mark authorizes an attempt; only a real cast/control protects it.
     return StarControlled(target) || bool(partycontrol::ObserveLongControl(bot, target));
@@ -1849,7 +1850,7 @@ bool PossibleAttackTargetsValue::HasUnBreakableCC(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::IsCcTarget(Unit* attacker, Player* player)
 {
-    if (!IsControlEligible(attacker, player)) return false;
+    if (!IsControlEligible(attacker, player, true)) return false;
     if (!ShouldProtectCrowdControl(attacker, player)) return false;
     if (IsCcMarked(attacker, player)) return ProtectStar(attacker, player);
     PlayerbotAI* ai = player->GetPlayerbotAI();

@@ -147,6 +147,8 @@ namespace ai { namespace targetadmission {
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (mask & (1 << i))
             {
+                if (targetpolicy::IgnoresControl(ignore)
+                    && partycontrol::IsCrowdControlEffect(spell, SpellEffectIndex(i))) return false;
                 if (targetpolicy::IgnoresDecur(ignore)
                     && (spell->Effect[i] == SPELL_EFFECT_DISPEL
                         || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) return false;
@@ -208,6 +210,7 @@ namespace ai { namespace targetadmission {
         if (!bot->IsFriend(target) && pullback::HoldDps(bot, caster)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
+        if (!AllowsUtility(bot, spell, target, mask)) return false;
         if(target->IsPlayer() && maulgaropening::Salvation(spell)
             && encountergroup::PlannedTank(bot,static_cast<Player*>(target)))return false;
         if(!maulgaropening::AllowsSpell(bot,caster,spell,target))return false;
@@ -253,8 +256,6 @@ namespace ai { namespace targetadmission {
                 && encountergroup::Owner(bot, target) != bot) return false;
         }
         if (direct && !AllowsAoePrimary(bot, spell, target)) return false;
-        // Also covers native secondary targets, pet casts and planning probes.
-        if (!AllowsUtility(bot, spell, target, mask)) return false;
         // A manual command authorizes its original opener and native chain
         // targets. Keep automatic rotations behind their ordinary safety gates.
         bool chain = false;

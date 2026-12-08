@@ -76,6 +76,24 @@ namespace ai { namespace partycontrol {
         return false;
     }
 
+    // Per-effect admission keeps damage/slow effects separate from hard control.
+    inline bool IsCrowdControlEffect(SpellEntry const* spell, SpellEffectIndex effect)
+    {
+        if (!spell || !IsAuraApplyEffect(spell, effect)) return false;
+        switch (spell->EffectApplyAuraName[effect])
+        {
+            case SPELL_AURA_MOD_CONFUSE: case SPELL_AURA_MOD_FEAR:
+            case SPELL_AURA_MOD_STUN: case SPELL_AURA_MOD_ROOT:
+            case SPELL_AURA_MOD_CHARM: case SPELL_AURA_MOD_POSSESS: return true;
+            default: break;
+        }
+        uint32 const mechanics = GetSpellMechanicMask(spell, uint8(1u << effect));
+        for (uint32 mechanic : {MECHANIC_POLYMORPH, MECHANIC_SAPPED, MECHANIC_SLEEP,
+            MECHANIC_FREEZE, MECHANIC_BANISH, MECHANIC_SHACKLE})
+            if (mechanics & (1u << (mechanic - 1))) return true;
+        return false;
+    }
+
     inline bool HasLongControl(Unit* target)
     {
         if (!target) return false;

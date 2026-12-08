@@ -217,7 +217,7 @@ struct PossibleAttackTargetsValue {
     static bool ShouldKeepCrowdControlDistance(Unit*,Player*);
     static bool HasIgnoreCCRti(Unit*,Player*) { return false; }
     static bool HasBreakableCC(Unit*,Player*);
-    static bool IsControlEligible(Unit*,Player*) { return true; }
+    static bool IsControlEligible(Unit*,Player*,bool=false) { return true; }
     static bool IsCcMarked(Unit*,Player*) { return true; }
 };
 namespace malacrass { bool IsActor(Unit*) { return false; } bool Reserved(Player*,Unit*) { return false; } }

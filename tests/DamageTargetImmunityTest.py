@@ -91,6 +91,7 @@ struct Unit {
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}
  bool IsInMap(Unit* other){return map==other->map;}
  int GetTypeId(){return type;}uint32 GetEntry(){return entry;}ObjectGuid GetObjectGuid(){return guid;}
+ uint32 GetMapId(){return uint32(map);}
  CombatManager& GetCombatManager(){return combat;}bool HasCharmer(){return hasCharmer;}
  float GetHealth(){return health;}
 };
@@ -114,14 +115,20 @@ struct ThreatManager {float threat=20;float getThreat(Player*){return threat;}};
 struct PlayerbotAI {Player* bot;ObjectGuid mark=0;std::vector<Unit*> attackers;
  Player* GetBot(){return bot;}static bool IsTank(Player* p){return p->tank;}
  bool HasStrategy(char const*,BotState){return false;}
+ bool IsMelee(Player* player){return player->melee;}
  Unit* GetUnit(ObjectGuid guid){for(Unit* u:attackers)if(u->guid==guid)return u;return nullptr;}
 };
 struct Facade {bool IsCharmed(Unit* u){return u->charmed;}}sServerFacade;
 struct Config {bool skipCritters=true;}sPlayerbotAIConfig;
 struct PullStrategy {static PullStrategy* Get(PlayerbotAI*){return nullptr;}
  bool IsManualPullTarget(Unit*){return false;}};
-namespace targetpolicy {bool IgnoresAll(int ignore){return ignore!=0;}}
+namespace targetpolicy {bool IgnoresAll(int ignore){return ignore!=0;}
+ // This immunity fixture has no configured control opt-out; IgnoreCc tests use the real policy.
+ bool IgnoresControl(int){return false;}}
 namespace kaelthas {bool MayFocusPhoenix(Player*,Unit*){return true;}}
+// No Nightbane assignment or Maulgar role restriction is present in this immunity fixture.
+namespace nightbane {bool Handles(Player*,Unit*){return false;}}
+namespace maulgartarget {bool Allows(uint32,uint32,bool,bool){return true;}}
 namespace akilzon {bool GauntletDamageHeld(Player*,Unit*){return false;}
  int GauntletDamagePriority(Player*,Unit*){return -1;}
  // This damage-immunity fixture has no encounter wave/stage order.
@@ -130,9 +137,9 @@ namespace janalai {bool IsHatcher(Unit*){return false;}bool ActiveInstance(Playe
 namespace wizardofoz {bool ReservedLion(Player*,Unit*){return false;}}
 int PriorityTargetRank(Unit* u){return u->rank;}
 struct PossibleAttackTargetsValue {
- static bool AllowsTarget(Unit* u,Player*){return u&&u->allowed;}
- static bool AllowsDamageTarget(Unit*,Player*);static bool IsImmuneToDamage(Unit*,Player*);
- static bool IsPossibleTarget(Unit*,Player*,float,bool);static bool IsControlEligible(Unit*,Player*);
+ static bool AllowsTarget(Unit* u,Player*,bool=false){return u&&u->allowed;}
+ static bool AllowsDamageTarget(Unit*,Player*,bool=false);static bool IsImmuneToDamage(Unit*,Player*);
+ static bool IsPossibleTarget(Unit*,Player*,float,bool,bool=false);static bool IsControlEligible(Unit*,Player*,bool=false);
  static int ThreatTier(Unit*,Player*);
  static int CompareFocusPriority(Unit*,Unit*,Player*);
  static int PriorityRankOf(Unit* u){return u->rank;}static int IgnoreModeOf(Unit*){return 0;}

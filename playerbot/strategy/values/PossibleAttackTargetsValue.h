@@ -52,7 +52,8 @@ namespace ai
         //   标记是对象上的事实（group->GetTargetIcon），谁设的都算。
         static bool IsCcMarked(Unit* target, Player* bot);
         // Sustained control excludes priority 5 and native unattackable targets.
-        static bool IsControlEligible(Unit* target, Player* bot);
+        // Existing cast/aura protection survives an ignore-cc planning change.
+        static bool IsControlEligible(Unit* target, Player* bot, bool existingControl = false);
         static bool ProtectStar(Unit* target, Player* bot);
         static bool MaintainStar(PlayerbotAI* ai, bool allowMovement = true);
         // [aggro 2026-10-17 站长口径] **威胁分级**（数字越大越优先），DPS 与坦克共用同一套：

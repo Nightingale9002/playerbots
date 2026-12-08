@@ -1,6 +1,10 @@
 # PlayerBots 角色库 SQL 索引
 
-夜之魇骷髅进攻驱散：[20261206_nightbane_skeleton_decur.sql](20261206_nightbane_skeleton_decur.sql)。目标角色库，需已有 `ai_playerbot_priority_target.ignore_mode`；仅为缺失的 17261 新增 `prio0 / ignore64`，重复执行保留所有已有值。64 只禁止进攻驱散与偷取，友方驱散照常。
+夜之魇骷髅进攻驱散：[20261206_nightbane_skeleton_decur.sql](20261206_nightbane_skeleton_decur.sql)。目标角色库，需已有 `ai_playerbot_priority_target.ignore_mode`；仅为缺失的 17261 新增 `prio0 / ignore64`，重复执行保留所有已有值。64 只禁止进攻驱散与偷取，友方驱散照常。2026-12-08站长追加的最终规则见下面两份新补丁，旧补丁不负责覆盖现有优先级。
+
+独立控制忽略位：[20261208_ignore_cc.sql](20261208_ignore_cc.sql)。需已有目标规则表及 `ignore_mode`；将TINYINT扩为SMALLINT UNSIGNED，原有所有行和值保留，复跑不再改列。配套代码新增 `256/cc`，文字命令只切换该位，不改变优先级或其他位；禁止新施加长控、定身和昏迷，减速、普通伤害、纯打断及友方施法继续原规则，不清除或忽略已有真实控制。应用256前须配套支持0..511的新二进制，旧程序只支持0..255，不能把数据库配置完成当成运行已生效。
+
+夜之魇骷髅优先击杀及禁止控场：[20261208_nightbane_skeleton_priority.sql](20261208_nightbane_skeleton_priority.sql)。先应用上项结构迁移；站长明确授权只将17261设为 `prio5` 并合入 `cc256`，保留已有64等位、source/reason及其他字段、其他所有目标。缺行默认5/320；已有64时结果为5/320。复跑零变更；普通自动长控只接收prio3/4或显式控制标记，cc位另在选择和公共施法准入拒绝新控制，不依赖优先级。
 
 本服自定义 bot SQL 统一放在本目录；核心的 NPC、法术、物品、世界/角色机制 SQL 留在主仓库 `dev/`。按代码归属分类，不按文件名是否包含 boss/bot 分类。新 bot SQL 不再进入核心 dev 编号队列，也不沿用核心的最大编号 marker。现有编号只保留历史身份。
 
