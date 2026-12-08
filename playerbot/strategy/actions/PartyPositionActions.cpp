@@ -184,7 +184,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
             trace("controlled");
             return false;
         }
-        if (movementOnly)
+        bool const mountedRide = akilzon::GauntletWantsMount(bot);
+        if (movementOnly && !mountedRide)
         {
             // Reuse manual pullback: an admitted short path, native facing
             // while carrying melee enemies, and no consumption of the cast tick.
@@ -198,12 +199,12 @@ bool MoveToPartySlotAction::Execute(Event& event)
             pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, false);
             return false;
         }
-        if (akilzon::GauntletRangedPosition(bot))
+        if (mountedRide || akilzon::GauntletRangedPosition(bot))
         {
             auto const enemies = akilzon::GauntletEnemies(bot);
             bool const pursued = std::any_of(enemies.begin(), enemies.end(),
                 [&](Unit* enemy) { return enemy->GetVictim() == bot; });
-            if (!pursued)
+            if (mountedRide || !pursued)
             {
                 std::vector<pullback::Point> checked;
                 if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return false;

@@ -26,7 +26,10 @@ bool CheckMountStateAction::Execute(Event& event)
     }
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
-    // Fight the opening pairs here, then continue uphill on foot.
+    // The encounter owns its mount lifecycle; nearby enemies do not
+    // dismount the raid halfway through the ride to the side camp.
+    if (akilzon::GauntletWantsMount(bot))
+        return !bot->IsMounted() && !bot->IsInCombat() ? Mount(requester, true) : false;
     if (akilzon::GauntletActive(bot)) return bot->IsMounted() ? UnMount() : false;
     bool hasEnemy = AI_VALUE(bool, "has enemy player targets") || ai->GetUnit(AI_VALUE(ObjectGuid, "dps target"));
 
@@ -280,7 +283,8 @@ bool CheckMountStateAction::isUseful()
         return false;
 #endif
 
-    if (!bot->GetPlayerbotAI()->HasStrategy("mount", BotState::BOT_STATE_NON_COMBAT) && !bot->IsMounted())
+    if (!bot->GetPlayerbotAI()->HasStrategy("mount", BotState::BOT_STATE_NON_COMBAT) && !bot->IsMounted()
+        && !akilzon::GauntletWantsMount(bot))
         return false;
 
     if (!bot->IsMounted() && bot->IsInWater())

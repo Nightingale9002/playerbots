@@ -52,17 +52,21 @@ def main():
         for name in ['GauntletEagle', 'GauntletWarrior', 'GauntletWalkers',
                      'GauntletProtectors', 'GauntletTempest'])
     functions = extract(tactics, 'struct GauntletProgress') + ';\n'
+    functions += extract(tactics, 'enum class GauntletRide') + ';\n'
     implementation = sources['playerbot/encounters/akilzon/akilzon.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
     functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'
     functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&);\n'
+    functions += 'uint32 GauntletStage(Player*);\n'
     functions += '\n\n'.join(extract(implementation, marker) for marker in [
         'bool GauntletActive(', 'bool GauntletFinished(', 'Player* GauntletHumanLeader(',
         'Player* GauntletTank(',
         'std::set<Unit*> GauntletEnemies(Player* bot)',
         'Player* GauntletPullTank(', 'bool GauntletSpawnDead(',
         'GauntletProgress& GauntletMemory(', 'Player* GauntletFollowLeader(',
+        'GauntletRide GauntletRideOf(', 'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
+        'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
         'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
         'int GauntletDamagePriority(', 'int GauntletDamageOrder(',
         'bool GauntletDamageHeld(',

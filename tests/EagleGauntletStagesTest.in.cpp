@@ -244,7 +244,8 @@ struct Player : Unit
 {
     Player() { player = true; motion.spline = &spline; }
     bool IsGameMaster() const { return gm; }
-    bool gm = false;
+    bool gm = false, mounted = false;
+    bool IsMounted() const { return mounted; }
     bool tank = false, teleport = false, casting = false, botControlled = true;
     uint32 classId = 1, instanceId = 0, role = 1;
     Group* group = nullptr;
@@ -371,6 +372,7 @@ namespace akilzon
     DynamicObject* testGround = nullptr;
     inline DynamicObject* GauntletConsecration(Player*, Player* = nullptr) { return testGround; }
     inline bool GauntletTankAdvance(Player*);
+    bool GauntletWantsMount(Player*);
     inline bool GauntletRangedPosition(Player*);
     inline bool GauntletPermitsPull(Player*, Unit*);
     inline bool GauntletPermitsApproach(Player*, Unit*);
@@ -604,6 +606,11 @@ struct World
             sObjectMgr.data[walkers[i].guid] = {568, float(10 * (i+1)), 0, 0};
             sObjectMgr.data[protectors[i].guid] = {568, float(10 * (i+1)), 0, 0};
         }
+        // These cases start after the mounted arrival. RideLifecycle below
+        // resets this shared state and tests the actual event-to-camp transition.
+        auto& progress = akilzon::GauntletMemory(&collector);
+        progress.rideStarted = true;
+        for (Player* member : members) progress.rideArrived.insert(member->guid);
         Setup(tempest, akilzon::GauntletTempest, NPC_TEMPEST);
         sObjectMgr.data[tempest.guid] = {568, 50, 0, 0};
     }
@@ -633,6 +640,63 @@ struct World
 };
 
 
+static void RideLifecycle()
+{
+    using namespace akilzon;
+    World w; auto& p=GauntletMemory(&w.collector); p={};
+    std::array<Player*,4> members{{&w.collector,&w.puller,&w.healer,&w.ranged}};
+    for(Player* m:members){m->x=225;m->y=1400;m->z=42;}
+    w.map.instance.phase=NOT_STARTED;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::None,"no ride before native event trigger");
+    w.map.instance.phase=IN_PROGRESS;GauntletBeginFrame(&w.collector);
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"native event requests mounting");
+    Expect(w.Slot(&w.collector,225,1400,42),"carrier waits at trigger point before all mounted");
+    w.collector.mounted=w.puller.mounted=w.ranged.mounted=true;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"one unmounted healer prevents dispatch");
+    w.healer.mounted=true;w.healer.y=1420;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"mounted laggard must gather before dispatch");
+    w.healer.y=1400;w.healer.teleport=true;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"teleporting member is not ready");
+    w.healer.teleport=false;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"all mounted and gathered dispatch ride");
+    GauntletBeginFrame(&w.collector);w.map.creatureReads=0;
+    for(unsigned i=0;i<2000;++i) GauntletWantsMount(&w.collector);
+    Expect(w.map.creatureReads<=5,"2000 same-frame ride admissions reuse opening spawn snapshot");
+    Expect(w.Slot(&w.collector,219,1382,44.62169f),"ride uses checked side corner instead of pull goal");
+    Expect(!GauntletPermitsPull(&w.collector,&w.walkers[0]),"mounted carrier never requests an opening attack");
+    Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
+    Expect(GauntletPermitsApproach(&w.healer,&w.walkers[1]),"mounted followers may cross scheduled first two packs");
+    Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"mounted followers cannot cross idle third pack");
+    w.healer.y=1420;
+    Expect(w.Slot(&w.collector,225,1400,42),"carrier waits when rider drops behind");
+    w.healer.y=1400;w.collector.combat=true;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"entering combat does not cancel mounted route");
+    partypos::Slot rideSlot;
+    Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
+    unsigned const oldFacing=pullback::facingCalls;
+    Expect(ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot)
+        && w.collector.motion.pathMoves==1 && pullback::facingCalls==oldFacing
+        && w.collector.motion.forcedMode==FORCED_MOVEMENT_RUN,"mounted carrier uses checked forward path, not backpedal");
+    w.collector.movespline->finalized=true;pullback::navFlags=PATHFIND_NOPATH;
+    Expect(!ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot)
+        && w.collector.motion.pathMoves==1,"mounted ride cannot bypass failed navigation");
+    pullback::navFlags=PATHFIND_NORMAL;
+    w.collector.mounted=false;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"forced dismount does not reset dispatch latch");
+    w.collector.x=CampX+1.01f;w.collector.y=CampY;w.collector.z=CampZ;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"outside public tolerance is still travelling");
+    w.collector.x=CampX;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"actual camp arrival ends carrier ride");
+    Expect(GauntletCampOpening(&w.collector),"camp arrival requires first Consecration");
+    Expect(!GauntletCampOpening(&w.puller),"bear never owns paladin camp opener");
+    Expect(!GauntletWantsMount(&w.collector),"camp arrival cannot remount");
+    GauntletCampConsecrated(&w.collector);
+    Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
+    w.collector.x+=5;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"rescue excursion cannot restart mounting");
+    w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rideStarted&&p.rideArrived.empty(),"evade clears ride generation");
+}
 static void CampAndDuties()
 {
     using namespace akilzon;
@@ -653,7 +717,7 @@ static void CampAndDuties()
     for(Player* member:{&w.puller,&w.healer,&w.ranged})
     {member->x=225;member->y=1380;member->z=45.38220f;}
     GauntletMemory(&w.collector).wallPassed.clear();
-    Expect(w.Slot(&w.collector,219,1382,44.62169f),"second-pack approach returns through checked wall corner");
+    Expect(w.Slot(&w.collector,CampX,CampY,CampZ),"arrived tank cannot return to old second-pack approach");
     w.collector.x=219;w.collector.y=1382;w.collector.z=44.62169f;
     Expect(w.Slot(&w.collector,CampX,CampY,CampZ),"wall arrival releases camp leg");
     w.collector.x=CampX;w.collector.y=CampY;w.collector.z=CampZ;
@@ -664,8 +728,8 @@ static void CampAndDuties()
     Expect(GauntletAssignedTank(&w.collector,&w.walkers[0])==&w.puller,"bear receives currently focused walker");
     w.collector.x=225;w.collector.y=1390;w.collector.z=43;
     Expect(GauntletDamageHeld(&w.ranged,&w.walkers[0]),"damage does not stop on the opening travel leg");
-    Expect(w.Slot(&w.puller,225,1392,43),"bear follows moving paladin");
-    partypos::Slot follow;Expect(GauntletSlot(&w.healer,follow)&&follow.y==1392,"healer follows live carrier");
+    Expect(w.Slot(&w.puller,CampX,CampY,CampZ),"arrived bear keeps camp while paladin rescues");
+    partypos::Slot follow;Expect(GauntletSlot(&w.healer,follow)&&follow.y==1392,"pre-camp healer still follows live carrier");
     w.collector.x=CampX;w.collector.y=CampY;w.collector.z=CampZ;
     w.FirstTwoDead();w.protectors[1].alive=true;GauntletBeginFrame(&w.collector);
     Expect(GauntletStage(&w.collector)==1,"living protector blocks release");w.protectors[1].alive=false;
@@ -867,7 +931,7 @@ static void RealRouteSafety()
 }
 int main()
 {
-    CampAndDuties(); PatrolWindow(); RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
+    RideLifecycle(); CampAndDuties(); PatrolWindow(); RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

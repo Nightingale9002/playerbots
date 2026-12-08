@@ -17901,24 +17901,25 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot)) return false;
+        if (nightbane::CollectorRecoveryBoss(s.bot) || akilzon::GauntletWantsMount(s.bot)) return false;
         if (s.casting) return false;
+        bool const campOpening = akilzon::GauntletCampOpening(s.bot);
         bool const collecting = janalai::CollectingHatchlings(s.bot);
         if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
         bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
         float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
         auto const hatchlings = collecting ? janalai::Hatchlings(s.bot) : std::vector<Creature*>{};
-        bool const consWorth = collecting
+        bool const consWorth = campOpening || (collecting
             ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
                 { return s.bot->IsWithinDistInMap(add, consRadius); })
-            : PalConsecrationWorth(ai, s.bot, s.target, consRadius);
+            : PalConsecrationWorth(ai, s.bot, s.target, consRadius));
         // Both hatcher waves use the same add-tanking rotation. Native
         // spell admission decides whether the actual mana cost is payable.
-        if (consWorth && (collecting || !lowMana))
+        if (consWorth && (campOpening || collecting || !lowMana))
         {
             uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
             if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
-                return true;
+            { akilzon::GauntletCampConsecrated(s.bot); return true; }
         }
         if (consWorth && (collecting || (lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))))
         {
@@ -17927,7 +17928,7 @@ namespace ai
             uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
                 uint32(consRank < 1.0 ? 1 : int(consRank)), false);
             if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
-                return true;
+            { akilzon::GauntletCampConsecrated(s.bot); return true; }
         }
         return false;
     }
@@ -26643,6 +26644,51 @@ namespace ai
         return motion.OwnsBotMovement(MovementOwner::TrackedCone);
     }
 
+    // Mounting and travel share the encounter's existing slot executor.
+    // Native mount casts, spell admission and urgent movement keep their gates.
+    static bool TickGauntletRide(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        auto const ride = akilzon::GauntletRideOf(bot);
+        if (ride == akilzon::GauntletRide::None) return false;
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
+        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
+            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot)) return false;
+        if (ride == akilzon::GauntletRide::Arrived)
+        {
+            if (bot->IsMounted()) ai->Unmount();
+            if (!akilzon::GauntletCampOpening(bot)) return false;
+            Snapshot opening;
+            BuildSnapshot(ai, m, opening);
+            // This is the same first-threat executor as the ordinary tank FSM.
+            // A failed native request does not acknowledge the opening.
+            if (PalConsecrate(ai, m, opening)) return true;
+            return false;
+        }
+        if (!bot->IsMounted() && !bot->IsInCombat())
+        {
+            if (!bot->IsNonMeleeSpellCasted(false, false, true))
+                (void)ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
+            return true;
+        }
+        if (!bot->IsNonMeleeSpellCasted(false, false, true) && !m->positionSlotAttempted)
+        {
+            m->positionSlotAttempted = true;
+            MoveToPartySlotAction move(ai);
+            Event event;
+            // Execute even at the waiting point so an old travel spline is held.
+            auto const receipt = move.ExecuteForFsm(event, true);
+            m->positionSlotOwned = receipt != PartySlotMoveResult::NotOwned;
+            m->positionSlotConsumed = receipt == PartySlotMoveResult::HoldRotation;
+        }
+        // A forced native dismount cannot remount in combat. The existing
+        // instant tank executor may rescue while finishing the same route.
+        if (!bot->IsMounted() && PlayerbotAI::IsTank(bot))
+            (void)TickTankMovingInstants(ai, m, bot);
+        return true;
+    }
+
     // All party slot movement is issued here, at most once in an update. The
     // phase preserves urgent escape before sleeps and rescue before formation.
     static ai::encounterposition::Result TickPosition(PlayerbotAI* ai, BotMem* m,
@@ -26659,6 +26705,12 @@ namespace ai
             return result;
         }
         if (playerPull) return result;
+        if ((phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic)
+            && TickGauntletRide(ai, m, bot))
+        {
+            result.ownsPosition = result.movementHandled = result.consumesTick = true;
+            return result;
+        }
         if (!bot->IsInCombat() && (phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic))
         {
             bool moving=false;
