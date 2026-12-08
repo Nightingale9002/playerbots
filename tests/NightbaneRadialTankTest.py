@@ -192,7 +192,6 @@ auto inside=[&](GroundLayout const& p){
  for(unsigned side=0;side<2;++side)if(p.seatValid[side]){
   auto point=p.seats[side];float radius=std::hypot(point.x-TerraceX,point.y-TerraceY);
   assert(radius>=InnerRadius-.002f&&radius<=OuterRadius+.002f);
-  assert(error(point,boss.pos)>Geometry::SeatDeadZone);
  }
  assert(p.seatValid[p.side]);radial(p);
 };
@@ -202,13 +201,23 @@ setRadius(48);assert(GroundPlan(&tank,f,recovered));inside(recovered);
 assert(std::fabs(error(recovered.seats[0],{TerraceX,TerraceY,91})-OuterRadius)<.002f);
 setRadius(22);assert(GroundPlan(&tank,f,recovered));inside(recovered);
 assert(std::fabs(error(recovered.seats[1],{TerraceX,TerraceY,91})-InnerRadius)<.002f);
-// Too little space on one side cannot invalidate the legal opposite point.
+// A wall-bounded short point remains on the same side, even below the arrival
+// tolerance. The tolerance never sets a minimum boss-to-seat distance.
 setRadius(49.5f);assert(GroundPlan(&tank,f,recovered));inside(recovered);
-assert(!recovered.seatValid[0]&&recovered.seatValid[1]&&recovered.side==1);
-currentFight=&f;nav=NavigationPoints(&tank);assert(nav.size()==1&&error(nav[0],recovered.seats[1])<.001f);
+assert(recovered.seatValid[0]&&recovered.seatValid[1]&&recovered.side==0);
+assert(std::fabs(error(recovered.seats[0],boss.pos)-.5f)<.002f);
+currentFight=&f;nav=NavigationPoints(&tank);assert(nav.size()==2&&error(nav[0],recovered.seats[0])<.001f);
 currentFight=nullptr;
 setRadius(21);assert(GroundPlan(&tank,f,recovered));inside(recovered);
-assert(recovered.seatValid[0]&&!recovered.seatValid[1]&&recovered.side==0);
+assert(recovered.seatValid[0]&&recovered.seatValid[1]&&recovered.side==0);
+assert(std::fabs(error(recovered.seats[1],boss.pos)-1.0f)<.002f);
+// Keep an already selected inner point as the boss approaches the inner bound.
+hazard::zones={{30129,recovered.seats[0].x,recovered.seats[0].y,.25f}};
+safeFloor=[&](float x,float y){return std::hypot(x-recovered.seats[0].x,y-recovered.seats[0].y)>.25f;};
+assert(GroundPlan(&tank,f,stable)&&stable.side==1);
+hazard::zones.clear();safeFloor=[](float,float){return true;};
+boss.pos.x-=.5f;assert(GroundPlan(&tank,f,recovered));inside(recovered);
+assert(recovered.seatValid[1]&&recovered.side==1&&std::fabs(error(recovered.seats[1],boss.pos)-.5f)<.002f);
 // Reuse the core hit-position provider to stay inside an actual wall which is
 // closer than the conservative radial boundary, retaining the same head axis.
 map.outerWall=45;setRadius(42);assert(GroundPlan(&tank,f,recovered));inside(recovered);
@@ -280,6 +289,7 @@ for name,body in {
  'negative_virtual_centre':code.replace('anchorRadius+(side?', '38.0f+(side?'),
  'negative_no_wall_bounds':code.replace('std::clamp(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius),\n                    InnerRadius,OuterRadius)', '(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius))'),
  'negative_no_collision_clip':code.replace('map->GetHitPosition(out.anchorX', 'if (false) map->GetHitPosition(out.anchorX'),
+ 'negative_short_seat_rejected':code.replace('point.z=center.z;\n', 'point.z=center.z;\n                if (std::hypot(point.x-out.anchorX,point.y-out.anchorY)<=Geometry::SeatDeadZone) continue;\n'),
  'negative_wrong_floor':code.replace(' || std::fabs(point.z-center.z)>1.5f', ''),
  'negative_both_points_required':code.replace('if (!valid[0] && !valid[1])', 'if (!valid[0] || !valid[1])'),
  'negative_one_yard_threshold':code.replace('(f.boss->GetPositionX()!=layout.anchorX\n                || f.boss->GetPositionY()!=layout.anchorY)', 'std::hypot(f.boss->GetPositionX()-layout.anchorX,f.boss->GetPositionY()-layout.anchorY)>1.0f'),

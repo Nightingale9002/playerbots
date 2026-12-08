@@ -294,7 +294,6 @@ namespace ai::nightbane
             bool valid[2]={false,false};
             for (unsigned side=0;side<2;++side)
             {
-                float const angle=radial+float(side)*M_PI_F;
                 float const radius=std::clamp(anchorRadius+(side?-Geometry::TankSeatRadius:Geometry::TankSeatRadius),
                     InnerRadius,OuterRadius);
                 auto& point=seats[side];
@@ -304,8 +303,8 @@ namespace ai::nightbane
                 map->GetHitPosition(out.anchorX,out.anchorY,center.z+1.5f,
                     point.x,point.y,point.z,-Geometry::SeatDeadZone);
                 point.z=center.z;
-                if ((point.x-out.anchorX)*std::cos(angle)+(point.y-out.anchorY)*std::sin(angle)
-                    <=Geometry::SeatDeadZone) continue;
+                // Arrival tolerance is not a minimum distance from the boss.
+                // A short wall-bounded point remains usable on this side.
                 if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
                     point.y-f.boss->GetPositionY())>LocalRadius) continue;
                 // Keep the two exact radial points. Snapping these short offsets
